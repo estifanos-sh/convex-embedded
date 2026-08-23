@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use convex::Value;
 use storage::{
-    ArgRef, AuthoritativeChange, BaseVersion, CrdtEffect, CrdtFieldKind,
+    ArgRef, AuthoritativeChange, BaseVersion, CrdtEffect, CrdtFieldKind, CrdtReadWitness,
     InsertRef, Order, PushEnvelope, PushOutcome, PushResponse, PushVerdict, RangeVersion,
     ReadBound, ReadEquality, RejectionCode, RevisionCandidate, RevisionCheckpoint,
     RevisionCheckpointOperation, RevisionContent, RuntimeWireIdentity, ScheduleRef, SettledInsert,
@@ -266,14 +266,16 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
             id,
             version: _,
             content_hash,
+            crdt,
         } => BTreeMap::from([
             ("kind".to_owned(), Value::String("point".to_owned())),
             ("table".to_owned(), Value::String(table.clone())),
             ("rowId".to_owned(), Value::String(id.clone())),
             ("plainHash".to_owned(), Value::String(content_hash.clone())),
-            // The hosted point witness validator requires `crdt`; the CRDT read witness itself is
-            // carried by the hosted runtime, not re-encoded here.
-            ("crdt".to_owned(), Value::Array(Vec::new())),
+            (
+                "crdt".to_owned(),
+                Value::Array(crdt.iter().map(encode_crdt_read_witness).collect()),
+            ),
         ]),
         BaseVersion::Range(range) => {
             let mut fields = BTreeMap::from([
@@ -318,6 +320,19 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
         }
     };
     Ok(Value::Object(fields))
+}
+
+/// The hosted point witness validator accepts exactly `{ field, epoch }` or
+/// `{ field, epoch, cursor }`; an explicit null `cursor` is rejected.
+fn encode_crdt_read_witness(witness: &CrdtReadWitness) -> Value {
+    let mut fields = BTreeMap::from([
+        ("field".to_owned(), Value::String(witness.field.clone())),
+        ("epoch".to_owned(), Value::Float64(witness.epoch as f64)),
+    ]);
+    if let Some(cursor) = &witness.cursor {
+        fields.insert("cursor".to_owned(), Value::String(cursor.clone()));
+    }
+    Value::Object(fields)
 }
 
 fn encode_read_equality(equality: &ReadEquality) -> RemoteResult<Value> {
@@ -639,6 +654,10 @@ fn decode_read_witness(value: &serde_json::Value) -> RemoteResult<BaseVersion> {
                 id: json_string(fields, "rowId")?,
                 version: 0.0,
                 content_hash: json_string(fields, "plainHash")?,
+                crdt: json_array(fields, "crdt")?
+                    .iter()
+                    .map(decode_crdt_read_witness)
+                    .collect::<RemoteResult<Vec<_>>>()?,
             })
         }
         "range" => {
@@ -688,6 +707,24 @@ fn decode_read_witness(value: &serde_json::Value) -> RemoteResult<BaseVersion> {
             "invalid read witness kind {kind}"
         ))),
     }
+}
+
+fn decode_crdt_read_witness(value: &serde_json::Value) -> RemoteResult<CrdtReadWitness> {
+    let fields = json_object(value, "CRDT read witness")?;
+    exact_json_fields(
+        fields,
+        &["field", "epoch"],
+        &["cursor"],
+        "CRDT read witness",
+    )?;
+    Ok(CrdtReadWitness {
+        field: json_string(fields, "field")?,
+        epoch: json_i64(fields, "epoch")?,
+        cursor: fields
+            .get("cursor")
+            .map(|_| json_string(fields, "cursor"))
+            .transpose()?,
+    })
 }
 
 fn decode_read_equality(value: &serde_json::Value) -> RemoteResult<ReadEquality> {
@@ -1187,8 +1224,10 @@ fn json_to_convex(value: serde_json::Value) -> RemoteResult<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use convex::Value;
-    use storage::{BaseVersion, PushVerdict, RejectionCode};
+    use storage::{BaseVersion, CrdtReadWitness, PushVerdict, RejectionCode};
 
     use super::{RemoteError, decode_envelope, decode_push_response, mutation_args};
 
@@ -1320,6 +1359,95 @@ mod tests {
         };
         assert_eq!(equality["commitTs"], Value::Boolean(true));
         assert_eq!(equality["value"], Value::Int64(i64::MAX));
+    }
+
+    #[test]
+    fn point_witness_carries_declared_crdt_fields_and_omits_an_unknown_cursor() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
+        value["reads"] = serde_json::json!([
+            {
+                "kind": "point",
+                "table": "documents",
+                "rowId": "documents|1",
+                "plainHash": "plain:documents",
+                "crdt": [
+                    { "field": "body", "epoch": 3, "cursor": "cursor:9" },
+                    { "field": "votes", "epoch": 0 },
+                ],
+            },
+            {
+                "kind": "point",
+                "table": "plain",
+                "rowId": "plain|1",
+                "plainHash": "plain:plain",
+                "crdt": [],
+            },
+        ]);
+
+        let envelope = decode_envelope(&value.to_string()).unwrap();
+        let BaseVersion::Point { crdt, .. } = &envelope.read_set[0] else {
+            panic!("expected point witness");
+        };
+        assert_eq!(
+            crdt,
+            &[
+                CrdtReadWitness {
+                    field: "body".to_owned(),
+                    epoch: 3,
+                    cursor: Some("cursor:9".to_owned()),
+                },
+                CrdtReadWitness {
+                    field: "votes".to_owned(),
+                    epoch: 0,
+                    cursor: None,
+                },
+            ]
+        );
+
+        let encoded = mutation_args(&envelope, "client", None).unwrap();
+        let Value::Object(request) = &encoded["request"] else {
+            panic!("request must be an object");
+        };
+        let Value::Array(reads) = &request["reads"] else {
+            panic!("reads must be an array");
+        };
+        let Value::Object(document) = &reads[0] else {
+            panic!("point witness must be an object");
+        };
+        assert_eq!(
+            document["crdt"],
+            Value::Array(vec![
+                Value::Object(BTreeMap::from([
+                    ("field".to_owned(), Value::String("body".to_owned())),
+                    ("epoch".to_owned(), Value::Float64(3.0)),
+                    ("cursor".to_owned(), Value::String("cursor:9".to_owned())),
+                ])),
+                Value::Object(BTreeMap::from([
+                    ("field".to_owned(), Value::String("votes".to_owned())),
+                    ("epoch".to_owned(), Value::Float64(0.0)),
+                ])),
+            ])
+        );
+        let Value::Object(plain) = &reads[1] else {
+            panic!("point witness must be an object");
+        };
+        assert_eq!(plain["crdt"], Value::Array(Vec::new()));
+    }
+
+    #[test]
+    fn point_witness_rejects_a_null_crdt_cursor() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
+        value["reads"] = serde_json::json!([{
+            "kind": "point",
+            "table": "documents",
+            "rowId": "documents|1",
+            "plainHash": "plain:documents",
+            "crdt": [{ "field": "body", "epoch": 1, "cursor": null }],
+        }]);
+        let error = decode_envelope(&value.to_string()).unwrap_err();
+        assert!(matches!(error, RemoteError::Protocol(_)), "{error:?}");
     }
 
     fn failure_response(outcome: &str, error: &serde_json::Value) -> Value {

@@ -210,6 +210,7 @@
     "bench:browser:scale:stress": "node scripts/bench.ts --browser-scale-stress",
     "bench:browser:scale:stress:manual": "node scripts/bench.ts --browser-scale-stress --manual",
     "bench:blocks": "node --env-file=../../.env.local scripts/blocks.ts",
+    "bench:causal": "node scripts/causal.ts",
     "bench:memory": "node scripts/bench.ts --layer memory",
     "bench:native": "node scripts/bench.ts --layer native",
     "bench:metal:reconnect": "node scripts/bench.ts --metal-reconnect-volume",

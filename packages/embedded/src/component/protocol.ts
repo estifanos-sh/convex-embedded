@@ -39,6 +39,9 @@ import {
   isWireContractId,
 } from "../protocol";
 import { WIRE_BLOB_CHUNK_BYTES } from "../contract/generated";
+import { instantiateLoro } from "./crdt/loro";
+import { instantiateScalar } from "./crdt/scalar";
+import { instantiateVerify } from "./crdt/verify";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type MutationCtx = GenericMutationCtx<DataModel>;
@@ -62,6 +65,9 @@ const CONVEX_TRANSACTION_BYTES = 16 * 1024 * 1024;
 const CRDT_SOURCE_BYTES = (CONVEX_TRANSACTION_BYTES * 3) / 4;
 const CRDT_EFFECT_ACCOUNTING_BYTES = 1024;
 const CONVEX_ARRAY_ELEMENTS = 8192;
+// Witnesses cross the component boundary flattened into one argument array, so Convex's element
+// cap — not rows times fields — is the real bound.
+const MAX_CRDT_WITNESSES = CONVEX_ARRAY_ELEMENTS;
 const MAX_MATERIALIZE_EFFECTS = Math.min(
   CRDT_SOURCE_BYTES / CRDT_EFFECT_ACCOUNTING_BYTES,
   CONVEX_ARRAY_ELEMENTS - 1,
@@ -250,15 +256,13 @@ export const commit = mutation({
     const appendCursors = new Map<string, string>();
     if (request.kind === "apply") {
       await crdtDetach(ctx, request.changes);
-      const verifiers = new Map<string, Promise<Verifier>>();
+      const verifiers = verifierCache();
       for (const effect of request.crdt) {
         const initialize = (effect.intent as { op?: unknown }).op === "initialize";
-        const key = effect.kind === "loro" && !initialize ? "loro" : "scalar";
-        const verifier = verifiers.get(key) ?? verifierFor(effect.kind, true, initialize);
-        verifiers.set(key, verifier);
+        const verifier = verifiers(crdtArtifact(effect.kind, "verify", initialize));
         appendCursors.set(
           effect.effectId,
-          await crdtWrite(ctx, request.clientId, effect, await verifier, request.replayId),
+          await crdtWrite(ctx, request.clientId, effect, verifier, request.replayId),
         );
       }
       await fileWrite(ctx, request.files);
@@ -326,8 +330,11 @@ async function witnessAssert(
   }>,
   correctionTargets: Array<{ table: string; rowId: string }>,
 ): Promise<void> {
-  if (witnesses.length > MAX_ROWS * MAX_CRDT_FIELDS_PER_ROW) {
-    throw new Error("Embedded commit carries too many CRDT witnesses.");
+  if (witnesses.length > MAX_CRDT_WITNESSES) {
+    throw new Error(
+      `Embedded commit accepts at most ${MAX_CRDT_WITNESSES} CRDT witnesses; this mutation read ` +
+        `${witnesses.length} collaborative fields, so read fewer per mutation or split it.`,
+    );
   }
   const seen = new Set<string>();
   const targets = new Map<string, { table: string; rowId: string }>();
@@ -1201,8 +1208,7 @@ export const materialize = query({
       throw new Error("CRDT materialization exceeds its field bound.");
     let remainingEffects = MAX_MATERIALIZE_EFFECTS;
     let remainingBytes = MAX_MATERIALIZE_BYTES;
-    let scalar: Promise<Verifier> | undefined;
-    let structural: Promise<Verifier> | undefined;
+    const verifiers = verifierCache();
     const result: Array<{ table: string; rowId: string; values: Record<string, unknown> }> = [];
     for (const request of requests.values()) {
       const fields = await ctx.db
@@ -1216,16 +1222,13 @@ export const materialize = query({
       const values: Record<string, unknown> = {};
       for (const field of fields) {
         if (field.detached || !request.fields.has(field.field)) continue;
-        const verifier =
-          field.kind === "loro"
-            ? (structural ??= verifierFor("loro", false))
-            : (scalar ??= verifierFor("text", false));
+        const verifier = verifiers(crdtArtifact(field.kind, "materialize"));
         // Each field reads only its own post-checkpoint tail. A row-wide read would put every
         // effect ever appended to the row into the OCC read set and into the effect bound.
         const materialized = await fieldMaterialize(
           ctx,
           field,
-          await verifier,
+          verifier,
           remainingEffects,
           remainingBytes,
         );
@@ -1574,7 +1577,6 @@ async function crdtWrite(
       staged.hash !== effect.hash ||
       staged.peerId !== effect.peerId ||
       staged.table !== effect.table ||
-      staged.rowId !== effect.rowId ||
       staged.field !== effect.field ||
       staged.kind !== effect.kind ||
       JSON.stringify(staged.intent) !== JSON.stringify(effect.intent) ||
@@ -1582,10 +1584,13 @@ async function crdtWrite(
     )
       throw new Error("CRDT staged effect changed before commit.");
     const cursor = appendCursor(ctx, effect.effectId);
+    // The staged row carries the client's local id; commit re-addresses it to the hosted id the
+    // replay resolved, or the prior-effect idempotency check rejects every retry.
     await ctx.db.patch("crdtPayloads", staged._id, {
       state: "applied",
       fieldId: field._id,
       epoch: field.epoch,
+      rowId: effect.rowId,
       appendCursor: cursor,
     });
     return cursor;
@@ -1927,20 +1932,38 @@ class Verifier {
   }
 }
 
-async function verifierFor(
+// Each artifact is one Cargo feature of the compactor crate, so its exports are disjoint:
+// verify.wasm verifies loro `apply` intents only, scalar.wasm verifies every scalar-kind intent
+// and every `initialize` intent of any kind, and loro.wasm only materializes.
+type CrdtArtifact = "verify" | "scalar" | "loro";
+
+function crdtArtifact(
   kind: "text" | "count" | "set" | "loro",
-  verify: boolean,
+  purpose: "verify" | "materialize",
   initialize = false,
-): Promise<Verifier> {
-  if (verify && kind === "loro" && !initialize) {
-    const { instantiateVerify } = await import("./crdt/verify");
-    return new Verifier(instantiateVerify());
-  }
-  if (kind === "loro") {
-    const { instantiateLoro } = await import("./crdt/loro");
-    return new Verifier(instantiateLoro());
-  }
-  const { instantiateScalar } = await import("./crdt/scalar");
+): CrdtArtifact {
+  if (purpose === "verify") return kind === "loro" && !initialize ? "verify" : "scalar";
+  return kind === "loro" ? "loro" : "scalar";
+}
+
+// The cache key is the artifact itself, so a reused instance is always the one selection asked for.
+function verifierCache(): (artifact: CrdtArtifact) => Verifier {
+  const instances = new Map<CrdtArtifact, Verifier>();
+  return (artifact) => {
+    const existing = instances.get(artifact);
+    if (existing) return existing;
+    const created = verifierFor(artifact);
+    instances.set(artifact, created);
+    return created;
+  };
+}
+
+// Static, because the Convex UDF runtime refuses dynamic import while a query or mutation runs
+// (isolate UdfPhase); verification runs inside commit and materialize. Compaction keeps its own
+// module so the compact action still links only compact.wasm.
+function verifierFor(artifact: CrdtArtifact): Verifier {
+  if (artifact === "verify") return new Verifier(instantiateVerify());
+  if (artifact === "loro") return new Verifier(instantiateLoro());
   return new Verifier(instantiateScalar());
 }
 

@@ -839,9 +839,10 @@ The hosted revision surface is:
 `{ page, isDone, continueCursor }`. For example, retention code can list
 `{ table: "documents", rowId, status: "retained" }`. `restore` makes that revision active and
 returns the value for the app wrapper to replace. `remove` takes the same identity and `numItems`.
-It is bounded and idempotent: repeat it until `{ isDone: true }`; after completion, `get` returns
-`null`, `list` no longer includes the revision, and another `remove` returns
-`{ deleted: 0, isDone: true }`. The active revision cannot be removed.
+It is bounded and idempotent: repeat it until `{ isDone: true }`. A partially completed removal
+already hides the revision -- from the first page onward `get` returns `null` and `list` omits it,
+so a revision is never readable once any of its bytes have been released -- and a call with nothing
+left returns `{ deleted: 0, isDone: true }`. The active revision cannot be removed.
 
 Authorization must outlive a live-row deletion. Do not authorize a retained revision only by
 calling `ctx.db.get(rowId)`: a deleted revision has no live row to inspect. Keep a durable,

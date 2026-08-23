@@ -3,6 +3,7 @@ import { defineConfig } from "vite-plus";
 import { browserRuntimeLog } from "../tests/browser/harness/log.js";
 import { benchProject } from "./bench.js";
 import { browserProject } from "./browser.js";
+import { causalProject } from "./causal.js";
 import { metalProject } from "./metal.js";
 import { remoteProject } from "./remote.js";
 import { runtimeProject } from "./runtime.js";
@@ -17,6 +18,7 @@ export default defineConfig({
   test: {
     projects: [
       benchProject,
+      causalProject,
       unitProject,
       runtimeProject,
       storageProject,

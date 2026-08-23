@@ -29,6 +29,7 @@ const internalQuery = internalQueryGeneric as QueryBuilder<DataModel, "internal"
 const internalMutation = internalMutationGeneric as MutationBuilder<DataModel, "internal">;
 const MAX_CRDT_FIELDS = 64;
 const MAX_DELETE = 1024;
+const MAX_LINEAGE = 256;
 
 const origin = v.union(
   v.literal("savepoint"),
@@ -402,8 +403,10 @@ export const restore = mutation({
         await ctx.db.patch("revisions", row._id, { status: "retained" });
         prior = row;
       }
+    // Only a walk that proves the prior lineage misses this revision may record the new edge; an
+    // exhausted walk keeps the revision's own parent, which cannot close a cycle.
     const parentRevId =
-      prior && !(await revisionReaches(ctx, prior.parentRevId, target.revId))
+      prior && (await revisionLineage(ctx, prior.parentRevId, target.revId)) === "unreached"
         ? prior.revId
         : target.parentRevId;
     await ctx.db.patch("revisions", target._id, { status: "active", parentRevId });
@@ -415,31 +418,37 @@ export const remove = mutation({
   args: { table: v.string(), rowId: v.string(), revId: v.string(), numItems: v.number() },
   returns: deleteResultValidator,
   handler: async (ctx, args) => {
-    const row = await rowRead(ctx, args.table, args.rowId, args.revId);
-    if (!row) return deleteResult(0, true);
-    if (row.status === "active") throw new Error("The active revision cannot be removed.");
+    const row = await ctx.db
+      .query("revisions")
+      .withIndex("by_revid", (q) => q.eq("revId", args.revId))
+      .unique();
+    if (row && (row.table !== args.table || row.rowId !== args.rowId)) return deleteResult(0, true);
+    if (row?.status === "active") throw new Error("The active revision cannot be removed.");
+    // A CRDT link is only reachable through its revision, so the revision goes before the first
+    // byte is released: a later page can never strand a readable revision on freed bytes. The links
+    // outlive it as the removal's own resume handle, and a retry drains them without it.
+    let removed = 0;
+    if (row) {
+      await ctx.db.delete("revisions", row._id);
+      removed = 1;
+    }
     const limit = Math.min(MAX_DELETE, Math.max(1, args.numItems));
     let deleted = 0;
     while (deleted < limit) {
       const [link] = await ctx.db
         .query("revisionCrdt")
-        .withIndex("by_revid", (q) => q.eq("revId", row.revId))
+        .withIndex("by_revid", (q) => q.eq("revId", args.revId))
         .take(1);
-      if (!link) {
-        await ctx.db.delete("revisions", row._id);
-        return deleteResult(deleted + 1, true);
-      }
+      if (!link) return deleteResult(removed + deleted, true);
       const result = await removeRevisionLink(ctx, link, limit - deleted);
       deleted += result.deleted;
-      if (!result.isDone) return deleteResult(deleted, false);
+      if (!result.isDone) return deleteResult(removed + deleted, false);
     }
     const [remaining] = await ctx.db
       .query("revisionCrdt")
-      .withIndex("by_revid", (q) => q.eq("revId", row.revId))
+      .withIndex("by_revid", (q) => q.eq("revId", args.revId))
       .take(1);
-    if (remaining) return deleteResult(deleted, false);
-    await ctx.db.delete("revisions", row._id);
-    return deleteResult(deleted + 1, true);
+    return deleteResult(removed + deleted, remaining === undefined);
   },
 });
 
@@ -615,16 +624,21 @@ async function value(ctx: QueryCtx, row: any) {
     ),
   };
 }
-/** Walks the retained lineage from `parentRevId`, stopping at `targetRevId` or a repeat. */
-async function revisionReaches(
+/**
+ * Walks the retained lineage from `parentRevId`, stopping at `targetRevId`, a repeat, or
+ * `MAX_LINEAGE` ancestors. A walk that runs out of budget answers `"unknown"` rather than scanning a
+ * chain long enough to exceed the transaction's document limit.
+ */
+async function revisionLineage(
   ctx: QueryCtx | MutationCtx,
   parentRevId: string | undefined,
   targetRevId: string,
-): Promise<boolean> {
+): Promise<"reaches" | "unreached" | "unknown"> {
   const seen = new Set<string>();
   let cursor = parentRevId;
   while (cursor !== undefined && !seen.has(cursor)) {
-    if (cursor === targetRevId) return true;
+    if (cursor === targetRevId) return "reaches";
+    if (seen.size >= MAX_LINEAGE) return "unknown";
     seen.add(cursor);
     const row = await ctx.db
       .query("revisions")
@@ -632,7 +646,7 @@ async function revisionReaches(
       .unique();
     cursor = row?.parentRevId;
   }
-  return false;
+  return "unreached";
 }
 
 async function rowRead(ctx: QueryCtx | MutationCtx, table: string, rowId: string, revId: string) {

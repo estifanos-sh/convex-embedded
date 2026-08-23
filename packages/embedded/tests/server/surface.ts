@@ -903,6 +903,7 @@ describe("v5 server surface", () => {
     identity: { tokenIdentifier: string } | null = null,
     seedRows?: Array<Record<string, unknown>>,
     reads: unknown[] = [],
+    inserts: Array<{ mutationId: string; ordinal: number; table: string }> = [],
   ) => {
     const replayConsume = { [Symbol.for("toReferencePath")]: "components/embedded/protocol:rc" };
     const commit = { [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit" };
@@ -943,7 +944,7 @@ describe("v5 server surface", () => {
       mutationTime: 1,
       randomSeed: "seed",
       reads,
-      inserts: [],
+      inserts,
       schedules: [],
       uploads: [],
       crdt: effects,
@@ -966,6 +967,11 @@ describe("v5 server surface", () => {
         get: async (_table: string, id: string) => {
           const found = rows.get(id);
           return found ? { ...found } : null;
+        },
+        insert: async (table: string, value: Record<string, unknown>) => {
+          const id = `${table}:hosted-${rows.size + 1}`;
+          rows.set(id, { ...value, _id: id, _creationTime: rows.size + 1 });
+          return id;
         },
         patch: async (table: string, id: string, partial: Record<string, unknown>) => {
           patches.push({ table, id, ...partial });
@@ -1085,6 +1091,260 @@ describe("v5 server surface", () => {
     expect(request.changes).toEqual([
       expect.objectContaining({ op: "put", table: "counters", rowId: plainRow }),
     ]);
+  });
+
+  /** A client authors an insert's seed effect before any hosted id exists, so it addresses the row
+   *  by the local id it allocated. The replay must bind that address to the id `ctx.db.insert`
+   *  returned, and commit the effect under the hosted id the component keys its state by. */
+  const seedEffect = async (
+    table: string,
+    rowId: string,
+    field: string,
+    kind: "text" | "count",
+    value: unknown,
+  ) => {
+    effectOrdinal += 1;
+    const payload = new TextEncoder().encode(`seed:${effectOrdinal}`).buffer as ArrayBuffer;
+    return {
+      effectId: `effect:${effectOrdinal}`,
+      peerId: "18446744073709551614",
+      table,
+      rowId,
+      field,
+      kind,
+      payload,
+      hash: await bytesHash(payload),
+      intent: { op: "initialize" as const, value },
+    };
+  };
+
+  test("settles a client insert whose CRDT field is seeded under its local row id", async () => {
+    const local = "documents|e8bfe87b057ef60e0000000000000000";
+    const { result, commits } = await replayHarness(
+      [await seedEffect("documents", local, "body", "text", "seed")],
+      async (ctx) => {
+        await ctx.db.insert("documents", { owner: "o", title: "T", body: "seed" });
+        return null;
+      },
+      null,
+      [],
+      [],
+      [{ mutationId: "mutation-1", ordinal: 0, table: "documents" }],
+    );
+    expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
+    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const committed = request.crdt as Array<{ rowId: string; field: string }>;
+    const inserted = (request.settlement as { inserts: Array<{ id: string }> }).inserts;
+    expect(committed).toHaveLength(1);
+    expect(inserted).toHaveLength(1);
+    // The component keys crdtFields by rowId, so the effect must arrive under the hosted id.
+    expect(committed[0]!.rowId).toBe(inserted[0]!.id);
+    expect(committed[0]!.rowId).not.toBe(local);
+  });
+
+  test("binds each seed effect to its own row when one mutation inserts several", async () => {
+    const first = "documents|aaaa0000000000000000000000000000";
+    const second = "documents|bbbb0000000000000000000000000000";
+    const { commits } = await replayHarness(
+      [
+        await seedEffect("documents", first, "body", "text", "first"),
+        await seedEffect("documents", second, "body", "text", "second"),
+      ],
+      async (ctx) => {
+        await ctx.db.insert("documents", { owner: "o", title: "A", body: "first" });
+        await ctx.db.insert("documents", { owner: "o", title: "B", body: "second" });
+        return null;
+      },
+      null,
+      [],
+      [],
+      [
+        { mutationId: "mutation-1", ordinal: 0, table: "documents" },
+        { mutationId: "mutation-1", ordinal: 1, table: "documents" },
+      ],
+    );
+    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const committed = request.crdt as Array<{ rowId: string; intent: { value: unknown } }>;
+    const inserted = (request.settlement as { inserts: Array<{ id: string }> }).inserts;
+    expect(inserted).toHaveLength(2);
+    expect(committed.map((effect) => effect.rowId)).toEqual([inserted[0]!.id, inserted[1]!.id]);
+    expect(committed.map((effect) => effect.intent.value)).toEqual(["first", "second"]);
+  });
+
+  test("rejects a seed effect whose value belongs to a different inserted row", async () => {
+    const first = "documents|aaaa0000000000000000000000000000";
+    const second = "documents|bbbb0000000000000000000000000000";
+    await expect(
+      replayHarness(
+        [
+          await seedEffect("documents", first, "body", "text", "second"),
+          await seedEffect("documents", second, "body", "text", "first"),
+        ],
+        async (ctx) => {
+          await ctx.db.insert("documents", { owner: "o", title: "A", body: "first" });
+          await ctx.db.insert("documents", { owner: "o", title: "B", body: "second" });
+          return null;
+        },
+        null,
+        [],
+        [],
+        [
+          { mutationId: "mutation-1", ordinal: 0, table: "documents" },
+          { mutationId: "mutation-1", ordinal: 1, table: "documents" },
+        ],
+      ),
+    ).rejects.toThrow(/does not match its logical insert value/);
+  });
+
+  test("authorizes a first splice on an uninitialized field with its seed", async () => {
+    effectOrdinal += 1;
+    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer as ArrayBuffer;
+    const rowId = "documents:1";
+    const { commits } = await replayHarness(
+      [
+        {
+          effectId: `effect:${effectOrdinal}`,
+          peerId: "7",
+          table: "documents",
+          rowId,
+          field: "body",
+          kind: "text" as const,
+          payload,
+          hash: await bytesHash(payload),
+          intent: { op: "splice" as const, index: 4, delete: 0, insert: "!", seed: "seed" },
+        },
+      ],
+      async (ctx) => {
+        await ctx.db.text.splice("documents", rowId, "body", { index: 4, delete: 0, insert: "!" });
+        return null;
+      },
+      null,
+      [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "seed" }],
+    );
+    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    expect(request.crdt).toHaveLength(1);
+  });
+
+  test("rejects a first splice whose seed is not the value the handler validated", async () => {
+    effectOrdinal += 1;
+    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer as ArrayBuffer;
+    const rowId = "documents:1";
+    await expect(
+      replayHarness(
+        [
+          {
+            effectId: `effect:${effectOrdinal}`,
+            peerId: "7",
+            table: "documents",
+            rowId,
+            field: "body",
+            kind: "text" as const,
+            payload,
+            hash: await bytesHash(payload),
+            intent: { op: "splice" as const, index: 4, delete: 0, insert: "!", seed: "forged" },
+          },
+        ],
+        async (ctx) => {
+          await ctx.db.text.splice("documents", rowId, "body", {
+            index: 4,
+            delete: 0,
+            insert: "!",
+          });
+          return null;
+        },
+        null,
+        [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "seed" }],
+      ),
+    ).rejects.toThrow(/does not match the application-authorized operation/);
+  });
+
+  test("splices a field the same mutation just inserted", async () => {
+    const local = "documents|cccc0000000000000000000000000000";
+    effectOrdinal += 1;
+    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer as ArrayBuffer;
+    let hosted = "";
+    const { commits } = await replayHarness(
+      [
+        {
+          effectId: `effect:${effectOrdinal}`,
+          peerId: "7",
+          table: "documents",
+          rowId: local,
+          field: "body",
+          kind: "text" as const,
+          payload,
+          hash: await bytesHash(payload),
+          intent: { op: "splice" as const, index: 4, delete: 0, insert: "!", seed: "seed" },
+        },
+      ],
+      async (ctx) => {
+        hosted = await ctx.db.insert("documents", { owner: "o", title: "T", body: "seed" });
+        await ctx.db.text.splice("documents", hosted, "body", { index: 4, delete: 0, insert: "!" });
+        return null;
+      },
+      null,
+      [],
+      [],
+      [{ mutationId: "mutation-1", ordinal: 0, table: "documents" }],
+    );
+    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    expect((request.crdt as Array<{ rowId: string }>)[0]!.rowId).toBe(hosted);
+  });
+
+  test("refuses a hosted insert that carries a collaborative field", async () => {
+    const embedded = defineEmbedded({ component, schema });
+    const rows: Array<Record<string, unknown>> = [];
+    const hostedCtx = {
+      auth: { getUserIdentity: async () => null },
+      db: {
+        insert: async (table: string, value: Record<string, unknown>) => {
+          rows.push({ table, ...value });
+          return `${table}:1`;
+        },
+        get: async () => null,
+        normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
+      },
+      meta: {
+        getFunctionMetadata: async () => ({
+          name: "documents:create",
+          componentPath: "",
+          type: "mutation" as const,
+          visibility: "internal" as const,
+        }),
+        getRequestMetadata: async () => ({ requestId: "request-1" }),
+      },
+      runQuery: async () => [],
+      runMutation: async () => null,
+    };
+    const create = embedded.replicated.mutation({
+      args: {},
+      handler: (async (ctx: { db: any }) => {
+        await ctx.db.insert("documents", { owner: "o", title: "T", body: "seed" });
+        return null;
+      }) as never,
+    });
+    await expect(
+      (
+        create as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+      )._handler(hostedCtx, {}),
+    ).rejects.toThrow(/hosted insert cannot create the collaborative field documents\.body/);
+    expect(rows).toEqual([]);
+  });
+
+  test("rejects a mutation whose CRDT read witnesses exceed the component argument cap", async () => {
+    const reads = Array.from({ length: 129 }, (_unused, row) => ({
+      kind: "point" as const,
+      table: "documents",
+      rowId: `documents:${row + 1}`,
+      plainHash: "unmatched",
+      crdt: Array.from({ length: 64 }, (_ignored, field) => ({
+        field: "body",
+        epoch: field,
+      })),
+    }));
+    await expect(replayHarness([], async () => null, null, [], reads)).rejects.toThrow(
+      /at most 8192 CRDT read witnesses; this one carries 8256/,
+    );
   });
 
   test("throws the client's finite-delta error for count.add and stays caught-symmetric", async () => {

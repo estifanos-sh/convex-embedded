@@ -46,6 +46,17 @@ pub enum RevisionCheckpointOperation {
     Retain,
 }
 
+/// What one declared CRDT field of a point-read row looked like to the optimistic run: the field
+/// epoch it observed and the settled cursor the device had accepted at that moment. `cursor` is
+/// `None` until the device accepts its first settled effect for the field; the wire object omits
+/// the key entirely in that case (`{ field, epoch, cursor? }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrdtReadWitness {
+    pub field: String,
+    pub epoch: i64,
+    pub cursor: Option<String>,
+}
+
 /// One member of a mutation's read-set: the row or index range the optimistic run read, tagged
 /// with the version (pull `seq` / adoption `logicalClock`) it observed. The server re-run raises a
 /// conflict when any member advanced past `version` before it committed (e1-determinism §4/§6).
@@ -57,6 +68,10 @@ pub enum BaseVersion {
         id: String,
         version: f64,
         content_hash: String,
+        /// One entry per declared CRDT field of the row, empty when the row declares none. The
+        /// hosted replay raises `EMBEDDED_REBASE` when a field advanced past this witness, so it
+        /// must reproduce what the optimistic run read and must never be refreshed at push time.
+        crdt: Vec<CrdtReadWitness>,
     },
     /// An index-range read; `members` are the ids the range held at `version`.
     Range(Box<RangeVersion>),

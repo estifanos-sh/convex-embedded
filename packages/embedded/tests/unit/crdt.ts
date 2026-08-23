@@ -10,49 +10,59 @@ vi.mock("../../src/component/crdt/loro.wasm", () => ({ default: {} }));
 const wasm = vi.hoisted(() => {
   const output = 512 * 1024;
   const heap = 1024;
-  function instance() {
+  const instantiated: string[] = [];
+  function instance(artifact: "scalar" | "verify" | "loro") {
+    instantiated.push(artifact);
     const memory = new WebAssembly.Memory({ initial: 16 });
     let next = heap;
     let sources = 0;
     let bytes = 0;
     let length = 0;
-    return {
-      exports: {
-        memory,
-        input_alloc: (len: number) => {
-          const pointer = next;
-          next += len + 8;
-          return pointer;
-        },
-        input_free: () => undefined,
-        verify_reset: () => {
-          sources = 0;
-          bytes = 0;
-          next = heap;
-        },
-        verify_base_import: (_pointer: number, len: number) => {
-          sources += 1;
-          bytes += len;
-          return 0;
-        },
-        materialize_json: () => {
-          const json = new TextEncoder().encode(JSON.stringify({ sources, bytes }));
-          new Uint8Array(memory.buffer, output, json.byteLength).set(json);
-          length = json.byteLength;
-          return 0;
-        },
-        output_pointer: () => output,
-        output_len: () => length,
-        error_pointer: () => output,
-        error_len: () => 0,
+    const exports: Record<string, unknown> = {
+      memory,
+      input_alloc: (len: number) => {
+        const pointer = next;
+        next += len + 8;
+        return pointer;
       },
+      input_free: () => undefined,
+      verify_reset: () => {
+        sources = 0;
+        bytes = 0;
+        next = heap;
+      },
+      verify_base_import: (_pointer: number, len: number) => {
+        sources += 1;
+        bytes += len;
+        return 0;
+      },
+      output_pointer: () => output,
+      output_len: () => length,
+      error_pointer: () => output,
+      error_len: () => 0,
     };
+    // Mirrors the real builds: only scalar.wasm and verify.wasm export intent verification, and
+    // only scalar.wasm and loro.wasm export materialization.
+    if (artifact !== "loro") exports.intent_verify = () => 1;
+    if (artifact !== "verify")
+      exports.materialize_json = () => {
+        const json = new TextEncoder().encode(JSON.stringify({ sources, bytes }));
+        new Uint8Array(memory.buffer, output, json.byteLength).set(json);
+        length = json.byteLength;
+        return 0;
+      };
+    return { exports };
   }
-  return { instance };
+  return { instance, instantiated };
 });
 
-vi.mock("../../src/component/crdt/scalar", () => ({ instantiateScalar: () => wasm.instance() }));
-vi.mock("../../src/component/crdt/loro", () => ({ instantiateLoro: () => wasm.instance() }));
+vi.mock("../../src/component/crdt/scalar", () => ({
+  instantiateScalar: () => wasm.instance("scalar"),
+}));
+vi.mock("../../src/component/crdt/loro", () => ({ instantiateLoro: () => wasm.instance("loro") }));
+vi.mock("../../src/component/crdt/verify", () => ({
+  instantiateVerify: () => wasm.instance("verify"),
+}));
 
 import { compact, remove } from "../../src/component/crdt";
 import { crdtValue } from "../../src/component/crdt/field";
@@ -60,6 +70,7 @@ import { run } from "../../src/component/crdt/compaction";
 import {
   create as revisionCreate,
   createReplay as revisionCreateReplay,
+  get as revisionGet,
   remove as revisionRemove,
   restore as revisionRestore,
   restoreRead as revisionRestoreRead,
@@ -561,11 +572,149 @@ describe("CRDT maintenance", () => {
       ),
     ).resolves.toEqual({ deleted: 4, isDone: true });
     expect(store.deleted).toEqual([
+      { table: "revisions", id: "revisions:1" },
       { table: "blobs", id: "blob:1" },
       { table: "blobChunks", id: "blobChunks:1" },
       { table: "revisionCrdt", id: "revisionCrdt:1" },
-      { table: "revisions", id: "revisions:1" },
     ]);
+  });
+
+  test("an interrupted revision removal leaves no readable revision on released bytes", async () => {
+    const bytes = new Uint8Array([1, 2, 3]).buffer;
+    const store = database({
+      revisions: [
+        {
+          _id: "revisions:1",
+          revId: "revision:1",
+          groupId: "group:1",
+          table: "documents",
+          rowId: "documents:1",
+          origin: "savepoint",
+          status: "retained",
+          deleted: false,
+          createdAt: 1,
+        },
+      ],
+      revisionCrdt: [
+        {
+          _id: "revisionCrdt:1",
+          revId: "revision:1",
+          field: "body",
+          kind: "loro",
+          blobId: "blob:1",
+        },
+      ],
+      blobs: [blobRow({ _id: "blob:1", bytes: 6, chunks: 2 })],
+      blobChunks: [
+        { _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash: "hash:blob:1" },
+        { _id: "blobChunks:2", blobId: "blob:1", ordinal: 1, bytes, hash: "hash:blob:1" },
+      ],
+    });
+    const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
+
+    await expect(
+      handler(revisionRemove)({ db: store.db }, { ...target, numItems: 1 }),
+    ).resolves.toMatchObject({ isDone: false });
+    expect(store.table("blobs")).toEqual([]);
+    expect(store.table("blobChunks")).toHaveLength(1);
+
+    await expect(handler(revisionGet)({ db: store.db }, target)).resolves.toBeNull();
+    await expect(handler(revisionRestore)({ db: store.db }, target)).rejects.toThrow(
+      "Revision not found.",
+    );
+
+    await expect(
+      handler(revisionRemove)({ db: store.db }, { ...target, numItems: 10 }),
+    ).resolves.toEqual({ deleted: 2, isDone: true });
+    expect(store.table("blobChunks")).toEqual([]);
+    expect(store.table("revisionCrdt")).toEqual([]);
+    expect(store.table("revisions")).toEqual([]);
+
+    await expect(
+      handler(revisionRemove)({ db: store.db }, { ...target, numItems: 10 }),
+    ).resolves.toEqual({ deleted: 0, isDone: true });
+  });
+
+  test("a revision removed under a different row is left alone", async () => {
+    const store = database({
+      revisions: [
+        {
+          _id: "revisions:1",
+          revId: "revision:1",
+          table: "documents",
+          rowId: "documents:1",
+          status: "retained",
+        },
+      ],
+      revisionCrdt: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
+    });
+    await expect(
+      handler(revisionRemove)(
+        { db: store.db },
+        { table: "documents", rowId: "documents:2", revId: "revision:1", numItems: 10 },
+      ),
+    ).resolves.toEqual({ deleted: 0, isDone: true });
+    expect(store.deleted).toEqual([]);
+  });
+
+  test("bounds the revision lineage walk instead of scanning every ancestor", async () => {
+    const base = {
+      groupId: "group:1",
+      table: "documents",
+      rowId: "documents:1",
+      origin: "savepoint",
+      deleted: false,
+    };
+    const length = 600;
+    const chain = Array.from({ length }, (_, index) => ({
+      ...base,
+      _id: `revisions:chain:${index}`,
+      revId: `chain:${index}`,
+      status: "retained",
+      createdAt: index + 3,
+      ...(index + 1 < length ? { parentRevId: `chain:${index + 1}` } : {}),
+    }));
+    const store = database({
+      revisions: [
+        { ...base, _id: "revisions:1", revId: "revision:1", status: "retained", createdAt: 1 },
+        {
+          ...base,
+          _id: "revisions:2",
+          revId: "revision:2",
+          status: "active",
+          createdAt: 2,
+          parentRevId: "chain:0",
+        },
+        ...chain,
+      ],
+    });
+    let walked = 0;
+    const db = {
+      ...store.db,
+      query: (table: string) => {
+        const query = store.db.query(table);
+        return {
+          withIndex: (index: string, range?: (q: unknown) => unknown) => {
+            if (table === "revisions" && index === "by_revid") walked += 1;
+            return query.withIndex(index, range);
+          },
+        };
+      },
+    };
+
+    // The bounded walk cannot prove the prior lineage misses this revision, so restore keeps the
+    // revision's own parent rather than recording an edge that could close a cycle.
+    const restored = await handler(revisionRestore)(
+      { db },
+      { table: "documents", rowId: "documents:1", revId: "revision:1" },
+    );
+    // One read for the revision itself plus at most MAX_LINEAGE ancestors.
+    expect(walked).toBeLessThanOrEqual(257);
+    expect(restored).toMatchObject({
+      revId: "revision:1",
+      status: "active",
+      parentRevId: undefined,
+    });
   });
 
   test("document delete detaches CRDT state without removing its storage", async () => {
@@ -1139,5 +1288,152 @@ describe("CRDT maintenance", () => {
     ).resolves.toEqual([
       { table: "documents", rowId: "documents:1", values: { body: { sources: 4, bytes: 5 } } },
     ]);
+  });
+});
+
+// The reserved initialization peer; an `initialize` effect must carry it.
+const SEED_PEER = "18446744073709551614";
+
+type CommitEffect = {
+  effectId: string;
+  peerId: string;
+  table: string;
+  rowId: string;
+  field: string;
+  kind: "text" | "count" | "set" | "loro";
+  payload: ArrayBuffer;
+  hash: string;
+  intent: unknown;
+};
+
+async function commitEffect(input: {
+  effectId: string;
+  field: string;
+  kind: "text" | "count" | "set" | "loro";
+  peerId: string;
+  intent: unknown;
+}): Promise<CommitEffect> {
+  const payload = new Uint8Array([1, 2, 3, 4]).buffer;
+  return {
+    effectId: input.effectId,
+    peerId: input.peerId,
+    table: "documents",
+    rowId: "documents:1",
+    field: input.field,
+    kind: input.kind,
+    payload,
+    hash: await bytesHash(payload),
+    intent: input.intent,
+  };
+}
+
+function commitRequest(crdt: CommitEffect[], witnesses: unknown[] = []) {
+  return {
+    kind: "apply",
+    clientId: "client:1",
+    replayId: "replay:1",
+    fingerprint: "fingerprint:1",
+    logicalFingerprint: "logical:1",
+    runtime: {
+      schemaHash: "schema:1",
+      moduleGraphHash: "modules:1",
+      contractId: CURRENT_WIRE_CONTRACT_ID,
+    },
+    verification: { kind: "ready", witnesses },
+    settlement: {
+      mutationId: "mutation:1",
+      inserts: [],
+      schedules: [],
+      uploads: [],
+      revisions: [],
+      outcome: "applied",
+      result: null,
+    },
+    changes: [],
+    crdt,
+    files: [],
+  };
+}
+
+function commitContext() {
+  const store = database({});
+  return { db: { ...store.db, vars: { commitTs: 7 }, replace: async () => undefined } };
+}
+
+describe("CRDT verifier artifacts", () => {
+  test("verifies a loro initialize effect with the artifact that exports intent verification", async () => {
+    wasm.instantiated.length = 0;
+    const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(
+      commitContext(),
+      {
+        request: commitRequest([
+          await commitEffect({
+            effectId: "effect:1",
+            field: "body",
+            kind: "loro",
+            peerId: SEED_PEER,
+            intent: { op: "initialize", value: {} },
+          }),
+        ]),
+      },
+    );
+    expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1"]);
+    expect(wasm.instantiated).toEqual(["scalar"]);
+  });
+
+  test("shares one scalar instance between a loro initialize and a later scalar effect", async () => {
+    wasm.instantiated.length = 0;
+    const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(
+      commitContext(),
+      {
+        request: commitRequest([
+          await commitEffect({
+            effectId: "effect:1",
+            field: "body",
+            kind: "loro",
+            peerId: SEED_PEER,
+            intent: { op: "initialize", value: {} },
+          }),
+          await commitEffect({
+            effectId: "effect:2",
+            field: "title",
+            kind: "text",
+            peerId: "42",
+            intent: { op: "splice", index: 0, delete: 0, insert: "hi" },
+          }),
+        ]),
+      },
+    );
+    expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1", "effect:2"]);
+    expect(wasm.instantiated).toEqual(["scalar"]);
+  });
+
+  test("verifies a loro apply effect with the verify artifact", async () => {
+    wasm.instantiated.length = 0;
+    await handler(commit)(commitContext(), {
+      request: commitRequest([
+        await commitEffect({
+          effectId: "effect:1",
+          field: "body",
+          kind: "loro",
+          peerId: "42",
+          intent: { op: "apply", updateHash: "update:1" },
+        }),
+      ]),
+    });
+    expect(wasm.instantiated).toEqual(["verify"]);
+  });
+
+  test("rejects more CRDT witnesses than one Convex argument array can carry", async () => {
+    const witnesses = Array.from({ length: 8_193 }, (_, index) => ({
+      table: "documents",
+      rowId: `documents:${index}`,
+      field: "body",
+      epoch: 0,
+      genesis: true,
+    }));
+    await expect(
+      handler(commit)(commitContext(), { request: commitRequest([], witnesses) }),
+    ).rejects.toThrow("Embedded commit accepts at most 8192 CRDT witnesses");
   });
 });
