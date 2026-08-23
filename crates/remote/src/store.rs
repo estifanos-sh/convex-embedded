@@ -77,14 +77,10 @@ pub trait RemoteStore {
 
     fn crdt_manifest_read(
         &self,
-        _table: &str,
-        _id: &str,
-        _field: &str,
-    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
-        Err(StorageError::Unsatisfiable(
-            "remote store cannot read CRDT manifests".to_owned(),
-        ))
-    }
+        table: &str,
+        id: &str,
+        field: &str,
+    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError>;
     fn crdt_materialize_read(
         &self,
         table: &str,
@@ -574,6 +570,15 @@ mod tests {
             self.record("remote_receipt_delete");
             Ok(())
         }
+        fn crdt_manifest_read(
+            &self,
+            _table: &str,
+            _id: &str,
+            _field: &str,
+        ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
+            self.record("crdt_manifest_read");
+            Ok(None)
+        }
         fn crdt_materialize_read(
             &self,
             _table: &str,
@@ -599,7 +604,7 @@ mod tests {
         }
     }
 
-    const EVERY_METHOD: [&str; 24] = [
+    const EVERY_METHOD: [&str; 25] = [
         "store_job_count",
         "schema_table_names",
         "identity_write",
@@ -621,6 +626,7 @@ mod tests {
         "remote_settlement_write",
         "remote_receipt_read",
         "remote_receipt_delete",
+        "crdt_manifest_read",
         "crdt_materialize_read",
         "remote_page_write",
         "remote_subscription_delete_queue",
@@ -672,6 +678,7 @@ mod tests {
         });
         let _ = boxed.remote_receipt_read(1);
         let _ = boxed.remote_receipt_delete(&[]);
+        let _ = boxed.crdt_manifest_read("t", "i", "f");
         let _ = boxed.crdt_materialize_read("t", "i");
         let _ = boxed
             .remote_page_write(RemotePageWrite {
@@ -700,5 +707,43 @@ mod tests {
             );
         }
         assert_eq!(recorded.len(), EVERY_METHOD.len());
+    }
+
+    fn seed_text_field(store: &storage::EmbeddedStore) {
+        store
+            .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+                effect_id: "seed".to_owned(),
+                peer_id: (u64::MAX - 1).to_string(),
+                table: "issues".to_owned(),
+                row_id: "row-1".to_owned(),
+                field: "body".to_owned(),
+                kind: storage::CrdtFieldKind::Text,
+                intent: storage::CrdtRepositoryIntentKind::Initializer {
+                    value: serde_json::json!("hello"),
+                },
+                created_time: 1,
+            })
+            .expect("test field repository should initialize");
+    }
+
+    #[test]
+    fn embedded_store_reads_a_real_crdt_manifest() {
+        let path = storage::testkit::tmp_path("remote_store_crdt_manifest.db");
+        let store = Arc::new(
+            storage::EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+                .expect("test store should open"),
+        );
+        store
+            .setup(&storage::testkit::schema())
+            .expect("test schema should install");
+        seed_text_field(&store);
+
+        let manifest = RemoteStore::crdt_manifest_read(&store, "issues", "row-1", "body")
+            .expect("remote store should read CRDT manifests")
+            .expect("the seeded field has a manifest");
+
+        assert_eq!(manifest.kind, storage::CrdtFieldKind::Text);
+        drop(store);
+        std::fs::remove_file(path).ok();
     }
 }
