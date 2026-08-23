@@ -1583,7 +1583,7 @@ async function crdtWrite(
       !bytesEqual(staged.bytes, effect.payload)
     )
       throw new Error("CRDT staged effect changed before commit.");
-    const cursor = appendCursor(ctx, effect.effectId);
+    const cursor = await appendCursor(ctx, field);
     // The staged row carries the client's local id; commit re-addresses it to the hosted id the
     // replay resolved, or the prior-effect idempotency check rejects every retry.
     await ctx.db.patch("crdtPayloads", staged._id, {
@@ -1595,7 +1595,7 @@ async function crdtWrite(
     });
     return cursor;
   }
-  const cursor = appendCursor(ctx, effect.effectId);
+  const cursor = await appendCursor(ctx, field);
   await ctx.db.insert("crdtPayloads", {
     state: "applied",
     fieldId: field._id,
@@ -1691,9 +1691,23 @@ function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
   return a.byteLength === b.byteLength && a.every((value, index) => value === b[index]);
 }
 
-/** Commit timestamp plus idempotency key is a total immutable append order, never a field head. */
-function appendCursor(ctx: MutationCtx, effectId: string): string {
-  return `${String(ctx.db.vars.commitTs).padStart(20, "0")}:${effectId}`;
+/** Zero-padded so lexicographic index order equals numeric order, and wide enough to stay exact. */
+const APPEND_CURSOR_DIGITS = 15;
+
+/**
+ * The next append cursor for one field, derived from the immutable log's own tail rather than a
+ * mutable head on `crdtFields`. `ctx.db.vars.commitTs` cannot serve here: it is a placeholder that
+ * only resolves inside a `v.commitTs()` field, so stringifying it yields one constant for every
+ * effect. Every append already reads this field's whole payload range in `effectVerify`, so Convex
+ * serializes same-field appends and the sequence is gap-free and strictly increasing in commit order.
+ */
+async function appendCursor(ctx: MutationCtx, field: CrdtField): Promise<string> {
+  const latest = await latestCursorRead(ctx, field);
+  const previous = latest === undefined ? 0 : Number(latest);
+  if (latest !== undefined && (!/^[0-9]+$/.test(latest) || !Number.isSafeInteger(previous))) {
+    throw new Error("CRDT append cursor is not a decimal sequence.");
+  }
+  return String(previous + 1).padStart(APPEND_CURSOR_DIGITS, "0");
 }
 
 const MAX_VERIFY_EFFECTS = MAX_MATERIALIZE_EFFECTS;
