@@ -53,10 +53,10 @@ const createDocumentMutation = api.documents.write;
 const getDocument = api.documents.read;
 const listDocuments = api.documents.read;
 const writeDocumentMutation = api.documents.write;
-const savepointDocumentMutation = api.rev.savepoint;
-const historyDocumentsQuery = api.remote.history;
-const revisionDocumentQuery = api.remote.revision;
-const restoreDocumentMutation = api.remote.restore;
+const createRevMutation = api.rev.create;
+const listRevsQuery = api.rev.list;
+const getRevQuery = api.rev.get;
+const restoreRevMutation = api.rev.restore;
 const removeDocumentMutation = api.documents.del;
 const fileAttachMutation = api.files.attach;
 const fileUploadUrlMutation = api.files.generateUploadUrl;
@@ -454,10 +454,9 @@ export function App(): ReactElement {
   const refreshHistory = useCallback(
     async (resetBaseline = false) => {
       if (!selectedDocument) return;
-      const result = (await client.query(historyDocumentsQuery, {
-        id: selectedDocument._id,
-        cursor: null,
-        numItems: 256,
+      const result = (await client.query(listRevsQuery, {
+        where: { id: selectedDocument._id },
+        paginationOpts: { cursor: null, numItems: 256 },
       })) as { page: RevisionWire[] };
       const list = sortRevs(result.page.map(revisionFromWire));
       setRevs(list);
@@ -474,7 +473,7 @@ export function App(): ReactElement {
         );
         return;
       }
-      const revision = (await client.query(revisionDocumentQuery, {
+      const revision = (await client.query(getRevQuery, {
         id: selectedDocument._id,
         revId: current.revId,
       })) as RevisionWire | null;
@@ -500,10 +499,9 @@ export function App(): ReactElement {
 
   useEffect(() => {
     if (!selectedDocument || !historyOpen || !historyConnected) return;
-    const watch = client.watchQuery(historyDocumentsQuery, {
-      id: selectedDocument._id,
-      cursor: null,
-      numItems: 256,
+    const watch = client.watchQuery(listRevsQuery, {
+      where: { id: selectedDocument._id },
+      paginationOpts: { cursor: null, numItems: 256 },
     });
     const read = () => {
       try {
@@ -798,7 +796,7 @@ export function App(): ReactElement {
       desiredBodyRef.current = body;
       fieldRef.current?.queue(body);
       await settleDraftDocument();
-      const revision = (await client.mutation(savepointDocumentMutation, {
+      const revision = (await client.mutation(createRevMutation, {
         id: selectedDocument._id,
       })) as RevisionWire;
       const entry = entryFromRevision(revision);
@@ -841,7 +839,7 @@ export function App(): ReactElement {
       setPreview(null);
       setHistoryBusy(true);
       try {
-        const revision = (await client.query(revisionDocumentQuery, {
+        const revision = (await client.query(getRevQuery, {
           id: selectedDocument._id,
           revId: rev.revId,
         })) as RevisionWire | null;
@@ -876,10 +874,10 @@ export function App(): ReactElement {
         diffTimerRef.current = undefined;
       }
       applyingRemoteRef.current = true;
-      const restored = (await client.mutation(restoreDocumentMutation, {
+      const restored = (await client.mutation(restoreRevMutation, {
         id: selectedDocument._id,
         revId: preview.rev.revId,
-      })) as { document: StoredDoc; revision: RevisionWire };
+      })) as { document: StoredDoc; rev: RevisionWire };
       const body = documentBody(restored.document) ?? preview.body;
       editor.replaceBlocks(editor.document, parseBlocks(body));
       lastAppliedBodyRef.current = body;
@@ -892,7 +890,7 @@ export function App(): ReactElement {
         {
           body,
           docId: selectedDocument._id,
-          revId: restored.revision.revId,
+          revId: restored.rev.revId,
           title: documentTitle(restored.document) ?? preview.title,
         },
         body,

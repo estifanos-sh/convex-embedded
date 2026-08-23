@@ -339,7 +339,6 @@ export async function installMetalDevicePage(
             receiptsPushed?: number;
             storeJobs?: number;
             pending?: {
-              checkpoints: number;
               inflight: number;
               mutations: number;
               scope: number;
@@ -603,20 +602,19 @@ export async function installMetalDevicePage(
         projections,
         remoteTickTotals,
         restoreSnapshot: async (id, revId) => {
-          const restored = (await currentClient().mutation("remote:restore", {
+          const restored = (await currentClient().mutation("rev:restore", {
             id,
             revId,
-          })) as { document: MetalDocument; revision: Record<string, unknown> };
-          return await revisionEntry(id, restored.revision, restored.document);
+          })) as { document: MetalDocument; rev: Record<string, unknown> };
+          return await revisionEntry(id, restored.rev, restored.document);
         },
         revs: async (id) => {
           const revisions: MetalRevEntry["rev"][] = [];
           let cursor: string | null = null;
           do {
-            const result = (await currentClient().query("remote:history", {
-              id,
-              cursor,
-              numItems: 100,
+            const result = (await currentClient().query("rev:list", {
+              where: { id },
+              paginationOpts: { cursor, numItems: 100 },
             })) as {
               continueCursor: string;
               isDone: boolean;
@@ -642,7 +640,7 @@ export async function installMetalDevicePage(
         snapshot: async (id) =>
           await revisionEntry(
             id,
-            (await currentClient().mutation("rev:savepoint", { id })) as Record<string, unknown>,
+            (await currentClient().mutation("rev:create", { id })) as Record<string, unknown>,
           ),
         storageId,
       };

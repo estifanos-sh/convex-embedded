@@ -238,4 +238,70 @@ describe("candidate setup workspace", () => {
       }),
     );
   });
+
+  test("admits a persisted structural Loro envelope when the target field matches", async () => {
+    const targetSchema: StoreSchema = {
+      hash: "target-loro-queue",
+      tables: [
+        {
+          name: "docs",
+          placement: "replicated",
+          columns: [],
+          crdtFields: [
+            {
+              field: "body",
+              kind: "loro",
+              projection: { type: "object", value: {} },
+            },
+          ],
+          indexes: [],
+        },
+      ],
+    };
+    const policy = vi.fn(async (_generation: number, request: string) => {
+      return (JSON.parse(request) as { collectComplete: boolean }).collectComplete;
+    });
+    const binding = {
+      migrationBegin: async () => "{}",
+      migrationCommit: async () => undefined,
+      migrationQueuePolicyStateRead: async () =>
+        JSON.stringify({ cursor: null, done: false, state: "collecting" }),
+      migrationQueuePolicyWrite: policy,
+      migrationRecordDispositionWrite: async () => undefined,
+      originPageRead: async () =>
+        JSON.stringify({
+          cursor: null,
+          records: [
+            {
+              flags: 0,
+              identityKey: "alice",
+              kind: 5,
+              payload: btoa(
+                JSON.stringify({
+                  commitSeq: 3,
+                  crdt: [
+                    {
+                      field: "body",
+                      kind: "loro",
+                      rowId: "docs:1",
+                      table: "docs",
+                      update: "AQID",
+                    },
+                  ],
+                  mutationId: "mutation:3",
+                }),
+              ),
+              recordKey: btoa("mutation:3"),
+            },
+          ],
+        }),
+    };
+
+    await applyQueuedMutationPolicy(binding, targetSchema, 10);
+
+    expect(policy).toHaveBeenCalledWith(
+      10,
+      JSON.stringify({ collectComplete: true, cursor: null, thresholds: [] }),
+    );
+  });
 });

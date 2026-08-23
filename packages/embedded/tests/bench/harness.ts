@@ -343,9 +343,13 @@ export class BenchStorage implements RuntimeStorage {
         Promise.resolve(undefined),
     },
     crdt: {
-      read: (_table: string, _id: string, _field: string): Promise<number | undefined> =>
-        Promise.resolve(undefined),
-      snapshot: { read: (_table: string, _id: string) => Promise.resolve([]) },
+      manifest: { read: () => Promise.resolve(undefined) },
+      checkpoint: { read: () => Promise.resolve(undefined) },
+      effect: {
+        read: () => Promise.resolve(undefined),
+        page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
+      },
+      materialize: { read: () => Promise.resolve([]) },
     },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> => {

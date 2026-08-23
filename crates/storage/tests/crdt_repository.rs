@@ -1,0 +1,1241 @@
+use std::fmt::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use loro::{ExportMode, LoroDoc};
+use sha2::{Digest, Sha256};
+#[cfg(feature = "testkit")]
+use storage::CrdtWireOp;
+#[cfg(feature = "testkit")]
+use storage::{
+    ColValue, ColumnDef, CommitOptions, CrdtFieldDef, CrdtOp, DocWrite, RowKey, TableDef,
+    TablePlacement, WriteBatch,
+};
+use storage::{
+    CrdtCheckpoint, CrdtCheckpointRef, CrdtEffectRecord, CrdtEffectStatus, CrdtFieldKind,
+    CrdtFieldManifest, CrdtOperation, CrdtRepositoryIntent, CrdtRepositoryIntentKind,
+    EmbeddedStore, StorageError, StoreSchema,
+};
+
+static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+fn store() -> EmbeddedStore {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_repository_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    store_at(&path)
+}
+
+fn store_at(path: &std::path::Path) -> EmbeddedStore {
+    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+        .expect("open repository store");
+    store
+        .setup(&StoreSchema {
+            hash: "0".repeat(64),
+            setup_hash: String::new(),
+            tables: Vec::new(),
+        })
+        .expect("setup repository schema");
+    store
+}
+
+#[cfg(feature = "testkit")]
+fn document_store(path: &std::path::Path, kind: CrdtFieldKind) -> EmbeddedStore {
+    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+        .expect("open document store");
+    store
+        .setup(&StoreSchema {
+            hash: "1".repeat(64),
+            setup_hash: String::new(),
+            tables: vec![TableDef {
+                name: "issues".to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: vec![ColumnDef {
+                    name: "title".to_owned(),
+                    field: None,
+                }],
+                crdt_fields: vec![CrdtFieldDef {
+                    field: "body".to_owned(),
+                    kind,
+                }],
+                local_fields: Vec::new(),
+                indexes: Vec::new(),
+            }],
+        })
+        .expect("setup document schema");
+    store
+}
+
+#[cfg(feature = "testkit")]
+fn document_input(kind: CrdtFieldKind) -> &'static str {
+    match kind {
+        CrdtFieldKind::Text => r#"{"body":"","title":"draft"}"#,
+        CrdtFieldKind::Count => r#"{"body":0,"title":"draft"}"#,
+        CrdtFieldKind::Set => r#"{"body":[],"title":"draft"}"#,
+        CrdtFieldKind::Loro => r#"{"body":{},"title":"draft"}"#,
+    }
+}
+
+#[cfg(feature = "testkit")]
+fn document_operation(kind: CrdtFieldKind) -> CrdtOperation {
+    match kind {
+        CrdtFieldKind::Text => CrdtOperation::TextSplice {
+            index: 0,
+            delete: 0,
+            insert: "local".to_owned(),
+        },
+        CrdtFieldKind::Count => CrdtOperation::CountAdd { delta: 3.0 },
+        CrdtFieldKind::Set => CrdtOperation::SetAdd {
+            value_json: r#""member""#.to_owned(),
+        },
+        CrdtFieldKind::Loro => {
+            let doc = LoroDoc::new();
+            let base = doc.oplog_vv();
+            doc.get_map("root")
+                .insert("title", "local")
+                .expect("write Loro test update");
+            doc.commit();
+            CrdtOperation::LoroApply {
+                update: doc
+                    .export(ExportMode::updates(&base))
+                    .expect("export Loro test update"),
+            }
+        }
+    }
+}
+
+fn repository_intent(
+    effect_id: &str,
+    kind: CrdtFieldKind,
+    intent: CrdtRepositoryIntentKind,
+    created_time: i64,
+) -> CrdtRepositoryIntent {
+    let peer_id = match intent {
+        CrdtRepositoryIntentKind::Initializer { .. } => (u64::MAX - 1).to_string(),
+        CrdtRepositoryIntentKind::Operation(_)
+        | CrdtRepositoryIntentKind::SeededOperation { .. } => "7".to_owned(),
+    };
+    CrdtRepositoryIntent {
+        effect_id: effect_id.to_owned(),
+        peer_id,
+        table: "issues".to_owned(),
+        row_id: "row-1".to_owned(),
+        field: "body".to_owned(),
+        kind,
+        intent,
+        created_time,
+    }
+}
+
+fn hash(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(output, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    output
+}
+
+fn manifest(
+    kind: CrdtFieldKind,
+    version: i64,
+    checkpoint: Option<CrdtCheckpointRef>,
+) -> CrdtFieldManifest {
+    CrdtFieldManifest {
+        table: "issues".to_owned(),
+        row_id: "row-1".to_owned(),
+        field: "body".to_owned(),
+        kind,
+        epoch: 0,
+        version,
+        frontier: Vec::new(),
+        accepted_frontier: Vec::new(),
+        accepted_cursor: None,
+        checkpoint,
+    }
+}
+
+fn checkpoint(kind: CrdtFieldKind, bytes: Vec<u8>, through_cursor: &str) -> CrdtCheckpoint {
+    CrdtCheckpoint {
+        table: "issues".to_owned(),
+        row_id: "row-1".to_owned(),
+        field: "body".to_owned(),
+        kind,
+        epoch: 0,
+        hash: hash(&bytes),
+        through_cursor: Some(through_cursor.to_owned()),
+        bytes,
+        created_time: 1,
+    }
+}
+
+fn effect(
+    id: &str,
+    kind: CrdtFieldKind,
+    payload: Vec<u8>,
+    status: CrdtEffectStatus,
+    append_cursor: Option<&str>,
+    created_time: i64,
+) -> CrdtEffectRecord {
+    CrdtEffectRecord {
+        effect_id: id.to_owned(),
+        peer_id: Some("7".to_owned()),
+        table: "issues".to_owned(),
+        row_id: "row-1".to_owned(),
+        field: "body".to_owned(),
+        kind,
+        epoch: 0,
+        hash: hash(&payload),
+        payload,
+        intent: Some(serde_json::json!({ "op": "test" })),
+        status,
+        append_cursor: append_cursor.map(str::to_owned),
+        created_time,
+    }
+}
+
+fn apply_phase(doc: &LoroDoc, kind: CrdtFieldKind, phase: usize) {
+    match kind {
+        CrdtFieldKind::Text => {
+            let text = doc.get_text("v");
+            let current = text.to_string();
+            text.insert(
+                current.len(),
+                match phase {
+                    0 => "base",
+                    1 => "-two",
+                    2 => "-three",
+                    _ => "-pending",
+                },
+            )
+            .expect("write text");
+        }
+        CrdtFieldKind::Count => {
+            doc.get_counter("v")
+                .increment((phase + 1) as f64)
+                .expect("increment counter");
+        }
+        CrdtFieldKind::Set => {
+            let key = format!("member-{phase}");
+            doc.get_map("v")
+                .insert(&key, true)
+                .expect("write set member");
+        }
+        CrdtFieldKind::Loro => {
+            let key = format!("field-{phase}");
+            doc.get_map("root")
+                .insert(&key, phase as i64)
+                .expect("write Loro map");
+        }
+    }
+}
+
+fn next_update(doc: &LoroDoc, kind: CrdtFieldKind, phase: usize) -> Vec<u8> {
+    let base = doc.oplog_vv();
+    apply_phase(doc, kind, phase);
+    doc.commit();
+    doc.export(ExportMode::updates(&base))
+        .expect("export causal update")
+}
+
+#[cfg(feature = "testkit")]
+#[derive(Debug, PartialEq)]
+struct LocalCommitObservation {
+    kind: CrdtFieldKind,
+    effect_count: usize,
+    value: serde_json::Value,
+    durable_row_omits_value: bool,
+    repository_effect_count: usize,
+    outbox_payload_matches: bool,
+    restarted_value: serde_json::Value,
+}
+
+#[cfg(feature = "testkit")]
+fn local_commit_observation(kind: CrdtFieldKind, sequence: u64) -> LocalCommitObservation {
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_local_commit_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, kind);
+    let committed = store
+        .commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "issues".to_owned(),
+                    id: "row-1".to_owned(),
+                    data: document_input(kind).to_owned(),
+                    cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
+                    creation_time: 1.0,
+                }],
+                crdt_ops: vec![CrdtOp {
+                    row: RowKey {
+                        table: "issues".to_owned(),
+                        document_id: "row-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    operation: document_operation(kind),
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("commit local CRDT effect");
+    let materialized = document_body(&store, "read materialized row");
+    let durable_row_omits_value = serde_json::from_str::<serde_json::Value>(
+        &store
+            .doc_data_read("issues", "row-1")
+            .expect("read durable row")
+            .expect("inserted durable row"),
+    )
+    .expect("durable JSON")
+    .get("body")
+    .is_none();
+    let repository_effect_count = store
+        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .expect("read immutable effect")
+        .len();
+    let effect = committed.crdt_ops.first().expect("one CRDT effect");
+    store
+        .remote_push_envelope_write(
+            "local",
+            committed.commit_seq,
+            &serde_json::json!({
+                "mutationId": "local",
+                "commitSeq": committed.commit_seq,
+                "crdt": [{
+                    "effectId": effect.effect_id,
+                    "peerId": effect.peer_id,
+                    "table": effect.table,
+                    "rowId": effect.row_id,
+                    "field": effect.field,
+                    "kind": effect.kind.as_wire(),
+                    "hash": effect.hash,
+                    "intent": effect.intent,
+                }],
+            })
+            .to_string(),
+            1,
+        )
+        .expect("queue effect reference");
+    let outbox_payload_matches = store
+        .remote_push_envelope_read(1)
+        .expect("hydrate effect reference")
+        .first()
+        .and_then(|envelope| serde_json::from_str::<serde_json::Value>(envelope).ok())
+        .and_then(|envelope| {
+            envelope["crdt"][0]["payload"]["$bytes"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .is_some_and(|payload| {
+            base64::decode(payload).ok().as_deref() == Some(effect.payload.as_slice())
+        });
+    drop(store);
+    let restarted = document_body(&document_store(&path, kind), "read restarted row");
+    LocalCommitObservation {
+        kind,
+        effect_count: committed.crdt_ops.len(),
+        value: materialized,
+        durable_row_omits_value,
+        repository_effect_count,
+        outbox_payload_matches,
+        restarted_value: restarted,
+    }
+}
+
+#[cfg(feature = "testkit")]
+fn document_body(store: &EmbeddedStore, context: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(
+        &store
+            .doc_read("issues", "row-1")
+            .expect(context)
+            .expect(context),
+    )
+    .expect(context)["body"]
+        .clone()
+}
+
+#[cfg(feature = "testkit")]
+fn queue_crdt_reference(
+    store: &EmbeddedStore,
+    mutation_id: &str,
+    commit_seq: i64,
+    effect: &CrdtWireOp,
+) {
+    store
+        .remote_push_envelope_write(
+            mutation_id,
+            commit_seq,
+            &serde_json::json!({
+                "mutationId": mutation_id,
+                "commitSeq": commit_seq,
+                "crdt": [{
+                    "effectId": effect.effect_id,
+                    "peerId": effect.peer_id,
+                    "table": effect.table,
+                    "rowId": effect.row_id,
+                    "field": effect.field,
+                    "kind": effect.kind.as_wire(),
+                    "hash": effect.hash,
+                    "intent": effect.intent,
+                }],
+            })
+            .to_string(),
+            2,
+        )
+        .expect("write queue reference");
+}
+
+#[cfg(feature = "testkit")]
+#[test]
+fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
+    let sequence = NEXT_PATH.fetch_add(4, Ordering::Relaxed);
+    let observed = [
+        CrdtFieldKind::Text,
+        CrdtFieldKind::Count,
+        CrdtFieldKind::Set,
+        CrdtFieldKind::Loro,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(offset, kind)| local_commit_observation(kind, sequence + offset as u64))
+    .collect::<Vec<_>>();
+    assert_eq!(
+        observed,
+        vec![
+            LocalCommitObservation {
+                kind: CrdtFieldKind::Text,
+                effect_count: 1,
+                value: serde_json::json!("local"),
+                durable_row_omits_value: true,
+                repository_effect_count: 1,
+                outbox_payload_matches: true,
+                restarted_value: serde_json::json!("local")
+            },
+            LocalCommitObservation {
+                kind: CrdtFieldKind::Count,
+                effect_count: 1,
+                value: serde_json::json!(3.0),
+                durable_row_omits_value: true,
+                repository_effect_count: 1,
+                outbox_payload_matches: true,
+                restarted_value: serde_json::json!(3.0)
+            },
+            LocalCommitObservation {
+                kind: CrdtFieldKind::Set,
+                effect_count: 1,
+                value: serde_json::json!(["member"]),
+                durable_row_omits_value: true,
+                repository_effect_count: 1,
+                outbox_payload_matches: true,
+                restarted_value: serde_json::json!(["member"])
+            },
+            LocalCommitObservation {
+                kind: CrdtFieldKind::Loro,
+                effect_count: 1,
+                value: serde_json::json!({ "root": { "title": "local" } }),
+                durable_row_omits_value: true,
+                repository_effect_count: 1,
+                outbox_payload_matches: true,
+                restarted_value: serde_json::json!({ "root": { "title": "local" } })
+            },
+        ]
+    );
+}
+
+#[cfg(feature = "testkit")]
+#[test]
+fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_exact_effect_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+    let first = store
+        .commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "issues".to_owned(),
+                    id: "row-1".to_owned(),
+                    data: document_input(CrdtFieldKind::Text).to_owned(),
+                    cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
+                    creation_time: 1.0,
+                }],
+                crdt_ops: vec![CrdtOp {
+                    row: RowKey {
+                        table: "issues".to_owned(),
+                        document_id: "row-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    operation: CrdtOperation::TextSplice {
+                        index: 0,
+                        delete: 0,
+                        insert: "a".to_owned(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("commit first effect");
+    let second = store
+        .commit(
+            WriteBatch {
+                crdt_ops: vec![CrdtOp {
+                    row: RowKey {
+                        table: "issues".to_owned(),
+                        document_id: "row-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    operation: CrdtOperation::TextSplice {
+                        index: 1,
+                        delete: 0,
+                        insert: "b".to_owned(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("commit second effect");
+    let effects = [
+        (
+            first.commit_seq,
+            first.crdt_ops.first().expect("first effect"),
+        ),
+        (
+            second.commit_seq,
+            second.crdt_ops.first().expect("second effect"),
+        ),
+    ];
+    for (index, (commit_seq, effect)) in effects.iter().enumerate() {
+        queue_crdt_reference(&store, &format!("effect-{index}"), *commit_seq, effect);
+    }
+    let hydrated = store
+        .remote_push_envelope_read(2)
+        .expect("hydrate exact references");
+    assert_eq!(hydrated.len(), 2);
+    for ((_, effect), envelope) in effects.iter().zip(hydrated) {
+        let value: serde_json::Value = serde_json::from_str(&envelope).expect("decode envelope");
+        let payload = value["crdt"][0]["payload"]["$bytes"]
+            .as_str()
+            .expect("payload bytes");
+        assert_eq!(
+            base64::decode(payload).expect("decode bytes"),
+            effect.payload
+        );
+    }
+    drop(store);
+    let reopened = document_store(&path, CrdtFieldKind::Text);
+    assert_eq!(
+        document_body(&reopened, "read restarted row"),
+        serde_json::json!("ab")
+    );
+    assert_eq!(
+        reopened
+            .remote_push_envelope_read(2)
+            .expect("rehydrate after restart")
+            .len(),
+        2
+    );
+}
+
+#[cfg(feature = "testkit")]
+#[test]
+fn queued_effect_references_reject_mismatched_metadata() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let observation = local_commit_observation(CrdtFieldKind::Text, sequence);
+    assert!(observation.outbox_payload_matches);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_local_commit_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+    let effect = store
+        .crdt_effect_page_read("issues", "row-1", "body", 1)
+        .expect("read effect")
+        .pop()
+        .expect("one effect");
+    store
+        .remote_push_envelope_write(
+            "wrong-hash",
+            effect.created_time,
+            &serde_json::json!({
+                "mutationId": "wrong-hash",
+                "commitSeq": effect.created_time,
+                "crdt": [{
+                    "effectId": effect.effect_id,
+                    "peerId": effect.peer_id,
+                    "table": effect.table,
+                    "rowId": effect.row_id,
+                    "field": effect.field,
+                    "kind": effect.kind.as_wire(),
+                    "hash": "0".repeat(64),
+                    "intent": effect.intent,
+                }],
+            })
+            .to_string(),
+            2,
+        )
+        .expect("write malformed queue reference");
+    assert!(matches!(
+        store.remote_push_envelope_read(4),
+        Err(StorageError::Unsatisfiable(_))
+    ));
+}
+
+#[cfg(feature = "testkit")]
+#[test]
+fn queued_effect_references_reject_embedded_payloads() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let observation = local_commit_observation(CrdtFieldKind::Text, sequence);
+    assert!(observation.outbox_payload_matches);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_local_commit_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+    let effect = store
+        .crdt_effect_page_read("issues", "row-1", "body", 1)
+        .expect("read effect")
+        .pop()
+        .expect("one effect");
+    store
+        .remote_push_envelope_write(
+            "embedded-bytes",
+            effect.created_time,
+            &serde_json::json!({
+                "mutationId": "embedded-bytes",
+                "commitSeq": effect.created_time,
+                "crdt": [{
+                    "effectId": effect.effect_id,
+                    "peerId": effect.peer_id,
+                    "table": effect.table,
+                    "rowId": effect.row_id,
+                    "field": effect.field,
+                    "kind": effect.kind.as_wire(),
+                    "hash": effect.hash,
+                    "intent": effect.intent,
+                    "payload": { "$bytes": "" },
+                }],
+            })
+            .to_string(),
+            2,
+        )
+        .expect("write malformed queue reference");
+    assert!(matches!(
+        store.remote_push_envelope_read(4),
+        Err(StorageError::Unsatisfiable(_))
+    ));
+}
+
+#[cfg(feature = "testkit")]
+#[test]
+fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_references() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_candidate_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+    let committed = store
+        .commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "issues".to_owned(),
+                    id: "row-1".to_owned(),
+                    data: document_input(CrdtFieldKind::Text).to_owned(),
+                    cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
+                    creation_time: 1.0,
+                }],
+                crdt_ops: vec![CrdtOp {
+                    row: RowKey {
+                        table: "issues".to_owned(),
+                        document_id: "row-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    operation: CrdtOperation::TextSplice {
+                        index: 0,
+                        delete: 0,
+                        insert: "queued".to_owned(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("commit pending effect");
+    let effect = committed.crdt_ops.first().expect("one pending effect");
+    queue_crdt_reference(&store, "candidate-effect", committed.commit_seq, effect);
+    let target = StoreSchema {
+        hash: "2".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "issues".to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: vec![ColumnDef {
+                name: "title".to_owned(),
+                field: None,
+            }],
+            crdt_fields: vec![CrdtFieldDef {
+                field: "body".to_owned(),
+                kind: CrdtFieldKind::Text,
+            }],
+            local_fields: Vec::new(),
+            indexes: Vec::new(),
+        }],
+    };
+    let candidate = store.migration_begin(&target).expect("copy candidate");
+    store
+        .migration_bind_prepare(&target, candidate.candidate_generation)
+        .expect("bind candidate");
+    while !store
+        .migration_materialize_step(candidate.candidate_generation)
+        .expect("materialize candidate")
+        .done
+    {}
+    let copied = store
+        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .expect("read copied effect");
+    assert_eq!(copied.len(), 1);
+    assert_eq!(copied[0].effect_id, effect.effect_id);
+    assert_eq!(copied[0].hash, effect.hash);
+    assert_eq!(copied[0].payload, effect.payload);
+    let hydrated = store
+        .remote_push_envelope_read(1)
+        .expect("hydrate copied queue reference");
+    assert_eq!(hydrated.len(), 1);
+    let payload = serde_json::from_str::<serde_json::Value>(&hydrated[0])
+        .expect("decode queue envelope")["crdt"][0]["payload"]["$bytes"]
+        .as_str()
+        .expect("copied payload")
+        .to_owned();
+    assert_eq!(
+        base64::decode(payload).expect("decode payload"),
+        effect.payload
+    );
+    store.migration_unbind().expect("unbind candidate");
+}
+
+#[test]
+fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
+    let store = store();
+    let doc = LoroDoc::new();
+    let bytes = next_update(&doc, CrdtFieldKind::Text, 0);
+    let initial_checkpoint = checkpoint(
+        CrdtFieldKind::Text,
+        doc.export(ExportMode::snapshot()).expect("export snapshot"),
+        "applied:1",
+    );
+    store
+        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .expect("install empty manifest");
+    store
+        .crdt_checkpoint_write(&initial_checkpoint)
+        .expect("install checkpoint after empty manifest");
+    store
+        .crdt_checkpoint_write(&initial_checkpoint)
+        .expect("idempotent checkpoint install");
+    assert!(!bytes.is_empty());
+
+    let reference = CrdtCheckpointRef {
+        hash: initial_checkpoint.hash.clone(),
+        through_cursor: initial_checkpoint.through_cursor.clone(),
+    };
+    store
+        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 2, Some(reference)))
+        .expect("advance manifest to checkpoint reference");
+    assert_eq!(
+        store
+            .crdt_manifest_read("issues", "row-1", "body")
+            .expect("read manifest"),
+        Some(manifest(
+            CrdtFieldKind::Text,
+            2,
+            Some(CrdtCheckpointRef {
+                hash: initial_checkpoint.hash.clone(),
+                through_cursor: initial_checkpoint.through_cursor.clone(),
+            })
+        ))
+    );
+    assert_eq!(
+        store
+            .crdt_checkpoint_read("issues", "row-1", "body", 0)
+            .expect("read checkpoint"),
+        Some(initial_checkpoint.clone())
+    );
+
+    let different_doc = LoroDoc::new();
+    let _ = next_update(&different_doc, CrdtFieldKind::Text, 1);
+    let replacement = checkpoint(
+        CrdtFieldKind::Text,
+        different_doc
+            .export(ExportMode::snapshot())
+            .expect("export replacement snapshot"),
+        "applied:1",
+    );
+    assert!(matches!(
+        store.crdt_checkpoint_write(&replacement),
+        Err(StorageError::Unsatisfiable(_))
+    ));
+}
+
+#[test]
+fn manifest_effect_pages_round_trip_and_reject_corruption() {
+    let store = store();
+    store
+        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .expect("write manifest");
+    let first = effect(
+        "effect-a",
+        CrdtFieldKind::Text,
+        vec![1],
+        CrdtEffectStatus::Pending,
+        None,
+        1,
+    );
+    let second = effect(
+        "effect-b",
+        CrdtFieldKind::Text,
+        vec![2],
+        CrdtEffectStatus::Pending,
+        None,
+        2,
+    );
+    store
+        .crdt_effect_append(&first)
+        .expect("append first effect");
+    assert!(store.crdt_effect_append(&first).is_err());
+    store
+        .crdt_effect_append(&second)
+        .expect("append second effect");
+    let first_page = store
+        .crdt_effect_page_read_after("issues", "row-1", "body", 0, None, 1)
+        .expect("read first page");
+    assert_eq!(first_page.entries, vec![first]);
+    assert!(!first_page.is_done);
+    let second_page = store
+        .crdt_effect_page_read_after("issues", "row-1", "body", 0, first_page.cursor.as_ref(), 1)
+        .expect("read second page");
+    assert_eq!(second_page.entries, vec![second]);
+    assert!(second_page.is_done);
+    assert_eq!(second_page.cursor, None);
+
+    let corrupt = CrdtEffectRecord {
+        hash: "f".repeat(64),
+        ..effect(
+            "effect-corrupt",
+            CrdtFieldKind::Text,
+            vec![3],
+            CrdtEffectStatus::Pending,
+            None,
+            3,
+        )
+    };
+    assert!(matches!(
+        store.crdt_effect_append(&corrupt),
+        Err(StorageError::Unsatisfiable(_))
+    ));
+    assert!(matches!(
+        store.crdt_effect_append(&effect(
+            "effect-bad-cursor",
+            CrdtFieldKind::Text,
+            vec![4],
+            CrdtEffectStatus::Pending,
+            Some("applied:4"),
+            4,
+        )),
+        Err(StorageError::Unsatisfiable(_))
+    ));
+}
+
+#[test]
+fn imported_applied_effects_omit_outbound_metadata() {
+    let store = store();
+    store
+        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .expect("write manifest");
+    let imported = CrdtEffectRecord {
+        peer_id: None,
+        intent: None,
+        ..effect(
+            "effect-imported",
+            CrdtFieldKind::Text,
+            vec![1],
+            CrdtEffectStatus::Applied,
+            Some("applied:1"),
+            1,
+        )
+    };
+    store
+        .crdt_effect_append(&imported)
+        .expect("append imported effect without local metadata");
+    assert_eq!(
+        store
+            .crdt_effect_page_read("issues", "row-1", "body", 8)
+            .expect("read imported effect"),
+        vec![imported]
+    );
+
+    let pending_without_outbound_metadata = CrdtEffectRecord {
+        peer_id: None,
+        intent: None,
+        ..effect(
+            "effect-invalid-pending",
+            CrdtFieldKind::Text,
+            vec![2],
+            CrdtEffectStatus::Pending,
+            None,
+            2,
+        )
+    };
+    assert!(matches!(
+        store.crdt_effect_append(&pending_without_outbound_metadata),
+        Err(StorageError::Unsatisfiable(_))
+    ));
+
+    let applied_with_partial_metadata = CrdtEffectRecord {
+        peer_id: Some("7".to_owned()),
+        intent: None,
+        ..effect(
+            "effect-invalid-applied",
+            CrdtFieldKind::Text,
+            vec![3],
+            CrdtEffectStatus::Applied,
+            Some("applied:2"),
+            3,
+        )
+    };
+    assert!(matches!(
+        store.crdt_effect_append(&applied_with_partial_metadata),
+        Err(StorageError::Unsatisfiable(_))
+    ));
+}
+
+#[test]
+fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
+    for kind in [
+        CrdtFieldKind::Text,
+        CrdtFieldKind::Count,
+        CrdtFieldKind::Set,
+        CrdtFieldKind::Loro,
+    ] {
+        let store = store();
+        let doc = LoroDoc::new();
+        let covered = next_update(&doc, kind, 0);
+        let checkpoint = checkpoint(
+            kind,
+            doc.export(ExportMode::snapshot()).expect("export snapshot"),
+            "applied:1",
+        );
+        store
+            .crdt_checkpoint_write(&checkpoint)
+            .expect("write checkpoint");
+        store
+            .crdt_manifest_write(&manifest(
+                kind,
+                1,
+                Some(CrdtCheckpointRef {
+                    hash: checkpoint.hash.clone(),
+                    through_cursor: checkpoint.through_cursor.clone(),
+                }),
+            ))
+            .expect("write manifest");
+
+        let second = next_update(&doc, kind, 1);
+        let third = next_update(&doc, kind, 2);
+        let pending = next_update(&doc, kind, 3);
+        // Arrival order intentionally differs from append order. The covered update is retained
+        // in the repository but must not be re-imported over the checkpoint.
+        for entry in [
+            effect(
+                "effect-third",
+                kind,
+                third,
+                CrdtEffectStatus::Applied,
+                Some("applied:3"),
+                10,
+            ),
+            effect(
+                "effect-second",
+                kind,
+                second,
+                CrdtEffectStatus::Applied,
+                Some("applied:2"),
+                20,
+            ),
+            effect(
+                "effect-covered",
+                kind,
+                covered,
+                CrdtEffectStatus::Applied,
+                Some("applied:1"),
+                30,
+            ),
+            effect(
+                "effect-pending",
+                kind,
+                pending,
+                CrdtEffectStatus::Pending,
+                None,
+                1,
+            ),
+        ] {
+            store.crdt_effect_append(&entry).expect("append effect");
+        }
+        let hydrated = store
+            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .expect("hydrate repository field")
+            .expect("manifest exists");
+        assert_eq!(
+            hydrated.get_deep_value(),
+            doc.get_deep_value(),
+            "kind {kind:?}"
+        );
+    }
+}
+
+fn initializer(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
+    let value = match kind {
+        CrdtFieldKind::Text => serde_json::json!("base"),
+        CrdtFieldKind::Count => serde_json::json!(1),
+        CrdtFieldKind::Set => serde_json::json!(["base"]),
+        CrdtFieldKind::Loro => serde_json::json!({ "base": true }),
+    };
+    CrdtRepositoryIntentKind::Initializer { value }
+}
+
+fn operation(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
+    let operation = match kind {
+        CrdtFieldKind::Text => CrdtOperation::TextSplice {
+            index: 4,
+            delete: 0,
+            insert: "-next".to_owned(),
+        },
+        CrdtFieldKind::Count => CrdtOperation::CountAdd { delta: 2.0 },
+        CrdtFieldKind::Set => CrdtOperation::SetAdd {
+            value_json: "\"next\"".to_owned(),
+        },
+        CrdtFieldKind::Loro => {
+            let authored = LoroDoc::new();
+            let base = authored.oplog_vv();
+            authored
+                .get_map("root")
+                .insert("next", true)
+                .expect("write authored Loro value");
+            authored.commit();
+            CrdtOperation::LoroApply {
+                update: authored
+                    .export(ExportMode::updates(&base))
+                    .expect("export authored Loro update"),
+            }
+        }
+    };
+    CrdtRepositoryIntentKind::Operation(operation)
+}
+
+#[test]
+fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
+    for kind in [
+        CrdtFieldKind::Text,
+        CrdtFieldKind::Count,
+        CrdtFieldKind::Set,
+        CrdtFieldKind::Loro,
+    ] {
+        let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "convex_embedded_crdt_repository_restart_{}_{}.db",
+            std::process::id(),
+            sequence
+        ));
+        let store = store_at(&path);
+        let first = store
+            .crdt_repository_intent_apply(&repository_intent(
+                "initialize",
+                kind,
+                initializer(kind),
+                1,
+            ))
+            .expect("apply initializer");
+        let second = store
+            .crdt_repository_intent_apply(&repository_intent("next", kind, operation(kind), 2))
+            .expect("apply sequential operation");
+        assert_eq!(first.epoch, 0);
+        assert_eq!(second.epoch, 0);
+        let before_restart = store
+            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .expect("hydrate sequential repository")
+            .expect("repository document exists")
+            .get_deep_value();
+        assert_eq!(
+            store
+                .crdt_manifest_read("issues", "row-1", "body")
+                .expect("read manifest")
+                .expect("manifest exists")
+                .version,
+            3
+        );
+        drop(store);
+
+        let reopened = store_at(&path);
+        assert_eq!(
+            reopened
+                .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+                .expect("hydrate after restart")
+                .expect("repository document exists")
+                .get_deep_value(),
+            before_restart,
+            "kind {kind:?}"
+        );
+    }
+}
+
+#[test]
+fn repository_intent_failures_roll_back_effect_and_manifest() {
+    let store = store();
+    store
+        .crdt_repository_intent_apply(&repository_intent(
+            "once",
+            CrdtFieldKind::Text,
+            initializer(CrdtFieldKind::Text),
+            1,
+        ))
+        .expect("apply initializer");
+    let manifest = store
+        .crdt_manifest_read("issues", "row-1", "body")
+        .expect("read manifest")
+        .expect("manifest exists");
+    assert!(
+        store
+            .crdt_repository_intent_apply(&repository_intent(
+                "once",
+                CrdtFieldKind::Text,
+                operation(CrdtFieldKind::Text),
+                2,
+            ))
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .crdt_manifest_read("issues", "row-1", "body")
+            .expect("read manifest after duplicate"),
+        Some(manifest.clone())
+    );
+
+    let mut overflow = manifest;
+    overflow.version = i64::MAX;
+    store
+        .crdt_manifest_write(&overflow)
+        .expect("install overflowing manifest version");
+    assert!(
+        store
+            .crdt_repository_intent_apply(&repository_intent(
+                "overflow",
+                CrdtFieldKind::Text,
+                operation(CrdtFieldKind::Text),
+                3,
+            ))
+            .is_err()
+    );
+    let page = store
+        .crdt_effect_page_read_after("issues", "row-1", "body", 0, None, 8)
+        .expect("read effects after failed transaction");
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(
+        store
+            .crdt_manifest_read("issues", "row-1", "body")
+            .expect("read manifest after overflow")
+            .expect("manifest exists")
+            .version,
+        i64::MAX
+    );
+}
+
+#[test]
+fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
+    let store = store();
+    store
+        .crdt_repository_intent_apply(&repository_intent(
+            "initialize",
+            CrdtFieldKind::Text,
+            initializer(CrdtFieldKind::Text),
+            1,
+        ))
+        .expect("apply initializer");
+    let initial = store
+        .crdt_manifest_read("issues", "row-1", "body")
+        .expect("read initial manifest")
+        .expect("manifest exists");
+    let initial_bytes = initial.frontier.len()
+        + initial.accepted_frontier.len()
+        + initial.accepted_cursor.as_ref().map_or(0, String::len)
+        + initial.checkpoint.as_ref().map_or(0, |reference| {
+            reference.hash.len() + reference.through_cursor.as_ref().map_or(0, String::len)
+        });
+    let started = Instant::now();
+    for index in 0..10_000 {
+        store
+            .crdt_repository_intent_apply(&repository_intent(
+                &format!("edit-{index}"),
+                CrdtFieldKind::Text,
+                CrdtRepositoryIntentKind::Operation(CrdtOperation::TextSplice {
+                    index: 4 + i64::from(index),
+                    delete: 0,
+                    insert: "x".to_owned(),
+                }),
+                i64::from(index) + 2,
+            ))
+            .expect("apply warm edit");
+    }
+    let elapsed = started.elapsed();
+    let final_manifest = store
+        .crdt_manifest_read("issues", "row-1", "body")
+        .expect("read final manifest")
+        .expect("manifest exists");
+    let final_bytes = final_manifest.frontier.len()
+        + final_manifest.accepted_frontier.len()
+        + final_manifest
+            .accepted_cursor
+            .as_ref()
+            .map_or(0, String::len)
+        + final_manifest.checkpoint.as_ref().map_or(0, |reference| {
+            reference.hash.len() + reference.through_cursor.as_ref().map_or(0, String::len)
+        });
+    let mut count = 0usize;
+    let mut payload_bytes = 0usize;
+    let mut cursor = None;
+    loop {
+        let page = store
+            .crdt_effect_page_read_after("issues", "row-1", "body", 0, cursor.as_ref(), 256)
+            .expect("read effect page");
+        payload_bytes += page
+            .entries
+            .iter()
+            .map(|effect| effect.payload.len())
+            .sum::<usize>();
+        count += page.entries.len();
+        if page.is_done {
+            break;
+        }
+        cursor = page.cursor;
+    }
+    eprintln!(
+        "REPOSITORY_WARM_EDITS edits=10000 elapsed_ms={} effect_rows={} effect_bytes={} bytes_per_edit={:.2}",
+        elapsed.as_millis(),
+        count,
+        payload_bytes,
+        payload_bytes as f64 / 10_000.0
+    );
+    assert_eq!(count, 10_001);
+    assert!(payload_bytes > 10_000);
+    assert!(final_bytes <= initial_bytes + 16);
+    assert_eq!(final_manifest.version, 10_002);
+}

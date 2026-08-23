@@ -105,6 +105,11 @@ export class BrowserLifecycleRunner implements Runner {
     },
   };
 
+  readonly loro = {
+    read: async (table: string, id: string, field: string): Promise<ArrayBuffer | undefined> =>
+      await (await this.current()).loro.read(table, id, field),
+  };
+
   async route(
     ref: FunctionReference,
     args: Record<string, unknown>,

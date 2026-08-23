@@ -3,7 +3,12 @@ import { v } from "convex/values";
 import fc from "fast-check";
 import { describe, expect, test } from "vite-plus/test";
 
-import { analyzeEmbeddedSchema, toRuntimeStoreSchema, toStoreSchema } from "../../src/schema";
+import {
+  analyzeEmbeddedSchema,
+  projectWireDoc,
+  toRuntimeStoreSchema,
+  toStoreSchema,
+} from "../../src/schema";
 import { e } from "../../src/values";
 
 describe("Convex schema storage conversion", () => {
@@ -103,19 +108,6 @@ describe("Convex schema storage conversion", () => {
     expect(toRuntimeStoreSchema(strings).hash).toBe(runtime.hash);
   });
 
-  test("keeps hosted component maintenance indexes out of browser storage", () => {
-    const schema = defineSchema({ documents: defineTable({ value: v.string() }) });
-    const checkpoints = toRuntimeStoreSchema(schema).tables.find(
-      (table) => table.name === "__e_crdtCheckpoints",
-    );
-
-    expect(checkpoints).toBeDefined();
-    expect(checkpoints?.indexes.map((index) => index.name)).not.toContain(
-      "by_field_epoch_state_retain_seq",
-    );
-    expect(checkpoints?.columns.map((column) => column.name)).not.toContain("idx_retain_until");
-  });
-
   test("keeps locally executed component revision indexes in browser storage", () => {
     const schema = defineSchema({ documents: defineTable({ value: v.string() }) });
     const revisions = toRuntimeStoreSchema(schema).tables.find(
@@ -213,7 +205,8 @@ describe("Convex schema storage conversion", () => {
       }),
     });
 
-    expect(toStoreSchema(schema).tables[0]).toMatchObject({
+    const analysis = analyzeEmbeddedSchema(schema);
+    expect(analysis.storeSchema.tables[0]).toMatchObject({
       crdtFields: [
         { field: "body", kind: "text" },
         { field: "stats.votes", kind: "count" },
@@ -235,6 +228,32 @@ describe("Convex schema storage conversion", () => {
         },
       },
     });
+    const logical = {
+      body: "causal only",
+      stats: { votes: 3 },
+      tags: ["one"],
+      title: "plain",
+    };
+    expect(projectWireDoc(analysis.placements, "docs", logical)).toEqual({
+      stats: {},
+      title: "plain",
+    });
+    expect(logical).toEqual({
+      body: "causal only",
+      stats: { votes: 3 },
+      tags: ["one"],
+      title: "plain",
+    });
+  });
+
+  test("rejects an index over a nested collaborative path", () => {
+    const schema = defineSchema({
+      docs: defineTable({ stats: v.object({ votes: e.count() }) }).index("by_votes", [
+        "stats.votes",
+      ]),
+    });
+
+    expect(() => toStoreSchema(schema)).toThrow("index an explicit derived field instead");
   });
 
   test("extracts hosted storage id paths from exported schema JSON", () => {

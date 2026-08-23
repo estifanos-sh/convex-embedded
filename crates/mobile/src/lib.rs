@@ -20,7 +20,7 @@ pub use ffi::{
 use std::collections::BTreeMap;
 
 use storage::{
-    CommitResult, CrdtSnapshot, DirtyHeadDebug, FileMetadata, IdMapping, MutationRecord,
+    CommitResult, CrdtMaterialization, DirtyHeadDebug, FileMetadata, IdMapping, MutationRecord,
     MutationStatus, PendingUpload, ResultEntry, RowChange, RowHead, ScheduledJob,
 };
 use thiserror::Error;
@@ -331,22 +331,57 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             let value = host.run(move |store| store.doc_version_read(&table, &id))?;
             Response::value(&value)
         }
-        "crdtHeadRead" => {
-            let (table, id, field): (String, String, String) = wire::payload(request)?;
-            let value = host.run(move |store| store.crdt_head_read(&table, &id, &field))?;
-            Response::value(&value)
+        "crdtManifestRead" => {
+            let (value,): (model::CrdtFieldRequest,) = wire::payload(request)?;
+            let manifest = host.run(move |store| {
+                store.crdt_manifest_read(&value.table, &value.row_id, &value.field)
+            })?;
+            manifest_response(manifest)
         }
-        "crdtSnapshotRead" => {
-            let (table, id, ops): (String, String, Option<Vec<model::CrdtOp>>) =
+        "crdtCheckpointRead" => {
+            let (value,): (model::CrdtCheckpointRequest,) = wire::payload(request)?;
+            let checkpoint = host.run(move |store| {
+                store.crdt_checkpoint_read(&value.table, &value.row_id, &value.field, value.epoch)
+            })?;
+            checkpoint_response(checkpoint)
+        }
+        "crdtEffectRead" => {
+            let (value,): (model::CrdtEffectRequest,) = wire::payload(request)?;
+            let effect = host.run(move |store| {
+                store.crdt_effect_read(&value.table, &value.row_id, &value.field, &value.effect_id)
+            })?;
+            effect_response(effect)
+        }
+        "crdtEffectPageRead" => {
+            let (value,): (model::CrdtEffectPageRequest,) = wire::payload(request)?;
+            let cursor = value.cursor.map(|cursor| storage::CrdtEffectCursor {
+                created_time: cursor.created_time,
+                effect_id: cursor.effect_id,
+                cursor: cursor.cursor,
+            });
+            let page = host.run(move |store| {
+                store.crdt_effect_page_read_after(
+                    &value.table,
+                    &value.row_id,
+                    &value.field,
+                    value.epoch,
+                    cursor.as_ref(),
+                    value.limit,
+                )
+            })?;
+            effect_page_response(page)
+        }
+        "crdtMaterializeRead" => {
+            let (table, row_id, ops): (String, String, Option<Vec<model::CrdtOp>>) =
                 wire::payload(request)?;
             let ops = ops
                 .unwrap_or_default()
                 .into_iter()
                 .map(convert::crdt_op)
                 .collect::<BridgeResult<Vec<_>>>()?;
-            let snapshots =
-                host.run(move |store| store.crdt_snapshot_read_with_ops(&table, &id, &ops))?;
-            snapshot_response(snapshots)
+            let values =
+                host.run(move |store| store.crdt_materialize_read(&table, &row_id, &ops))?;
+            materialization_response(values)
         }
         "docPageRead" | "keyPageRead" => {
             let (spec,): (model::ReadSpec,) = wire::payload(request)?;
@@ -614,11 +649,15 @@ fn commit_result(value: CommitResult, include_changes: bool) -> serde_json::Valu
         "commitSeq": value.commit_seq,
         "commitTs": value.commit_ts.map(|timestamp| timestamp.to_string()),
         "crdtOps": value.crdt_ops.into_iter().map(|op| serde_json::json!({
+            "effectId": op.effect_id,
+            "peerId": op.peer_id,
             "table": op.table,
-            "id": op.id,
+            "rowId": op.row_id,
             "field": op.field,
             "kind": op.kind.as_wire(),
-            "update": base64::encode(op.update),
+            "payload": base64::encode(op.payload),
+            "hash": op.hash,
+            "intent": op.intent,
         })).collect::<Vec<_>>(),
     })
 }
@@ -627,7 +666,7 @@ fn row_change(value: &RowChange) -> serde_json::Value {
     serde_json::json!({"op": value.op.as_str(), "table": value.table, "id": value.id, "row": value.row})
 }
 
-fn snapshot_response(values: Vec<CrdtSnapshot>) -> BridgeResult<Response> {
+fn materialization_response(values: Vec<CrdtMaterialization>) -> BridgeResult<Response> {
     let mut buffers = Vec::with_capacity(values.len());
     let json = values
         .into_iter()
@@ -637,14 +676,106 @@ fn snapshot_response(values: Vec<CrdtSnapshot>) -> BridgeResult<Response> {
             serde_json::json!({
                 "field": value.field,
                 "kind": value.kind.as_wire(),
-                "headSeq": value.head_seq,
-                "projectionHash": value.projection_hash,
                 "bytes": {"$buffer": index},
                 "hash": value.hash,
             })
         })
         .collect::<Vec<_>>();
     Response::with_buffers(&json, buffers)
+}
+
+fn manifest_response(value: Option<storage::CrdtFieldManifest>) -> BridgeResult<Response> {
+    let Some(value) = value else {
+        return Response::value(&Option::<serde_json::Value>::None);
+    };
+    let json = serde_json::json!({
+        "table": value.table,
+        "rowId": value.row_id,
+        "field": value.field,
+        "kind": value.kind.as_wire(),
+        "epoch": value.epoch,
+        "version": value.version,
+        "frontier": {"$buffer": 0},
+        "acceptedFrontier": {"$buffer": 1},
+        "acceptedCursor": value.accepted_cursor,
+        "checkpoint": value.checkpoint.map(|checkpoint| serde_json::json!({
+            "hash": checkpoint.hash,
+            "throughCursor": checkpoint.through_cursor,
+        })),
+    });
+    Response::with_buffers(&json, vec![value.frontier, value.accepted_frontier])
+}
+
+fn checkpoint_response(value: Option<storage::CrdtCheckpoint>) -> BridgeResult<Response> {
+    let Some(value) = value else {
+        return Response::value(&Option::<serde_json::Value>::None);
+    };
+    Response::with_buffers(
+        &serde_json::json!({
+            "table": value.table,
+            "rowId": value.row_id,
+            "field": value.field,
+            "kind": value.kind.as_wire(),
+            "epoch": value.epoch,
+            "hash": value.hash,
+            "throughCursor": value.through_cursor,
+            "createdTime": value.created_time,
+            "bytes": {"$buffer": 0},
+        }),
+        vec![value.bytes],
+    )
+}
+
+fn effect_json(value: &storage::CrdtEffectRecord, buffer: usize) -> serde_json::Value {
+    serde_json::json!({
+        "effectId": value.effect_id,
+        "peerId": value.peer_id,
+        "table": value.table,
+        "rowId": value.row_id,
+        "field": value.field,
+        "kind": value.kind.as_wire(),
+        "epoch": value.epoch,
+        "hash": value.hash,
+        "intent": value.intent,
+        "status": value.status.as_wire(),
+        "cursor": value.append_cursor,
+        "createdTime": value.created_time,
+        "bytes": {"$buffer": buffer},
+    })
+}
+
+fn effect_response(value: Option<storage::CrdtEffectRecord>) -> BridgeResult<Response> {
+    let Some(value) = value else {
+        return Response::value(&Option::<serde_json::Value>::None);
+    };
+    let json = effect_json(&value, 0);
+    Response::with_buffers(&json, vec![value.payload])
+}
+
+fn effect_page_response(page: storage::CrdtEffectPage) -> BridgeResult<Response> {
+    let mut buffers = Vec::with_capacity(page.entries.len());
+    let entries = page
+        .entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, effect)| {
+            let json = effect_json(&effect, index);
+            buffers.push(effect.payload);
+            json
+        })
+        .collect::<Vec<_>>();
+    Response::with_buffers(
+        &serde_json::json!({
+            "entries": entries,
+            "cursor": page.cursor.map(|cursor| serde_json::json!({
+                "createdTime": cursor.created_time,
+                "effectId": cursor.effect_id,
+                "cursor": cursor.cursor,
+            })),
+            "isDone": page.is_done,
+        }),
+        buffers,
+    )
 }
 
 fn result_entry(value: model::ResultEntry) -> ResultEntry {
@@ -986,6 +1117,64 @@ mod tests {
         let complete = dispatch(&host, &policy(true)).unwrap();
         assert!(complete.ok);
         assert_eq!(complete.json, "true");
+        close_handle(handle).unwrap();
+    }
+
+    #[test]
+    fn manifest_bridge_returns_frontiers_as_buffers_and_rejects_unknown_fields() {
+        let path = storage::testkit::tmp_path("mobile-crdt-manifest.db");
+        let handle = open_path(path.to_string_lossy().into_owned(), None, None).unwrap();
+        let host = host::read(handle).unwrap();
+        host.run(|store| {
+            store.setup(&storage::StoreSchema {
+                hash: "0".repeat(64),
+                setup_hash: String::new(),
+                tables: vec![storage::TableDef {
+                    name: "documents".to_owned(),
+                    placement: storage::TablePlacement::Replicated,
+                    columns: vec![],
+                    crdt_fields: vec![storage::CrdtFieldDef {
+                        field: "body".to_owned(),
+                        kind: storage::CrdtFieldKind::Loro,
+                    }],
+                    local_fields: vec![],
+                    indexes: vec![],
+                }],
+            })
+        })
+        .unwrap();
+        host.run(|store| {
+            store.crdt_manifest_write(&storage::CrdtFieldManifest {
+                table: "documents".to_owned(),
+                row_id: "document-1".to_owned(),
+                field: "body".to_owned(),
+                kind: storage::CrdtFieldKind::Loro,
+                epoch: 2,
+                version: 1,
+                frontier: vec![1, 2],
+                accepted_frontier: vec![3, 4],
+                accepted_cursor: None,
+                checkpoint: None,
+            })
+        })
+        .unwrap();
+        let request = wire::Request {
+            operation: "crdtManifestRead".to_owned(),
+            json: r#"[{"table":"documents","rowId":"document-1","field":"body"}]"#.to_owned(),
+            buffers: vec![],
+        };
+
+        let response = dispatch(&host, &request).unwrap();
+
+        assert_eq!(response.buffers, vec![vec![1, 2], vec![3, 4]]);
+        assert!(response.json.contains(r#""frontier":{"$buffer":0}"#));
+        let unknown = wire::Request {
+            operation: "crdtManifestRead".to_owned(),
+            json: r#"[{"table":"documents","rowId":"document-1","field":"body","extra":true}]"#
+                .to_owned(),
+            buffers: vec![],
+        };
+        assert!(dispatch(&host, &unknown).is_err());
         close_handle(handle).unwrap();
     }
 

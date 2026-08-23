@@ -238,6 +238,7 @@ const leaderRequestHandlers = {
   [WorkerCommand.Init]: handleUnexpectedInit,
   [WorkerCommand.Upload]: handleUpload,
   [WorkerCommand.Devtools]: handleDevtools,
+  [WorkerCommand.LoroRead]: handleLoroRead,
   [WorkerCommand.Mutation]: handleMutation,
   [WorkerCommand.Action]: handleAction,
   [WorkerCommand.Query]: handleQuery,
@@ -519,6 +520,20 @@ async function handleQuery(
   const result = await leader.runtime.runner.runQuery(request.name, request.args, {
     auth: request.auth as never,
   });
+  client.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleLoroRead(
+  leader: LeaderState,
+  client: ClientState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.LoroRead }>,
+): Promise<void> {
+  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+  const loro = leader.runtime.runner.loro;
+  if (loro === undefined) {
+    throw new Error("This embedded runtime does not support structural Loro documents.");
+  }
+  const result = await loro.read(request.table, request.rowId, request.field);
   client.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 

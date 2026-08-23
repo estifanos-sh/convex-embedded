@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use convex::Value;
-use storage::{CrdtCheckpointRequest, CrdtFieldKind, RowChange, RowChangeOp, RuntimeWireIdentity};
+use storage::{CrdtFieldKind, RowChange, RowChangeOp, RuntimeWireIdentity};
 
-use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
+use crate::{ConvexArgs, RemoteError, RemoteResult, codec};
 
 /// One authoritative app-row change returned by the retained pull query.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,16 +35,14 @@ pub struct PullCrdt {
     pub field: String,
     pub kind: CrdtFieldKind,
     pub epoch: i64,
-    pub checkpoint: PullCheckpoint,
-    pub head_seq: i64,
-    pub projection_hash: String,
-    pub payload: Option<PullPayload>,
-    pub checkpoint_request: Option<CrdtCheckpointRequest>,
+    pub checkpoint: Option<PullCheckpoint>,
+    pub latest_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullPayload {
-    pub seq: i64,
+pub struct PullEffect {
+    pub effect_id: String,
+    pub cursor: String,
     pub bytes: Vec<u8>,
     pub hash: String,
 }
@@ -52,7 +50,8 @@ pub struct PullPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullCheckpoint {
     pub id: String,
-    pub seq: i64,
+    pub epoch: i64,
+    pub through_cursor: Option<String>,
     pub bytes: usize,
     pub hash: String,
 }
@@ -60,9 +59,8 @@ pub struct PullCheckpoint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointPage {
     pub checkpoint: PullCheckpoint,
-    pub head_seq: i64,
     pub chunks: Vec<CheckpointChunk>,
-    pub payloads: Vec<PullPayload>,
+    pub effects: Vec<PullEffect>,
     pub continue_cursor: Option<String>,
     pub is_done: bool,
 }
@@ -70,6 +68,19 @@ pub struct CheckpointPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckpointResult {
     Page(CheckpointPage),
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CausalPage {
+    pub effects: Vec<PullEffect>,
+    pub continue_cursor: Option<String>,
+    pub is_done: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CausalResult {
+    Page(CausalPage),
     Stale,
 }
 
@@ -178,7 +189,6 @@ pub fn checkpoint_args(
     field: &str,
     checkpoint_id: &str,
     epoch: i64,
-    head_seq: i64,
     cursor: Option<&str>,
 ) -> RemoteResult<ConvexArgs> {
     let request = BTreeMap::from([
@@ -194,7 +204,37 @@ pub fn checkpoint_args(
             Value::String(checkpoint_id.to_owned()),
         ),
         ("epoch".to_owned(), Value::Float64(epoch as f64)),
-        ("headSeq".to_owned(), Value::Float64(head_seq as f64)),
+        (
+            "cursor".to_owned(),
+            cursor.map_or(Value::Null, |value| Value::String(value.to_owned())),
+        ),
+    ]);
+    Ok(BTreeMap::from([(
+        "request".to_owned(),
+        Value::Object(request),
+    )]))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn causal_args(
+    runtime: &RuntimeWireIdentity,
+    pull_fn: &str,
+    pull_args: &serde_json::Value,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    epoch: i64,
+    cursor: Option<&str>,
+) -> RemoteResult<ConvexArgs> {
+    let request = BTreeMap::from([
+        ("kind".to_owned(), Value::String("causal".to_owned())),
+        ("functionName".to_owned(), Value::String(pull_fn.to_owned())),
+        ("args".to_owned(), json_to_convex(pull_args)?),
+        ("runtime".to_owned(), encode_runtime(runtime)),
+        ("table".to_owned(), Value::String(table.to_owned())),
+        ("rowId".to_owned(), Value::String(row_id.to_owned())),
+        ("field".to_owned(), Value::String(field.to_owned())),
+        ("epoch".to_owned(), Value::Float64(epoch as f64)),
         (
             "cursor".to_owned(),
             cursor.map_or(Value::Null, |value| Value::String(value.to_owned())),
@@ -435,64 +475,19 @@ fn decode_crdt(value: &Value) -> RemoteResult<Vec<PullCrdt>> {
         .get("epoch")
         .ok_or_else(|| RemoteError::Protocol("embedded:pull crdt missing epoch".to_owned()))
         .and_then(|value| codec::expect_integral_number(value, "epoch"))?;
-    let checkpoint = decode_checkpoint(fields.get("checkpoint"))?;
-    let checkpoint_seq = checkpoint.seq;
-    let head_seq = fields
-        .get("headSeq")
-        .ok_or_else(|| RemoteError::Protocol("embedded:pull crdt missing headSeq".to_owned()))
-        .and_then(|value| codec::expect_integral_number(value, "headSeq"))?;
-    let projection_hash = string("projectionHash")?;
-    let payload = decode_live_payload(fields)?;
-    let checkpoint_request = match fields.get("checkpointRequest") {
-        None => None,
-        Some(Value::Object(request)) => Some(CrdtCheckpointRequest {
-            checkpoint_id: request
-                .get("checkpointId")
-                .ok_or_else(|| {
-                    RemoteError::Protocol(
-                        "embedded:pull checkpoint request missing checkpointId".to_owned(),
-                    )
-                })
-                .and_then(|value| codec::expect_string(value, "checkpointId"))?,
-            response_token: request
-                .get("responseToken")
-                .ok_or_else(|| {
-                    RemoteError::Protocol(
-                        "embedded:pull checkpoint request missing responseToken".to_owned(),
-                    )
-                })
-                .and_then(|value| codec::expect_string(value, "responseToken"))?,
-            through_seq: request
-                .get("throughSeq")
-                .ok_or_else(|| {
-                    RemoteError::Protocol(
-                        "embedded:pull checkpoint request missing throughSeq".to_owned(),
-                    )
-                })
-                .and_then(|value| codec::expect_integral_number(value, "throughSeq"))?,
-            projection_hash: request
-                .get("projectionHash")
-                .ok_or_else(|| {
-                    RemoteError::Protocol(
-                        "embedded:pull checkpoint request missing projectionHash".to_owned(),
-                    )
-                })
-                .and_then(|value| codec::expect_string(value, "projectionHash"))?,
-        }),
-        Some(_) => {
+    let checkpoint = match fields.get("checkpoint") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(decode_checkpoint(Some(value))?),
+    };
+    let latest_cursor = match fields.get("latestCursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
+        _ => {
             return Err(RemoteError::Protocol(
-                "embedded:pull checkpointRequest must be an object".to_owned(),
+                "embedded:pull crdt latestCursor is invalid".to_owned(),
             ));
         }
     };
-    if checkpoint_seq > head_seq
-        || (checkpoint_seq == head_seq && payload.is_some())
-        || (checkpoint_seq < head_seq && payload.as_ref().is_none_or(|value| value.seq != head_seq))
-    {
-        return Err(RemoteError::Protocol(
-            "embedded:pull CRDT manifest does not carry its latest payload".to_owned(),
-        ));
-    }
     Ok(vec![PullCrdt {
         table,
         id,
@@ -500,21 +495,11 @@ fn decode_crdt(value: &Value) -> RemoteResult<Vec<PullCrdt>> {
         kind,
         epoch,
         checkpoint,
-        head_seq,
-        projection_hash,
-        payload,
-        checkpoint_request,
+        latest_cursor,
     }])
 }
 
-fn decode_live_payload(fields: &BTreeMap<String, Value>) -> RemoteResult<Option<PullPayload>> {
-    match fields.get("payload") {
-        None => Ok(None),
-        Some(value) => decode_payload(value, "embedded:pull crdt payload").map(Some),
-    }
-}
-
-fn decode_payload(value: &Value, label: &str) -> RemoteResult<PullPayload> {
+fn decode_effect(value: &Value, label: &str) -> RemoteResult<PullEffect> {
     let Value::Object(fields) = value else {
         return Err(RemoteError::Protocol(format!("{label} must be an object")));
     };
@@ -523,11 +508,20 @@ fn decode_payload(value: &Value, label: &str) -> RemoteResult<PullPayload> {
             "{label} bytes must be $bytes"
         )));
     };
-    Ok(PullPayload {
-        seq: fields
-            .get("seq")
-            .ok_or_else(|| RemoteError::Protocol(format!("{label} missing seq")))
-            .and_then(|value| codec::expect_integral_number(value, "seq"))?,
+    let effect_id = fields
+        .get("effectId")
+        .ok_or_else(|| RemoteError::Protocol(format!("{label} missing effectId")))
+        .and_then(|value| codec::expect_string(value, "effectId"))?;
+    let cursor = fields
+        .get("cursor")
+        .ok_or_else(|| RemoteError::Protocol(format!("{label} missing cursor")))
+        .and_then(|value| codec::expect_string(value, "cursor"))?;
+    if effect_id.is_empty() || cursor.is_empty() {
+        return Err(RemoteError::Protocol(format!("{label} identity is empty")));
+    }
+    Ok(PullEffect {
+        effect_id,
+        cursor,
         bytes: bytes.clone(),
         hash: fields
             .get("hash")
@@ -556,7 +550,16 @@ fn decode_checkpoint(value: Option<&Value>) -> RemoteResult<PullCheckpoint> {
             .get("id")
             .ok_or_else(|| RemoteError::Protocol("checkpoint manifest missing id".to_owned()))
             .and_then(|value| codec::expect_string(value, "id"))?,
-        seq: integral("seq")?,
+        epoch: integral("epoch")?,
+        through_cursor: match fields.get("throughCursor") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
+            _ => {
+                return Err(RemoteError::Protocol(
+                    "checkpoint manifest throughCursor is invalid".to_owned(),
+                ));
+            }
+        },
         bytes,
         hash: fields
             .get("hash")
@@ -575,10 +578,6 @@ pub fn decode_checkpoint_page(value: Value) -> RemoteResult<CheckpointResult> {
         return Ok(CheckpointResult::Stale);
     }
     let checkpoint = decode_checkpoint(fields.get("checkpoint"))?;
-    let head_seq = fields
-        .get("headSeq")
-        .ok_or_else(|| RemoteError::Protocol("checkpoint result missing headSeq".to_owned()))
-        .and_then(|value| codec::expect_integral_number(value, "headSeq"))?;
     let Some(Value::Array(values)) = fields.get("chunks") else {
         return Err(RemoteError::Protocol(
             "checkpoint chunks must be an array".to_owned(),
@@ -613,14 +612,14 @@ pub fn decode_checkpoint_page(value: Value) -> RemoteResult<CheckpointResult> {
                 .and_then(|value| codec::expect_string(value, "hash"))?,
         });
     }
-    let Some(Value::Array(values)) = fields.get("payloads") else {
+    let Some(Value::Array(values)) = fields.get("effects") else {
         return Err(RemoteError::Protocol(
-            "checkpoint payloads must be an array".to_owned(),
+            "checkpoint effects must be an array".to_owned(),
         ));
     };
-    let payloads = values
+    let effects = values
         .iter()
-        .map(|value| decode_payload(value, "checkpoint payload"))
+        .map(|value| decode_effect(value, "checkpoint effect"))
         .collect::<RemoteResult<Vec<_>>>()?;
     let continue_cursor = match fields.get("continueCursor") {
         Some(Value::String(value)) => Some(value.clone()),
@@ -641,9 +640,42 @@ pub fn decode_checkpoint_page(value: Value) -> RemoteResult<CheckpointResult> {
     };
     Ok(CheckpointResult::Page(CheckpointPage {
         checkpoint,
-        head_seq,
         chunks,
-        payloads,
+        effects,
+        continue_cursor,
+        is_done,
+    }))
+}
+
+pub fn decode_causal_page(value: Value) -> RemoteResult<CausalResult> {
+    let Value::Object(fields) = value else {
+        return Err(RemoteError::Protocol(
+            "causal result must be an object".to_owned(),
+        ));
+    };
+    if matches!(fields.get("kind"), Some(Value::String(kind)) if kind == "stale") {
+        return Ok(CausalResult::Stale);
+    }
+    let Some(Value::Array(values)) = fields.get("effects") else {
+        return Err(RemoteError::Protocol(
+            "causal effects must be an array".to_owned(),
+        ));
+    };
+    let effects = values
+        .iter()
+        .map(|value| decode_effect(value, "causal effect"))
+        .collect::<RemoteResult<Vec<_>>>()?;
+    let continue_cursor = match fields.get("continueCursor") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => None,
+        _ => return Err(RemoteError::Protocol("causal cursor is invalid".to_owned())),
+    };
+    let is_done = match fields.get("isDone") {
+        Some(Value::Boolean(value)) => *value,
+        _ => return Err(RemoteError::Protocol("causal isDone is invalid".to_owned())),
+    };
+    Ok(CausalResult::Page(CausalPage {
+        effects,
         continue_cursor,
         is_done,
     }))
@@ -660,7 +692,7 @@ pub fn decode_cursor(value: Value) -> RemoteResult<CursorPage> {
         _ => {
             return Err(RemoteError::Protocol(
                 "cursor result found is invalid".to_owned(),
-            ))
+            ));
         }
     };
     let cursor = match fields.get("cursor") {
@@ -669,7 +701,7 @@ pub fn decode_cursor(value: Value) -> RemoteResult<CursorPage> {
         _ => {
             return Err(RemoteError::Protocol(
                 "cursor result cursor is invalid".to_owned(),
-            ))
+            ));
         }
     };
     let is_done = match fields.get("isDone") {
@@ -677,7 +709,7 @@ pub fn decode_cursor(value: Value) -> RemoteResult<CursorPage> {
         _ => {
             return Err(RemoteError::Protocol(
                 "cursor result isDone is invalid".to_owned(),
-            ))
+            ));
         }
     };
     Ok(CursorPage {
@@ -783,10 +815,8 @@ mod tests {
             "changes": [],
             "crdt": [
                 { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                  "epoch": 2, "headSeq": 9, "projectionHash": "hash-9",
-                  "checkpointRequest": { "checkpointId": "c1", "responseToken": "token", "throughSeq": 9, "projectionHash": "hash-9" },
-                  "checkpoint": { "id": "ready-1", "seq": 8, "bytes": 2, "hash": "checkpoint-hash" },
-                  "payload": { "seq": 9, "bytes": { "$bytes": "Aw==" }, "hash": "payload-hash" } },
+                  "epoch": 2, "latestCursor": "cursor-9",
+                  "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" } },
             ],
         }))
         .unwrap();
@@ -799,38 +829,22 @@ mod tests {
         assert_eq!(crdt.field, "body");
         assert_eq!(crdt.kind, CrdtFieldKind::Text);
         assert_eq!(crdt.epoch, 2);
-        assert_eq!(crdt.checkpoint.seq, 8);
-        assert_eq!(crdt.head_seq, 9);
-        assert_eq!(crdt.projection_hash, "hash-9");
-        assert_eq!(crdt.checkpoint.id, "ready-1");
-        assert_eq!(crdt.checkpoint.bytes, 2);
-        assert_eq!(crdt.checkpoint.hash, "checkpoint-hash");
-        assert_eq!(crdt.payload.as_ref().map(|payload| payload.seq), Some(9));
-        assert_eq!(
-            crdt.payload
-                .as_ref()
-                .map(|payload| payload.bytes.as_slice()),
-            Some([3u8].as_slice())
-        );
-        assert_eq!(
-            crdt.checkpoint_request,
-            Some(CrdtCheckpointRequest {
-                checkpoint_id: "c1".to_owned(),
-                response_token: "token".to_owned(),
-                through_seq: 9,
-                projection_hash: "hash-9".to_owned(),
-            })
-        );
+        let checkpoint = crdt.checkpoint.as_ref().expect("checkpoint");
+        assert_eq!(checkpoint.id, "ready-1");
+        assert_eq!(checkpoint.epoch, 2);
+        assert_eq!(checkpoint.through_cursor.as_deref(), Some("cursor-8"));
+        assert_eq!(checkpoint.bytes, 2);
+        assert_eq!(checkpoint.hash, "checkpoint-hash");
+        assert_eq!(crdt.latest_cursor.as_deref(), Some("cursor-9"));
     }
 
     #[test]
     fn decode_reads_a_bounded_checkpoint_page() {
         let value = Value::try_from(serde_json::json!({
-            "checkpoint": { "id": "ready-1", "seq": 8, "bytes": 3, "hash": "whole" },
-            "headSeq": 9,
+            "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 3, "hash": "whole" },
             "chunks": [{ "ordinal": 0, "bytes": { "$bytes": "AQI=" }, "hash": "chunk" }],
-            "payloads": [],
-            "continueCursor": "payload:8",
+            "effects": [],
+            "continueCursor": "cursor:8",
             "isDone": false,
         }))
         .unwrap();
@@ -840,8 +854,8 @@ mod tests {
         assert_eq!(page.checkpoint.id, "ready-1");
         assert_eq!(page.chunks[0].ordinal, 0);
         assert_eq!(page.chunks[0].bytes, vec![1, 2]);
-        assert_eq!(page.head_seq, 9);
-        assert_eq!(page.continue_cursor.as_deref(), Some("payload:8"));
+        assert_eq!(page.checkpoint.epoch, 2);
+        assert_eq!(page.continue_cursor.as_deref(), Some("cursor:8"));
         assert!(!page.is_done);
     }
 
@@ -952,26 +966,27 @@ mod tests {
             "crdt": [],
         }))
         .unwrap();
-        assert!(decode(value)
-            .unwrap_err()
-            .to_string()
-            .contains("members must be an array"));
+        assert!(
+            decode(value)
+                .unwrap_err()
+                .to_string()
+                .contains("members must be an array")
+        );
     }
 
     #[test]
-    fn decode_rejects_a_crdt_result_without_a_checkpoint() {
+    fn decode_allows_a_crdt_cursor_without_a_checkpoint() {
         let value = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "d1" }],
             "changes": [],
             "crdt": [{
                 "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                "epoch": 0, "checkpointSeq": 1, "headSeq": 1, "projectionHash": "hash-1",
+                "epoch": 0, "latestCursor": "cursor-1",
             }],
         }))
         .unwrap();
-        assert!(decode(value)
-            .unwrap_err()
-            .to_string()
-            .contains("checkpoint manifest must be an object"));
+        let page = decode(value).unwrap();
+        assert_eq!(page.crdt[0].latest_cursor.as_deref(), Some("cursor-1"));
+        assert!(page.crdt[0].checkpoint.is_none());
     }
 }

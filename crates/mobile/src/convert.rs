@@ -59,6 +59,7 @@ pub(crate) fn schema(value: model::Schema) -> BridgeResult<StoreSchema> {
 fn crdt_field(value: model::CrdtField) -> BridgeResult<CrdtFieldDef> {
     let kind = match value.kind.as_str() {
         "count" => CrdtFieldKind::Count,
+        "loro" => CrdtFieldKind::Loro,
         "set" => CrdtFieldKind::Set,
         "text" => CrdtFieldKind::Text,
         other => {
@@ -306,6 +307,11 @@ pub(crate) fn crdt_op(value: model::CrdtOp) -> BridgeResult<CrdtOp> {
                 .delta
                 .ok_or_else(|| BridgeError::Protocol("count.add missing delta".to_owned()))?,
         },
+        "loro.apply" => CrdtOperation::LoroApply {
+            update: value
+                .update
+                .ok_or_else(|| BridgeError::Protocol("loro.apply missing update".to_owned()))?,
+        },
         "set.add" => CrdtOperation::SetAdd {
             value_json: value
                 .value_json
@@ -347,6 +353,16 @@ fn crdt_restore(value: model::CrdtRestore) -> BridgeResult<CrdtRestore> {
     let kind = CrdtFieldKind::parse_wire(&value.kind).ok_or_else(|| {
         BridgeError::Protocol(format!("invalid CRDT restore kind {}", value.kind))
     })?;
+    if value.clear && (value.bytes.is_some() || value.hash.is_some()) {
+        return Err(BridgeError::Protocol(
+            "cleared CRDT restore cannot include checkpoint bytes".to_owned(),
+        ));
+    }
+    if !value.clear && (value.bytes.is_none() || value.hash.is_none()) {
+        return Err(BridgeError::Protocol(
+            "CRDT restore requires checkpoint bytes and hash".to_owned(),
+        ));
+    }
     Ok(CrdtRestore {
         row: RowKey {
             table: value.table,
@@ -354,8 +370,7 @@ fn crdt_restore(value: model::CrdtRestore) -> BridgeResult<CrdtRestore> {
         },
         field: value.field,
         kind,
-        head_seq: value.head_seq,
-        projection_hash: value.projection_hash,
+        clear: value.clear,
         bytes: value.bytes,
         hash: value.hash,
     })

@@ -2,24 +2,31 @@ import type { GenericValidator, Validator, ValidatorJSON, VOptional } from "conv
 
 const EMBEDDED_FIELD = Symbol.for("convex-embedded:field");
 declare const EMBEDDED_FIELD_TYPE: unique symbol;
+declare const EMBEDDED_CRDT_TYPE: unique symbol;
 
 export interface EmbeddedValidator<Placement extends EmbeddedFieldPlacement> {
   readonly [EMBEDDED_FIELD_TYPE]: Placement;
 }
 
+export interface EmbeddedCrdtValidator {
+  readonly [EMBEDDED_CRDT_TYPE]: true;
+}
+
 export type EmbeddedAnnotatedValidator<
   Value extends Validator<any, any, any>,
   Placement extends EmbeddedFieldPlacement,
+  Annotation = unknown,
 > = Value &
   EmbeddedValidator<Placement> & {
-    asOptional(): EmbeddedAnnotatedValidator<VOptional<Value>, Placement>;
-  };
+    asOptional(): EmbeddedAnnotatedValidator<VOptional<Value>, Placement, Annotation>;
+  } & Annotation;
 
 export type EmbeddedFieldPlacement = "replicated" | "remote" | "local";
 
 export type EmbeddedCrdtMeta =
   | { kind: "text" }
   | { kind: "count" }
+  | { kind: "loro"; projection: ValidatorJSON }
   | { kind: "set"; member: ValidatorJSON };
 
 export type EmbeddedCrdtKind = EmbeddedCrdtMeta["kind"];

@@ -264,6 +264,23 @@ export class WorkerRunner implements Runner {
     scope: { write: async () => undefined },
   };
 
+  readonly loro = {
+    read: async (table: string, rowId: string, field: string) => {
+      await this.ready;
+      return await this.request<ArrayBuffer | undefined>(
+        {
+          clientId: this.clientId,
+          field,
+          id: this.allocateId(),
+          op: WorkerCommand.LoroRead,
+          rowId,
+          table,
+        },
+        { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+      );
+    },
+  };
+
   /** Main-thread storage ownership hand-off. @internal */
   readonly storage = {
     owner: {
@@ -842,6 +859,7 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
   [WorkerCommand.Init, "init"],
   [WorkerCommand.Query, "query"],
   [WorkerCommand.Action, "action"],
+  [WorkerCommand.LoroRead, "loroRead"],
   [WorkerCommand.Mutation, "mutation"],
   [WorkerCommand.Upload, "upload"],
   [WorkerCommand.Devtools, "devtools"],

@@ -1,6 +1,5 @@
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemotePending {
-    pub checkpoints: usize,
     pub inflight: usize,
     pub mutations: usize,
     pub scope: usize,
@@ -11,8 +10,7 @@ pub struct RemotePending {
 impl RemotePending {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.checkpoints == 0
-            && self.inflight == 0
+        self.inflight == 0
             && self.mutations == 0
             && self.scope == 0
             && self.settlements == 0
@@ -266,11 +264,6 @@ mod tests {
         assert!(RemotePending::default().is_empty());
         assert!(!RemotePending {
             mutations: 1,
-            ..RemotePending::default()
-        }
-        .is_empty());
-        assert!(!RemotePending {
-            checkpoints: 1,
             ..RemotePending::default()
         }
         .is_empty());

@@ -290,8 +290,10 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         create_rev_log(),
         create_dirty_heads(),
         create_dirty_heads_seq_index(),
-        create_crdt_ops(),
-        create_crdt_field(),
+        create_crdt_manifest(),
+        create_crdt_effects(),
+        create_crdt_effects_cursor_index(),
+        create_crdt_checkpoint(),
         create_local_fields(),
         create_projections(),
         create_projections_server_index(),
@@ -317,8 +319,9 @@ const BLOBS: &str = "__embedded_blobs";
 const REVS: &str = "__embedded_revs";
 const REV_LOG: &str = "__embedded_rev_log";
 const DIRTY_HEADS: &str = "__embedded_dirty_heads";
-const CRDT_OPS: &str = "__embedded_crdt_ops";
-const CRDT_FIELD: &str = "__embedded_crdt_field";
+const CRDT_MANIFEST: &str = "__embedded_crdt_manifest";
+const CRDT_EFFECTS: &str = "__embedded_crdt_effects";
+const CRDT_CHECKPOINT: &str = "__embedded_crdt_checkpoint";
 const LOCAL_FIELDS: &str = "__embedded_local_fields";
 const PEERS: &str = "__embedded_peers";
 const FILES: &str = "__embedded_files";
@@ -367,6 +370,15 @@ const KIND: &str = "kind";
 const DUE_TIME: &str = "due_time_ms";
 const WATERMARK: &str = "watermark";
 const CURSOR: &str = "cursor";
+const EFFECT_ID: &str = "effect_id";
+const INTENT_JSON: &str = "intent_json";
+const APPEND_CURSOR: &str = "append_cursor";
+const EPOCH: &str = "epoch";
+const MANIFEST_VERSION: &str = "manifest_version";
+const ACCEPTED_FRONTIER: &str = "accepted_frontier";
+const ACCEPTED_CURSOR: &str = "accepted_cursor";
+const CHECKPOINT_HASH: &str = "checkpoint_hash";
+const CHECKPOINT_CURSOR: &str = "checkpoint_cursor";
 const SERVER_DOCUMENT_ID: &str = "server_document_id";
 const SUBSCRIPTION: &str = "subscription";
 const BASE_PROJECTION_HASH: &str = "base_projection_hash";
@@ -384,14 +396,9 @@ const LOGICAL_CLOCK: &str = "logical_clock";
 const CURRENT_REV_ID: &str = "current_rev_id";
 const FIRST_COMMIT_SEQ: &str = "first_commit_seq";
 const UPDATED_COMMIT_SEQ: &str = "updated_commit_seq";
-const ORDINAL: &str = "ordinal";
 const SEQ: &str = "seq";
 const FIELD: &str = "field";
 const VALUE_JSON: &str = "value_json";
-const INDEX: &str = "idx";
-const DELETE_COUNT: &str = "delete_count";
-const INSERT_TEXT: &str = "insert_text";
-const DELTA: &str = "delta";
 const IDENTITY: &str = "identity";
 const FUNCTION: &str = "function";
 const SCHEMA_HASH: &str = "schemahash";
@@ -1070,87 +1077,6 @@ static DELETE_DIRTY_HEAD: LazyLock<String> = LazyLock::new(|| {
 static CLEAR_DIRTY_HEADS: LazyLock<String> =
     LazyLock::new(|| delete_where(DIRTY_HEADS, [eq(IDENTITY_KEY)]));
 
-static CREATE_CRDT_OPS: LazyLock<String> = LazyLock::new(|| {
-    strict(
-        &Table::create()
-            .table(alias(CRDT_OPS))
-            .if_not_exists()
-            .col(text_col(IDENTITY_KEY))
-            .col(text_col(TABLE_NAME))
-            .col(text_col(DOCUMENT_ID))
-            .col(integer_col(COMMIT_SEQ))
-            .col(integer_col(ORDINAL))
-            .col(text_col(FIELD))
-            .col(text_col(OPERATION))
-            .col(nullable_text_col(VALUE_JSON))
-            .col(nullable_integer_col(INDEX))
-            .col(nullable_integer_col(DELETE_COUNT))
-            .col(nullable_text_col(INSERT_TEXT))
-            .col(nullable_real_col(DELTA))
-            .primary_key(
-                Index::create()
-                    .col(alias(IDENTITY_KEY))
-                    .col(alias(TABLE_NAME))
-                    .col(alias(DOCUMENT_ID))
-                    .col(alias(COMMIT_SEQ))
-                    .col(alias(ORDINAL)),
-            )
-            .to_string(SqliteQueryBuilder),
-    )
-});
-static WRITE_CRDT_OP: LazyLock<String> = LazyLock::new(|| {
-    write(
-        CRDT_OPS,
-        [
-            IDENTITY_KEY,
-            TABLE_NAME,
-            DOCUMENT_ID,
-            COMMIT_SEQ,
-            ORDINAL,
-            FIELD,
-            OPERATION,
-            VALUE_JSON,
-            INDEX,
-            DELETE_COUNT,
-            INSERT_TEXT,
-            DELTA,
-        ],
-        12,
-        false,
-    )
-});
-static DELETE_CRDT_OPS_FOR_ROW: LazyLock<String> = LazyLock::new(|| {
-    delete_where(
-        CRDT_OPS,
-        [eq(IDENTITY_KEY), eq(TABLE_NAME), eq(DOCUMENT_ID)],
-    )
-});
-static CLEAR_CRDT_OPS: LazyLock<String> =
-    LazyLock::new(|| delete_where(CRDT_OPS, [eq(IDENTITY_KEY)]));
-
-static CREATE_CRDT_FIELD: LazyLock<String> = LazyLock::new(|| {
-    strict(
-        &Table::create()
-            .table(alias(CRDT_FIELD))
-            .if_not_exists()
-            .col(text_col(IDENTITY_KEY))
-            .col(text_col(TABLE_NAME))
-            .col(text_col(DOCUMENT_ID))
-            .col(text_col(FIELD))
-            .col(text_col(KIND))
-            .col(blob_col(BYTES))
-            .col(integer_col(UPDATED_TIME))
-            .primary_key(
-                Index::create()
-                    .col(alias(IDENTITY_KEY))
-                    .col(alias(TABLE_NAME))
-                    .col(alias(DOCUMENT_ID))
-                    .col(alias(FIELD)),
-            )
-            .to_string(SqliteQueryBuilder),
-    )
-});
-
 static CREATE_LOCAL_FIELDS: LazyLock<String> = LazyLock::new(|| {
     strict(
         &Table::create()
@@ -1215,40 +1141,279 @@ static REKEY_LOCAL_FIELDS: LazyLock<String> = LazyLock::new(|| {
          WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ?"
     )
 });
-static WRITE_CRDT_FIELD: LazyLock<String> = LazyLock::new(|| {
+static CREATE_CRDT_MANIFEST: LazyLock<String> = LazyLock::new(|| {
+    strict(
+        &Table::create()
+            .table(alias(CRDT_MANIFEST))
+            .if_not_exists()
+            .col(text_col(IDENTITY_KEY))
+            .col(text_col(TABLE_NAME))
+            .col(text_col(DOCUMENT_ID))
+            .col(text_col(FIELD))
+            .col(text_col(KIND))
+            .col(integer_col(EPOCH))
+            .col(integer_col(MANIFEST_VERSION))
+            .col(blob_col(FRONTIER))
+            .col(blob_col(ACCEPTED_FRONTIER))
+            .col(text_col(ACCEPTED_CURSOR).null())
+            .col(text_col(CHECKPOINT_HASH).null())
+            .col(text_col(CHECKPOINT_CURSOR).null())
+            .col(integer_col(UPDATED_TIME))
+            .primary_key(
+                Index::create()
+                    .col(alias(IDENTITY_KEY))
+                    .col(alias(TABLE_NAME))
+                    .col(alias(DOCUMENT_ID))
+                    .col(alias(FIELD)),
+            )
+            .to_string(SqliteQueryBuilder),
+    )
+});
+static WRITE_CRDT_MANIFEST: LazyLock<String> = LazyLock::new(|| {
     write(
-        CRDT_FIELD,
+        CRDT_MANIFEST,
         [
             IDENTITY_KEY,
             TABLE_NAME,
             DOCUMENT_ID,
             FIELD,
             KIND,
-            BYTES,
+            EPOCH,
+            MANIFEST_VERSION,
+            FRONTIER,
+            ACCEPTED_FRONTIER,
+            ACCEPTED_CURSOR,
+            CHECKPOINT_HASH,
+            CHECKPOINT_CURSOR,
             UPDATED_TIME,
         ],
-        7,
+        13,
         true,
     )
 });
-static READ_CRDT_FIELD: LazyLock<String> = LazyLock::new(|| {
-    pin_pk_autoindex(
-        &select_where(
-            CRDT_FIELD,
-            [Expr::col(alias(BYTES))],
-            [eq(IDENTITY_KEY), eq(TABLE_NAME), eq(DOCUMENT_ID), eq(FIELD)],
-        ),
-        CRDT_FIELD,
-    )
-});
-static CLEAR_CRDT_FIELD: LazyLock<String> =
-    LazyLock::new(|| delete_where(CRDT_FIELD, [eq(IDENTITY_KEY)]));
-static DELETE_CRDT_FIELD: LazyLock<String> = LazyLock::new(|| {
-    delete_where(
-        CRDT_FIELD,
+static READ_CRDT_MANIFEST: LazyLock<String> = LazyLock::new(|| {
+    select_where(
+        CRDT_MANIFEST,
+        [
+            Expr::col(alias(KIND)),
+            Expr::col(alias(EPOCH)),
+            Expr::col(alias(MANIFEST_VERSION)),
+            Expr::col(alias(FRONTIER)),
+            Expr::col(alias(ACCEPTED_FRONTIER)),
+            Expr::col(alias(ACCEPTED_CURSOR)),
+            Expr::col(alias(CHECKPOINT_HASH)),
+            Expr::col(alias(CHECKPOINT_CURSOR)),
+        ],
         [eq(IDENTITY_KEY), eq(TABLE_NAME), eq(DOCUMENT_ID), eq(FIELD)],
     )
 });
+static READ_CRDT_MANIFESTS_AFTER: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {KIND}, {EPOCH}, {MANIFEST_VERSION}, {FRONTIER}, {ACCEPTED_FRONTIER}, {ACCEPTED_CURSOR}, {CHECKPOINT_HASH}, {CHECKPOINT_CURSOR} \
+         FROM {CRDT_MANIFEST} WHERE {IDENTITY_KEY} = ? AND ({TABLE_NAME} > ? OR ({TABLE_NAME} = ? AND ({DOCUMENT_ID} > ? OR ({DOCUMENT_ID} = ? AND {FIELD} > ?)))) \
+         ORDER BY {TABLE_NAME}, {DOCUMENT_ID}, {FIELD} LIMIT ?"
+    )
+});
+static DELETE_CRDT_MANIFEST: LazyLock<String> = LazyLock::new(|| {
+    delete_where(
+        CRDT_MANIFEST,
+        [eq(IDENTITY_KEY), eq(TABLE_NAME), eq(DOCUMENT_ID), eq(FIELD)],
+    )
+});
+static CLEAR_CRDT_MANIFEST: LazyLock<String> =
+    LazyLock::new(|| delete_where(CRDT_MANIFEST, [eq(IDENTITY_KEY)]));
+
+static CREATE_CRDT_EFFECTS: LazyLock<String> = LazyLock::new(|| {
+    strict(
+        &Table::create()
+            .table(alias(CRDT_EFFECTS))
+            .if_not_exists()
+            .col(text_col(IDENTITY_KEY))
+            .col(text_col(TABLE_NAME))
+            .col(text_col(DOCUMENT_ID))
+            .col(text_col(FIELD))
+            .col(integer_col(EPOCH))
+            .col(text_col(EFFECT_ID))
+            .col(text_col(PEER_ID).null())
+            .col(text_col(KIND))
+            .col(text_col(SHA256))
+            .col(text_col(INTENT_JSON).null())
+            .col(text_col(STATUS))
+            .col(text_col(APPEND_CURSOR).null())
+            .col(blob_col(BYTES))
+            .col(integer_col(CREATED_TIME))
+            .primary_key(
+                Index::create()
+                    .col(alias(IDENTITY_KEY))
+                    .col(alias(TABLE_NAME))
+                    .col(alias(DOCUMENT_ID))
+                    .col(alias(FIELD))
+                    .col(alias(EPOCH))
+                    .col(alias(EFFECT_ID)),
+            )
+            .to_string(SqliteQueryBuilder),
+    )
+});
+static CREATE_CRDT_EFFECTS_CURSOR_INDEX: LazyLock<String> = LazyLock::new(|| {
+    Index::create()
+        .if_not_exists()
+        .name("__embedded_crdt_effects_cursor")
+        .table(alias(CRDT_EFFECTS))
+        .col(alias(IDENTITY_KEY))
+        .col(alias(TABLE_NAME))
+        .col(alias(DOCUMENT_ID))
+        .col(alias(FIELD))
+        .col(alias(EPOCH))
+        .col(alias(APPEND_CURSOR))
+        .to_string(SqliteQueryBuilder)
+});
+static WRITE_CRDT_EFFECT: LazyLock<String> = LazyLock::new(|| {
+    write(
+        CRDT_EFFECTS,
+        [
+            IDENTITY_KEY,
+            TABLE_NAME,
+            DOCUMENT_ID,
+            FIELD,
+            EPOCH,
+            EFFECT_ID,
+            PEER_ID,
+            KIND,
+            SHA256,
+            INTENT_JSON,
+            STATUS,
+            APPEND_CURSOR,
+            BYTES,
+            CREATED_TIME,
+        ],
+        14,
+        false,
+    )
+});
+static READ_CRDT_EFFECTS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {EFFECT_ID}, {PEER_ID}, {KIND}, {SHA256}, {INTENT_JSON}, {STATUS}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
+         FROM {CRDT_EFFECTS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {EPOCH} = ? \
+         AND ({CREATED_TIME} > ? OR ({CREATED_TIME} = ? AND {EFFECT_ID} > ?)) \
+         ORDER BY {CREATED_TIME}, {EFFECT_ID} LIMIT ?"
+    )
+});
+static READ_CRDT_EFFECT_BY_ID: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {EFFECT_ID}, {PEER_ID}, {KIND}, {SHA256}, {INTENT_JSON}, {STATUS}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
+         FROM {CRDT_EFFECTS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {EPOCH} = ? AND {EFFECT_ID} = ?"
+    )
+});
+static READ_CRDT_EFFECTS_AFTER_GLOBAL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {EPOCH}, {EFFECT_ID}, {PEER_ID}, {KIND}, {SHA256}, {INTENT_JSON}, {STATUS}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
+         FROM {CRDT_EFFECTS} WHERE {IDENTITY_KEY} = ? AND ({TABLE_NAME} > ? OR ({TABLE_NAME} = ? AND ({DOCUMENT_ID} > ? OR ({DOCUMENT_ID} = ? AND ({FIELD} > ? OR ({FIELD} = ? AND ({EPOCH} > ? OR ({EPOCH} = ? AND {EFFECT_ID} > ?)))))))) \
+         ORDER BY {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {EPOCH}, {EFFECT_ID} LIMIT ?"
+    )
+});
+static HAS_CRDT_PENDING: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT 1 FROM {CRDT_EFFECTS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {EPOCH} = ? AND {STATUS} = 'pending' LIMIT 1"
+    )
+});
+static SETTLE_CRDT_EFFECT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "UPDATE {CRDT_EFFECTS} SET {STATUS} = ?, {APPEND_CURSOR} = ? WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {EPOCH} = ? AND {EFFECT_ID} = ? AND {STATUS} = 'pending'"
+    )
+});
+static REJECT_CRDT_EFFECT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "UPDATE {CRDT_EFFECTS} SET {STATUS} = 'rejected' WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {EPOCH} = ? AND {EFFECT_ID} = ? AND {STATUS} = 'pending'"
+    )
+});
+static CLEAR_CRDT_EFFECTS: LazyLock<String> =
+    LazyLock::new(|| delete_where(CRDT_EFFECTS, [eq(IDENTITY_KEY)]));
+
+static CREATE_CRDT_CHECKPOINT: LazyLock<String> = LazyLock::new(|| {
+    strict(
+        &Table::create()
+            .table(alias(CRDT_CHECKPOINT))
+            .if_not_exists()
+            .col(text_col(IDENTITY_KEY))
+            .col(text_col(TABLE_NAME))
+            .col(text_col(DOCUMENT_ID))
+            .col(text_col(FIELD))
+            .col(integer_col(EPOCH))
+            .col(text_col(KIND))
+            .col(text_col(SHA256))
+            .col(text_col(APPEND_CURSOR).null())
+            .col(blob_col(BYTES))
+            .col(integer_col(CREATED_TIME))
+            .primary_key(
+                Index::create()
+                    .col(alias(IDENTITY_KEY))
+                    .col(alias(TABLE_NAME))
+                    .col(alias(DOCUMENT_ID))
+                    .col(alias(FIELD))
+                    .col(alias(EPOCH)),
+            )
+            .to_string(SqliteQueryBuilder),
+    )
+});
+static WRITE_CRDT_CHECKPOINT: LazyLock<String> = LazyLock::new(|| {
+    write(
+        CRDT_CHECKPOINT,
+        [
+            IDENTITY_KEY,
+            TABLE_NAME,
+            DOCUMENT_ID,
+            FIELD,
+            EPOCH,
+            KIND,
+            SHA256,
+            APPEND_CURSOR,
+            BYTES,
+            CREATED_TIME,
+        ],
+        10,
+        true,
+    )
+});
+static READ_CRDT_CHECKPOINT: LazyLock<String> = LazyLock::new(|| {
+    select_where(
+        CRDT_CHECKPOINT,
+        [
+            Expr::col(alias(KIND)),
+            Expr::col(alias(SHA256)),
+            Expr::col(alias(APPEND_CURSOR)),
+            Expr::col(alias(BYTES)),
+            Expr::col(alias(CREATED_TIME)),
+        ],
+        [
+            eq(IDENTITY_KEY),
+            eq(TABLE_NAME),
+            eq(DOCUMENT_ID),
+            eq(FIELD),
+            eq(EPOCH),
+        ],
+    )
+});
+static READ_CRDT_CHECKPOINTS_AFTER: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {EPOCH}, {KIND}, {SHA256}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
+         FROM {CRDT_CHECKPOINT} WHERE {IDENTITY_KEY} = ? AND ({TABLE_NAME} > ? OR ({TABLE_NAME} = ? AND ({DOCUMENT_ID} > ? OR ({DOCUMENT_ID} = ? AND ({FIELD} > ? OR ({FIELD} = ? AND {EPOCH} > ?)))))) \
+         ORDER BY {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {EPOCH} LIMIT ?"
+    )
+});
+static DELETE_CRDT_CHECKPOINT: LazyLock<String> = LazyLock::new(|| {
+    delete_where(
+        CRDT_CHECKPOINT,
+        [
+            eq(IDENTITY_KEY),
+            eq(TABLE_NAME),
+            eq(DOCUMENT_ID),
+            eq(FIELD),
+            eq(EPOCH),
+        ],
+    )
+});
+static CLEAR_CRDT_CHECKPOINT: LazyLock<String> =
+    LazyLock::new(|| delete_where(CRDT_CHECKPOINT, [eq(IDENTITY_KEY)]));
 
 static CREATE_PROJECTIONS: LazyLock<String> = LazyLock::new(|| {
     strict(
@@ -2225,22 +2390,6 @@ pub(crate) fn clear_dirty_heads() -> &'static str {
     &CLEAR_DIRTY_HEADS
 }
 
-pub(crate) fn create_crdt_ops() -> &'static str {
-    &CREATE_CRDT_OPS
-}
-
-pub(crate) fn write_crdt_op() -> &'static str {
-    &WRITE_CRDT_OP
-}
-
-pub(crate) fn delete_crdt_ops_for_row() -> &'static str {
-    &DELETE_CRDT_OPS_FOR_ROW
-}
-
-pub(crate) fn clear_crdt_ops() -> &'static str {
-    &CLEAR_CRDT_OPS
-}
-
 pub(crate) fn create_peers() -> &'static str {
     &CREATE_PEERS
 }
@@ -2274,8 +2423,92 @@ pub(crate) fn clear_peers() -> &'static str {
     &CLEAR_PEERS
 }
 
-pub(crate) fn create_crdt_field() -> &'static str {
-    &CREATE_CRDT_FIELD
+pub(crate) fn create_crdt_manifest() -> &'static str {
+    &CREATE_CRDT_MANIFEST
+}
+
+pub(crate) fn create_crdt_effects() -> &'static str {
+    &CREATE_CRDT_EFFECTS
+}
+
+pub(crate) fn create_crdt_effects_cursor_index() -> &'static str {
+    &CREATE_CRDT_EFFECTS_CURSOR_INDEX
+}
+
+pub(crate) fn create_crdt_checkpoint() -> &'static str {
+    &CREATE_CRDT_CHECKPOINT
+}
+
+pub(crate) fn write_crdt_manifest() -> &'static str {
+    &WRITE_CRDT_MANIFEST
+}
+
+pub(crate) fn read_crdt_manifest() -> &'static str {
+    &READ_CRDT_MANIFEST
+}
+
+pub(crate) fn read_crdt_manifests_after() -> &'static str {
+    &READ_CRDT_MANIFESTS_AFTER
+}
+
+pub(crate) fn delete_crdt_manifest() -> &'static str {
+    &DELETE_CRDT_MANIFEST
+}
+
+pub(crate) fn clear_crdt_manifest() -> &'static str {
+    &CLEAR_CRDT_MANIFEST
+}
+
+pub(crate) fn write_crdt_effect() -> &'static str {
+    &WRITE_CRDT_EFFECT
+}
+
+pub(crate) fn read_crdt_effects() -> &'static str {
+    &READ_CRDT_EFFECTS
+}
+
+pub(crate) fn read_crdt_effect_by_id() -> &'static str {
+    &READ_CRDT_EFFECT_BY_ID
+}
+
+pub(crate) fn read_crdt_effects_after_global() -> &'static str {
+    &READ_CRDT_EFFECTS_AFTER_GLOBAL
+}
+
+pub(crate) fn has_crdt_pending() -> &'static str {
+    &HAS_CRDT_PENDING
+}
+
+pub(crate) fn settle_crdt_effect() -> &'static str {
+    &SETTLE_CRDT_EFFECT
+}
+
+pub(crate) fn reject_crdt_effect() -> &'static str {
+    &REJECT_CRDT_EFFECT
+}
+
+pub(crate) fn clear_crdt_effects() -> &'static str {
+    &CLEAR_CRDT_EFFECTS
+}
+
+pub(crate) fn write_crdt_checkpoint() -> &'static str {
+    &WRITE_CRDT_CHECKPOINT
+}
+
+pub(crate) fn read_crdt_checkpoint() -> &'static str {
+    &READ_CRDT_CHECKPOINT
+}
+
+pub(crate) fn read_crdt_checkpoints_after() -> &'static str {
+    &READ_CRDT_CHECKPOINTS_AFTER
+}
+
+pub(crate) fn delete_crdt_checkpoint() -> &'static str {
+    &DELETE_CRDT_CHECKPOINT
+}
+
+pub(crate) fn clear_crdt_checkpoint() -> &'static str {
+    &CLEAR_CRDT_CHECKPOINT
 }
 
 pub(crate) fn create_local_fields() -> &'static str {
@@ -2304,22 +2537,6 @@ pub(crate) fn clear_local_fields() -> &'static str {
 
 pub(crate) fn rekey_local_fields() -> &'static str {
     &REKEY_LOCAL_FIELDS
-}
-
-pub(crate) fn write_crdt_field() -> &'static str {
-    &WRITE_CRDT_FIELD
-}
-
-pub(crate) fn read_crdt_field() -> &'static str {
-    &READ_CRDT_FIELD
-}
-
-pub(crate) fn clear_crdt_field() -> &'static str {
-    &CLEAR_CRDT_FIELD
-}
-
-pub(crate) fn delete_crdt_field() -> &'static str {
-    &DELETE_CRDT_FIELD
 }
 
 pub(crate) fn create_projections() -> &'static str {
@@ -3363,12 +3580,6 @@ fn nullable_integer_col(name: &str) -> SqlColumnDef {
 fn real_col(name: &str) -> SqlColumnDef {
     let mut col = SqlColumnDef::new(alias(name));
     col.custom("REAL").not_null();
-    col
-}
-
-fn nullable_real_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("REAL");
     col
 }
 

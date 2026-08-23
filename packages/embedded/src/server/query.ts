@@ -40,7 +40,7 @@ export type FunctionManifest = Record<
   Record<
     string,
     {
-      kind: "query" | "mutation";
+      kind: "query" | "mutation" | "action";
       placement: "replicated" | "remote";
       visibility: "public" | "internal";
     }
@@ -186,7 +186,13 @@ export function buildQueryBuilder(
       handler: async (ctx: GenericQueryCtx<any>, received: Record<string, unknown>) => {
         const transport = received[TRANSPORT_FIELD] as QueryTransport | undefined;
         if (transport === undefined) {
-          const capture = new QueryCapture(ctx.db, tableNames, crdtFields, placements);
+          const capture = new QueryCapture(
+            ctx.db,
+            tableNames,
+            crdtFields,
+            placements,
+            materializer(ctx, component),
+          );
           const appCtx = {
             ...ctx,
             db: capture.reader(),
@@ -239,7 +245,13 @@ export function buildQueryBuilder(
 
         const authoredArgs = { ...received };
         delete authoredArgs[TRANSPORT_FIELD];
-        const capture = new QueryCapture(ctx.db, tableNames, crdtFields, placements);
+        const capture = new QueryCapture(
+          ctx.db,
+          tableNames,
+          crdtFields,
+          placements,
+          materializer(ctx, component),
+        );
         const stack = [...transport.stack, metadata.name];
         const appCtx = {
           ...ctx,
@@ -517,6 +529,9 @@ class QueryCapture {
     private readonly tableNames: string[],
     private readonly crdtFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
     private readonly placements: EmbeddedSchemaPlacements,
+    private readonly hydrate: (
+      rows: Array<{ table: string; rowId: string; fields: string[] }>,
+    ) => Promise<Array<{ table: string; rowId: string; values: Record<string, unknown> }>>,
   ) {}
 
   reader(): GenericDatabaseReader<any> {
@@ -536,7 +551,7 @@ class QueryCapture {
               return null;
             }
             this.assertReplicatedTable(table);
-            return this.projectAndRecord(table, row);
+            return await this.projectAndRecord(table, row);
           };
         }
         if (property === "query") {
@@ -589,7 +604,7 @@ class QueryCapture {
         if (property === "get") {
           return async (id: string) => {
             const row = await (target as any).get(id);
-            return this.projectAndRecord(table, row);
+            return await this.projectAndRecord(table, row);
           };
         }
         if (property === "query") {
@@ -605,10 +620,10 @@ class QueryCapture {
     return new Proxy(query, {
       get: (target, property, receiver) => {
         if (property === Symbol.asyncIterator) {
-          const record = (row: unknown) => this.projectAndRecord(table, row);
+          const capture = this;
           return async function* () {
             for await (const row of target as AsyncIterable<unknown>) {
-              yield record(row);
+              yield await capture.projectAndRecord(table, row);
             }
           };
         }
@@ -619,7 +634,7 @@ class QueryCapture {
           const next = value.apply(target, args);
           if (property === "collect" || property === "take") {
             return Promise.resolve(next).then((rows: unknown[]) => {
-              return rows.map((row) => this.projectAndRecord(table, row));
+              return this.projectRows(table, rows);
             });
           }
           if (property === "first" || property === "unique") {
@@ -628,10 +643,10 @@ class QueryCapture {
             });
           }
           if (property === "paginate") {
-            return Promise.resolve(next).then((page: { page: unknown[] }) => {
+            return Promise.resolve(next).then(async (page: { page: unknown[] }) => {
               return {
                 ...page,
-                page: page.page.map((row) => this.projectAndRecord(table, row)),
+                page: await this.projectRows(table, page.page),
               };
             });
           }
@@ -641,18 +656,41 @@ class QueryCapture {
     });
   }
 
-  private projectAndRecord(table: string, value: unknown): unknown {
-    if (typeof value !== "object" || value === null) return value;
-    const row = projectWireDoc(this.placements, table, value as Record<string, unknown>);
-    if (typeof row._id !== "string" || typeof row._creationTime !== "number") return row;
-    this.rows.set(memberKey(table, row._id), {
-      table,
-      rowId: row._id,
-      fields: row,
-      crdtFields: [...(this.crdtFields.get(table)?.keys() ?? [])],
+  private async projectAndRecord(table: string, value: unknown): Promise<unknown> {
+    return (await this.projectRows(table, [value]))[0] ?? null;
+  }
+
+  private async projectRows(table: string, values: unknown[]): Promise<unknown[]> {
+    const rows = values.map((value) =>
+      typeof value === "object" && value !== null
+        ? projectWireDoc(this.placements, table, value as Record<string, unknown>)
+        : value,
+    );
+    const fields = [...(this.crdtFields.get(table)?.keys() ?? [])];
+    const addresses = rows.flatMap((row) =>
+      typeof row === "object" &&
+      row !== null &&
+      typeof (row as Record<string, unknown>)._id === "string"
+        ? [{ table, rowId: (row as Record<string, unknown>)._id as string, fields }]
+        : [],
+    );
+    const overlays =
+      fields.length === 0 || addresses.length === 0 ? [] : await this.hydrate(addresses);
+    const byId = new Map(overlays.map((overlay) => [overlay.rowId, overlay.values]));
+    return rows.map((row) => {
+      if (typeof row !== "object" || row === null) return row;
+      const record = row as Record<string, unknown>;
+      if (typeof record._id !== "string" || typeof record._creationTime !== "number") return row;
+      const materialized = { ...record, ...byId.get(record._id) };
+      this.rows.set(memberKey(table, record._id), {
+        table,
+        rowId: record._id,
+        fields: materialized,
+        crdtFields: fields,
+      });
+      this.assertBound();
+      return materialized;
     });
-    this.assertBound();
-    return row;
   }
 
   private tableOf(id: string): string | null {
@@ -684,6 +722,11 @@ class QueryCapture {
   }
 }
 
+function materializer(ctx: GenericQueryCtx<any>, component: EmbeddedComponent) {
+  return async (rows: Array<{ table: string; rowId: string; fields: string[] }>) =>
+    await (ctx.runQuery as any)((component.protocol as any).materialize, { rows });
+}
+
 export async function completeQueryRows(
   ctx: GenericQueryCtx<any>,
   component: EmbeddedComponent,
@@ -695,7 +738,7 @@ export async function completeQueryRows(
   const skeleton = matchResult(authored, rows);
   const base = rows.every((row) => row.crdtFields.length === 0)
     ? await plainLiveResult(rows)
-    : await ctx.runQuery(component.protocol.pull, { runtime, rows });
+    : await ctx.runQuery(component.protocol.pull, { runtime: runtime as any, rows });
   return { ...base, result: skeleton.result, resultRows: skeleton.resultRows };
 }
 

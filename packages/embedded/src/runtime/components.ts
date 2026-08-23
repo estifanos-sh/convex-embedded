@@ -42,10 +42,28 @@ export function namespaceStore(
         read: (table, id) => store.doc.version.read(physicalTable(instancePath, table), id),
       },
       crdt: {
-        read: (table, id, field) =>
-          store.doc.crdt.read(physicalTable(instancePath, table), id, field),
-        snapshot: {
-          read: (table, id) => store.doc.crdt.snapshot.read(physicalTable(instancePath, table), id),
+        manifest: {
+          read: (table, rowId, field) =>
+            store.doc.crdt.manifest.read(physicalTable(instancePath, table), rowId, field),
+        },
+        checkpoint: {
+          read: (table, rowId, field, epoch) =>
+            store.doc.crdt.checkpoint.read(physicalTable(instancePath, table), rowId, field, epoch),
+        },
+        effect: {
+          read: (table, rowId, field, effectId) =>
+            store.doc.crdt.effect.read(physicalTable(instancePath, table), rowId, field, effectId),
+          page: {
+            read: (request) =>
+              store.doc.crdt.effect.page.read({
+                ...request,
+                table: physicalTable(instancePath, request.table),
+              }),
+          },
+        },
+        materialize: {
+          read: (table, rowId, ops) =>
+            store.doc.crdt.materialize.read(physicalTable(instancePath, table), rowId, ops),
         },
       },
       page: {

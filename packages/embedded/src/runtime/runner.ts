@@ -9,7 +9,7 @@ import type {
 } from "convex/values";
 import type {
   CommitOptions,
-  CrdtSnapshot,
+  CrdtRevisionSnapshot,
   DirtyHeadDebug,
   OneDocWriteCommit,
   RemoteIdentity,
@@ -197,7 +197,7 @@ interface RevisionReplay {
     operation: "create" | "retain";
     rowId: string;
     table: string;
-    snapshots: CrdtSnapshot[];
+    snapshots: CrdtRevisionSnapshot[];
   }>;
 }
 
@@ -250,7 +250,7 @@ export type RuntimeFunctionManifest = Record<
   Record<
     string,
     {
-      kind: "query" | "mutation";
+      kind: "query" | "mutation" | "action";
       placement: "replicated" | "remote";
       visibility: "public" | "internal";
     }
@@ -280,7 +280,7 @@ export interface RunnerDevtoolsSchemaTable {
 
 /** Runtime storage snapshot exposed to devtools. @internal */
 export interface RunnerDevtoolsStorage {
-  crdtHeads: Array<{ field: string; headSeq: number; id: string; table: string }>;
+  crdtFields: Array<{ cursor?: string; epoch: number; field: string; id: string; table: string }>;
   dirtyHeads: DirtyHeadDebug[];
   files: Record<string, unknown>[];
   idMappings: Record<string, unknown>[];
@@ -388,6 +388,10 @@ export interface Runner {
   ): Promise<unknown>;
   handleUpload(url: string, blob: Blob): Promise<{ storageId: string }>;
   devtools(request: RunnerDevtoolsRequest): Promise<unknown>;
+  readonly loro?: {
+    /** Read the durable snapshot for one authorized structural field address. */
+    read(table: string, id: string, field: string): Promise<ArrayBuffer | undefined>;
+  };
   invalidate(changedTables: string[], source: "local" | "remote"): void;
   rerunResults(keys: string[]): void;
   readonly remote?: {
@@ -578,29 +582,6 @@ function pointerRead(value: unknown, reference: ValidatorIdReference): string | 
   return typeof current === "string" ? current : undefined;
 }
 
-async function crdtEffects(batch: WriteBatch): Promise<Record<string, unknown>[]> {
-  return await Promise.all(
-    (batch.crdtOps ?? []).map(async (op) => {
-      const docWrite = batch.docWrites.find(
-        (candidate) => candidate.table === op.table && candidate.id === op.id,
-      );
-      if (!docWrite) throw new Error(`CRDT effect target is missing: ${op.table}/${op.id}`);
-      const projection = fieldValue(docWrite.data, op.field);
-      const kind = op.kind === "count.add" ? "count" : op.kind.startsWith("text.") ? "text" : "set";
-      return {
-        table: op.table,
-        rowId: op.id,
-        field: op.field,
-        kind,
-        baseSeq: 0,
-        projection,
-        projectionHash: await hashValue(projection),
-        payload: { $bytes: "" },
-      };
-    }),
-  );
-}
-
 function afterImages(batch: WriteBatch): Array<
   | {
       content: "value";
@@ -643,15 +624,6 @@ function afterImages(batch: WriteBatch): Array<
     });
   }
   return Array.from(candidates.values());
-}
-
-function fieldValue(document: Record<string, unknown>, field: string): unknown {
-  let value: unknown = document;
-  for (const segment of field.split(".")) {
-    if (value === null || typeof value !== "object") return undefined;
-    value = (value as Record<string, unknown>)[segment];
-  }
-  return value;
 }
 
 /**
@@ -1040,11 +1012,11 @@ export function createRunner(
         : undefined;
     const captureRevisionSnapshots = async (
       revision: Record<string, unknown>,
-    ): Promise<CrdtSnapshot[]> => {
+    ): Promise<CrdtRevisionSnapshot[]> => {
       const table = String(revision.table);
       const rowId = String(revision.rowId);
       const batch = root.toBatch().rootBatch;
-      return await store.doc.crdt.snapshot.read(table, rowId, batch.crdtOps ?? []);
+      return await store.doc.crdt.materialize.read(table, rowId, batch.crdtOps ?? []);
     };
     if (componentRevision === "create" && options.revisionReplay) {
       await validateRevisionCreate(root.writer(rootScope).db, args);
@@ -1305,14 +1277,7 @@ export function createRunner(
           undefined,
           root,
           { ...options, allowInternal: true },
-        )) as Array<{
-          field: string;
-          kind: "text" | "count" | "set";
-          headSeq: number;
-          projectionHash: string;
-          bytes: ArrayBuffer;
-          hash: string;
-        }>;
+        )) as CrdtRevisionSnapshot[];
         const restoredFields = new Set(snapshots.map((snapshot) => snapshot.field));
         for (const snapshot of snapshots) {
           root.writer(rootScope).crdtRestore({
@@ -1329,10 +1294,7 @@ export function createRunner(
             id: revision.rowId,
             field: field.field,
             kind: field.kind,
-            headSeq: 0,
-            projectionHash: "",
-            bytes: new ArrayBuffer(0),
-            hash: "",
+            clear: true,
           });
         }
         root.writer(rootScope).revisionRestore(revision);
@@ -1441,7 +1403,7 @@ export function createRunner(
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
           uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
           afterImages: afterImages(batchInfo!.rootBatch),
-          crdt: await crdtEffects(batchInfo!.rootBatch),
+          crdt: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             ...checkpoint,
             snapshots: checkpoint.snapshots.map((snapshot) => ({
@@ -2042,6 +2004,14 @@ export function createRunner(
     async devtools(request) {
       return enqueueMutation(() => runSpan("runtime.devtools", () => handleDevtools(request)));
     },
+    loro: {
+      read: async (table, id, field) => {
+        const snapshot = (await store.doc.crdt.materialize.read(table, id)).find(
+          (candidate) => candidate.field === field && candidate.kind === "loro",
+        );
+        return snapshot?.bytes;
+      },
+    },
     invalidate(changedTables, source) {
       invalidateTables(changedTables, source);
     },
@@ -2424,18 +2394,23 @@ export function createRunner(
         )
       : [];
     const dirtyHeads = service.dirtyHeadsDebugRead ? await service.dirtyHeadsDebugRead() : [];
-    const crdtHeads: RunnerDevtoolsStorage["crdtHeads"] = [];
+    const crdtFields: RunnerDevtoolsStorage["crdtFields"] = [];
     const tables = new Map(storeSchema.tables.map((table) => [table.name, table] as const));
     for (const mapping of idMappings) {
       if (typeof mapping.table !== "string" || typeof mapping.localId !== "string") continue;
       const table = tables.get(mapping.table);
       if (!table) continue;
       for (const field of table.crdtFields ?? []) {
-        const headSeq = await service.doc.crdt.read(mapping.table, mapping.localId, field.field);
-        if (headSeq !== undefined) {
-          crdtHeads.push({
+        const manifest = await service.doc.crdt.manifest.read(
+          mapping.table,
+          mapping.localId,
+          field.field,
+        );
+        if (manifest) {
+          crdtFields.push({
             field: field.field,
-            headSeq,
+            epoch: manifest.epoch,
+            ...(manifest.acceptedCursor === undefined ? {} : { cursor: manifest.acceptedCursor }),
             id: mapping.localId,
             table: mapping.table,
           });
@@ -2466,7 +2441,7 @@ export function createRunner(
         if (metadata) files.push(normalizeCopy(metadata) as Record<string, unknown>);
       }
     }
-    return { crdtHeads, dirtyHeads, files, idMappings, projections, uploads };
+    return { crdtFields, dirtyHeads, files, idMappings, projections, uploads };
   }
 }
 

@@ -165,6 +165,8 @@ pub enum CrdtFieldKind {
     Count,
     #[serde(rename = "set", alias = "Set")]
     Set,
+    #[serde(rename = "loro", alias = "Loro")]
+    Loro,
     #[serde(rename = "text", alias = "Text")]
     Text,
 }
@@ -260,10 +262,9 @@ pub struct CrdtRestore {
     pub row: RowKey,
     pub field: String,
     pub kind: CrdtFieldKind,
-    pub head_seq: i64,
-    pub projection_hash: String,
-    pub bytes: Vec<u8>,
-    pub hash: String,
+    pub clear: bool,
+    pub bytes: Option<Vec<u8>>,
+    pub hash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -277,6 +278,9 @@ pub struct CrdtOp {
 pub enum CrdtOperation {
     CountAdd {
         delta: f64,
+    },
+    LoroApply {
+        update: Vec<u8>,
     },
     SetAdd {
         value_json: String,

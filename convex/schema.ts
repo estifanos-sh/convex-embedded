@@ -3,10 +3,42 @@ import {
   localTable,
   replicatedTable,
 } from "@estifanos-sh/convex-embedded/schema";
+import { defineTable } from "convex/server";
 import { v } from "convex/values";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
 const schema = defineEmbeddedSchema({
+  benchmarkBlocks: defineTable({
+    blockId: v.string(),
+    documentId: v.string(),
+    order: v.number(),
+    projection: v.string(),
+    revision: v.number(),
+    runId: v.string(),
+  })
+    .index("by_runId_and_blockId", ["runId", "blockId"])
+    .index("by_runId_and_documentId_and_order", ["runId", "documentId", "order"]),
+  benchmarkDocuments: defineTable({
+    documentId: v.string(),
+    projection: v.string(),
+    revision: v.number(),
+    runId: v.string(),
+  }).index("by_runId_and_documentId", ["runId", "documentId"]),
+  benchmarkUpdates: defineTable({
+    blockId: v.string(),
+    bytes: v.bytes(),
+    commitTs: v.commitTs(),
+    documentId: v.string(),
+    runId: v.string(),
+    updateId: v.string(),
+  })
+    .index("by_runId_and_blockId", ["runId", "blockId"])
+    .index("by_runId_and_blockId_and_commitTs_and_updateId", [
+      "runId",
+      "blockId",
+      "commitTs",
+      "updateId",
+    ]),
   attachments: replicatedTable({
     contentType: v.string(),
     documentId: v.id("documents"),

@@ -82,8 +82,15 @@ import {
   type DevtoolsRunFunctionInput,
   type DevtoolsUpload,
 } from "./devtools/bridge";
+import { openLoroDocument, type LoroDocumentHandle, type LoroDocumentOptions } from "./loro";
 
 export type { ConvexEmbeddedSchema } from "./schema";
+export type {
+  LoroDocumentHandle,
+  LoroDocumentOptions,
+  LoroDocumentStatus,
+  LoroFieldCapability,
+} from "./loro";
 export type { AuthTokenFetcher } from "convex/browser";
 
 /**
@@ -605,6 +612,22 @@ export class EmbeddedClient {
       );
       void this.state.catch(() => undefined);
     }
+  }
+
+  /** Open an application-authorized structural Loro field as a durable real LoroDoc. */
+  loro<Args extends Record<string, Value>, Projection extends Value, MutationResult>(
+    options: LoroDocumentOptions<Args, Projection, MutationResult>,
+  ): Promise<LoroDocumentHandle<Projection>> {
+    this.ensureOpen();
+    return openLoroDocument(this, options, async (table, rowId, field) => {
+      this.ensureOpen();
+      const { runner } = await this.state;
+      this.ensureOpen();
+      if (runner.loro === undefined) {
+        throw new Error("This embedded runtime does not expose structural Loro snapshots.");
+      }
+      return await runner.loro.read(table, rowId, field);
+    });
   }
 
   /**

@@ -20,7 +20,6 @@ import {
   failureSettlementInputValidator,
   fileInputValidator,
   insertRefValidator,
-  opaqueBytesValidator,
   pullChangeValidator,
   pullCrdtValidator,
   readWitnessValidator,
@@ -32,7 +31,6 @@ import {
 } from "./model";
 import schema from "./schema";
 import { read as readTime } from "./time";
-import { write as retentionWrite } from "./crdt/retention";
 import { bytesHash, hashDocument, hashValue } from "../hash";
 import {
   EMBEDDED_CLIENT_RETIRED,
@@ -40,15 +38,12 @@ import {
   CURRENT_WIRE_CONTRACT_ID,
   isWireContractId,
 } from "../protocol";
-import {
-  WIRE_BLOB_CHUNK_BYTES,
-  WIRE_BLOB_CLIENT_BYTE_LIMIT,
-  WIRE_BLOB_CLIENT_SCOPE_LIMIT,
-} from "../contract/generated";
+import { WIRE_BLOB_CHUNK_BYTES } from "../contract/generated";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type MutationCtx = GenericMutationCtx<DataModel>;
 type QueryCtx = GenericQueryCtx<DataModel>;
+type CrdtField = DataModel["crdtFields"]["document"];
 
 const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
 const query = queryGeneric as QueryBuilder<DataModel, "public">;
@@ -56,19 +51,25 @@ const MAX_CHANGES = 1_024;
 const MAX_FILES = 1_024;
 const MAX_ROWS = 1_024;
 const MAX_CRDT_PAYLOAD_BYTES = 1_048_576;
-const BLOB_CHUNK_BYTES = WIRE_BLOB_CHUNK_BYTES;
-const MAX_BLOB_CHUNKS = 32;
-const MAX_CRDT_CHECKPOINT_BYTES = BLOB_CHUNK_BYTES * MAX_BLOB_CHUNKS;
-const BLOB_SCOPE_TTL_MS = 5 * 60 * 1_000;
-const BLOB_SCOPE_SWEEP_SLICE = 8;
 const MAX_PULL_CRDT_PAYLOADS = 512;
-const CRDT_CHECKPOINT_PAYLOAD_INTERVAL = 16;
-// Component queries cannot use Convex pagination. Keep each logical checkpoint page bounded by
-// both the maximum database read and the returned byte envelope, then continue with our own
-// sequence cursor. Eight maximum-sized payloads remain below Convex's query read limit.
-const MAX_CHECKPOINT_PAGE_ITEMS = 8;
-const MAX_CHECKPOINT_PAGE_BYTES = 1_048_576;
+const MAX_PULL_CHECKPOINT_CHUNKS = 16;
 const MAX_CRDT_FIELDS_PER_ROW = 64;
+const SEED_PEER = "18446744073709551614";
+const MAX_MATERIALIZE_ROWS = 128;
+const MAX_MATERIALIZE_FIELDS = 128;
+const CONVEX_TRANSACTION_BYTES = 16 * 1024 * 1024;
+// Keep one quarter for Convex document/query overhead and the materialized return value.
+const CRDT_SOURCE_BYTES = (CONVEX_TRANSACTION_BYTES * 3) / 4;
+const CRDT_EFFECT_ACCOUNTING_BYTES = 1024;
+const CONVEX_ARRAY_ELEMENTS = 8192;
+const MAX_MATERIALIZE_EFFECTS = Math.min(
+  CRDT_SOURCE_BYTES / CRDT_EFFECT_ACCOUNTING_BYTES,
+  CONVEX_ARRAY_ELEMENTS - 1,
+);
+const MAX_MATERIALIZE_BYTES = CRDT_SOURCE_BYTES;
+const MAX_REPLAY_REVISION_CHECKPOINTS = 128;
+const MAX_REPLAY_REVISION_FIELDS = 1_024;
+const MAX_REPLAY_REVISION_BYTES = 1_048_576;
 
 const runtimeValidator = v.object({
   schemaHash: v.string(),
@@ -80,8 +81,7 @@ const witnessValidator = v.object({
   rowId: v.string(),
   field: v.string(),
   epoch: v.number(),
-  headSeq: v.number(),
-  projectionHash: v.string(),
+  cursor: v.optional(v.string()),
   genesis: v.boolean(),
 });
 const commitFields = {
@@ -127,6 +127,29 @@ export const commit = mutation({
     }
     if (request.kind === "apply" && request.files.length > MAX_FILES) {
       throw new Error(`Embedded commit accepts at most ${MAX_FILES} file changes.`);
+    }
+    if (request.kind === "apply") {
+      if (request.crdt.length > MAX_VERIFY_EFFECTS)
+        throw new Error("Embedded commit carries too many CRDT effects.");
+      let bytes = 0;
+      const ids = new Set<string>();
+      const fields = new Set<string>();
+      const peers = new Set<string>();
+      for (const effect of request.crdt) {
+        if (ids.has(effect.effectId))
+          throw new Error("Embedded commit carries a duplicate CRDT effect ID.");
+        ids.add(effect.effectId);
+        fields.add(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`);
+        peers.add(effect.peerId);
+        bytes += effect.payload.byteLength;
+      }
+      if (
+        bytes > MAX_CRDT_PAYLOAD_BYTES ||
+        fields.size > MAX_MATERIALIZE_FIELDS ||
+        peers.size > MAX_MATERIALIZE_FIELDS
+      ) {
+        throw new Error("Embedded commit exceeds its CRDT payload, field, or peer bounds.");
+      }
     }
 
     await clientWrite(ctx, request.clientId, request.runtime, request.identity);
@@ -218,24 +241,29 @@ export const commit = mutation({
         request.verification.witnesses,
         request.changes.map(({ table, rowId }) => ({ table, rowId })),
       );
-      await blobStageAssert(
-        ctx,
-        request.clientId,
-        request.identity,
-        request.replayId,
-        request.fingerprint,
-        request.crdt,
-      );
     }
 
     if (request.acknowledgeReplayId) {
       await acknowledgeWrite(ctx, request.acknowledgeReplayId, request.identity);
     }
 
+    const appendCursors = new Map<string, string>();
     if (request.kind === "apply") {
       await crdtDetach(ctx, request.changes);
-      for (const effect of request.crdt) await crdtWrite(ctx, effect);
+      const verifiers = new Map<string, Promise<Verifier>>();
+      for (const effect of request.crdt) {
+        const initialize = (effect.intent as { op?: unknown }).op === "initialize";
+        const key = effect.kind === "loro" && !initialize ? "loro" : "scalar";
+        const verifier = verifiers.get(key) ?? verifierFor(effect.kind, true, initialize);
+        verifiers.set(key, verifier);
+        appendCursors.set(
+          effect.effectId,
+          await crdtWrite(ctx, request.clientId, effect, await verifier, request.replayId),
+        );
+      }
       await fileWrite(ctx, request.files);
+    } else {
+      await stagedEffectsDelete(ctx, request.replayId);
     }
     const revisions =
       request.kind === "failure"
@@ -246,14 +274,12 @@ export const commit = mutation({
       revisions: [...request.settlement.revisions, ...revisions],
       crdt:
         request.kind === "apply"
-          ? request.crdt.map((effect) => ({
-              table: effect.table,
-              rowId: effect.rowId,
-              field: effect.field,
-              kind: effect.kind,
-              headSeq: effect.baseSeq + 1,
-              projectionHash: effect.projectionHash,
-            }))
+          ? request.crdt.map(({ effectId, table, rowId, field, kind, hash }) => {
+              const cursor = appendCursors.get(effectId);
+              if (cursor === undefined)
+                throw new Error("CRDT effect was committed without an append cursor.");
+              return { effectId, table, rowId, field, kind, hash, cursor };
+            })
           : [],
       authoritative: request.changes.map((change) =>
         change.op === "put"
@@ -295,8 +321,7 @@ async function witnessAssert(
     rowId: string;
     field: string;
     epoch: number;
-    headSeq: number;
-    projectionHash: string;
+    cursor?: string;
     genesis: boolean;
   }>,
   correctionTargets: Array<{ table: string; rowId: string }>,
@@ -318,9 +343,7 @@ async function witnessAssert(
       .unique();
     const active = current && !current.detached ? current : null;
     const matches = active
-      ? active.epoch === witness.epoch &&
-        active.headSeq === witness.headSeq &&
-        active.projectionHash === witness.projectionHash
+      ? active.epoch === witness.epoch && (await latestCursorRead(ctx, active)) === witness.cursor
       : witness.genesis;
     if (!matches) {
       targets.set(`${witness.table}\u0000${witness.rowId}`, {
@@ -483,6 +506,25 @@ export const replayWrite = mutation({
   returns: v.union(settlementValidator, v.null()),
   handler: async (ctx, args) => {
     await clientWrite(ctx, args.clientId, args.runtime, args.identity);
+    const effectIds = new Set<string>();
+    let effectBytes = 0;
+    const effectFields = new Set<string>();
+    const effectPeers = new Set<string>();
+    for (const effect of args.crdt) {
+      if (effectIds.has(effect.effectId))
+        throw new Error("Replay carries a duplicate CRDT effect ID.");
+      effectIds.add(effect.effectId);
+      effectBytes += effect.payload.byteLength;
+      effectFields.add(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`);
+      effectPeers.add(effect.peerId);
+    }
+    if (
+      args.crdt.length > MAX_VERIFY_EFFECTS ||
+      effectBytes > MAX_CRDT_PAYLOAD_BYTES ||
+      effectFields.size > MAX_MATERIALIZE_FIELDS ||
+      effectPeers.size > MAX_MATERIALIZE_FIELDS
+    )
+      throw new Error("Replay exceeds its CRDT bounds.");
     await replayDelete(ctx);
     const replaySettled = await mutationReplayRead(ctx, args.identity, args.replayId);
     if (replaySettled) {
@@ -563,7 +605,23 @@ export const replayWrite = mutation({
         message: "Replay token was reused for a different device.",
       });
     }
-    await ctx.db.insert("replays", args);
+    const refs = args.crdt.map(({ effectId, table, rowId, field, kind, hash, peerId, intent }) => ({
+      effectId,
+      table,
+      rowId,
+      field,
+      kind,
+      hash,
+      peerId,
+      intent,
+    }));
+    const revisionCheckpoints = await revisionCheckpointsStage(
+      ctx,
+      args.replayId,
+      args.revisionCheckpoints,
+    );
+    for (const effect of args.crdt) await stagedEffectWrite(ctx, args.replayId, effect);
+    await ctx.db.insert("replays", { ...args, crdt: refs, revisionCheckpoints });
     return null;
   },
 });
@@ -574,7 +632,256 @@ async function replayDelete(ctx: MutationCtx): Promise<void> {
     .query("replays")
     .withIndex("by_expiresat", (q) => q.lt("expiresAt", now))
     .take(REPLAY_SWEEP_SLICE);
-  for (const replay of expired) await ctx.db.delete("replays", replay._id);
+  for (const replay of expired) {
+    await stagedEffectsDelete(ctx, replay.replayId);
+    await revisionCheckpointsDelete(ctx, replay.revisionCheckpoints);
+    await ctx.db.delete("replays", replay._id);
+  }
+}
+
+async function stagedEffectsDelete(ctx: MutationCtx, replayId: string): Promise<void> {
+  const staged = await ctx.db
+    .query("crdtPayloads")
+    .withIndex("by_replayid_and_effectid", (q) => q.eq("replayId", replayId))
+    .take(MAX_VERIFY_EFFECTS + 1);
+  if (staged.length > MAX_VERIFY_EFFECTS)
+    throw new Error("Replay has too many staged CRDT effects.");
+  for (const effect of staged)
+    if (effect.state === "staged") await ctx.db.delete("crdtPayloads", effect._id);
+}
+
+type RevisionCheckpointInput = {
+  ordinal: number;
+  operation: "create" | "retain";
+  table: string;
+  rowId: string;
+  snapshots: Array<{
+    field: string;
+    kind: "text" | "count" | "loro" | "set";
+    bytes: ArrayBuffer;
+    hash: string;
+  }>;
+};
+
+async function revisionCheckpointsStage(
+  ctx: MutationCtx,
+  replayId: string,
+  checkpoints: RevisionCheckpointInput[],
+) {
+  if (checkpoints.length > MAX_REPLAY_REVISION_CHECKPOINTS) {
+    throw new Error("Replay has too many revision checkpoints.");
+  }
+  const ordinals = new Set<number>();
+  let fields = 0;
+  let bytes = 0;
+  const references = [];
+  for (const checkpoint of checkpoints) {
+    if (ordinals.has(checkpoint.ordinal)) {
+      throw new Error("Replay carries a duplicate revision checkpoint ordinal.");
+    }
+    ordinals.add(checkpoint.ordinal);
+    fields += checkpoint.snapshots.length;
+    if (fields > MAX_REPLAY_REVISION_FIELDS) {
+      throw new Error("Replay has too many revision checkpoint fields.");
+    }
+    const captureId = `${replayId}:${checkpoint.ordinal}`;
+    const staged = await ctx.db
+      .query("revisionStaging")
+      .withIndex("by_captureid", (q) => q.eq("captureId", captureId))
+      .take(MAX_REPLAY_REVISION_FIELDS + 1);
+    if (staged.length > MAX_REPLAY_REVISION_FIELDS) {
+      throw new Error("Revision checkpoint capture has too many fields.");
+    }
+    const prior = new Map(staged.map((entry) => [entry.field, entry]));
+    const snapshotFields = new Set<string>();
+    const snapshots = [];
+    for (const snapshot of checkpoint.snapshots) {
+      if (snapshotFields.has(snapshot.field)) {
+        throw new Error("Replay carries a duplicate revision checkpoint field.");
+      }
+      snapshotFields.add(snapshot.field);
+      bytes += snapshot.bytes.byteLength;
+      if (bytes > MAX_REPLAY_REVISION_BYTES) {
+        throw new Error("Replay exceeds its revision checkpoint byte bound.");
+      }
+      if ((await bytesHash(snapshot.bytes)) !== snapshot.hash) {
+        throw new Error("Revision checkpoint hash does not match its causal bytes.");
+      }
+      const blobId = await revisionBlobWrite(ctx, snapshot.bytes, snapshot.hash);
+      const existing = prior.get(snapshot.field);
+      if (
+        existing &&
+        (existing.table !== checkpoint.table ||
+          existing.rowId !== checkpoint.rowId ||
+          existing.kind !== snapshot.kind ||
+          existing.blobId !== blobId)
+      ) {
+        throw new Error("Revision checkpoint capture changed.");
+      }
+      if (!existing) {
+        await ctx.db.insert("revisionStaging", {
+          captureId,
+          table: checkpoint.table,
+          rowId: checkpoint.rowId,
+          field: snapshot.field,
+          kind: snapshot.kind,
+          blobId,
+          createdAt: readTime(),
+        });
+      }
+      snapshots.push({ field: snapshot.field, kind: snapshot.kind, hash: snapshot.hash });
+    }
+    if (prior.size > 0 && prior.size !== snapshots.length) {
+      throw new Error("Revision checkpoint capture changed.");
+    }
+    references.push({
+      captureId,
+      ordinal: checkpoint.ordinal,
+      operation: checkpoint.operation,
+      table: checkpoint.table,
+      rowId: checkpoint.rowId,
+      snapshots,
+    });
+  }
+  return references;
+}
+
+async function revisionCheckpointsRead(
+  ctx: MutationCtx,
+  checkpoints: DataModel["replays"]["document"]["revisionCheckpoints"],
+) {
+  return await Promise.all(
+    checkpoints.map(async (checkpoint) => {
+      const staged = await ctx.db
+        .query("revisionStaging")
+        .withIndex("by_captureid", (q) => q.eq("captureId", checkpoint.captureId))
+        .take(MAX_REPLAY_REVISION_FIELDS + 1);
+      if (staged.length !== checkpoint.snapshots.length) {
+        throw new Error("Revision checkpoint capture is missing or changed.");
+      }
+      const byField = new Map(staged.map((entry) => [entry.field, entry]));
+      const snapshots = await Promise.all(
+        checkpoint.snapshots.map(async (snapshot) => {
+          const entry = byField.get(snapshot.field);
+          if (
+            !entry ||
+            entry.table !== checkpoint.table ||
+            entry.rowId !== checkpoint.rowId ||
+            entry.kind !== snapshot.kind
+          ) {
+            throw new Error("Revision checkpoint capture is missing or changed.");
+          }
+          const bytes = await revisionBlobRead(ctx, entry.blobId, snapshot.hash);
+          return { ...snapshot, bytes };
+        }),
+      );
+      return {
+        ordinal: checkpoint.ordinal,
+        operation: checkpoint.operation,
+        table: checkpoint.table,
+        rowId: checkpoint.rowId,
+        snapshots,
+      };
+    }),
+  );
+}
+
+async function revisionCheckpointsDelete(
+  ctx: MutationCtx,
+  checkpoints: DataModel["replays"]["document"]["revisionCheckpoints"],
+): Promise<void> {
+  for (const checkpoint of checkpoints) {
+    const staged = await ctx.db
+      .query("revisionStaging")
+      .withIndex("by_captureid", (q) => q.eq("captureId", checkpoint.captureId))
+      .take(MAX_REPLAY_REVISION_FIELDS + 1);
+    if (staged.length > MAX_REPLAY_REVISION_FIELDS) {
+      throw new Error("Revision checkpoint capture has too many fields.");
+    }
+    for (const entry of staged) {
+      await ctx.db.delete("revisionStaging", entry._id);
+      await revisionBlobDeleteIfUnreferenced(ctx, entry.blobId);
+    }
+  }
+}
+
+async function revisionBlobWrite(ctx: MutationCtx, bytes: ArrayBuffer, hash: string) {
+  const prior = await ctx.db
+    .query("blobs")
+    .withIndex("by_hash", (q) => q.eq("hash", hash))
+    .unique();
+  if (prior) {
+    if (prior.state !== "ready" || prior.bytes !== bytes.byteLength || prior.chunks !== 1) {
+      throw new Error("Revision checkpoint blob changed.");
+    }
+    return prior._id;
+  }
+  const now = readTime();
+  const blobId = await ctx.db.insert("blobs", {
+    hash,
+    bytes: bytes.byteLength,
+    chunks: 1,
+    state: "ready",
+    createdAt: now,
+    updatedAt: now,
+  });
+  await ctx.db.insert("blobChunks", { blobId, ordinal: 0, bytes, hash });
+  return blobId;
+}
+
+async function revisionBlobRead(
+  ctx: MutationCtx,
+  blobId: DataModel["blobs"]["document"]["_id"],
+  hash: string,
+) {
+  const blob = await ctx.db.get("blobs", blobId);
+  if (!blob || blob.state !== "ready" || blob.hash !== hash || blob.chunks !== 1) {
+    throw new Error("Revision checkpoint blob is unavailable.");
+  }
+  const chunks = await ctx.db
+    .query("blobChunks")
+    .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
+    .take(2);
+  if (
+    chunks.length !== 1 ||
+    chunks[0].ordinal !== 0 ||
+    chunks[0].hash !== hash ||
+    chunks[0].bytes.byteLength !== blob.bytes ||
+    (await bytesHash(chunks[0].bytes)) !== hash
+  ) {
+    throw new Error("Revision checkpoint blob is corrupt.");
+  }
+  return chunks[0].bytes;
+}
+
+async function revisionBlobDeleteIfUnreferenced(
+  ctx: MutationCtx,
+  blobId: DataModel["blobs"]["document"]["_id"],
+): Promise<void> {
+  const [checkpoint, revision, staging] = await Promise.all([
+    ctx.db
+      .query("crdtCheckpoints")
+      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
+      .first(),
+    ctx.db
+      .query("revisionCrdt")
+      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
+      .first(),
+    ctx.db
+      .query("revisionStaging")
+      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
+      .first(),
+  ]);
+  if (checkpoint || revision || staging) return;
+  const blob = await ctx.db.get("blobs", blobId);
+  if (!blob) return;
+  const chunks = await ctx.db
+    .query("blobChunks")
+    .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
+    .take(blob.chunks + 1);
+  if (chunks.length !== blob.chunks) throw new Error("Revision checkpoint blob is corrupt.");
+  for (const chunk of chunks) await ctx.db.delete("blobChunks", chunk._id);
+  await ctx.db.delete("blobs", blobId);
 }
 
 export const replayConsume = mutation({
@@ -611,6 +918,8 @@ export const replayConsume = mutation({
       .withIndex("by_tokenhash", (q) => q.eq("tokenHash", tokenHash))
       .unique();
     if (!replay || replay.consumedAt !== undefined || replay.expiresAt < readTime()) return null;
+    const crdt = await replayEffectsRead(ctx, replay);
+    const revisionCheckpoints = await revisionCheckpointsRead(ctx, replay.revisionCheckpoints);
     const runtime = replay.runtime;
     const consumedAt = readTime();
     await ctx.db.patch("replays", replay._id, { consumedAt });
@@ -630,8 +939,8 @@ export const replayConsume = mutation({
       inserts: replay.inserts,
       schedules: replay.schedules,
       uploads: replay.uploads,
-      crdt: replay.crdt,
-      revisionCheckpoints: replay.revisionCheckpoints,
+      crdt,
+      revisionCheckpoints,
     };
   },
 });
@@ -680,312 +989,60 @@ export const pull = query({
   },
 });
 
-type BlobManifest = { hash: string; bytes: number; chunks: number };
-
-function assertBlobManifest(manifest: BlobManifest): void {
-  if (
-    !Number.isSafeInteger(manifest.bytes) ||
-    manifest.bytes <= BLOB_CHUNK_BYTES ||
-    manifest.bytes > MAX_CRDT_CHECKPOINT_BYTES ||
-    !Number.isSafeInteger(manifest.chunks) ||
-    manifest.chunks !== Math.ceil(manifest.bytes / BLOB_CHUNK_BYTES) ||
-    manifest.chunks > MAX_BLOB_CHUNKS
-  ) {
-    throw new Error("Invalid bounded Embedded blob manifest.");
-  }
-}
-
-async function blobScopeDelete(ctx: MutationCtx): Promise<void> {
-  const now = readTime();
-  const expired = await ctx.db
-    .query("blobScopes")
-    .withIndex("by_expiresat", (q) => q.lt("expiresAt", now))
-    .take(BLOB_SCOPE_SWEEP_SLICE);
-  for (const scope of expired) await ctx.db.delete("blobScopes", scope._id);
-  const candidates = await ctx.db
-    .query("blobs")
-    .withIndex("by_updatedat", (q) => q.lt("updatedAt", now - BLOB_SCOPE_TTL_MS))
-    .take(BLOB_SCOPE_SWEEP_SLICE);
-  for (const blob of candidates) {
-    // Read one more than the sweep budget. An incomplete read must retain the content: a
-    // later, live capability is sufficient to keep a content-addressed blob reachable.
-    const scopes = await ctx.db
-      .query("blobScopes")
-      .withIndex("by_hash", (q) => q.eq("hash", blob.hash))
-      .take(BLOB_SCOPE_SWEEP_SLICE + 1);
-    if (scopes.length > BLOB_SCOPE_SWEEP_SLICE || scopes.some((scope) => scope.expiresAt >= now)) {
-      continue;
-    }
-    for (const scope of scopes) await ctx.db.delete("blobScopes", scope._id);
-    const [checkpoint] = await ctx.db
-      .query("crdtCheckpoints")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blob._id))
-      .take(1);
-    if (checkpoint) continue;
-    const chunks = await ctx.db
-      .query("blobChunks")
-      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blob._id))
-      .take(MAX_BLOB_CHUNKS + 1);
-    for (const chunk of chunks) await ctx.db.delete("blobChunks", chunk._id);
-    await ctx.db.delete("blobs", blob._id);
-  }
-}
-
-async function blobScopeBudgetAssert(
-  ctx: MutationCtx,
-  clientId: string,
-  identity: string | undefined,
-  additionalBytes: number,
-): Promise<void> {
-  const now = readTime();
-  const active = await ctx.db
-    .query("blobScopes")
-    .withIndex("by_client_identity_expiresat", (q) =>
-      q.eq("clientId", clientId).eq("identity", identity).gt("expiresAt", now),
-    )
-    .take(WIRE_BLOB_CLIENT_SCOPE_LIMIT + 1);
-  const bytes = active.reduce((total, scope) => total + scope.bytes, additionalBytes);
-  if (active.length >= WIRE_BLOB_CLIENT_SCOPE_LIMIT || bytes > WIRE_BLOB_CLIENT_BYTE_LIMIT) {
-    throw new Error("Embedded blob capability budget is exhausted for this client identity.");
-  }
-}
-
 /**
- * Mint narrowly-scoped upload capabilities after the ordinary replicated mutation has completed
- * its deterministic, application-authored validation. The server wrapper rolls that validation
- * transaction back, returns these capabilities, then reruns and commits the same replay once the
- * bytes arrive.
+ * Page immutable causal effects for a field. The cursor is the last effect ID, not a mutable
+ * server head: concurrent appends are independent and CRDT merge order is supplied by the bytes.
  */
-export const blobScopeWrite = mutation({
+export const causalRead = query({
   args: {
-    clientId: v.string(),
-    identity: v.optional(v.string()),
-    replayId: v.string(),
-    fingerprint: v.string(),
-    manifests: v.array(v.object({ hash: v.string(), bytes: v.number() })),
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    epoch: v.number(),
+    cursor: v.union(v.string(), v.null()),
   },
-  returns: v.array(
-    v.object({ hash: v.string(), bytes: v.number(), chunks: v.number(), token: v.string() }),
+  returns: v.union(
+    v.object({ kind: v.literal("stale") }),
+    v.object({
+      effects: v.array(
+        v.object({ effectId: v.string(), cursor: v.string(), bytes: v.bytes(), hash: v.string() }),
+      ),
+      continueCursor: v.union(v.string(), v.null()),
+      isDone: v.boolean(),
+    }),
   ),
   handler: async (ctx, args) => {
-    await blobScopeDelete(ctx);
-    const unique = new Map<string, BlobManifest>();
-    for (const manifest of args.manifests) {
-      const chunks = Math.ceil(manifest.bytes / BLOB_CHUNK_BYTES);
-      const scoped = { ...manifest, chunks };
-      assertBlobManifest(scoped);
-      const prior = unique.get(manifest.hash);
-      if (prior && (prior.bytes !== scoped.bytes || prior.chunks !== scoped.chunks)) {
-        throw new Error("Embedded blob hash was reused with a different manifest.");
-      }
-      unique.set(manifest.hash, scoped);
-    }
-    const now = readTime();
-    const scopes = [];
-    for (const manifest of unique.values()) {
-      const prior = await ctx.db
-        .query("blobScopes")
-        .withIndex("by_mutation_and_hash", (q) =>
-          q
-            .eq("clientId", args.clientId)
-            .eq("replayId", args.replayId)
-            .eq("fingerprint", args.fingerprint)
-            .eq("hash", manifest.hash),
-        )
-        .take(8);
-      for (const scope of prior) await ctx.db.delete("blobScopes", scope._id);
-      await blobScopeBudgetAssert(ctx, args.clientId, args.identity, manifest.bytes);
-      const ready = await ctx.db
-        .query("blobs")
-        .withIndex("by_hash", (q) => q.eq("hash", manifest.hash))
-        .unique();
-      const token = crypto.randomUUID();
-      await ctx.db.insert("blobScopes", {
-        tokenHash: await hashValue(token),
-        owner: "mutation",
-        clientId: args.clientId,
-        ...(args.identity === undefined ? {} : { identity: args.identity }),
-        replayId: args.replayId,
-        fingerprint: args.fingerprint,
-        ...manifest,
-        createdAt: now,
-        expiresAt: now + BLOB_SCOPE_TTL_MS,
-      });
-      scopes.push({
-        ...manifest,
-        // A ready, content-addressed blob still receives an owner scope for the final atomic
-        // consume, but the device need not upload its bytes again.
-        token:
-          ready?.state === "ready" &&
-          ready.bytes === manifest.bytes &&
-          ready.chunks === manifest.chunks
-            ? ""
-            : token,
-      });
-    }
-    return scopes;
-  },
-});
-
-export const blobWrite = mutation({
-  args: {
-    clientId: v.string(),
-    identity: v.optional(v.string()),
-    scope: v.union(
-      v.object({ kind: v.literal("mutation"), token: v.string() }),
-      v.object({ kind: v.literal("checkpoint"), token: v.string() }),
-    ),
-    hash: v.string(),
-    bytes: v.number(),
-    chunks: v.number(),
-    ordinal: v.number(),
-    chunk: v.bytes(),
-    chunkHash: v.string(),
-  },
-  returns: v.object({ blobId: v.string(), ready: v.boolean() }),
-  handler: async (ctx, args) => {
-    await blobScopeDelete(ctx);
-    if (
-      !Number.isSafeInteger(args.ordinal) ||
-      args.ordinal < 0 ||
-      args.ordinal >= args.chunks ||
-      args.chunk.byteLength === 0 ||
-      args.chunk.byteLength > BLOB_CHUNK_BYTES
-    ) {
-      throw new Error("Invalid bounded Embedded blob chunk.");
-    }
-    assertBlobManifest(args);
-    const tokenHash = await hashValue(args.scope.token);
-    const scope = await ctx.db
-      .query("blobScopes")
-      .withIndex("by_tokenhash", (q) => q.eq("tokenHash", tokenHash))
-      .unique();
-    if (
-      !scope ||
-      scope.expiresAt < readTime() ||
-      scope.owner !== args.scope.kind ||
-      scope.clientId !== args.clientId ||
-      scope.identity !== args.identity ||
-      scope.hash !== args.hash ||
-      scope.bytes !== args.bytes ||
-      scope.chunks !== args.chunks
-    ) {
-      throw new Error("Embedded blob write does not hold a live scoped capability.");
-    }
-    if (args.chunkHash !== (await bytesHash(args.chunk))) {
-      throw new Error("Embedded blob chunk hash does not match its bytes.");
-    }
-    let blob = await ctx.db
-      .query("blobs")
-      .withIndex("by_hash", (q) => q.eq("hash", args.hash))
-      .unique();
-    if (blob && (blob.bytes !== args.bytes || blob.chunks !== args.chunks)) {
-      throw new Error("Embedded blob hash was reused with a different manifest.");
-    }
-    if (!blob) {
-      const now = readTime();
-      const id = await ctx.db.insert("blobs", {
-        hash: args.hash,
-        bytes: args.bytes,
-        chunks: args.chunks,
-        state: "staging",
-        createdAt: now,
-        updatedAt: now,
-      });
-      blob = await ctx.db.get("blobs", id);
-      if (!blob) throw new Error("Created Embedded blob was not readable.");
-    }
-    const prior = await ctx.db
-      .query("blobChunks")
-      .withIndex("by_blobid_and_ordinal", (q) =>
-        q.eq("blobId", blob!._id).eq("ordinal", args.ordinal),
+    const field = await ctx.db
+      .query("crdtFields")
+      .withIndex("by_table_and_rowid_and_field", (q) =>
+        q.eq("table", args.table).eq("rowId", args.rowId).eq("field", args.field),
       )
       .unique();
-    if (prior) {
-      if (prior.hash !== args.chunkHash || !bytesEqual(prior.bytes, args.chunk)) {
-        throw new Error("Embedded blob chunk ordinal was reused with different bytes.");
-      }
-    } else {
-      await ctx.db.insert("blobChunks", {
-        blobId: blob._id,
-        ordinal: args.ordinal,
-        bytes: args.chunk,
-        hash: args.chunkHash,
-      });
+    if (!field || field.detached || field.epoch !== args.epoch) return { kind: "stale" as const };
+    // The index's implicit creation-time suffix is monotonic across committed appends. Do not
+    // page by client effectId: it is an idempotency key, not an ordering key.
+    const page = await ctx.db
+      .query("crdtPayloads")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
+        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
+        return args.cursor === null ? range : range.gt("appendCursor", args.cursor);
+      })
+      .order("asc")
+      .take(MAX_PULL_CRDT_PAYLOADS + 1);
+    const effects = page.slice(0, MAX_PULL_CRDT_PAYLOADS);
+    if (effects.some((effect) => effect.state !== "applied" || effect.appendCursor === undefined)) {
+      throw new Error("CRDT causal log contains an uncommitted effect.");
     }
-    const chunks = await ctx.db
-      .query("blobChunks")
-      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blob!._id))
-      .take(args.chunks + 1);
-    if (chunks.length > args.chunks) throw new Error("Embedded blob has excess chunks.");
-    if (chunks.length === args.chunks && blob.state !== "ready") {
-      if (chunks.some((chunk, ordinal) => chunk.ordinal !== ordinal)) {
-        throw new Error("Embedded blob chunks are not contiguous.");
-      }
-      const assembled = concatBytes(chunks.map((chunk) => chunk.bytes));
-      if (assembled.byteLength !== args.bytes || (await bytesHash(assembled)) !== args.hash) {
-        throw new Error("Embedded blob does not match its immutable manifest.");
-      }
-      await ctx.db.patch("blobs", blob._id, { state: "ready", updatedAt: readTime() });
-      return { blobId: blob._id, ready: true };
-    }
-    return { blobId: blob._id, ready: blob.state === "ready" };
-  },
-});
-
-export const checkpointScopeWrite = mutation({
-  args: {
-    clientId: v.string(),
-    identity: v.optional(v.string()),
-    checkpointId: v.id("crdtCheckpoints"),
-    responseToken: v.string(),
-    hash: v.string(),
-    bytes: v.number(),
-  },
-  returns: v.object({ chunks: v.number(), ready: v.boolean(), token: v.string() }),
-  handler: async (ctx, args) => {
-    await blobScopeDelete(ctx);
-    const chunks = Math.ceil(args.bytes / BLOB_CHUNK_BYTES);
-    assertBlobManifest({ hash: args.hash, bytes: args.bytes, chunks });
-    const checkpoint = await ctx.db.get("crdtCheckpoints", args.checkpointId);
-    if (
-      !checkpoint ||
-      checkpoint.state !== "requested" ||
-      checkpoint.responseToken !== args.responseToken
-    ) {
-      throw new Error("CRDT checkpoint scope does not match an active request.");
-    }
-    const prior = await ctx.db
-      .query("blobScopes")
-      .withIndex("by_checkpoint_and_hash", (q) =>
-        q.eq("checkpointId", checkpoint._id).eq("hash", args.hash),
-      )
-      .take(8);
-    for (const scope of prior) await ctx.db.delete("blobScopes", scope._id);
-    await blobScopeBudgetAssert(ctx, args.clientId, args.identity, args.bytes);
-    const token = crypto.randomUUID();
-    const now = readTime();
-    await ctx.db.insert("blobScopes", {
-      tokenHash: await hashValue(token),
-      owner: "checkpoint",
-      clientId: args.clientId,
-      ...(args.identity === undefined ? {} : { identity: args.identity }),
-      checkpointId: checkpoint._id,
-      responseTokenHash: await hashValue(args.responseToken),
-      hash: args.hash,
-      bytes: args.bytes,
-      chunks,
-      createdAt: now,
-      expiresAt: now + BLOB_SCOPE_TTL_MS,
-    });
-    const blob = await ctx.db
-      .query("blobs")
-      .withIndex("by_hash", (q) => q.eq("hash", args.hash))
-      .unique();
+    const last = effects.at(-1);
     return {
-      chunks,
-      ready: blob?.state === "ready" && blob.bytes === args.bytes && blob.chunks === chunks,
-      token,
+      effects: effects.map(({ effectId, appendCursor, bytes, hash }) => ({
+        effectId,
+        cursor: appendCursor!,
+        bytes,
+        hash,
+      })),
+      continueCursor: page.length > effects.length && last ? (last.appendCursor ?? null) : null,
+      isDone: page.length <= effects.length,
     };
   },
 });
@@ -997,7 +1054,6 @@ export const checkpointRead = query({
     field: v.string(),
     checkpointId: v.id("crdtCheckpoints"),
     epoch: v.number(),
-    headSeq: v.number(),
     cursor: v.union(v.string(), v.null()),
   },
   returns: v.union(
@@ -1005,110 +1061,193 @@ export const checkpointRead = query({
     v.object({
       checkpoint: v.object({
         id: v.string(),
-        seq: v.number(),
+        epoch: v.number(),
+        throughCursor: v.optional(v.string()),
         bytes: v.number(),
         hash: v.string(),
       }),
-      headSeq: v.number(),
       chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
-      payloads: v.array(v.object({ seq: v.number(), bytes: v.bytes(), hash: v.string() })),
+      effects: v.array(
+        v.object({ effectId: v.string(), cursor: v.string(), bytes: v.bytes(), hash: v.string() }),
+      ),
       continueCursor: v.union(v.string(), v.null()),
       isDone: v.boolean(),
     }),
   ),
   handler: async (ctx, args) => {
     const checkpoint = await ctx.db.get("crdtCheckpoints", args.checkpointId);
-    if (!checkpoint || checkpoint.state !== "ready" || !checkpoint.blobId) {
-      return { kind: "stale" as const };
-    }
-    const field = await ctx.db.get("crdtFields", checkpoint.fieldId);
-    if (!field || field.detached || field.epoch !== args.epoch || checkpoint.epoch !== args.epoch) {
-      return { kind: "stale" as const };
-    }
-    if (field.table !== args.table || field.rowId !== args.rowId || field.field !== args.field) {
-      throw new Error("Embedded checkpoint does not address the authorized field.");
-    }
     if (
-      !Number.isSafeInteger(args.headSeq) ||
-      args.headSeq < checkpoint.throughSeq ||
-      args.headSeq > field.headSeq ||
-      args.headSeq - checkpoint.throughSeq > MAX_PULL_CRDT_PAYLOADS
-    ) {
-      throw new Error("Embedded checkpoint head is outside the readable field history.");
-    }
+      !checkpoint ||
+      checkpoint.state !== "ready" ||
+      !checkpoint.blobId ||
+      checkpoint.epoch !== args.epoch
+    )
+      return { kind: "stale" as const };
+    const field = await ctx.db.get("crdtFields", checkpoint.fieldId);
+    if (
+      !field ||
+      field.detached ||
+      field.table !== args.table ||
+      field.rowId !== args.rowId ||
+      field.field !== args.field ||
+      field.epoch !== args.epoch
+    )
+      return { kind: "stale" as const };
     const blob = await ctx.db.get("blobs", checkpoint.blobId);
     if (!blob || blob.state !== "ready") return { kind: "stale" as const };
-    const cursor = checkpointCursor(args.cursor, checkpoint.throughSeq, args.headSeq, blob.chunks);
-    const chunks = [] as Array<{ ordinal: number; bytes: ArrayBuffer; hash: string }>;
-    const payloads = [] as Array<{ seq: number; bytes: ArrayBuffer; hash: string }>;
-    let continueCursor: string | null;
-    let isDone: boolean;
-    if (cursor.kind === "chunk") {
+    const phase = checkpointPullPhase(args.cursor);
+    if (phase.kind === "chunks") {
       const page = await ctx.db
         .query("blobChunks")
         .withIndex("by_blobid_and_ordinal", (q) =>
-          q.eq("blobId", blob._id).gt("ordinal", cursor.ordinal),
+          phase.ordinal === 0
+            ? q.eq("blobId", blob._id)
+            : q.eq("blobId", blob._id).gt("ordinal", phase.ordinal - 1),
         )
-        .take(MAX_CHECKPOINT_PAGE_ITEMS);
-      let pageBytes = 0;
-      for (const chunk of page) {
-        if (chunks.length > 0 && pageBytes + chunk.bytes.byteLength > MAX_CHECKPOINT_PAGE_BYTES) {
-          break;
-        }
-        if (chunk.ordinal !== cursor.ordinal + chunks.length + 1) return { kind: "stale" as const };
-        chunks.push({ ordinal: chunk.ordinal, bytes: chunk.bytes, hash: chunk.hash });
-        pageBytes += chunk.bytes.byteLength;
-      }
-      const last = chunks.at(-1);
-      if (!last) return { kind: "stale" as const };
-      const checkpointDone = last.ordinal + 1 === blob.chunks;
-      isDone = checkpointDone && checkpoint.throughSeq === args.headSeq;
-      continueCursor = isDone
-        ? null
-        : checkpointDone
-          ? `payload:${checkpoint.throughSeq}`
-          : `chunk:${last.ordinal}`;
-    } else {
-      const page = await ctx.db
-        .query("crdtPayloads")
-        .withIndex("by_fieldid_and_epoch_and_seq", (q) =>
-          q
-            .eq("fieldId", field._id)
-            .eq("epoch", args.epoch)
-            .gt("seq", cursor.seq)
-            .lte("seq", args.headSeq),
-        )
-        .take(MAX_CHECKPOINT_PAGE_ITEMS);
-      if (page[0]?.seq !== cursor.seq + 1) return { kind: "stale" as const };
-      let pageBytes = 0;
-      for (const payload of page) {
-        if (
-          payloads.length > 0 &&
-          pageBytes + payload.bytes.byteLength > MAX_CHECKPOINT_PAGE_BYTES
-        ) {
-          break;
-        }
-        if (payload.seq !== cursor.seq + payloads.length + 1) return { kind: "stale" as const };
-        payloads.push({ seq: payload.seq, bytes: payload.bytes, hash: payload.hash });
-        pageBytes += payload.bytes.byteLength;
-      }
-      const last = payloads.at(-1)!;
-      isDone = last.seq === args.headSeq;
-      continueCursor = isDone ? null : `payload:${last.seq}`;
+        .take(MAX_PULL_CHECKPOINT_CHUNKS + 1);
+      const chunks = page.slice(0, MAX_PULL_CHECKPOINT_CHUNKS);
+      if (chunks.some((chunk, index) => chunk.ordinal !== phase.ordinal + index))
+        return { kind: "stale" as const };
+      const nextOrdinal = phase.ordinal + chunks.length;
+      return {
+        checkpoint: {
+          id: checkpoint._id,
+          epoch: checkpoint.epoch,
+          throughCursor: checkpoint.throughCursor,
+          bytes: blob.bytes,
+          hash: blob.hash,
+        },
+        chunks: chunks.map(({ ordinal, bytes, hash }) => ({ ordinal, bytes, hash })),
+        effects: [],
+        continueCursor:
+          page.length > chunks.length
+            ? `chunks:${nextOrdinal}`
+            : `effects:${checkpoint.throughCursor ?? ""}`,
+        isDone: false,
+      };
     }
+    const page = await ctx.db
+      .query("crdtPayloads")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
+        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
+        const floor = phase.cursor || checkpoint.throughCursor;
+        return floor === undefined ? range : range.gt("appendCursor", floor);
+      })
+      .take(MAX_PULL_CRDT_PAYLOADS + 1);
+    const effects = page.slice(0, MAX_PULL_CRDT_PAYLOADS);
+    if (effects.some((effect) => effect.state !== "applied" || effect.appendCursor === undefined))
+      throw new Error("CRDT checkpoint tail contains an uncommitted effect.");
+    const last = effects.at(-1);
     return {
       checkpoint: {
         id: checkpoint._id,
-        seq: checkpoint.throughSeq,
+        epoch: checkpoint.epoch,
+        throughCursor: checkpoint.throughCursor,
         bytes: blob.bytes,
         hash: blob.hash,
       },
-      headSeq: args.headSeq,
-      chunks,
-      payloads,
-      continueCursor,
-      isDone,
+      chunks: [],
+      effects: effects.map(({ effectId, appendCursor, bytes, hash }) => ({
+        effectId,
+        cursor: appendCursor!,
+        bytes,
+        hash,
+      })),
+      continueCursor: page.length > effects.length && last?.appendCursor ? last.appendCursor : null,
+      isDone: page.length <= effects.length,
     };
+  },
+});
+
+function checkpointPullPhase(
+  cursor: string | null,
+): { kind: "chunks"; ordinal: number } | { kind: "effects"; cursor: string | undefined } {
+  if (cursor === null) return { kind: "chunks", ordinal: 0 };
+  if (cursor.startsWith("chunks:")) {
+    const ordinal = Number(cursor.slice("chunks:".length));
+    if (!Number.isSafeInteger(ordinal) || ordinal < 0)
+      throw new Error("CRDT checkpoint chunk cursor is invalid.");
+    return { kind: "chunks", ordinal };
+  }
+  if (cursor.startsWith("effects:")) {
+    const value = cursor.slice("effects:".length);
+    return { kind: "effects", cursor: value === "" ? undefined : value };
+  }
+  return { kind: "effects", cursor };
+}
+
+export const materialize = query({
+  args: {
+    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+  },
+  returns: v.array(v.object({ table: v.string(), rowId: v.string(), values: v.any() })),
+  handler: async (ctx, args) => {
+    const requests = new Map<string, { table: string; rowId: string; fields: Set<string> }>();
+    for (const row of args.rows) {
+      const key = memberKey(row.table, row.rowId);
+      const request = requests.get(key) ?? {
+        table: row.table,
+        rowId: row.rowId,
+        fields: new Set<string>(),
+      };
+      for (const field of row.fields) request.fields.add(field);
+      requests.set(key, request);
+    }
+    if (requests.size > MAX_MATERIALIZE_ROWS)
+      throw new Error("CRDT materialization exceeds its row bound.");
+    let requestedFields = 0;
+    for (const request of requests.values()) requestedFields += request.fields.size;
+    if (requestedFields > MAX_MATERIALIZE_FIELDS)
+      throw new Error("CRDT materialization exceeds its field bound.");
+    let remainingEffects = MAX_MATERIALIZE_EFFECTS;
+    let remainingBytes = MAX_MATERIALIZE_BYTES;
+    let scalar: Promise<Verifier> | undefined;
+    let structural: Promise<Verifier> | undefined;
+    const result: Array<{ table: string; rowId: string; values: Record<string, unknown> }> = [];
+    for (const request of requests.values()) {
+      const fields = await ctx.db
+        .query("crdtFields")
+        .withIndex("by_table_and_rowid_and_field", (q) =>
+          q.eq("table", request.table).eq("rowId", request.rowId),
+        )
+        .take(MAX_CRDT_FIELDS_PER_ROW + 1);
+      if (fields.length > MAX_CRDT_FIELDS_PER_ROW)
+        throw new Error("CRDT materialization row has too many fields.");
+      const effects = await ctx.db
+        .query("crdtPayloads")
+        .withIndex("by_table_and_rowid_and_appendcursor", (q) =>
+          q.eq("table", request.table).eq("rowId", request.rowId),
+        )
+        .take(remainingEffects + 1);
+      if (effects.length > remainingEffects)
+        throw new Error("CRDT materialization exceeds its effect bound; compact explicitly.");
+      remainingEffects -= effects.length;
+      const values: Record<string, unknown> = {};
+      for (const field of fields) {
+        if (field.detached || !request.fields.has(field.field)) continue;
+        const fieldEffects = effects.filter(
+          (effect) =>
+            effect.state === "applied" &&
+            effect.fieldId === field._id &&
+            effect.epoch === field.epoch,
+        );
+        const verifier =
+          field.kind === "loro"
+            ? (structural ??= verifierFor("loro", false))
+            : (scalar ??= verifierFor("text", false));
+        const materialized = await fieldMaterialize(
+          ctx,
+          field,
+          await verifier,
+          fieldEffects,
+          remainingBytes,
+        );
+        remainingBytes -= materialized.bytes;
+        values[field.field] = materialized.value;
+      }
+      result.push({ table: request.table, rowId: request.rowId, values });
+    }
+    return result;
   },
 });
 
@@ -1187,18 +1326,10 @@ async function crdtRead(
     table: string;
     rowId: string;
     field: string;
-    kind: "text" | "count" | "set";
+    kind: "text" | "count" | "loro" | "set";
     epoch: number;
-    checkpoint: { id: string; seq: number; bytes: number; hash: string };
-    headSeq: number;
-    projectionHash: string;
-    checkpointRequest?: {
-      checkpointId: string;
-      responseToken: string;
-      throughSeq: number;
-      projectionHash: string;
-    };
-    payload?: { seq: number; bytes: ArrayBuffer; hash: string };
+    checkpoint?: { id: string; bytes: number; hash: string; throughCursor?: string };
+    latestCursor?: string;
   }> = [];
   for (const row of rows) {
     if (row.crdtFields.length > MAX_CRDT_FIELDS_PER_ROW) {
@@ -1215,94 +1346,56 @@ async function crdtRead(
         .unique();
       if (!field) continue;
       if (field.detached) continue;
-      const [checkpointRequest] = await ctx.db
+      const [checkpoint] = await ctx.db
         .query("crdtCheckpoints")
-        .withIndex("by_field_epoch_state_seq", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "requested"),
+        .withIndex("by_field_epoch_state_cursor", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "ready"),
         )
         .order("desc")
         .take(1);
-      const [checkpoint] = await ctx.db
-        .query("crdtCheckpoints")
-        .withIndex("by_field_epoch_state_seq", (q) => {
-          const state = q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "ready");
-          return checkpointRequest === undefined
-            ? state
-            : state.lte("throughSeq", checkpointRequest.throughSeq);
-        })
-        .order("desc")
-        .take(1);
-      if (!checkpoint?.blobId) {
-        throw new Error("Embedded CRDT field has no ready checkpoint.");
-      }
-      const blob = await ctx.db.get("blobs", checkpoint.blobId);
-      if (!blob || blob.state !== "ready") {
-        throw new Error("Embedded CRDT checkpoint has no ready blob.");
-      }
-      const checkpointSeq = checkpoint.throughSeq;
-      if (field.headSeq - checkpointSeq > MAX_PULL_CRDT_PAYLOADS) {
-        throw new Error("Embedded CRDT checkpoint does not cover the retained pull bound.");
-      }
-      const [payload] = await ctx.db
+      const [latest] = await ctx.db
         .query("crdtPayloads")
-        .withIndex("by_fieldid_and_epoch_and_seq", (q) =>
+        .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
           q.eq("fieldId", field._id).eq("epoch", field.epoch),
         )
         .order("desc")
         .take(1);
-      if (checkpointSeq < field.headSeq && payload?.seq !== field.headSeq) {
-        throw new Error("Embedded CRDT live result is missing its latest payload.");
-      }
+      const blob = checkpoint?.blobId ? await ctx.db.get("blobs", checkpoint.blobId) : null;
       result.push({
         table: field.table,
         rowId: field.rowId,
         field: field.field,
         kind: field.kind,
         epoch: field.epoch,
-        checkpoint: {
-          id: checkpoint._id,
-          seq: checkpointSeq,
-          bytes: blob.bytes,
-          hash: blob.hash,
-        },
-        headSeq: field.headSeq,
-        projectionHash: field.projectionHash,
-        ...(checkpointRequest === undefined
-          ? {}
-          : {
-              checkpointRequest: {
-                checkpointId: checkpointRequest._id,
-                responseToken: checkpointRequest.responseToken,
-                throughSeq: checkpointRequest.throughSeq,
-                projectionHash: checkpointRequest.projectionHash,
+        ...(checkpoint && blob?.state === "ready"
+          ? {
+              checkpoint: {
+                id: checkpoint._id,
+                bytes: blob.bytes,
+                hash: blob.hash,
+                throughCursor: checkpoint.throughCursor,
               },
-            }),
-        ...(checkpointSeq === field.headSeq || payload === undefined
-          ? {}
-          : { payload: { seq: payload.seq, bytes: payload.bytes, hash: payload.hash } }),
+            }
+          : {}),
+        ...(latest ? { latestCursor: latest.appendCursor } : {}),
       });
     }
   }
   return result;
 }
 
-function checkpointCursor(
-  value: string | null,
-  checkpointSeq: number,
-  headSeq: number,
-  chunks: number,
-): { kind: "chunk"; ordinal: number } | { kind: "payload"; seq: number } {
-  if (value === null) return { kind: "chunk", ordinal: -1 };
-  const [kind, raw] = value.split(":");
-  const coordinate = Number(raw);
-  if (!Number.isSafeInteger(coordinate)) throw new Error("Invalid Embedded checkpoint cursor.");
-  if (kind === "chunk" && coordinate >= 0 && coordinate < chunks - 1) {
-    return { kind, ordinal: coordinate };
-  }
-  if (kind === "payload" && coordinate >= checkpointSeq && coordinate < headSeq) {
-    return { kind, seq: coordinate };
-  }
-  throw new Error("Invalid Embedded checkpoint cursor.");
+async function latestCursorRead(
+  ctx: QueryCtx | MutationCtx,
+  field: CrdtField,
+): Promise<string | undefined> {
+  const [latest] = await ctx.db
+    .query("crdtPayloads")
+    .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+      q.eq("fieldId", field._id).eq("epoch", field.epoch),
+    )
+    .order("desc")
+    .take(1);
+  return latest?.appendCursor;
 }
 
 export const witnessRead = query({
@@ -1317,8 +1410,7 @@ export const witnessRead = query({
         v.object({
           field: v.string(),
           epoch: v.number(),
-          headSeq: v.number(),
-          projectionHash: v.string(),
+          cursor: v.optional(v.string()),
         }),
       ),
     }),
@@ -1343,14 +1435,15 @@ export const witnessRead = query({
         return {
           table: address.table,
           rowId: address.rowId,
-          crdt: crdt
-            .filter((field) => !field.detached)
-            .map((field) => ({
-              field: field.field,
-              epoch: field.epoch,
-              headSeq: field.headSeq,
-              projectionHash: field.projectionHash,
-            })),
+          crdt: await Promise.all(
+            crdt
+              .filter((field) => !field.detached)
+              .map(async (field) => ({
+                field: field.field,
+                epoch: field.epoch,
+                cursor: await latestCursorRead(ctx, field),
+              })),
+          ),
         };
       }),
     );
@@ -1387,32 +1480,49 @@ async function crdtDetach(
 
 async function crdtWrite(
   ctx: MutationCtx,
+  clientId: string,
   effect: {
+    effectId: string;
+    peerId: string;
     table: string;
     rowId: string;
     field: string;
-    kind: "text" | "count" | "set";
-    baseSeq: number;
-    projection: unknown;
-    projectionHash: string;
+    kind: "text" | "count" | "loro" | "set";
     payload: ArrayBuffer;
-    checkpoint?: {
-      throughSeq: number;
-      content:
-        | { kind: "inline"; bytes: ArrayBuffer; hash: string }
-        | { kind: "staged"; blobId: string; bytes: number; hash: string };
-    };
+    hash: string;
+    intent:
+      | { op: "splice"; index: number; delete: number; insert: string; seed?: string }
+      | { op: "add"; delta: number; seed?: string }
+      | { op: "add" | "delete"; value: unknown; seed?: string }
+      | { op: "apply"; updateHash: string }
+      | { op: "initialize"; value: unknown };
   },
-): Promise<void> {
-  if (effect.payload.byteLength === 0 || effect.payload.byteLength > MAX_CRDT_PAYLOAD_BYTES) {
+  verifier: Verifier,
+  replayId?: string,
+): Promise<string> {
+  if (
+    effect.effectId.length === 0 ||
+    effect.payload.byteLength === 0 ||
+    effect.payload.byteLength > MAX_CRDT_PAYLOAD_BYTES
+  ) {
     throw new Error(`CRDT payload must contain 1-${MAX_CRDT_PAYLOAD_BYTES} bytes.`);
   }
-  if (effect.projectionHash !== (await hashValue(effect.projection))) {
-    throw new Error("CRDT projection hash does not match the carried projection.");
+  if (effect.hash !== (await bytesHash(effect.payload))) {
+    throw new Error("CRDT effect hash does not match its causal bytes.");
   }
-  const checkpointBlob = effect.checkpoint
-    ? await blobResolve(ctx, effect.checkpoint.content)
-    : null;
+  if (!/^[0-9]+$/.test(effect.peerId)) {
+    throw new Error("CRDT peer ID must be a decimal u64 string.");
+  }
+  const initialize =
+    typeof effect.intent === "object" &&
+    effect.intent !== null &&
+    (effect.intent as { op?: unknown }).op === "initialize";
+  if (initialize) {
+    if (effect.peerId !== SEED_PEER)
+      throw new Error("CRDT initialization must use the reserved peer.");
+  } else {
+    await peerAssert(ctx, clientId, effect.peerId);
+  }
   let field = await ctx.db
     .query("crdtFields")
     .withIndex("by_table_and_rowid_and_field", (q) =>
@@ -1422,11 +1532,6 @@ async function crdtWrite(
   if (field && (field.kind !== effect.kind || field.detached)) {
     throw new Error("CRDT field kind or epoch does not match the active field.");
   }
-  const headSeq = field?.headSeq ?? 0;
-  if (effect.baseSeq !== headSeq) {
-    throw new Error(`EMBEDDED_REBASE:${headSeq}`);
-  }
-  const created = field === null;
   if (!field) {
     const fieldId = await ctx.db.insert("crdtFields", {
       key: JSON.stringify([effect.table, effect.rowId, effect.field]),
@@ -1435,347 +1540,405 @@ async function crdtWrite(
       field: effect.field,
       kind: effect.kind,
       epoch: 0,
-      headSeq: 0,
-      projectionHash: effect.projectionHash,
-      payloads: 0,
-      payloadBytes: 0,
       detached: false,
+      createdAt: readTime(),
       updatedAt: readTime(),
     });
     field = await ctx.db.get("crdtFields", fieldId);
     if (!field) throw new Error("Created CRDT field was not readable.");
   }
-  const seq = headSeq + 1;
-  if (created && (!effect.checkpoint || effect.checkpoint.throughSeq !== seq)) {
-    throw new Error("The first CRDT effect must carry its ready checkpoint.");
+  const prior = await ctx.db
+    .query("crdtPayloads")
+    .withIndex("by_fieldid_and_epoch_and_effectid", (q) =>
+      q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("effectId", effect.effectId),
+    )
+    .unique();
+  if (prior) {
+    if (
+      prior.state !== "applied" ||
+      prior.appendCursor === undefined ||
+      prior.hash !== effect.hash ||
+      prior.peerId !== effect.peerId ||
+      prior.table !== effect.table ||
+      prior.rowId !== effect.rowId ||
+      prior.field !== effect.field ||
+      prior.kind !== effect.kind ||
+      JSON.stringify(prior.intent) !== JSON.stringify(effect.intent) ||
+      !bytesEqual(prior.bytes, effect.payload)
+    ) {
+      throw new Error("CRDT effect ID was reused with different causal bytes.");
+    }
+    return prior.appendCursor;
   }
-  if (!created && effect.checkpoint) {
-    throw new Error("CRDT checkpoint responses use the checkpoint push request.");
+  await effectVerify(ctx, field, effect, verifier);
+  const staged =
+    replayId === undefined
+      ? null
+      : await ctx.db
+          .query("crdtPayloads")
+          .withIndex("by_replayid_and_effectid", (q) =>
+            q.eq("replayId", replayId).eq("effectId", effect.effectId),
+          )
+          .unique();
+  if (staged) {
+    if (
+      staged.state !== "staged" ||
+      staged.hash !== effect.hash ||
+      staged.peerId !== effect.peerId ||
+      staged.table !== effect.table ||
+      staged.rowId !== effect.rowId ||
+      staged.field !== effect.field ||
+      staged.kind !== effect.kind ||
+      JSON.stringify(staged.intent) !== JSON.stringify(effect.intent) ||
+      !bytesEqual(staged.bytes, effect.payload)
+    )
+      throw new Error("CRDT staged effect changed before commit.");
+    const cursor = appendCursor(ctx, effect.effectId);
+    await ctx.db.patch("crdtPayloads", staged._id, {
+      state: "applied",
+      fieldId: field._id,
+      epoch: field.epoch,
+      appendCursor: cursor,
+    });
+    return cursor;
+  }
+  const cursor = appendCursor(ctx, effect.effectId);
+  await ctx.db.insert("crdtPayloads", {
+    state: "applied",
+    fieldId: field._id,
+    epoch: field.epoch,
+    effectId: effect.effectId,
+    table: effect.table,
+    rowId: effect.rowId,
+    field: effect.field,
+    kind: effect.kind,
+    peerId: effect.peerId,
+    intent: effect.intent,
+    appendCursor: cursor,
+    bytes: effect.payload,
+    hash: effect.hash,
+    createdAt: readTime(),
+  });
+  return cursor;
+}
+
+async function stagedEffectWrite(
+  ctx: MutationCtx,
+  replayId: string,
+  effect: Parameters<typeof crdtWrite>[2],
+): Promise<void> {
+  if (effect.hash !== (await bytesHash(effect.payload)))
+    throw new Error("CRDT staged effect hash does not match its causal bytes.");
+  const prior = await ctx.db
+    .query("crdtPayloads")
+    .withIndex("by_replayid_and_effectid", (q) =>
+      q.eq("replayId", replayId).eq("effectId", effect.effectId),
+    )
+    .unique();
+  if (prior) {
+    if (
+      prior.state !== "staged" ||
+      prior.hash !== effect.hash ||
+      prior.peerId !== effect.peerId ||
+      prior.table !== effect.table ||
+      prior.rowId !== effect.rowId ||
+      prior.field !== effect.field ||
+      prior.kind !== effect.kind ||
+      JSON.stringify(prior.intent) !== JSON.stringify(effect.intent) ||
+      !bytesEqual(prior.bytes, effect.payload)
+    )
+      throw new Error("CRDT staged effect ID was reused.");
+    return;
   }
   await ctx.db.insert("crdtPayloads", {
-    fieldId: field._id,
-    epoch: field.epoch,
-    seq,
+    replayId,
+    state: "staged",
+    effectId: effect.effectId,
+    table: effect.table,
+    rowId: effect.rowId,
+    field: effect.field,
+    kind: effect.kind,
+    peerId: effect.peerId,
+    intent: effect.intent,
     bytes: effect.payload,
-    hash: await bytesHash(effect.payload),
+    hash: effect.hash,
     createdAt: readTime(),
   });
-  await ctx.db.patch("crdtFields", field._id, {
-    headSeq: seq,
-    projectionHash: effect.projectionHash,
-    payloads: field.payloads + 1,
-    payloadBytes: field.payloadBytes + effect.payload.byteLength,
-    updatedAt: readTime(),
-  });
-  if (effect.checkpoint) {
-    if (effect.checkpoint.throughSeq > seq) {
-      throw new Error("CRDT checkpoint cannot cover a future sequence.");
-    }
-    const checkpoint = await ctx.db
-      .query("crdtCheckpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughseq", (q) =>
-        q
-          .eq("fieldId", field!._id)
-          .eq("epoch", field!.epoch)
-          .eq("throughSeq", effect.checkpoint!.throughSeq),
+}
+
+async function replayEffectsRead(ctx: MutationCtx, replay: DataModel["replays"]["document"]) {
+  return await Promise.all(
+    replay.crdt.map(async (ref) => {
+      const effect = await ctx.db
+        .query("crdtPayloads")
+        .withIndex("by_replayid_and_effectid", (q) =>
+          q.eq("replayId", replay.replayId).eq("effectId", ref.effectId),
+        )
+        .unique();
+      if (
+        !effect ||
+        effect.state !== "staged" ||
+        effect.hash !== ref.hash ||
+        effect.peerId !== ref.peerId ||
+        effect.table !== ref.table ||
+        effect.rowId !== ref.rowId ||
+        effect.field !== ref.field ||
+        effect.kind !== ref.kind ||
+        JSON.stringify(effect.intent) !== JSON.stringify(ref.intent)
       )
-      .unique();
-    if (!checkpoint) {
-      if (!created || effect.checkpoint.throughSeq !== seq) {
-        throw new Error("CRDT checkpoint bytes require a matching checkpoint request.");
-      }
-      await ctx.db.insert("crdtCheckpoints", {
-        fieldId: field._id,
-        epoch: field.epoch,
-        throughSeq: effect.checkpoint.throughSeq,
-        projectionHash: effect.projectionHash,
-        responseToken: crypto.randomUUID(),
-        state: "ready",
-        blobId: checkpointBlob!._id,
-        createdAt: readTime(),
-        updatedAt: readTime(),
-      });
-      return;
-    }
-    throw new Error("CRDT checkpoint responses use the checkpoint push request.");
-  }
-  await checkpointRequestWrite(ctx, field, seq, effect.projectionHash);
-}
-
-async function checkpointRequestWrite(
-  ctx: MutationCtx,
-  field: DataModel["crdtFields"]["document"],
-  throughSeq: number,
-  projectionHash: string,
-): Promise<void> {
-  const [requested] = await ctx.db
-    .query("crdtCheckpoints")
-    .withIndex("by_field_epoch_state_seq", (q) =>
-      q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "requested"),
-    )
-    .take(1);
-  if (requested) return;
-  const [ready] = await ctx.db
-    .query("crdtCheckpoints")
-    .withIndex("by_field_epoch_state_seq", (q) =>
-      q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "ready"),
-    )
-    .order("desc")
-    .take(1);
-  if (throughSeq - (ready?.throughSeq ?? 0) < CRDT_CHECKPOINT_PAYLOAD_INTERVAL) return;
-  await ctx.db.insert("crdtCheckpoints", {
-    fieldId: field._id,
-    epoch: field.epoch,
-    throughSeq,
-    projectionHash,
-    responseToken: crypto.randomUUID(),
-    state: "requested",
-    createdAt: readTime(),
-    updatedAt: readTime(),
-  });
-}
-
-export const checkpointWrite = mutation({
-  args: {
-    clientId: v.string(),
-    identity: v.optional(v.string()),
-    checkpointId: v.id("crdtCheckpoints"),
-    responseToken: v.string(),
-    scopeToken: v.optional(v.string()),
-    throughSeq: v.number(),
-    projectionHash: v.string(),
-    content: opaqueBytesValidator,
-  },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    const checkpoint = await ctx.db.get("crdtCheckpoints", args.checkpointId);
-    if (!checkpoint) throw new Error("CRDT checkpoint request not found.");
-    if (
-      checkpoint.responseToken !== args.responseToken ||
-      checkpoint.throughSeq !== args.throughSeq ||
-      checkpoint.projectionHash !== args.projectionHash
-    ) {
-      throw new Error("CRDT checkpoint response does not match its request.");
-    }
-    if (checkpoint.state === "ready") {
-      // Several live clients can observe and answer the same request before the first response
-      // commits. The first ready checkpoint is authoritative; every later response for that exact
-      // request is settled without resolving or retaining its losing blob.
-      return null;
-    }
-    let scope: DataModel["blobScopes"]["document"] | undefined;
-    if (args.content.kind === "staged") {
-      scope = await checkpointScopeRead(ctx, checkpoint, {
-        clientId: args.clientId,
-        ...(args.identity === undefined ? {} : { identity: args.identity }),
-        responseToken: args.responseToken,
-        ...(args.scopeToken === undefined ? {} : { scopeToken: args.scopeToken }),
-        content: args.content,
-      });
-    }
-    const blob = await blobResolve(ctx, args.content);
-    const field = await ctx.db.get("crdtFields", checkpoint.fieldId);
-    if (!field || field.epoch !== checkpoint.epoch || field.headSeq < checkpoint.throughSeq) {
-      throw new Error("CRDT checkpoint request no longer covers an active field.");
-    }
-    const now = readTime();
-    await retentionWrite(ctx, checkpoint.fieldId, checkpoint.epoch, checkpoint.throughSeq, now);
-    await ctx.db.patch("crdtCheckpoints", checkpoint._id, {
-      state: "ready",
-      blobId: blob._id,
-      updatedAt: now,
-    });
-    if (scope) await ctx.db.delete("blobScopes", scope._id);
-    return null;
-  },
-});
-
-async function checkpointScopeRead(
-  ctx: MutationCtx,
-  checkpoint: DataModel["crdtCheckpoints"]["document"],
-  args: {
-    clientId: string;
-    identity?: string;
-    responseToken: string;
-    scopeToken?: string;
-    content: { kind: "staged"; blobId: string; bytes: number; hash: string };
-  },
-) {
-  if (args.scopeToken === undefined) {
-    throw new Error("A staged CRDT checkpoint response requires a scoped capability.");
-  }
-  const tokenHash = await hashValue(args.scopeToken);
-  const scope = await ctx.db
-    .query("blobScopes")
-    .withIndex("by_tokenhash", (q) => q.eq("tokenHash", tokenHash))
-    .unique();
-  if (
-    !scope ||
-    scope.owner !== "checkpoint" ||
-    scope.expiresAt < readTime() ||
-    scope.clientId !== args.clientId ||
-    scope.identity !== args.identity ||
-    scope.checkpointId !== checkpoint._id ||
-    scope.responseTokenHash !== (await hashValue(args.responseToken)) ||
-    scope.hash !== args.content.hash ||
-    scope.bytes !== args.content.bytes ||
-    scope.chunks !== Math.ceil(args.content.bytes / BLOB_CHUNK_BYTES)
-  ) {
-    throw new Error("CRDT checkpoint response does not hold its scoped capability.");
-  }
-  return scope;
-}
-
-async function blobResolve(
-  ctx: MutationCtx,
-  content:
-    | { kind: "inline"; bytes: ArrayBuffer; hash: string }
-    | { kind: "staged"; blobId: string; bytes: number; hash: string },
-) {
-  if (content.kind === "staged") {
-    const blob = await ctx.db
-      .query("blobs")
-      .withIndex("by_hash", (q) => q.eq("hash", content.blobId))
-      .unique();
-    if (
-      !blob ||
-      blob.state !== "ready" ||
-      content.blobId !== content.hash ||
-      blob.bytes !== content.bytes ||
-      blob.hash !== content.hash
-    ) {
-      throw new Error("Staged Embedded blob does not match its immutable manifest.");
-    }
-    return blob;
-  }
-  if (
-    content.bytes.byteLength === 0 ||
-    content.bytes.byteLength > BLOB_CHUNK_BYTES ||
-    content.hash !== (await bytesHash(content.bytes))
-  ) {
-    throw new Error("Inline Embedded checkpoint bytes are invalid.");
-  }
-  let blob = await ctx.db
-    .query("blobs")
-    .withIndex("by_hash", (q) => q.eq("hash", content.hash))
-    .unique();
-  if (blob) {
-    if (blob.state !== "ready" || blob.bytes !== content.bytes.byteLength || blob.chunks !== 1) {
-      throw new Error("Inline Embedded checkpoint conflicts with its blob manifest.");
-    }
-    return blob;
-  }
-  const now = readTime();
-  const blobId = await ctx.db.insert("blobs", {
-    hash: content.hash,
-    bytes: content.bytes.byteLength,
-    chunks: 1,
-    state: "ready",
-    createdAt: now,
-    updatedAt: now,
-  });
-  await ctx.db.insert("blobChunks", {
-    blobId,
-    ordinal: 0,
-    bytes: content.bytes,
-    hash: content.hash,
-  });
-  blob = await ctx.db.get("blobs", blobId);
-  if (!blob) throw new Error("Created Embedded checkpoint blob was not readable.");
-  return blob;
-}
-
-/**
- * The component's commit boundary is the only authority that can request checkpoint bytes. It
- * runs after replay validation but before any durable commit write, so the server can safely roll
- * back and mint a manifest-bound capability without accepting untrusted storage allocation.
- */
-async function blobStageAssert(
-  ctx: MutationCtx,
-  clientId: string,
-  identity: string | undefined,
-  replayId: string,
-  fingerprint: string,
-  effects: Array<{
-    checkpoint?: {
-      content:
-        | { kind: "inline"; bytes: ArrayBuffer; hash: string }
-        | { kind: "staged"; blobId: string; bytes: number; hash: string };
-    };
-  }>,
-): Promise<void> {
-  const missing = new Map<string, { hash: string; bytes: number }>();
-  // Multiple CRDT effects may deliberately share the same content-addressed checkpoint. A
-  // capability is consumed once per manifest, not once per reference.
-  const consumed = new Map<string, DataModel["blobScopes"]["document"]>();
-  for (const effect of effects) {
-    const content = effect.checkpoint?.content;
-    if (content?.kind !== "staged") continue;
-    assertBlobManifest({
-      hash: content.hash,
-      bytes: content.bytes,
-      chunks: Math.ceil(content.bytes / BLOB_CHUNK_BYTES),
-    });
-    const blob = await ctx.db
-      .query("blobs")
-      .withIndex("by_hash", (q) => q.eq("hash", content.blobId))
-      .unique();
-    const scope = await ctx.db
-      .query("blobScopes")
-      .withIndex("by_mutation_and_hash", (q) =>
-        q
-          .eq("clientId", clientId)
-          .eq("replayId", replayId)
-          .eq("fingerprint", fingerprint)
-          .eq("hash", content.hash),
-      )
-      .unique();
-    if (
-      !blob ||
-      blob.state !== "ready" ||
-      content.blobId !== content.hash ||
-      blob.bytes !== content.bytes ||
-      blob.chunks !== Math.ceil(content.bytes / BLOB_CHUNK_BYTES) ||
-      !scope ||
-      scope.owner !== "mutation" ||
-      scope.identity !== identity ||
-      scope.bytes !== content.bytes ||
-      scope.chunks !== Math.ceil(content.bytes / BLOB_CHUNK_BYTES) ||
-      scope.expiresAt < readTime()
-    ) {
-      const prior = missing.get(content.hash);
-      if (prior && prior.bytes !== content.bytes) {
-        throw new Error("Embedded staged checkpoint hash was reused with different bytes.");
-      }
-      missing.set(content.hash, { hash: content.hash, bytes: content.bytes });
-    } else {
-      consumed.set(scope._id, scope);
-    }
-  }
-  if (missing.size > 0) {
-    throw new ConvexError({
-      code: "EMBEDDED_BLOB_REQUIRED",
-      manifests: [...missing.values()],
-      message: "Replay checkpoint bytes must be staged before commit.",
-    });
-  }
-  for (const scope of consumed.values()) await ctx.db.delete("blobScopes", scope._id);
-}
-
-function concatBytes(chunks: Array<ArrayBuffer>): ArrayBuffer {
-  const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(new Uint8Array(chunk), offset);
-    offset += chunk.byteLength;
-  }
-  return bytes.buffer;
+        throw new Error("CRDT replay effect is missing or changed.");
+      return { ...ref, payload: effect.bytes };
+    }),
+  );
 }
 
 function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
   const a = new Uint8Array(left);
   const b = new Uint8Array(right);
-  return a.length === b.length && a.every((byte, index) => byte === b[index]);
+  return a.byteLength === b.byteLength && a.every((value, index) => value === b[index]);
+}
+
+/** Commit timestamp plus idempotency key is a total immutable append order, never a field head. */
+function appendCursor(ctx: MutationCtx, effectId: string): string {
+  return `${String(ctx.db.vars.commitTs).padStart(20, "0")}:${effectId}`;
+}
+
+const MAX_VERIFY_EFFECTS = MAX_MATERIALIZE_EFFECTS;
+const MAX_VERIFY_BYTES = MAX_MATERIALIZE_BYTES;
+const MAX_VERIFY_CHECKPOINT_CHUNKS = Math.floor(MAX_VERIFY_BYTES / WIRE_BLOB_CHUNK_BYTES);
+
+async function effectVerify(
+  ctx: MutationCtx,
+  field: CrdtField,
+  effect: {
+    peerId: string;
+    kind: "text" | "count" | "loro" | "set";
+    payload: ArrayBuffer;
+    intent: unknown;
+  },
+  verifier: Verifier,
+): Promise<void> {
+  const sources: ArrayBuffer[] = [];
+  const initialize =
+    typeof effect.intent === "object" &&
+    effect.intent !== null &&
+    (effect.intent as { op?: unknown }).op === "initialize";
+  const [checkpoint] = await ctx.db
+    .query("crdtCheckpoints")
+    .withIndex("by_field_epoch_state_cursor", (q) =>
+      q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "ready"),
+    )
+    .order("desc")
+    .take(1);
+  if (checkpoint?.blobId) {
+    const chunks = await ctx.db
+      .query("blobChunks")
+      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
+      .take(MAX_VERIFY_CHECKPOINT_CHUNKS + 1);
+    if (chunks.length > MAX_VERIFY_CHECKPOINT_CHUNKS)
+      throw new Error("CRDT verification checkpoint exceeds its bounded source.");
+    sources.push(...chunks.map((chunk) => chunk.bytes));
+  }
+  const effects = await ctx.db
+    .query("crdtPayloads")
+    .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+      checkpoint?.throughCursor === undefined
+        ? q.eq("fieldId", field._id).eq("epoch", field.epoch)
+        : q
+            .eq("fieldId", field._id)
+            .eq("epoch", field.epoch)
+            .gt("appendCursor", checkpoint.throughCursor),
+    )
+    .take(MAX_VERIFY_EFFECTS + 1);
+  if (effects.length > MAX_VERIFY_EFFECTS) {
+    throw new Error("CRDT verification history exceeds its bounded source; compact explicitly.");
+  }
+  if (initialize && (checkpoint !== undefined || effects.length !== 0)) {
+    throw new Error("CRDT initialization requires an empty causal base.");
+  }
+  sources.push(...effects.map((entry) => entry.bytes));
+  const bytes = sources.reduce(
+    (total, source) => total + source.byteLength,
+    effect.payload.byteLength,
+  );
+  if (bytes > MAX_VERIFY_BYTES) {
+    throw new Error("CRDT verification bytes exceed the bounded source; compact explicitly.");
+  }
+  verifier.reset();
+  for (const source of sources) verifier.import(source);
+  const intent = new TextEncoder().encode(
+    JSON.stringify({ kind: effect.kind, peerId: effect.peerId, intent: effect.intent }),
+  );
+  if (!verifier.verify(intent.buffer, effect.payload)) {
+    throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+  }
+}
+
+async function fieldMaterialize(
+  ctx: QueryCtx,
+  field: CrdtField,
+  verifier: Verifier,
+  suppliedEffects?: Array<DataModel["crdtPayloads"]["document"]>,
+  byteBudget = MAX_VERIFY_BYTES,
+): Promise<{ value: unknown; bytes: number }> {
+  const sources: ArrayBuffer[] = [];
+  const [checkpoint] = await ctx.db
+    .query("crdtCheckpoints")
+    .withIndex("by_field_epoch_state_cursor", (q) =>
+      q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "ready"),
+    )
+    .order("desc")
+    .take(1);
+  if (checkpoint?.blobId) {
+    const chunks = await ctx.db
+      .query("blobChunks")
+      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
+      .take(MAX_VERIFY_CHECKPOINT_CHUNKS + 1);
+    if (chunks.length > MAX_VERIFY_CHECKPOINT_CHUNKS)
+      throw new Error("CRDT materialization checkpoint exceeds its bound.");
+    sources.push(...chunks.map((chunk) => chunk.bytes));
+  }
+  const effects =
+    suppliedEffects ??
+    (await ctx.db
+      .query("crdtPayloads")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+        checkpoint?.throughCursor === undefined
+          ? q.eq("fieldId", field._id).eq("epoch", field.epoch)
+          : q
+              .eq("fieldId", field._id)
+              .eq("epoch", field.epoch)
+              .gt("appendCursor", checkpoint.throughCursor!),
+      )
+      .take(MAX_VERIFY_EFFECTS + 1));
+  if (effects.length > MAX_VERIFY_EFFECTS)
+    throw new Error("CRDT materialization requires explicit compaction.");
+  const tail =
+    checkpoint?.throughCursor === undefined
+      ? effects
+      : effects.filter(
+          (effect) =>
+            effect.appendCursor !== undefined && effect.appendCursor > checkpoint.throughCursor!,
+        );
+  sources.push(...tail.map((effect) => effect.bytes));
+  const bytes = sources.reduce((total, source) => total + source.byteLength, 0);
+  if (bytes > byteBudget) {
+    throw new Error("CRDT materialization bytes exceed their bound.");
+  }
+  verifier.reset();
+  for (const source of sources) verifier.import(source);
+  return { value: verifier.materialize(field.kind), bytes };
+}
+
+interface VerifierExports {
+  memory: WebAssembly.Memory;
+  input_alloc(len: number): number;
+  input_free(pointer: number, len: number): void;
+  verify_reset(): void;
+  verify_base_import(pointer: number, len: number): number;
+  intent_verify?(
+    intentPointer: number,
+    intentLen: number,
+    candidatePointer: number,
+    candidateLen: number,
+  ): number;
+  materialize_json?(pointer: number, len: number): number;
+  output_pointer(): number;
+  output_len(): number;
+  error_pointer(): number;
+  error_len(): number;
+}
+
+class Verifier {
+  readonly #exports: VerifierExports;
+
+  constructor(instance: WebAssembly.Instance) {
+    this.#exports = instance.exports as unknown as VerifierExports;
+  }
+
+  reset(): void {
+    this.#exports.verify_reset();
+  }
+
+  import(bytes: ArrayBuffer): void {
+    const pointer = this.write(bytes);
+    try {
+      if (this.#exports.verify_base_import(pointer, bytes.byteLength) !== 0) this.fail();
+    } finally {
+      this.#exports.input_free(pointer, bytes.byteLength);
+    }
+  }
+
+  verify(intent: ArrayBuffer, candidate: ArrayBuffer): boolean {
+    const intentPointer = this.write(intent);
+    const candidatePointer = this.write(candidate);
+    try {
+      const verify = this.#exports.intent_verify;
+      if (!verify) throw new Error("CRDT Wasm does not support intent verification.");
+      return verify(intentPointer, intent.byteLength, candidatePointer, candidate.byteLength) === 1;
+    } finally {
+      this.#exports.input_free(intentPointer, intent.byteLength);
+      this.#exports.input_free(candidatePointer, candidate.byteLength);
+    }
+  }
+
+  materialize(kind: "text" | "count" | "loro" | "set"): unknown {
+    const bytes = new TextEncoder().encode(kind);
+    const pointer = this.write(bytes.buffer);
+    try {
+      const materialize = this.#exports.materialize_json;
+      if (!materialize) throw new Error("CRDT Wasm does not support materialization.");
+      if (materialize(pointer, bytes.byteLength) !== 0) this.fail();
+      return JSON.parse(
+        new TextDecoder().decode(
+          new Uint8Array(
+            this.#exports.memory.buffer,
+            this.#exports.output_pointer(),
+            this.#exports.output_len(),
+          ),
+        ),
+      );
+    } finally {
+      this.#exports.input_free(pointer, bytes.byteLength);
+    }
+  }
+
+  private write(bytes: ArrayBuffer): number {
+    const pointer = this.#exports.input_alloc(bytes.byteLength);
+    if (pointer === 0) this.fail();
+    new Uint8Array(this.#exports.memory.buffer, pointer, bytes.byteLength).set(
+      new Uint8Array(bytes),
+    );
+    return pointer;
+  }
+
+  private fail(): never {
+    const message = new TextDecoder().decode(
+      new Uint8Array(
+        this.#exports.memory.buffer,
+        this.#exports.error_pointer(),
+        this.#exports.error_len(),
+      ),
+    );
+    throw new Error(`CRDT verifier failed: ${message}`);
+  }
+}
+
+async function verifierFor(
+  kind: "text" | "count" | "set" | "loro",
+  verify: boolean,
+  initialize = false,
+): Promise<Verifier> {
+  if (verify && kind === "loro" && !initialize) {
+    const { instantiateVerify } = await import("./crdt/verify");
+    return new Verifier(instantiateVerify());
+  }
+  if (kind === "loro") {
+    const { instantiateLoro } = await import("./crdt/loro");
+    return new Verifier(instantiateLoro());
+  }
+  const { instantiateScalar } = await import("./crdt/scalar");
+  return new Verifier(instantiateScalar());
 }
 
 async function clientRead(ctx: MutationCtx, clientId: string) {
@@ -1783,6 +1946,18 @@ async function clientRead(ctx: MutationCtx, clientId: string) {
     .query("clients")
     .withIndex("by_clientid", (q) => q.eq("clientId", clientId))
     .unique();
+}
+
+async function peerAssert(ctx: MutationCtx, clientId: string, peerId: string): Promise<void> {
+  const client = await clientRead(ctx, clientId);
+  if (!client) throw new Error("CRDT client was not registered.");
+  if (client.peerId === undefined) {
+    await ctx.db.patch("clients", client._id, { peerId });
+    return;
+  }
+  if (client.peerId !== peerId) {
+    throw new Error("CRDT peer ID does not match the registered client runtime.");
+  }
 }
 
 async function clientWrite(

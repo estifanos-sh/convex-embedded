@@ -1,5 +1,5 @@
 [target.wasm32-unknown-unknown]
-rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
+rustflags = ["--cfg", 'getrandom_backend="wasm_js"', "-Zlocation-detail=none"]
 
 # Android 15+ devices may use 16 KiB memory pages. Keep every mobile ELF load segment aligned so
 # one artifact works on both 4 KiB and 16 KiB devices.

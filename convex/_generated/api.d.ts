@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as benchmark from "../benchmark.js";
 import type * as crdt from "../crdt.js";
 import type * as documents from "../documents.js";
 import type * as embedded from "../embedded.js";
@@ -29,6 +30,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  benchmark: typeof benchmark;
   crdt: typeof crdt;
   documents: typeof documents;
   embedded: typeof embedded;

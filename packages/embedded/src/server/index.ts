@@ -1,15 +1,18 @@
 import type { ComponentApi } from "../component/_generated/component";
 import type {
+  ActionBuilder,
   ArgsArrayForOptionalValidator,
   ArgsArrayToObject,
   DefaultArgsForOptionalValidator,
   GenericDataModel,
   GenericDatabaseWriter,
+  GenericActionCtx,
   GenericMutationCtx,
   GenericQueryCtx,
   FunctionReference,
   MutationBuilder,
   QueryBuilder,
+  RegisteredAction,
   RegisteredMutation,
   RegisteredQuery,
   ReturnValueForOptionalValidator,
@@ -17,6 +20,8 @@ import type {
   SchemaDefinition,
 } from "convex/server";
 import {
+  actionGeneric,
+  internalActionGeneric,
   internalMutationGeneric,
   internalQueryGeneric,
   makeFunctionReference,
@@ -35,7 +40,7 @@ import {
   validateSetField,
   validateTextSplice,
 } from "../crdt/intent";
-import { canonicalJson, hashDocument, hashValue } from "../hash";
+import { bytesHash, canonicalJson, hashDocument, hashValue } from "../hash";
 import { validatorIdReferences, validatorIdValues } from "../id/path";
 import {
   EMBEDDED_PROTOCOL_MISMATCH,
@@ -50,6 +55,7 @@ import { pullChangeValidator, pullCrdtValidator, resultRowValidator } from "../c
 import {
   analyzeEmbeddedSchema,
   embeddedSchemaMeta,
+  embeddedSourceTables,
   fieldPlacements,
   projectWireDoc,
   type ConvexEmbeddedSchema,
@@ -77,6 +83,8 @@ import {
   type CompiledStorageIdPaths,
 } from "../storage/id/path";
 
+export { loroField, type LoroFieldCapability } from "../loro/capability";
+
 const MAX_TRACKED_ROWS = 1_024;
 const MAX_TRACKED_RANGES = 1_024;
 const REPLAY_TTL_MS = 60_000;
@@ -87,34 +95,33 @@ type EmbeddedRegisteredFunction = {
 };
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
-type CrdtKind = "text" | "count" | "set";
+type CrdtKind = "text" | "count" | "loro" | "set";
 
 type CrdtEffect = {
+  effectId: string;
+  peerId: string;
   table: string;
   rowId: string;
   field: string;
   kind: CrdtKind;
-  baseSeq: number;
-  projection: unknown;
-  projectionHash: string;
   payload: ArrayBuffer;
-  checkpoint?: {
-    throughSeq: number;
-    content:
-      | { kind: "inline"; bytes: ArrayBuffer; hash: string }
-      | { kind: "staged"; blobId: string; bytes: number; hash: string };
-  };
+  hash: string;
+  intent:
+    | { op: "splice"; index: number; delete: number; insert: string; seed?: string }
+    | { op: "add"; delta: number; seed?: string }
+    | { op: "add" | "delete"; value: unknown; seed?: string }
+    | { op: "apply"; updateHash: string }
+    | { op: "initialize"; value: unknown };
 };
 
 type RevisionCheckpoint = {
   ordinal: number;
   operation: "create" | "retain";
   table: string;
+  rowId: string;
   snapshots: Array<{
     field: string;
     kind: CrdtKind;
-    headSeq: number;
-    projectionHash: string;
     bytes: ArrayBuffer;
     hash: string;
   }>;
@@ -158,8 +165,7 @@ type ReadWitness =
       crdt: Array<{
         field: string;
         epoch: number;
-        headSeq: number;
-        projectionHash: string;
+        cursor?: string;
       }>;
     }
   | {
@@ -198,12 +204,13 @@ type FailureSettlementInput = Exclude<SettlementInput, { outcome: "applied" }>;
 
 type Settlement = SettlementInput & {
   crdt: Array<{
+    effectId: string;
     table: string;
     rowId: string;
     field: string;
     kind: CrdtKind;
-    headSeq: number;
-    projectionHash: string;
+    hash: string;
+    cursor: string;
   }>;
   authoritative: Array<
     | {
@@ -220,15 +227,15 @@ type Settlement = SettlementInput & {
 /** The current protocol has one canonical settlement representation. */
 type WireSettlement = Settlement;
 
-type BlobStage = {
-  kind: "stage";
-  mutationId: string;
-  scopes: Array<{ hash: string; bytes: number; chunks: number; token: string }>;
-};
-
-type CheckpointScope = { chunks: number; ready: boolean; token: string };
-
 type CrdtIntentWriter = {
+  loro: {
+    apply(
+      table: string,
+      id: string,
+      field: string,
+      change: { update: ArrayBuffer; projection: unknown },
+    ): Promise<void>;
+  };
   text: {
     splice(
       table: string,
@@ -301,6 +308,22 @@ type RemoteMutationBuilder<
 }) => RegisteredMutation<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>) &
   MutationBuilder<DataModel, Visibility>;
 
+type RemoteActionBuilder<
+  DataModel extends GenericDataModel,
+  Visibility extends "public" | "internal",
+> = (<
+  ArgsValidator extends PropertyValidators | void | Validator<any, any, any>,
+  ReturnsValidator extends PropertyValidators | GenericValidator | void,
+  ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
+  OneOrZeroArgs extends ArgsArrayForOptionalValidator<ArgsValidator> =
+    DefaultArgsForOptionalValidator<ArgsValidator>,
+>(func: {
+  args?: ArgsValidator;
+  returns?: ReturnsValidator;
+  handler: (ctx: GenericActionCtx<DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
+}) => RegisteredAction<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>) &
+  ActionBuilder<DataModel, Visibility>;
+
 export type DefineEmbeddedOptions<Schema extends EmbeddedSchemaDefinition> = {
   component: EmbeddedComponent;
   /** Trusted generated placement metadata used for nested server calls. */
@@ -319,8 +342,10 @@ export type DefinedEmbedded<Schema extends EmbeddedSchemaDefinition> = {
   remote: {
     query: EmbeddedQueryBuilder<ServerDataModel<Schema>, "public">;
     mutation: RemoteMutationBuilder<ServerDataModel<Schema>, "public">;
+    action: RemoteActionBuilder<ServerDataModel<Schema>, "public">;
     internalQuery: EmbeddedQueryBuilder<ServerDataModel<Schema>, "internal">;
     internalMutation: RemoteMutationBuilder<ServerDataModel<Schema>, "internal">;
+    internalAction: RemoteActionBuilder<ServerDataModel<Schema>, "internal">;
   };
   pull: ReturnType<typeof buildPull>;
   push: ReturnType<typeof buildPush>;
@@ -383,11 +408,16 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
     remote: {
       query: buildRemoteBuilder(queryGeneric) as EmbeddedQueryBuilder<Server, "public">,
       mutation: buildRemoteBuilder(mutationGeneric) as RemoteMutationBuilder<Server, "public">,
+      action: buildRemoteBuilder(actionGeneric) as RemoteActionBuilder<Server, "public">,
       internalQuery: buildRemoteBuilder(internalQueryGeneric) as EmbeddedQueryBuilder<
         Server,
         "internal"
       >,
       internalMutation: buildRemoteBuilder(internalMutationGeneric) as RemoteMutationBuilder<
+        Server,
+        "internal"
+      >,
+      internalAction: buildRemoteBuilder(internalActionGeneric) as RemoteActionBuilder<
         Server,
         "internal"
       >,
@@ -398,7 +428,9 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
   };
 }
 
-function buildRemoteBuilder(base: QueryBuilder<any, any> | MutationBuilder<any, any>) {
+function buildRemoteBuilder(
+  base: QueryBuilder<any, any> | MutationBuilder<any, any> | ActionBuilder<any, any>,
+) {
   return (definition: {
     args?: PropertyValidators | GenericValidator;
     returns?: PropertyValidators | GenericValidator;
@@ -439,6 +471,8 @@ function buildMutationBuilder(
           crdtFields,
           storageIdPaths,
           placements,
+          async (rows) =>
+            await (ctx.runQuery as any)((component.protocol as any).materialize, { rows }),
         );
         const metadata = await ctx.meta.getFunctionMetadata();
         const functionName = metadata.name;
@@ -508,6 +542,7 @@ function buildMutationBuilder(
             error instanceof Error ? error.message : String(error),
           );
         }
+        await effects.initializers(capture.initializers());
         effects.finish();
         schedules.finish();
         uploads.finish();
@@ -548,40 +583,36 @@ function buildMutationBuilder(
           uploads: uploads.settled(),
           revisions: [],
         };
-        const committed = (await ctx
-          .runMutation(component.protocol.commit, {
-            request: {
-              kind: "apply",
-              clientId,
-              replayId: replay.replayId,
-              fingerprint,
-              logicalFingerprint: replay.logicalFingerprint,
-              runtime: replay.runtime,
-              ...(identity === null ? {} : { identity }),
-              acknowledgeReplayId: replay.acknowledgeReplayId,
-              verification: witnessState.unsupported
-                ? { kind: "unsupported" }
-                : witnessState.conflict
-                  ? { kind: "conflict", targets: changedTargets }
-                  : {
-                      kind: "ready",
-                      witnesses: witnessState.crdt.filter(
-                        ({ table, rowId }) => !revisions.hasRestore(table, rowId),
-                      ),
-                    },
-              settlement,
-              changes: authoritative,
-              crdt: effects.all(),
-              files: await capture.files(),
-            },
-          })
-          .catch(async (error: unknown) => {
-            const stage = componentBlobStage(error);
-            if (stage) throw blobStageRequired(mutationId, stage);
-            const failure = componentFailure(error);
-            if (!failure) throw error;
-            throw replayFailure(failure.code, failure.targets);
-          })) as Settlement;
+        const committed = (await (ctx.runMutation as any)(component.protocol.commit, {
+          request: {
+            kind: "apply",
+            clientId,
+            replayId: replay.replayId,
+            fingerprint,
+            logicalFingerprint: replay.logicalFingerprint,
+            runtime: replay.runtime,
+            ...(identity === null ? {} : { identity }),
+            acknowledgeReplayId: replay.acknowledgeReplayId,
+            verification: witnessState.unsupported
+              ? { kind: "unsupported" }
+              : witnessState.conflict
+                ? { kind: "conflict", targets: changedTargets }
+                : {
+                    kind: "ready",
+                    witnesses: witnessState.crdt.filter(
+                      ({ table, rowId }) => !revisions.hasRestore(table, rowId),
+                    ),
+                  },
+            settlement,
+            changes: authoritative,
+            crdt: effects.all(),
+            files: await capture.files(),
+          },
+        }).catch(async (error: unknown) => {
+          const failure = componentFailure(error);
+          if (!failure) throw error;
+          throw replayFailure(failure.code, failure.targets);
+        })) as Settlement;
         return { kind: "embeddedReplay", result: result ?? null, settlement: committed };
       },
     } as never) as RegisteredMutation<any, any, any> & EmbeddedRegisteredFunction;
@@ -591,16 +622,6 @@ function buildMutationBuilder(
     return registered;
   };
 }
-
-const opaqueBytesValidator = v.union(
-  v.object({ kind: v.literal("inline"), bytes: v.bytes(), hash: v.string() }),
-  v.object({
-    kind: v.literal("staged"),
-    blobId: v.string(),
-    bytes: v.number(),
-    hash: v.string(),
-  }),
-);
 
 const insertRefValidator = v.object({
   mutationId: v.string(),
@@ -634,8 +655,7 @@ const readWitnessValidator = v.union(
       v.object({
         field: v.string(),
         epoch: v.number(),
-        headSeq: v.number(),
-        projectionHash: v.string(),
+        cursor: v.optional(v.string()),
       }),
     ),
   }),
@@ -675,15 +695,31 @@ const replayValidator = v.object({
   uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
   crdt: v.array(
     v.object({
+      effectId: v.string(),
+      peerId: v.string(),
       table: v.string(),
       rowId: v.string(),
       field: v.string(),
-      kind: v.union(v.literal("text"), v.literal("count"), v.literal("set")),
-      baseSeq: v.number(),
-      projection: v.any(),
-      projectionHash: v.string(),
+      kind: v.union(v.literal("text"), v.literal("count"), v.literal("loro"), v.literal("set")),
       payload: v.bytes(),
-      checkpoint: v.optional(v.object({ throughSeq: v.number(), content: opaqueBytesValidator })),
+      hash: v.string(),
+      intent: v.union(
+        v.object({
+          op: v.literal("splice"),
+          index: v.number(),
+          delete: v.number(),
+          insert: v.string(),
+          seed: v.optional(v.string()),
+        }),
+        v.object({ op: v.literal("add"), delta: v.number(), seed: v.optional(v.string()) }),
+        v.object({
+          op: v.union(v.literal("add"), v.literal("delete")),
+          value: v.any(),
+          seed: v.optional(v.string()),
+        }),
+        v.object({ op: v.literal("apply"), updateHash: v.string() }),
+        v.object({ op: v.literal("initialize"), value: v.any() }),
+      ),
     }),
   ),
   revisionCheckpoints: v.array(
@@ -691,12 +727,11 @@ const replayValidator = v.object({
       ordinal: v.number(),
       operation: v.union(v.literal("create"), v.literal("retain")),
       table: v.string(),
+      rowId: v.string(),
       snapshots: v.array(
         v.object({
           field: v.string(),
-          kind: v.union(v.literal("text"), v.literal("count"), v.literal("set")),
-          headSeq: v.number(),
-          projectionHash: v.string(),
+          kind: v.union(v.literal("text"), v.literal("count"), v.literal("loro"), v.literal("set")),
           bytes: v.bytes(),
           hash: v.string(),
         }),
@@ -719,12 +754,13 @@ const settlementFields = {
   ),
   crdt: v.array(
     v.object({
+      effectId: v.string(),
       table: v.string(),
       rowId: v.string(),
       field: v.string(),
-      kind: v.union(v.literal("text"), v.literal("count"), v.literal("set")),
-      headSeq: v.number(),
-      projectionHash: v.string(),
+      kind: v.union(v.literal("text"), v.literal("count"), v.literal("loro"), v.literal("set")),
+      hash: v.string(),
+      cursor: v.string(),
     }),
   ),
   authoritative: v.array(
@@ -864,17 +900,23 @@ class RevisionCapture {
           }
         : undefined;
       this.nextOrdinal += 1;
-      await this.stage("create", requested);
+      const captureId = await this.stage("create", requested);
       const result = await this.invoke(replay ? this.createReplay : ref, {
         ...revisionArgs(args, requested),
         ...(replay ? { replay } : {}),
+        ...(captureId === undefined ? {} : { captureId }),
       });
       return this.projectResult(result);
     }
     if (operation === "retain") {
       const requested = this.project(revisionExpectation(args));
-      await this.stage("retain", requested);
-      return this.projectResult(await this.invoke(ref, revisionArgs(args, requested)));
+      const captureId = await this.stage("retain", requested);
+      return this.projectResult(
+        await this.invoke(ref, {
+          ...revisionArgs(args, requested),
+          ...(captureId === undefined ? {} : { captureId }),
+        }),
+      );
     }
     if (operation === undefined) {
       if (!isEmbeddedComponentReference(ref)) {
@@ -892,8 +934,12 @@ class RevisionCapture {
     if (selected === null) throw new Error("Revision not found.");
     const target = revisionExpectation(selected as Record<string, unknown>);
     if (!sameRevisionValue(displaced, target)) {
-      await this.stage("retain", displaced);
-      await this.invoke(this.retain, { ...displaced, origin: "displaced" });
+      const captureId = await this.stage("retain", displaced);
+      await this.invoke(this.retain, {
+        ...displaced,
+        origin: "displaced",
+        ...(captureId === undefined ? {} : { captureId }),
+      });
     }
     const result = this.projectResult(await this.invoke(ref, args));
     this.capture.revisionRestore(target);
@@ -952,14 +998,14 @@ class RevisionCapture {
     const current = (await this.capture.db.get(rowId as never)) as Record<string, unknown> | null;
     return current === null
       ? { table, rowId, deleted: true }
-      : { table, rowId, deleted: false, value: withoutSystemFields(current) };
+      : this.project({ table, rowId, deleted: false, value: withoutSystemFields(current) });
   }
 
   private async stage(
     operation: RevisionCheckpoint["operation"],
     revision: RevisionExpectation,
-  ): Promise<void> {
-    if (!this.replay) return;
+  ): Promise<string | undefined> {
+    if (!this.replay) return undefined;
     const ordinal = this.nextCheckpointOrdinal;
     this.nextCheckpointOrdinal += 1;
     const checkpoint = this.checkpoints.get(ordinal);
@@ -970,6 +1016,9 @@ class RevisionCapture {
     }
     if (checkpoint.table !== revision.table) {
       throw new Error(`Revision checkpoint ${ordinal} targets the wrong table.`);
+    }
+    if (checkpoint.rowId !== revision.rowId) {
+      throw new Error(`Revision checkpoint ${ordinal} targets the wrong row.`);
     }
     if (revision.deleted && checkpoint.snapshots.length > 0) {
       throw new Error("A deleted revision cannot carry CRDT checkpoints.");
@@ -983,17 +1032,15 @@ class RevisionCapture {
         throw new Error(`Duplicate revision checkpoint field ${snapshot.field}.`);
       }
       fields.add(snapshot.field);
-      if (
-        snapshot.projectionHash !== (await hashValue(valueAtPath(revision.value, snapshot.field)))
-      ) {
-        throw new Error(`Revision checkpoint projection does not match ${snapshot.field}.`);
-      }
     }
+    const captureId = `${this.replay.replayId}:${ordinal}`;
     await this.invoke(this.checkpointWrite, {
+      captureId,
       table: revision.table,
       rowId: revision.rowId,
       snapshots: checkpoint.snapshots,
     });
+    return captureId;
   }
 }
 
@@ -1083,7 +1130,17 @@ const pullRequestValidator = v.union(
     field: v.string(),
     checkpointId: v.string(),
     epoch: v.number(),
-    headSeq: v.number(),
+    cursor: v.union(v.string(), v.null()),
+  }),
+  v.object({
+    kind: v.literal("causal"),
+    functionName: v.string(),
+    args: v.any(),
+    runtime: runtimeRequestValidator,
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    epoch: v.number(),
     cursor: v.union(v.string(), v.null()),
   }),
   v.object({
@@ -1133,56 +1190,7 @@ const pushRequestValidator = v.union(
     replayId: v.string(),
     runtime: currentRuntimeRequestValidator,
   }),
-  v.object({
-    kind: v.literal("blob"),
-    clientId: v.string(),
-    runtime: currentRuntimeRequestValidator,
-    scope: v.union(
-      v.object({ kind: v.literal("mutation"), token: v.string() }),
-      v.object({ kind: v.literal("checkpoint"), token: v.string() }),
-    ),
-    hash: v.string(),
-    bytes: v.number(),
-    chunks: v.number(),
-    ordinal: v.number(),
-    chunk: v.bytes(),
-    chunkHash: v.string(),
-  }),
-  v.object({
-    kind: v.literal("checkpointScope"),
-    clientId: v.string(),
-    runtime: runtimeRequestValidator,
-    checkpointId: v.string(),
-    responseToken: v.string(),
-    hash: v.string(),
-    bytes: v.number(),
-  }),
-  v.object({
-    kind: v.literal("checkpoint"),
-    clientId: v.string(),
-    runtime: runtimeRequestValidator,
-    checkpointId: v.string(),
-    responseToken: v.string(),
-    scopeToken: v.optional(v.string()),
-    throughSeq: v.number(),
-    projectionHash: v.string(),
-    content: opaqueBytesValidator,
-  }),
 );
-
-const blobStageValidator = v.object({
-  kind: v.literal("stage"),
-  mutationId: v.string(),
-  scopes: v.array(
-    v.object({ hash: v.string(), bytes: v.number(), chunks: v.number(), token: v.string() }),
-  ),
-});
-const checkpointScopeValidator = v.object({
-  chunks: v.number(),
-  ready: v.boolean(),
-  token: v.string(),
-});
-
 const uploadRequestValidator = v.object({
   localStorageId: v.string(),
   sha256: v.string(),
@@ -1250,13 +1258,32 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
       v.object({
         checkpoint: v.object({
           id: v.string(),
-          seq: v.number(),
+          epoch: v.number(),
+          throughCursor: v.optional(v.string()),
           bytes: v.number(),
           hash: v.string(),
         }),
-        headSeq: v.number(),
         chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
-        payloads: v.array(v.object({ seq: v.number(), bytes: v.bytes(), hash: v.string() })),
+        effects: v.array(
+          v.object({
+            effectId: v.string(),
+            cursor: v.string(),
+            bytes: v.bytes(),
+            hash: v.string(),
+          }),
+        ),
+        continueCursor: v.union(v.string(), v.null()),
+        isDone: v.boolean(),
+      }),
+      v.object({
+        effects: v.array(
+          v.object({
+            effectId: v.string(),
+            cursor: v.string(),
+            bytes: v.bytes(),
+            hash: v.string(),
+          }),
+        ),
         continueCursor: v.union(v.string(), v.null()),
         isDone: v.boolean(),
       }),
@@ -1316,13 +1343,24 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         if (!rows.some((row) => row.table === args.table && row.rowId === args.rowId)) {
           throw new Error("Embedded checkpoint row is no longer authorized by the app query.");
         }
-        return await ctx.runQuery(component.protocol.checkpointRead, {
+        return await ctx.runQuery((component.protocol as any).checkpointRead, {
           table: args.table,
           rowId: args.rowId,
           field: args.field,
-          checkpointId: args.checkpointId as never,
+          checkpointId: args.checkpointId,
           epoch: args.epoch,
-          headSeq: args.headSeq,
+          cursor: args.cursor,
+        });
+      }
+      if (args.kind === "causal") {
+        if (!rows.some((row) => row.table === args.table && row.rowId === args.rowId)) {
+          throw new Error("Embedded causal row is no longer authorized by the app query.");
+        }
+        return await ctx.runQuery((component.protocol as any).causalRead, {
+          table: args.table,
+          rowId: args.rowId,
+          field: args.field,
+          epoch: args.epoch,
           cursor: args.cursor,
         });
       }
@@ -1416,16 +1454,8 @@ function buildPush(
 ) {
   return mutationGeneric({
     args: { request: pushRequestValidator },
-    returns: v.union(
-      wireSettlementValidator,
-      blobStageValidator,
-      checkpointScopeValidator,
-      v.null(),
-    ),
-    handler: async (
-      ctx,
-      { request: args },
-    ): Promise<WireSettlement | BlobStage | CheckpointScope | null> => {
+    returns: v.union(wireSettlementValidator, v.null()),
+    handler: async (ctx, { request: args }): Promise<WireSettlement | null> => {
       if (args.kind === "acknowledge") {
         normalizeRuntime(args.runtime);
         const identity = await identityAttributeOf(ctx);
@@ -1459,7 +1489,7 @@ function buildPush(
           args: args.args,
           argRefs: args.argRefs,
         });
-        const prior = (await ctx.runMutation(component.protocol.replayWrite, {
+        const prior = (await (ctx.runMutation as any)(component.protocol.replayWrite, {
           tokenHash: await hashValue({ requestId, functionName: args.functionName }),
           kind: "push",
           clientId: args.clientId,
@@ -1516,20 +1546,6 @@ function buildPush(
           }
           return encodeSettlement(normalizeSettlement(result.settlement));
         } catch (error) {
-          const stage = embeddedBlobStage(error);
-          if (stage) {
-            if (stage.mutationId !== args.mutationId) {
-              throw new Error("Embedded blob capability did not match its mutation.");
-            }
-            const scopes = await ctx.runMutation(component.protocol.blobScopeWrite, {
-              clientId: args.clientId,
-              ...(identity === null ? {} : { identity }),
-              replayId: args.replayId,
-              fingerprint,
-              manifests: stage.manifests,
-            });
-            return { kind: "stage", mutationId: args.mutationId, scopes };
-          }
           // A function removed or narrowed by a later deployment fails before its embedded wrapper
           // can translate the error. Convex has already retried internal mutation failures before
           // surfacing an error here, so the durable envelope must settle instead of poisoning the
@@ -1567,7 +1583,7 @@ function buildPush(
           const settlement = failureSettlement(args.mutationId, failure.code);
           return encodeSettlement(
             normalizeSettlement(
-              (await ctx.runMutation(component.protocol.commit, {
+              (await (ctx.runMutation as any)(component.protocol.commit, {
                 request: {
                   kind: "failure",
                   clientId: args.clientId,
@@ -1585,46 +1601,6 @@ function buildPush(
             ),
           );
         }
-      }
-      if (args.kind === "blob") {
-        const identity = await identityAttributeOf(ctx);
-        await ctx.runMutation(component.protocol.blobWrite, {
-          clientId: args.clientId,
-          ...(identity === null ? {} : { identity }),
-          scope: args.scope,
-          hash: args.hash,
-          bytes: args.bytes,
-          chunks: args.chunks,
-          ordinal: args.ordinal,
-          chunk: args.chunk,
-          chunkHash: args.chunkHash,
-        });
-        return null;
-      }
-      if (args.kind === "checkpointScope") {
-        const identity = await identityAttributeOf(ctx);
-        return await ctx.runMutation(component.protocol.checkpointScopeWrite, {
-          clientId: args.clientId,
-          ...(identity === null ? {} : { identity }),
-          checkpointId: args.checkpointId as never,
-          responseToken: args.responseToken,
-          hash: args.hash,
-          bytes: args.bytes,
-        });
-      }
-      if (args.kind === "checkpoint") {
-        const identity = await identityAttributeOf(ctx);
-        await ctx.runMutation(component.protocol.checkpointWrite, {
-          clientId: args.clientId,
-          ...(identity === null ? {} : { identity }),
-          checkpointId: args.checkpointId,
-          responseToken: args.responseToken,
-          ...(args.scopeToken === undefined ? {} : { scopeToken: args.scopeToken }),
-          throughSeq: args.throughSeq,
-          projectionHash: args.projectionHash,
-          content: args.content,
-        });
-        return null;
       }
       throw new Error("Unknown Embedded protocol push.");
     },
@@ -1736,6 +1712,7 @@ class WriteCapture {
     }
   >();
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
+  private readonly initialCrdt = new Map<string, Map<string, unknown>>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
   readonly db: GenericDatabaseWriter<any>;
 
@@ -1745,6 +1722,9 @@ class WriteCapture {
     private readonly crdtFields: Map<string, Map<string, CrdtKind>>,
     private readonly storageIdPaths: Map<string, CompiledStorageIdPaths>,
     private readonly placements: EmbeddedSchemaPlacements,
+    private readonly hydrate: (
+      rows: Array<{ table: string; rowId: string; fields: string[] }>,
+    ) => Promise<Array<{ table: string; rowId: string; values: Record<string, unknown> }>>,
   ) {
     this.db = this.writer();
   }
@@ -1794,11 +1774,22 @@ class WriteCapture {
     return keys;
   }
 
+  /** Every logical collaborative insert must have a causal initializer in the same replay. */
+  initializers(): Array<{ table: string; rowId: string; field: string; value: unknown }> {
+    const result: Array<{ table: string; rowId: string; field: string; value: unknown }> = [];
+    for (const [row, fields] of this.initialCrdt) {
+      const [table, rowId] = row.split("\u0000");
+      for (const [field, value] of fields)
+        result.push({ table: table!, rowId: rowId!, field, value });
+    }
+    return result;
+  }
+
   async writeCrdt(effect: CrdtEffect): Promise<void> {
+    // Collaborative fields have no hosted-row representation. Recording the effect is the
+    // component commit's job; this capture only proves the application mutation authorized the
+    // exact table/row/field/kind operation below.
     await this.track(effect.table, effect.rowId, false, false);
-    await (this.real as any).patch(effect.table, effect.rowId, {
-      [effect.field]: effect.projection,
-    });
   }
 
   async files(): Promise<Array<{ storageId: string; delta: number }>> {
@@ -1833,7 +1824,8 @@ class WriteCapture {
           return async (table: string, value: unknown) => {
             this.assertReplicatedTable(table);
             this.assertReplicatedWrite(table, value);
-            const id = await (this.real as any).insert(table, value);
+            const id = await (this.real as any).insert(table, this.plainValue(table, value));
+            this.recordInitialCrdt(table, id, value);
             this.trackInserted(table, id);
             this.insertOrder.push({ table, id });
             return id;
@@ -1850,7 +1842,7 @@ class WriteCapture {
               args,
             );
             const table = args.length === 1 ? await this.tableOf(String(args[0])) : String(args[0]);
-            return this.project(table, row);
+            return await this.project(table, row);
           };
         }
         if (property === "query") {
@@ -1875,7 +1867,8 @@ class WriteCapture {
         if (property === "insert") {
           return async (value: unknown) => {
             this.assertReplicatedWrite(table, value);
-            const id = await target.insert(value);
+            const id = await target.insert(this.plainValue(table, value));
+            this.recordInitialCrdt(table, id, value);
             this.trackInserted(table, id);
             this.insertOrder.push({ table, id });
             return id;
@@ -1899,13 +1892,14 @@ class WriteCapture {
               );
               args[1] = { ...(args[1] as Record<string, unknown>), ...preserved };
             }
+            if (property !== "delete") args[1] = this.plainValue(table, args[1]);
             const result = await target[property](...args);
             if (restore) this.restoreGrants.delete(`${table}\u0000${id}`);
             return result;
           };
         }
         if (property === "get") {
-          return async (id: string) => this.project(table, await target.get(id));
+          return async (id: string) => await this.project(table, await target.get(id));
         }
         if (property === "query") {
           return () => this.projectQuery(table, target.query());
@@ -1936,6 +1930,8 @@ class WriteCapture {
       );
       args[qualified ? 2 : 1] = { ...(value as Record<string, unknown>), ...preserved };
     }
+    if (kind !== "delete")
+      args[qualified ? 2 : 1] = this.plainValue(table, args[qualified ? 2 : 1]);
     const result = await (this.real as any)[kind](...args);
     if (restore) this.restoreGrants.delete(`${table}\u0000${id}`);
     return result;
@@ -1962,6 +1958,28 @@ class WriteCapture {
         });
       }
     }
+  }
+
+  /** Strip logical collaborative values immediately before hitting the hosted Convex table. */
+  private plainValue(table: string, value: unknown): unknown {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    const fields = this.crdtFields.get(table);
+    if (!fields || fields.size === 0) return value;
+    const plain = { ...(value as Record<string, unknown>) };
+    for (const field of fields.keys()) deleteFieldPath(plain, field);
+    return plain;
+  }
+
+  private recordInitialCrdt(table: string, id: string, value: unknown): void {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+    const declared = this.crdtFields.get(table);
+    if (!declared) return;
+    const initial = new Map<string, unknown>();
+    for (const field of declared.keys()) {
+      const initialValue = readField(value, field);
+      if (initialValue !== undefined) initial.set(field, initialValue);
+    }
+    if (initial.size > 0) this.initialCrdt.set(`${table}\u0000${id}`, initial);
   }
 
   private async tableOf(id: string): Promise<string> {
@@ -1998,9 +2016,18 @@ class WriteCapture {
     }
   }
 
-  private project(table: string, value: unknown): unknown {
+  private async project(table: string, value: unknown): Promise<unknown> {
     if (typeof value !== "object" || value === null) return value;
-    return projectWireDoc(this.placements, table, value as Record<string, unknown>);
+    const projected = projectWireDoc(this.placements, table, value as Record<string, unknown>);
+    const fields = this.crdtFields.get(table);
+    if (!fields || fields.size === 0) return projected;
+    // A hosted replicated function may use the plain portion of a row, but it must never receive
+    // an `undefined` stand-in for causal state. Materializing a CRDT here would be a second
+    // projection source; force an explicit client-side/materialization boundary instead.
+    const id = projected._id;
+    if (typeof id !== "string") return projected;
+    const [overlay] = await this.hydrate([{ table, rowId: id, fields: [...fields.keys()] }]);
+    return { ...projected, ...overlay?.values };
   }
 
   private projectQuery(table: string, query: object): object {
@@ -2009,7 +2036,7 @@ class WriteCapture {
         if (property === Symbol.asyncIterator) {
           const project = (value: unknown) => this.project(table, value);
           return async function* () {
-            for await (const row of target as AsyncIterable<unknown>) yield project(row);
+            for await (const row of target as AsyncIterable<unknown>) yield await project(row);
           };
         }
         const value = Reflect.get(target, property, receiver);
@@ -2018,17 +2045,18 @@ class WriteCapture {
           if (property === "withIndex") this.assertReplicatedIndex(table, args[0]);
           const next = value.apply(target, args);
           if (property === "collect" || property === "take") {
-            return Promise.resolve(next).then((rows: unknown[]) =>
-              rows.map((row) => this.project(table, row)),
+            return Promise.resolve(next).then(
+              async (rows: unknown[]) =>
+                await Promise.all(rows.map((row) => this.project(table, row))),
             );
           }
           if (property === "first" || property === "unique") {
-            return Promise.resolve(next).then((row) => this.project(table, row));
+            return Promise.resolve(next).then(async (row) => await this.project(table, row));
           }
           if (property === "paginate") {
-            return Promise.resolve(next).then((page: { page: unknown[] }) => ({
+            return Promise.resolve(next).then(async (page: { page: unknown[] }) => ({
               ...page,
-              page: page.page.map((row) => this.project(table, row)),
+              page: await Promise.all(page.page.map((row) => this.project(table, row))),
             }));
           }
           return typeof next === "object" && next !== null ? this.projectQuery(table, next) : next;
@@ -2179,6 +2207,7 @@ function hostedIntentCtx<DataModel extends GenericDataModel>(
   };
   const db = Object.assign(projectedDb, {
     count: { add: reject },
+    loro: { apply: reject },
     set: { add: reject, delete: reject },
     text: { splice: reject },
   }) as GenericDatabaseWriter<DataModel> & CrdtIntentWriter;
@@ -2272,6 +2301,33 @@ class EffectCursor {
     return this.effects;
   }
 
+  async initializers(
+    values: Array<{ table: string; rowId: string; field: string; value: unknown }>,
+  ): Promise<void> {
+    for (const value of values) {
+      const effect = this.effects[this.index++];
+      const kind = this.crdtFields.get(value.table)?.get(value.field);
+      if (
+        !effect ||
+        !kind ||
+        effect.table !== value.table ||
+        effect.rowId !== value.rowId ||
+        effect.field !== value.field ||
+        effect.kind !== kind ||
+        effect.peerId !== "18446744073709551614" ||
+        !("op" in effect.intent) ||
+        effect.intent.op !== "initialize" ||
+        canonicalJson(effect.intent.value) !== canonicalJson(value.value)
+      ) {
+        throw new ConvexError({
+          code: "EMBEDDED_CRDT_EFFECT",
+          message: "CRDT initializer does not match its logical insert value.",
+        });
+      }
+      await this.capture.writeCrdt(effect);
+    }
+  }
+
   finish(): void {
     if (this.index !== this.effects.length) {
       throw new ConvexError({
@@ -2281,7 +2337,13 @@ class EffectCursor {
     }
   }
 
-  private async consume(kind: CrdtKind, table: string, id: string, field: string): Promise<void> {
+  private async consume(
+    kind: CrdtKind,
+    table: string,
+    id: string,
+    field: string,
+    intent: CrdtEffect["intent"],
+  ): Promise<void> {
     const effect = this.effects[this.index++];
     if (
       !effect ||
@@ -2293,6 +2355,22 @@ class EffectCursor {
       throw new ConvexError({
         code: "EMBEDDED_CRDT_EFFECT",
         message: "Missing, reordered, or mismatched CRDT effect.",
+      });
+    }
+    if (canonicalJson(effect.intent) !== canonicalJson(intent)) {
+      throw new ConvexError({
+        code: "EMBEDDED_CRDT_EFFECT",
+        message: "CRDT effect intent does not match the application-authorized operation.",
+      });
+    }
+    if (
+      effect.effectId.length === 0 ||
+      effect.payload.byteLength === 0 ||
+      effect.hash !== (await bytesHash(effect.payload))
+    ) {
+      throw new ConvexError({
+        code: "EMBEDDED_CRDT_EFFECT",
+        message: "CRDT effect identity or causal bytes are invalid.",
       });
     }
     await this.capture.writeCrdt(effect);
@@ -2310,19 +2388,43 @@ class EffectCursor {
           assertFiniteDelta(table, field, delta);
           const decision = validateCountAdd(table, id, field, await this.current(table, id), delta);
           if (!decision.consume) return;
-          await this.consume("count", table, id, field);
+          await this.consume("count", table, id, field, { op: "add", delta });
+        },
+      },
+      loro: {
+        apply: async (
+          table: string,
+          id: string,
+          field: string,
+          change: { update: ArrayBuffer; projection: unknown },
+        ) => {
+          assertIntentField(table, field, "loro", this.crdtFields.get(table)?.get(field));
+          if (!(await this.current(table, id))) {
+            throw new Error(`loro.apply: document not found: ${id}`);
+          }
+          const effect = this.effects[this.index];
+          if (effect === undefined || !bytesEqual(effect.payload, change.update)) {
+            throw new ConvexError({
+              code: "EMBEDDED_CRDT_EFFECT",
+              message: "Loro update bytes do not match the carried CRDT effect.",
+            });
+          }
+          await this.consume("loro", table, id, field, {
+            op: "apply",
+            updateHash: await bytesHash(change.update),
+          });
         },
       },
       set: {
-        add: async (table: string, id: string, field: string) => {
+        add: async (table: string, id: string, field: string, value: unknown) => {
           assertIntentField(table, field, "set", this.crdtFields.get(table)?.get(field));
           validateSetField("set.add", table, id, field, await this.current(table, id));
-          await this.consume("set", table, id, field);
+          await this.consume("set", table, id, field, { op: "add", value });
         },
-        delete: async (table: string, id: string, field: string) => {
+        delete: async (table: string, id: string, field: string, value: unknown) => {
           assertIntentField(table, field, "set", this.crdtFields.get(table)?.get(field));
           validateSetField("set.delete", table, id, field, await this.current(table, id));
-          await this.consume("set", table, id, field);
+          await this.consume("set", table, id, field, { op: "delete", value });
         },
       },
       text: {
@@ -2341,11 +2443,26 @@ class EffectCursor {
             change,
           );
           await assertTextBase(table, field, source, change.base);
-          await this.consume("text", table, id, field);
+          await this.consume("text", table, id, field, {
+            op: "splice",
+            index: change.index,
+            delete: change.delete,
+            insert: change.insert,
+          });
         },
       },
     });
   }
+}
+
+function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
+  const a = new Uint8Array(left);
+  const b = new Uint8Array(right);
+  if (a.byteLength !== b.byteLength) return false;
+  for (let index = 0; index < a.byteLength; index += 1) {
+    if (a[index] !== b[index]) return false;
+  }
+  return true;
 }
 
 async function inspectWitnesses(
@@ -2362,8 +2479,7 @@ async function inspectWitnesses(
     rowId: string;
     field: string;
     epoch: number;
-    headSeq: number;
-    projectionHash: string;
+    cursor?: string;
     genesis: boolean;
   }>;
   unsupported: boolean;
@@ -2385,8 +2501,7 @@ async function inspectWitnesses(
     rowId: string;
     field: string;
     epoch: number;
-    headSeq: number;
-    projectionHash: string;
+    cursor?: string;
     genesis: boolean;
   }> = [];
   const verifiedPoints: Array<{ table: string; rowId: string }> = [];
@@ -2421,10 +2536,7 @@ async function inspectWitnesses(
         table: witness.table,
         rowId: witness.rowId,
         ...field,
-        genesis:
-          field.epoch === 0 &&
-          field.headSeq === 0 &&
-          field.projectionHash === (await hashValue(readField(current, field.field) ?? null)),
+        genesis: field.epoch === 0 && field.cursor === undefined,
       });
     }
   }
@@ -2526,6 +2638,19 @@ function readField(value: unknown, path: string): unknown {
     current = (current as Record<string, unknown>)[segment];
   }
   return current;
+}
+
+function deleteFieldPath(value: Record<string, unknown>, path: string): void {
+  const parts = path.split(".");
+  const last = parts.pop();
+  if (!last) return;
+  let current: Record<string, unknown> = value;
+  for (const part of parts) {
+    const child = current[part];
+    if (child === null || typeof child !== "object" || Array.isArray(child)) return;
+    current = child as Record<string, unknown>;
+  }
+  delete current[last];
 }
 
 function assertExpectedInserts(
@@ -2650,8 +2775,8 @@ function schemaCrdtFields(
   schema: SchemaDefinition<any, boolean>,
 ): Map<string, Map<string, CrdtKind>> {
   const result = new Map<string, Map<string, CrdtKind>>();
-  const tables = (schema as unknown as { tables?: Record<string, { validator?: unknown }> }).tables;
-  for (const [table, definition] of Object.entries(tables ?? {})) {
+  const tables = embeddedSourceTables(schema) as Record<string, { validator?: unknown }>;
+  for (const [table, definition] of Object.entries(tables)) {
     const fields = new Map<string, CrdtKind>();
     collectCrdtFields(definition.validator, "", fields);
     if (fields.size > 0) result.set(table, fields);
@@ -2720,26 +2845,6 @@ function componentFailure(error: unknown): {
   return data === null ? null : replayFailureData(data);
 }
 
-function componentBlobStage(error: unknown): Array<{ hash: string; bytes: number }> | null {
-  const data = convexErrorData(error);
-  if (data?.code !== "EMBEDDED_BLOB_REQUIRED" || !Array.isArray(data.manifests)) return null;
-  const manifests = data.manifests.map((manifest) => {
-    if (
-      manifest === null ||
-      typeof manifest !== "object" ||
-      typeof (manifest as Record<string, unknown>).hash !== "string" ||
-      typeof (manifest as Record<string, unknown>).bytes !== "number"
-    ) {
-      throw new Error("Embedded component blob stage has an invalid manifest.");
-    }
-    return {
-      hash: (manifest as Record<string, unknown>).hash as string,
-      bytes: (manifest as Record<string, unknown>).bytes as number,
-    };
-  });
-  return manifests;
-}
-
 function convexErrorData(error: unknown): Record<string, unknown> | null {
   if (!(error instanceof ConvexError)) return null;
   return error.data !== null && typeof error.data === "object" && !Array.isArray(error.data)
@@ -2781,50 +2886,6 @@ function isEmbeddedReplayResult(
     (value as Record<string, unknown>).kind === "embeddedReplay" &&
     typeof (value as Record<string, unknown>).settlement === "object"
   );
-}
-
-function blobStageRequired(
-  mutationId: string,
-  manifests: Array<{ hash: string; bytes: number }>,
-): ConvexError<{
-  kind: "embeddedBlobStage";
-  mutationId: string;
-  manifests: Array<{ hash: string; bytes: number }>;
-}> {
-  return new ConvexError({
-    kind: "embeddedBlobStage",
-    mutationId,
-    manifests,
-    message: "The replay requires scoped checkpoint bytes before it can commit.",
-  });
-}
-
-function embeddedBlobStage(
-  error: unknown,
-): { mutationId: string; manifests: Array<{ hash: string; bytes: number }> } | null {
-  const data = convexErrorData(error);
-  if (
-    data?.kind !== "embeddedBlobStage" ||
-    typeof data.mutationId !== "string" ||
-    !Array.isArray(data.manifests)
-  ) {
-    return null;
-  }
-  const manifests = data.manifests.map((manifest) => {
-    if (
-      manifest === null ||
-      typeof manifest !== "object" ||
-      typeof (manifest as Record<string, unknown>).hash !== "string" ||
-      typeof (manifest as Record<string, unknown>).bytes !== "number"
-    ) {
-      throw new Error("Embedded blob stage capability has an invalid manifest.");
-    }
-    return {
-      hash: (manifest as Record<string, unknown>).hash as string,
-      bytes: (manifest as Record<string, unknown>).bytes as number,
-    };
-  });
-  return { mutationId: data.mutationId, manifests };
 }
 
 function uniqueTargets(

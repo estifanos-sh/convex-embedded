@@ -1,6 +1,6 @@
 use serde_json::Value as JsonValue;
 
-use super::doc::{CrdtFieldKind, Order, RowChange};
+use super::doc::{CrdtFieldKind, CrdtOperation, Order, RowChange};
 
 /// A read-set bound: a Convex value plus its inclusivity. Mirrors the wire `Bound`
 /// (`{ value, inclusive }`) shared by the push read-set (§2) and the pull read-range scope (§4).
@@ -21,28 +21,12 @@ pub struct ReadEquality {
     pub commit_ts: bool,
 }
 
+/// An ephemeral export of a causal field. It is produced from the repository for a retained
+/// revision or local Loro binding and is never persisted as an active document projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtReadWitness {
-    pub field: String,
-    pub epoch: i64,
-    pub head_seq: i64,
-    pub projection_hash: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CrdtReadState {
-    pub field: String,
-    pub epoch: i64,
-    pub head_seq: i64,
-    pub projection_hash: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtSnapshot {
+pub struct CrdtMaterialization {
     pub field: String,
     pub kind: CrdtFieldKind,
-    pub head_seq: i64,
-    pub projection_hash: String,
     pub bytes: Vec<u8>,
     pub hash: String,
 }
@@ -53,7 +37,7 @@ pub struct RevisionCheckpoint {
     pub operation: RevisionCheckpointOperation,
     pub row_id: String,
     pub table: String,
-    pub snapshots: Vec<CrdtSnapshot>,
+    pub snapshots: Vec<CrdtMaterialization>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +57,6 @@ pub enum BaseVersion {
         id: String,
         version: f64,
         content_hash: String,
-        crdt: Vec<CrdtReadWitness>,
     },
     /// An index-range read; `members` are the ids the range held at `version`.
     Range(Box<RangeVersion>),
@@ -119,50 +102,186 @@ pub enum RevisionContent {
     Deleted,
 }
 
-/// One carried CRDT-field edit on the wire (§1): the Loro update bytes for one collaborative field,
-/// merged on apply and ordered by pull `seq`. `update` is raw Loro bytes in Rust (base64 on the JSON
-/// wire, encoded as a Convex `Value::Bytes`). Shared by the push envelope [`PushCall::crdt_ops`] and
-/// the pull-side `crdt` `RowChange`.
+/// One immutable CRDT effect. Its payload is opaque Loro causal bytes; no materialized value,
+/// sequence-derived base, or projection hash crosses this boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrdtWireOp {
-    pub table: String,
-    pub id: String,
-    pub field: String,
-    pub kind: CrdtFieldKind,
-    pub update: Vec<u8>,
-    pub checkpoint: Option<CrdtCheckpoint>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CrdtEffect {
+    pub effect_id: String,
+    pub peer_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub kind: CrdtFieldKind,
+    pub payload: Vec<u8>,
+    pub hash: String,
+    pub intent: JsonValue,
+}
+
+/// Immutable local causal-log entry. Its `payload` is owned only by the effect repository; field
+/// manifests, origins, and queued envelopes retain this entry's identity and metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrdtEffectRecord {
+    pub effect_id: String,
+    /// Present only for effects originated locally. Remote applied effects are opaque causal
+    /// bytes and do not disclose their author.
+    pub peer_id: Option<String>,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: CrdtFieldKind,
+    pub epoch: i64,
+    pub payload: Vec<u8>,
+    pub hash: String,
+    /// Local outbound metadata. It is not invented for an effect pulled from the server.
+    pub intent: Option<JsonValue>,
+    pub status: CrdtEffectStatus,
+    pub append_cursor: Option<String>,
+    pub created_time: i64,
+}
+
+/// A byte-free reference from a field manifest to its immutable checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrdtCheckpointRef {
+    pub hash: String,
+    pub through_cursor: Option<String>,
+}
+
+/// Durable metadata for one hydrated CRDT field. Causal payload bytes live only in the checkpoint
+/// and effect repositories.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrdtFieldManifest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: CrdtFieldKind,
+    pub epoch: i64,
+    pub version: i64,
+    pub frontier: Vec<u8>,
+    pub accepted_frontier: Vec<u8>,
+    pub accepted_cursor: Option<String>,
+    pub checkpoint: Option<CrdtCheckpointRef>,
+}
+
+/// One immutable checkpoint payload belonging to a manifest epoch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrdtCheckpoint {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: CrdtFieldKind,
+    pub epoch: i64,
+    pub hash: String,
+    pub through_cursor: Option<String>,
+    pub bytes: Vec<u8>,
+    pub created_time: i64,
+}
+
+/// One bounded page of causal entries after a stable append-order cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrdtEffectPage {
+    pub entries: Vec<CrdtEffectRecord>,
+    pub cursor: Option<CrdtEffectCursor>,
+    pub is_done: bool,
+}
+
+/// Resumption position for [`CrdtEffectPage`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrdtEffectCursor {
+    pub created_time: i64,
+    pub effect_id: String,
+    pub cursor: String,
+}
+
+/// One canonical write request for the immutable CRDT repository.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrdtRepositoryIntent {
+    pub effect_id: String,
+    pub peer_id: String,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: CrdtFieldKind,
+    pub intent: CrdtRepositoryIntentKind,
+    pub created_time: i64,
+}
+
+/// The semantic operations the repository may encode.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CrdtRepositoryIntentKind {
+    Initializer {
+        value: JsonValue,
+    },
+    Operation(CrdtOperation),
+    SeededOperation {
+        operation: CrdtOperation,
+        seed: JsonValue,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrdtEffectStatus {
+    Pending,
+    Applied,
+    Rejected,
+}
+
+impl CrdtEffectStatus {
+    #[must_use]
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Applied => "applied",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_wire(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "applied" => Some(Self::Applied),
+            "rejected" => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrdtEffect {
+    pub effect_id: String,
+    pub peer_id: String,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: CrdtFieldKind,
+    pub payload: Vec<u8>,
+    pub hash: String,
+    pub intent: JsonValue,
+    /// Ephemeral transport preparation state. It is never serialized into a durable envelope or
+    /// sent on the effect wire; causal payload bytes remain the only durable CRDT value.
     pub base_seq: i64,
     pub projection: JsonValue,
     pub projection_hash: String,
-    pub payload: Vec<u8>,
-    pub checkpoint: Option<CrdtCheckpoint>,
 }
 
+/// One immutable effect received from the authenticated causal pull endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtCheckpoint {
-    pub through_seq: i64,
-    pub bytes: Vec<u8>,
+pub struct RemoteCrdtEffect {
+    pub effect_id: String,
+    pub cursor: String,
+    pub payload: Vec<u8>,
     pub hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtCheckpointRequest {
-    pub checkpoint_id: String,
-    pub response_token: String,
-    pub through_seq: i64,
-    pub projection_hash: String,
+pub struct RemoteCrdtCheckpoint {
+    pub bytes: Vec<u8>,
+    pub hash: String,
+    pub through_cursor: Option<String>,
 }
 
-/// One pulled `crdt` `RowChange` handed to the store's per-field merge (§3/§8-A). `document_id` is the
-/// SERVER doc id from the pull response; the store maps it to the local id before merging + materializing.
+/// One pulled causal field. `document_id` is the server document id; storage maps it to the local
+/// id before installing its immutable checkpoint and applied tail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteCrdtChange {
     pub table: String,
@@ -170,28 +289,9 @@ pub struct RemoteCrdtChange {
     pub field: String,
     pub kind: CrdtFieldKind,
     pub epoch: i64,
-    pub checkpoint_seq: i64,
-    pub head_seq: i64,
-    pub projection_hash: String,
-    /// Present for a complete checkpoint-covered state and absent for one next-head live effect.
-    pub checkpoint: Option<Vec<u8>>,
-    pub updates: Vec<Vec<u8>>,
-    pub checkpoint_request: Option<CrdtCheckpointRequest>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CrdtRemoteState {
-    pub epoch: i64,
-    pub head_seq: i64,
-    pub projection_hash: String,
-    pub projection: JsonValue,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CrdtRemoteEffect {
-    pub base_seq: i64,
-    pub projection: JsonValue,
-    pub checkpoint: Option<CrdtCheckpoint>,
+    pub checkpoint: Option<RemoteCrdtCheckpoint>,
+    pub effects: Vec<RemoteCrdtEffect>,
+    pub accepted_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,9 +300,10 @@ pub struct CrdtRemoteWrite {
     pub id: String,
     pub field: String,
     pub kind: CrdtFieldKind,
-    pub head_seq: i64,
-    pub projection_hash: String,
+    pub effect_id: String,
+    pub cursor: String,
     pub payload: Vec<u8>,
+    pub hash: String,
 }
 
 impl CrdtFieldKind {
@@ -212,6 +313,7 @@ impl CrdtFieldKind {
         match self {
             CrdtFieldKind::Text => "text",
             CrdtFieldKind::Count => "count",
+            CrdtFieldKind::Loro => "loro",
             CrdtFieldKind::Set => "set",
         }
     }
@@ -221,6 +323,7 @@ impl CrdtFieldKind {
         match value {
             "text" => Some(CrdtFieldKind::Text),
             "count" => Some(CrdtFieldKind::Count),
+            "loro" => Some(CrdtFieldKind::Loro),
             "set" => Some(CrdtFieldKind::Set),
             _ => None,
         }
@@ -390,12 +493,13 @@ pub struct SettledRevision {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettledCrdt {
+    pub effect_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub kind: CrdtFieldKind,
-    pub head_seq: i64,
-    pub projection_hash: String,
+    pub cursor: String,
+    pub hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]

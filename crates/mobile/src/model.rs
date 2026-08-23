@@ -199,6 +199,7 @@ pub(crate) struct CrdtOp {
     pub field: String,
     pub kind: String,
     pub delta: Option<f64>,
+    pub update: Option<Vec<u8>>,
     pub value_json: Option<String>,
     pub index: Option<i64>,
     pub delete: Option<i64>,
@@ -206,16 +207,61 @@ pub(crate) struct CrdtOp {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CrdtRestore {
     pub table: String,
     pub id: String,
     pub field: String,
     pub kind: String,
-    pub head_seq: i64,
-    pub projection_hash: String,
-    pub bytes: Vec<u8>,
-    pub hash: String,
+    #[serde(default)]
+    pub clear: bool,
+    pub bytes: Option<Vec<u8>>,
+    pub hash: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CrdtFieldRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CrdtCheckpointRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub epoch: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CrdtEffectRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub effect_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CrdtEffectPageRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub epoch: i64,
+    pub cursor: Option<CrdtEffectCursor>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CrdtEffectCursor {
+    pub created_time: i64,
+    pub effect_id: String,
+    pub cursor: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

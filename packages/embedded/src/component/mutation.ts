@@ -1,4 +1,3 @@
-import { paginationOptsValidator } from "convex/server";
 import type { DataModelFromSchemaDefinition, MutationBuilder, QueryBuilder } from "convex/server";
 import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
@@ -6,6 +5,7 @@ import { paginator } from "convex-helpers/server/pagination";
 
 import { identityKey } from "./identity";
 import { deleteResult, deleteResultValidator } from "./model";
+import { componentPaginationOptsValidator, pageOptions } from "./pagination";
 import schema from "./schema";
 import { isAcknowledged } from "./settlement";
 
@@ -28,7 +28,7 @@ export const read = query({
     identity: v.optional(identitySelectorValidator),
     acknowledged: v.optional(v.boolean()),
     settledBefore: v.optional(v.number()),
-    paginationOpts: paginationOptsValidator,
+    paginationOpts: componentPaginationOptsValidator,
   },
   returns: v.object({
     page: v.array(
@@ -92,11 +92,7 @@ export const read = query({
       .filterWith(
         async (row) => args.acknowledged === undefined || args.acknowledged === row.acknowledged,
       )
-      .paginate({
-        cursor: args.paginationOpts.cursor,
-        numItems: limit,
-        maximumRowsRead: limit + 1,
-      });
+      .paginate(pageOptions(args.paginationOpts, limit));
     return {
       page: rows.page,
       isDone: rows.isDone,

@@ -69,6 +69,32 @@ describe("embedded bundler core", () => {
     expect(toModuleId("/repo/convex", "/repo/convex/admin/users.ts")).toBe("admin/users");
   });
 
+  test("keeps hosted CRDT maintenance together in the public manifest", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        convexDir,
+        "crdt.ts",
+        [
+          canonical("remote", "query", "get"),
+          canonical("remote", "query", "list"),
+          canonical("remote", "action", "compact"),
+          canonical("remote", "mutation", "remove"),
+        ].join("\n"),
+      );
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.manifest.crdt).toEqual({
+        get: { kind: "query", placement: "remote", visibility: "public" },
+        list: { kind: "query", placement: "remote", visibility: "public" },
+        compact: { kind: "action", placement: "remote", visibility: "public" },
+        remove: { kind: "mutation", placement: "remote", visibility: "public" },
+      });
+    });
+  });
+
   test("binds the artifact hash to logical module ids as well as bytes", async () => {
     await withFixture(async ({ convexDir, root }) => {
       await file(convexDir, "schema.ts", "export default {};\n");
@@ -530,6 +556,18 @@ export const replicated = null;
       );
 
       await expect(createFixtureBundle(root)).rejects.toThrow("must use a canonical replicated");
+    });
+  });
+
+  test("rejects replicated actions", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(convexDir, "jobs.ts", canonical("replicated", "action", "compact"));
+
+      await expect(createFixtureBundle(root)).rejects.toThrow(
+        "cannot register a replicated action; actions are remote",
+      );
     });
   });
 
@@ -1684,6 +1722,14 @@ void modules.messages;
 
       const chunks = generated.filter((file) => file.type === "chunk");
       expect(chunks.some((chunk) => chunk.code.includes("data:text/javascript"))).toBe(false);
+
+      const artifacts = generated.filter((file) => file.fileName.endsWith(".wasm"));
+      for (const verifier of ["loro", "scalar", "verify"]) {
+        const artifact = artifacts.find((file) => file.fileName.includes(`/${verifier}-`));
+        expect(artifact?.type).toBe("asset");
+        const referencing = chunks.filter((chunk) => chunk.code.includes(artifact?.fileName ?? ""));
+        expect(referencing).toHaveLength(1);
+      }
     });
   });
 });
@@ -1764,7 +1810,13 @@ export const { remote, replicated } = embedded;
 
 function canonical(
   placement: "replicated" | "remote",
-  builder: "query" | "mutation" | "internalQuery" | "internalMutation",
+  builder:
+    | "query"
+    | "mutation"
+    | "action"
+    | "internalQuery"
+    | "internalMutation"
+    | "internalAction",
   name: string,
   specifier = "./embedded",
 ): string {

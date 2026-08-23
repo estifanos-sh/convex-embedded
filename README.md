@@ -783,25 +783,21 @@ storage backend, not a safe use of `localStorage`.
 
 ## Revisions
 
-Revisions are retained document versions. They are not the compare-and-swap mechanism used by
-replication, and they are not the internal CRDT checkpoints used to compact operation history.
+Revisions are retained document versions. They are separate from replication's optimistic
+validation and from CRDT compaction. A replicated conflict can retain a revision, and an app can
+explicitly create one. Embedded never applies a retention or removal policy on the app's behalf.
 
-Embedded uses optimistic validation while pushing a local mutation. That validation decides whether
-the mutation still applies to the current Convex state. If concurrent work displaced a value, the
-component can retain that value as a conflict revision; it does not create a revision merely because
-a comparison occurred. Apps can also create explicit savepoints.
-
-Revision access always goes through an app-authored function. The app function performs
-authorization, calls `components.embedded.rev.*`, and, when restoring, writes the selected value with
-normal `ctx.db` operations in the same transaction.
+Revision access goes through app-authored functions. The app authorizes the caller, calls
+`components.embedded.rev.*`, and writes a restored value with normal `ctx.db` operations in the
+same transaction.
 
 ```ts
 import { v } from "convex/values";
 
 import { components } from "./_generated/api";
-import { replicated } from "./embedded";
+import { remote } from "./embedded";
 
-export const savepoint = replicated.mutation({
+export const create = remote.mutation({
   args: { id: v.id("documents") },
   handler: async (ctx, { id }) => {
     const document = await requireOwnedDocument(ctx, id);
@@ -815,7 +811,7 @@ export const savepoint = replicated.mutation({
   },
 });
 
-export const restore = replicated.mutation({
+export const restore = remote.mutation({
   args: { id: v.id("documents"), revId: v.string() },
   handler: async (ctx, { id, revId }) => {
     await requireOwnedDocument(ctx, id);
@@ -830,29 +826,46 @@ export const restore = replicated.mutation({
 });
 ```
 
-The public revision surface is deliberately small:
+The hosted revision surface is:
 
-- `create` makes an explicit savepoint.
-- `get` reads one revision.
-- `list` pages through a row's history or through retention candidates.
-- `restore` selects a revision; the app wrapper updates its live row in the same transaction.
-- `delete` removes one non-active revision.
+- `components.embedded.rev.create`
+- `components.embedded.rev.get`
+- `components.embedded.rev.list`
+- `components.embedded.rev.restore`
+- `components.embedded.rev.remove`
 
-Deletion is bounded because one revision can reference many CRDT records and a Convex mutation has
-finite work limits. Pass `numItems` and repeat the call against the same revision until it returns
-`{ isDone: true, deleted }`. There is no deletion cursor: every call removes the next remaining
-records, so a cursor over the old state would be incorrect. The same `{ isDone, deleted }` result is
-used by every bounded destructive component API.
+`get` takes `{ table, rowId, revId }` and returns a revision or `null`. `list` takes an optional
+`where` selector plus Convex `paginationOpts`, returning exactly
+`{ page, isDone, continueCursor }`. For example, retention code can list
+`{ table: "documents", rowId, status: "retained" }`. `restore` makes that revision active and
+returns the value for the app wrapper to replace. `remove` takes the same identity and `numItems`.
+It is bounded and idempotent: repeat it until `{ isDone: true }`; after completion, `get` returns
+`null`, `list` no longer includes the revision, and another `remove` returns
+`{ deleted: 0, isDone: true }`. The active revision cannot be removed.
 
-The component does not expose a separate maintenance state or retention command. An app defines
-retention policy by listing eligible retained revisions and scheduling bounded `delete` calls. The
-active revision cannot be deleted.
+Authorization must outlive a live-row deletion. Do not authorize a retained revision only by
+calling `ctx.db.get(rowId)`: a deleted revision has no live row to inspect. Keep a durable,
+app-owned access record (for example `documentAccess` keyed by document id) until the document's
+retained revisions have been removed, and use that record in `get`, `list`, and `remove` wrappers.
+`restore` should separately require a live row unless the app defines explicit resurrection
+semantics. The access record is also the policy input for unattended maintenance.
+
+Compose retention with Convex scheduling rather than a component job API. A request mutation checks
+the caller and schedules an app-owned function; that function rechecks durable policy and performs
+one bounded `rev.remove` call. It may schedule itself again when `isDone` is false. A cron can select
+eligible access records and schedule the same function. This keeps authorization, rate limits, and
+tenant policy in application code while Convex owns retries and scheduling.
 
 ## CRDT fields
 
-Declare collaborative fields with the values entrypoint and edit them through typed database
-intents. Loro runs only in the local Rust/WASM runtime; Convex stores opaque payloads and ordinary
-materialized values.
+Declare collaborative fields with the values entrypoint. `e.text()`, `e.count()`, `e.set()`, and
+`e.loro()` are logical values backed solely by immutable causal checkpoints and effects. Loro runs
+in the local Rust/WASM runtime; materialized values are transient read results, not a second
+durable projection. CRDT fields cannot be indexed.
+
+For large editors, model document metadata separately and use one replicated row per block. A CRDT
+field on each mutable block keeps reads, writes, and materialization proportional to the blocks in
+use rather than to an entire page.
 
 ```ts
 // convex/schema.ts
@@ -887,6 +900,81 @@ export const insertText = replicated.mutation({
   },
 });
 ```
+
+Use `e.loro(...)` when a binding needs a real structural `LoroDoc` rather than scalar text
+semantics. Keep `e.text()` and `ctx.db.text.splice()` for simple collaborative strings. `e.loro`'s
+validator describes the logical value returned to application code; it is never a durable CRDT
+projection.
+
+```ts
+// convex/schema.ts
+body: e.loro(v.object({ pm: v.optional(v.any()) }));
+
+// convex/documents.ts
+import { loroField } from "@estifanos-sh/convex-embedded/server";
+
+export const body = replicated.query({
+  args: { id: v.id("documents") },
+  handler: async (ctx, { id }) => {
+    const document = await ctx.db.get("documents", id);
+    if (!document) throw new Error("NOT_FOUND");
+    await requireCanEdit(ctx, document);
+    return loroField("documents", id, "body", document.body);
+  },
+});
+```
+
+Provide `client.loro` an app-authored apply mutation that authorizes the same field and forwards the
+opaque update to the CRDT writer.
+
+```ts
+import { LoroDoc } from "loro-crdt";
+
+const body = await client.loro({
+  capability: api.documents.body,
+  apply: api.documents.bodyApply,
+  args: { id },
+  // Use the same Loro runtime as loro-prosemirror; the embedded worker never bundles it.
+  create: () => new LoroDoc(),
+});
+
+// A real loro-crdt LoroDoc, suitable for official bindings such as loro-prosemirror.
+const doc = body.doc;
+await body.flush(); // every earlier local update is durable in the embedded store
+```
+
+The capability query and apply mutation are application authorization boundaries; the client cannot
+open an arbitrary `{ table, rowId, field }`. Subscribe with `onDocument` and rebind an editor if an
+authoritative rejection replaces the handle's document.
+
+The hosted CRDT maintenance surface is:
+
+- `components.embedded.crdt.get`
+- `components.embedded.crdt.list`
+- `components.embedded.crdt.compact`
+- `components.embedded.crdt.remove`
+
+`get` identifies one `{ table, rowId, field }`; `list` accepts optional `where` and
+`paginationOpts`. They report field lifecycle state, including its kind, epoch, detached state, and
+explicit compaction status. Cursors, checkpoints, effects, and materialization internals are not
+application data.
+
+`compact` is an explicit, idempotent action. It preserves the visible value, causal history, and
+mergeability; it is not causal garbage collection. The action returns after the requested Wasm
+compaction finishes. Embedded has no payload threshold, scheduler, or cron policy and never
+compacts, collects causal garbage, or schedules work automatically. An app action calls
+`ctx.runAction(components.embedded.crdt.compact, { table, rowId, field })`; clients call that
+authorized wrapper with `client.action(api.crdt.compact, { rowId, field })`. Apps may target their
+wrapper with `ctx.scheduler`, a cron, Workpool, or a CLI when they want unattended maintenance.
+`remove` is likewise explicit and bounded: it removes the state of exactly one `expectedEpoch`,
+either the current epoch of a detached field or an epoch already superseded by `rev.restore`, and
+callers repeat `{ table, rowId, field, expectedEpoch, numItems }` until it returns
+`{ isDone: true }`. Removing a superseded epoch keeps the field and its current epoch readable and
+mergeable; the current epoch of an attached field is rejected. Repeating a completed removal is
+safe.
+
+Embedded never performs causal garbage collection. Retention, revision removal, detached-state
+removal, and compaction policy remain application responsibilities.
 
 ## Troubleshooting browser builds
 

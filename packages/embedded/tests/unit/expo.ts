@@ -78,6 +78,38 @@ describe("Expo native bridge", () => {
     });
   });
 
+  test("passes repository reads as typed causal references", async () => {
+    const requests: ReturnType<typeof decodeRequest>[] = [];
+    const native: NativeStoreObject = {
+      call: async (bytes) => {
+        requests.push(decodeRequest(bytes));
+        return response("null", []);
+      },
+      clockRead: () => 0,
+      close: async () => undefined,
+      release: () => undefined,
+    };
+    const binding = new ExpoStoreBinding(native);
+
+    await binding.crdtEffectPageRead?.({
+      table: "documents",
+      rowId: "document-1",
+      field: "body",
+      epoch: 2,
+      cursor: { createdTime: 11, effectId: "effect-1", cursor: "append-1" },
+      limit: 32,
+    });
+
+    expect(requests).toEqual([
+      {
+        bridgeContractId: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
+        buffers: [],
+        json: '[{"table":"documents","rowId":"document-1","field":"body","epoch":2,"cursor":{"createdTime":11,"effectId":"effect-1","cursor":"append-1"},"limit":32}]',
+        operation: "crdtEffectPageRead",
+      },
+    ]);
+  });
+
   test("preserves every special float bit pattern through JSON", () => {
     const request = decodeRequest(encodeRequest("commit", [Number.NaN, Infinity, -Infinity, -0]));
     expect(JSON.parse(request.json)).toEqual([

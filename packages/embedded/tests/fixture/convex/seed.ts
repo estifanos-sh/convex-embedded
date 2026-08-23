@@ -108,7 +108,7 @@ export const client = remote.mutation({
     clientId: v.string(),
     schemaHash: v.string(),
     moduleGraphHash: v.string(),
-    contractId: v.string(),
+    contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
   },
   returns: v.null(),
   handler: async (ctx, args) => {

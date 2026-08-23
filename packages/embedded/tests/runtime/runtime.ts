@@ -840,9 +840,13 @@ class FakeStorage implements RuntimeStorage {
         Promise.resolve(undefined),
     },
     crdt: {
-      read: (_table: string, _id: string, _field: string): Promise<number | undefined> =>
-        Promise.resolve(undefined),
-      snapshot: { read: (_table: string, _id: string) => Promise.resolve([]) },
+      manifest: { read: () => Promise.resolve(undefined) },
+      checkpoint: { read: () => Promise.resolve(undefined) },
+      effect: {
+        read: () => Promise.resolve(undefined),
+        page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
+      },
+      materialize: { read: () => Promise.resolve([]) },
     },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> =>
@@ -1008,9 +1012,15 @@ class FakeStorage implements RuntimeStorage {
       }
     }
     if (options?.source === "local" && "push" in options && options.push !== undefined) {
-      this.pushEnvelopes.push(
-        JSON.parse(options.push.json) as { afterImages: unknown[]; crdt: unknown[] },
-      );
+      // The real store rewrites `crdt` with the effects this commit produced; mirror that here.
+      const envelope = JSON.parse(options.push.json) as { afterImages: unknown[]; crdt: unknown[] };
+      envelope.crdt = (batch.crdtOps ?? []).map((op) => ({
+        table: op.table,
+        rowId: op.id,
+        field: op.field,
+        kind: op.kind.split(".")[0],
+      }));
+      this.pushEnvelopes.push(envelope);
     }
     if (
       options?.source === "local" &&
@@ -2245,8 +2255,7 @@ describe("runtime", () => {
         args: { id: v.id("messages") },
         handler: (ctx, args) =>
           ctx.runQuery(components.embedded.rev.list as never, {
-            table: "messages",
-            rowId: args.id,
+            where: { table: "messages", rowId: args.id },
             paginationOpts: { cursor: null, numItems: 10 },
           }),
       }),

@@ -35,11 +35,15 @@ describe("explicit function placement", () => {
 
     const replicated = embedded.replicated.query({ args: {}, handler: async () => null });
     const remote = embedded.remote.query({ args: {}, handler: async () => null });
+    const remoteAction = embedded.remote.action({ args: {}, handler: async () => null });
     const local = defineLocal(schema).query({ args: {}, handler: async () => null });
     expect((replicated as unknown as { __embeddedPlacement: string }).__embeddedPlacement).toBe(
       "replicated",
     );
     expect((remote as unknown as { __embeddedPlacement: string }).__embeddedPlacement).toBe(
+      "remote",
+    );
+    expect((remoteAction as unknown as { __embeddedPlacement: string }).__embeddedPlacement).toBe(
       "remote",
     );
     expect((local as unknown as { __embeddedPlacement: string }).__embeddedPlacement).toBe("local");
@@ -74,6 +78,16 @@ describe("explicit function placement", () => {
         await ctx.db.query("serverNotes").collect();
         // @ts-expect-error Device-only tables do not exist in remote handlers.
         await ctx.db.query("preferences").collect();
+        return null;
+      },
+    });
+
+    embedded.remote.action({
+      args: {},
+      handler: async (ctx) => {
+        void ctx.auth;
+        // @ts-expect-error Actions have no direct database transaction.
+        void ctx.db;
         return null;
       },
     });

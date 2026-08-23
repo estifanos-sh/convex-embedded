@@ -757,7 +757,6 @@ describe("connection invariants", () => {
         tick: {
           changedTables: [],
           pending: {
-            checkpoints: 0,
             inflight: 0,
             mutations: 0,
             scope: 0,
@@ -829,7 +828,6 @@ describe("connection invariants", () => {
     const tick = {
       changedTables: [],
       pending: {
-        checkpoints: 0,
         inflight: 0,
         mutations: 0,
         scope: 0,
@@ -1009,7 +1007,6 @@ describe("connection invariants", () => {
         tick: {
           changedTables: [],
           pending: {
-            checkpoints: 0,
             inflight: 1,
             mutations: 1,
             scope: 0,
@@ -1080,7 +1077,6 @@ describe("connection invariants", () => {
         status: "idle",
         tick: remoteTickEventTick({
           pending: {
-            checkpoints: 0,
             inflight: 0,
             mutations: 0,
             scope: 0,
@@ -1107,7 +1103,6 @@ describe("connection invariants", () => {
         status: "idle",
         tick: remoteTickEventTick({
           pending: {
-            checkpoints: 0,
             inflight: 0,
             mutations: 0,
             scope: 0,
@@ -1319,7 +1314,6 @@ describe("connection invariants", () => {
         status: "idle",
         tick: remoteTickEventTick({
           pending: {
-            checkpoints: 0,
             inflight: 0,
             mutations: 0,
             scope: 0,

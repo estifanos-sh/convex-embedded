@@ -23,6 +23,11 @@ import type {
   CommitCrdtWireOp,
   CommitOptions,
   CommitResult,
+  CrdtCheckpoint,
+  CrdtEffect,
+  CrdtEffectPage,
+  CrdtEffectPageRead,
+  CrdtManifest,
   DirtyHeadDebug,
   DocPage,
   DocSurface,
@@ -126,22 +131,85 @@ export interface BindingWriteBatch {
   schedules?: BindingScheduledJob[];
 }
 
-export interface BindingCrdtRestore extends BindingCrdtSnapshot {
-  table: string;
-  id: string;
-}
+export type BindingCrdtRestore =
+  | ({ table: string; id: string } & BindingCrdtRevisionSnapshot)
+  | {
+      table: string;
+      id: string;
+      field: string;
+      kind: "text" | "count" | "loro" | "set";
+      clear: true;
+    };
 
-export interface BindingCrdtSnapshot {
+export interface BindingCrdtRevisionSnapshot {
   field: string;
-  kind: "text" | "count" | "set";
-  headSeq: number | bigint;
-  projectionHash: string;
+  kind: "text" | "count" | "loro" | "set";
   bytes: Uint8Array;
   hash: string;
 }
 
+export interface BindingCrdtFieldRef {
+  table: string;
+  rowId: string;
+  field: string;
+}
+
+export interface BindingCrdtManifest extends BindingCrdtFieldRef {
+  kind: "text" | "count" | "loro" | "set";
+  epoch: number | bigint;
+  version: number | bigint;
+  frontier: Uint8Array;
+  acceptedFrontier: Uint8Array;
+  acceptedCursor: string | null;
+  checkpoint: { hash: string; throughCursor: string | null } | null;
+  checkpointHash?: string;
+  checkpointThroughCursor?: string | null;
+}
+
+export interface BindingCrdtCheckpoint extends BindingCrdtFieldRef {
+  kind: "text" | "count" | "loro" | "set";
+  epoch: number | bigint;
+  hash: string;
+  throughCursor: string | null;
+  createdTime: number | bigint;
+  bytes: Uint8Array;
+}
+
+export interface BindingCrdtEffect extends BindingCrdtFieldRef {
+  effectId: string;
+  peerId: string | null;
+  kind: "text" | "count" | "loro" | "set";
+  epoch: number | bigint;
+  hash: string;
+  intent: unknown | null;
+  intentJson?: string | null;
+  status: "pending" | "applied" | "rejected";
+  cursor: string | null;
+  createdTime: number | bigint;
+  bytes: Uint8Array;
+}
+
+export interface BindingCrdtEffectCursor {
+  createdTime: number | bigint;
+  effectId: string;
+  cursor: string;
+}
+
+export interface BindingCrdtEffectPageRead extends BindingCrdtFieldRef {
+  epoch: number | bigint;
+  cursor?: BindingCrdtEffectCursor;
+  limit: number;
+}
+
+export interface BindingCrdtEffectPage {
+  entries: BindingCrdtEffect[];
+  cursor: BindingCrdtEffectCursor | null;
+  isDone: boolean;
+}
+
 export type BindingCrdtOp =
   | { table: string; id: string; field: string; kind: "count.add"; delta: number }
+  | { table: string; id: string; field: string; kind: "loro.apply"; update: Uint8Array }
   | { table: string; id: string; field: string; kind: "set.add"; valueJson: string }
   | { table: string; id: string; field: string; kind: "set.delete"; valueJson: string }
   | {
@@ -223,11 +291,16 @@ export interface BindingCommitResult {
 }
 
 export interface BindingCrdtWireOp {
+  effectId: string;
+  peerId: string;
   table: string;
-  id: string;
+  rowId: string;
   field: string;
   kind: string;
-  update: string;
+  payload: string;
+  hash: string;
+  /** N-API transports the canonical JSON intent as text; parse it exactly once here. */
+  intentJson: string;
 }
 
 export interface BindingRowChange {
@@ -465,16 +538,19 @@ export interface StoreBinding {
   docRead(table: string, id: string): Promise<string | undefined | null>;
   localFieldsRead?(table: string, id: string): Promise<string>;
   docVersionRead(table: string, id: string): Promise<number | bigint | undefined | null>;
-  crdtHeadRead(
+  crdtManifestRead(field: BindingCrdtFieldRef): Promise<BindingCrdtManifest | null | undefined>;
+  crdtCheckpointRead(
+    field: BindingCrdtFieldRef & { epoch: number | bigint },
+  ): Promise<BindingCrdtCheckpoint | null | undefined>;
+  crdtEffectRead(
+    field: BindingCrdtFieldRef & { effectId: string },
+  ): Promise<BindingCrdtEffect | null | undefined>;
+  crdtEffectPageRead(request: BindingCrdtEffectPageRead): Promise<BindingCrdtEffectPage>;
+  crdtMaterializeRead(
     table: string,
-    id: string,
-    field: string,
-  ): Promise<number | bigint | undefined | null>;
-  crdtSnapshotRead(
-    table: string,
-    id: string,
+    rowId: string,
     ops?: BindingCrdtOp[],
-  ): Promise<BindingCrdtSnapshot[]>;
+  ): Promise<BindingCrdtRevisionSnapshot[]>;
   docPageRead(spec: BindingReadSpec): Promise<BindingPage>;
   keyPageRead(spec: BindingReadSpec): Promise<BindingPage>;
   docCountRead(spec: BindingCountSpec): Promise<number | bigint | null>;
@@ -797,25 +873,101 @@ export class StoreAdapter implements StorageBackend {
       },
     },
     crdt: {
-      read: async (table, id, field) => {
-        const seq = await this.inner.crdtHeadRead(table, id, field);
-        return seq === null || seq === undefined ? undefined : Number(seq);
-      },
-      snapshot: {
-        read: async (table, id, ops) => {
-          const snapshots = await this.inner.crdtSnapshotRead(table, id, ops?.map(toBindingCrdtOp));
-          return snapshots.map((snapshot) => ({
-            field: snapshot.field,
-            kind: snapshot.kind,
-            headSeq: Number(snapshot.headSeq),
-            projectionHash: snapshot.projectionHash,
-            bytes: snapshot.bytes.buffer.slice(
-              snapshot.bytes.byteOffset,
-              snapshot.bytes.byteOffset + snapshot.bytes.byteLength,
-            ) as ArrayBuffer,
-            hash: snapshot.hash,
-          }));
+      manifest: {
+        read: async (table, rowId, field): Promise<CrdtManifest | undefined> => {
+          const manifest = await this.inner.crdtManifestRead({ table, rowId, field });
+          if (manifest === null || manifest === undefined) return undefined;
+          const checkpoint =
+            manifest.checkpoint ??
+            (manifest.checkpointHash === undefined
+              ? null
+              : {
+                  hash: manifest.checkpointHash,
+                  throughCursor: manifest.checkpointThroughCursor ?? null,
+                });
+          return {
+            table: manifest.table,
+            rowId: manifest.rowId,
+            field: manifest.field,
+            kind: manifest.kind,
+            epoch: safeInteger(manifest.epoch, "CRDT manifest epoch"),
+            version: safeInteger(manifest.version, "CRDT manifest version"),
+            frontier: manifest.frontier,
+            acceptedFrontier: manifest.acceptedFrontier,
+            ...(manifest.acceptedCursor === null
+              ? {}
+              : { acceptedCursor: manifest.acceptedCursor }),
+            ...(checkpoint === null
+              ? {}
+              : {
+                  checkpoint: {
+                    hash: checkpoint.hash,
+                    ...(checkpoint.throughCursor === null
+                      ? {}
+                      : { throughCursor: checkpoint.throughCursor }),
+                  },
+                }),
+          };
         },
+      },
+      checkpoint: {
+        read: async (table, rowId, field, epoch): Promise<CrdtCheckpoint | undefined> => {
+          const checkpoint = await this.inner.crdtCheckpointRead({ table, rowId, field, epoch });
+          if (checkpoint === null || checkpoint === undefined) return undefined;
+          return {
+            table: checkpoint.table,
+            rowId: checkpoint.rowId,
+            field: checkpoint.field,
+            kind: checkpoint.kind,
+            epoch: safeInteger(checkpoint.epoch, "CRDT checkpoint epoch"),
+            hash: checkpoint.hash,
+            ...(checkpoint.throughCursor === null
+              ? {}
+              : { throughCursor: checkpoint.throughCursor }),
+            createdTime: safeInteger(checkpoint.createdTime, "CRDT checkpoint created time"),
+            bytes: checkpoint.bytes,
+          };
+        },
+      },
+      effect: {
+        read: async (table, rowId, field, effectId): Promise<CrdtEffect | undefined> => {
+          const effect = await this.inner.crdtEffectRead({ table, rowId, field, effectId });
+          return effect === null || effect === undefined
+            ? undefined
+            : fromBindingCrdtEffect(effect);
+        },
+        page: {
+          read: async (request: CrdtEffectPageRead): Promise<CrdtEffectPage> => {
+            const page = await this.inner.crdtEffectPageRead({
+              ...request,
+              cursor: request.cursor,
+            });
+            return {
+              entries: page.entries.map(fromBindingCrdtEffect),
+              ...(page.cursor === null
+                ? {}
+                : {
+                    cursor: {
+                      createdTime: safeInteger(page.cursor.createdTime, "CRDT effect cursor time"),
+                      effectId: page.cursor.effectId,
+                      cursor: page.cursor.cursor,
+                    },
+                  }),
+              isDone: page.isDone,
+            };
+          },
+        },
+      },
+      materialize: {
+        read: async (table, rowId, ops) =>
+          (await this.inner.crdtMaterializeRead(table, rowId, ops?.map(toBindingCrdtOp))).map(
+            (value) => ({
+              field: value.field,
+              kind: value.kind,
+              bytes: new Uint8Array(value.bytes).buffer,
+              hash: value.hash,
+            }),
+          ),
       },
     },
     page: {
@@ -1016,10 +1168,14 @@ export class StoreAdapter implements StorageBackend {
         };
       }),
       crdtOps: (batch.crdtOps ?? []).map(toBindingCrdtOp),
-      crdtRestores: (batch.crdtRestores ?? []).map((restore) => ({
-        ...restore,
-        bytes: new Uint8Array(restore.bytes),
-      })),
+      crdtRestores: (batch.crdtRestores ?? []).map((restore) =>
+        "clear" in restore
+          ? restore
+          : {
+              ...restore,
+              bytes: new Uint8Array(restore.bytes),
+            },
+      ),
       deletes: batch.deletes,
       localFieldWrites: (batch.localFieldWrites ?? []).map((write) => {
         const pendingCommitTs = write.pendingCommitTs === true || hasPendingCommitTs(write.value);
@@ -1343,10 +1499,29 @@ function fromBindingCommitResult(result: BindingCommitResult): CommitResult {
 }
 
 function fromBindingCrdtWireOp(op: BindingCrdtWireOp): CommitCrdtWireOp {
-  if (op.kind !== "text" && op.kind !== "count" && op.kind !== "set") {
+  if (op.kind !== "text" && op.kind !== "count" && op.kind !== "loro" && op.kind !== "set") {
     throw new Error(`unknown crdt wire op kind: ${op.kind}`);
   }
-  return { table: op.table, id: op.id, field: op.field, kind: op.kind, update: op.update };
+  let intent: CommitCrdtWireOp["intent"];
+  try {
+    intent = JSON.parse(op.intentJson) as CommitCrdtWireOp["intent"];
+  } catch {
+    throw new Error("CRDT wire intent is not JSON");
+  }
+  if (!intent || typeof intent !== "object" || !("op" in intent)) {
+    throw new Error("CRDT wire intent is not a canonical operation object");
+  }
+  return {
+    effectId: op.effectId,
+    peerId: op.peerId,
+    table: op.table,
+    rowId: op.rowId,
+    field: op.field,
+    kind: op.kind,
+    payload: op.payload,
+    hash: op.hash,
+    intent,
+  };
 }
 
 function fromBindingRowChange(change: BindingRowChange): StorageRowChange {
@@ -1379,6 +1554,8 @@ function toBindingCrdtOp(op: NonNullable<WriteBatch["crdtOps"]>[number]): Bindin
   switch (op.kind) {
     case "count.add":
       return op;
+    case "loro.apply":
+      return { ...op, update: new Uint8Array(op.update) };
     case "set.add":
     case "set.delete":
       return {
@@ -1476,6 +1653,31 @@ function fromBindingProjectionDebug(state: BindingRemoteDocDebug): RemoteDocDebu
     serverBase: state.serverBase ?? undefined,
     logicalClock: state.logicalClock,
     updatedTime: safeInteger(state.updatedTime, "projection updatedTime"),
+  };
+}
+
+function fromBindingCrdtEffect(effect: BindingCrdtEffect): CrdtEffect {
+  return {
+    effectId: effect.effectId,
+    ...(effect.peerId === null ? {} : { peerId: effect.peerId }),
+    table: effect.table,
+    rowId: effect.rowId,
+    field: effect.field,
+    kind: effect.kind,
+    epoch: safeInteger(effect.epoch, "CRDT effect epoch"),
+    hash: effect.hash,
+    ...(effect.intent === null
+      ? {}
+      : {
+          intent:
+            effect.intentJson === undefined || effect.intentJson === null
+              ? (effect.intent as CrdtEffect["intent"])
+              : (JSON.parse(effect.intentJson) as CrdtEffect["intent"]),
+        }),
+    status: effect.status,
+    ...(effect.cursor === null ? {} : { cursor: effect.cursor }),
+    createdTime: safeInteger(effect.createdTime, "CRDT effect created time"),
+    bytes: effect.bytes,
   };
 }
 

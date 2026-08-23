@@ -25,6 +25,8 @@ export type { ConvexEmbeddedPluginOptions };
 
 type VitePlugin = {
   config?: () => Record<string, unknown>;
+  enforce?: "pre";
+  load?: (id: string) => null | string;
   name: string;
   transformIndexHtml?: {
     handler: () => Array<{
@@ -48,6 +50,7 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
   return [
     convexEmbeddedViteConfig(options),
     convexEmbeddedUnplugin.vite(options) as unknown as VitePlugin,
+    convexEmbeddedCrdtWasm(),
   ];
 }
 
@@ -73,7 +76,7 @@ function convexEmbeddedViteConfig(options: ConvexEmbeddedPluginOptions): VitePlu
           include: ["@napi-rs/wasm-runtime", "convex", "convex/server", "convex/values"],
         },
         worker: {
-          plugins: () => [convexEmbeddedUnplugin.vite(options)],
+          plugins: () => [convexEmbeddedUnplugin.vite(options), convexEmbeddedCrdtWasm()],
         },
         server: {
           headers: crossOriginIsolationHeaders(),
@@ -82,6 +85,35 @@ function convexEmbeddedViteConfig(options: ConvexEmbeddedPluginOptions): VitePlu
           headers: crossOriginIsolationHeaders(),
         },
       };
+    },
+  };
+}
+
+const CRDT_ARTIFACT = /[/\\]component[/\\]crdt[/\\][^/\\]+\.wasm$/;
+
+/**
+ * The CRDT verifiers import their artifact through the ESM WebAssembly module integration, which
+ * the Convex runtime resolves natively and Vite refuses. Compile the artifact from an emitted asset
+ * URL instead, keeping one hashed `.wasm` per verifier so the dynamic imports stay code-split.
+ */
+function convexEmbeddedCrdtWasm(): VitePlugin {
+  return {
+    name: "convex-embedded:crdt-wasm",
+    enforce: "pre",
+    load(id) {
+      if (id.includes("?") || !CRDT_ARTIFACT.test(id)) return null;
+      return `import artifact from ${JSON.stringify(`${id}?url`)};
+
+export default await compileArtifact();
+
+async function compileArtifact() {
+  if (typeof WebAssembly.compileStreaming === "function") {
+    const streamed = await WebAssembly.compileStreaming(fetch(artifact)).catch(() => null);
+    if (streamed) return streamed;
+  }
+  return await WebAssembly.compile(await (await fetch(artifact)).arrayBuffer());
+}
+`;
     },
   };
 }

@@ -1,9 +1,9 @@
+mod cache;
 mod row;
 
-pub use row::crdt_checkpoint_response;
+pub(crate) use cache::{HydratedFieldCache, HydratedFieldKey};
+
 pub(crate) use row::{
-    archive_rev_id, crdt_field_accept, crdt_field_accept_incremental, crdt_field_intent_write,
-    crdt_field_projection_hash, crdt_field_reject, crdt_field_remote_effect, crdt_field_restore,
-    crdt_field_settle, crdt_field_snapshot, crdt_field_update_write, crdt_field_value,
-    extract_cols, projection_to_state, rev_doc_read, CrdtAcceptedState, CrdtFieldState, SEED_PEER,
+    apply_repository_intent, archive_rev_id, crdt_doc_value, extract_cols, hydrate_field,
+    projection_to_state, rev_doc_read, SEED_PEER,
 };

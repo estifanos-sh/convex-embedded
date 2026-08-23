@@ -31,7 +31,12 @@ import type {
   VOptional,
 } from "convex/values";
 import componentSchema from "./component/schema";
-import { embeddedFieldMeta, type EmbeddedFieldPlacement, type EmbeddedValidator } from "./meta";
+import {
+  embeddedFieldMeta,
+  type EmbeddedCrdtValidator,
+  type EmbeddedFieldPlacement,
+  type EmbeddedValidator,
+} from "./meta";
 import { sha256Text } from "./sha";
 import type { StoreSchema } from "./storage/types";
 
@@ -90,6 +95,7 @@ type SourceTableTypes<Schema> =
   Schema extends EmbeddedSchemaDefinition<infer Tables> ? Tables : never;
 type ValidatorPlacement<Value> =
   Value extends EmbeddedValidator<infer Placement> ? Placement : "replicated";
+type IsCollaborative<Value> = Value extends EmbeddedCrdtValidator ? true : false;
 type TableFields<Table> =
   Table extends TableDefinition<VObject<any, infer Fields, any, any>, any, any, any>
     ? Fields
@@ -101,11 +107,20 @@ type TablePlacementType<Table> =
       : "remote"
     : never;
 type ServerFields<Fields extends EmbeddedFields> = {
-  [Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "local"
+  [Field in keyof Fields as IsCollaborative<Fields[Field]> extends true
     ? never
-    : Field]: Fields[Field];
+    : ValidatorPlacement<Fields[Field]> extends "local"
+      ? never
+      : Field]: Fields[Field];
 };
 type WireFields<Fields extends EmbeddedFields> = {
+  [Field in keyof Fields as IsCollaborative<Fields[Field]> extends true
+    ? never
+    : ValidatorPlacement<Fields[Field]> extends "replicated"
+      ? Field
+      : never]: Fields[Field];
+};
+type ReplicatedFields<Fields extends EmbeddedFields> = {
   [Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "replicated"
     ? Field
     : never]: Fields[Field];
@@ -186,7 +201,7 @@ type HostedTables<Tables extends GenericSchema> = {
 type ReplicatedTables<Tables extends GenericSchema> = {
   [Name in keyof Tables as TablePlacementType<Tables[Name]> extends "replicated"
     ? Name
-    : never]: ProjectTable<Tables[Name], WireFields<TableFields<Tables[Name]>>, true>;
+    : never]: ProjectTable<Tables[Name], ReplicatedFields<TableFields<Tables[Name]>>, true>;
 };
 type DeviceTables<Tables extends GenericSchema> = {
   [Name in keyof Tables as TablePlacementType<Tables[Name]> extends "local" | "replicated"
@@ -225,7 +240,7 @@ type TableDocument<
 type DeviceDocument<
   Name extends string,
   Fields extends EmbeddedFields,
-> = DocumentSystemFields<Name> & ObjectType<WireFields<Fields>> & LocalFieldValues<Fields>;
+> = DocumentSystemFields<Name> & ObjectType<ReplicatedFields<Fields>> & LocalFieldValues<Fields>;
 
 export type ServerModel<Schema extends EmbeddedSchemaDefinition> = {
   [Name in keyof SourceTableTypes<Schema> as TablePlacementType<
@@ -296,6 +311,7 @@ export type ConvexEmbeddedSchema = EmbeddedSchemaDefinition;
 type AnalyzableSchema = SchemaDefinition<GenericSchema, boolean>;
 
 export interface EmbeddedFieldPlacements {
+  crdt: string[];
   replicated: string[];
   remote: string[];
   local: string[];
@@ -326,7 +342,7 @@ export interface EmbeddedSchemaAnalysis {
 
 export function embeddedSchemaMeta(schema: AnalyzableSchema): EmbeddedSchemaPlacements {
   return analyzePlacement(
-    sourceTables(schema),
+    embeddedSourceTables(schema),
     hasEmbeddedSchemaMeta(schema) ? "remote" : "replicated",
   );
 }
@@ -335,7 +351,7 @@ export function fieldPlacements(
   placements: EmbeddedSchemaPlacements,
   table: string,
 ): EmbeddedFieldPlacements {
-  return placements.fields[table] ?? { local: [], remote: [], replicated: [] };
+  return placements.fields[table] ?? { crdt: [], local: [], remote: [], replicated: [] };
 }
 
 export function projectWireDoc(
@@ -346,6 +362,7 @@ export function projectWireDoc(
   return omitFields(document, [
     ...fieldPlacements(placements, table).remote,
     ...fieldPlacements(placements, table).local,
+    ...fieldPlacements(placements, table).crdt,
   ]);
 }
 
@@ -363,11 +380,6 @@ interface ExportedTable {
   stagedVectorIndexes?: unknown[];
   documentType: ValidatorJSON;
 }
-
-// These indexes serve hosted component functions that are intentionally absent from
-// embeddedComponentModules. Installing them in browser SQLite couples local schema evolution to
-// server maintenance code the local runtime can never execute.
-const REMOTE_COMPONENT_INDEXES = new Set(["crdtCheckpoints.by_field_epoch_state_retain_seq"]);
 
 interface EmbeddedSchemaRuntimeMeta {
   tables: GenericSchema;
@@ -412,7 +424,8 @@ function tablePlacement(table: TableDefinition | undefined): EmbeddedTablePlacem
   return (table as MarkedTable | undefined)?.[EMBEDDED_TABLE] ?? "remote";
 }
 
-function sourceTables(schema: AnalyzableSchema): GenericSchema {
+/** Table definitions as authored, before `defineEmbeddedSchema` projects them for Convex. @internal */
+export function embeddedSourceTables(schema: AnalyzableSchema): GenericSchema {
   const meta = (schema as unknown as { [EMBEDDED_SCHEMA]?: EmbeddedSchemaRuntimeMeta })[
     EMBEDDED_SCHEMA
   ];
@@ -429,20 +442,23 @@ export function hasEmbeddedSchemaMeta(schema: unknown): schema is ConvexEmbedded
 function projectTableForServer(name: string, table: TableDefinition): TableDefinition {
   const fields = objectFields(table, name);
   const projected = Object.fromEntries(
-    Object.entries(fields).filter(([, field]) => embeddedFieldMeta(field)?.placement !== "local"),
+    Object.entries(fields).filter(([, field]) => {
+      const meta = embeddedFieldMeta(field);
+      return meta?.placement !== "local" && meta?.placement !== "replicated";
+    }),
   );
   let result = defineTable(projected) as TableDefinition;
   const exported = exportTable(table);
   for (const index of exported.indexes) {
-    assertNoLocalIndex(name, index.indexDescriptor, index.fields, fields);
+    assertStoredIndex(name, index.indexDescriptor, index.fields, fields);
     result = (result as any).index(index.indexDescriptor, index.fields);
   }
   for (const index of exported.stagedDbIndexes) {
-    assertNoLocalIndex(name, index.indexDescriptor, index.fields, fields);
+    assertStoredIndex(name, index.indexDescriptor, index.fields, fields);
     result = (result as any).index(index.indexDescriptor, { fields: index.fields, staged: true });
   }
   for (const index of exported.searchIndexes) {
-    assertNoLocalIndex(
+    assertStoredIndex(
       name,
       index.indexDescriptor,
       [index.searchField, ...index.filterFields],
@@ -454,7 +470,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
     });
   }
   for (const index of exported.stagedSearchIndexes) {
-    assertNoLocalIndex(
+    assertStoredIndex(
       name,
       index.indexDescriptor,
       [index.searchField, ...index.filterFields],
@@ -467,7 +483,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
     });
   }
   for (const index of exported.vectorIndexes) {
-    assertNoLocalIndex(
+    assertStoredIndex(
       name,
       index.indexDescriptor,
       [index.vectorField, ...index.filterFields],
@@ -480,7 +496,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
     });
   }
   for (const index of exported.stagedVectorIndexes) {
-    assertNoLocalIndex(
+    assertStoredIndex(
       name,
       index.indexDescriptor,
       [index.vectorField, ...index.filterFields],
@@ -529,7 +545,7 @@ function hasNestedEmbeddedAnnotation(validator: GenericValidator): boolean {
     if (typeof value !== "object" || value === null || seen.has(value)) return false;
     seen.add(value);
     const meta = embeddedFieldMeta(value);
-    if (!root && meta !== null && meta.placement !== "replicated") return true;
+    if (!root && meta !== null) return true;
     for (const child of Object.values(value)) {
       if (typeof child === "function") continue;
       if (visit(child, false)) return true;
@@ -539,7 +555,7 @@ function hasNestedEmbeddedAnnotation(validator: GenericValidator): boolean {
   return visit(validator, true);
 }
 
-function assertNoLocalIndex(
+function assertStoredIndex(
   table: string,
   index: string,
   fields: readonly string[],
@@ -547,8 +563,14 @@ function assertNoLocalIndex(
 ): void {
   for (const field of fields) {
     const root = field.split(".")[0]!;
-    if (embeddedFieldMeta(validators[root])?.placement === "local") {
+    const meta = embeddedFieldMeta(validators[root]);
+    if (meta?.placement === "local") {
       throw new Error(`index ${table}.${index} cannot contain local field ${field}`);
+    }
+    if (meta?.placement === "replicated") {
+      throw new Error(
+        `index ${table}.${index} cannot contain collaborative field ${field}; index an explicit derived field instead`,
+      );
     }
   }
 }
@@ -573,13 +595,21 @@ function analyzePlacement(
     else placements.remoteTables.push(name);
 
     const fields = placement === "remote" ? {} : (tryObjectFields(table) ?? {});
-    const fieldMeta: EmbeddedFieldPlacements = { local: [], remote: [], replicated: [] };
+    const fieldMeta: EmbeddedFieldPlacements = {
+      crdt: [],
+      local: [],
+      remote: [],
+      replicated: [],
+    };
     const validators: Record<string, ValidatorJSON> = {};
     for (const [field, validator] of Object.entries(fields)) {
-      const fieldPlacement = embeddedFieldMeta(validator)?.placement ?? "replicated";
-      fieldMeta[fieldPlacement].push(field);
+      const meta = embeddedFieldMeta(validator);
+      if (meta?.placement === "replicated") fieldMeta.crdt.push(field);
+      else fieldMeta[meta?.placement ?? "replicated"].push(field);
       validators[field] = validatorJson(validator);
     }
+    fieldMeta.crdt = crdtFieldsForValidator(table.validator).map(({ field }) => field);
+    for (const values of Object.values(fieldMeta)) values.sort();
     placements.fields[name] = fieldMeta;
     placements.validators[name] = validators;
 
@@ -642,22 +672,63 @@ function exportTable(table: TableDefinition): ExportedTableDefinition {
 }
 
 function projectValidator(validator: ValidatorJSON, omitted: ReadonlySet<string>): ValidatorJSON {
+  return projectValidatorPaths(
+    validator,
+    [...omitted].map((path) => path.split(".")),
+  );
+}
+
+function projectValidatorPaths(
+  validator: ValidatorJSON,
+  paths: readonly (readonly string[])[],
+): ValidatorJSON {
+  if (validator.type === "union") {
+    return {
+      ...validator,
+      value: validator.value.map((value) => projectValidatorPaths(value, paths)),
+    };
+  }
   if (validator.type !== "object") return validator;
-  return {
-    ...validator,
-    value: Object.fromEntries(
-      Object.entries(validator.value).filter(([field]) => !omitted.has(field)),
-    ),
-  };
+  const value = Object.fromEntries(
+    Object.entries(validator.value).flatMap(([field, descriptor]) => {
+      const matching = paths.filter(([head]) => head === field);
+      if (matching.some((path) => path.length === 1)) return [];
+      const nested = matching.map((path) => path.slice(1)).filter((path) => path.length > 0);
+      return [
+        [
+          field,
+          nested.length === 0
+            ? descriptor
+            : {
+                ...descriptor,
+                fieldType: projectValidatorPaths(descriptor.fieldType, nested),
+              },
+        ],
+      ];
+    }),
+  );
+  return { ...validator, value };
 }
 
 function omitFields(
   document: Record<string, unknown>,
   omitted: readonly string[],
 ): Record<string, unknown> {
-  const result = { ...document };
-  for (const field of omitted) delete result[field];
+  const result = structuredClone(document);
+  for (const field of omitted) deletePath(result, field.split("."));
   return result;
+}
+
+function deletePath(value: Record<string, unknown>, [head, ...tail]: readonly string[]): void {
+  if (head === undefined) return;
+  if (tail.length === 0) {
+    delete value[head];
+    return;
+  }
+  const child = value[head];
+  if (typeof child === "object" && child !== null && !Array.isArray(child)) {
+    deletePath(child as Record<string, unknown>, tail);
+  }
 }
 
 /**
@@ -697,7 +768,7 @@ export function withEmbeddedComponentTables(app: StoreSchema): StoreSchema {
  * @internal
  */
 export function analyzeEmbeddedSchema(schema: AnalyzableSchema): EmbeddedSchemaAnalysis {
-  const tables = sourceTables(schema);
+  const tables = embeddedSourceTables(schema);
   const placements = analyzePlacement(
     tables,
     hasEmbeddedSchemaMeta(schema) ? "remote" : "replicated",
@@ -742,9 +813,7 @@ export function embeddedComponentStoreSchema(): StoreSchema {
 function embeddedComponentPhysicalTables(): StoreSchema["tables"] {
   const prefix = "__e_";
   return embeddedComponentStoreSchema().tables.map((table) => {
-    const indexes = table.indexes.filter(
-      (index) => !REMOTE_COMPONENT_INDEXES.has(`${table.name}.${index.name}`),
-    );
+    const indexes = table.indexes;
     const indexedColumns = new Set(indexes.flatMap((index) => index.columns ?? index.fields));
     const physical = {
       ...table,
@@ -1014,6 +1083,11 @@ function rejectUnsupportedIndexes(
   table: ExportedTable,
   placements: EmbeddedSchemaPlacements,
 ): void {
+  const crdt = new Set(placements.fields[table.tableName]?.crdt ?? []);
+  for (const index of table.indexes) {
+    for (const field of index.fields)
+      assertNoCrdtIndexPath(table.tableName, index.indexDescriptor, field, crdt);
+  }
   const remote = new Set(placements.indexes[table.tableName]?.remote ?? []);
   for (const [kind, indexes] of [
     ["staged database", table.stagedDbIndexes],
@@ -1027,6 +1101,21 @@ function rejectUnsupportedIndexes(
     );
     if (unsupported) {
       throw new Error(`embedded storage does not support ${kind} indexes on ${table.tableName}`);
+    }
+  }
+}
+
+function assertNoCrdtIndexPath(
+  table: string,
+  index: string,
+  field: string,
+  crdt: ReadonlySet<string>,
+): void {
+  for (const path of crdt) {
+    if (field === path || field.startsWith(`${path}.`) || path.startsWith(`${field}.`)) {
+      throw new Error(
+        `index ${table}.${index} cannot contain collaborative field ${field}; index an explicit derived field instead`,
+      );
     }
   }
 }

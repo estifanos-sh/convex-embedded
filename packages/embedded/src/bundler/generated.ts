@@ -55,7 +55,7 @@ import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";
 import schema from "${specifier}";
 
 ${values}
-export const local = defineLocal(schema);
+export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);
 `;
 }
 

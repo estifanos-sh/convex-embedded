@@ -8,16 +8,22 @@
  * @module
  */
 
+import type * as compatibility from "../compatibility.js";
 import type * as crdt from "../crdt.js";
 import type * as crdt_checkpoint from "../crdt/checkpoint.js";
+import type * as crdt_compact from "../crdt/compact.js";
+import type * as crdt_compaction from "../crdt/compaction.js";
 import type * as crdt_field from "../crdt/field.js";
-import type * as crdt_payload from "../crdt/payload.js";
-import type * as crdt_retention from "../crdt/retention.js";
+import type * as crdt_loro from "../crdt/loro.js";
+import type * as crdt_scalar from "../crdt/scalar.js";
+import type * as crdt_verify from "../crdt/verify.js";
+import type * as crdt_wasm from "../crdt/wasm.js";
 import type * as file from "../file.js";
 import type * as identity from "../identity.js";
 import type * as local from "../local.js";
 import type * as model from "../model.js";
 import type * as mutation from "../mutation.js";
+import type * as pagination from "../pagination.js";
 import type * as protocol from "../protocol.js";
 import type * as remote_client from "../remote/client.js";
 import type * as rev from "../rev.js";
@@ -28,16 +34,22 @@ import type { ApiFromModules, FilterApi, FunctionReference } from "convex/server
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  compatibility: typeof compatibility;
   crdt: typeof crdt;
   "crdt/checkpoint": typeof crdt_checkpoint;
+  "crdt/compact": typeof crdt_compact;
+  "crdt/compaction": typeof crdt_compaction;
   "crdt/field": typeof crdt_field;
-  "crdt/payload": typeof crdt_payload;
-  "crdt/retention": typeof crdt_retention;
+  "crdt/loro": typeof crdt_loro;
+  "crdt/scalar": typeof crdt_scalar;
+  "crdt/verify": typeof crdt_verify;
+  "crdt/wasm": typeof crdt_wasm;
   file: typeof file;
   identity: typeof identity;
   local: typeof local;
   model: typeof model;
   mutation: typeof mutation;
+  pagination: typeof pagination;
   protocol: typeof protocol;
   "remote/client": typeof remote_client;
   rev: typeof rev;

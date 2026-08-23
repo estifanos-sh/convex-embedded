@@ -3,6 +3,7 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +14,7 @@ import { defineConfig } from "vite-plus/pack";
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ) as { version: string };
+const crdtArtifacts = ["compact", "scalar", "verify", "loro"] as const;
 
 const main = defineConfig({
   define: { __EMBEDDED_PACKAGE_VERSION__: JSON.stringify(version) },
@@ -23,8 +25,8 @@ const main = defineConfig({
     browser: "src/browser/index.ts",
     "component/crdt": "src/component/crdt.ts",
     "component/crdt/checkpoint": "src/component/crdt/checkpoint.ts",
+    "component/crdt/compaction": "src/component/crdt/compaction.ts",
     "component/crdt/field": "src/component/crdt/field.ts",
-    "component/crdt/payload": "src/component/crdt/payload.ts",
     "component/convex.config": "src/component/convex.config.ts",
     "component/_generated/component": "src/component/_generated/component.ts",
     "component/file": "src/component/file.ts",
@@ -99,21 +101,52 @@ const main = defineConfig({
         copyFileSync(componentSchema, new URL("./dist/component/schema.js", import.meta.url));
         unlinkSync(componentSchema);
       }
-      for (const file of [
+      rmSync(new URL("./dist/component/crdt/compactor.wasm", import.meta.url), { force: true });
+      for (const artifact of crdtArtifacts) {
+        const source = new URL(`./src/component/crdt/${artifact}.wasm`, import.meta.url);
+        if (existsSync(source)) {
+          copyFileSync(source, new URL(`./dist/component/crdt/${artifact}.wasm`, import.meta.url));
+        }
+      }
+      const outputArtifacts = readdirSync(new URL("./dist/component/crdt/", import.meta.url))
+        .filter((entry) => entry.endsWith(".wasm"))
+        .sort();
+      if (
+        outputArtifacts.join("\\n") !==
+        crdtArtifacts
+          .map((artifact) => `${artifact}.wasm`)
+          .sort()
+          .join("\\n")
+      ) {
+        throw new Error(`CRDT package artifact audit failed: ${outputArtifacts.join(", ")}`);
+      }
+      const componentModules = [
         "crdt",
         "crdt/checkpoint",
+        "crdt/compaction",
         "crdt/field",
-        "crdt/payload",
         "file",
         "mutation",
         "protocol",
         "remote/client",
         "rev",
-      ]) {
+      ];
+      for (const file of componentModules) {
         const source = new URL(`./dist/component/${file}.mjs`, import.meta.url);
         if (!existsSync(source)) continue;
-        copyFileSync(source, new URL(`./dist/component/${file}.js`, import.meta.url));
+        const destination = new URL(`./dist/component/${file}.js`, import.meta.url);
+        copyFileSync(source, destination);
         unlinkSync(source);
+      }
+      for (const file of componentModules) {
+        const path = new URL(`./dist/component/${file}.js`, import.meta.url);
+        if (!existsSync(path)) continue;
+        const source = readFileSync(path, "utf8");
+        const rewritten = componentModules.reduce(
+          (contents, sibling) => contents.replaceAll(`./${sibling}.mjs`, `./${sibling}.js`),
+          source,
+        );
+        if (rewritten !== source) writeFileSync(path, rewritten);
       }
       const dist = new URL("./dist/", import.meta.url);
       for (const entry of readdirSync(dist).filter((file) => file.endsWith(".mjs"))) {
@@ -123,8 +156,8 @@ const main = defineConfig({
           "schema",
           "crdt",
           "crdt/checkpoint",
+          "crdt/compaction",
           "crdt/field",
-          "crdt/payload",
           "file",
           "mutation",
           "protocol",
@@ -156,6 +189,7 @@ const main = defineConfig({
       "solid-js",
       "solid-js/web",
       "solid-js/store",
+      /\.wasm$/,
     ],
   },
 });

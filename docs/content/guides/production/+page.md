@@ -44,7 +44,9 @@ responsive while its local runtime has failed.
 - Set auth with the application's normal Convex token fetcher.
 - Confirm sign-out switches to the unauthenticated local partition.
 - Authorize every replicated and remote function normally.
-- Keep revision access behind app-owned authorization wrappers.
+- Keep CRDT and revision operations behind app-owned authorization wrappers.
+- Keep durable access records for retained revisions and detached CRDT cleanup;
+  a live row can be gone while its retained state still needs authorization.
 - Confirm server-only fields never enter the device projection.
 
 ## Schema rollout
@@ -64,3 +66,12 @@ but cannot recover an offline mutation erased with temporary storage.
 Observe connection state and terminal mutation settlements. Do not parse private
 replication logs or expose auth tokens, raw payloads, or component metadata in
 application diagnostics.
+
+## Explicit maintenance
+
+Embedded does not compact CRDTs, collect causal garbage, remove retained state,
+or schedule work automatically. Select eligible work in application code,
+authorize it from durable policy, and have an app action call
+`components.embedded.crdt.compact`. Use Convex crons or `ctx.scheduler` to run
+that wrapper when desired. Recheck policy in every scheduled invocation and
+reschedule only when its result reports remaining work.

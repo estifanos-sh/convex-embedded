@@ -425,7 +425,6 @@ describe("browser deployment coordination", () => {
         receiptsPushed: 0,
         storeJobs: 0,
         pending: {
-          checkpoints: 0,
           inflight: 1,
           mutations: 2,
           scope: 1,
@@ -480,7 +479,6 @@ describe("browser deployment coordination", () => {
             status: "connected",
             tick: expect.objectContaining({
               pending: {
-                checkpoints: 0,
                 inflight: 1,
                 mutations: 2,
                 scope: 1,

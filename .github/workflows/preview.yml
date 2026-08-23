@@ -105,7 +105,7 @@ jobs:
             args: ['--frozen-lockfile']
 
       - name: Verify generated contracts
-        run: node packages/embedded/scripts/contract.mjs --check
+        run: node packages/embedded/scripts/contract.ts --check
 
       - name: Build embedded TypeScript
         run: vp run @estifanos-sh/convex-embedded#build:ts

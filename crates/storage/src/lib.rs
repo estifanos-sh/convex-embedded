@@ -60,15 +60,16 @@ pub use types::origin_codec_manifest_debug;
 pub use types::{
     ArchivedRev, ArgRef, AuthoritativeApplyResult, AuthoritativeChange, AuthoritativeRow,
     BaseVersion, Bound, ColValue, ColumnDef, CommitChanges, CommitMutation, CommitOptions,
-    CommitPush, CommitResult, CommitSource, CountSpec, CrdtCheckpoint, CrdtCheckpointRequest,
-    CrdtEffect, CrdtFieldDef, CrdtFieldKind, CrdtOp, CrdtOperation, CrdtReadState, CrdtReadWitness,
-    CrdtRemoteEffect, CrdtRemoteState, CrdtRemoteWrite, CrdtRestore, CrdtSnapshot, CrdtWireOp,
-    DeleteIn, DeleteResult, DirtyHeadDebug, DirtyHeadToken, DocWrite, FileMetadata, FileStore,
-    IdMapping, IdMappingContent, IndexDef, InsertRef, LocalFieldDef, LocalFieldDelete,
-    LocalFieldWrite, MembershipRange, MigrationCandidate, MigrationStep, MutationCall,
-    MutationRecord, MutationStatus, Order, OriginCursor, OriginKind, OriginPage, OriginRecord,
-    Page, PendingUpload, PushEnvelope, PushOutcome, PushResponse, PushVerdict, RangeVersion,
-    ReadBound, ReadEquality, ReadSpec, RejectionCode, RemoteBlob, RemoteCrdtChange,
+    CommitPush, CommitResult, CommitSource, CountSpec, CrdtCheckpoint, CrdtCheckpointRef,
+    CrdtEffect, CrdtEffectCursor, CrdtEffectPage, CrdtEffectRecord, CrdtEffectStatus, CrdtFieldDef,
+    CrdtFieldKind, CrdtFieldManifest, CrdtMaterialization, CrdtOp, CrdtOperation, CrdtRemoteWrite,
+    CrdtRepositoryIntent, CrdtRepositoryIntentKind, CrdtRestore, CrdtWireOp, DeleteIn,
+    DeleteResult, DirtyHeadDebug, DirtyHeadToken, DocWrite, FileMetadata, FileStore, IdMapping,
+    IdMappingContent, IndexDef, InsertRef, LocalFieldDef, LocalFieldDelete, LocalFieldWrite,
+    MembershipRange, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
+    MutationStatus, Order, OriginCursor, OriginKind, OriginPage, OriginRecord, Page, PendingUpload,
+    PushEnvelope, PushOutcome, PushResponse, PushVerdict, RangeVersion, ReadBound, ReadEquality,
+    ReadSpec, RejectionCode, RemoteBlob, RemoteCrdtChange, RemoteCrdtCheckpoint, RemoteCrdtEffect,
     RemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult, RemotePending,
     RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, RetainedRevision, RevFrontier, RevKey, RevLifecycle,
@@ -79,5 +80,3 @@ pub use types::{
     TablePlacement, UploadLease, UploadLeaseWrite, UploadRef, WriteBatch,
 };
 pub use types::{ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED};
-
-pub use crdt::crdt_checkpoint_response;
