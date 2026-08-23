@@ -9686,7 +9686,8 @@ impl EmbeddedStore {
         for projection in projections {
             self.replicated_def(&projection.table)?;
         }
-        let mut crdt_fields = FxHashSet::default();
+        let mut effect_ids: FxHashSet<(&str, &str, &str, &str)> = FxHashSet::default();
+        let mut field_cursors: FxHashMap<(&str, &str, &str), &str> = FxHashMap::default();
         for write in crdt {
             self.replicated_def(&write.table)?;
             if write.id.is_empty()
@@ -9696,11 +9697,33 @@ impl EmbeddedStore {
                 || write.payload.is_empty()
                 || !is_sha256_hex(&write.hash)
                 || hex(&Sha256::digest(&write.payload)) != write.hash
-                || !crdt_fields.insert((write.table.clone(), write.id.clone(), write.field.clone()))
+                || !effect_ids.insert((
+                    write.table.as_str(),
+                    write.id.as_str(),
+                    write.field.as_str(),
+                    write.effect_id.as_str(),
+                ))
             {
                 return Err(StorageError::Unsatisfiable(
                     "remote push settlement contains an invalid or duplicate CRDT effect"
                         .to_owned(),
+                ));
+            }
+            // One mutation may batch several effects into one field; the server appends them in
+            // request order, so their cursors must strictly increase within that field.
+            if field_cursors
+                .insert(
+                    (
+                        write.table.as_str(),
+                        write.id.as_str(),
+                        write.field.as_str(),
+                    ),
+                    write.cursor.as_str(),
+                )
+                .is_some_and(|previous| write.cursor.as_str() <= previous)
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "remote push settlement batches CRDT effects out of append order".to_owned(),
                 ));
             }
         }
