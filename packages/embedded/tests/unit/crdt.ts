@@ -5,6 +5,55 @@ vi.mock("../../src/component/crdt/scalar.wasm", () => ({ default: {} }));
 vi.mock("../../src/component/crdt/verify.wasm", () => ({ default: {} }));
 vi.mock("../../src/component/crdt/loro.wasm", () => ({ default: {} }));
 
+// The fake verifier reports what it was fed, so a materialization assertion states exactly which
+// causal sources the read path selected.
+const wasm = vi.hoisted(() => {
+  const output = 512 * 1024;
+  const heap = 1024;
+  function instance() {
+    const memory = new WebAssembly.Memory({ initial: 16 });
+    let next = heap;
+    let sources = 0;
+    let bytes = 0;
+    let length = 0;
+    return {
+      exports: {
+        memory,
+        input_alloc: (len: number) => {
+          const pointer = next;
+          next += len + 8;
+          return pointer;
+        },
+        input_free: () => undefined,
+        verify_reset: () => {
+          sources = 0;
+          bytes = 0;
+          next = heap;
+        },
+        verify_base_import: (_pointer: number, len: number) => {
+          sources += 1;
+          bytes += len;
+          return 0;
+        },
+        materialize_json: () => {
+          const json = new TextEncoder().encode(JSON.stringify({ sources, bytes }));
+          new Uint8Array(memory.buffer, output, json.byteLength).set(json);
+          length = json.byteLength;
+          return 0;
+        },
+        output_pointer: () => output,
+        output_len: () => length,
+        error_pointer: () => output,
+        error_len: () => 0,
+      },
+    };
+  }
+  return { instance };
+});
+
+vi.mock("../../src/component/crdt/scalar", () => ({ instantiateScalar: () => wasm.instance() }));
+vi.mock("../../src/component/crdt/loro", () => ({ instantiateLoro: () => wasm.instance() }));
+
 import { compact, remove } from "../../src/component/crdt";
 import { crdtValue } from "../../src/component/crdt/field";
 import { run } from "../../src/component/crdt/compaction";
@@ -18,7 +67,7 @@ import {
 } from "../../src/component/rev";
 import schema from "../../src/component/schema";
 import { embeddedComponentModules } from "../../src/component/local";
-import { commit } from "../../src/component/protocol";
+import { commit, materialize } from "../../src/component/protocol";
 import { bytesHash } from "../../src/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
 
@@ -42,8 +91,28 @@ type Blob = { _id: string; hash?: string; bytes?: number; chunks?: number; state
 type Staged = { _id: string; captureId: string; blobId: string; field?: string };
 type Link = { _id: string; revId: string; field?: string; blobId?: string; checkpointId?: string };
 type Row = Record<string, unknown> & { _id: string };
-type Range = { eq: (name: string, value: unknown) => Range };
+type BoundOperator = "gt" | "gte" | "lt" | "lte";
+type Bound = { name: string; operator: BoundOperator; value: unknown };
+type Range = { eq: (name: string, value: unknown) => Range } & {
+  [K in BoundOperator]: (name: string, value: unknown) => Range;
+};
 type IndexDefinition = { indexDescriptor: string; fields: string[] };
+
+// Convex sorts a missing indexed field below every present value.
+function rank(left: unknown, right: unknown) {
+  if (left === right) return 0;
+  if (left === undefined) return -1;
+  if (right === undefined) return 1;
+  return (left as never) < (right as never) ? -1 : 1;
+}
+
+function within(value: unknown, bound: Bound) {
+  const order = rank(value, bound.value);
+  if (bound.operator === "gt") return order > 0;
+  if (bound.operator === "gte") return order >= 0;
+  if (bound.operator === "lt") return order < 0;
+  return order <= 0;
+}
 
 function handler<T>(registered: unknown): (ctx: unknown, args: unknown) => Promise<T> {
   return (registered as { _handler: (ctx: unknown, args: unknown) => Promise<T> })._handler;
@@ -57,27 +126,37 @@ function constraints(table: string, index: string, range?: (q: unknown) => unkno
   ]?.indexes.find((entry) => entry.indexDescriptor === index);
   if (!definition) throw new Error(`Unknown index ${table}.${index}`);
   const values: Array<[string, unknown]> = [];
+  const bounds: Bound[] = [];
+  // A bound applies to the one field after the equality prefix and closes the prefix.
+  const bound = (operator: BoundOperator) => (name: string, value: unknown) => {
+    if (definition.fields[values.length] !== name)
+      throw new Error(`Index ${table}.${index} cannot bound ${name}.`);
+    bounds.push({ name, operator, value });
+    return q;
+  };
   const q: Range = {
     eq: (name, value) => {
+      if (bounds.length > 0)
+        throw new Error(`Index ${table}.${index} cannot constrain ${name} after a bound.`);
       if (definition.fields[values.length] !== name)
         throw new Error(`Index ${table}.${index} cannot constrain ${name}.`);
       values.push([name, value]);
       return q;
     },
+    gt: bound("gt"),
+    gte: bound("gte"),
+    lt: bound("lt"),
+    lte: bound("lte"),
   };
   range?.(q);
-  return { fields: definition.fields, values };
+  return { fields: definition.fields, values, bounds };
 }
 
 function ordered(rows: Row[], fields: string[]) {
   return [...rows].sort((left, right) => {
     for (const field of fields) {
-      const a = left[field];
-      const b = right[field];
-      if (a === b) continue;
-      if (a === undefined) return -1;
-      if (b === undefined) return 1;
-      return (a as never) < (b as never) ? -1 : 1;
+      const order = rank(left[field], right[field]);
+      if (order !== 0) return order;
     }
     return 0;
   });
@@ -127,9 +206,13 @@ function database(seed: Record<string, Row[]>) {
     },
     query: (table: string) => ({
       withIndex: (index: string, range?: (q: unknown) => unknown) => {
-        const { fields, values } = constraints(table, index, range);
+        const { fields, values, bounds } = constraints(table, index, range);
         const matched = ordered(
-          rows(table).filter((row) => values.every(([name, value]) => row[name] === value)),
+          rows(table).filter(
+            (row) =>
+              values.every(([name, value]) => row[name] === value) &&
+              bounds.every((entry) => within(row[entry.name], entry)),
+          ),
           fields,
         );
         let selection = matched;
@@ -1000,5 +1083,61 @@ describe("CRDT maintenance", () => {
     await expect(handler(checkpointWrite)(staging.ctx, capture)).rejects.toThrow(
       "Revision blob is unavailable.",
     );
+  });
+
+  test("materializes a field whose lifetime effects exceed the bound but whose tail is small", async () => {
+    // MAX_MATERIALIZE_EFFECTS is 8191. Compaction never deletes causal history, so an active field
+    // keeps every applied effect forever; the bound may only cover the post-checkpoint tail.
+    const lifetime = 8_300;
+    const payloads = Array.from({ length: lifetime }, (_, index) => ({
+      _id: `payload:${index}`,
+      state: "applied",
+      fieldId: "field:1",
+      epoch: 1,
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      kind: "text",
+      appendCursor: `${String(index + 1).padStart(20, "0")}:effect`,
+      bytes: new Uint8Array([index % 251]).buffer,
+    }));
+    const store = database({
+      crdtFields: [
+        {
+          _id: "field:1",
+          table: "documents",
+          rowId: "documents:1",
+          field: "body",
+          kind: "text",
+          epoch: 1,
+          detached: false,
+        },
+      ],
+      crdtCheckpoints: [
+        {
+          _id: "checkpoint:1",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "ready",
+          throughCursor: payloads[lifetime - 4].appendCursor,
+          blobId: "blob:1",
+        },
+      ],
+      crdtPayloads: payloads,
+      blobs: [blobRow("blob:1")],
+      blobChunks: [
+        { _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7, 7]).buffer },
+      ],
+    });
+
+    // One checkpoint chunk of two bytes plus the three-effect tail of one byte each.
+    await expect(
+      handler(materialize)(
+        { db: store.db },
+        { rows: [{ table: "documents", rowId: "documents:1", fields: ["body"] }] },
+      ),
+    ).resolves.toEqual([
+      { table: "documents", rowId: "documents:1", values: { body: { sources: 4, bytes: 5 } } },
+    ]);
   });
 });

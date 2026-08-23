@@ -114,8 +114,7 @@ export default defineSchema({
     .index("by_fieldid_and_epoch_and_effectid", ["fieldId", "epoch", "effectId"])
     .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor"])
     .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
-    .index("by_replayid_and_effectid", ["replayId", "effectId"])
-    .index("by_table_and_rowid_and_appendcursor", ["table", "rowId", "appendCursor"]),
+    .index("by_replayid_and_effectid", ["replayId", "effectId"]),
 
   crdtCheckpoints: defineTable({
     fieldId: v.id("crdtFields"),
