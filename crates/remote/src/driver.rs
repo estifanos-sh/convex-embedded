@@ -166,6 +166,11 @@ pub struct RemoteDriver<
     replay_inflight_discarding: bool,
     replay_inflight_invalidated: bool,
     replay_waiting_for_remote_write: bool,
+    /// The envelope that already consumed one rebase catch-up. A CRDT read witness reproduces what
+    /// the optimistic run read and is never refreshed at push time, so re-dispatching the same
+    /// envelope after a second rebase verdict cannot succeed: hosted append cursors only advance.
+    /// The second verdict retires the envelope instead of arming the wait again.
+    replay_rebase_retried: Option<(String, i64)>,
     scope: RemoteScope,
     scope_pending_removals: BTreeSet<String>,
     inflight_remote_push: VecDeque<InflightRemotePush>,
@@ -367,6 +372,7 @@ where
             replay_inflight_discarding: false,
             replay_inflight_invalidated: false,
             replay_waiting_for_remote_write: false,
+            replay_rebase_retried: None,
             scope: RemoteScope::default(),
             scope_pending_removals: BTreeSet::new(),
             inflight_remote_push: VecDeque::new(),
@@ -1766,6 +1772,7 @@ where
         if self.replay_waiting_for_remote_write {
             tick.merge(self.queue_changed_subscription_results().await?);
             tick.merge(self.drive_remote_write_with_ingress().await?);
+            self.release_unsatisfiable_rebase_wait();
         }
         if self.replay_waiting_for_remote_write {
             self.pending_write(&mut tick)?;
@@ -2091,10 +2098,19 @@ where
         let now = self.clock.now_ms()?;
         if response_outcome == PushOutcome::Rebase {
             tick.push_rebases += 1;
+            let key = (envelope.mutation_id.clone(), envelope.commit_seq);
+            if self.replay_rebase_retried.as_ref() == Some(&key) {
+                self.replay_rebase_retried = None;
+                let retired = self.retire_remote_push(envelope, result_tick)?;
+                tick.merge(retired);
+                return Ok((tick, PushOutcome::Rejected));
+            }
+            self.replay_rebase_retried = Some(key);
             self.wait_for_rebase_remote_write();
             tick.merge(result_tick);
             return Ok((tick, response_outcome));
         }
+        self.replay_rebase_retried = None;
         let producer = RemoteMutationSettlementProducer::new(
             &envelope.mutation_id,
             &envelope.function,
@@ -2293,6 +2309,30 @@ where
 
     fn wait_for_rebase_remote_write(&mut self) {
         self.replay_waiting_for_remote_write = true;
+    }
+
+    /// True while some ingress can still complete a page write and release the rebase wait.
+    fn rebase_wait_has_ingress(&self) -> bool {
+        if self.remote_write_active.is_some() || !self.remote_write_pending.is_empty() {
+            return true;
+        }
+        self.pull_subscriptions.iter().any(|subscription| {
+            self.base
+                .latest_results()
+                .get(&subscription.subscriber_id)
+                .is_some_and(|result| self.observed_remote_result(&subscription.key) != Some(result))
+        })
+    }
+
+    /// The rebase wait is cleared by a completed page write, and a page write is only queued for a
+    /// subscription result that differs from the one already observed. Hosted state that stops
+    /// moving therefore leaves nothing that can ever clear it, and the push lane stays blocked with
+    /// the durable envelope pinned. Release the wait once no ingress is outstanding: waiting longer
+    /// cannot produce the page write, and a bounded retry is strictly better than a stuck lane.
+    fn release_unsatisfiable_rebase_wait(&mut self) {
+        if self.replay_waiting_for_remote_write && !self.rebase_wait_has_ingress() {
+            self.replay_waiting_for_remote_write = false;
+        }
     }
 
     fn authoritative_projections(
@@ -5854,6 +5894,113 @@ mod tests {
         assert!(
             !driver.replay_waiting_for_remote_write,
             "a successfully committed page write releases the retained replay"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lane() {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let store = test_store("remote-rebase-wait-releases.db");
+        store
+            .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
+            .unwrap();
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+
+        let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+        let (edit_send, edit_result) = oneshot::channel();
+        driver.inflight_remote_push.push_back(InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                acknowledgements: Vec::new(),
+                envelope: Box::new(staged),
+            },
+            result: edit_result,
+        });
+        edit_send.send(rebase_push_result("edit")).unwrap();
+        assert_eq!(driver.remote_settlement_write().unwrap().push_rebases, 1);
+        assert!(driver.replay_waiting_for_remote_write);
+        assert!(
+            driver.remote_write_pending.is_empty() && driver.remote_write_active.is_none(),
+            "hosted state stopped moving, so no page write is or can be queued"
+        );
+
+        let pushed = driver
+            .doc_push(
+                "documents",
+                "documents|row",
+                storage::DirtyHeadToken {
+                    first_commit_seq: 1,
+                    updated_commit_seq: 1,
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            !driver.replay_waiting_for_remote_write,
+            "an unsatisfiable rebase wait releases instead of pinning the push lane"
+        );
+        assert_eq!(pushed.tick.push_attempted, 1);
+        assert_eq!(sent_mutation_frames(&trace), 1);
+        assert_eq!(driver.inflight_remote_push.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_again() {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport { trace };
+        let store = test_store("remote-rebase-second-verdict.db");
+        store
+            .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
+            .unwrap();
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+
+        for attempt in 0..2 {
+            let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+            let (send, result) = oneshot::channel();
+            driver.inflight_remote_push.push_back(InflightRemotePush {
+                kind: InflightRemotePushKind::Mutation {
+                    acknowledgements: Vec::new(),
+                    envelope: Box::new(staged),
+                },
+                result,
+            });
+            send.send(rebase_push_result("edit")).unwrap();
+            let tick = driver.remote_settlement_write().unwrap();
+            assert_eq!(tick.push_rebases, 1);
+            if attempt == 0 {
+                assert!(tick.settlements.is_empty(), "the first rebase is not terminal");
+                assert!(driver.replay_waiting_for_remote_write);
+                driver.release_unsatisfiable_rebase_wait();
+            } else {
+                assert_eq!(tick.push_failed, 1);
+                assert_eq!(tick.settlements.len(), 1);
+                assert_eq!(tick.settlements[0].mutation_id(), "edit");
+                assert_eq!(tick.settlements[0].outcome().as_str(), "rejected");
+                assert!(
+                    !driver.replay_waiting_for_remote_write,
+                    "a repeat rebase never arms the wait again"
+                );
+            }
+        }
+
+        assert!(
+            store.remote_push_envelope_read(10).unwrap().is_empty(),
+            "the unrepairable envelope leaves the durable queue instead of staying pinned"
         );
     }
 
