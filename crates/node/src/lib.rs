@@ -2934,6 +2934,18 @@ impl RemoteStore for NativeRemoteStore {
         self.run(move |store| store.remote_receipt_delete(&mutation_ids))
     }
 
+    fn crdt_manifest_read(
+        &self,
+        table: &str,
+        id: &str,
+        field: &str,
+    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
+        let table = table.to_owned();
+        let id = id.to_owned();
+        let field = field.to_owned();
+        self.run(move |store| store.crdt_manifest_read(&table, &id, &field))
+    }
+
     fn crdt_materialize_read(
         &self,
         table: &str,
@@ -3104,6 +3116,18 @@ impl RemoteStore for WasmRemoteStore {
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         let subscription = subscription.to_owned();
         self.run(move |store| store.remote_cursor_read(&subscription))
+    }
+
+    fn crdt_manifest_read(
+        &self,
+        table: &str,
+        id: &str,
+        field: &str,
+    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
+        let table = table.to_owned();
+        let id = id.to_owned();
+        let field = field.to_owned();
+        self.run(move |store| store.crdt_manifest_read(&table, &id, &field))
     }
 
     fn crdt_materialize_read(
@@ -4699,6 +4723,55 @@ mod tests {
             minimum: 47,
         });
         assert!(error.reason.contains("EMBEDDED_PRE_BASELINE_STORE"));
+    }
+
+    #[test]
+    fn native_remote_store_reads_a_crdt_manifest_from_storage() {
+        use remote::RemoteStore as _;
+
+        let path = storage::testkit::tmp_path("node_remote_crdt_manifest.db");
+        let thread_path = path.clone();
+        let (jobs, work) = std::sync::mpsc::channel::<super::Job>();
+        let thread = std::thread::spawn(move || {
+            let store = EmbeddedStore::open(thread_path.to_str().expect("temporary path is UTF-8"))
+                .expect("test store should open");
+            while let Ok(job) = work.recv() {
+                job(&store);
+            }
+        });
+        let remote = super::NativeRemoteStore {
+            jobs,
+            job_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        remote
+            .run(|store| {
+                store.setup(&storage::testkit::schema())?;
+                store.crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+                    effect_id: "seed".to_owned(),
+                    peer_id: (u64::MAX - 1).to_string(),
+                    table: "issues".to_owned(),
+                    row_id: "row-1".to_owned(),
+                    field: "body".to_owned(),
+                    kind: storage::CrdtFieldKind::Text,
+                    intent: storage::CrdtRepositoryIntentKind::Initializer {
+                        value: serde_json::json!("hello"),
+                    },
+                    created_time: 1,
+                })?;
+                Ok(())
+            })
+            .expect("test field repository should initialize");
+
+        let manifest = remote
+            .crdt_manifest_read("issues", "row-1", "body")
+            .expect("native remote store should read CRDT manifests")
+            .expect("the seeded field has a manifest");
+
+        assert_eq!(manifest.kind, storage::CrdtFieldKind::Text);
+
+        drop(remote);
+        thread.join().expect("storage thread should stop");
+        std::fs::remove_file(path).ok();
     }
 
     fn reroot_schema() -> StoreSchema {

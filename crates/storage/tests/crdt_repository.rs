@@ -1239,3 +1239,63 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
     assert!(final_bytes <= initial_bytes + 16);
     assert_eq!(final_manifest.version, 10_002);
 }
+
+/// A row inserted and spliced by one mutation must seed its CRDT field with the value the insert
+/// supplied — the pre-op value the server's `consume()` compares a carried seed against — and then
+/// apply the splice exactly once.
+///
+/// Ignored: the seed is not recoverable from `WriteBatch` as structured. The TypeScript writer
+/// dedupes staged doc writes per row, so by the time `toBatch()` runs the insert's value has been
+/// overwritten by the splice's post-op staging, and `CrdtOp` carries no pre-op value of its own.
+/// Un-ignore once `CrdtOp` carries the pre-op value the runtime already computes.
+#[cfg(feature = "testkit")]
+#[test]
+#[ignore = "CrdtOp carries no pre-op seed; see the doc comment"]
+fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_insert_splice_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+    let row = RowKey {
+        table: "issues".to_owned(),
+        document_id: "row-1".to_owned(),
+    };
+    let committed = store
+        .commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "issues".to_owned(),
+                    id: "row-1".to_owned(),
+                    // The runtime stages the post-splice value, exactly as `text.splice` does.
+                    data: r#"{"body":"hello world","title":"draft"}"#.to_owned(),
+                    cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
+                    creation_time: 1.0,
+                }],
+                crdt_ops: vec![CrdtOp {
+                    row: row.clone(),
+                    field: "body".to_owned(),
+                    operation: CrdtOperation::TextSplice {
+                        index: 5,
+                        delete: 0,
+                        insert: " world".to_owned(),
+                    },
+                }],
+                fresh_ids: vec![row],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("commit an insert and a splice in one batch");
+
+    assert_eq!(
+        committed.crdt_ops.first().expect("one CRDT effect").intent["seed"],
+        serde_json::json!("hello")
+    );
+    assert_eq!(
+        document_body(&store, "read the spliced row"),
+        serde_json::json!("hello world")
+    );
+}
