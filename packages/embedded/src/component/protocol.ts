@@ -1213,35 +1213,23 @@ export const materialize = query({
         .take(MAX_CRDT_FIELDS_PER_ROW + 1);
       if (fields.length > MAX_CRDT_FIELDS_PER_ROW)
         throw new Error("CRDT materialization row has too many fields.");
-      const effects = await ctx.db
-        .query("crdtPayloads")
-        .withIndex("by_table_and_rowid_and_appendcursor", (q) =>
-          q.eq("table", request.table).eq("rowId", request.rowId),
-        )
-        .take(remainingEffects + 1);
-      if (effects.length > remainingEffects)
-        throw new Error("CRDT materialization exceeds its effect bound; compact explicitly.");
-      remainingEffects -= effects.length;
       const values: Record<string, unknown> = {};
       for (const field of fields) {
         if (field.detached || !request.fields.has(field.field)) continue;
-        const fieldEffects = effects.filter(
-          (effect) =>
-            effect.state === "applied" &&
-            effect.fieldId === field._id &&
-            effect.epoch === field.epoch,
-        );
         const verifier =
           field.kind === "loro"
             ? (structural ??= verifierFor("loro", false))
             : (scalar ??= verifierFor("text", false));
+        // Each field reads only its own post-checkpoint tail. A row-wide read would put every
+        // effect ever appended to the row into the OCC read set and into the effect bound.
         const materialized = await fieldMaterialize(
           ctx,
           field,
           await verifier,
-          fieldEffects,
+          remainingEffects,
           remainingBytes,
         );
+        remainingEffects -= materialized.effects;
         remainingBytes -= materialized.bytes;
         values[field.field] = materialized.value;
       }
@@ -1778,9 +1766,9 @@ async function fieldMaterialize(
   ctx: QueryCtx,
   field: CrdtField,
   verifier: Verifier,
-  suppliedEffects?: Array<DataModel["crdtPayloads"]["document"]>,
+  effectBudget = MAX_VERIFY_EFFECTS,
   byteBudget = MAX_VERIFY_BYTES,
-): Promise<{ value: unknown; bytes: number }> {
+): Promise<{ value: unknown; bytes: number; effects: number }> {
   const sources: ArrayBuffer[] = [];
   const [checkpoint] = await ctx.db
     .query("crdtCheckpoints")
@@ -1790,44 +1778,59 @@ async function fieldMaterialize(
     .order("desc")
     .take(1);
   if (checkpoint?.blobId) {
+    const chunkBudget = Math.min(
+      MAX_VERIFY_CHECKPOINT_CHUNKS,
+      Math.ceil(byteBudget / WIRE_BLOB_CHUNK_BYTES),
+    );
     const chunks = await ctx.db
       .query("blobChunks")
       .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
-      .take(MAX_VERIFY_CHECKPOINT_CHUNKS + 1);
-    if (chunks.length > MAX_VERIFY_CHECKPOINT_CHUNKS)
-      throw new Error("CRDT materialization checkpoint exceeds its bound.");
+      .take(chunkBudget + 1);
+    if (chunks.length > chunkBudget)
+      throw new Error(
+        chunkBudget === MAX_VERIFY_CHECKPOINT_CHUNKS
+          ? "CRDT materialization checkpoint exceeds its byte bound; compaction cannot shrink an existing checkpoint, so read this field alone or reduce the stored value."
+          : "CRDT materialization exhausted its row byte budget before this field's checkpoint; materialize fewer fields per read.",
+      );
     sources.push(...chunks.map((chunk) => chunk.bytes));
   }
-  const effects =
-    suppliedEffects ??
-    (await ctx.db
-      .query("crdtPayloads")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-        checkpoint?.throughCursor === undefined
-          ? q.eq("fieldId", field._id).eq("epoch", field.epoch)
-          : q
-              .eq("fieldId", field._id)
-              .eq("epoch", field.epoch)
-              .gt("appendCursor", checkpoint.throughCursor!),
-      )
-      .take(MAX_VERIFY_EFFECTS + 1));
-  if (effects.length > MAX_VERIFY_EFFECTS)
-    throw new Error("CRDT materialization requires explicit compaction.");
-  const tail =
-    checkpoint?.throughCursor === undefined
-      ? effects
-      : effects.filter(
-          (effect) =>
-            effect.appendCursor !== undefined && effect.appendCursor > checkpoint.throughCursor!,
-        );
+  const checkpointBytes = sources.reduce((total, source) => total + source.byteLength, 0);
+  const page = await ctx.db
+    .query("crdtPayloads")
+    .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+      checkpoint?.throughCursor === undefined
+        ? q.eq("fieldId", field._id).eq("epoch", field.epoch)
+        : q
+            .eq("fieldId", field._id)
+            .eq("epoch", field.epoch)
+            .gt("appendCursor", checkpoint.throughCursor!),
+    )
+    .take(effectBudget + 1);
+  if (page.length > effectBudget)
+    throw new Error(
+      effectBudget === MAX_VERIFY_EFFECTS
+        ? "CRDT materialization exceeds its effect bound for one field; compact explicitly."
+        : "CRDT materialization exhausted its row effect budget across the requested fields; compact explicitly or materialize fewer fields per read.",
+    );
+  // Only committed effects of this field's current epoch contribute; a staged effect carries no
+  // fieldId, so it is outside this range, and the state check keeps that an invariant, not luck.
+  const tail = page.filter(
+    (effect) => effect.state === "applied" && effect.appendCursor !== undefined,
+  );
   sources.push(...tail.map((effect) => effect.bytes));
   const bytes = sources.reduce((total, source) => total + source.byteLength, 0);
   if (bytes > byteBudget) {
-    throw new Error("CRDT materialization bytes exceed their bound.");
+    throw new Error(
+      checkpointBytes > byteBudget
+        ? "CRDT materialization checkpoint bytes exceed their bound; compaction cannot shrink an existing checkpoint, so read this field alone or reduce the stored value."
+        : byteBudget === MAX_VERIFY_BYTES
+          ? "CRDT materialization bytes exceed their bound for one field; compact explicitly."
+          : "CRDT materialization exhausted its row byte budget across the requested fields; compact explicitly or materialize fewer fields per read.",
+    );
   }
   verifier.reset();
   for (const source of sources) verifier.import(source);
-  return { value: verifier.materialize(field.kind), bytes };
+  return { value: verifier.materialize(field.kind), bytes, effects: page.length };
 }
 
 interface VerifierExports {
