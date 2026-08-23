@@ -1893,6 +1893,7 @@ where
                     id,
                     version,
                     content_hash,
+                    ..
                 } => {
                     let local_id = self.local_id_of(table, id)?;
                     if let Some(projection) = self.store.remote_doc_read(table, &local_id)? {
@@ -2505,6 +2506,7 @@ where
                 id: prepared_id,
                 version: prepared_version,
                 content_hash: prepared_hash,
+                ..
             } = prepared_witness
             else {
                 continue;
@@ -2518,6 +2520,7 @@ where
                     id: queued_id,
                     version: queued_version,
                     content_hash: queued_hash,
+                    ..
                 } = queued_witness
                 else {
                     continue;
@@ -6709,6 +6712,134 @@ mod tests {
             .unwrap();
         assert_eq!(ordinal, super::MAX_CHECKPOINT_CHUNKS);
         assert_eq!(assembled.len(), super::MAX_CHECKPOINT_BYTES);
+    }
+
+    fn crdt_witness_envelope_json(row_id: &str, witnesses: &serde_json::Value) -> String {
+        serde_json::json!({
+            "mutationId": "witness",
+            "commitSeq": 1,
+            "clientRuntime": {
+                "schemaHash": "local",
+                "moduleGraphHash": "local",
+                "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+            },
+            "functionName": "documents:write",
+            "args": {},
+            "resultHash": "result",
+            "idPaths": [],
+            "mutationTime": 1,
+            "randomSeed": "seed",
+            "localInserts": [],
+            "localSchedules": [],
+            "inserts": [],
+            "argRefs": [],
+            "reads": [{
+                "kind": "point",
+                "table": "documents",
+                "rowId": row_id,
+                "plainHash": "plain:srv1",
+                "crdt": witnesses,
+            }],
+            "schedules": [],
+            "uploads": [],
+            "afterImages": [],
+            "crdt": [],
+            "revisionCheckpoints": [],
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_dispatched_push_carries_the_queued_crdt_read_witness_to_the_hosted_wire() {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let store = documents_crdt_store("remote-crdt-read-witness.db");
+        store
+            .remote_page_write(&documents_page_write("srv1"))
+            .unwrap();
+        let local_id = storage::testkit::parse_docs(
+            &store
+                .doc_page_read(&storage::ReadSpec {
+                    table: "documents".to_owned(),
+                    ..storage::ReadSpec::default()
+                })
+                .unwrap(),
+        )[0]["_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        store
+            .remote_push_envelope_write(
+                "witness",
+                1,
+                &crdt_witness_envelope_json(
+                    &local_id,
+                    &serde_json::json!([
+                        { "field": "body", "epoch": 4, "cursor": "cursor-7" },
+                        { "field": "title", "epoch": 0 },
+                    ]),
+                ),
+                1,
+            )
+            .unwrap();
+
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        driver.dispatch_ready_remote_pushes().await.unwrap();
+        let InflightRemotePushKind::Mutation {
+            envelope: prepared, ..
+        } = &driver.inflight_remote_push[0].kind;
+        let storage::BaseVersion::Point { id, crdt, .. } = &prepared.read_set[0] else {
+            panic!("the queued witness is a point read");
+        };
+        assert_eq!(id, "srv1", "the point witness is remapped to its hosted id");
+        assert_eq!(
+            crdt,
+            &[
+                storage::CrdtReadWitness {
+                    field: "body".to_owned(),
+                    epoch: 4,
+                    cursor: Some("cursor-7".to_owned()),
+                },
+                storage::CrdtReadWitness {
+                    field: "title".to_owned(),
+                    epoch: 0,
+                    cursor: None,
+                },
+            ]
+        );
+
+        let args = crate::push::mutation_args(prepared, "client", None).unwrap();
+        let Value::Object(request) = &args["request"] else {
+            panic!("the request is an object");
+        };
+        let Value::Array(reads) = &request["reads"] else {
+            panic!("reads is an array");
+        };
+        let Value::Object(point) = &reads[0] else {
+            panic!("the point witness is an object");
+        };
+        assert_eq!(
+            point["crdt"],
+            Value::Array(vec![
+                Value::Object(BTreeMap::from([
+                    ("field".to_owned(), Value::String("body".to_owned())),
+                    ("epoch".to_owned(), Value::Float64(4.0)),
+                    ("cursor".to_owned(), Value::String("cursor-7".to_owned())),
+                ])),
+                Value::Object(BTreeMap::from([
+                    ("field".to_owned(), Value::String("title".to_owned())),
+                    ("epoch".to_owned(), Value::Float64(0.0)),
+                ])),
+            ])
+        );
     }
 
     fn crdt_row_envelope_json(

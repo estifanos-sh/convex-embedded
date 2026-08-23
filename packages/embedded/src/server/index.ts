@@ -36,6 +36,7 @@ import {
   assertFiniteDelta,
   assertIntentField,
   assertTextBase,
+  fieldValue,
   validateCountAdd,
   validateSetField,
   validateTextSplice,
@@ -87,7 +88,18 @@ export { loroField, type LoroFieldCapability } from "../loro/capability";
 
 const MAX_TRACKED_ROWS = 1_024;
 const MAX_TRACKED_RANGES = 1_024;
+/**
+ * Convex aborts a transaction that reads more than 32,000 documents, and witness validation runs
+ * before the handler's own reads. Bounding each witness independently lets 1,024 ranges of 1,024
+ * rows abort every replay, so points and range members share this one aggregate budget and leave
+ * the rest of the transaction to the mutation itself.
+ */
+const MAX_TRACKED_SCAN = 8_192;
+/** Convex rejects an argument array longer than 8,192 elements before the callee ever runs. */
+const MAX_CRDT_WITNESSES = 8_192;
 const REPLAY_TTL_MS = 60_000;
+/** The reserved peer that authors a field's seed initializer; it belongs to no client. */
+const SEED_PEER = "18446744073709551614";
 
 type EmbeddedRegisteredFunction = {
   __embeddedHandler?: (ctx: unknown, args: Record<string, unknown>) => unknown;
@@ -477,6 +489,7 @@ function buildMutationBuilder(
         const metadata = await ctx.meta.getFunctionMetadata();
         const functionName = metadata.name;
         if (metadata.visibility !== "public") {
+          capture.rejectHostedCrdt();
           return await definition.handler(
             hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
             received,
@@ -489,6 +502,7 @@ function buildMutationBuilder(
           functionName,
         })) as ReplayEnvelope | null;
         if (!replay) {
+          capture.rejectHostedCrdt();
           return await definition.handler(
             hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
             received,
@@ -1515,8 +1529,11 @@ function buildPush(
         })) as Settlement | null;
         if (prior) {
           return encodeSettlement(
-            normalizeSettlement(
-              await refreshAppliedSettlement(ctx, prior, tableNames, crdtFields, placements),
+            withCarriedEffectRows(
+              args.crdt,
+              normalizeSettlement(
+                await refreshAppliedSettlement(ctx, prior, tableNames, crdtFields, placements),
+              ),
             ),
           );
         }
@@ -1544,7 +1561,9 @@ function buildPush(
               message: "Only mutations created by defineEmbedded can be replayed.",
             });
           }
-          return encodeSettlement(normalizeSettlement(result.settlement));
+          return encodeSettlement(
+            withCarriedEffectRows(args.crdt, normalizeSettlement(result.settlement)),
+          );
         } catch (error) {
           // A function removed or narrowed by a later deployment fails before its embedded wrapper
           // can translate the error. Convex has already retried internal mutation failures before
@@ -1632,6 +1651,27 @@ function normalizeSettlement(settlement: Settlement): Settlement {
   }
 }
 
+/**
+ * Acknowledge each effect under the row identity its author used. The component records a
+ * same-mutation insert's effects against the hosted row this replay allocated, but the settlement
+ * travels back to the client that still knows the row by its local id, and that client verifies the
+ * acknowledgement is for the very effect it queued.
+ */
+function withCarriedEffectRows(
+  carried: Array<{ effectId: string; rowId: string }>,
+  settlement: Settlement,
+): Settlement {
+  if (carried.length === 0 || (settlement.crdt?.length ?? 0) === 0) return settlement;
+  const rows = new Map(carried.map((effect) => [effect.effectId, effect.rowId]));
+  return {
+    ...settlement,
+    crdt: settlement.crdt.map((effect) => ({
+      ...effect,
+      rowId: rows.get(effect.effectId) ?? effect.rowId,
+    })),
+  };
+}
+
 /** Return the canonical settlement shape emitted by the current protocol. */
 function encodeSettlement(settlement: Settlement): WireSettlement {
   return settlement;
@@ -1714,6 +1754,7 @@ class WriteCapture {
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
   private readonly initialCrdt = new Map<string, Map<string, unknown>>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
+  private hostedOnly = false;
   readonly db: GenericDatabaseWriter<any>;
 
   constructor(
@@ -1731,6 +1772,51 @@ class WriteCapture {
 
   inserts(): Array<{ ordinal: number; table: string; id: string }> {
     return this.insertOrder.map((insert, ordinal) => ({ ordinal, ...insert }));
+  }
+
+  /** True when this mutation itself created the row, so its hosted id is newly allocated here. */
+  inserted(table: string, id: string): boolean {
+    return this.insertOrder.some((insert) => insert.table === table && insert.id === id);
+  }
+
+  /**
+   * Overlay the collaborative values a same-mutation insert supplied. They never reach the hosted
+   * row, so without this a handler that inserts a row and then edits its text field would validate
+   * that edit against an empty value.
+   */
+  withInitialCrdt(
+    table: string,
+    id: string,
+    row: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const initial = this.initialCrdt.get(`${table}\u0000${id}`);
+    if (!initial) return row;
+    const merged = { ...row };
+    for (const [field, value] of initial) writeFieldPath(merged, field, value);
+    return merged;
+  }
+
+  /**
+   * A hosted mutation runs without a client Wasm engine, so it cannot author the causal effect a
+   * collaborative field's initial state is made of. Committing the row anyway would drop the value
+   * silently and leave a field no reader can materialize, so refuse the insert instead.
+   */
+  rejectHostedCrdt(): void {
+    this.hostedOnly = true;
+  }
+
+  private assertHostedCrdtInsert(table: string, value: unknown): void {
+    if (!this.hostedOnly) return;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+    const declared = this.crdtFields.get(table);
+    if (!declared) return;
+    for (const field of declared.keys()) {
+      if (readField(value, field) === undefined) continue;
+      throw new ConvexError({
+        code: "EMBEDDED_UNSUPPORTED",
+        message: `A hosted insert cannot create the collaborative field ${table}.${field}: its initial causal state is authored by an Embedded client. Insert this row through a replicated mutation called from an Embedded client.`,
+      });
+    }
   }
 
   revisionRestore(expectation: RevisionExpectation): void {
@@ -1824,6 +1910,7 @@ class WriteCapture {
           return async (table: string, value: unknown) => {
             this.assertReplicatedTable(table);
             this.assertReplicatedWrite(table, value);
+            this.assertHostedCrdtInsert(table, value);
             const id = await (this.real as any).insert(table, this.plainValue(table, value));
             this.recordInitialCrdt(table, id, value);
             this.trackInserted(table, id);
@@ -1867,6 +1954,7 @@ class WriteCapture {
         if (property === "insert") {
           return async (value: unknown) => {
             this.assertReplicatedWrite(table, value);
+            this.assertHostedCrdtInsert(table, value);
             const id = await target.insert(this.plainValue(table, value));
             this.recordInitialCrdt(table, id, value);
             this.trackInserted(table, id);
@@ -2027,7 +2115,10 @@ class WriteCapture {
     const id = projected._id;
     if (typeof id !== "string") return projected;
     const [overlay] = await this.hydrate([{ table, rowId: id, fields: [...fields.keys()] }]);
-    return { ...projected, ...overlay?.values };
+    // A row this mutation just inserted has no committed causal state yet, so its collaborative
+    // values live only in the capture. Without them the handler would read the row back without
+    // the field it just supplied, and its result would diverge from the client's.
+    return this.withInitialCrdt(table, id, { ...projected, ...overlay?.values });
   }
 
   private projectQuery(table: string, query: object): object {
@@ -2288,53 +2379,132 @@ function projectRevisionExpectation(
   };
 }
 
+/**
+ * A carried effect addresses its row with the identity the authoring client held. A row inserted by
+ * the same mutation had no hosted identity when the client authored the effect, so the effect
+ * carries the client's local id and the replay must bind it to the id `ctx.db.insert` just
+ * returned. `InsertRef` carries no local id, so the binding comes from the one ordering the wire
+ * already guarantees: the client emits every seed initializer first, in fresh-insert order per
+ * table, and then every intent effect in handler order.
+ */
 class EffectCursor {
   private index = 0;
+  private initialized = 0;
+  private readonly initializerEffects: CrdtEffect[];
+  private readonly intentEffects: CrdtEffect[];
+  /** Client row identity to the hosted row identity the handler actually wrote. */
+  private readonly rowBindings = new Map<string, string>();
+  private readonly boundRows = new Set<string>();
+  /** Fields an operation effect already seeded, which therefore carry no separate initializer. */
+  private readonly operated = new Set<string>();
 
   constructor(
     private readonly capture: WriteCapture,
     private readonly effects: CrdtEffect[],
     private readonly crdtFields: Map<string, Map<string, CrdtKind>>,
-  ) {}
+  ) {
+    const boundary = effects.findIndex((effect) => !isInitializeEffect(effect));
+    const split = boundary === -1 ? effects.length : boundary;
+    this.initializerEffects = effects.slice(0, split);
+    this.intentEffects = effects.slice(split);
+    if (this.intentEffects.some(isInitializeEffect)) {
+      throw new ConvexError({
+        code: "EMBEDDED_CRDT_EFFECT",
+        message: "CRDT seed initializers must precede every operation effect.",
+      });
+    }
+  }
 
+  /** The committed effects address rows by hosted identity, never by the client's local id. */
   all(): CrdtEffect[] {
-    return this.effects;
+    return this.effects.map((effect) => this.hosted(effect));
   }
 
   async initializers(
     values: Array<{ table: string; rowId: string; field: string; value: unknown }>,
   ): Promise<void> {
+    const pending = new Map<string, Array<{ rowId: string; fields: Map<string, unknown> }>>();
     for (const value of values) {
-      const effect = this.effects[this.index++];
-      const kind = this.crdtFields.get(value.table)?.get(value.field);
+      // The client folds an insert's initial value into the first operation on that field instead
+      // of emitting a separate initializer, so a field this mutation already operated on is
+      // already seeded and must not be expected twice.
+      if (this.operated.has(`${value.table}\u0000${value.rowId}\u0000${value.field}`)) continue;
+      const rows = pending.get(value.table) ?? [];
+      const row = rows.find((entry) => entry.rowId === value.rowId) ?? {
+        rowId: value.rowId,
+        fields: new Map<string, unknown>(),
+      };
+      if (!rows.includes(row)) rows.push(row);
+      row.fields.set(value.field, value.value);
+      pending.set(value.table, rows);
+    }
+    for (const effect of this.initializerEffects) {
+      const rows = pending.get(effect.table) ?? [];
+      const bound = this.rowBindings.get(effect.rowId);
+      const row = bound === undefined ? rows[0] : rows.find((entry) => entry.rowId === bound);
+      const kind = this.crdtFields.get(effect.table)?.get(effect.field);
       if (
-        !effect ||
+        !row ||
         !kind ||
-        effect.table !== value.table ||
-        effect.rowId !== value.rowId ||
-        effect.field !== value.field ||
+        !row.fields.has(effect.field) ||
         effect.kind !== kind ||
-        effect.peerId !== "18446744073709551614" ||
-        !("op" in effect.intent) ||
-        effect.intent.op !== "initialize" ||
-        canonicalJson(effect.intent.value) !== canonicalJson(value.value)
+        effect.peerId !== SEED_PEER ||
+        canonicalJson((effect.intent as { value: unknown }).value) !==
+          canonicalJson(row.fields.get(effect.field)) ||
+        !this.bindRow(effect, effect.table, row.rowId)
       ) {
         throw new ConvexError({
           code: "EMBEDDED_CRDT_EFFECT",
           message: "CRDT initializer does not match its logical insert value.",
         });
       }
-      await this.capture.writeCrdt(effect);
+      row.fields.delete(effect.field);
+      if (row.fields.size === 0) rows.splice(rows.indexOf(row), 1);
+      this.initialized += 1;
+      await this.capture.writeCrdt(this.hosted(effect));
+    }
+    for (const rows of pending.values()) {
+      if (rows.length > 0) {
+        throw new ConvexError({
+          code: "EMBEDDED_CRDT_EFFECT",
+          message: "A collaborative insert carried no CRDT initializer for one of its fields.",
+        });
+      }
     }
   }
 
   finish(): void {
-    if (this.index !== this.effects.length) {
+    if (
+      this.index !== this.intentEffects.length ||
+      this.initialized !== this.initializerEffects.length
+    ) {
       throw new ConvexError({
         code: "EMBEDDED_CRDT_EFFECT",
         message: "Mutation did not consume every carried CRDT effect.",
       });
     }
+  }
+
+  private hosted(effect: CrdtEffect): CrdtEffect {
+    const rowId = this.rowBindings.get(effect.rowId);
+    return rowId === undefined ? effect : { ...effect, rowId };
+  }
+
+  /**
+   * Accept the effect's row address. An address that already names the hosted row needs nothing. A
+   * client-local address is bindable exactly once, and only to a row this same mutation inserted:
+   * an effect can never be redirected onto a row the handler did not create.
+   */
+  private bindRow(effect: CrdtEffect, table: string, hostedRowId: string): boolean {
+    if (effect.rowId === hostedRowId) return true;
+    const bound = this.rowBindings.get(effect.rowId);
+    if (bound !== undefined) return bound === hostedRowId;
+    if (this.boundRows.has(hostedRowId)) return false;
+    if (!this.capture.inserted(table, hostedRowId)) return false;
+    if ((this.capture.db as any).normalizeId(table, effect.rowId) !== null) return false;
+    this.rowBindings.set(effect.rowId, hostedRowId);
+    this.boundRows.add(hostedRowId);
+    return true;
   }
 
   private async consume(
@@ -2343,21 +2513,30 @@ class EffectCursor {
     id: string,
     field: string,
     intent: CrdtEffect["intent"],
+    seed?: unknown,
   ): Promise<void> {
-    const effect = this.effects[this.index++];
+    const effect = this.intentEffects[this.index++];
     if (
       !effect ||
       effect.kind !== kind ||
       effect.table !== table ||
-      effect.rowId !== id ||
-      effect.field !== field
+      effect.field !== field ||
+      !this.bindRow(effect, table, id)
     ) {
       throw new ConvexError({
         code: "EMBEDDED_CRDT_EFFECT",
         message: "Missing, reordered, or mismatched CRDT effect.",
       });
     }
-    if (canonicalJson(effect.intent) !== canonicalJson(intent)) {
+    // A field with no causal state yet is seeded from the value the row already shows, so the
+    // engine's first effect starts from the same text the handler validated against. The seed is
+    // part of the effect's intent and must equal that value exactly.
+    const carried = effect.intent as { seed?: unknown };
+    const authorized =
+      carried.seed === undefined || seed === undefined
+        ? intent
+        : { ...intent, seed: seed as never };
+    if (canonicalJson(effect.intent) !== canonicalJson(authorized)) {
       throw new ConvexError({
         code: "EMBEDDED_CRDT_EFFECT",
         message: "CRDT effect intent does not match the application-authorized operation.",
@@ -2373,7 +2552,8 @@ class EffectCursor {
         message: "CRDT effect identity or causal bytes are invalid.",
       });
     }
-    await this.capture.writeCrdt(effect);
+    this.operated.add(`${table}\u0000${id}\u0000${field}`);
+    await this.capture.writeCrdt(this.hosted(effect));
   }
 
   private async current(table: string, id: string): Promise<Record<string, unknown> | null> {
@@ -2386,9 +2566,17 @@ class EffectCursor {
         add: async (table: string, id: string, field: string, delta: number) => {
           assertIntentField(table, field, "count", this.crdtFields.get(table)?.get(field));
           assertFiniteDelta(table, field, delta);
-          const decision = validateCountAdd(table, id, field, await this.current(table, id), delta);
+          const row = await this.current(table, id);
+          const decision = validateCountAdd(table, id, field, row, delta);
           if (!decision.consume) return;
-          await this.consume("count", table, id, field, { op: "add", delta });
+          await this.consume(
+            "count",
+            table,
+            id,
+            field,
+            { op: "add", delta },
+            fieldValue(row, field) ?? 0,
+          );
         },
       },
       loro: {
@@ -2402,7 +2590,7 @@ class EffectCursor {
           if (!(await this.current(table, id))) {
             throw new Error(`loro.apply: document not found: ${id}`);
           }
-          const effect = this.effects[this.index];
+          const effect = this.intentEffects[this.index];
           if (effect === undefined || !bytesEqual(effect.payload, change.update)) {
             throw new ConvexError({
               code: "EMBEDDED_CRDT_EFFECT",
@@ -2418,13 +2606,25 @@ class EffectCursor {
       set: {
         add: async (table: string, id: string, field: string, value: unknown) => {
           assertIntentField(table, field, "set", this.crdtFields.get(table)?.get(field));
-          validateSetField("set.add", table, id, field, await this.current(table, id));
-          await this.consume("set", table, id, field, { op: "add", value });
+          const members = validateSetField(
+            "set.add",
+            table,
+            id,
+            field,
+            await this.current(table, id),
+          );
+          await this.consume("set", table, id, field, { op: "add", value }, members);
         },
         delete: async (table: string, id: string, field: string, value: unknown) => {
           assertIntentField(table, field, "set", this.crdtFields.get(table)?.get(field));
-          validateSetField("set.delete", table, id, field, await this.current(table, id));
-          await this.consume("set", table, id, field, { op: "delete", value });
+          const members = validateSetField(
+            "set.delete",
+            table,
+            id,
+            field,
+            await this.current(table, id),
+          );
+          await this.consume("set", table, id, field, { op: "delete", value }, members);
         },
       },
       text: {
@@ -2443,16 +2643,27 @@ class EffectCursor {
             change,
           );
           await assertTextBase(table, field, source, change.base);
-          await this.consume("text", table, id, field, {
-            op: "splice",
-            index: change.index,
-            delete: change.delete,
-            insert: change.insert,
-          });
+          await this.consume(
+            "text",
+            table,
+            id,
+            field,
+            {
+              op: "splice",
+              index: change.index,
+              delete: change.delete,
+              insert: change.insert,
+            },
+            source,
+          );
         },
       },
     });
   }
+}
+
+function isInitializeEffect(effect: CrdtEffect): boolean {
+  return effect.intent.op === "initialize";
 }
 
 function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
@@ -2540,6 +2751,16 @@ async function inspectWitnesses(
       });
     }
   }
+  // The flat CRDT witness array crosses into the component as one Convex argument. Convex rejects
+  // an array longer than 8,192 elements during argument serialization, which fails opaquely before
+  // the component's own bound can report anything, so the caller rejects it here instead. Later
+  // filtering only shrinks this array, so the count is final.
+  if (crdt.length > MAX_CRDT_WITNESSES) {
+    throw new ConvexError({
+      code: "EMBEDDED_READ_WITNESS",
+      message: `A mutation may carry at most ${MAX_CRDT_WITNESSES} CRDT read witnesses; this one carries ${crdt.length}. Read fewer collaborative fields per mutation, or split it into several mutations.`,
+    });
+  }
   const ranges = witnesses.filter(
     (witness): witness is Extract<ReadWitness, { kind: "range" }> => witness.kind === "range",
   );
@@ -2549,6 +2770,9 @@ async function inspectWitnesses(
       message: `A mutation may carry at most ${MAX_TRACKED_RANGES} range witnesses.`,
     });
   }
+  // Every point witness already cost one document read. Ranges share what is left of the aggregate
+  // budget rather than each claiming MAX_TRACKED_ROWS on its own.
+  let budget = MAX_TRACKED_SCAN - points.length;
   let unsupported = false;
   for (const witness of ranges) {
     if (
@@ -2562,6 +2786,12 @@ async function inspectWitnesses(
     try {
       const limit = witness.limit ?? MAX_TRACKED_ROWS + 1;
       if (!Number.isSafeInteger(limit) || limit < 0 || limit > MAX_TRACKED_ROWS) {
+        unsupported = true;
+        continue;
+      }
+      // Reading a prefix of the range would hash a different membership than the client witnessed,
+      // so a range that cannot be read whole within the remaining budget is unverifiable here.
+      if (limit > budget) {
         unsupported = true;
         continue;
       }
@@ -2601,6 +2831,7 @@ async function inspectWitnesses(
         })
         .order(witness.order)
         .take(limit);
+      budget -= rows.length;
       if (rows.length > MAX_TRACKED_ROWS) {
         unsupported = true;
       } else {
@@ -2638,6 +2869,23 @@ function readField(value: unknown, path: string): unknown {
     current = (current as Record<string, unknown>)[segment];
   }
   return current;
+}
+
+function writeFieldPath(value: Record<string, unknown>, path: string, written: unknown): void {
+  const parts = path.split(".");
+  const last = parts.pop();
+  if (!last) return;
+  let current: Record<string, unknown> = value;
+  for (const part of parts) {
+    const child = current[part];
+    const next =
+      child === null || typeof child !== "object" || Array.isArray(child)
+        ? {}
+        : { ...(child as Record<string, unknown>) };
+    current[part] = next;
+    current = next;
+  }
+  current[last] = written;
 }
 
 function deleteFieldPath(value: Record<string, unknown>, path: string): void {

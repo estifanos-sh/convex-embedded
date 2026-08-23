@@ -1,4 +1,7 @@
+import { crdtWasm } from "./wasm.js";
+
 export const storageProject = {
+  plugins: [crdtWasm()],
   test: {
     environment: "node",
     fileParallelism: false,

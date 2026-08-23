@@ -9,6 +9,17 @@ type BrowserTab = "one" | "two";
  * scale and runtime benches, which keep their own throw-on-invalid readers.
  */
 export const benchDefaults = {
+  causal: {
+    backlogDepths: [0, 100, 500],
+    budgetMs: 1_800_000,
+    hardLimitMs: 5_000,
+    operations: 20,
+    rounds: 5,
+    seedBatch: 25,
+    targetMs: 800,
+    timeoutMs: 90_000,
+    writers: [2, 6],
+  },
   browser: {
     iterations: 10,
     warmups: 3,
@@ -85,6 +96,23 @@ export function browserBench() {
     remoteIterations: readNumber("EMBEDDED_BROWSER_REMOTE_ITERATIONS", defaults.remoteIterations),
     remoteWarmups: readNumber("EMBEDDED_BROWSER_REMOTE_WARMUPS", defaults.remoteWarmups),
     remoteTimeoutMs: readNumber("EMBEDDED_BROWSER_REMOTE_TIMEOUT_MS", defaults.remoteTimeoutMs),
+  };
+}
+
+/** Resolve the causal CRDT benchmark knobs from the environment over the shared defaults. */
+export function causalBench() {
+  const defaults = benchDefaults.causal;
+  return {
+    backlogDepths: readList("EMBEDDED_CAUSAL_BENCH_DEPTHS", defaults.backlogDepths),
+    budgetMs: readNumber("EMBEDDED_CAUSAL_BENCH_BUDGET_MS", defaults.budgetMs),
+    hardLimitMs: readNumber("EMBEDDED_CAUSAL_BENCH_HARD_LIMIT_MS", defaults.hardLimitMs),
+    operations: readNumber("EMBEDDED_CAUSAL_BENCH_OPERATIONS", defaults.operations),
+    out: readValue("EMBEDDED_CAUSAL_BENCH_OUT"),
+    rounds: readNumber("EMBEDDED_CAUSAL_BENCH_ROUNDS", defaults.rounds),
+    seedBatch: readNumber("EMBEDDED_CAUSAL_BENCH_SEED_BATCH", defaults.seedBatch),
+    targetMs: readNumber("EMBEDDED_CAUSAL_BENCH_TARGET_MS", defaults.targetMs),
+    timeoutMs: readNumber("EMBEDDED_CAUSAL_BENCH_TIMEOUT_MS", defaults.timeoutMs),
+    writers: readList("EMBEDDED_CAUSAL_BENCH_WRITERS", defaults.writers),
   };
 }
 

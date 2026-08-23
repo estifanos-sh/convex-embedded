@@ -74,9 +74,11 @@ and returns the stored document value for the app wrapper to apply.
 
 `remove` never removes the active revision. It is bounded because a revision can
 refer to CRDT state. Call it with a positive `numItems` and repeat until it
-returns `{ isDone: true }`. It is idempotent: after completion, `get` returns
-`null`, `list` omits the revision, and another `remove` returns
-`{ deleted: 0, isDone: true }`.
+returns `{ isDone: true }`. A partially completed removal already hides the
+revision: from the first page onward `get` returns `null` and `list` omits it,
+so no revision is ever readable once any of its bytes have been released. Keep
+calling `remove` with the same identity until `{ isDone: true }`; it is
+idempotent, and a call with nothing left returns `{ deleted: 0, isDone: true }`.
 
 ## Compose cleanup with Convex scheduling
 
