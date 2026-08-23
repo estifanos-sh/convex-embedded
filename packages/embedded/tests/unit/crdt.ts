@@ -78,7 +78,8 @@ import {
 } from "../../src/component/rev";
 import schema from "../../src/component/schema";
 import { embeddedComponentModules } from "../../src/component/local";
-import { commit, materialize } from "../../src/component/protocol";
+import { causalRead, commit, materialize } from "../../src/component/protocol";
+import { commitTsPlaceholder } from "../../src/runtime/pending";
 import { bytesHash } from "../../src/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
 
@@ -1355,9 +1356,13 @@ function commitRequest(crdt: CommitEffect[], witnesses: unknown[] = []) {
   };
 }
 
+// `db.vars.commitTs` is the real unresolved placeholder a Convex mutation hands a handler, not a
+// number: a fixture that substitutes a number hides every misuse that stringifies it.
 function commitContext() {
   const store = database({});
-  return { db: { ...store.db, vars: { commitTs: 7 }, replace: async () => undefined } };
+  return {
+    db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
+  };
 }
 
 describe("CRDT verifier artifacts", () => {
@@ -1422,6 +1427,87 @@ describe("CRDT verifier artifacts", () => {
       ]),
     });
     expect(wasm.instantiated).toEqual(["verify"]);
+  });
+
+  test("advances the append cursor for an effect whose ID sorts below the prior one", async () => {
+    const ctx = commitContext();
+    const append = async (effectId: string, replay: string, peerId: string, intent: unknown) =>
+      await handler<{ crdt: Array<{ effectId: string; cursor: string }> }>(commit)(ctx, {
+        request: {
+          ...commitRequest([
+            await commitEffect({ effectId, field: "body", kind: "text", peerId, intent }),
+          ]),
+          replayId: replay,
+          fingerprint: `fingerprint:${replay}`,
+          logicalFingerprint: `logical:${replay}`,
+          settlement: {
+            mutationId: `mutation:${replay}`,
+            inserts: [],
+            schedules: [],
+            uploads: [],
+            revisions: [],
+            outcome: "applied",
+            result: null,
+          },
+        },
+      });
+    const seeded = await append("effect:b", "replay:1", SEED_PEER, {
+      op: "initialize",
+      value: "",
+    });
+    const spliced = await append("effect:a", "replay:2", "42", {
+      op: "splice",
+      index: 0,
+      delete: 0,
+      insert: "x",
+    });
+
+    expect(seeded.crdt[0]!.cursor < spliced.crdt[0]!.cursor).toBe(true);
+    await expect(
+      handler(causalRead)(ctx, {
+        table: "documents",
+        rowId: "documents:1",
+        field: "body",
+        epoch: 0,
+        cursor: seeded.crdt[0]!.cursor,
+      }),
+    ).resolves.toMatchObject({ effects: [{ effectId: "effect:a" }], isDone: true });
+  });
+
+  test("orders two effects appended to one field by a single commit", async () => {
+    const ctx = commitContext();
+    const settled = await handler<{ crdt: Array<{ effectId: string; cursor: string }> }>(commit)(
+      ctx,
+      {
+        request: commitRequest([
+          await commitEffect({
+            effectId: "effect:z",
+            field: "body",
+            kind: "text",
+            peerId: SEED_PEER,
+            intent: { op: "initialize", value: "" },
+          }),
+          await commitEffect({
+            effectId: "effect:y",
+            field: "body",
+            kind: "text",
+            peerId: "42",
+            intent: { op: "splice", index: 0, delete: 0, insert: "x" },
+          }),
+        ]),
+      },
+    );
+
+    expect(settled.crdt[0]!.cursor < settled.crdt[1]!.cursor).toBe(true);
+    await expect(
+      handler(causalRead)(ctx, {
+        table: "documents",
+        rowId: "documents:1",
+        field: "body",
+        epoch: 0,
+        cursor: settled.crdt[0]!.cursor,
+      }),
+    ).resolves.toMatchObject({ effects: [{ effectId: "effect:y" }], isDone: true });
   });
 
   test("rejects more CRDT witnesses than one Convex argument array can carry", async () => {
