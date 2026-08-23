@@ -152,6 +152,7 @@ export interface DeleteIn {
  */
 export type CrdtOp =
   | { table: string; id: string; field: string; kind: "count.add"; delta: number }
+  | { table: string; id: string; field: string; kind: "loro.apply"; update: ArrayBuffer }
   | { table: string; id: string; field: string; kind: "set.add"; value: unknown }
   | { table: string; id: string; field: string; kind: "set.delete"; value: unknown }
   | {
@@ -202,10 +203,15 @@ export interface LocalFieldDelete {
   field: string;
 }
 
-export interface CrdtRestore extends CrdtSnapshot {
-  table: string;
-  id: string;
-}
+export type CrdtRestore =
+  | ({ table: string; id: string } & CrdtRevisionSnapshot)
+  | {
+      table: string;
+      id: string;
+      field: string;
+      kind: "text" | "count" | "loro" | "set";
+      clear: true;
+    };
 
 /**
  * Source metadata for a storage commit.
@@ -312,18 +318,29 @@ export interface CommitResult {
   commitSeq: number;
   /** Decimal-safe int64 returned only when this transaction allocated `db.vars.commitTs`. */
   commitTs?: bigint;
-  /** CRDT-field edits this commit produced; `update` is base64 Loro bytes carried on the one push. */
+  /** Immutable CRDT effects this commit produced. Payload is base64 causal Loro bytes. */
   crdtOps?: CommitCrdtWireOp[];
 }
 
 /** A committed CRDT-field edit in wire shape — the client carries these on `embedded:push`. */
 export interface CommitCrdtWireOp {
+  effectId: string;
+  peerId: string;
   table: string;
-  id: string;
+  rowId: string;
   field: string;
-  kind: "text" | "count" | "set";
-  update: string;
+  kind: "text" | "count" | "loro" | "set";
+  payload: string;
+  hash: string;
+  intent: CrdtWireIntent;
 }
+
+export type CrdtWireIntent =
+  | { op: "splice"; index: number; delete: number; insert: string; seed?: unknown }
+  | { op: "add"; delta: number; seed?: unknown }
+  | { op: "add" | "delete"; value: unknown; seed?: unknown }
+  | { op: "apply"; updateHash: string }
+  | { op: "initialize"; value: unknown };
 
 /**
  * Indexed bound expression for storage pushdown.
@@ -587,9 +604,30 @@ export interface DocSurface {
    */
   version: { read(table: string, id: string): Promise<number | undefined> };
   crdt: {
-    read(table: string, id: string, field: string): Promise<number | undefined>;
-    snapshot: {
-      read(table: string, id: string, ops?: CrdtOp[]): Promise<CrdtSnapshot[]>;
+    manifest: {
+      read(table: string, rowId: string, field: string): Promise<CrdtManifest | undefined>;
+    };
+    checkpoint: {
+      read(
+        table: string,
+        rowId: string,
+        field: string,
+        epoch: number,
+      ): Promise<CrdtCheckpoint | undefined>;
+    };
+    effect: {
+      read(
+        table: string,
+        rowId: string,
+        field: string,
+        effectId: string,
+      ): Promise<CrdtEffect | undefined>;
+      page: {
+        read(request: CrdtEffectPageRead): Promise<CrdtEffectPage>;
+      };
+    };
+    materialize: {
+      read(table: string, rowId: string, ops?: CrdtOp[]): Promise<CrdtRevisionSnapshot[]>;
     };
   };
   /** One page of documents. */
@@ -603,13 +641,74 @@ export interface DocSurface {
   base?: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }
 
-export interface CrdtSnapshot {
+/** A retained revision after-image. It never describes active CRDT state. */
+export interface CrdtRevisionSnapshot {
   field: string;
-  kind: "text" | "count" | "set";
-  headSeq: number;
-  projectionHash: string;
+  kind: "text" | "count" | "loro" | "set";
   bytes: ArrayBuffer;
   hash: string;
+}
+
+export interface CrdtManifest {
+  table: string;
+  rowId: string;
+  field: string;
+  kind: "text" | "count" | "loro" | "set";
+  epoch: number;
+  version: number;
+  frontier: Uint8Array;
+  acceptedFrontier: Uint8Array;
+  acceptedCursor?: string;
+  checkpoint?: { hash: string; throughCursor?: string };
+}
+
+export interface CrdtCheckpoint {
+  table: string;
+  rowId: string;
+  field: string;
+  kind: "text" | "count" | "loro" | "set";
+  epoch: number;
+  hash: string;
+  throughCursor?: string;
+  createdTime: number;
+  bytes: Uint8Array;
+}
+
+export interface CrdtEffect {
+  effectId: string;
+  peerId?: string;
+  table: string;
+  rowId: string;
+  field: string;
+  kind: "text" | "count" | "loro" | "set";
+  epoch: number;
+  hash: string;
+  intent?: CrdtWireIntent;
+  status: "pending" | "applied" | "rejected";
+  cursor?: string;
+  createdTime: number;
+  bytes: Uint8Array;
+}
+
+export interface CrdtEffectCursor {
+  createdTime: number;
+  effectId: string;
+  cursor: string;
+}
+
+export interface CrdtEffectPageRead {
+  table: string;
+  rowId: string;
+  field: string;
+  epoch: number;
+  cursor?: CrdtEffectCursor;
+  limit: number;
+}
+
+export interface CrdtEffectPage {
+  entries: CrdtEffect[];
+  cursor?: CrdtEffectCursor;
+  isDone: boolean;
 }
 
 /**
@@ -889,7 +988,6 @@ export interface RemoteTick {
 
 /** Work that must reach zero before remote replication is converged. @internal */
 export interface RemotePending {
-  checkpoints: number;
   inflight: number;
   mutations: number;
   scope: number;

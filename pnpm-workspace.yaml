@@ -15,7 +15,7 @@ catalog:
   vitest: npm:@voidzero-dev/vite-plus-test@0.1.24
   vite-plus: 0.1.24
   playwright: ^1.56.0
-  convex: ^1.43.0
+  convex: ^1.45.0
   unplugin: ^2.3.10
   "@napi-rs/cli": ^3.7.0
   "@emnapi/core": 1.11.0
@@ -43,6 +43,7 @@ catalog:
   react-test-renderer: 19.1.0
   "@types/react-test-renderer": 19.1.0
   fallow: 3.14.0
+  loro-crdt: 1.13.1
 overrides:
   vite: "catalog:"
   vitest: "catalog:"
@@ -65,3 +66,5 @@ allowBuilds:
   # esbuild is a transitive dep of `convex` (its CLI bundler); we build with tsdown and never run
   # esbuild, so don't build its native binary.
   esbuild: false
+minimumReleaseAgeExclude:
+  - convex@1.45.0

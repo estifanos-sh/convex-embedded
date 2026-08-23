@@ -13,4 +13,4 @@ export const embeddedGeneratedIdentity = {
 } as const;
 export const embeddedManifest = {} as const;
 
-export const local = defineLocal(schema);
+export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);

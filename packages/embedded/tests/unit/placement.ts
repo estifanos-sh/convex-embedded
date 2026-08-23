@@ -19,6 +19,7 @@ import { e } from "../../src/values";
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
+    body: e.text(),
     expanded: e.local(v.boolean()),
     secret: e.remote(v.string()),
     title: v.string(),
@@ -30,6 +31,24 @@ const schema = defineEmbeddedSchema({
 });
 
 describe("embedded schema placement", () => {
+  test("carries structural Loro projection metadata into the storage contract", () => {
+    const structural = defineEmbeddedSchema({
+      docs: replicatedTable({ body: e.loro(v.object({ blocks: v.array(v.any()) })) }),
+    });
+    expect(analyzeEmbeddedSchema(structural).storeSchema.tables[0]?.crdtFields).toEqual([
+      {
+        field: "body",
+        kind: "loro",
+        projection: {
+          type: "object",
+          value: {
+            blocks: { fieldType: { type: "array", value: { type: "any" } }, optional: false },
+          },
+        },
+      },
+    ]);
+  });
+
   test("exports only server tables and fields to Convex", () => {
     const exported = JSON.parse((schema as unknown as { export(): string }).export()) as {
       tables: { tableName: string; documentType: { value: Record<string, unknown> } }[];
@@ -46,6 +65,7 @@ describe("embedded schema placement", () => {
       replicatedTables: ["documents"],
       fields: {
         documents: {
+          crdt: ["body"],
           local: ["expanded"],
           remote: ["secret"],
           replicated: ["title"],
@@ -90,10 +110,15 @@ describe("embedded schema placement", () => {
     type DeviceIndexes = DeviceDataModel<typeof schema>["documents"]["indexes"];
 
     expectTypeOf<ServerDocument["secret"]>().toEqualTypeOf<string>();
+    expectTypeOf<keyof ServerDocument>().not.toEqualTypeOf<"body">();
     expectTypeOf<keyof ServerDocument>().not.toEqualTypeOf<"expanded">();
+    expectTypeOf<keyof WireDocument>().not.toEqualTypeOf<"body">();
     expectTypeOf<keyof WireDocument>().not.toEqualTypeOf<"secret">();
+    expectTypeOf<DeviceDocument["body"]>().toEqualTypeOf<string>();
     expectTypeOf<DeviceDocument["expanded"]>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<ServerDataDocument["secret"]>().toEqualTypeOf<string>();
+    expectTypeOf<keyof ServerDataDocument>().not.toEqualTypeOf<"body">();
+    expectTypeOf<ReplicatedDataDocument["body"]>().toEqualTypeOf<string>();
     expectTypeOf<keyof ReplicatedDataDocument>().not.toEqualTypeOf<"secret">();
     expectTypeOf<DeviceDataDocument["expanded"]>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<keyof ReplicatedIndexes>().toEqualTypeOf<
@@ -104,6 +129,7 @@ describe("embedded schema placement", () => {
     const deviceWithoutOverlay: DeviceDocument = {
       _creationTime: 1,
       _id: "documents:1" as GenericId<"documents">,
+      body: "",
       title: "hello",
     };
     expect(deviceWithoutOverlay.expanded).toBeUndefined();
@@ -120,12 +146,22 @@ describe("embedded schema placement", () => {
     type WireDocument = WireModel<typeof optionalSchema>["docs"];
 
     expectTypeOf<ServerDocument["secret"]>().toEqualTypeOf<string | undefined>();
-    expectTypeOf<WireDocument["title"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<keyof ServerDocument>().not.toEqualTypeOf<"title">();
+    expectTypeOf<keyof WireDocument>().not.toEqualTypeOf<"title">();
     expect(analyzeEmbeddedSchema(optionalSchema).placements.fields.docs).toEqual({
+      crdt: ["title"],
       local: [],
       remote: ["secret"],
-      replicated: ["title"],
+      replicated: [],
     });
+  });
+
+  test("rejects indexes over collaborative values", () => {
+    expect(() =>
+      defineEmbeddedSchema({
+        docs: replicatedTable({ body: e.text() }).index("by_body", ["body"]),
+      }),
+    ).toThrow("index an explicit derived field instead");
   });
 
   test("includes placement metadata in the local schema identity", () => {

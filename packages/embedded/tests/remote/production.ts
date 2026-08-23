@@ -1,4 +1,4 @@
-import { ConvexClient, ConvexHttpClient } from "convex/browser";
+import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference, type FunctionArgs, type FunctionReturnType } from "convex/server";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,14 +16,6 @@ import { fixtureAdminKey, fixtureRemoteUrl } from "../testkit/remote";
 import * as documents from "../fixture/convex/documents";
 
 const remoteUrl = fixtureRemoteUrl();
-const requestCheckpoint = makeFunctionReference<
-  "mutation",
-  { rowId: string; field: string },
-  { checkpointId: string; state: "requested" | "ready" }
->("crdt:checkpoint");
-const readCrdtField = makeFunctionReference<"query", { rowId: string; field: string }, any>(
-  "crdt:field",
-);
 const readAuthorizedDocument = makeFunctionReference<"query", { id: string }, Document | null>(
   "auth:read",
 );
@@ -215,25 +207,6 @@ describe("v5 production pull contract", () => {
       url: remoteUrl,
     });
     const stop = embedded.watchQuery(api.documents.read, { prefix }).onUpdate(() => undefined);
-    const reactive = new ConvexClient(remoteUrl);
-    let reactiveBody: PullResult["crdt"][number] | undefined;
-    const stopReactive = reactive.onUpdate(
-      api.embedded.pull,
-      {
-        request: {
-          kind: "live",
-          functionName: "documents:read",
-          args: { prefix },
-          runtime,
-        },
-      },
-      (result) => {
-        if (!("crdt" in result)) return;
-        reactiveBody = result.crdt.find(
-          (field) => field.field === "body" && field.rowId === document._id,
-        );
-      },
-    );
     try {
       let deadline = getTimerTime() + 15_000;
       let local = (await embedded.query(api.documents.read, { slug: prefix }))[0];
@@ -261,7 +234,7 @@ describe("v5 production pull contract", () => {
         runtime,
       });
       const firstBody = first.crdt.find(
-        (field) => field.field === "body" && field.rowId === document._id,
+        (field: any) => field.field === "body" && field.rowId === document._id,
       );
       expect(firstBody?.payload).toBeUndefined();
       expect(firstBody?.checkpoint).toBeDefined();
@@ -285,55 +258,29 @@ describe("v5 production pull contract", () => {
         runtime,
       });
       const beforeRequestBody = beforeRequest.crdt.find(
-        (field) => field.field === "body" && field.rowId === document._id,
+        (field: any) => field.field === "body" && field.rowId === document._id,
       );
-      expect(beforeRequestBody?.checkpoint.seq).toBe(firstBody.headSeq);
-      expect(beforeRequestBody?.payload?.seq).toBe(firstBody.headSeq + 1);
+      expect(beforeRequestBody?.checkpoint?.hash).toBe(firstBody.checkpoint?.hash);
+      expect(beforeRequestBody?.latestCursor).not.toBe(firstBody.latestCursor);
 
-      const requested = await hosted.mutation(requestCheckpoint, {
+      await hosted.action(api.crdt.compact, {
         rowId: document._id,
         field: "body",
-      });
-      expect(requested.state).toBe("requested");
-      await waitUntil(
-        async () => reactiveBody,
-        (field) => field?.checkpointRequest?.checkpointId === requested.checkpointId,
-        "official Convex component transition",
-      );
-      const requestedPage = await pull(hosted, {
-        functionName: "documents:read",
-        args: { prefix },
-        runtime,
-      });
-      const requestedBody = requestedPage.crdt.find(
-        (field) => field.field === "body" && field.rowId === document._id,
-      );
-      expect(requestedBody?.checkpointRequest).toMatchObject({
-        checkpointId: requested.checkpointId,
-        throughSeq: beforeRequestBody?.headSeq,
       });
 
       deadline = getTimerTime() + 15_000;
-      let checkpointField = await hosted.query(readCrdtField, {
+      let compactedField = await hosted.query(api.crdt.get, {
         rowId: document._id,
         field: "body",
       });
-      while (
-        (checkpointField?.checkpoint?.id !== requested.checkpointId ||
-          checkpointField.checkpoint.state !== "ready") &&
-        getTimerTime() < deadline
-      ) {
+      while (compactedField?.compaction?.state === "pending" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        checkpointField = await hosted.query(readCrdtField, {
+        compactedField = await hosted.query(api.crdt.get, {
           rowId: document._id,
           field: "body",
         });
       }
-      expect(checkpointField?.checkpoint).toMatchObject({
-        id: requested.checkpointId,
-        state: "ready",
-        throughSeq: beforeRequestBody?.headSeq,
-      });
+      expect(compactedField?.compaction).toMatchObject({ state: "complete" });
 
       const checkpointed = await pull(hosted, {
         functionName: "documents:read",
@@ -341,10 +288,9 @@ describe("v5 production pull contract", () => {
         runtime,
       });
       const checkpointedBody = checkpointed.crdt.find(
-        (field) => field.field === "body" && field.rowId === document._id,
+        (field: any) => field.field === "body" && field.rowId === document._id,
       );
-      expect(checkpointedBody?.checkpoint.seq).toBe(beforeRequestBody?.headSeq);
-      expect(checkpointedBody?.payload).toBeUndefined();
+      expect(checkpointedBody?.checkpoint?.throughCursor).toBe(beforeRequestBody?.latestCursor);
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -364,14 +310,12 @@ describe("v5 production pull contract", () => {
         runtime,
       });
       const afterCheckpointBody = afterCheckpoint.crdt.find(
-        (field) => field.field === "body" && field.rowId === document._id,
+        (field: any) => field.field === "body" && field.rowId === document._id,
       );
-      expect(afterCheckpointBody?.checkpoint.seq).toBe(beforeRequestBody?.headSeq);
-      expect(afterCheckpointBody?.payload?.seq).toBe((beforeRequestBody?.headSeq ?? 0) + 1);
+      expect(afterCheckpointBody?.checkpoint?.throughCursor).toBe(beforeRequestBody?.latestCursor);
+      expect(afterCheckpointBody?.latestCursor).not.toBe(beforeRequestBody?.latestCursor);
     } finally {
       stop();
-      stopReactive();
-      await reactive.close();
       await embedded.close();
       await hosted.mutation(api.documents.del, { id: document._id });
       await rm(directory, { recursive: true, force: true });
@@ -418,14 +362,15 @@ describe("v5 production pull contract", () => {
         "large checkpoint hosted replay",
       );
       const field = await waitUntil(
-        () => hosted.query(readCrdtField, { rowId: document._id, field: "body" }),
+        () => hosted.query(api.crdt.get, { rowId: document._id, field: "body" }),
         (value) =>
-          value?.checkpoint?.state === "ready" &&
-          typeof value.checkpoint.bytes === "number" &&
-          value.checkpoint.bytes > BLOB_CHUNK_BYTES,
+          value?.compaction?.state === "complete" && value.compaction.bytes > BLOB_CHUNK_BYTES,
         "multi-chunk checkpoint",
       );
-      expect(field.checkpoint.bytes).toBeGreaterThan(BLOB_CHUNK_BYTES);
+      if (field?.compaction?.state !== "complete") {
+        throw new Error("Large checkpoint compaction did not complete.");
+      }
+      expect(field.compaction.bytes).toBeGreaterThan(BLOB_CHUNK_BYTES);
 
       second = new ConvexEmbeddedClient({
         modules: { documents },

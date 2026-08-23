@@ -153,7 +153,7 @@ function emptyRuntimeSnapshot(): RunnerDevtoolsSnapshot {
     scheduler: { jobs: [] },
     schema: [],
     storage: {
-      crdtHeads: [],
+      crdtFields: [],
       dirtyHeads: [],
       files: [],
       idMappings: [],

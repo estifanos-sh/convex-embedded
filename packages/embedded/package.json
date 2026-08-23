@@ -174,7 +174,7 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
-    "build:ts": "vp pack",
+    "build:ts": "node scripts/compactor.ts && vp pack",
     "prepack": "vp run build",
     "mobile": "node scripts/mobile.ts",
     "mobile:android": "node scripts/mobile.ts android",
@@ -187,6 +187,7 @@
     "test:node": "node scripts/node/smoke.ts",
     "test:stress:node": "node scripts/node/stress.ts",
     "wasm": "node scripts/wasm.ts",
+    "wasm:compactor": "node scripts/compactor.ts",
     "style": "node scripts/style.ts",
     "dev": "vp pack --watch",
     "test": "vp pack && vp test run --config vite/tests.ts --project unit --project storage --project server --project surface && vp test run --config vite/tests.ts --project runtime --maxWorkers=1",
@@ -208,6 +209,7 @@
     "bench:browser:scale:matrix": "node scripts/bench.ts --browser-scale-matrix",
     "bench:browser:scale:stress": "node scripts/bench.ts --browser-scale-stress",
     "bench:browser:scale:stress:manual": "node scripts/bench.ts --browser-scale-stress --manual",
+    "bench:blocks": "node --env-file=../../.env.local scripts/blocks.ts",
     "bench:memory": "node scripts/bench.ts --layer memory",
     "bench:native": "node scripts/bench.ts --layer native",
     "bench:metal:reconnect": "node scripts/bench.ts --metal-reconnect-volume",
@@ -229,6 +231,7 @@
   "dependencies": {
     "@napi-rs/wasm-runtime": "catalog:",
     "convex-helpers": "catalog:",
+    "loro-crdt": "catalog:",
     "unplugin": "catalog:"
   },
   "devDependencies": {

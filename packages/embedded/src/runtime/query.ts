@@ -79,8 +79,7 @@ export type BaseVersion =
       crdt: Array<{
         field: string;
         epoch: number;
-        headSeq: number;
-        projectionHash: string;
+        cursor?: string;
       }>;
     }
   | {

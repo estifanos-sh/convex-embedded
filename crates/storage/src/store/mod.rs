@@ -5,7 +5,9 @@ use std::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs::OpenOptions, path::Path};
 
+use loro::{ExportMode, LoroDoc};
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use turso_core::Value;
 
@@ -56,6 +58,7 @@ const ORIGIN_DISPOSITION_CODEC: i64 = 1;
 const DURABLE_STORE_EPOCH: i64 = sql::DURABLE_STORE_EPOCH;
 const REMOTE_SEED_MIN_BATCH: usize = 64;
 const REMOTE_SEED_PARAMETER_BUDGET: usize = 900;
+const REPOSITORY_HYDRATE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 fn remote_cursor_key_encode(subscription: &str) -> String {
     format!("{REMOTE_CURSOR_PREFIX}{subscription}")
@@ -77,12 +80,64 @@ struct ProjectionRemoteIdMapping {
     stale_document_ids: FxHashSet<String>,
 }
 
+struct InitialCrdtValue {
+    table: String,
+    row_id: String,
+    field: String,
+    kind: crate::types::CrdtFieldKind,
+    value: serde_json::Value,
+}
+
 #[derive(Default)]
 struct QueuePolicyCursor {
     origin: OriginCursor,
     /// Next derived association within `origin` to write. `None` means the origin itself is fully
     /// processed and the following page starts after it.
     association_offset: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CandidateCrdtCursor {
+    table: String,
+    row_id: String,
+    field: String,
+    epoch: i64,
+    effect_id: String,
+}
+
+fn candidate_crdt_checkpoint_cursor(
+    checkpoint: &crate::types::CrdtCheckpoint,
+) -> CandidateCrdtCursor {
+    CandidateCrdtCursor {
+        table: checkpoint.table.clone(),
+        row_id: checkpoint.row_id.clone(),
+        field: checkpoint.field.clone(),
+        epoch: checkpoint.epoch,
+        effect_id: String::new(),
+    }
+}
+
+fn candidate_crdt_manifest_cursor(
+    manifest: &crate::types::CrdtFieldManifest,
+) -> CandidateCrdtCursor {
+    CandidateCrdtCursor {
+        table: manifest.table.clone(),
+        row_id: manifest.row_id.clone(),
+        field: manifest.field.clone(),
+        epoch: -1,
+        effect_id: String::new(),
+    }
+}
+
+fn candidate_crdt_effect_cursor(effect: &crate::types::CrdtEffectRecord) -> CandidateCrdtCursor {
+    CandidateCrdtCursor {
+        table: effect.table.clone(),
+        row_id: effect.row_id.clone(),
+        field: effect.field.clone(),
+        epoch: effect.epoch,
+        effect_id: effect.effect_id.clone(),
+    }
 }
 
 const QUEUE_POLICY_PAGE_SIZE: usize = 256;
@@ -221,6 +276,7 @@ pub struct EmbeddedStore {
     peer_id: Mutex<Option<u64>>,
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
+    hydrated_field_cache: Mutex<crate::crdt::HydratedFieldCache<LoroDoc>>,
 }
 
 struct MutableKey(Mutex<String>);
@@ -244,6 +300,10 @@ impl EmbeddedStore {
         Self::open_with_identity_key(path, "")
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "opening validates one ordered durable-baseline handshake before exposing the store"
+    )]
     pub fn open_with_identity_key(path: &str, identity_key: &str) -> Result<Self, StorageError> {
         let path_key = lock_key(path);
         let operation_lock = path_lock(path);
@@ -342,6 +402,10 @@ impl EmbeddedStore {
             peer_id: Mutex::new(None),
             absent_mutations: Mutex::new(FxHashMap::default()),
             remote_state_cache: Mutex::new(FxHashMap::default()),
+            hydrated_field_cache: Mutex::new(crate::crdt::HydratedFieldCache::new(
+                128,
+                8 * 1024 * 1024,
+            )),
         })
     }
 
@@ -1770,6 +1834,17 @@ impl EmbeddedStore {
         source_generation: i64,
         candidate_generation: i64,
     ) -> Result<MigrationStep, StorageError> {
+        if self
+            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
+            .as_deref()
+            != Some(b"origins")
+            && self
+                .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
+                .as_deref()
+                != Some(b"complete")
+        {
+            return self.candidate_crdt_copy_step_unlocked(source_generation, candidate_generation);
+        }
         if self.candidate_origin_copy_complete_unlocked()? {
             return Ok(MigrationStep {
                 done: true,
@@ -1826,6 +1901,281 @@ impl EmbeddedStore {
             done: false,
             records: page.len(),
         })
+    }
+
+    fn candidate_crdt_copy_step_unlocked(
+        &self,
+        source_generation: i64,
+        candidate_generation: i64,
+    ) -> Result<MigrationStep, StorageError> {
+        let phase = self
+            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
+            .unwrap_or_else(|| b"pending".to_vec());
+        let phase = std::str::from_utf8(&phase).map_err(|error| {
+            StorageError::IncompatibleStore(format!(
+                "candidate CRDT copy state is invalid: {error}"
+            ))
+        })?;
+        let phase = match phase {
+            "pending" => "checkpoints",
+            "checkpoints" | "manifests" | "effects" => phase,
+            other => {
+                return Err(StorageError::IncompatibleStore(format!(
+                    "candidate CRDT copy state is invalid: {other}"
+                )));
+            }
+        };
+        let cursor = self.candidate_crdt_copy_cursor_read_unlocked()?;
+        let source = self.driver.generation();
+        if source != source_generation {
+            return Err(StorageError::Unsatisfiable(
+                "candidate CRDT copy must read the active source generation".to_owned(),
+            ));
+        }
+        match phase {
+            "checkpoints" => {
+                let page = self.candidate_crdt_checkpoints_read_unlocked(&cursor)?;
+                if page.is_empty() {
+                    return self.candidate_crdt_copy_phase_advance_unlocked("manifests");
+                }
+                let next = candidate_crdt_checkpoint_cursor(page.last().expect("non-empty page"));
+                self.driver.generation_write(candidate_generation);
+                let written = self.transaction_unlocked(|| {
+                    for checkpoint in &page {
+                        self.crdt_checkpoint_write_unlocked(checkpoint)?;
+                    }
+                    self.candidate_crdt_copy_cursor_write_unlocked(&next, "checkpoints")
+                });
+                self.driver.generation_write(source_generation);
+                written?;
+                Ok(MigrationStep {
+                    done: false,
+                    records: page.len(),
+                })
+            }
+            "manifests" => {
+                let page = self.candidate_crdt_manifests_read_unlocked(&cursor)?;
+                if page.is_empty() {
+                    return self.candidate_crdt_copy_phase_advance_unlocked("effects");
+                }
+                let next = candidate_crdt_manifest_cursor(page.last().expect("non-empty page"));
+                self.driver.generation_write(candidate_generation);
+                let written = self.transaction_unlocked(|| {
+                    for manifest in &page {
+                        self.crdt_manifest_write_unlocked(manifest)?;
+                    }
+                    self.candidate_crdt_copy_cursor_write_unlocked(&next, "manifests")
+                });
+                self.driver.generation_write(source_generation);
+                written?;
+                Ok(MigrationStep {
+                    done: false,
+                    records: page.len(),
+                })
+            }
+            "effects" => {
+                let page = self.candidate_crdt_effects_read_unlocked(&cursor)?;
+                if page.is_empty() {
+                    return self.candidate_crdt_copy_phase_advance_unlocked("origins");
+                }
+                let next = candidate_crdt_effect_cursor(page.last().expect("non-empty page"));
+                self.driver.generation_write(candidate_generation);
+                let written = self.transaction_unlocked(|| {
+                    for effect in &page {
+                        self.crdt_effect_append_unlocked(effect)?;
+                    }
+                    self.candidate_crdt_copy_cursor_write_unlocked(&next, "effects")
+                });
+                self.driver.generation_write(source_generation);
+                written?;
+                Ok(MigrationStep {
+                    done: false,
+                    records: page.len(),
+                })
+            }
+            _ => unreachable!("candidate CRDT copy phase was validated"),
+        }
+    }
+
+    fn candidate_crdt_copy_phase_advance_unlocked(
+        &self,
+        phase: &str,
+    ) -> Result<MigrationStep, StorageError> {
+        self.transaction_unlocked(|| {
+            self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
+            self.driver.execute(
+                sql::DELETE_BOOTSTRAP,
+                vec![text_value(sql::CANDIDATE_COPY_CURSOR_KEY.to_owned())],
+            )
+        })?;
+        Ok(MigrationStep {
+            done: false,
+            records: 0,
+        })
+    }
+
+    fn candidate_crdt_copy_cursor_read_unlocked(
+        &self,
+    ) -> Result<CandidateCrdtCursor, StorageError> {
+        self.bootstrap_read_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY)?
+            .map(|bytes| {
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "candidate CRDT copy cursor is invalid: {error}"
+                    ))
+                })
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    fn candidate_crdt_copy_cursor_write_unlocked(
+        &self,
+        cursor: &CandidateCrdtCursor,
+        phase: &str,
+    ) -> Result<(), StorageError> {
+        let bytes = serde_json::to_vec(cursor)
+            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
+        self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY, &bytes)
+    }
+
+    fn candidate_crdt_checkpoints_read_unlocked(
+        &self,
+        cursor: &CandidateCrdtCursor,
+    ) -> Result<Vec<crate::types::CrdtCheckpoint>, StorageError> {
+        let mut page = Vec::with_capacity(256);
+        self.driver.run_rows(
+            sql::read_crdt_checkpoints_after(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(cursor.table.clone()),
+                text_value(cursor.table.clone()),
+                text_value(cursor.row_id.clone()),
+                text_value(cursor.row_id.clone()),
+                text_value(cursor.field.clone()),
+                text_value(cursor.field.clone()),
+                Value::from_i64(cursor.epoch),
+                Value::from_i64(256),
+            ],
+            |row| {
+                page.push(crate::types::CrdtCheckpoint {
+                    table: text_at(row, 0)?,
+                    row_id: text_at(row, 1)?,
+                    field: text_at(row, 2)?,
+                    epoch: int_at(row, 3)?,
+                    kind: crate::types::CrdtFieldKind::parse_wire(&text_at(row, 4)?)
+                        .ok_or_else(|| json_decode("CRDT checkpoint kind"))?,
+                    hash: text_at(row, 5)?,
+                    through_cursor: optional_text_at(row, 6)?,
+                    bytes: blob_at(row, 7)?,
+                    created_time: int_at(row, 8)?,
+                });
+                Ok(())
+            },
+        )?;
+        page.iter().try_for_each(validate_crdt_checkpoint)?;
+        Ok(page)
+    }
+
+    fn candidate_crdt_manifests_read_unlocked(
+        &self,
+        cursor: &CandidateCrdtCursor,
+    ) -> Result<Vec<crate::types::CrdtFieldManifest>, StorageError> {
+        let mut page = Vec::with_capacity(256);
+        self.driver.run_rows(
+            sql::read_crdt_manifests_after(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(cursor.table.clone()),
+                text_value(cursor.table.clone()),
+                text_value(cursor.row_id.clone()),
+                text_value(cursor.row_id.clone()),
+                text_value(cursor.field.clone()),
+                Value::from_i64(256),
+            ],
+            |row| {
+                let hash = optional_text_at(row, 9)?;
+                let through_cursor = optional_text_at(row, 10)?;
+                let checkpoint = match (hash, through_cursor) {
+                    (Some(hash), through_cursor) => Some(crate::types::CrdtCheckpointRef {
+                        hash,
+                        through_cursor,
+                    }),
+                    (None, None) => None,
+                    (None, Some(_)) => return Err(json_decode("CRDT manifest checkpoint hash")),
+                };
+                page.push(crate::types::CrdtFieldManifest {
+                    table: text_at(row, 0)?,
+                    row_id: text_at(row, 1)?,
+                    field: text_at(row, 2)?,
+                    kind: crate::types::CrdtFieldKind::parse_wire(&text_at(row, 3)?)
+                        .ok_or_else(|| json_decode("CRDT manifest kind"))?,
+                    epoch: int_at(row, 4)?,
+                    version: int_at(row, 5)?,
+                    frontier: blob_at(row, 6)?,
+                    accepted_frontier: blob_at(row, 7)?,
+                    accepted_cursor: optional_text_at(row, 8)?,
+                    checkpoint,
+                });
+                Ok(())
+            },
+        )?;
+        page.iter().try_for_each(validate_crdt_manifest)?;
+        Ok(page)
+    }
+
+    fn candidate_crdt_effects_read_unlocked(
+        &self,
+        cursor: &CandidateCrdtCursor,
+    ) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
+        let mut page = Vec::with_capacity(256);
+        self.driver.run_rows(
+            sql::read_crdt_effects_after_global(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(cursor.table.clone()),
+                text_value(cursor.table.clone()),
+                text_value(cursor.row_id.clone()),
+                text_value(cursor.row_id.clone()),
+                text_value(cursor.field.clone()),
+                text_value(cursor.field.clone()),
+                Value::from_i64(cursor.epoch),
+                Value::from_i64(cursor.epoch),
+                text_value(cursor.effect_id.clone()),
+                Value::from_i64(256),
+            ],
+            |row| {
+                page.push(crate::types::CrdtEffectRecord {
+                    table: text_at(row, 0)?,
+                    row_id: text_at(row, 1)?,
+                    field: text_at(row, 2)?,
+                    epoch: int_at(row, 3)?,
+                    effect_id: text_at(row, 4)?,
+                    peer_id: optional_text_at(row, 5)?,
+                    kind: crate::types::CrdtFieldKind::parse_wire(&text_at(row, 6)?)
+                        .ok_or_else(|| json_decode("CRDT effect kind"))?,
+                    hash: text_at(row, 7)?,
+                    intent: optional_text_at(row, 8)?
+                        .map(|intent| {
+                            serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
+                                expected: "CRDT effect intent JSON",
+                                index: 8,
+                                got: error.to_string(),
+                            })
+                        })
+                        .transpose()?,
+                    status: crate::types::CrdtEffectStatus::parse_wire(&text_at(row, 9)?)
+                        .ok_or_else(|| json_decode("CRDT effect status"))?,
+                    append_cursor: optional_text_at(row, 10)?,
+                    payload: blob_at(row, 11)?,
+                    created_time: int_at(row, 12)?,
+                });
+                Ok(())
+            },
+        )?;
+        page.iter().try_for_each(validate_crdt_effect)?;
+        Ok(page)
     }
 
     fn candidate_origin_copy_complete_unlocked(&self) -> Result<bool, StorageError> {
@@ -3201,36 +3551,13 @@ impl EmbeddedStore {
             OriginKind::Blob => self.materialize_blob_unlocked(record, value),
             OriginKind::Revision => self.materialize_revision_unlocked(record, value),
             OriginKind::CrdtEffect => {
-                let kind = crate::types::CrdtFieldKind::parse_wire(json_str(value, "kind")?)
-                    .ok_or_else(|| json_decode("CRDT kind"))?;
-                let table_name = json_str(value, "table")?;
-                let field = json_str(value, "field")?;
-                let table = lock(&self.tables).get(table_name).cloned();
-                let Some(table) = table else {
-                    return Ok(());
-                };
-                if table.def.placement != TablePlacement::Replicated
-                    || !table
-                        .def
-                        .crdt_fields
-                        .iter()
-                        .any(|candidate| candidate.field == field && candidate.kind == kind)
-                {
-                    return Ok(());
+                if value.get("payload").is_some() {
+                    return Err(StorageError::IncompatibleStore(
+                        "legacy CRDT snapshot-origin payload requires one-way repository migration"
+                            .to_owned(),
+                    ));
                 }
-                let state_hash = decode_base64_field(value, "stateHash")?;
-                let state_bytes = self
-                    .origin_payload_read_unlocked(&state_hash)?
-                    .ok_or_else(|| json_decode("CRDT state payload"))?;
-                let state = decode_crdt_field_state(&state_bytes)?;
-                self.write_crdt_field_state_unlocked(
-                    table_name,
-                    json_str(value, "id")?,
-                    field,
-                    kind,
-                    &state,
-                    json_i64(value, "commitSeq")?,
-                )
+                Ok(())
             }
             OriginKind::IdMapping => {
                 let convex_id = json_optional_str(value, "convexId")?.map(str::to_owned);
@@ -4454,8 +4781,9 @@ impl EmbeddedStore {
                 sql::clear_blobs(),
                 sql::clear_revs(),
                 sql::clear_dirty_heads(),
-                sql::clear_crdt_ops(),
-                sql::clear_crdt_field(),
+                sql::clear_crdt_manifest(),
+                sql::clear_crdt_effects(),
+                sql::clear_crdt_checkpoint(),
                 sql::clear_local_fields(),
                 sql::clear_projections(),
                 sql::clear_peers(),
@@ -4498,6 +4826,21 @@ impl EmbeddedStore {
         self.doc_read_unlocked(table, id)
     }
 
+    /// Test-only inspection of an ordinary row before the CRDT read boundary materializes it.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn doc_data_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        let table = self.runtime(table)?;
+        self.driver.run_row(
+            &table.read_sql,
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(id.to_owned()),
+            ],
+            |row| text_at(row, 2),
+        )
+    }
+
     fn doc_read_unlocked(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         let table = self.runtime(table)?;
         debug_assert!(is_valid_ident(&table.def.name));
@@ -4505,11 +4848,15 @@ impl EmbeddedStore {
             text_value(self.identity_key.clone()),
             text_value(id.to_owned()),
         ];
-        self.driver.run_row(&table.read_sql, params, |row| {
+        let stored = self.driver.run_row(&table.read_sql, params, |row| {
             let mut text = String::new();
             append_doc(&mut text, row)?;
             Ok(text)
-        })
+        })?;
+        stored
+            .as_deref()
+            .map(|row| self.materialize_crdt_row_unlocked(&table.def, id, row))
+            .transpose()
     }
 
     /// The adoption version of one row (the point-read counterpart of the page
@@ -4558,6 +4905,10 @@ impl EmbeddedStore {
         Ok(Some(n.unwrap_or(0)))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the bounded SQL scan and its cursor/result assembly share one transaction boundary"
+    )]
     fn read_page(&self, spec: &ReadSpec, projection: Projection) -> Result<Page, StorageError> {
         let table = self.def(&spec.table)?;
         let page_size = spec.page_size.unwrap_or(DEFAULT_READ_PAGE);
@@ -4593,7 +4944,7 @@ impl EmbeddedStore {
 
         let mut count = 0usize;
         let mut last_keys: Option<Vec<ColValue>> = None;
-        let mut docs = String::from("[");
+        let mut docs = Vec::new();
         let mut ids = String::from("[");
         let mut cts = String::from("[");
         let mut page_local_ids: Vec<String> = Vec::new();
@@ -4612,11 +4963,11 @@ impl EmbeddedStore {
                 if count < page_size {
                     match projection {
                         Projection::Docs => {
-                            if count > 0 {
-                                docs.push(',');
-                            }
-                            page_local_ids.push(text_ref_at(row, 0)?.to_owned());
-                            append_doc(&mut docs, row)?;
+                            let id = text_ref_at(row, 0)?.to_owned();
+                            let mut stored = String::new();
+                            append_doc(&mut stored, row)?;
+                            page_local_ids.push(id.clone());
+                            docs.push((id, stored));
                         }
                         Projection::Keys => {
                             if count > 0 {
@@ -4635,8 +4986,15 @@ impl EmbeddedStore {
 
         let text = match projection {
             Projection::Docs => {
-                docs.push(']');
-                docs
+                let mut text = String::from("[");
+                for (index, (id, stored)) in docs.iter().enumerate() {
+                    if index > 0 {
+                        text.push(',');
+                    }
+                    text.push_str(&self.materialize_crdt_row_unlocked(&table, id, stored)?);
+                }
+                text.push(']');
+                text
             }
             Projection::Keys => {
                 ids.push(']');
@@ -5077,6 +5435,11 @@ impl EmbeddedStore {
         } else {
             FxHashMap::default()
         };
+        let initial_crdt = if options.is_local() {
+            self.initial_crdt_values_unlocked(batch)?
+        } else {
+            Vec::new()
+        };
 
         if batch.deletes.is_empty() && batch.doc_writes.len() == 1 {
             let doc_write = &batch.doc_writes[0];
@@ -5190,50 +5553,103 @@ impl EmbeddedStore {
                     restore.row.table, restore.field
                 )));
             }
-            if restore.bytes.is_empty() {
-                self.driver.execute(
-                    sql::delete_crdt_field(),
-                    vec![
-                        text_value(self.identity_key.clone()),
-                        text_value(restore.row.table.clone()),
-                        text_value(restore.row.document_id.clone()),
-                        text_value(restore.field.clone()),
-                    ],
+            if restore.clear {
+                self.crdt_manifest_delete_unlocked(
+                    &restore.row.table,
+                    &restore.row.document_id,
+                    &restore.field,
                 )?;
+                lock(&self.hydrated_field_cache).clear();
                 continue;
             }
+            let bytes = restore.bytes.as_deref().ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT restore is missing checkpoint bytes".to_owned())
+            })?;
+            let hash = restore.hash.as_deref().ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT restore is missing checkpoint hash".to_owned())
+            })?;
             let mut hasher = Sha256::new();
-            hasher.update(&restore.bytes);
-            if hex(&hasher.finalize()) != restore.hash {
+            hasher.update(bytes);
+            if hex(&hasher.finalize()) != hash {
                 return Err(StorageError::Unsatisfiable(
                     "CRDT restore checkpoint hash mismatch".to_owned(),
                 ));
             }
-            let state = crate::crdt::crdt_field_restore(
-                &restore.bytes,
-                restore.head_seq,
-                restore.projection_hash.clone(),
-            )?;
-            self.write_crdt_field_state_unlocked(
+            let doc = LoroDoc::new();
+            doc.import(bytes)
+                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+            doc.commit();
+            let existing = self.crdt_manifest_read_unlocked(
                 &restore.row.table,
                 &restore.row.document_id,
                 &restore.field,
-                restore.kind,
-                &state,
-                result.commit_seq,
             )?;
+            let epoch = existing.as_ref().map_or_else(
+                || Ok(0),
+                |manifest| {
+                    manifest.epoch.checked_add(1).ok_or_else(|| {
+                        StorageError::Unsatisfiable("CRDT restore epoch overflow".to_owned())
+                    })
+                },
+            )?;
+            let version = existing.as_ref().map_or_else(
+                || Ok(1),
+                |manifest| {
+                    manifest.version.checked_add(1).ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "CRDT restore manifest version overflow".to_owned(),
+                        )
+                    })
+                },
+            )?;
+            let checkpoint = crate::types::CrdtCheckpoint {
+                table: restore.row.table.clone(),
+                row_id: restore.row.document_id.clone(),
+                field: restore.field.clone(),
+                kind: restore.kind,
+                epoch,
+                hash: hash.to_owned(),
+                through_cursor: None,
+                bytes: bytes.to_vec(),
+                created_time: result.commit_seq,
+            };
+            self.crdt_checkpoint_write_unlocked(&checkpoint)?;
+            let frontier = doc.state_frontiers().encode();
+            let manifest = crate::types::CrdtFieldManifest {
+                table: restore.row.table.clone(),
+                row_id: restore.row.document_id.clone(),
+                field: restore.field.clone(),
+                kind: restore.kind,
+                epoch,
+                version,
+                frontier: frontier.clone(),
+                accepted_frontier: frontier,
+                accepted_cursor: None,
+                checkpoint: Some(crate::types::CrdtCheckpointRef {
+                    hash: hash.to_owned(),
+                    through_cursor: None,
+                }),
+            };
+            self.crdt_manifest_write_unlocked(&manifest)?;
+            lock(&self.hydrated_field_cache).clear();
         }
         if options.is_local() {
             self.write_dirty_heads_for_batch_unlocked(result.commit_seq, batch)?;
-            self.write_crdt_ops_unlocked(result.commit_seq, &batch.crdt_ops)?;
             if !batch.crdt_ops.is_empty() {
                 let peer_id = self.ensure_peer_id_unlocked(result.commit_seq)?;
-                result.crdt_ops = self.capture_crdt_wire_ops_unlocked(
+                result.crdt_ops =
+                    self.capture_initial_crdt_wire_ops_unlocked(&initial_crdt, result.commit_seq)?;
+                let offset = result.crdt_ops.len();
+                result.crdt_ops.extend(self.capture_crdt_wire_ops_unlocked(
                     batch,
                     peer_id,
                     result.commit_seq,
                     &crdt_seeds,
-                )?;
+                    offset,
+                )?);
+            } else if !initial_crdt.is_empty() {
+                result.crdt_ops =
+                    self.capture_initial_crdt_wire_ops_unlocked(&initial_crdt, result.commit_seq)?;
             }
         }
         for write in &batch.doc_writes {
@@ -5251,36 +5667,25 @@ impl EmbeddedStore {
         }
         if options.is_local() {
             for op in &result.crdt_ops {
-                let state = self
-                    .read_crdt_field_state_unlocked(&op.table, &op.id, &op.field)?
-                    .ok_or_else(|| {
-                        StorageError::Unsatisfiable(
-                            "committed CRDT effect has no materialized field state".to_owned(),
-                        )
-                    })?;
-                let state_hash =
-                    self.origin_payload_write_unlocked(&encode_crdt_field_state(&state))?;
                 self.origin_json_write_unlocked(
                     OriginKind::CrdtEffect,
                     &origin_key(&[
                         result.commit_seq.to_be_bytes().as_slice(),
                         op.table.as_bytes(),
-                        op.id.as_bytes(),
+                        op.row_id.as_bytes(),
                         op.field.as_bytes(),
+                        op.effect_id.as_bytes(),
                     ]),
                     &serde_json::json!({
                         "commitSeq": result.commit_seq,
+                        "effectId": op.effect_id,
                         "table": op.table,
-                        "id": op.id,
+                        "rowId": op.row_id,
                         "field": op.field,
                         "kind": op.kind.as_wire(),
-                        "stateHash": base64::encode(state_hash),
-                        "update": base64::encode(&op.update),
-                        "checkpoint": op.checkpoint.as_ref().map(|checkpoint| serde_json::json!({
-                            "throughSeq": checkpoint.through_seq,
-                            "bytes": base64::encode(&checkpoint.bytes),
-                            "hash": checkpoint.hash,
-                        })),
+                        "peerId": op.peer_id,
+                        "hash": op.hash,
+                        "intent": op.intent,
                     }),
                 )?;
             }
@@ -5387,53 +5792,19 @@ impl EmbeddedStore {
             "commitSeq".to_owned(),
             serde_json::Value::from(result.commit_seq),
         );
-        let effects = object
-            .get_mut("crdt")
-            .and_then(serde_json::Value::as_array_mut)
-            .ok_or_else(|| StorageError::Decode {
+        if !object.get("crdt").is_some_and(serde_json::Value::is_array) {
+            return Err(StorageError::Decode {
                 expected: "push envelope crdt array",
                 index: 0,
                 got: "missing crdt".to_owned(),
-            })?;
-        if effects.len() != result.crdt_ops.len() {
-            return Err(StorageError::Unsatisfiable(format!(
-                "push envelope has {} CRDT effects for {} committed operations",
-                effects.len(),
-                result.crdt_ops.len()
-            )));
+            });
         }
-        for (effect, op) in effects.iter_mut().zip(&result.crdt_ops) {
-            let effect = effect.as_object_mut().ok_or_else(|| StorageError::Decode {
-                expected: "push envelope CRDT effect object",
-                index: 0,
-                got: "non-object effect".to_owned(),
-            })?;
-            let matches = effect.get("table").and_then(serde_json::Value::as_str)
-                == Some(op.table.as_str())
-                && effect.get("rowId").and_then(serde_json::Value::as_str) == Some(op.id.as_str())
-                && effect.get("field").and_then(serde_json::Value::as_str)
-                    == Some(op.field.as_str())
-                && effect.get("kind").and_then(serde_json::Value::as_str)
-                    == Some(op.kind.as_wire());
-            if !matches {
-                return Err(StorageError::Unsatisfiable(
-                    "push envelope CRDT effects do not match committed operations".to_owned(),
-                ));
-            }
-            effect.insert(
-                "payload".to_owned(),
-                serde_json::json!({ "$bytes": base64::encode(&op.update) }),
-            );
-            if let Some(checkpoint) = &op.checkpoint {
-                effect.insert(
-                    "checkpoint".to_owned(),
-                    serde_json::json!({
-                        "throughSeq": checkpoint.through_seq,
-                        "bytes": { "$bytes": base64::encode(&checkpoint.bytes) },
-                        "hash": checkpoint.hash,
-                    }),
-                );
-            }
+        object.insert(
+            "crdt".to_owned(),
+            crdt_effect_reference_encode(&result.crdt_ops),
+        );
+        for checkpoint in json_array_values_mut(&mut envelope, "revisionCheckpoints")? {
+            self.revision_checkpoint_blob_write_unlocked(mutation_id, checkpoint)?;
         }
         let envelope_json =
             serde_json::to_string(&envelope).map_err(|error| StorageError::Decode {
@@ -5458,18 +5829,56 @@ impl EmbeddedStore {
         )
     }
 
+    /// Move one checkpoint's inline snapshot bytes into local blob storage and leave a `blobKey`
+    /// reference behind, so the durable envelope never carries a second copy of causal bytes.
+    fn revision_checkpoint_blob_write_unlocked(
+        &self,
+        mutation_id: &str,
+        checkpoint: &mut serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let ordinal = checkpoint
+            .get("ordinal")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| json_decode("revision checkpoint ordinal"))?;
+        for snapshot in json_array_values_mut(checkpoint, "snapshots")? {
+            let snapshot = snapshot
+                .as_object_mut()
+                .ok_or_else(|| json_decode("revision checkpoint snapshot"))?;
+            let field = json_map_str(snapshot, "field", "revision checkpoint field")?;
+            let hash = json_map_str(snapshot, "hash", "revision checkpoint hash")?;
+            let bytes = json_bytes(snapshot.get("bytes"), "revision checkpoint bytes")?;
+            if hex(&Sha256::digest(&bytes)) != hash {
+                return Err(StorageError::Unsatisfiable(
+                    "revision checkpoint hash does not match its bytes".to_owned(),
+                ));
+            }
+            let blob_key = format!("revision-checkpoint/{mutation_id}/{ordinal}/{field}/{hash}");
+            self.driver.execute(
+                sql::write_blob(),
+                vec![
+                    text_value(self.identity_key.clone()),
+                    text_value(blob_key.clone()),
+                    Value::Blob(bytes),
+                ],
+            )?;
+            snapshot.remove("bytes");
+            snapshot.insert("blobKey".to_owned(), serde_json::Value::String(blob_key));
+        }
+        Ok(())
+    }
+
     fn doc_write_unlocked(
         &self,
         doc_write: &DocWrite,
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
-        validate_replicated_doc_data(&table.def, &doc_write.data)?;
+        let data = durable_doc_data(&table.def, &doc_write.data)?;
         if data_only {
             self.driver.execute(
                 &table.update_data_sql,
                 [
-                    text_value(doc_write.data.clone()),
+                    text_value(data),
                     text_value(self.identity_key.clone()),
                     text_value(doc_write.id.clone()),
                 ],
@@ -5486,7 +5895,7 @@ impl EmbeddedStore {
         params.push(text_value(doc_write.id.clone()));
         params.push(text_value(self.identity_key.clone()));
         params.push(Value::from_f64(doc_write.creation_time));
-        params.push(text_value(doc_write.data.clone()));
+        params.push(text_value(data));
         if cols_are_in_table_order(doc_write, table) {
             for (_, value) in &doc_write.cols {
                 params.push(Value::Blob(value.encode_key()));
@@ -5516,12 +5925,12 @@ impl EmbeddedStore {
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
-        validate_replicated_doc_data(&table.def, data)?;
+        let data = durable_doc_data(&table.def, data)?;
         if data_only {
             self.driver.execute(
                 &table.update_data_sql,
                 [
-                    text_value(data.to_owned()),
+                    text_value(data),
                     text_value(self.identity_key.clone()),
                     text_value(id.to_owned()),
                 ],
@@ -5544,7 +5953,7 @@ impl EmbeddedStore {
         params.push(text_value(id.to_owned()));
         params.push(text_value(self.identity_key.clone()));
         params.push(Value::from_f64(creation_time));
-        params.push(text_value(data.to_owned()));
+        params.push(text_value(data));
         for value in encoded_cols {
             params.push(Value::Blob(value.clone()));
         }
@@ -5789,6 +6198,36 @@ impl EmbeddedStore {
                 text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END.to_owned()),
             ],
             |row| {
+                envelopes.push(self.hydrate_push_envelope_unlocked(&text_at(row, 1)?)?);
+                Ok(if envelopes.len() == num_items {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            },
+        )?;
+        Ok(envelopes)
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    #[doc(hidden)]
+    pub fn remote_push_envelope_raw_read(
+        &self,
+        num_items: usize,
+    ) -> Result<Vec<String>, StorageError> {
+        if num_items == 0 {
+            return Ok(Vec::new());
+        }
+        let _guard = lock(&self.operation_lock);
+        let mut envelopes = Vec::with_capacity(num_items);
+        self.driver.run_rows_until(
+            sql::read_remote_push_envelopes(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX.to_owned()),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END.to_owned()),
+            ],
+            |row| {
                 envelopes.push(text_at(row, 1)?);
                 Ok(if envelopes.len() == num_items {
                     ControlFlow::Break(())
@@ -5798,6 +6237,128 @@ impl EmbeddedStore {
             },
         )?;
         Ok(envelopes)
+    }
+
+    /// Rebuild a queued envelope into the transient, byte-carrying form the push request needs.
+    /// The durable row keeps references only; the resolved bytes never go back to storage.
+    fn hydrate_push_envelope_unlocked(&self, envelope_json: &str) -> Result<String, StorageError> {
+        let mut envelope =
+            serde_json::from_str::<serde_json::Value>(envelope_json).map_err(|error| {
+                StorageError::Decode {
+                    expected: "queued push envelope JSON",
+                    index: 0,
+                    got: error.to_string(),
+                }
+            })?;
+        for effect in json_array_values_mut(&mut envelope, "crdt")? {
+            let effect = effect.as_object_mut().ok_or_else(|| StorageError::Decode {
+                expected: "queued push CRDT effect",
+                index: 0,
+                got: "non-object effect".to_owned(),
+            })?;
+            let payload = self.crdt_effect_payload_read_unlocked(effect)?;
+            effect.insert(
+                "payload".to_owned(),
+                serde_json::json!({ "$bytes": base64::encode(payload) }),
+            );
+        }
+        for checkpoint in json_array_values_mut(&mut envelope, "revisionCheckpoints")? {
+            for snapshot in json_array_values_mut(checkpoint, "snapshots")? {
+                let snapshot = snapshot
+                    .as_object_mut()
+                    .ok_or_else(|| json_decode("queued revision checkpoint snapshot"))?;
+                let bytes = self.revision_checkpoint_blob_read_unlocked(snapshot)?;
+                snapshot.insert(
+                    "bytes".to_owned(),
+                    serde_json::json!({ "$bytes": base64::encode(bytes) }),
+                );
+                snapshot.remove("blobKey");
+            }
+        }
+        serde_json::to_string(&envelope).map_err(|error| StorageError::Decode {
+            expected: "hydrated push envelope JSON",
+            index: 0,
+            got: error.to_string(),
+        })
+    }
+
+    /// Resolve one queued CRDT reference back to the causal bytes owned by the effect repository,
+    /// rejecting any reference whose metadata disagrees with that repository entry.
+    fn crdt_effect_payload_read_unlocked(
+        &self,
+        effect: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Vec<u8>, StorageError> {
+        if effect.contains_key("payload") {
+            return Err(StorageError::Unsatisfiable(
+                "queued push CRDT effect retained causal bytes".to_owned(),
+            ));
+        }
+        let table = json_map_str(effect, "table", "table")?;
+        let row_id = json_map_str(effect, "rowId", "rowId")?;
+        let field = json_map_str(effect, "field", "field")?;
+        let effect_id = json_map_str(effect, "effectId", "effectId")?;
+        let hash = json_map_str(effect, "hash", "hash")?;
+        let peer_id = json_map_str(effect, "peerId", "peerId")?;
+        let kind = crate::types::CrdtFieldKind::parse_wire(json_map_str(effect, "kind", "kind")?)
+            .ok_or_else(|| json_decode("kind"))?;
+        let intent = effect.get("intent").ok_or_else(|| json_decode("intent"))?;
+        let record = self
+            .crdt_effect_read_unlocked(table, row_id, field, effect_id)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable(format!(
+                    "queued CRDT effect id is absent from the effect repository: {table}.{field}:{row_id}"
+                ))
+            })?;
+        if !matches!(
+            record.status,
+            crate::types::CrdtEffectStatus::Pending | crate::types::CrdtEffectStatus::Applied
+        ) || record.table != table
+            || record.row_id != row_id
+            || record.field != field
+            || record.kind != kind
+            || record.hash != hash
+            || record.peer_id.as_deref() != Some(peer_id)
+            || record.intent.as_ref() != Some(intent)
+        {
+            return Err(StorageError::Unsatisfiable(format!(
+                "queued CRDT effect reference does not match its causal entry: {table}.{field}:{row_id}"
+            )));
+        }
+        Ok(record.payload)
+    }
+
+    /// Read one staged revision-checkpoint snapshot back out of local blob storage, rejecting a
+    /// queued snapshot that kept its bytes and a blob that no longer matches its reference hash.
+    fn revision_checkpoint_blob_read_unlocked(
+        &self,
+        snapshot: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Vec<u8>, StorageError> {
+        if snapshot.contains_key("bytes") {
+            return Err(StorageError::Unsatisfiable(
+                "queued revision checkpoint retained snapshot bytes".to_owned(),
+            ));
+        }
+        let blob_key = json_map_str(snapshot, "blobKey", "queued revision checkpoint blobKey")?;
+        let expected_hash = json_map_str(snapshot, "hash", "queued revision checkpoint hash")?;
+        let bytes = self
+            .driver
+            .run_row(
+                sql::read_blob(),
+                vec![
+                    text_value(self.identity_key.clone()),
+                    text_value(blob_key.to_owned()),
+                ],
+                |row| blob_at(row, 0),
+            )?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("queued revision checkpoint blob is absent".to_owned())
+            })?;
+        if hex(&Sha256::digest(&bytes)) != expected_hash {
+            return Err(StorageError::Unsatisfiable(
+                "queued revision checkpoint blob hash does not match its reference".to_owned(),
+            ));
+        }
+        Ok(bytes)
     }
 
     /// Atomically rotate only the hosted replay-attempt id for an exact queued mutation.
@@ -5955,6 +6516,7 @@ impl EmbeddedStore {
         match written {
             Ok(result) => match self.driver.execute(sql::COMMIT, Vec::new()) {
                 Ok(()) => {
+                    lock(&self.hydrated_field_cache).clear();
                     self.observe_commit_results(&result.projection.committed);
                     let projections = match &settlement.outcome {
                         RemoteSettlementOutcome::Applied { projections, .. }
@@ -6119,6 +6681,7 @@ impl EmbeddedStore {
             reroots.extend(reroot);
             committed.extend(commit);
         }
+        self.crdt_reject_envelope_unlocked(&settlement.mutation_id, settlement.now_ms)?;
         let authoritative =
             self.remote_settle_applied_unlocked(projections, settlement.expected_commit_seq)?;
         for reroot in &mut reroots {
@@ -6142,6 +6705,7 @@ impl EmbeddedStore {
         Ok(AuthoritativeApplyResult { committed, reroots })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn remote_push_complete_unlocked(
         &self,
         op_id: &str,
@@ -6149,46 +6713,69 @@ impl EmbeddedStore {
         now_ms: i64,
         commit_seq: i64,
     ) -> Result<(), StorageError> {
+        let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
+        let revision_blob_keys = self
+            .driver
+            .run_row(
+                sql::read_remote_cursor(),
+                vec![
+                    text_value(self.identity_key.clone()),
+                    text_value(push_watermark.clone()),
+                ],
+                |row| optional_text_at(row, 0),
+            )?
+            .flatten()
+            .map(|json| revision_checkpoint_blob_keys(&json))
+            .transpose()?;
         for write in crdt {
-            let mut state = self
-                .read_crdt_field_state_unlocked(&write.table, &write.id, &write.field)?
+            let mut manifest = self
+                .crdt_manifest_read_unlocked(&write.table, &write.id, &write.field)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(format!(
                         "settled CRDT field is missing: {}.{}:{}",
                         write.table, write.field, write.id
                     ))
                 })?;
-            if state.server_seq > write.head_seq {
-                continue;
+            if manifest.kind != write.kind {
+                return Err(StorageError::Unsatisfiable(
+                    "settled CRDT effect changed its field kind".to_owned(),
+                ));
             }
-            if state.server_seq == write.head_seq
-                && state.server_projection_hash != write.projection_hash
-            {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "settled CRDT head changed at sequence {}",
-                    write.head_seq
-                )));
-            }
-            if state.server_seq == write.head_seq {
-                continue;
-            }
-            crate::crdt::crdt_field_settle(
-                &mut state,
-                write.kind,
-                &write.payload,
-                write.head_seq,
-                &write.projection_hash,
-            )?;
-            self.write_crdt_field_state_unlocked(
+            self.crdt_remote_effect_write_unlocked(
                 &write.table,
                 &write.id,
                 &write.field,
                 write.kind,
-                &state,
+                manifest.epoch,
+                &crate::types::RemoteCrdtEffect {
+                    effect_id: write.effect_id.clone(),
+                    cursor: write.cursor.clone(),
+                    payload: write.payload.clone(),
+                    hash: write.hash.clone(),
+                },
                 now_ms,
             )?;
+            if manifest
+                .accepted_cursor
+                .as_deref()
+                .is_none_or(|cursor| cursor < write.cursor.as_str())
+            {
+                manifest.accepted_cursor = Some(write.cursor.clone());
+            }
+            manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+            })?;
+            let (accepted, _) = self.crdt_repository_hydrate_accepted_unlocked(&manifest)?;
+            let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+            manifest.accepted_frontier = accepted.state_frontiers().encode();
+            manifest.frontier = hydrated.state_frontiers().encode();
+            self.crdt_manifest_write_unlocked(&manifest)?;
+            lock(&self.hydrated_field_cache).insert(
+                crdt_hydrated_field_key(&manifest),
+                hydrated,
+                bytes,
+            );
         }
-        let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         let replay_id = self
             .driver
             .run_row(
@@ -6234,6 +6821,12 @@ impl EmbeddedStore {
                 text_value(push_watermark),
             ],
         )?;
+        for blob_key in revision_blob_keys.unwrap_or_default() {
+            self.driver.execute(
+                sql::delete_blob(),
+                vec![text_value(self.identity_key.clone()), text_value(blob_key)],
+            )?;
+        }
         self.origin_delete_unlocked(OriginKind::PushEnvelope, op_id.as_bytes())?;
         self.origin_delete_unlocked(OriginKind::Mutation, op_id.as_bytes())?;
         for write in crdt {
@@ -6244,6 +6837,7 @@ impl EmbeddedStore {
                     write.table.as_bytes(),
                     write.id.as_bytes(),
                     write.field.as_bytes(),
+                    write.effect_id.as_bytes(),
                 ]),
             )?;
         }
@@ -6509,9 +7103,7 @@ impl EmbeddedStore {
         })
     }
 
-    /// Apply a local CRDT intent to one collaborative field (§8-A). Reads the field's stored
-    /// checkpoint+log, applies the intent, re-persists, and returns the Loro update delta the driver
-    /// carries verbatim on the one push (`PushCall.crdt_ops`).
+    /// Apply one local CRDT intent and return its immutable causal bytes.
     pub fn crdt_field_intent_write(
         &self,
         table: &str,
@@ -6523,7 +7115,14 @@ impl EmbeddedStore {
     ) -> Result<Vec<u8>, StorageError> {
         let _guard = lock(&self.operation_lock);
         let peer_id = self.ensure_peer_id_unlocked(now_ms)?;
-        let seed = self.read_plain_field_value_unlocked(table, id, field)?;
+        let seed = if self
+            .crdt_manifest_read_unlocked(table, id, field)?
+            .is_none()
+        {
+            self.read_plain_field_value_unlocked(table, id, field)?
+        } else {
+            None
+        };
         self.crdt_field_intent_write_unlocked(
             table,
             id,
@@ -6534,7 +7133,6 @@ impl EmbeddedStore {
             now_ms,
             seed.as_ref(),
         )
-        .map(|(update, _)| update)
     }
 
     #[allow(
@@ -6551,26 +7149,31 @@ impl EmbeddedStore {
         peer_id: u64,
         now_ms: i64,
         seed: Option<&serde_json::Value>,
-    ) -> Result<(Vec<u8>, Option<crate::types::CrdtCheckpoint>), StorageError> {
-        let prev = self.read_crdt_field_state_unlocked(table, id, field)?;
-        let first_touch = prev.is_none();
-        let seed = if first_touch { seed } else { None };
-        let (state, update) =
-            crate::crdt::crdt_field_intent_write(prev.as_ref(), kind, op, peer_id, seed)?;
-        self.write_crdt_field_state_unlocked(table, id, field, kind, &state, now_ms)?;
-        let checkpoint = if first_touch {
-            let bytes = crate::crdt::crdt_field_snapshot(&state)?;
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            Some(crate::types::CrdtCheckpoint {
-                through_seq: 1,
-                bytes,
-                hash: hex(&hasher.finalize()),
-            })
-        } else {
-            None
+    ) -> Result<Vec<u8>, StorageError> {
+        let intent = (kind != crate::types::CrdtFieldKind::Loro)
+            .then_some(seed)
+            .flatten()
+            .map_or_else(
+                || crate::types::CrdtRepositoryIntentKind::Operation(op.clone()),
+                |seed| crate::types::CrdtRepositoryIntentKind::SeededOperation {
+                    operation: op.clone(),
+                    seed: seed.clone(),
+                },
+            );
+        let request = crate::types::CrdtRepositoryIntent {
+            effect_id: direct_crdt_effect_id(now_ms, table, id, field, &intent)?,
+            peer_id: peer_id.to_string(),
+            table: table.to_owned(),
+            row_id: id.to_owned(),
+            field: field.to_owned(),
+            kind,
+            intent,
+            created_time: now_ms,
         };
-        Ok((update, checkpoint))
+        let (effect, manifest, doc, bytes) =
+            self.transaction_unlocked(|| self.crdt_repository_intent_apply_unlocked(&request))?;
+        lock(&self.hydrated_field_cache).insert(crdt_hydrated_field_key(&manifest), doc, bytes);
+        Ok(effect.payload)
     }
 
     /// Snapshot each first-touch CRDT field's PRE-batch plain value so a seed reflects the value
@@ -6591,7 +7194,7 @@ impl EmbeddedStore {
                 continue;
             }
             if self
-                .read_crdt_field_state_unlocked(&op.row.table, &op.row.document_id, &op.field)?
+                .crdt_manifest_read_unlocked(&op.row.table, &op.row.document_id, &op.field)?
                 .is_some()
             {
                 continue;
@@ -6600,9 +7203,102 @@ impl EmbeddedStore {
                 self.read_plain_field_value_unlocked(&op.row.table, &op.row.document_id, &op.field)?
             {
                 seeds.insert(key, value);
+                continue;
+            }
+            // A row created in this same batch has no PRE-batch durable value; its staged
+            // document carries the only initial value the seed can come from.
+            if let Some(write) = batch
+                .doc_writes
+                .iter()
+                .find(|write| write.table == op.row.table && write.id == op.row.document_id)
+            {
+                let row =
+                    serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
+                        StorageError::Decode {
+                            expected: "CRDT seed document JSON",
+                            index: 0,
+                            got: error.to_string(),
+                        }
+                    })?;
+                if let Some(value) = read_json_path(&row, &op.field) {
+                    seeds.insert(key, value.clone());
+                }
             }
         }
         Ok(seeds)
+    }
+
+    fn initial_crdt_values_unlocked(
+        &self,
+        batch: &WriteBatch,
+    ) -> Result<Vec<InitialCrdtValue>, StorageError> {
+        let mut values = Vec::new();
+        for write in &batch.doc_writes {
+            if !is_fresh_id(&batch.fresh_ids, &write.table, &write.id) {
+                continue;
+            }
+            let row = serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
+                StorageError::Decode {
+                    expected: "fresh document JSON",
+                    index: 0,
+                    got: error.to_string(),
+                }
+            })?;
+            for field in &self.def(&write.table)?.crdt_fields {
+                if batch.crdt_ops.iter().any(|op| {
+                    op.row.table == write.table
+                        && op.row.document_id == write.id
+                        && op.field == field.field
+                }) {
+                    continue;
+                }
+                let Some(value) = read_json_path(&row, &field.field) else {
+                    continue;
+                };
+                values.push(InitialCrdtValue {
+                    table: write.table.clone(),
+                    row_id: write.id.clone(),
+                    field: field.field.clone(),
+                    kind: field.kind,
+                    value: value.clone(),
+                });
+            }
+        }
+        Ok(values)
+    }
+
+    fn capture_initial_crdt_wire_ops_unlocked(
+        &self,
+        values: &[InitialCrdtValue],
+        commit_seq: i64,
+    ) -> Result<Vec<crate::types::CrdtWireOp>, StorageError> {
+        let mut out = Vec::with_capacity(values.len());
+        for (ordinal, value) in values.iter().enumerate() {
+            let intent = crate::types::CrdtRepositoryIntentKind::Initializer {
+                value: value.value.clone(),
+            };
+            let effect = self
+                .crdt_repository_intent_apply_unlocked(&crate::types::CrdtRepositoryIntent {
+                    effect_id: crdt_effect_id_for_intent(
+                        commit_seq,
+                        ordinal,
+                        &value.table,
+                        &value.row_id,
+                        &value.field,
+                        &intent,
+                    )?,
+                    peer_id: crate::crdt::SEED_PEER.to_string(),
+                    table: value.table.clone(),
+                    row_id: value.row_id.clone(),
+                    field: value.field.clone(),
+                    kind: value.kind,
+                    intent,
+                    created_time: commit_seq,
+                })?
+                .0;
+            out.push(crdt_wire_op(effect)?);
+        }
+        Ok(out)
     }
 
     /// Read the row's current plain value for a (possibly nested) field from the durable
@@ -6618,36 +7314,6 @@ impl EmbeddedStore {
         };
         let value = parse_json_row(&row_json)?;
         Ok(read_json_path(&value, field).cloned())
-    }
-
-    /// Merge a remote CRDT update (a pulled `crdt` `RowChange`, §3) into one field, re-persist, and
-    /// return the merged materialized value so the caller writes it into the local replica column.
-    pub fn crdt_field_update_write(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        kind: crate::types::CrdtFieldKind,
-        update: &[u8],
-        now_ms: i64,
-    ) -> Result<serde_json::Value, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.crdt_field_update_write_unlocked(table, id, field, kind, update, now_ms)
-    }
-
-    fn crdt_field_update_write_unlocked(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        kind: crate::types::CrdtFieldKind,
-        update: &[u8],
-        now_ms: i64,
-    ) -> Result<serde_json::Value, StorageError> {
-        let prev = self.read_crdt_field_state_unlocked(table, id, field)?;
-        let state = crate::crdt::crdt_field_update_write(prev.as_ref(), update)?;
-        self.write_crdt_field_state_unlocked(table, id, field, kind, &state, now_ms)?;
-        crate::crdt::crdt_field_value(&state, kind)
     }
 
     /// Resolve a declared CRDT field's kind from the table schema, or `None` when the field is not a
@@ -6672,11 +7338,12 @@ impl EmbeddedStore {
         &self,
         batch: &WriteBatch,
         peer_id: u64,
-        now_ms: i64,
+        commit_seq: i64,
         seeds: &FxHashMap<(String, String, String), serde_json::Value>,
+        ordinal_offset: usize,
     ) -> Result<Vec<crate::types::CrdtWireOp>, StorageError> {
         let mut out = Vec::with_capacity(batch.crdt_ops.len());
-        for op in &batch.crdt_ops {
+        for (ordinal, op) in batch.crdt_ops.iter().enumerate() {
             let table = &op.row.table;
             let id = &op.row.document_id;
             let Some(kind) = self.crdt_kind_unlocked(table, &op.field)? else {
@@ -6685,25 +7352,36 @@ impl EmbeddedStore {
                     op.field
                 )));
             };
-            let seed = seeds.get(&(table.clone(), id.clone(), op.field.clone()));
-            let (update, checkpoint) = self.crdt_field_intent_write_unlocked(
-                table,
-                id,
-                &op.field,
-                kind,
-                &op.operation,
-                peer_id,
-                now_ms,
-                seed,
-            )?;
-            out.push(crate::types::CrdtWireOp {
-                table: table.clone(),
-                id: id.clone(),
-                field: op.field.clone(),
-                kind,
-                update,
-                checkpoint,
-            });
+            let seed = (kind != crate::types::CrdtFieldKind::Loro)
+                .then(|| seeds.get(&(table.clone(), id.clone(), op.field.clone())))
+                .flatten();
+            let intent = seed.map_or_else(
+                || crate::types::CrdtRepositoryIntentKind::Operation(op.operation.clone()),
+                |seed| crate::types::CrdtRepositoryIntentKind::SeededOperation {
+                    operation: op.operation.clone(),
+                    seed: seed.clone(),
+                },
+            );
+            let effect = self
+                .crdt_repository_intent_apply_unlocked(&crate::types::CrdtRepositoryIntent {
+                    effect_id: crdt_effect_id_for_intent(
+                        commit_seq,
+                        ordinal_offset + ordinal,
+                        table,
+                        id,
+                        &op.field,
+                        &intent,
+                    )?,
+                    peer_id: peer_id.to_string(),
+                    table: table.clone(),
+                    row_id: id.clone(),
+                    field: op.field.clone(),
+                    kind,
+                    intent,
+                    created_time: commit_seq,
+                })?
+                .0;
+            out.push(crdt_wire_op(effect)?);
         }
         Ok(out)
     }
@@ -6717,221 +7395,960 @@ impl EmbeddedStore {
         kind: crate::types::CrdtFieldKind,
     ) -> Result<Option<serde_json::Value>, StorageError> {
         let _guard = lock(&self.operation_lock);
-        let Some(state) = self.read_crdt_field_state_unlocked(table, id, field)? else {
-            return Ok(None);
-        };
-        crate::crdt::crdt_field_value(&state, kind).map(Some)
+        self.crdt_repository_value_unlocked(table, id, field, kind)
     }
 
-    pub fn crdt_remote_state(
+    /// Persist byte-free metadata for one causal field repository.
+    pub fn crdt_manifest_write(
         &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        kind: crate::types::CrdtFieldKind,
-    ) -> Result<Option<crate::types::CrdtRemoteState>, StorageError> {
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        let Some(state) = self.read_crdt_field_state_unlocked(table, id, field)? else {
-            return Ok(None);
-        };
-        Ok(Some(crate::types::CrdtRemoteState {
-            epoch: state.server_epoch,
-            head_seq: state.server_seq,
-            projection_hash: state.server_projection_hash.clone(),
-            projection: crate::crdt::crdt_field_value(&state, kind)?,
-        }))
+        self.transaction_unlocked(|| self.crdt_manifest_write_unlocked(manifest))
     }
 
-    pub fn crdt_remote_effect(
+    fn crdt_manifest_write_unlocked(
         &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        kind: crate::types::CrdtFieldKind,
-        prior_payloads: &[Vec<u8>],
-        payload: &[u8],
-    ) -> Result<crate::types::CrdtRemoteEffect, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let state = self
-            .read_crdt_field_state_unlocked(table, id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "queued CRDT effect targets missing field {table}.{field}:{id}"
-                ))
-            })?;
-        crate::crdt::crdt_field_remote_effect(&state, kind, prior_payloads, payload)
-    }
-
-    pub fn crdt_head_read(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-    ) -> Result<Option<i64>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        Ok(self
-            .read_crdt_field_state_unlocked(table, id, field)?
-            .map(|state| state.server_seq))
-    }
-
-    pub fn crdt_read_states(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<crate::types::CrdtReadState>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let definition = self.def(table)?;
-        let mut states = Vec::with_capacity(definition.crdt_fields.len());
-        for field in &definition.crdt_fields {
-            let Some(state) = self.read_crdt_field_state_unlocked(table, id, &field.field)? else {
-                continue;
-            };
-            states.push(crate::types::CrdtReadState {
-                field: field.field.clone(),
-                epoch: state.server_epoch,
-                head_seq: state.server_seq,
-                projection_hash: state.server_projection_hash,
-            });
-        }
-        Ok(states)
-    }
-
-    pub fn crdt_snapshot_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<crate::types::CrdtSnapshot>, StorageError> {
-        self.crdt_snapshot_read_with_ops(table, id, &[])
-    }
-
-    /// Read opaque CRDT snapshots after applying an in-memory prefix of local operations.
-    ///
-    /// The prefix is never stored here. This lets a revision captured inside a mutation refer
-    /// to the exact logical state at that point in the transaction without splitting its commit.
-    pub fn crdt_snapshot_read_with_ops(
-        &self,
-        table: &str,
-        id: &str,
-        ops: &[CrdtOp],
-    ) -> Result<Vec<crate::types::CrdtSnapshot>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let definition = self.def(table)?;
-        let peer_id = if ops.is_empty() {
-            None
-        } else {
-            Some(self.ensure_peer_id_unlocked(wall_ms()? as i64)?)
-        };
-        let mut snapshots = Vec::with_capacity(definition.crdt_fields.len());
-        for field in &definition.crdt_fields {
-            let mut state = self.read_crdt_field_state_unlocked(table, id, &field.field)?;
-            for op in ops.iter().filter(|op| {
-                op.row.table == table && op.row.document_id == id && op.field == field.field
-            }) {
-                let seed = if state.is_none() {
-                    self.read_plain_field_value_unlocked(table, id, &field.field)?
-                } else {
-                    None
-                };
-                let (next, _) = crate::crdt::crdt_field_intent_write(
-                    state.as_ref(),
-                    field.kind,
-                    &op.operation,
-                    peer_id.expect("CRDT preview requires a local peer"),
-                    seed.as_ref(),
-                )?;
-                state = Some(next);
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<(), StorageError> {
+        validate_crdt_manifest(manifest)?;
+        if let Some(existing) =
+            self.crdt_manifest_read_unlocked(&manifest.table, &manifest.row_id, &manifest.field)?
+        {
+            if existing == *manifest {
+                return Ok(());
             }
-            let Some(state) = state else {
-                continue;
-            };
-            let bytes = crate::crdt::crdt_field_snapshot(&state)?;
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            snapshots.push(crate::types::CrdtSnapshot {
-                field: field.field.clone(),
-                kind: field.kind,
-                head_seq: state.server_seq,
-                projection_hash: crate::crdt::crdt_field_projection_hash(&state, field.kind)?,
-                bytes,
-                hash: hex(&hasher.finalize()),
-            });
+            if manifest.version <= existing.version {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT manifest version must advance when its contents change".to_owned(),
+                ));
+            }
         }
-        Ok(snapshots)
-    }
-
-    fn read_crdt_field_state_unlocked(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-    ) -> Result<Option<crate::crdt::CrdtFieldState>, StorageError> {
-        self.driver.run_row(
-            sql::read_crdt_field(),
+        if let Some(reference) = &manifest.checkpoint {
+            let checkpoint = self
+                .crdt_checkpoint_read_unlocked(
+                    &manifest.table,
+                    &manifest.row_id,
+                    &manifest.field,
+                    manifest.epoch,
+                )?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable(
+                        "CRDT manifest references a missing checkpoint".to_owned(),
+                    )
+                })?;
+            if checkpoint.kind != manifest.kind
+                || checkpoint.hash != reference.hash
+                || checkpoint.through_cursor != reference.through_cursor
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT manifest checkpoint reference does not match its epoch and kind"
+                        .to_owned(),
+                ));
+            }
+        }
+        self.driver.execute(
+            sql::write_crdt_manifest(),
             vec![
                 text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(manifest.table.clone()),
+                text_value(manifest.row_id.clone()),
+                text_value(manifest.field.clone()),
+                text_value(manifest.kind.as_wire().to_owned()),
+                Value::from_i64(manifest.epoch),
+                Value::from_i64(manifest.version),
+                Value::Blob(manifest.frontier.clone()),
+                Value::Blob(manifest.accepted_frontier.clone()),
+                manifest
+                    .accepted_cursor
+                    .as_ref()
+                    .map_or(Value::Null, |cursor| text_value(cursor.clone())),
+                manifest
+                    .checkpoint
+                    .as_ref()
+                    .map_or(Value::Null, |reference| text_value(reference.hash.clone())),
+                manifest
+                    .checkpoint
+                    .as_ref()
+                    .map_or(Value::Null, |reference| {
+                        reference
+                            .through_cursor
+                            .as_ref()
+                            .map_or(Value::Null, |cursor| text_value(cursor.clone()))
+                    }),
+                Value::from_i64(wall_ms()? as i64),
             ],
-            |row| decode_crdt_field_state(&blob_at(row, 0)?),
         )
     }
 
-    fn write_crdt_field_state_unlocked(
+    /// Read one causal field manifest without loading its payload bytes.
+    pub fn crdt_manifest_read(
         &self,
         table: &str,
-        id: &str,
+        row_id: &str,
         field: &str,
-        kind: crate::types::CrdtFieldKind,
-        state: &crate::crdt::CrdtFieldState,
-        now_ms: i64,
+    ) -> Result<Option<crate::types::CrdtFieldManifest>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.crdt_manifest_read_unlocked(table, row_id, field)
+    }
+
+    fn crdt_manifest_read_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<Option<crate::types::CrdtFieldManifest>, StorageError> {
+        self.driver.run_row(
+            sql::read_crdt_manifest(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(table.to_owned()),
+                text_value(row_id.to_owned()),
+                text_value(field.to_owned()),
+            ],
+            |row| {
+                let kind = crate::types::CrdtFieldKind::parse_wire(&text_at(row, 0)?)
+                    .ok_or_else(|| json_decode("CRDT manifest kind"))?;
+                let epoch = int_at(row, 1)?;
+                let version = int_at(row, 2)?;
+                let checkpoint_hash = optional_text_at(row, 6)?;
+                let checkpoint_cursor = optional_text_at(row, 7)?;
+                let checkpoint = match (checkpoint_hash, checkpoint_cursor) {
+                    (None, None) => None,
+                    (Some(hash), cursor) => Some(crate::types::CrdtCheckpointRef {
+                        hash,
+                        through_cursor: cursor,
+                    }),
+                    (None, Some(_)) => {
+                        return Err(StorageError::Decode {
+                            expected: "CRDT manifest checkpoint hash",
+                            index: 7,
+                            got: "cursor without hash".to_owned(),
+                        });
+                    }
+                };
+                let manifest = crate::types::CrdtFieldManifest {
+                    table: table.to_owned(),
+                    row_id: row_id.to_owned(),
+                    field: field.to_owned(),
+                    kind,
+                    epoch,
+                    version,
+                    frontier: blob_at(row, 3)?,
+                    accepted_frontier: blob_at(row, 4)?,
+                    accepted_cursor: optional_text_at(row, 5)?,
+                    checkpoint,
+                };
+                validate_crdt_manifest(&manifest)?;
+                Ok(manifest)
+            },
+        )
+    }
+
+    /// Delete one manifest. Its immutable repositories are retained for explicit callers.
+    pub fn crdt_manifest_delete(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| self.crdt_manifest_delete_unlocked(table, row_id, field))
+    }
+
+    fn crdt_manifest_delete_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::write_crdt_field(),
+            sql::delete_crdt_manifest(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
-                text_value(id.to_owned()),
+                text_value(row_id.to_owned()),
                 text_value(field.to_owned()),
-                text_value(kind.as_wire().to_owned()),
-                Value::Blob(encode_crdt_field_state(state)),
-                Value::from_i64(now_ms),
             ],
         )
     }
 
-    fn crdt_reject_row_unlocked(
+    /// Persist one immutable checkpoint payload before a manifest may reference it.
+    pub fn crdt_checkpoint_write(
         &self,
-        table: &str,
-        id: &str,
-        now_ms: i64,
+        checkpoint: &crate::types::CrdtCheckpoint,
     ) -> Result<(), StorageError> {
-        for field in &self.def(table)?.crdt_fields {
-            let Some(state) = self.read_crdt_field_state_unlocked(table, id, &field.field)? else {
-                continue;
-            };
-            if let Some(accepted) = crate::crdt::crdt_field_reject(&state) {
-                self.write_crdt_field_state_unlocked(
-                    table,
-                    id,
-                    &field.field,
-                    field.kind,
-                    &accepted,
-                    now_ms,
-                )?;
-            } else {
-                self.driver.execute(
-                    sql::delete_crdt_field(),
-                    vec![
-                        text_value(self.identity_key.clone()),
-                        text_value(table.to_owned()),
-                        text_value(id.to_owned()),
-                        text_value(field.field.clone()),
-                    ],
-                )?;
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| self.crdt_checkpoint_write_unlocked(checkpoint))
+    }
+
+    fn crdt_checkpoint_write_unlocked(
+        &self,
+        checkpoint: &crate::types::CrdtCheckpoint,
+    ) -> Result<(), StorageError> {
+        validate_crdt_checkpoint(checkpoint)?;
+        if let Some(existing) = self.crdt_checkpoint_read_unlocked(
+            &checkpoint.table,
+            &checkpoint.row_id,
+            &checkpoint.field,
+            checkpoint.epoch,
+        )? {
+            if existing == *checkpoint {
+                return Ok(());
+            }
+            return Err(StorageError::Unsatisfiable(
+                "CRDT checkpoint epoch is immutable once installed".to_owned(),
+            ));
+        }
+        if let Some(manifest) = self.crdt_manifest_read_unlocked(
+            &checkpoint.table,
+            &checkpoint.row_id,
+            &checkpoint.field,
+        )? {
+            if manifest.epoch == checkpoint.epoch {
+                if manifest.kind != checkpoint.kind {
+                    return Err(StorageError::Unsatisfiable(
+                        "CRDT checkpoint kind does not match its manifest epoch".to_owned(),
+                    ));
+                }
+                if let Some(reference) = manifest.checkpoint {
+                    if reference.hash != checkpoint.hash
+                        || reference.through_cursor != checkpoint.through_cursor
+                    {
+                        return Err(StorageError::Unsatisfiable(
+                            "CRDT checkpoint would invalidate its manifest reference".to_owned(),
+                        ));
+                    }
+                }
             }
         }
-        Ok(())
+        self.driver.execute(
+            sql::write_crdt_checkpoint(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(checkpoint.table.clone()),
+                text_value(checkpoint.row_id.clone()),
+                text_value(checkpoint.field.clone()),
+                Value::from_i64(checkpoint.epoch),
+                text_value(checkpoint.kind.as_wire().to_owned()),
+                text_value(checkpoint.hash.clone()),
+                checkpoint
+                    .through_cursor
+                    .as_ref()
+                    .map_or(Value::Null, |cursor| text_value(cursor.clone())),
+                Value::Blob(checkpoint.bytes.clone()),
+                Value::from_i64(checkpoint.created_time),
+            ],
+        )
+    }
+
+    /// Read one checkpoint payload by its manifest epoch.
+    pub fn crdt_checkpoint_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+    ) -> Result<Option<crate::types::CrdtCheckpoint>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.crdt_checkpoint_read_unlocked(table, row_id, field, epoch)
+    }
+
+    fn crdt_checkpoint_read_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+    ) -> Result<Option<crate::types::CrdtCheckpoint>, StorageError> {
+        if epoch < 0 {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT checkpoint epoch cannot be negative".to_owned(),
+            ));
+        }
+        self.driver.run_row(
+            sql::read_crdt_checkpoint(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(table.to_owned()),
+                text_value(row_id.to_owned()),
+                text_value(field.to_owned()),
+                Value::from_i64(epoch),
+            ],
+            |row| {
+                let checkpoint = crate::types::CrdtCheckpoint {
+                    table: table.to_owned(),
+                    row_id: row_id.to_owned(),
+                    field: field.to_owned(),
+                    kind: crate::types::CrdtFieldKind::parse_wire(&text_at(row, 0)?)
+                        .ok_or_else(|| json_decode("CRDT checkpoint kind"))?,
+                    epoch,
+                    hash: text_at(row, 1)?,
+                    through_cursor: optional_text_at(row, 2)?,
+                    bytes: blob_at(row, 3)?,
+                    created_time: int_at(row, 4)?,
+                };
+                validate_crdt_checkpoint(&checkpoint)?;
+                Ok(checkpoint)
+            },
+        )
+    }
+
+    /// Delete a checkpoint only when no current manifest references that epoch.
+    pub fn crdt_checkpoint_delete(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+    ) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| {
+            if self
+                .crdt_manifest_read_unlocked(table, row_id, field)?
+                .is_some_and(|manifest| manifest.epoch == epoch && manifest.checkpoint.is_some())
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT checkpoint is still referenced by its manifest".to_owned(),
+                ));
+            }
+            self.driver.execute(
+                sql::delete_crdt_checkpoint(),
+                vec![
+                    text_value(self.identity_key.clone()),
+                    text_value(table.to_owned()),
+                    text_value(row_id.to_owned()),
+                    text_value(field.to_owned()),
+                    Value::from_i64(epoch),
+                ],
+            )
+        })
+    }
+
+    /// Append one immutable causal entry to the effect repository.
+    pub fn crdt_effect_append(
+        &self,
+        effect: &crate::types::CrdtEffectRecord,
+    ) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| self.crdt_effect_append_unlocked(effect))
+    }
+
+    fn crdt_effect_append_unlocked(
+        &self,
+        effect: &crate::types::CrdtEffectRecord,
+    ) -> Result<(), StorageError> {
+        validate_crdt_effect(effect)?;
+        let manifest = self
+            .crdt_manifest_read_unlocked(&effect.table, &effect.row_id, &effect.field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT effect has no field manifest".to_owned())
+            })?;
+        if manifest.kind != effect.kind || manifest.epoch != effect.epoch {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT effect kind or epoch does not match its manifest".to_owned(),
+            ));
+        }
+        let intent = effect
+            .intent
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        self.driver.execute(
+            sql::write_crdt_effect(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(effect.table.clone()),
+                text_value(effect.row_id.clone()),
+                text_value(effect.field.clone()),
+                Value::from_i64(effect.epoch),
+                text_value(effect.effect_id.clone()),
+                effect
+                    .peer_id
+                    .as_ref()
+                    .map_or(Value::Null, |peer_id| text_value(peer_id.clone())),
+                text_value(effect.kind.as_wire().to_owned()),
+                text_value(effect.hash.clone()),
+                intent.map_or(Value::Null, text_value),
+                text_value(effect.status.as_wire().to_owned()),
+                effect
+                    .append_cursor
+                    .as_ref()
+                    .map_or(Value::Null, |cursor| text_value(cursor.clone())),
+                Value::Blob(effect.payload.clone()),
+                Value::from_i64(effect.created_time),
+            ],
+        )
+    }
+
+    fn crdt_effect_read_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        effect_id: &str,
+    ) -> Result<Option<crate::types::CrdtEffectRecord>, StorageError> {
+        let manifest = self
+            .crdt_manifest_read_unlocked(table, row_id, field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT effect read has no field manifest".to_owned())
+            })?;
+        self.driver.run_row(
+            sql::read_crdt_effect_by_id(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(table.to_owned()),
+                text_value(row_id.to_owned()),
+                text_value(field.to_owned()),
+                Value::from_i64(manifest.epoch),
+                text_value(effect_id.to_owned()),
+            ],
+            |row| {
+                let kind = crate::types::CrdtFieldKind::parse_wire(&text_at(row, 2)?)
+                    .ok_or_else(|| json_decode("CRDT effect kind"))?;
+                let status = crate::types::CrdtEffectStatus::parse_wire(&text_at(row, 5)?)
+                    .ok_or_else(|| json_decode("CRDT effect status"))?;
+                let effect = crate::types::CrdtEffectRecord {
+                    effect_id: text_at(row, 0)?,
+                    peer_id: optional_text_at(row, 1)?,
+                    table: table.to_owned(),
+                    row_id: row_id.to_owned(),
+                    field: field.to_owned(),
+                    kind,
+                    epoch: manifest.epoch,
+                    hash: text_at(row, 3)?,
+                    intent: optional_text_at(row, 4)?
+                        .map(|intent| {
+                            serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
+                                expected: "CRDT effect intent JSON",
+                                index: 4,
+                                got: error.to_string(),
+                            })
+                        })
+                        .transpose()?,
+                    status,
+                    append_cursor: optional_text_at(row, 6)?,
+                    payload: blob_at(row, 7)?,
+                    created_time: int_at(row, 8)?,
+                };
+                validate_crdt_effect(&effect)?;
+                if effect.kind != manifest.kind {
+                    return Err(StorageError::Unsatisfiable(
+                        "CRDT effect repository kind does not match its manifest".to_owned(),
+                    ));
+                }
+                Ok(effect)
+            },
+        )
+    }
+
+    pub fn crdt_effect_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        effect_id: &str,
+    ) -> Result<Option<crate::types::CrdtEffectRecord>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.crdt_effect_read_unlocked(table, row_id, field, effect_id)
+    }
+
+    /// Read the immutable causal entries for one field in append order. This bounded repository
+    /// API is intentionally separate from the current field-state implementation during slice 1.
+    pub fn crdt_effect_page_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
+        Ok(self
+            .crdt_effect_page_read_after(table, row_id, field, 0, None, limit)?
+            .entries)
+    }
+
+    /// Read one bounded page of server-appended effects after an append cursor.
+    pub fn crdt_effect_page_read_after(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+        after: Option<&crate::types::CrdtEffectCursor>,
+        limit: usize,
+    ) -> Result<crate::types::CrdtEffectPage, StorageError> {
+        if limit == 0 || limit > READ_CAP {
+            return Err(StorageError::Unsatisfiable(format!(
+                "CRDT effect page size {limit} outside 1..={READ_CAP}"
+            )));
+        }
+        if epoch < 0 {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT effect epoch cannot be negative".to_owned(),
+            ));
+        }
+        let _guard = lock(&self.operation_lock);
+        let manifest = self
+            .crdt_manifest_read_unlocked(table, row_id, field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT effect page has no manifest".to_owned())
+            })?;
+        if manifest.epoch != epoch {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT effect page epoch does not match its manifest".to_owned(),
+            ));
+        }
+        let mut effects = Vec::with_capacity(limit.saturating_add(1));
+        self.driver.run_rows(
+            sql::read_crdt_effects(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(table.to_owned()),
+                text_value(row_id.to_owned()),
+                text_value(field.to_owned()),
+                Value::from_i64(epoch),
+                Value::from_i64(after.map_or(0, |cursor| cursor.created_time)),
+                Value::from_i64(after.map_or(0, |cursor| cursor.created_time)),
+                text_value(after.map_or_else(String::new, |cursor| cursor.effect_id.clone())),
+                Value::from_i64(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)),
+            ],
+            |row| {
+                let kind = crate::types::CrdtFieldKind::parse_wire(&text_at(row, 2)?)
+                    .ok_or_else(|| json_decode("CRDT effect kind"))?;
+                let status = crate::types::CrdtEffectStatus::parse_wire(&text_at(row, 5)?)
+                    .ok_or_else(|| json_decode("CRDT effect status"))?;
+                let intent = optional_text_at(row, 4)?
+                    .map(|intent| {
+                        serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
+                            expected: "CRDT effect intent JSON",
+                            index: 4,
+                            got: error.to_string(),
+                        })
+                    })
+                    .transpose()?;
+                let effect = crate::types::CrdtEffectRecord {
+                    effect_id: text_at(row, 0)?,
+                    peer_id: optional_text_at(row, 1)?,
+                    table: table.to_owned(),
+                    row_id: row_id.to_owned(),
+                    field: field.to_owned(),
+                    kind,
+                    epoch,
+                    payload: blob_at(row, 7)?,
+                    hash: text_at(row, 3)?,
+                    intent,
+                    status,
+                    append_cursor: optional_text_at(row, 6)?,
+                    created_time: int_at(row, 8)?,
+                };
+                validate_crdt_effect(&effect)?;
+                if effect.kind != manifest.kind {
+                    return Err(StorageError::Unsatisfiable(
+                        "CRDT effect repository kind does not match its manifest".to_owned(),
+                    ));
+                }
+                effects.push(effect);
+                Ok(())
+            },
+        )?;
+        let is_done = effects.len() <= limit;
+        if !is_done {
+            effects.pop();
+        }
+        let cursor = (!is_done).then(|| crate::types::CrdtEffectCursor {
+            created_time: effects.last().map_or(0, |effect| effect.created_time),
+            effect_id: effects
+                .last()
+                .map_or_else(String::new, |effect| effect.effect_id.clone()),
+            cursor: effects
+                .last()
+                .and_then(|effect| effect.append_cursor.clone())
+                .unwrap_or_default(),
+        });
+        Ok(crate::types::CrdtEffectPage {
+            entries: effects,
+            cursor,
+            is_done,
+        })
+    }
+
+    /// Export causal fields from their repository state without persisting an active projection.
+    /// Optional operations are applied only to the fork so a revision captured inside a mutation
+    /// observes that mutation's in-flight CRDT writes.
+    pub fn crdt_materialize_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        ops: &[CrdtOp],
+    ) -> Result<Vec<crate::types::CrdtMaterialization>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        let definition = self.def(table)?;
+        let peer_id = (*lock(&self.peer_id))
+            .or(self
+                .read_peer_unlocked()?
+                .map(|bytes| peer_id_from_bytes(&bytes))
+                .transpose()?)
+            .unwrap_or(1);
+        let mut values = Vec::with_capacity(definition.crdt_fields.len());
+        for field in &definition.crdt_fields {
+            let field_ops = ops.iter().filter(|op| {
+                op.row.table == table && op.row.document_id == row_id && op.field == field.field
+            });
+            let manifest = self.crdt_manifest_read_unlocked(table, row_id, &field.field)?;
+            if manifest
+                .as_ref()
+                .is_some_and(|manifest| manifest.kind != field.kind)
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT field kind does not match its manifest".to_owned(),
+                ));
+            }
+            let doc = match manifest.as_ref() {
+                Some(manifest) => {
+                    let cache_key = crdt_hydrated_field_key(manifest);
+                    lock(&self.hydrated_field_cache)
+                        .get_mut(&cache_key)
+                        .map_or_else(
+                            || {
+                                self.crdt_repository_hydrate_unlocked(manifest)
+                                    .map(|(doc, _)| doc)
+                            },
+                            |cached| Ok(cached.fork()),
+                        )?
+                }
+                None => LoroDoc::new(),
+            };
+            let mut wrote = manifest.is_some();
+            for op in field_ops {
+                let intent = if !wrote && field.kind != crate::types::CrdtFieldKind::Loro {
+                    self.read_plain_field_value_unlocked(table, row_id, &field.field)?
+                        .map_or_else(
+                            || {
+                                crate::types::CrdtRepositoryIntentKind::Operation(
+                                    op.operation.clone(),
+                                )
+                            },
+                            |seed| crate::types::CrdtRepositoryIntentKind::SeededOperation {
+                                operation: op.operation.clone(),
+                                seed,
+                            },
+                        )
+                } else {
+                    crate::types::CrdtRepositoryIntentKind::Operation(op.operation.clone())
+                };
+                crate::crdt::apply_repository_intent(&doc, field.kind, peer_id, &intent)?;
+                wrote = true;
+            }
+            if !wrote {
+                continue;
+            }
+            let bytes = doc
+                .export(ExportMode::snapshot())
+                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+            values.push(crate::types::CrdtMaterialization {
+                field: field.field.clone(),
+                kind: field.kind,
+                hash: hex(&Sha256::digest(&bytes)),
+                bytes,
+            });
+        }
+        Ok(values)
+    }
+
+    /// Hydrate one field from its repository-owned checkpoint and effect bytes.
+    pub fn crdt_field_hydrate(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        max_effects: usize,
+        max_bytes: usize,
+    ) -> Result<Option<LoroDoc>, StorageError> {
+        if max_effects == 0 || max_effects > READ_CAP || max_bytes == 0 {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT hydration bounds must be positive and within the repository page limit"
+                    .to_owned(),
+            ));
+        }
+        let Some(manifest) = self.crdt_manifest_read(table, row_id, field)? else {
+            return Ok(None);
+        };
+        let cache_key = crate::crdt::HydratedFieldKey {
+            table: table.to_owned(),
+            row_id: row_id.to_owned(),
+            field: field.to_owned(),
+            version: manifest.version,
+        };
+        if let Some(doc) = lock(&self.hydrated_field_cache).get_mut(&cache_key) {
+            return Ok(Some(doc.fork()));
+        }
+        let checkpoint = match &manifest.checkpoint {
+            Some(reference) => {
+                let checkpoint = self
+                    .crdt_checkpoint_read(table, row_id, field, manifest.epoch)?
+                    .ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "CRDT manifest references a missing checkpoint".to_owned(),
+                        )
+                    })?;
+                if checkpoint.kind != manifest.kind
+                    || checkpoint.hash != reference.hash
+                    || checkpoint.through_cursor != reference.through_cursor
+                {
+                    return Err(StorageError::Unsatisfiable(
+                        "CRDT checkpoint no longer matches its manifest reference".to_owned(),
+                    ));
+                }
+                Some(checkpoint)
+            }
+            None => None,
+        };
+        let effects = self.crdt_effect_page_read_after(
+            table,
+            row_id,
+            field,
+            manifest.epoch,
+            None,
+            max_effects,
+        )?;
+        if !effects.is_done {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT hydration exceeds its effect bound".to_owned(),
+            ));
+        }
+        let hydration_effects = crdt_hydration_effects(checkpoint.as_ref(), effects.entries)?;
+        let bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len())
+            + hydration_effects
+                .iter()
+                .map(|effect| effect.payload.len())
+                .sum::<usize>();
+        let doc = crate::crdt::hydrate_field(
+            &manifest,
+            checkpoint.as_ref(),
+            &hydration_effects,
+            max_effects,
+            max_bytes,
+        )?;
+        lock(&self.hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
+        Ok(Some(doc))
+    }
+
+    /// Apply exactly one canonical intent through the immutable repository.
+    pub fn crdt_repository_intent_apply(
+        &self,
+        request: &crate::types::CrdtRepositoryIntent,
+    ) -> Result<crate::types::CrdtEffectRecord, StorageError> {
+        validate_crdt_repository_intent(request)?;
+        let _guard = lock(&self.operation_lock);
+        let (effect, manifest, doc, bytes) =
+            self.transaction_unlocked(|| self.crdt_repository_intent_apply_unlocked(request))?;
+        lock(&self.hydrated_field_cache).insert(crdt_hydrated_field_key(&manifest), doc, bytes);
+        Ok(effect)
+    }
+
+    fn crdt_repository_intent_apply_unlocked(
+        &self,
+        request: &crate::types::CrdtRepositoryIntent,
+    ) -> Result<
+        (
+            crate::types::CrdtEffectRecord,
+            crate::types::CrdtFieldManifest,
+            LoroDoc,
+            usize,
+        ),
+        StorageError,
+    > {
+        validate_crdt_repository_intent(request)?;
+        let manifest = self.ensure_crdt_manifest_unlocked(request)?;
+        let cache_key = crdt_hydrated_field_key(&manifest);
+        let (doc, prior_bytes) = lock(&self.hydrated_field_cache)
+            .get_mut_with_bytes(&cache_key)
+            .map_or_else(
+                || self.crdt_repository_hydrate_unlocked(&manifest),
+                |(cached, bytes)| Ok((cached.fork(), bytes)),
+            )?;
+        let peer_id = request.peer_id.parse::<u64>().map_err(|_| {
+            StorageError::Unsatisfiable("CRDT repository peer id is not a u64".to_owned())
+        })?;
+        let payload =
+            crate::crdt::apply_repository_intent(&doc, request.kind, peer_id, &request.intent)?;
+        if payload.is_empty() {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT repository intent produced an empty update".to_owned(),
+            ));
+        }
+        let effect = crate::types::CrdtEffectRecord {
+            effect_id: request.effect_id.clone(),
+            peer_id: Some(request.peer_id.clone()),
+            table: request.table.clone(),
+            row_id: request.row_id.clone(),
+            field: request.field.clone(),
+            kind: request.kind,
+            epoch: manifest.epoch,
+            hash: hex(&Sha256::digest(&payload)),
+            payload,
+            intent: Some(crdt_repository_intent_json(&request.intent)?),
+            status: crate::types::CrdtEffectStatus::Pending,
+            append_cursor: None,
+            created_time: request.created_time,
+        };
+        self.crdt_effect_append_unlocked(&effect)?;
+        let mut next_manifest = manifest;
+        next_manifest.version = next_manifest.version.checked_add(1).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+        })?;
+        next_manifest.frontier = doc.state_frontiers().encode();
+        self.crdt_manifest_write_unlocked(&next_manifest)?;
+        let bytes = prior_bytes.saturating_add(effect.payload.len());
+        Ok((effect, next_manifest, doc, bytes))
+    }
+
+    fn ensure_crdt_manifest_unlocked(
+        &self,
+        request: &crate::types::CrdtRepositoryIntent,
+    ) -> Result<crate::types::CrdtFieldManifest, StorageError> {
+        if let Some(manifest) =
+            self.crdt_manifest_read_unlocked(&request.table, &request.row_id, &request.field)?
+        {
+            if manifest.kind != request.kind {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT repository request kind does not match its manifest".to_owned(),
+                ));
+            }
+            Ok(manifest)
+        } else {
+            let manifest = crate::types::CrdtFieldManifest {
+                table: request.table.clone(),
+                row_id: request.row_id.clone(),
+                field: request.field.clone(),
+                kind: request.kind,
+                epoch: 0,
+                version: 1,
+                frontier: Vec::new(),
+                accepted_frontier: Vec::new(),
+                accepted_cursor: None,
+                checkpoint: None,
+            };
+            self.crdt_manifest_write_unlocked(&manifest)?;
+            Ok(manifest)
+        }
+    }
+
+    fn crdt_repository_hydrate_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<(LoroDoc, usize), StorageError> {
+        self.crdt_repository_hydrate_filtered_unlocked(manifest, true)
+    }
+
+    fn crdt_repository_hydrate_accepted_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<(LoroDoc, usize), StorageError> {
+        self.crdt_repository_hydrate_filtered_unlocked(manifest, false)
+    }
+
+    fn crdt_repository_hydrate_filtered_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+        include_pending: bool,
+    ) -> Result<(LoroDoc, usize), StorageError> {
+        let checkpoint = match &manifest.checkpoint {
+            Some(reference) => {
+                let checkpoint = self
+                    .crdt_checkpoint_read_unlocked(
+                        &manifest.table,
+                        &manifest.row_id,
+                        &manifest.field,
+                        manifest.epoch,
+                    )?
+                    .ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "CRDT manifest references a missing checkpoint".to_owned(),
+                        )
+                    })?;
+                if checkpoint.kind != manifest.kind
+                    || checkpoint.hash != reference.hash
+                    || checkpoint.through_cursor != reference.through_cursor
+                {
+                    return Err(StorageError::Unsatisfiable(
+                        "CRDT checkpoint no longer matches its manifest reference".to_owned(),
+                    ));
+                }
+                Some(checkpoint)
+            }
+            None => None,
+        };
+        let mut effects = Vec::new();
+        self.driver.run_rows(
+            sql::read_crdt_effects(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(manifest.table.clone()),
+                text_value(manifest.row_id.clone()),
+                text_value(manifest.field.clone()),
+                Value::from_i64(manifest.epoch),
+                Value::from_i64(i64::MIN),
+                Value::from_i64(i64::MIN),
+                text_value(String::new()),
+                Value::from_i64(i64::try_from(READ_CAP.saturating_add(1)).unwrap_or(i64::MAX)),
+            ],
+            |row| {
+                let kind = crate::types::CrdtFieldKind::parse_wire(&text_at(row, 2)?)
+                    .ok_or_else(|| json_decode("CRDT effect kind"))?;
+                let status = crate::types::CrdtEffectStatus::parse_wire(&text_at(row, 5)?)
+                    .ok_or_else(|| json_decode("CRDT effect status"))?;
+                let effect = crate::types::CrdtEffectRecord {
+                    effect_id: text_at(row, 0)?,
+                    peer_id: optional_text_at(row, 1)?,
+                    table: manifest.table.clone(),
+                    row_id: manifest.row_id.clone(),
+                    field: manifest.field.clone(),
+                    kind,
+                    epoch: manifest.epoch,
+                    hash: text_at(row, 3)?,
+                    intent: optional_text_at(row, 4)?
+                        .map(|intent| {
+                            serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
+                                expected: "CRDT effect intent JSON",
+                                index: 4,
+                                got: error.to_string(),
+                            })
+                        })
+                        .transpose()?,
+                    status,
+                    append_cursor: optional_text_at(row, 6)?,
+                    payload: blob_at(row, 7)?,
+                    created_time: int_at(row, 8)?,
+                };
+                validate_crdt_effect(&effect)?;
+                effects.push(effect);
+                Ok(())
+            },
+        )?;
+        if effects.len() > READ_CAP {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT repository hydration exceeds its effect bound".to_owned(),
+            ));
+        }
+        if !include_pending {
+            effects.retain(|effect| effect.status == crate::types::CrdtEffectStatus::Applied);
+        }
+        let bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len())
+            + effects
+                .iter()
+                .map(|effect| effect.payload.len())
+                .sum::<usize>();
+        let effects = crdt_hydration_effects(checkpoint.as_ref(), effects)?;
+        let doc = crate::crdt::hydrate_field(
+            manifest,
+            checkpoint.as_ref(),
+            &effects,
+            READ_CAP,
+            REPOSITORY_HYDRATE_MAX_BYTES,
+        )?;
+        Ok((doc, bytes))
     }
 
     pub fn remote_doc_read(
@@ -7037,9 +8454,103 @@ impl EmbeddedStore {
                 &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
             )?;
         }
-        self.crdt_reject_row_unlocked(table, local_id, now_ms)?;
         self.clear_pending_row_unlocked(table, local_id)?;
         Ok((reroot, Some(restored)))
+    }
+
+    fn crdt_reject_envelope_unlocked(
+        &self,
+        mutation_id: &str,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let payload = self
+            .driver
+            .run_row(
+                sql::read_remote_cursor(),
+                vec![
+                    text_value(self.identity_key.clone()),
+                    text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
+                ],
+                |row| optional_text_at(row, 0),
+            )?
+            .flatten()
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
+            })?;
+        let envelope = serde_json::from_str::<serde_json::Value>(&payload)
+            .map_err(|error| json_decode(&error.to_string()))?;
+        let mut changed = FxHashSet::default();
+        for reference in envelope
+            .get("crdt")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let table = json_str(reference, "table")?;
+            let row_id = json_str(reference, "rowId")?;
+            let field = json_str(reference, "field")?;
+            let effect_id = json_str(reference, "effectId")?;
+            let hash = json_str(reference, "hash")?;
+            let manifest = self
+                .crdt_manifest_read_unlocked(table, row_id, field)?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable("rejected CRDT field is missing".to_owned())
+                })?;
+            let effect = self
+                .crdt_effect_read_unlocked(table, row_id, field, effect_id)?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable("rejected CRDT effect is missing".to_owned())
+                })?;
+            if effect.hash != hash {
+                return Err(StorageError::Unsatisfiable(
+                    "rejected CRDT effect hash does not match its queued reference".to_owned(),
+                ));
+            }
+            match effect.status {
+                crate::types::CrdtEffectStatus::Pending => {
+                    self.driver.execute(
+                        sql::reject_crdt_effect(),
+                        vec![
+                            text_value(self.identity_key.clone()),
+                            text_value(table.to_owned()),
+                            text_value(row_id.to_owned()),
+                            text_value(field.to_owned()),
+                            Value::from_i64(manifest.epoch),
+                            text_value(effect_id.to_owned()),
+                        ],
+                    )?;
+                    changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
+                }
+                crate::types::CrdtEffectStatus::Rejected => {}
+                crate::types::CrdtEffectStatus::Applied => {
+                    return Err(StorageError::Unsatisfiable(
+                        "rejected CRDT effect was already accepted".to_owned(),
+                    ));
+                }
+            }
+        }
+        for (table, row_id, field) in changed {
+            let mut manifest = self
+                .crdt_manifest_read_unlocked(&table, &row_id, &field)?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable("rejected CRDT manifest is missing".to_owned())
+                })?;
+            manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+            })?;
+            let (accepted, _) = self.crdt_repository_hydrate_accepted_unlocked(&manifest)?;
+            let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+            manifest.accepted_frontier = accepted.state_frontiers().encode();
+            manifest.frontier = hydrated.state_frontiers().encode();
+            self.crdt_manifest_write_unlocked(&manifest)?;
+            lock(&self.hydrated_field_cache).insert(
+                crdt_hydrated_field_key(&manifest),
+                hydrated,
+                bytes,
+            );
+        }
+        let _ = now_ms;
+        Ok(())
     }
 
     pub fn schema_table_names(&self) -> Vec<String> {
@@ -8015,6 +9526,7 @@ impl EmbeddedStore {
         Ok(true)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn validate_remote_pull_unlocked(&self, pull: &RemotePageWrite) -> Result<(), StorageError> {
         let mut members = FxHashSet::default();
         for member in &pull.members {
@@ -8057,28 +9569,50 @@ impl EmbeddedStore {
                     change.table, change.document_id
                 )));
             }
-            if change.epoch < 0 || change.checkpoint_seq < 0 || change.head_seq < 0 {
+            if change.epoch < 0 {
                 return Err(StorageError::Unsatisfiable(
-                    "remote pull CRDT coordinates must be nonnegative".to_owned(),
+                    "remote pull CRDT epoch must be nonnegative".to_owned(),
                 ));
             }
-            let updates = i64::try_from(change.updates.len()).map_err(|_| {
-                StorageError::Unsatisfiable(
-                    "remote pull CRDT payload tail exceeds local address space".to_owned(),
-                )
-            })?;
-            let valid_complete = change.checkpoint.is_some()
-                && change
-                    .checkpoint_seq
-                    .checked_add(updates)
-                    .is_some_and(|head| head == change.head_seq);
-            let valid_incremental = change.checkpoint.is_none()
-                && change.updates.len() == 1
-                && change.checkpoint_seq + 1 == change.head_seq;
-            if !valid_complete && !valid_incremental {
+            if let Some(checkpoint) = &change.checkpoint {
+                if checkpoint.bytes.is_empty()
+                    || !is_sha256_hex(&checkpoint.hash)
+                    || checkpoint
+                        .through_cursor
+                        .as_deref()
+                        .is_some_and(str::is_empty)
+                    || hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash
+                {
+                    return Err(StorageError::Unsatisfiable(
+                        "remote checkpoint is invalid".to_owned(),
+                    ));
+                }
+            }
+            let mut previous = change
+                .checkpoint
+                .as_ref()
+                .and_then(|checkpoint| checkpoint.through_cursor.as_deref());
+            let mut effect_ids = FxHashSet::default();
+            for effect in &change.effects {
+                if effect.effect_id.is_empty()
+                    || effect.cursor.is_empty()
+                    || effect.payload.is_empty()
+                    || !is_sha256_hex(&effect.hash)
+                    || hex(&Sha256::digest(&effect.payload)) != effect.hash
+                    || !effect_ids.insert(effect.effect_id.clone())
+                    || previous.is_some_and(|cursor| effect.cursor.as_str() <= cursor)
+                {
+                    return Err(StorageError::Unsatisfiable(
+                        "remote pull contains an invalid causal effect page".to_owned(),
+                    ));
+                }
+                previous = Some(effect.cursor.as_str());
+            }
+            if change.accepted_cursor.as_deref().is_some_and(|cursor| {
+                cursor.is_empty() || previous.is_some_and(|last| last > cursor)
+            }) {
                 return Err(StorageError::Unsatisfiable(
-                    "remote pull CRDT state is neither complete nor a contiguous next-head effect"
-                        .to_owned(),
+                    "remote pull accepted cursor does not cover its causal page".to_owned(),
                 ));
             }
             if !crdt_fields.insert((
@@ -8157,11 +9691,16 @@ impl EmbeddedStore {
             self.replicated_def(&write.table)?;
             if write.id.is_empty()
                 || write.field.is_empty()
-                || write.head_seq < 0
+                || write.effect_id.is_empty()
+                || write.cursor.is_empty()
+                || write.payload.is_empty()
+                || !is_sha256_hex(&write.hash)
+                || hex(&Sha256::digest(&write.payload)) != write.hash
                 || !crdt_fields.insert((write.table.clone(), write.id.clone(), write.field.clone()))
             {
                 return Err(StorageError::Unsatisfiable(
-                    "remote push settlement contains an invalid or duplicate CRDT head".to_owned(),
+                    "remote push settlement contains an invalid or duplicate CRDT effect"
+                        .to_owned(),
                 ));
             }
         }
@@ -8250,6 +9789,7 @@ impl EmbeddedStore {
         match applied {
             Ok(result) => match self.driver.execute(sql::COMMIT, Vec::new()) {
                 Ok(()) => {
+                    lock(&self.hydrated_field_cache).clear();
                     self.observe_commit_results(&result.projection.committed);
                     self.observe_authoritative_clocks(&pull.projections);
                     #[cfg(debug_assertions)]
@@ -8489,6 +10029,7 @@ impl EmbeddedStore {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn remote_pull_crdt_change_unlocked(
         &self,
         change: &crate::types::RemoteCrdtChange,
@@ -8514,7 +10055,7 @@ impl EmbeddedStore {
         let local_id = self
             .projection_map_remote_id_unlocked(&change.table, &change.document_id, None, now_ms)?
             .local_id;
-        let mut projection = self
+        let _projection = self
             .remote_doc_read_unlocked(&change.table, &local_id)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
@@ -8527,62 +10068,227 @@ impl EmbeddedStore {
             && self
                 .read_dirty_head_unlocked(&change.table, &local_id)?
                 .is_some_and(|head| head.change.op == RowChangeOp::Delete);
-        let row_json = match local_row {
-            Some(row) => row,
-            None if pending_delete => projection.server_row.clone().ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "remote pull CRDT field {}.{} has no authoritative server row",
-                    change.table, change.document_id
-                ))
-            })?,
-            None => {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "remote pull CRDT field {}.{} has no authoritative projection",
-                    change.table, change.document_id
-                )));
+        if local_row.is_none() && !pending_delete {
+            return Err(StorageError::Unsatisfiable(format!(
+                "remote pull CRDT field {}.{} has no authoritative projection",
+                change.table, change.document_id
+            )));
+        }
+        let existing = self.crdt_manifest_read_unlocked(&change.table, &local_id, &change.field)?;
+        if let Some(existing) = &existing {
+            if existing.kind != change.kind {
+                return Err(StorageError::Unsatisfiable(
+                    "remote pull changed CRDT manifest kind".to_owned(),
+                ));
             }
-        };
-        let current =
-            self.read_crdt_field_state_unlocked(&change.table, &local_id, &change.field)?;
-        let (state, changed) = remote_pull_crdt_state(current, change)?;
-        if changed {
-            self.write_crdt_field_state_unlocked(
+            if existing.epoch > change.epoch {
+                return Ok(None);
+            }
+            if existing.epoch < change.epoch
+                && self.crdt_repository_has_pending_unlocked(existing)?
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "remote pull cannot replace an epoch with pending local effects".to_owned(),
+                ));
+            }
+        }
+        let is_new_manifest = existing.is_none();
+        let mut manifest = existing.unwrap_or(crate::types::CrdtFieldManifest {
+            table: change.table.clone(),
+            row_id: local_id.clone(),
+            field: change.field.clone(),
+            kind: change.kind,
+            epoch: change.epoch,
+            version: 1,
+            frontier: Vec::new(),
+            accepted_frontier: Vec::new(),
+            accepted_cursor: None,
+            checkpoint: None,
+        });
+        let replaces_epoch = manifest.epoch != change.epoch;
+        if replaces_epoch {
+            manifest.epoch = change.epoch;
+            manifest.frontier.clear();
+            manifest.accepted_frontier.clear();
+            manifest.accepted_cursor = None;
+            manifest.checkpoint = None;
+        }
+        if is_new_manifest || replaces_epoch {
+            self.crdt_manifest_write_unlocked(&manifest)?;
+        }
+        if let Some(checkpoint) = &change.checkpoint {
+            let checkpoint = crate::types::CrdtCheckpoint {
+                table: change.table.clone(),
+                row_id: local_id.clone(),
+                field: change.field.clone(),
+                kind: change.kind,
+                epoch: change.epoch,
+                hash: checkpoint.hash.clone(),
+                through_cursor: checkpoint.through_cursor.clone(),
+                bytes: checkpoint.bytes.clone(),
+                created_time: now_ms,
+            };
+            self.crdt_checkpoint_write_unlocked(&checkpoint)?;
+            manifest.checkpoint = Some(crate::types::CrdtCheckpointRef {
+                hash: checkpoint.hash.clone(),
+                through_cursor: checkpoint.through_cursor.clone(),
+            });
+        }
+        let mut previous_cursor = manifest
+            .checkpoint
+            .as_ref()
+            .and_then(|checkpoint| checkpoint.through_cursor.as_deref());
+        for effect in &change.effects {
+            if effect.cursor.is_empty()
+                || previous_cursor.is_some_and(|previous| effect.cursor.as_str() <= previous)
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "remote CRDT effects are not strictly ordered by append cursor".to_owned(),
+                ));
+            }
+            self.crdt_remote_effect_write_unlocked(
                 &change.table,
                 &local_id,
                 &change.field,
                 change.kind,
-                &state,
+                change.epoch,
+                effect,
                 now_ms,
             )?;
+            previous_cursor = Some(effect.cursor.as_str());
         }
-        let accepted = crate::crdt::crdt_field_reject(&state).ok_or_else(|| {
-            StorageError::Unsatisfiable(
-                "accepted remote CRDT state did not retain its authoritative base".to_owned(),
-            )
+        if let Some(cursor) = &change.accepted_cursor {
+            if cursor.is_empty()
+                || previous_cursor.is_some_and(|previous| previous > cursor.as_str())
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "remote CRDT accepted cursor does not cover its checkpoint and effects"
+                        .to_owned(),
+                ));
+            }
+            if manifest
+                .accepted_cursor
+                .as_deref()
+                .is_some_and(|previous| previous > cursor.as_str())
+            {
+                return Ok(None);
+            }
+            manifest.accepted_cursor = Some(cursor.clone());
+        }
+        manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
         })?;
-        let accepted_value = crate::crdt::crdt_field_value(&accepted, change.kind)?;
-        let base_row = projection.server_row.as_deref().unwrap_or(&row_json);
-        projection.server_row = Some(patch_row_field(base_row, &change.field, accepted_value)?);
-        self.remote_doc_write_unlocked(&projection)?;
-        self.origin_remote_projection_write_unlocked(&projection)?;
+        let (accepted, _) = self.crdt_repository_hydrate_accepted_unlocked(&manifest)?;
+        let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+        manifest.accepted_frontier = accepted.state_frontiers().encode();
+        manifest.frontier = hydrated.state_frontiers().encode();
+        self.crdt_manifest_write_unlocked(&manifest)?;
+        lock(&self.hydrated_field_cache).insert(
+            crdt_hydrated_field_key(&manifest),
+            hydrated,
+            bytes,
+        );
         if pending_delete {
             return Ok(None);
         }
-        let value = crate::crdt::crdt_field_value(&state, change.kind)?;
-        let patched = patch_row_field(&row_json, &change.field, value)?;
-        if patched == row_json {
+        let Some(row) = self.doc_read_unlocked(&change.table, &local_id)? else {
             return Ok(None);
-        }
-        let table = self.runtime(&change.table)?;
-        let doc_write =
-            crate::store::helpers::remote_doc_encode(&table.def, &local_id, &patched, now_ms)?;
-        self.doc_write_unlocked(&doc_write, &table, false)?;
+        };
         Ok(Some(RowChange {
             op: RowChangeOp::Write,
             table: change.table.clone(),
             id: local_id,
-            row: Some(crate::store::helpers::doc_write_row(&doc_write)?),
+            row: Some(row),
         }))
+    }
+
+    fn crdt_repository_has_pending_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<bool, StorageError> {
+        self.driver
+            .run_row(
+                sql::has_crdt_pending(),
+                vec![
+                    text_value(self.identity_key.clone()),
+                    text_value(manifest.table.clone()),
+                    text_value(manifest.row_id.clone()),
+                    text_value(manifest.field.clone()),
+                    Value::from_i64(manifest.epoch),
+                ],
+                |_| Ok(true),
+            )
+            .map(|pending| pending.unwrap_or(false))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn crdt_remote_effect_write_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        kind: crate::types::CrdtFieldKind,
+        epoch: i64,
+        incoming: &crate::types::RemoteCrdtEffect,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let record = crate::types::CrdtEffectRecord {
+            effect_id: incoming.effect_id.clone(),
+            peer_id: None,
+            table: table.to_owned(),
+            row_id: row_id.to_owned(),
+            field: field.to_owned(),
+            kind,
+            epoch,
+            payload: incoming.payload.clone(),
+            hash: incoming.hash.clone(),
+            intent: None,
+            status: crate::types::CrdtEffectStatus::Applied,
+            append_cursor: Some(incoming.cursor.clone()),
+            created_time: now_ms,
+        };
+        validate_crdt_effect(&record)?;
+        let existing = self.crdt_effect_read_unlocked(table, row_id, field, &incoming.effect_id)?;
+        match existing {
+            None => self.crdt_effect_append_unlocked(&record),
+            Some(existing)
+                if existing.kind != kind
+                    || existing.epoch != epoch
+                    || existing.hash != incoming.hash
+                    || existing.payload != incoming.payload =>
+            {
+                Err(StorageError::Unsatisfiable(
+                    "remote CRDT effect ID was reused with different causal bytes".to_owned(),
+                ))
+            }
+            Some(existing) if existing.status == crate::types::CrdtEffectStatus::Applied => {
+                if existing.append_cursor.as_deref() != Some(incoming.cursor.as_str()) {
+                    return Err(StorageError::Unsatisfiable(
+                        "remote CRDT effect ID was reused with a different append cursor"
+                            .to_owned(),
+                    ));
+                }
+                Ok(())
+            }
+            Some(existing) if existing.status == crate::types::CrdtEffectStatus::Pending => {
+                self.driver.execute(
+                    sql::settle_crdt_effect(),
+                    vec![
+                        text_value(crate::types::CrdtEffectStatus::Applied.as_wire().to_owned()),
+                        text_value(incoming.cursor.clone()),
+                        text_value(self.identity_key.clone()),
+                        text_value(table.to_owned()),
+                        text_value(row_id.to_owned()),
+                        text_value(field.to_owned()),
+                        Value::from_i64(epoch),
+                        text_value(existing.effect_id),
+                    ],
+                )
+            }
+            Some(_) => Err(StorageError::Unsatisfiable(
+                "remote CRDT effect was already rejected locally".to_owned(),
+            )),
+        }
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -9341,14 +11047,6 @@ impl EmbeddedStore {
         document_id: &str,
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::delete_crdt_ops_for_row(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(document_id.to_owned()),
-            ],
-        )?;
-        self.driver.execute(
             sql::delete_dirty_head(),
             vec![
                 text_value(self.identity_key.clone()),
@@ -9694,67 +11392,6 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    fn write_crdt_ops_unlocked(&self, commit_seq: i64, ops: &[CrdtOp]) -> Result<(), StorageError> {
-        for (ordinal, op) in ops.iter().enumerate() {
-            let (operation, value_json, index, delete, insert, delta) = match &op.operation {
-                CrdtOperation::CountAdd { delta } => (
-                    "count.add",
-                    Value::Null,
-                    Value::Null,
-                    Value::Null,
-                    Value::Null,
-                    Value::from_f64(*delta),
-                ),
-                CrdtOperation::SetAdd { value_json } => (
-                    "set.add",
-                    text_value(value_json.clone()),
-                    Value::Null,
-                    Value::Null,
-                    Value::Null,
-                    Value::Null,
-                ),
-                CrdtOperation::SetDelete { value_json } => (
-                    "set.delete",
-                    text_value(value_json.clone()),
-                    Value::Null,
-                    Value::Null,
-                    Value::Null,
-                    Value::Null,
-                ),
-                CrdtOperation::TextSplice {
-                    index,
-                    delete,
-                    insert,
-                } => (
-                    "text.splice",
-                    Value::Null,
-                    Value::from_i64(*index),
-                    Value::from_i64(*delete),
-                    text_value(insert.clone()),
-                    Value::Null,
-                ),
-            };
-            self.driver.execute(
-                sql::write_crdt_op(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(op.row.table.clone()),
-                    text_value(op.row.document_id.clone()),
-                    Value::from_i64(commit_seq),
-                    Value::from_i64(ordinal as i64),
-                    text_value(op.field.clone()),
-                    text_value(operation.to_owned()),
-                    value_json,
-                    index,
-                    delete,
-                    insert,
-                    delta,
-                ],
-            )?;
-        }
-        Ok(())
-    }
-
     fn write_dirty_head_unlocked(
         &self,
         row: &RowKey,
@@ -9895,6 +11532,7 @@ impl EmbeddedStore {
     }
 
     fn materialize_dirty_head_state_unlocked(&self, head: &DirtyHead) -> Result<(), StorageError> {
+        let table_def = self.def(&head.row.table)?;
         let key = RevKey {
             rev_id: "main".to_owned(),
             row: head.row.clone(),
@@ -9904,7 +11542,7 @@ impl EmbeddedStore {
                 let Some(row) = self.materialized_doc_row_unlocked(&head.row)? else {
                     return Ok(());
                 };
-                Some(row)
+                Some(durable_doc_data(&table_def, &row)?)
             }
             RowChangeOp::Delete => None,
         };
@@ -9915,7 +11553,6 @@ impl EmbeddedStore {
                 return Ok(());
             }
         }
-        let table_def = self.def(&head.row.table)?;
         let state = crate::crdt::projection_to_state(
             &head.row,
             Some(table_def.as_ref()),
@@ -9927,41 +11564,89 @@ impl EmbeddedStore {
     }
 
     fn materialized_doc_row_unlocked(&self, row: &RowKey) -> Result<Option<String>, StorageError> {
-        let table = self.runtime(&row.table)?;
-        self.driver.run_row(
-            &table.read_sql,
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(row.document_id.clone()),
-            ],
-            |data| {
-                let mut text = String::new();
-                append_doc(&mut text, data)?;
-                Ok(text)
-            },
-        )
+        self.doc_read_unlocked(&row.table, &row.document_id)
+    }
+
+    /// Build an application row at the read boundary from ordinary row fields and causal bytes.
+    fn materialize_crdt_row_unlocked(
+        &self,
+        table: &TableDef,
+        id: &str,
+        stored: &str,
+    ) -> Result<String, StorageError> {
+        if table.crdt_fields.is_empty() {
+            return Ok(stored.to_owned());
+        }
+        let serde_json::Value::Object(mut row) = parse_json_row(stored)? else {
+            return Err(StorageError::Decode {
+                expected: "stored document JSON object",
+                index: 0,
+                got: stored.chars().take(16).collect(),
+            });
+        };
+        for field in &table.crdt_fields {
+            let Some(value) =
+                self.crdt_repository_value_unlocked(&table.name, id, &field.field, field.kind)?
+            else {
+                continue;
+            };
+            set_json_path(&mut row, &field.field, value);
+        }
+        serde_json::to_string(&serde_json::Value::Object(row)).map_err(|error| {
+            StorageError::Decode {
+                expected: "materialized document JSON",
+                index: 0,
+                got: error.to_string(),
+            }
+        })
+    }
+
+    fn crdt_repository_value_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        kind: crate::types::CrdtFieldKind,
+    ) -> Result<Option<serde_json::Value>, StorageError> {
+        let Some(manifest) = self.crdt_manifest_read_unlocked(table, row_id, field)? else {
+            return Ok(None);
+        };
+        if manifest.kind != kind {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT field kind does not match its manifest".to_owned(),
+            ));
+        }
+        let key = crdt_hydrated_field_key(&manifest);
+        if let Some(doc) = lock(&self.hydrated_field_cache).get_mut(&key) {
+            return crate::crdt::crdt_doc_value(doc, kind).map(Some);
+        }
+        let (doc, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+        let value = crate::crdt::crdt_doc_value(&doc, kind)?;
+        lock(&self.hydrated_field_cache).insert(key, doc, bytes);
+        Ok(Some(value))
     }
 }
 
-/// Set the merged value of a CRDT field into a materialized row's JSON, supporting dotted paths for
-/// nested collaborative fields, and re-serialize.
-fn patch_row_field(
-    row_json: &str,
-    field: &str,
-    value: serde_json::Value,
-) -> Result<String, StorageError> {
-    let serde_json::Value::Object(mut object) = parse_json_row(row_json)? else {
-        return Err(StorageError::Decode {
-            expected: "materialized row object",
+/// Remove CRDT values from a document before it crosses a durable ordinary-row boundary.
+/// Materialized values are intentionally reconstructed only by `materialize_crdt_row_unlocked`.
+fn durable_doc_data(table: &TableDef, data: &str) -> Result<String, StorageError> {
+    validate_replicated_doc_data(table, data)?;
+    if table.crdt_fields.is_empty() {
+        return Ok(data.to_owned());
+    }
+    let mut fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
+        .map_err(|error| StorageError::Decode {
+            expected: "replicated document JSON object",
             index: 0,
-            got: row_json.chars().take(16).collect(),
-        });
-    };
-    set_json_path(&mut object, field, value);
-    serde_json::to_string(&serde_json::Value::Object(object)).map_err(|e| StorageError::Decode {
-        expected: "patched row json",
+            got: error.to_string(),
+        })?;
+    for field in &table.crdt_fields {
+        remove_json_path(&mut fields, &field.field);
+    }
+    serde_json::to_string(&fields).map_err(|error| StorageError::Decode {
+        expected: "durable ordinary document JSON",
         index: 0,
-        got: e.to_string(),
+        got: error.to_string(),
     })
 }
 
@@ -9972,6 +11657,25 @@ fn read_json_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a se
         current = current.as_object()?.get(segment)?;
     }
     Some(current)
+}
+
+fn remove_json_path(object: &mut serde_json::Map<String, serde_json::Value>, path: &str) {
+    let mut segments = path.split('.').peekable();
+    let Some(first) = segments.next() else {
+        return;
+    };
+    let mut current = object;
+    while let Some(segment) = segments.next() {
+        if segments.peek().is_none() {
+            current.remove(segment);
+            return;
+        }
+        let Some(serde_json::Value::Object(next)) = current.get_mut(segment) else {
+            return;
+        };
+        current = next;
+    }
+    current.remove(first);
 }
 
 fn set_json_path(
@@ -9996,150 +11700,6 @@ fn set_json_path(
             }
         }
     }
-}
-
-/// Serialize a CRDT field's checkpoint+log into one length-prefixed blob column: snapshot, frontier,
-/// then a count and each oldest-first log delta. The inverse is [`decode_crdt_field_state`].
-fn encode_crdt_field_state(state: &crate::crdt::CrdtFieldState) -> Vec<u8> {
-    let mut out = Vec::new();
-    push_len_prefixed(&mut out, &state.snapshot);
-    push_len_prefixed(&mut out, &state.frontier);
-    out.extend_from_slice(
-        &u32::try_from(state.log.len())
-            .unwrap_or(u32::MAX)
-            .to_be_bytes(),
-    );
-    for delta in &state.log {
-        push_len_prefixed(&mut out, delta);
-    }
-    out.extend_from_slice(&state.server_seq.to_be_bytes());
-    push_len_prefixed(&mut out, state.server_projection_hash.as_bytes());
-    out.extend_from_slice(&state.server_epoch.to_be_bytes());
-    match &state.accepted {
-        Some(accepted) => {
-            out.push(1);
-            push_len_prefixed(&mut out, &accepted.snapshot);
-            push_len_prefixed(&mut out, &accepted.frontier);
-            out.extend_from_slice(
-                &u32::try_from(accepted.log.len())
-                    .unwrap_or(u32::MAX)
-                    .to_be_bytes(),
-            );
-            for delta in &accepted.log {
-                push_len_prefixed(&mut out, delta);
-            }
-        }
-        None => out.push(0),
-    }
-    out
-}
-
-fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes());
-    out.extend_from_slice(bytes);
-}
-
-fn decode_crdt_field_state(bytes: &[u8]) -> Result<crate::crdt::CrdtFieldState, StorageError> {
-    let mut cursor = 0usize;
-    let snapshot = read_len_prefixed(bytes, &mut cursor)?;
-    let frontier = read_len_prefixed(bytes, &mut cursor)?;
-    let count = read_u32(bytes, &mut cursor)? as usize;
-    let mut log = Vec::with_capacity(count);
-    for _ in 0..count {
-        log.push(read_len_prefixed(bytes, &mut cursor)?);
-    }
-    let server_seq = read_i64(bytes, &mut cursor)?;
-    let server_projection_hash = String::from_utf8(read_len_prefixed(bytes, &mut cursor)?)
-        .map_err(|error| StorageError::Decode {
-            expected: "crdt server projection hash",
-            index: 0,
-            got: error.to_string(),
-        })?;
-    let server_epoch = read_i64(bytes, &mut cursor)?;
-    let accepted = match read_byte(bytes, &mut cursor)? {
-        0 => None,
-        1 => {
-            let snapshot = read_len_prefixed(bytes, &mut cursor)?;
-            let frontier = read_len_prefixed(bytes, &mut cursor)?;
-            let count = read_u32(bytes, &mut cursor)? as usize;
-            let mut log = Vec::with_capacity(count);
-            for _ in 0..count {
-                log.push(read_len_prefixed(bytes, &mut cursor)?);
-            }
-            Some(crate::crdt::CrdtAcceptedState {
-                snapshot,
-                log,
-                frontier,
-            })
-        }
-        marker => {
-            return Err(StorageError::Decode {
-                expected: "crdt accepted-state marker",
-                index: cursor.saturating_sub(1),
-                got: marker.to_string(),
-            });
-        }
-    };
-    if cursor != bytes.len() {
-        return Err(StorageError::Decode {
-            expected: "complete crdt field state",
-            index: cursor,
-            got: "trailing bytes".to_owned(),
-        });
-    }
-    Ok(crate::crdt::CrdtFieldState {
-        snapshot,
-        log,
-        frontier,
-        server_epoch,
-        server_seq,
-        server_projection_hash,
-        accepted,
-    })
-}
-
-fn read_byte(bytes: &[u8], cursor: &mut usize) -> Result<u8, StorageError> {
-    let value = bytes.get(*cursor).copied().ok_or(StorageError::Decode {
-        expected: "crdt field byte",
-        index: *cursor,
-        got: "truncated".to_owned(),
-    })?;
-    *cursor += 1;
-    Ok(value)
-}
-
-fn read_i64(bytes: &[u8], cursor: &mut usize) -> Result<i64, StorageError> {
-    let end = *cursor + 8;
-    let slice = bytes.get(*cursor..end).ok_or(StorageError::Decode {
-        expected: "crdt field server sequence",
-        index: 0,
-        got: "truncated".to_owned(),
-    })?;
-    *cursor = end;
-    Ok(i64::from_be_bytes(slice.try_into().expect("8 byte slice")))
-}
-
-fn read_u32(bytes: &[u8], cursor: &mut usize) -> Result<u32, StorageError> {
-    let end = *cursor + 4;
-    let slice = bytes.get(*cursor..end).ok_or(StorageError::Decode {
-        expected: "crdt field state length",
-        index: 0,
-        got: "truncated".to_owned(),
-    })?;
-    *cursor = end;
-    Ok(u32::from_be_bytes(slice.try_into().expect("4 byte slice")))
-}
-
-fn read_len_prefixed(bytes: &[u8], cursor: &mut usize) -> Result<Vec<u8>, StorageError> {
-    let len = read_u32(bytes, cursor)? as usize;
-    let end = *cursor + len;
-    let slice = bytes.get(*cursor..end).ok_or(StorageError::Decode {
-        expected: "crdt field state payload",
-        index: 0,
-        got: "truncated".to_owned(),
-    })?;
-    *cursor = end;
-    Ok(slice.to_vec())
 }
 
 fn parse_json_row(row: &str) -> Result<serde_json::Value, StorageError> {
@@ -11364,58 +12924,6 @@ impl EmbeddedStore {
     }
 }
 
-fn remote_pull_crdt_state(
-    current: Option<crate::crdt::CrdtFieldState>,
-    change: &crate::types::RemoteCrdtChange,
-) -> Result<(crate::crdt::CrdtFieldState, bool), StorageError> {
-    if let Some(state) = current.as_ref() {
-        let newer = state.server_epoch > change.epoch
-            || (state.server_epoch == change.epoch && state.server_seq > change.head_seq);
-        if newer {
-            return Ok((current.expect("a stale CRDT pull has current state"), false));
-        }
-        let duplicate = state.server_epoch == change.epoch
-            && state.server_seq == change.head_seq
-            && state.accepted.is_some();
-        if duplicate {
-            if state.server_projection_hash != change.projection_hash {
-                return Err(StorageError::Unsatisfiable(
-                    "duplicate CRDT pull head has a different projection hash".to_owned(),
-                ));
-            }
-            return Ok((
-                current.expect("a duplicate CRDT pull has current state"),
-                false,
-            ));
-        }
-    }
-
-    let state = match &change.checkpoint {
-        Some(checkpoint) => crate::crdt::crdt_field_accept(
-            current.as_ref(),
-            change.kind,
-            checkpoint,
-            &change.updates,
-            change.epoch,
-            change.head_seq,
-            change.projection_hash.clone(),
-        )?,
-        None => crate::crdt::crdt_field_accept_incremental(
-            current.as_ref().ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "incremental CRDT pull requires an accepted local base".to_owned(),
-                )
-            })?,
-            change.kind,
-            &change.updates[0],
-            change.epoch,
-            change.head_seq,
-            change.projection_hash.clone(),
-        )?,
-    };
-    Ok((state, true))
-}
-
 fn validate_table_commit_source(
     table: &TableDef,
     options: &CommitOptions,
@@ -11829,8 +13337,8 @@ fn origin_payload_references(
             }
             hashes
         }
-        OriginKind::CrdtEffect => vec![decode_base64_field(&value, "stateHash")?],
-        OriginKind::Identity
+        OriginKind::CrdtEffect
+        | OriginKind::Identity
         | OriginKind::DeviceDocument
         | OriginKind::LocalField
         | OriginKind::Mutation
@@ -12049,9 +13557,330 @@ fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
     key
 }
 
+fn crdt_effect_id(
+    commit_seq: i64,
+    ordinal: usize,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    payload_hash: &str,
+) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"convex-embedded-crdt-effect-v1\0");
+    digest.update(commit_seq.to_be_bytes());
+    digest.update((ordinal as u64).to_be_bytes());
+    for value in [table, row_id, field, payload_hash] {
+        digest.update((value.len() as u64).to_be_bytes());
+        digest.update(value.as_bytes());
+    }
+    hex(&digest.finalize())
+}
+
+fn crdt_wire_op(
+    effect: crate::types::CrdtEffectRecord,
+) -> Result<crate::types::CrdtWireOp, StorageError> {
+    let peer_id = effect.peer_id.ok_or_else(|| {
+        StorageError::Unsatisfiable("local pending CRDT effect is missing its peer id".to_owned())
+    })?;
+    let intent = effect.intent.ok_or_else(|| {
+        StorageError::Unsatisfiable("local pending CRDT effect is missing its intent".to_owned())
+    })?;
+    Ok(crate::types::CrdtWireOp {
+        effect_id: effect.effect_id,
+        peer_id,
+        table: effect.table,
+        row_id: effect.row_id,
+        field: effect.field,
+        kind: effect.kind,
+        payload: effect.payload,
+        hash: effect.hash,
+        intent,
+    })
+}
+
+fn crdt_effect_id_for_intent(
+    commit_seq: i64,
+    ordinal: usize,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    intent: &crate::types::CrdtRepositoryIntentKind,
+) -> Result<String, StorageError> {
+    let encoded = serde_json::to_vec(&crdt_repository_intent_json(intent)?).map_err(|error| {
+        StorageError::Unsatisfiable(format!("CRDT effect intent JSON encode failed: {error}"))
+    })?;
+    Ok(crdt_effect_id(
+        commit_seq,
+        ordinal,
+        table,
+        row_id,
+        field,
+        &hex(&Sha256::digest(encoded)),
+    ))
+}
+
+fn direct_crdt_effect_id(
+    created_time: i64,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    intent: &crate::types::CrdtRepositoryIntentKind,
+) -> Result<String, StorageError> {
+    crdt_effect_id_for_intent(created_time, 0, table, row_id, field, intent)
+}
+
+fn validate_crdt_manifest(manifest: &crate::types::CrdtFieldManifest) -> Result<(), StorageError> {
+    validate_crdt_repository_key(&manifest.table, &manifest.row_id, &manifest.field)?;
+    if manifest.epoch < 0 || manifest.version < 1 {
+        return Err(StorageError::Unsatisfiable(
+            "CRDT manifest epoch must be nonnegative and version must be positive".to_owned(),
+        ));
+    }
+    if manifest
+        .accepted_cursor
+        .as_deref()
+        .is_some_and(str::is_empty)
+        || manifest.checkpoint.as_ref().is_some_and(|reference| {
+            !is_sha256_hex(&reference.hash)
+                || reference
+                    .through_cursor
+                    .as_deref()
+                    .is_some_and(str::is_empty)
+        })
+    {
+        return Err(StorageError::Unsatisfiable(
+            "CRDT manifest has an invalid checkpoint or accepted cursor".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_crdt_repository_intent(
+    request: &crate::types::CrdtRepositoryIntent,
+) -> Result<(), StorageError> {
+    validate_crdt_repository_key(&request.table, &request.row_id, &request.field)?;
+    if request.effect_id.is_empty() || request.created_time < 0 {
+        return Err(StorageError::Unsatisfiable(
+            "CRDT repository effect id and creation time are invalid".to_owned(),
+        ));
+    }
+    let peer_id = request.peer_id.parse::<u64>().map_err(|_| {
+        StorageError::Unsatisfiable("CRDT repository peer id is not a u64".to_owned())
+    })?;
+    match &request.intent {
+        crate::types::CrdtRepositoryIntentKind::Initializer { .. }
+            if peer_id != crate::crdt::SEED_PEER =>
+        {
+            Err(StorageError::Unsatisfiable(
+                "CRDT initializer must use the reserved seed peer".to_owned(),
+            ))
+        }
+        crate::types::CrdtRepositoryIntentKind::Operation(_)
+        | crate::types::CrdtRepositoryIntentKind::SeededOperation { .. }
+            if peer_id == crate::crdt::SEED_PEER =>
+        {
+            Err(StorageError::Unsatisfiable(
+                "CRDT operation cannot use the reserved seed peer".to_owned(),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_crdt_checkpoint(checkpoint: &crate::types::CrdtCheckpoint) -> Result<(), StorageError> {
+    validate_crdt_repository_key(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?;
+    if checkpoint.epoch < 0
+        || checkpoint.created_time < 0
+        || checkpoint.bytes.is_empty()
+        || !is_sha256_hex(&checkpoint.hash)
+        || checkpoint
+            .through_cursor
+            .as_deref()
+            .is_some_and(str::is_empty)
+        || hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash
+    {
+        return Err(StorageError::Unsatisfiable(
+            "CRDT checkpoint identity, hash, or cursor is invalid".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_crdt_effect(effect: &crate::types::CrdtEffectRecord) -> Result<(), StorageError> {
+    validate_crdt_repository_key(&effect.table, &effect.row_id, &effect.field)?;
+    if effect.epoch < 0
+        || effect.effect_id.is_empty()
+        || effect.created_time < 0
+        || effect.payload.is_empty()
+        || !is_sha256_hex(&effect.hash)
+        || effect.append_cursor.as_deref().is_some_and(str::is_empty)
+        || hex(&Sha256::digest(&effect.payload)) != effect.hash
+        || matches!(effect.status, crate::types::CrdtEffectStatus::Applied)
+            != effect.append_cursor.is_some()
+    {
+        return Err(StorageError::Unsatisfiable(
+            "CRDT effect identity or causal payload hash is invalid".to_owned(),
+        ));
+    }
+    let local_metadata = effect
+        .peer_id
+        .as_deref()
+        .is_some_and(|peer_id| !peer_id.is_empty())
+        && effect.intent.is_some();
+    let missing_metadata = effect.peer_id.is_none() && effect.intent.is_none();
+    let valid_metadata = match effect.status {
+        crate::types::CrdtEffectStatus::Pending | crate::types::CrdtEffectStatus::Rejected => {
+            local_metadata
+        }
+        crate::types::CrdtEffectStatus::Applied => local_metadata || missing_metadata,
+    };
+    if !valid_metadata {
+        return Err(StorageError::Unsatisfiable(
+            "CRDT effect metadata does not match its status".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn crdt_hydration_effects(
+    checkpoint: Option<&crate::types::CrdtCheckpoint>,
+    effects: Vec<crate::types::CrdtEffectRecord>,
+) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
+    let checkpoint_cursor = checkpoint.and_then(|value| value.through_cursor.as_deref());
+    let mut applied = Vec::new();
+    let mut pending = Vec::new();
+    for effect in effects {
+        match effect.status {
+            crate::types::CrdtEffectStatus::Applied => {
+                let cursor = effect.append_cursor.as_deref().ok_or_else(|| {
+                    StorageError::Unsatisfiable(
+                        "applied CRDT effect has no append cursor".to_owned(),
+                    )
+                })?;
+                if checkpoint_cursor.is_none_or(|checkpoint| cursor > checkpoint) {
+                    applied.push(effect);
+                }
+            }
+            crate::types::CrdtEffectStatus::Pending => {
+                if effect.append_cursor.is_some() {
+                    return Err(StorageError::Unsatisfiable(
+                        "pending CRDT effect has an append cursor".to_owned(),
+                    ));
+                }
+                pending.push(effect);
+            }
+            crate::types::CrdtEffectStatus::Rejected => {
+                if effect.append_cursor.is_some() {
+                    return Err(StorageError::Unsatisfiable(
+                        "rejected CRDT effect has an append cursor".to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+    applied.sort_by(|left, right| left.append_cursor.cmp(&right.append_cursor));
+    pending.sort_by(|left, right| {
+        (left.created_time, &left.effect_id).cmp(&(right.created_time, &right.effect_id))
+    });
+    applied.extend(pending);
+    Ok(applied)
+}
+
+fn crdt_hydrated_field_key(
+    manifest: &crate::types::CrdtFieldManifest,
+) -> crate::crdt::HydratedFieldKey {
+    crate::crdt::HydratedFieldKey {
+        table: manifest.table.clone(),
+        row_id: manifest.row_id.clone(),
+        field: manifest.field.clone(),
+        version: manifest.version,
+    }
+}
+
+fn crdt_repository_intent_json(
+    intent: &crate::types::CrdtRepositoryIntentKind,
+) -> Result<serde_json::Value, StorageError> {
+    match intent {
+        crate::types::CrdtRepositoryIntentKind::Initializer { value } => {
+            Ok(serde_json::json!({ "op": "initialize", "value": value }))
+        }
+        crate::types::CrdtRepositoryIntentKind::Operation(operation) => {
+            crdt_intent_json(operation, None)
+        }
+        crate::types::CrdtRepositoryIntentKind::SeededOperation { operation, seed } => {
+            crdt_intent_json(operation, Some(seed))
+        }
+    }
+}
+
+fn validate_crdt_repository_key(
+    table: &str,
+    row_id: &str,
+    field: &str,
+) -> Result<(), StorageError> {
+    if table.is_empty() || row_id.is_empty() || field.is_empty() {
+        return Err(StorageError::Unsatisfiable(
+            "CRDT repository key cannot contain an empty component".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn crdt_intent_json(
+    operation: &CrdtOperation,
+    seed: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, StorageError> {
+    let mut intent = match operation {
+        CrdtOperation::TextSplice {
+            index,
+            delete,
+            insert,
+        } => {
+            serde_json::json!({ "op": "splice", "index": index, "delete": delete, "insert": insert })
+        }
+        CrdtOperation::CountAdd { delta } => serde_json::json!({ "op": "add", "delta": delta }),
+        CrdtOperation::SetAdd { value_json } => serde_json::json!({
+            "op": "add",
+            "value": serde_json::from_str::<serde_json::Value>(value_json).map_err(|error| StorageError::Decode {
+                expected: "set intent JSON",
+                index: 0,
+                got: error.to_string(),
+            })?,
+        }),
+        CrdtOperation::SetDelete { value_json } => serde_json::json!({
+            "op": "delete",
+            "value": serde_json::from_str::<serde_json::Value>(value_json).map_err(|error| StorageError::Decode {
+                expected: "set intent JSON",
+                index: 0,
+                got: error.to_string(),
+            })?,
+        }),
+        CrdtOperation::LoroApply { update } => serde_json::json!({
+            "op": "apply",
+            "updateHash": hex(&Sha256::digest(update)),
+        }),
+    };
+    if let Some(seed) = seed {
+        intent
+            .as_object_mut()
+            .ok_or_else(|| StorageError::Unsatisfiable("CRDT intent must be an object".to_owned()))?
+            .insert("seed".to_owned(), seed.clone());
+    }
+    Ok(intent)
+}
+
+/// `got` names the JSON field that was absent or ill-typed. This helper is shared by every JSON
+/// accessor below, so the label must stay generic rather than naming one record shape.
 fn json_decode(got: &str) -> StorageError {
     StorageError::Decode {
-        expected: "originated record field",
+        expected: "decodable JSON field",
         index: 0,
         got: got.to_owned(),
     }
@@ -12075,6 +13904,32 @@ fn json_array_values<'a>(
             .map(Vec::as_slice)
             .ok_or_else(|| json_decode(field)),
     }
+}
+
+/// Mutable counterpart of [`json_array_values`]: an absent field is an empty array, but a field
+/// that is present and not an array is still a decode failure.
+fn json_array_values_mut<'a>(
+    value: &'a mut serde_json::Value,
+    field: &str,
+) -> Result<&'a mut [serde_json::Value], StorageError> {
+    match value.get_mut(field) {
+        None => Ok(&mut []),
+        Some(value) => value
+            .as_array_mut()
+            .map(Vec::as_mut_slice)
+            .ok_or_else(|| json_decode(field)),
+    }
+}
+
+fn json_map_str<'a>(
+    fields: &'a serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    expected: &str,
+) -> Result<&'a str, StorageError> {
+    fields
+        .get(field)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| json_decode(expected))
 }
 
 fn json_str<'a>(value: &'a serde_json::Value, field: &str) -> Result<&'a str, StorageError> {
@@ -12119,6 +13974,50 @@ fn json_array<'a>(
     json_value(value, field)?
         .as_array()
         .ok_or_else(|| json_decode(field))
+}
+
+fn json_bytes(value: Option<&serde_json::Value>, field: &str) -> Result<Vec<u8>, StorageError> {
+    let encoded = value
+        .and_then(serde_json::Value::as_object)
+        .and_then(|value| value.get("$bytes"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| json_decode(field))?;
+    base64::decode(encoded).map_err(|error| json_decode(&error.to_string()))
+}
+
+/// Encode committed CRDT effects as envelope references. The causal bytes stay owned by the effect
+/// repository and are resolved again only while a push request is being prepared.
+fn crdt_effect_reference_encode(ops: &[crate::types::CrdtWireOp]) -> serde_json::Value {
+    serde_json::Value::Array(
+        ops.iter()
+            .map(|op| {
+                serde_json::json!({
+                    "effectId": op.effect_id,
+                    "peerId": op.peer_id,
+                    "table": op.table,
+                    "rowId": op.row_id,
+                    "field": op.field,
+                    "kind": op.kind.as_wire(),
+                    "hash": op.hash,
+                    "intent": op.intent,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn revision_checkpoint_blob_keys(envelope_json: &str) -> Result<Vec<String>, StorageError> {
+    let envelope: serde_json::Value =
+        serde_json::from_str(envelope_json).map_err(|error| json_decode(&error.to_string()))?;
+    let mut keys = Vec::new();
+    for checkpoint in json_array_values(&envelope, "revisionCheckpoints")? {
+        for snapshot in json_array_values(checkpoint, "snapshots")? {
+            if let Some(key) = snapshot.get("blobKey").and_then(serde_json::Value::as_str) {
+                keys.push(key.to_owned());
+            }
+        }
+    }
+    Ok(keys)
 }
 
 fn decode_base64_field(value: &serde_json::Value, field: &str) -> Result<Vec<u8>, StorageError> {

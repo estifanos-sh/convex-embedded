@@ -349,7 +349,6 @@ fn tick_value(tick: RemoteTick) -> serde_json::Value {
         "pullError": tick.pull_error,
         "changedResults": tick.changed_results,
         "pending": tick.pending.map(|pending| serde_json::json!({
-            "checkpoints": pending.checkpoints,
             "inflight": pending.inflight,
             "mutations": pending.mutations,
             "scope": pending.scope,
@@ -580,51 +579,14 @@ impl RemoteStore for MobileRemoteStore {
         let ids = ids.to_vec();
         self.run(move |s| s.remote_receipt_delete(&ids))
     }
-    fn crdt_remote_state(
+    fn crdt_materialize_read(
         &self,
         table: &str,
         id: &str,
-        field: &str,
-        kind: storage::CrdtFieldKind,
-    ) -> Result<Option<storage::CrdtRemoteState>, StorageError> {
+    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        let field = field.to_owned();
-        self.run(move |s| s.crdt_remote_state(&table, &id, &field, kind))
-    }
-    fn crdt_remote_effect(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        kind: storage::CrdtFieldKind,
-        prior: &[Vec<u8>],
-        payload: &[u8],
-    ) -> Result<storage::CrdtRemoteEffect, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        let field = field.to_owned();
-        let prior = prior.to_vec();
-        let payload = payload.to_vec();
-        self.run(move |s| s.crdt_remote_effect(&table, &id, &field, kind, &prior, &payload))
-    }
-    fn crdt_read_states(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtReadState>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |s| s.crdt_read_states(&table, &id))
-    }
-    fn crdt_snapshot_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtSnapshot>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |s| s.crdt_snapshot_read(&table, &id))
+        self.run(move |s| s.crdt_materialize_read(&table, &id, &[]))
     }
     fn remote_page_write(
         &self,
@@ -801,6 +763,5 @@ mod tests {
         });
 
         assert_eq!(tick["pending"]["mutations"], 3);
-        assert_eq!(tick["pending"]["checkpoints"], 0);
     }
 }

@@ -38,7 +38,6 @@ const idleRunner = { subscribeEvents: () => () => undefined } as unknown as Runn
 const noopIdentity = async (): Promise<void> => undefined;
 
 const emptyPending = {
-  checkpoints: 0,
   inflight: 0,
   mutations: 0,
   scope: 0,

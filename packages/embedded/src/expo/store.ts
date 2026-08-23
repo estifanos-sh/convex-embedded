@@ -92,10 +92,16 @@ export class ExpoStoreBinding implements StoreBinding {
     this.invoke("localFieldsRead", [table, id]);
   docVersionRead: StoreBinding["docVersionRead"] = (table, id) =>
     this.invoke("docVersionRead", [table, id]);
-  crdtHeadRead: StoreBinding["crdtHeadRead"] = (table, id, field) =>
-    this.invoke("crdtHeadRead", [table, id, field]);
-  crdtSnapshotRead: StoreBinding["crdtSnapshotRead"] = (table, id, ops) =>
-    this.invoke("crdtSnapshotRead", [table, id, ops]);
+  crdtManifestRead: StoreBinding["crdtManifestRead"] = (field) =>
+    this.invoke("crdtManifestRead", [field]);
+  crdtCheckpointRead: StoreBinding["crdtCheckpointRead"] = (field) =>
+    this.invoke("crdtCheckpointRead", [field]);
+  crdtEffectRead: StoreBinding["crdtEffectRead"] = (field) =>
+    this.invoke("crdtEffectRead", [field]);
+  crdtEffectPageRead: StoreBinding["crdtEffectPageRead"] = (request) =>
+    this.invoke("crdtEffectPageRead", [request]);
+  crdtMaterializeRead: StoreBinding["crdtMaterializeRead"] = (table, rowId, ops) =>
+    this.invoke("crdtMaterializeRead", [table, rowId, ops]);
   docPageRead: StoreBinding["docPageRead"] = (spec) => this.invoke("docPageRead", [spec]);
   keyPageRead: StoreBinding["keyPageRead"] = (spec) => this.invoke("keyPageRead", [spec]);
   docCountRead: StoreBinding["docCountRead"] = (spec) => this.invoke("docCountRead", [spec]);

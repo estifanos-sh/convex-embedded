@@ -173,7 +173,6 @@ export interface EmbeddedRemoteEvent {
     receiptsPushed: number;
     storeJobs: number;
     pending?: {
-      checkpoints: number;
       inflight: number;
       mutations: number;
       scope: number;

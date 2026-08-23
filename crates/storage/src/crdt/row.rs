@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use convex_loro::layout::{JSON_LEAF, ROOT, SET_MARKER};
 use loro::{
     Container, ExportMode, Frontiers, LoroCounter, LoroDoc, LoroMap, LoroText, LoroValue,
     ValueOrContainer,
@@ -11,12 +12,9 @@ use crate::types::{
     ColValue, CrdtFieldKind, CrdtOp, CrdtOperation, RevLifecycle, RevState, RowKey, TableDef,
 };
 
-const ROOT: &str = "row";
 const DELETED: &str = "deleted";
 const FIELDS: &str = "fields";
 const CREATION_TIME: &str = "creationTime";
-const JSON_LEAF: &str = "$embedded_json";
-const SET_MARKER: &str = "$embedded_set";
 
 pub(crate) fn projection_to_state(
     row: &RowKey,
@@ -124,16 +122,18 @@ fn write_fields_at(
         };
         if let Some(kind) = crdt_field_kind(table, &path) {
             let field_ops = crdt_ops_for_field(crdt_ops, &path);
-            if !field_ops.is_empty() {
-                if has_crdt_container(fields, key, kind) {
-                    ensure_crdt_container(fields, key, kind)?;
-                } else {
-                    let seed = crdt_seed_value(value, kind, &field_ops)?;
-                    write_crdt_field(fields, key, &seed, kind)?;
-                }
+            if field_ops.is_empty() {
+                // Collaborative values live only in their field causal log. Revision row state
+                // retains ordinary fields; read/restore overlays CRDT values at its boundary.
+                fields.delete(key).map_err(loro_error)?;
                 continue;
             }
-            write_crdt_field(fields, key, value, kind)?;
+            if has_crdt_container(fields, key, kind) {
+                ensure_crdt_container(fields, key, kind)?;
+            } else {
+                let seed = crdt_seed_value(value, kind, &field_ops)?;
+                write_crdt_field(fields, key, &seed, kind)?;
+            }
             continue;
         }
         if has_crdt_descendant(table, &path) {
@@ -161,6 +161,7 @@ fn ensure_crdt_container(
     kind: CrdtFieldKind,
 ) -> Result<(), StorageError> {
     match kind {
+        CrdtFieldKind::Loro => Ok(()),
         CrdtFieldKind::Count => ensure_mergeable_counter(fields, key).map(|_| ()),
         CrdtFieldKind::Set => ensure_mergeable_set(fields, key).map(|_| ()),
         CrdtFieldKind::Text => ensure_mergeable_text(fields, key).map(|_| ()),
@@ -168,6 +169,12 @@ fn ensure_crdt_container(
 }
 
 fn has_crdt_container(fields: &LoroMap, key: &str, kind: CrdtFieldKind) -> bool {
+    // Structural Loro causality lives in `revisionCrdt`; the row revision stores only its
+    // materialized deep-JSON projection. Treat it as a register and rewrite the final target
+    // whenever this revision carries a structural operation.
+    if matches!(kind, CrdtFieldKind::Loro) {
+        return false;
+    }
     let Some(value) = fields.get(key) else {
         return false;
     };
@@ -191,6 +198,7 @@ fn crdt_seed_value(
     ops: &[&CrdtOp],
 ) -> Result<JsonValue, StorageError> {
     match kind {
+        CrdtFieldKind::Loro => Ok(target.clone()),
         CrdtFieldKind::Count => {
             let target = target.as_f64().ok_or_else(|| StorageError::Decode {
                 expected: "embedded count number",
@@ -300,6 +308,9 @@ fn write_crdt_field(
     kind: CrdtFieldKind,
 ) -> Result<(), StorageError> {
     match kind {
+        CrdtFieldKind::Loro => fields
+            .insert(key, json_to_loro_field(value)?)
+            .map_err(loro_error),
         CrdtFieldKind::Count => write_count_field(fields, key, value),
         CrdtFieldKind::Set => write_set_field(fields, key, value),
         CrdtFieldKind::Text => write_text_field(fields, key, value),
@@ -591,7 +602,6 @@ pub(crate) fn archive_rev_id(frontier: &[u8]) -> String {
 
 #[path = "value.rs"]
 mod value;
-pub(crate) use value::canonical_json;
 use value::{
     decode_f64_base64, decode_i64_base64, json_error, json_to_loro_field, loro_error,
     loro_value_to_json, parse_json_object, parse_json_value, set_member_key, sha256_prefixed,
@@ -600,10 +610,4 @@ use value::{
 #[path = "field.rs"]
 mod field;
 
-pub use field::crdt_checkpoint_response;
-pub(crate) use field::{
-    crdt_field_accept, crdt_field_accept_incremental, crdt_field_intent_write,
-    crdt_field_projection_hash, crdt_field_reject, crdt_field_remote_effect, crdt_field_restore,
-    crdt_field_settle, crdt_field_snapshot, crdt_field_update_write, crdt_field_value,
-    CrdtAcceptedState, CrdtFieldState, SEED_PEER,
-};
+pub(crate) use field::{apply_repository_intent, crdt_doc_value, hydrate_field, SEED_PEER};

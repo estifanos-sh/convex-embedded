@@ -31,6 +31,10 @@ export type {
   EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
   EmbeddedRetainedRevision,
+  LoroDocumentHandle,
+  LoroDocumentOptions,
+  LoroDocumentStatus,
+  LoroFieldCapability,
   Watch,
 } from "../client";
 export type { ConvexEmbeddedSchema } from "../schema";

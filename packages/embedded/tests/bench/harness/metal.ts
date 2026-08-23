@@ -559,9 +559,9 @@ export async function runMetalReconnectVolumeBenchmark(
     });
     const seedMs = getTimerTime() - seedStartedAt;
     const hostedClient = new ConvexHttpClient(options.remoteUrl);
-    const hostedRevision = makeFunctionReference<"query">("revision:get");
+    const hostedRevision = makeFunctionReference<"query">("rev:get");
     const hostedRevisionArgs = {
-      rowId: convexDocumentId,
+      id: convexDocumentId,
       revId: revisionVolumeId(Math.max(0, options.revs - 1)),
     };
     const hostedRevFirstReadStartedAt = getTimerTime();
@@ -672,7 +672,7 @@ export async function runMetalReconnectVolumeBenchmark(
         "first slice uses isolated browser contexts: one live writer, one restarted observer, and any requested live peers",
         "observer is fully closed while retained revision history is imported into the component and one ordinary app write is settled",
         "the component import replaces revision rows and is restricted to an explicitly named non-production deployment",
-        "hosted revision volume is verified through the app-authorized revision:get query; localRevCount reports only revision metadata currently mirrored into the device store",
+        "hosted revision volume is verified through the app-authorized rev:get query; localRevCount reports only revision metadata currently mirrored into the device store",
         "clients is benchmark-controlled; clients below 2 are raised to the minimum writer plus observer shape",
         "firstLocalQueryMs measures reconnect start to the observer's first local seeded document query result",
         "reconnectStartToFirstRemoteEventMs measures reconnect start to the observer's first remote event after reopen",

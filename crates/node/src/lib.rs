@@ -50,14 +50,15 @@ use remote::{
 };
 use storage::RemotePageWriteResult;
 use storage::{
-    Bound, ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, CrdtFieldDef,
-    CrdtFieldKind, CrdtOp, CrdtOperation, CrdtRestore, CrdtSnapshot, CrdtWireOp, DeleteIn,
-    DeleteResult, DirtyHeadDebug, DocWrite, EmbeddedStore, FileMetadata, FileStore, IdMapping,
-    IdMappingContent, IndexDef, LocalFieldDef, LocalFieldDelete, LocalFieldWrite,
-    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
-    OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, ResultEntry, RowChange, RowHead,
-    RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StorageError, StoreSchema,
-    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
+    Bound, ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, CrdtCheckpoint,
+    CrdtEffectCursor, CrdtEffectPage, CrdtEffectRecord, CrdtFieldDef, CrdtFieldKind,
+    CrdtFieldManifest, CrdtMaterialization, CrdtOp, CrdtOperation, CrdtRestore, CrdtWireOp,
+    DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite, EmbeddedStore, FileMetadata,
+    FileStore, IdMapping, IdMappingContent, IndexDef, LocalFieldDef, LocalFieldDelete,
+    LocalFieldWrite, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
+    MutationStatus, Order, OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, ResultEntry,
+    RowChange, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StorageError,
+    StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
 };
 
 #[napi(js_name = "bindingContractId")]
@@ -225,10 +226,9 @@ pub struct JsCrdtRestore {
     pub id: String,
     pub field: String,
     pub kind: String,
-    pub head_seq: i64,
-    pub projection_hash: String,
-    pub bytes: Uint8Array,
-    pub hash: String,
+    pub clear: Option<bool>,
+    pub bytes: Option<Uint8Array>,
+    pub hash: Option<String>,
 }
 
 #[napi(object)]
@@ -238,6 +238,7 @@ pub struct JsCrdtOp {
     pub field: String,
     pub kind: String,
     pub delta: Option<f64>,
+    pub update: Option<Uint8Array>,
     pub value_json: Option<String>,
     pub index: Option<i64>,
     pub delete: Option<i64>,
@@ -274,19 +275,113 @@ pub struct JsCommitResult {
 
 #[napi(object)]
 pub struct JsCrdtWireOp {
+    pub effect_id: String,
+    pub peer_id: String,
     pub table: String,
-    pub id: String,
+    pub row_id: String,
     pub field: String,
     pub kind: String,
-    pub update: String,
+    pub payload: String,
+    pub hash: String,
+    pub intent_json: String,
 }
 
 #[napi(object)]
-pub struct JsCrdtSnapshot {
+pub struct JsCrdtFieldRef {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+}
+
+#[napi(object)]
+pub struct JsCrdtCheckpointRef {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub epoch: i64,
+}
+
+#[napi(object)]
+pub struct JsCrdtEffectRef {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub effect_id: String,
+}
+
+#[napi(object)]
+pub struct JsCrdtEffectCursor {
+    pub created_time: i64,
+    pub effect_id: String,
+    pub cursor: String,
+}
+
+#[napi(object)]
+pub struct JsCrdtEffectPageRead {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub epoch: i64,
+    pub cursor: Option<JsCrdtEffectCursor>,
+    pub limit: i64,
+}
+
+#[napi(object)]
+pub struct JsCrdtManifest {
+    pub table: String,
+    pub row_id: String,
     pub field: String,
     pub kind: String,
-    pub head_seq: i64,
-    pub projection_hash: String,
+    pub epoch: i64,
+    pub version: i64,
+    pub frontier: Uint8Array,
+    pub accepted_frontier: Uint8Array,
+    pub accepted_cursor: Option<String>,
+    pub checkpoint_hash: Option<String>,
+    pub checkpoint_through_cursor: Option<String>,
+}
+
+#[napi(object)]
+pub struct JsCrdtCheckpoint {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: String,
+    pub epoch: i64,
+    pub hash: String,
+    pub through_cursor: Option<String>,
+    pub created_time: i64,
+    pub bytes: Uint8Array,
+}
+
+#[napi(object)]
+pub struct JsCrdtEffect {
+    pub effect_id: String,
+    pub peer_id: Option<String>,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: String,
+    pub epoch: i64,
+    pub hash: String,
+    pub intent_json: Option<String>,
+    pub status: String,
+    pub cursor: Option<String>,
+    pub created_time: i64,
+    pub bytes: Uint8Array,
+}
+
+#[napi(object)]
+pub struct JsCrdtEffectPage {
+    pub entries: Vec<JsCrdtEffect>,
+    pub cursor: Option<JsCrdtEffectCursor>,
+    pub is_done: bool,
+}
+
+#[napi(object)]
+pub struct JsCrdtMaterialization {
+    pub field: String,
+    pub kind: String,
     pub bytes: Uint8Array,
     pub hash: String,
 }
@@ -516,7 +611,6 @@ pub struct JsRemoteMutationSettlement {
 
 #[napi(object)]
 pub struct JsRemotePending {
-    pub checkpoints: u32,
     pub inflight: u32,
     pub mutations: u32,
     pub scope: u32,
@@ -1166,31 +1260,82 @@ impl Store {
     }
 
     #[napi]
-    pub async fn crdt_head_read(
+    pub async fn crdt_manifest_read(
         &self,
-        table: String,
-        id: String,
-        field: String,
-    ) -> napi::Result<Option<i64>> {
-        self.run(move |store| store.crdt_head_read(&table, &id, &field))
-            .await
+        field: JsCrdtFieldRef,
+    ) -> napi::Result<Option<JsCrdtManifest>> {
+        self.run(move |store| {
+            store
+                .crdt_manifest_read(&field.table, &field.row_id, &field.field)
+                .map(|value| value.map(js_crdt_manifest))
+        })
+        .await
     }
 
     #[napi]
-    pub async fn crdt_snapshot_read(
+    pub async fn crdt_checkpoint_read(
+        &self,
+        field: JsCrdtCheckpointRef,
+    ) -> napi::Result<Option<JsCrdtCheckpoint>> {
+        self.run(move |store| {
+            store
+                .crdt_checkpoint_read(&field.table, &field.row_id, &field.field, field.epoch)
+                .map(|value| value.map(js_crdt_checkpoint))
+        })
+        .await
+    }
+
+    #[napi]
+    pub async fn crdt_effect_read(
+        &self,
+        field: JsCrdtEffectRef,
+    ) -> napi::Result<Option<JsCrdtEffect>> {
+        self.run(move |store| {
+            store
+                .crdt_effect_read(&field.table, &field.row_id, &field.field, &field.effect_id)
+                .map(|value| value.map(js_crdt_effect))
+        })
+        .await
+    }
+
+    #[napi]
+    pub async fn crdt_effect_page_read(
+        &self,
+        request: JsCrdtEffectPageRead,
+    ) -> napi::Result<JsCrdtEffectPage> {
+        let limit = usize::try_from(request.limit)
+            .map_err(|_| napi::Error::from_reason("CRDT effect page limit must be nonnegative"))?;
+        let cursor = request.cursor.map(js_crdt_effect_cursor_into);
+        self.run(move |store| {
+            store
+                .crdt_effect_page_read_after(
+                    &request.table,
+                    &request.row_id,
+                    &request.field,
+                    request.epoch,
+                    cursor.as_ref(),
+                    limit,
+                )
+                .map(js_crdt_effect_page)
+        })
+        .await
+    }
+
+    #[napi]
+    pub async fn crdt_materialize_read(
         &self,
         table: String,
-        id: String,
+        row_id: String,
         ops: Option<Vec<JsCrdtOp>>,
-    ) -> napi::Result<Vec<JsCrdtSnapshot>> {
+    ) -> napi::Result<Vec<JsCrdtMaterialization>> {
         let ops = ops
             .unwrap_or_default()
             .into_iter()
             .map(to_crdt_op)
             .collect::<napi::Result<Vec<_>>>()?;
-        self.run(move |store| store.crdt_snapshot_read_with_ops(&table, &id, &ops))
+        self.run(move |store| store.crdt_materialize_read(&table, &row_id, &ops))
             .await
-            .map(|snapshots| snapshots.into_iter().map(js_crdt_snapshot).collect())
+            .map(|values| values.into_iter().map(js_crdt_materialization).collect())
     }
 
     #[napi]
@@ -1962,29 +2107,74 @@ impl Store {
     }
 
     #[napi]
-    pub fn crdt_head_read(
+    pub fn crdt_manifest_read(
         &self,
-        table: String,
-        id: String,
-        field: String,
-    ) -> napi::Result<Option<i64>> {
-        self.run(|store| store.crdt_head_read(&table, &id, &field))
+        field: JsCrdtFieldRef,
+    ) -> napi::Result<Option<JsCrdtManifest>> {
+        self.run(|store| {
+            store
+                .crdt_manifest_read(&field.table, &field.row_id, &field.field)
+                .map(|value| value.map(js_crdt_manifest))
+        })
     }
 
     #[napi]
-    pub fn crdt_snapshot_read(
+    pub fn crdt_checkpoint_read(
+        &self,
+        field: JsCrdtCheckpointRef,
+    ) -> napi::Result<Option<JsCrdtCheckpoint>> {
+        self.run(|store| {
+            store
+                .crdt_checkpoint_read(&field.table, &field.row_id, &field.field, field.epoch)
+                .map(|value| value.map(js_crdt_checkpoint))
+        })
+    }
+
+    #[napi]
+    pub fn crdt_effect_read(&self, field: JsCrdtEffectRef) -> napi::Result<Option<JsCrdtEffect>> {
+        self.run(|store| {
+            store
+                .crdt_effect_read(&field.table, &field.row_id, &field.field, &field.effect_id)
+                .map(|value| value.map(js_crdt_effect))
+        })
+    }
+
+    #[napi]
+    pub fn crdt_effect_page_read(
+        &self,
+        request: JsCrdtEffectPageRead,
+    ) -> napi::Result<JsCrdtEffectPage> {
+        let limit = usize::try_from(request.limit)
+            .map_err(|_| napi::Error::from_reason("CRDT effect page limit must be nonnegative"))?;
+        let cursor = request.cursor.map(js_crdt_effect_cursor_into);
+        self.run(|store| {
+            store
+                .crdt_effect_page_read_after(
+                    &request.table,
+                    &request.row_id,
+                    &request.field,
+                    request.epoch,
+                    cursor.as_ref(),
+                    limit,
+                )
+                .map(js_crdt_effect_page)
+        })
+    }
+
+    #[napi]
+    pub fn crdt_materialize_read(
         &self,
         table: String,
-        id: String,
+        row_id: String,
         ops: Option<Vec<JsCrdtOp>>,
-    ) -> napi::Result<Vec<JsCrdtSnapshot>> {
+    ) -> napi::Result<Vec<JsCrdtMaterialization>> {
         let ops = ops
             .unwrap_or_default()
             .into_iter()
             .map(to_crdt_op)
             .collect::<napi::Result<Vec<_>>>()?;
-        self.run(|store| store.crdt_snapshot_read_with_ops(&table, &id, &ops))
-            .map(|snapshots| snapshots.into_iter().map(js_crdt_snapshot).collect())
+        self.run(|store| store.crdt_materialize_read(&table, &row_id, &ops))
+            .map(|values| values.into_iter().map(js_crdt_materialization).collect())
     }
 
     #[napi]
@@ -2744,56 +2934,14 @@ impl RemoteStore for NativeRemoteStore {
         self.run(move |store| store.remote_receipt_delete(&mutation_ids))
     }
 
-    fn crdt_remote_state(
+    fn crdt_materialize_read(
         &self,
         table: &str,
         id: &str,
-        field: &str,
-        kind: storage::CrdtFieldKind,
-    ) -> Result<Option<storage::CrdtRemoteState>, StorageError> {
+    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        let field = field.to_owned();
-        self.run(move |store| store.crdt_remote_state(&table, &id, &field, kind))
-    }
-
-    fn crdt_remote_effect(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        kind: storage::CrdtFieldKind,
-        prior_payloads: &[Vec<u8>],
-        payload: &[u8],
-    ) -> Result<storage::CrdtRemoteEffect, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        let field = field.to_owned();
-        let prior_payloads = prior_payloads.to_vec();
-        let payload = payload.to_vec();
-        self.run(move |store| {
-            store.crdt_remote_effect(&table, &id, &field, kind, &prior_payloads, &payload)
-        })
-    }
-
-    fn crdt_snapshot_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtSnapshot>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |store| store.crdt_snapshot_read(&table, &id))
-    }
-
-    fn crdt_read_states(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtReadState>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |store| store.crdt_read_states(&table, &id))
+        self.run(move |store| store.crdt_materialize_read(&table, &id, &[]))
     }
 
     fn remote_page_write(
@@ -2887,58 +3035,6 @@ impl RemoteStore for WasmRemoteStore {
         self.run(move |store| store.remote_receipt_delete(&mutation_ids))
     }
 
-    fn crdt_remote_state(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        kind: storage::CrdtFieldKind,
-    ) -> Result<Option<storage::CrdtRemoteState>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        let field = field.to_owned();
-        self.run(move |store| store.crdt_remote_state(&table, &id, &field, kind))
-    }
-
-    fn crdt_remote_effect(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        kind: storage::CrdtFieldKind,
-        prior_payloads: &[Vec<u8>],
-        payload: &[u8],
-    ) -> Result<storage::CrdtRemoteEffect, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        let field = field.to_owned();
-        let prior_payloads = prior_payloads.to_vec();
-        let payload = payload.to_vec();
-        self.run(move |store| {
-            store.crdt_remote_effect(&table, &id, &field, kind, &prior_payloads, &payload)
-        })
-    }
-
-    fn crdt_snapshot_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtSnapshot>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |store| store.crdt_snapshot_read(&table, &id))
-    }
-
-    fn crdt_read_states(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtReadState>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |store| store.crdt_read_states(&table, &id))
-    }
-
     fn upload_has_pending(&self) -> Result<bool, StorageError> {
         self.run(EmbeddedStore::upload_has_pending)
     }
@@ -3008,6 +3104,16 @@ impl RemoteStore for WasmRemoteStore {
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         let subscription = subscription.to_owned();
         self.run(move |store| store.remote_cursor_read(&subscription))
+    }
+
+    fn crdt_materialize_read(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
+        let table = table.to_owned();
+        let id = id.to_owned();
+        self.run(move |store| store.crdt_materialize_read(&table, &id, &[]))
     }
 
     fn remote_page_write(
@@ -3489,7 +3595,6 @@ fn js_remote_tick(tick: remote::RemoteTick) -> JsRemoteTick {
         pull_error: tick.pull_error,
         changed_results: tick.changed_results,
         pending: tick.pending.map(|pending| JsRemotePending {
-            checkpoints: saturating_u32(pending.checkpoints),
             inflight: saturating_u32(pending.inflight),
             mutations: saturating_u32(pending.mutations),
             scope: saturating_u32(pending.scope),
@@ -3678,6 +3783,7 @@ fn json_i64(value: &serde_json::Value, field: &str) -> napi::Result<i64> {
 fn to_crdt_field(field: JsCrdtField) -> napi::Result<CrdtFieldDef> {
     let kind = match field.kind.as_str() {
         "count" => CrdtFieldKind::Count,
+        "loro" => CrdtFieldKind::Loro,
         "set" => CrdtFieldKind::Set,
         "text" => CrdtFieldKind::Text,
         other => {
@@ -3874,6 +3980,12 @@ fn to_crdt_op(op: JsCrdtOp) -> napi::Result<CrdtOp> {
                 .delta
                 .ok_or_else(|| napi::Error::from_reason("count.add CRDT op missing delta"))?,
         },
+        "loro.apply" => CrdtOperation::LoroApply {
+            update: op
+                .update
+                .ok_or_else(|| napi::Error::from_reason("loro.apply CRDT op missing update"))?
+                .to_vec(),
+        },
         "set.add" => CrdtOperation::SetAdd {
             value_json: op
                 .value_json
@@ -3915,6 +4027,17 @@ fn to_crdt_restore(restore: JsCrdtRestore) -> napi::Result<CrdtRestore> {
     let kind = CrdtFieldKind::parse_wire(&restore.kind).ok_or_else(|| {
         napi::Error::from_reason(format!("invalid CRDT restore kind: {}", restore.kind))
     })?;
+    let clear = restore.clear.unwrap_or(false);
+    if clear && (restore.bytes.is_some() || restore.hash.is_some()) {
+        return Err(napi::Error::from_reason(
+            "cleared CRDT restore cannot include checkpoint bytes",
+        ));
+    }
+    if !clear && (restore.bytes.is_none() || restore.hash.is_none()) {
+        return Err(napi::Error::from_reason(
+            "CRDT restore requires checkpoint bytes and hash",
+        ));
+    }
     Ok(CrdtRestore {
         row: RowKey {
             table: restore.table,
@@ -3922,9 +4045,8 @@ fn to_crdt_restore(restore: JsCrdtRestore) -> napi::Result<CrdtRestore> {
         },
         field: restore.field,
         kind,
-        head_seq: restore.head_seq,
-        projection_hash: restore.projection_hash,
-        bytes: restore.bytes.to_vec(),
+        clear,
+        bytes: restore.bytes.map(|bytes| bytes.to_vec()),
         hash: restore.hash,
     })
 }
@@ -4126,22 +4248,101 @@ fn js_commit_result(result: CommitResult, include_changes: bool) -> JsCommitResu
 
 fn js_crdt_wire_op(op: CrdtWireOp) -> JsCrdtWireOp {
     JsCrdtWireOp {
+        effect_id: op.effect_id,
+        peer_id: op.peer_id,
         table: op.table,
-        id: op.id,
+        row_id: op.row_id,
         field: op.field,
         kind: op.kind.as_wire().to_owned(),
-        update: base64::encode(&op.update),
+        payload: base64::encode(&op.payload),
+        hash: op.hash,
+        intent_json: op.intent.to_string(),
     }
 }
 
-fn js_crdt_snapshot(snapshot: CrdtSnapshot) -> JsCrdtSnapshot {
-    JsCrdtSnapshot {
-        field: snapshot.field,
-        kind: snapshot.kind.as_wire().to_owned(),
-        head_seq: snapshot.head_seq,
-        projection_hash: snapshot.projection_hash,
-        bytes: snapshot.bytes.into(),
-        hash: snapshot.hash,
+fn js_crdt_manifest(value: CrdtFieldManifest) -> JsCrdtManifest {
+    JsCrdtManifest {
+        table: value.table,
+        row_id: value.row_id,
+        field: value.field,
+        kind: value.kind.as_wire().to_owned(),
+        epoch: value.epoch,
+        version: value.version,
+        frontier: value.frontier.into(),
+        accepted_frontier: value.accepted_frontier.into(),
+        accepted_cursor: value.accepted_cursor,
+        checkpoint_hash: value
+            .checkpoint
+            .as_ref()
+            .map(|checkpoint| checkpoint.hash.clone()),
+        checkpoint_through_cursor: value
+            .checkpoint
+            .and_then(|checkpoint| checkpoint.through_cursor),
+    }
+}
+
+fn js_crdt_checkpoint(value: CrdtCheckpoint) -> JsCrdtCheckpoint {
+    JsCrdtCheckpoint {
+        table: value.table,
+        row_id: value.row_id,
+        field: value.field,
+        kind: value.kind.as_wire().to_owned(),
+        epoch: value.epoch,
+        hash: value.hash,
+        through_cursor: value.through_cursor,
+        created_time: value.created_time,
+        bytes: value.bytes.into(),
+    }
+}
+
+fn js_crdt_effect(value: CrdtEffectRecord) -> JsCrdtEffect {
+    JsCrdtEffect {
+        effect_id: value.effect_id,
+        peer_id: value.peer_id,
+        table: value.table,
+        row_id: value.row_id,
+        field: value.field,
+        kind: value.kind.as_wire().to_owned(),
+        epoch: value.epoch,
+        hash: value.hash,
+        intent_json: value.intent.map(|intent| intent.to_string()),
+        status: value.status.as_wire().to_owned(),
+        cursor: value.append_cursor,
+        created_time: value.created_time,
+        bytes: value.payload.into(),
+    }
+}
+
+fn js_crdt_effect_cursor(value: CrdtEffectCursor) -> JsCrdtEffectCursor {
+    JsCrdtEffectCursor {
+        created_time: value.created_time,
+        effect_id: value.effect_id,
+        cursor: value.cursor,
+    }
+}
+
+fn js_crdt_effect_cursor_into(value: JsCrdtEffectCursor) -> CrdtEffectCursor {
+    CrdtEffectCursor {
+        created_time: value.created_time,
+        effect_id: value.effect_id,
+        cursor: value.cursor,
+    }
+}
+
+fn js_crdt_effect_page(value: CrdtEffectPage) -> JsCrdtEffectPage {
+    JsCrdtEffectPage {
+        entries: value.entries.into_iter().map(js_crdt_effect).collect(),
+        cursor: value.cursor.map(js_crdt_effect_cursor),
+        is_done: value.is_done,
+    }
+}
+
+fn js_crdt_materialization(value: CrdtMaterialization) -> JsCrdtMaterialization {
+    JsCrdtMaterialization {
+        field: value.field,
+        kind: value.kind.as_wire().to_owned(),
+        bytes: value.bytes.into(),
+        hash: value.hash,
     }
 }
 

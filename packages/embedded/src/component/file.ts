@@ -1,10 +1,10 @@
-import { paginationOptsValidator } from "convex/server";
 import type { DataModelFromSchemaDefinition, MutationBuilder, QueryBuilder } from "convex/server";
 import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
 import schema from "./schema";
+import { componentPaginationOptsValidator, pageOptions } from "./pagination";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 const query = queryGeneric as QueryBuilder<DataModel, "public">;
@@ -14,7 +14,7 @@ export const read = query({
   args: {
     state: v.optional(v.union(v.literal("referenced"), v.literal("unreferenced"))),
     updatedBefore: v.optional(v.number()),
-    paginationOpts: paginationOptsValidator,
+    paginationOpts: componentPaginationOptsValidator,
   },
   returns: v.object({
     page: v.array(
@@ -39,11 +39,7 @@ export const read = query({
             (args.state === "referenced" ? file.references > 0 : file.references === 0)) &&
           (args.updatedBefore === undefined || file.updatedAt < args.updatedBefore),
       )
-      .paginate({
-        cursor: args.paginationOpts.cursor,
-        numItems: limit,
-        maximumRowsRead: limit + 1,
-      });
+      .paginate(pageOptions(args.paginationOpts, limit));
     return {
       isDone: rows.isDone,
       continueCursor: rows.continueCursor,
@@ -57,7 +53,7 @@ export const read = query({
   },
 });
 
-const deletion = mutation({
+export const remove = mutation({
   args: { storageId: v.string(), expectedVersion: v.number() },
   returns: v.union(
     v.object({ deletion: v.literal("deleted") }),
@@ -77,8 +73,6 @@ const deletion = mutation({
     return { deletion: "deleted" as const };
   },
 });
-
-export { deletion as delete };
 
 function clamp(value: number): number {
   if (!Number.isSafeInteger(value) || value < 1) {

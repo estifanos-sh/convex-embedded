@@ -17,5 +17,5 @@ export const read = remote.query({
 export const remove = remote.mutation({
   args: { storageId: v.string(), expectedVersion: v.number() },
   returns: v.any(),
-  handler: async (ctx, args) => await ctx.runMutation(components.embedded.file.delete, args),
+  handler: async (ctx, args) => await ctx.runMutation(components.embedded.file.remove, args),
 });

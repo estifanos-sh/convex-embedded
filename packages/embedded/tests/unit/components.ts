@@ -123,12 +123,12 @@ describe("mutationReplayMatches", () => {
 describe("mutationReplaySettlement", () => {
   const current = [
     {
+      effectId: "effect:1",
       table: "documents",
       rowId: "documents|local",
       field: "body",
       kind: "text" as const,
-      baseSeq: 0,
-      projectionHash: "projection",
+      hash: "hash:1",
     },
   ];
   const settlement = {
@@ -136,12 +136,13 @@ describe("mutationReplaySettlement", () => {
     outcome: "applied" as const,
     crdt: [
       {
+        effectId: "effect:1",
         table: "documents",
         rowId: "j57hosted",
         field: "body",
         kind: "text" as const,
-        headSeq: 1,
-        projectionHash: "projection",
+        hash: "hash:1",
+        cursor: "00000000000000000001:effect:1",
       },
     ],
   };
@@ -150,22 +151,35 @@ describe("mutationReplaySettlement", () => {
     expect(mutationReplaySettlement(settlement, current).crdt[0]?.rowId).toBe("documents|local");
   });
 
-  test("rebinds an acknowledgement whose accepted head was already pulled", () => {
-    expect(
-      mutationReplaySettlement(settlement, [{ ...current[0]!, baseSeq: 1 }]).crdt[0]?.rowId,
-    ).toBe("documents|local");
+  test("keeps the committed append cursor when rebinding a replay acknowledgement", () => {
+    expect(mutationReplaySettlement(settlement, current).crdt[0]).toMatchObject({
+      rowId: "documents|local",
+      cursor: "00000000000000000001:effect:1",
+    });
   });
 
   test("does not rewrite an acknowledgement with a different CRDT identity", () => {
     expect(
       mutationReplaySettlement(
-        { ...settlement, crdt: [{ ...settlement.crdt[0]!, projectionHash: "different" }] },
+        { ...settlement, crdt: [{ ...settlement.crdt[0]!, hash: "different" }] },
         current,
       ),
     ).toEqual({
       ...settlement,
-      crdt: [{ ...settlement.crdt[0]!, projectionHash: "different" }],
+      crdt: [{ ...settlement.crdt[0]!, hash: "different" }],
     });
+  });
+
+  test("does not rewrite an acknowledgement at a different field address", () => {
+    expect(mutationReplaySettlement(settlement, [{ ...current[0]!, field: "summary" }])).toEqual(
+      settlement,
+    );
+  });
+
+  test("does not rewrite an acknowledgement with a different CRDT kind", () => {
+    expect(
+      mutationReplaySettlement(settlement, [{ ...current[0]!, kind: "loro" as const }]),
+    ).toEqual(settlement);
   });
 
   test("does not rewrite non-applied settlements", () => {

@@ -8,7 +8,9 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::fmt::Write;
 
+use sha2::{Digest, Sha256};
 use storage::testkit::*;
 use storage::*;
 
@@ -197,7 +199,6 @@ fn scenario_steady_state_100_docs() {
         seed_crdt_docs(&store, 100);
         for i in 0..100 {
             let id = format!("doc{i:05}");
-            store.crdt_snapshot_read("issues", &id).unwrap();
             read_doc(&store, "issues", &id);
         }
     });
@@ -206,6 +207,103 @@ fn scenario_steady_state_100_docs() {
         net <= 20 * 1024,
         "steady state with 100 materialized docs retained {net} KiB (>20 MiB)"
     );
+}
+
+#[test]
+fn crdt_values_materialize_at_read_without_a_durable_document_projection() {
+    let path = tmp_path("crdt_bytes_only.db");
+    let path_str = path.to_str().expect("temporary path is UTF-8");
+    {
+        let store = EmbeddedStore::open(path_str).expect("open store");
+        store.setup(&crdt_schema()).expect("setup CRDT schema");
+        seed_crdt_docs(&store, 1);
+
+        let durable: serde_json::Value = serde_json::from_str(
+            &store
+                .doc_data_read("issues", "doc00000")
+                .expect("read durable ordinary row")
+                .expect("ordinary row exists"),
+        )
+        .expect("ordinary row JSON");
+        assert!(
+            durable.get("body").is_none(),
+            "ordinary row retained a duplicate CRDT projection: {durable}"
+        );
+
+        let visible = read_doc(&store, "issues", "doc00000").expect("materialized row");
+        assert_eq!(
+            visible["body"],
+            "the quick brown fox jumps over the lazy dog"
+        );
+    }
+
+    let reopened = EmbeddedStore::open(path_str).expect("reopen store");
+    reopened
+        .setup(&crdt_schema())
+        .expect("setup persisted schema");
+    assert_eq!(
+        read_doc(&reopened, "issues", "doc00000").expect("replayed causal bytes")["body"],
+        "the quick brown fox jumps over the lazy dog"
+    );
+}
+
+#[test]
+fn fresh_insert_turns_a_declared_crdt_value_into_one_causal_effect() {
+    let store = EmbeddedStore::open(tmp_path("crdt_initial_value.db").to_str().unwrap()).unwrap();
+    store.setup(&crdt_schema()).unwrap();
+    let result = store
+        .commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "issues".into(),
+                    id: "initial".into(),
+                    data: r#"{"body":"authored","title":"t"}"#.into(),
+                    cols: vec![("status".into(), ColValue::Text("open".into()))],
+                    creation_time: store.clock_read().unwrap(),
+                }],
+                fresh_ids: vec![RowKey {
+                    table: "issues".into(),
+                    document_id: "initial".into(),
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap();
+
+    assert_eq!(result.crdt_ops.len(), 1);
+    assert_eq!(result.crdt_ops[0].field, "body");
+    assert_eq!(
+        read_doc(&store, "issues", "initial").unwrap()["body"],
+        "authored"
+    );
+    assert!(
+        !serde_json::from_str::<serde_json::Value>(
+            &store.doc_data_read("issues", "initial").unwrap().unwrap()
+        )
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .contains_key("body")
+    );
+}
+
+#[test]
+fn revision_row_state_omits_the_materialized_crdt_projection() {
+    let store =
+        EmbeddedStore::open(tmp_path("crdt_revision_bytes_only.db").to_str().unwrap()).unwrap();
+    store.setup(&crdt_schema()).unwrap();
+    seed_crdt_docs(&store, 1);
+
+    let revisions = store
+        .rev_read(&RowKey {
+            table: "issues".into(),
+            document_id: "doc00000".into(),
+        })
+        .unwrap();
+    let row = rev_doc_read(&revisions[0], "doc00000").unwrap().unwrap();
+    let durable: serde_json::Value = serde_json::from_str(&row).unwrap();
+    assert!(durable.get("body").is_none());
 }
 
 #[test]
@@ -236,9 +334,7 @@ fn scenario_loro_residency_flat_across_doc_count() {
     let (small_net, _, ()) = measure(|| {
         seed_crdt_docs(&small, 100);
         for i in 0..100 {
-            small
-                .crdt_snapshot_read("issues", &format!("doc{i:05}"))
-                .unwrap();
+            read_doc(&small, "issues", &format!("doc{i:05}"));
         }
     });
     record("residency_100docs", small_net, 0);
@@ -248,9 +344,7 @@ fn scenario_loro_residency_flat_across_doc_count() {
     let (large_net, _, ()) = measure(|| {
         seed_crdt_docs(&large, 500);
         for i in 0..500 {
-            large
-                .crdt_snapshot_read("issues", &format!("doc{i:05}"))
-                .unwrap();
+            read_doc(&large, "issues", &format!("doc{i:05}"));
         }
     });
     record("residency_500docs", large_net, 0);
@@ -258,7 +352,7 @@ fn scenario_loro_residency_flat_across_doc_count() {
     let base = live_kb();
     let (reread_net, _, ()) = measure(|| {
         for _ in 0..500 {
-            large.crdt_snapshot_read("issues", "doc00000").unwrap();
+            read_doc(&large, "issues", "doc00000");
         }
     });
     record(
@@ -313,4 +407,49 @@ fn cache_size_pragma_is_applied_and_is_off_rust_heap_on_native() {
          vs {wide_peak}): the page cache is unexpectedly on the Rust heap on native",
         tuned_peak.abs_diff(wide_peak)
     );
+}
+
+#[test]
+fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
+    let store = EmbeddedStore::open(tmp_path("effect_repository.db").to_str().unwrap()).unwrap();
+    store.setup(&crdt_schema()).unwrap();
+    let payload = b"opaque causal bytes".to_vec();
+    let mut hash = String::with_capacity(64);
+    for byte in Sha256::digest(&payload) {
+        write!(hash, "{byte:02x}").unwrap();
+    }
+    store
+        .crdt_manifest_write(&CrdtFieldManifest {
+            table: "issues".into(),
+            row_id: "row-1".into(),
+            field: "body".into(),
+            kind: CrdtFieldKind::Text,
+            epoch: 0,
+            version: 1,
+            frontier: Vec::new(),
+            accepted_frontier: Vec::new(),
+            accepted_cursor: None,
+            checkpoint: None,
+        })
+        .unwrap();
+    let effect = CrdtEffectRecord {
+        effect_id: "effect-1".into(),
+        peer_id: Some("7".into()),
+        table: "issues".into(),
+        row_id: "row-1".into(),
+        field: "body".into(),
+        kind: CrdtFieldKind::Text,
+        epoch: 0,
+        payload: payload.clone(),
+        hash,
+        intent: Some(serde_json::json!({ "op": "splice", "index": 0, "delete": 0, "insert": "x" })),
+        status: CrdtEffectStatus::Pending,
+        append_cursor: None,
+        created_time: 1,
+    };
+    store.crdt_effect_append(&effect).unwrap();
+    let page = store
+        .crdt_effect_page_read("issues", "row-1", "body", 1)
+        .unwrap();
+    assert_eq!(page, vec![effect]);
 }

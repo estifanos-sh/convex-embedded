@@ -57,7 +57,6 @@ export function remoteTickHasWork(tick: RemoteTick): boolean {
 export function remotePendingIsEmpty(pending: RemotePending | undefined): boolean {
   return (
     pending !== undefined &&
-    pending.checkpoints === 0 &&
     pending.inflight === 0 &&
     pending.mutations === 0 &&
     pending.scope === 0 &&

@@ -45,7 +45,7 @@ pub trait RemoteStore {
     ) -> Result<Option<String>, StorageError>;
     fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError>;
     fn remote_doc_read(&self, table: &str, local_id: &str)
-        -> Result<Option<RowHead>, StorageError>;
+    -> Result<Option<RowHead>, StorageError>;
 
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError>;
     fn remote_progress_has(&self) -> Result<bool, StorageError>;
@@ -75,40 +75,21 @@ pub trait RemoteStore {
         Ok(())
     }
 
-    fn crdt_remote_state(
+    fn crdt_manifest_read(
         &self,
         _table: &str,
         _id: &str,
         _field: &str,
-        _kind: storage::CrdtFieldKind,
-    ) -> Result<Option<storage::CrdtRemoteState>, StorageError> {
-        Ok(None)
-    }
-    fn crdt_remote_effect(
-        &self,
-        _table: &str,
-        _id: &str,
-        _field: &str,
-        _kind: storage::CrdtFieldKind,
-        _prior_payloads: &[Vec<u8>],
-        _payload: &[u8],
-    ) -> Result<storage::CrdtRemoteEffect, StorageError> {
+    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
         Err(StorageError::Unsatisfiable(
-            "remote store cannot prepare CRDT effects".to_owned(),
+            "remote store cannot read CRDT manifests".to_owned(),
         ))
     }
-    fn crdt_read_states(
-        &self,
-        _table: &str,
-        _id: &str,
-    ) -> Result<Vec<storage::CrdtReadState>, StorageError> {
-        Ok(Vec::new())
-    }
-    fn crdt_snapshot_read(
+    fn crdt_materialize_read(
         &self,
         table: &str,
         id: &str,
-    ) -> Result<Vec<storage::CrdtSnapshot>, StorageError>;
+    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError>;
     fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult>;
     fn remote_subscription_delete_queue(
         &self,
@@ -270,47 +251,20 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
     fn remote_receipt_delete(&self, mutation_ids: &[String]) -> Result<(), StorageError> {
         storage::EmbeddedStore::remote_receipt_delete(self, mutation_ids)
     }
-    fn crdt_remote_state(
+    fn crdt_manifest_read(
         &self,
         table: &str,
         id: &str,
         field: &str,
-        kind: storage::CrdtFieldKind,
-    ) -> Result<Option<storage::CrdtRemoteState>, StorageError> {
-        storage::EmbeddedStore::crdt_remote_state(self, table, id, field, kind)
+    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
+        storage::EmbeddedStore::crdt_manifest_read(self, table, id, field)
     }
-    fn crdt_remote_effect(
+    fn crdt_materialize_read(
         &self,
         table: &str,
         id: &str,
-        field: &str,
-        kind: storage::CrdtFieldKind,
-        prior_payloads: &[Vec<u8>],
-        payload: &[u8],
-    ) -> Result<storage::CrdtRemoteEffect, StorageError> {
-        storage::EmbeddedStore::crdt_remote_effect(
-            self,
-            table,
-            id,
-            field,
-            kind,
-            prior_payloads,
-            payload,
-        )
-    }
-    fn crdt_read_states(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtReadState>, StorageError> {
-        storage::EmbeddedStore::crdt_read_states(self, table, id)
-    }
-    fn crdt_snapshot_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtSnapshot>, StorageError> {
-        storage::EmbeddedStore::crdt_snapshot_read(self, table, id)
+    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
+        storage::EmbeddedStore::crdt_materialize_read(self, table, id, &[])
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult> {
@@ -445,40 +399,20 @@ impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
     fn remote_receipt_delete(&self, mutation_ids: &[String]) -> Result<(), StorageError> {
         self.as_ref().remote_receipt_delete(mutation_ids)
     }
-    fn crdt_remote_state(
+    fn crdt_manifest_read(
         &self,
         table: &str,
         id: &str,
         field: &str,
-        kind: storage::CrdtFieldKind,
-    ) -> Result<Option<storage::CrdtRemoteState>, StorageError> {
-        self.as_ref().crdt_remote_state(table, id, field, kind)
+    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
+        self.as_ref().crdt_manifest_read(table, id, field)
     }
-    fn crdt_remote_effect(
+    fn crdt_materialize_read(
         &self,
         table: &str,
         id: &str,
-        field: &str,
-        kind: storage::CrdtFieldKind,
-        prior_payloads: &[Vec<u8>],
-        payload: &[u8],
-    ) -> Result<storage::CrdtRemoteEffect, StorageError> {
-        self.as_ref()
-            .crdt_remote_effect(table, id, field, kind, prior_payloads, payload)
-    }
-    fn crdt_read_states(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtReadState>, StorageError> {
-        self.as_ref().crdt_read_states(table, id)
-    }
-    fn crdt_snapshot_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtSnapshot>, StorageError> {
-        self.as_ref().crdt_snapshot_read(table, id)
+    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
+        self.as_ref().crdt_materialize_read(table, id)
     }
     fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult> {
         self.as_ref().remote_page_write(pull)
@@ -496,8 +430,6 @@ impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::sync::{Arc, Mutex};
-
-    use storage::CrdtFieldKind;
 
     use super::*;
 
@@ -642,42 +574,12 @@ mod tests {
             self.record("remote_receipt_delete");
             Ok(())
         }
-        fn crdt_remote_state(
+        fn crdt_materialize_read(
             &self,
             _table: &str,
             _id: &str,
-            _field: &str,
-            _kind: CrdtFieldKind,
-        ) -> Result<Option<storage::CrdtRemoteState>, StorageError> {
-            self.record("crdt_remote_state");
-            Ok(None)
-        }
-        fn crdt_remote_effect(
-            &self,
-            _table: &str,
-            _id: &str,
-            _field: &str,
-            _kind: CrdtFieldKind,
-            _prior_payloads: &[Vec<u8>],
-            _payload: &[u8],
-        ) -> Result<storage::CrdtRemoteEffect, StorageError> {
-            self.record("crdt_remote_effect");
-            Err(Self::unsatisfiable())
-        }
-        fn crdt_read_states(
-            &self,
-            _table: &str,
-            _id: &str,
-        ) -> Result<Vec<storage::CrdtReadState>, StorageError> {
-            self.record("crdt_read_states");
-            Ok(Vec::new())
-        }
-        fn crdt_snapshot_read(
-            &self,
-            _table: &str,
-            _id: &str,
-        ) -> Result<Vec<storage::CrdtSnapshot>, StorageError> {
-            self.record("crdt_snapshot_read");
+        ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
+            self.record("crdt_materialize_read");
             Ok(Vec::new())
         }
         fn remote_page_write(
@@ -697,7 +599,7 @@ mod tests {
         }
     }
 
-    const EVERY_METHOD: [&str; 27] = [
+    const EVERY_METHOD: [&str; 24] = [
         "store_job_count",
         "schema_table_names",
         "identity_write",
@@ -719,10 +621,7 @@ mod tests {
         "remote_settlement_write",
         "remote_receipt_read",
         "remote_receipt_delete",
-        "crdt_remote_state",
-        "crdt_remote_effect",
-        "crdt_read_states",
-        "crdt_snapshot_read",
+        "crdt_materialize_read",
         "remote_page_write",
         "remote_subscription_delete_queue",
     ];
@@ -773,10 +672,7 @@ mod tests {
         });
         let _ = boxed.remote_receipt_read(1);
         let _ = boxed.remote_receipt_delete(&[]);
-        let _ = boxed.crdt_remote_state("t", "i", "f", CrdtFieldKind::Text);
-        let _ = boxed.crdt_remote_effect("t", "i", "f", CrdtFieldKind::Text, &[], &[]);
-        let _ = boxed.crdt_read_states("t", "i");
-        let _ = boxed.crdt_snapshot_read("t", "i");
+        let _ = boxed.crdt_materialize_read("t", "i");
         let _ = boxed
             .remote_page_write(RemotePageWrite {
                 subscription: String::new(),

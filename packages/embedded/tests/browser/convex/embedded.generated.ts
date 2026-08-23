@@ -51,8 +51,18 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
-  remote: {
-    history: {
+  rev: {
+    create: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
+    get: {
+      kind: "query",
+      placement: "remote",
+      visibility: "public",
+    },
+    list: {
       kind: "query",
       placement: "remote",
       visibility: "public",
@@ -62,7 +72,12 @@ export const embeddedManifest = {
       placement: "remote",
       visibility: "public",
     },
+    remove: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "public",
+    },
   },
 } as const;
 
-export const local = defineLocal(schema);
+export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);

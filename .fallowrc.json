@@ -6,6 +6,7 @@
     "packages/embedded/src/browser/index.ts",
     "packages/embedded/src/component/crdt.ts",
     "packages/embedded/src/component/crdt/checkpoint.ts",
+    "packages/embedded/src/component/crdt/compaction.ts",
     "packages/embedded/src/component/crdt/field.ts",
     "packages/embedded/src/component/crdt/payload.ts",
     "packages/embedded/src/component/convex.config.ts",

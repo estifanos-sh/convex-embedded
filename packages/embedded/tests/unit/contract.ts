@@ -6,7 +6,7 @@ import { describe, expect, test } from "vite-plus/test";
 describe("generated contracts", () => {
   test("bind every local ABI to its checked semantic source surface", () => {
     expect(() =>
-      execFileSync(process.execPath, ["packages/embedded/scripts/contract.mjs", "--check"], {
+      execFileSync(process.execPath, ["packages/embedded/scripts/contract.ts", "--check"], {
         cwd: resolve(import.meta.dirname, "../../../.."),
         stdio: "pipe",
       }),
@@ -51,7 +51,7 @@ function expectSurfaceDrift(contract: string, file: string, before: string, afte
   const result = spawnSync(
     process.execPath,
     [
-      "packages/embedded/scripts/contract.mjs",
+      "packages/embedded/scripts/contract.ts",
       "--check",
       "--test-source-mutation",
       file,

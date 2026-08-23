@@ -23,111 +23,78 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> = {
   crdt: {
-    checkpoint: {
-      write: FunctionReference<
-        "mutation",
-        "internal",
-        { field: string; rowId: string; table: string },
-        { checkpointId: string; state: "requested" | "ready" },
-        Name
-      >;
-    };
-    clear: FunctionReference<
-      "mutation",
+    compact: FunctionReference<
+      "action",
       "internal",
-      { expectedEpoch: number; fieldId: string; numItems: number },
-      { deleted: number; isDone: boolean },
+      { field: string; rowId: string; table: string },
+      null,
       Name
     >;
-    field: {
-      get: FunctionReference<
-        "query",
-        "internal",
-        { field: string; rowId: string; table: string },
-        {
-          checkpoint?: {
-            bytes?: number;
-            createdAt: number;
-            id: string;
-            state: "requested" | "ready";
-            throughSeq: number;
-          };
+    get: FunctionReference<
+      "query",
+      "internal",
+      { field: string; rowId: string; table: string },
+      {
+        compaction?:
+          | { state: "pending" }
+          | { bytes: number; state: "complete" }
+          | { failure: string; state: "failed" };
+        detached: boolean;
+        epoch: number;
+        field: string;
+        kind: "text" | "count" | "loro" | "set";
+        rowId: string;
+        table: string;
+      } | null,
+      Name
+    >;
+    list: FunctionReference<
+      "query",
+      "internal",
+      {
+        paginationOpts: {
+          cursor: string | null;
+          endCursor?: string | null;
+          id?: number;
+          maximumBytesRead?: number;
+          maximumRowsRead?: number;
+          numItems: number;
+        };
+        where?: { rowId: string; table: string } | { table: string } | { detached: boolean };
+      },
+      {
+        continueCursor: string;
+        isDone: boolean;
+        page: Array<{
+          compaction?:
+            | { state: "pending" }
+            | { bytes: number; state: "complete" }
+            | { failure: string; state: "failed" };
           detached: boolean;
           epoch: number;
           field: string;
-          headSeq: number;
-          id: string;
-          kind: "text" | "count" | "set";
-          payloadBytes: number;
-          payloads: number;
-          projectionHash: string;
+          kind: "text" | "count" | "loro" | "set";
           rowId: string;
           table: string;
-        } | null,
-        Name
-      >;
-      read: FunctionReference<
-        "query",
-        "internal",
-        {
-          paginationOpts: {
-            cursor: string | null;
-            endCursor?: string | null;
-            id?: number;
-            maximumBytesRead?: number;
-            maximumRowsRead?: number;
-            numItems: number;
-          };
-          table?: string;
-        },
-        {
-          continueCursor: string;
-          isDone: boolean;
-          page: Array<{
-            checkpoint?: {
-              bytes?: number;
-              createdAt: number;
-              id: string;
-              state: "requested" | "ready";
-              throughSeq: number;
-            };
-            detached: boolean;
-            epoch: number;
-            field: string;
-            headSeq: number;
-            id: string;
-            kind: "text" | "count" | "set";
-            payloadBytes: number;
-            payloads: number;
-            projectionHash: string;
-            rowId: string;
-            table: string;
-          }>;
-        },
-        Name
-      >;
-    };
-    payload: {
-      delete: FunctionReference<
-        "mutation",
-        "internal",
-        { checkpointId: string; numItems: number },
-        { deleted: number; isDone: boolean },
-        Name
-      >;
-    };
-  };
-  file: {
-    delete: FunctionReference<
-      "mutation",
-      "internal",
-      { expectedVersion: number; storageId: string },
-      | { deletion: "deleted" }
-      | { deletion: "missing" }
-      | { deletion: "referenced" }
-      | { deletion: "changed" },
+        }>;
+      },
       Name
     >;
+    remove: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        expectedEpoch: number;
+        field: string;
+        numItems: number;
+        rowId: string;
+        table: string;
+      },
+      { deleted: number; isDone: boolean },
+      Name
+    >;
+  };
+  file: {
     read: FunctionReference<
       "query",
       "internal",
@@ -153,6 +120,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           version: number;
         }>;
       },
+      Name
+    >;
+    remove: FunctionReference<
+      "mutation",
+      "internal",
+      { expectedVersion: number; storageId: string },
+      | { deletion: "deleted" }
+      | { deletion: "missing" }
+      | { deletion: "referenced" }
+      | { deletion: "changed" },
       Name
     >;
   };
@@ -208,48 +185,27 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       null,
       Name
     >;
-    blobWrite: FunctionReference<
-      "mutation",
+    causalRead: FunctionReference<
+      "query",
       "internal",
       {
-        bytes: number;
-        clientId: string;
-        identity?: string;
-        chunk: ArrayBuffer;
-        chunkHash: string;
-        chunks: number;
-        hash: string;
-        ordinal: number;
-        scope: { kind: "mutation"; token: string } | { kind: "checkpoint"; token: string };
+        cursor: string | null;
+        epoch: number;
+        field: string;
+        rowId: string;
+        table: string;
       },
-      { blobId: string; ready: boolean },
-      Name
-    >;
-    blobScopeWrite: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        clientId: string;
-        identity?: string;
-        replayId: string;
-        fingerprint: string;
-        manifests: Array<{ hash: string; bytes: number }>;
-      },
-      Array<{ hash: string; bytes: number; chunks: number; token: string }>,
-      Name
-    >;
-    checkpointScopeWrite: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        clientId: string;
-        identity?: string;
-        checkpointId: string;
-        responseToken: string;
-        hash: string;
-        bytes: number;
-      },
-      { chunks: number; ready: boolean; token: string },
+      | { kind: "stale" }
+      | {
+          continueCursor: string | null;
+          effects: Array<{
+            bytes: ArrayBuffer;
+            cursor: string;
+            effectId: string;
+            hash: string;
+          }>;
+          isDone: boolean;
+        },
       Name
     >;
     checkpointRead: FunctionReference<
@@ -260,7 +216,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         cursor: string | null;
         epoch: number;
         field: string;
-        headSeq: number;
         rowId: string;
         table: string;
       },
@@ -268,9 +223,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       | {
           checkpoint: {
             bytes: number;
+            epoch: number;
             hash: string;
             id: string;
-            seq: number;
+            throughCursor?: string;
           };
           chunks: Array<{
             bytes: ArrayBuffer;
@@ -278,28 +234,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             ordinal: number;
           }>;
           continueCursor: string | null;
-          headSeq: number;
+          effects: Array<{
+            bytes: ArrayBuffer;
+            cursor: string;
+            effectId: string;
+            hash: string;
+          }>;
           isDone: boolean;
-          payloads: Array<{ bytes: ArrayBuffer; hash: string; seq: number }>;
         },
-      Name
-    >;
-    checkpointWrite: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        clientId: string;
-        identity?: string;
-        checkpointId: string;
-        content:
-          | { bytes: ArrayBuffer; hash: string; kind: "inline" }
-          | { blobId: string; bytes: number; hash: string; kind: "staged" };
-        projectionHash: string;
-        responseToken: string;
-        scopeToken?: string;
-        throughSeq: number;
-      },
-      null,
       Name
     >;
     commit: FunctionReference<
@@ -326,23 +268,24 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               >;
               clientId: string;
               crdt: Array<{
-                baseSeq: number;
-                checkpoint?: {
-                  content:
-                    | { bytes: ArrayBuffer; hash: string; kind: "inline" }
-                    | {
-                        blobId: string;
-                        bytes: number;
-                        hash: string;
-                        kind: "staged";
-                      };
-                  throughSeq: number;
-                };
+                effectId: string;
                 field: string;
-                kind: "text" | "count" | "set";
+                hash: string;
+                intent:
+                  | {
+                      delete: number;
+                      index: number;
+                      insert: string;
+                      op: "splice";
+                      seed?: string;
+                    }
+                  | { delta: number; op: "add"; seed?: string }
+                  | { op: "add" | "delete"; seed?: string; value: any }
+                  | { op: "apply"; updateHash: string }
+                  | { op: "initialize"; value: any };
+                kind: "text" | "count" | "loro" | "set";
                 payload: ArrayBuffer;
-                projection: any;
-                projectionHash: string;
+                peerId: string;
                 rowId: string;
                 table: string;
               }>;
@@ -353,8 +296,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               logicalFingerprint: string;
               replayId: string;
               runtime: {
+                contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
                 moduleGraphHash: string;
-                contractId: string;
                 schemaHash: string;
               };
               settlement: {
@@ -378,11 +321,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | {
                     kind: "ready";
                     witnesses: Array<{
+                      cursor?: string;
                       epoch: number;
                       field: string;
                       genesis: boolean;
-                      headSeq: number;
-                      projectionHash: string;
                       rowId: string;
                       table: string;
                     }>;
@@ -426,8 +368,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { content: "deleted"; rowId: string; table: string }
               >;
               runtime: {
+                contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
                 moduleGraphHash: string;
-                contractId: string;
                 schemaHash: string;
               };
               settlement:
@@ -496,10 +438,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
+            cursor: string;
+            effectId: string;
             field: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            hash: string;
+            kind: "text" | "count" | "loro" | "set";
             rowId: string;
             table: string;
           }>;
@@ -523,10 +466,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
+            cursor: string;
+            effectId: string;
             field: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            hash: string;
+            kind: "text" | "count" | "loro" | "set";
             rowId: string;
             table: string;
           }>;
@@ -550,10 +494,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
+            cursor: string;
+            effectId: string;
             field: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            hash: string;
+            kind: "text" | "count" | "loro" | "set";
             rowId: string;
             table: string;
           }>;
@@ -577,10 +522,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
+            cursor: string;
+            effectId: string;
             field: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            hash: string;
+            kind: "text" | "count" | "loro" | "set";
             rowId: string;
             table: string;
           }>;
@@ -595,6 +541,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       Name
     >;
     installation: FunctionReference<"query", "internal", {}, string, Name>;
+    materialize: FunctionReference<
+      "query",
+      "internal",
+      {
+        rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
+      },
+      Array<{ rowId: string; table: string; values: any }>,
+      Name
+    >;
     pull: FunctionReference<
       "query",
       "internal",
@@ -606,8 +561,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
+          contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
           moduleGraphHash: string;
-          contractId: string;
           schemaHash: string;
         };
       },
@@ -623,24 +578,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           | { op: "del"; plainHash: string; rowId: string; table: string }
         >;
         crdt: Array<{
-          checkpoint: {
+          checkpoint?: {
             bytes: number;
             hash: string;
             id: string;
-            seq: number;
-          };
-          checkpointRequest?: {
-            checkpointId: string;
-            projectionHash: string;
-            responseToken: string;
-            throughSeq: number;
+            throughCursor?: string;
           };
           epoch: number;
           field: string;
-          headSeq: number;
-          kind: "text" | "count" | "set";
-          payload?: { bytes: ArrayBuffer; hash: string; seq: number };
-          projectionHash: string;
+          kind: "text" | "count" | "loro" | "set";
+          latestCursor?: string;
           rowId: string;
           table: string;
         }>;
@@ -656,80 +603,85 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         acknowledgeReplayId?: string;
         clientId: string;
         crdt: Array<{
-          baseSeq: number;
-          checkpoint?: {
-            content:
-              | { bytes: ArrayBuffer; hash: string; kind: "inline" }
-              | {
-                  blobId: string;
-                  bytes: number;
-                  hash: string;
-                  kind: "staged";
-                };
-            throughSeq: number;
-          };
+          effectId: string;
           field: string;
-          kind: "text" | "count" | "set";
+          hash: string;
+          intent:
+            | {
+                delete: number;
+                index: number;
+                insert: string;
+                op: "splice";
+                seed?: string;
+              }
+            | { delta: number; op: "add"; seed?: string }
+            | { op: "add" | "delete"; seed?: string; value: any }
+            | { op: "apply"; updateHash: string }
+            | { op: "initialize"; value: any };
+          kind: "text" | "count" | "loro" | "set";
           payload: ArrayBuffer;
-          projection: any;
-          projectionHash: string;
+          peerId: string;
           rowId: string;
           table: string;
         }>;
         fingerprint: string;
-        logicalFingerprint: string;
         inserts: Array<{
           mutationId: string;
           ordinal: number;
           table: string;
         }>;
         kind: "push";
+        logicalFingerprint: string;
         mutationId: string;
         mutationTime: number;
         randomSeed: string;
-        replayId: string;
         reads: Array<
           | {
-              crdt: Array<{
-                epoch: number;
-                field: string;
-                headSeq: number;
-                projectionHash: string;
-              }>;
+              crdt: Array<{ cursor?: string; epoch: number; field: string }>;
               kind: "point";
               plainHash: string;
               rowId: string;
               table: string;
             }
           | {
-              equality: Array<{ field: string; value: any }>;
+              equality: Array<{ commitTs?: true; field: string; value: any }>;
               index?: string;
               kind: "range";
               limit?: number;
-              lower?: { field: string; inclusive: boolean; value: any };
+              lower?: {
+                commitTs?: true;
+                field: string;
+                inclusive: boolean;
+                value: any;
+              };
               membersHash: string;
               order: "asc" | "desc";
               table: string;
-              upper?: { field: string; inclusive: boolean; value: any };
+              upper?: {
+                commitTs?: true;
+                field: string;
+                inclusive: boolean;
+                value: any;
+              };
             }
         >;
+        replayId: string;
         resultHash: string;
         revisionCheckpoints: Array<{
           operation: "create" | "retain";
           ordinal: number;
+          rowId: string;
           snapshots: Array<{
             bytes: ArrayBuffer;
             field: string;
             hash: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            kind: "text" | "count" | "loro" | "set";
           }>;
           table: string;
         }>;
         runtime: {
+          contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
           moduleGraphHash: string;
-          contractId: string;
           schemaHash: string;
         };
         schedules: Array<{ mutationId: string; ordinal: number }>;
@@ -744,23 +696,24 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         acknowledgeReplayId?: string;
         clientId: string;
         crdt: Array<{
-          baseSeq: number;
-          checkpoint?: {
-            content:
-              | { bytes: ArrayBuffer; hash: string; kind: "inline" }
-              | {
-                  blobId: string;
-                  bytes: number;
-                  hash: string;
-                  kind: "staged";
-                };
-            throughSeq: number;
-          };
+          effectId: string;
           field: string;
-          kind: "text" | "count" | "set";
+          hash: string;
+          intent:
+            | {
+                delete: number;
+                index: number;
+                insert: string;
+                op: "splice";
+                seed?: string;
+              }
+            | { delta: number; op: "add"; seed?: string }
+            | { op: "add" | "delete"; seed?: string; value: any }
+            | { op: "apply"; updateHash: string }
+            | { op: "initialize"; value: any };
+          kind: "text" | "count" | "loro" | "set";
           payload: ArrayBuffer;
-          projection: any;
-          projectionHash: string;
+          peerId: string;
           rowId: string;
           table: string;
         }>;
@@ -780,48 +733,52 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         randomSeed: string;
         reads: Array<
           | {
-              crdt: Array<{
-                epoch: number;
-                field: string;
-                headSeq: number;
-                projectionHash: string;
-              }>;
+              crdt: Array<{ cursor?: string; epoch: number; field: string }>;
               kind: "point";
               plainHash: string;
               rowId: string;
               table: string;
             }
           | {
-              equality: Array<{ field: string; value: any }>;
+              equality: Array<{ commitTs?: true; field: string; value: any }>;
               index?: string;
               kind: "range";
               limit?: number;
-              lower?: { field: string; inclusive: boolean; value: any };
+              lower?: {
+                commitTs?: true;
+                field: string;
+                inclusive: boolean;
+                value: any;
+              };
               membersHash: string;
               order: "asc" | "desc";
               table: string;
-              upper?: { field: string; inclusive: boolean; value: any };
+              upper?: {
+                commitTs?: true;
+                field: string;
+                inclusive: boolean;
+                value: any;
+              };
             }
         >;
-        requestId: string;
         replayId: string;
+        requestId: string;
         resultHash: string;
         revisionCheckpoints: Array<{
           operation: "create" | "retain";
           ordinal: number;
+          rowId: string;
           snapshots: Array<{
             bytes: ArrayBuffer;
             field: string;
             hash: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            kind: "text" | "count" | "loro" | "set";
           }>;
           table: string;
         }>;
         runtime: {
+          contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
           moduleGraphHash: string;
-          contractId: string;
           schemaHash: string;
         };
         schedules: Array<{ mutationId: string; ordinal: number }>;
@@ -840,10 +797,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
+            cursor: string;
+            effectId: string;
             field: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            hash: string;
+            kind: "text" | "count" | "loro" | "set";
             rowId: string;
             table: string;
           }>;
@@ -867,10 +825,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
+            cursor: string;
+            effectId: string;
             field: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            hash: string;
+            kind: "text" | "count" | "loro" | "set";
             rowId: string;
             table: string;
           }>;
@@ -894,10 +853,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
+            cursor: string;
+            effectId: string;
             field: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            hash: string;
+            kind: "text" | "count" | "loro" | "set";
             rowId: string;
             table: string;
           }>;
@@ -921,10 +881,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
+            cursor: string;
+            effectId: string;
             field: string;
-            headSeq: number;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            hash: string;
+            kind: "text" | "count" | "loro" | "set";
             rowId: string;
             table: string;
           }>;
@@ -963,10 +924,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   }
               >;
               crdt: Array<{
+                cursor: string;
+                effectId: string;
                 field: string;
-                headSeq: number;
-                kind: "text" | "count" | "set";
-                projectionHash: string;
+                hash: string;
+                kind: "text" | "count" | "loro" | "set";
                 rowId: string;
                 table: string;
               }>;
@@ -999,10 +961,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   }
               >;
               crdt: Array<{
+                cursor: string;
+                effectId: string;
                 field: string;
-                headSeq: number;
-                kind: "text" | "count" | "set";
-                projectionHash: string;
+                hash: string;
+                kind: "text" | "count" | "loro" | "set";
                 rowId: string;
                 table: string;
               }>;
@@ -1035,10 +998,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   }
               >;
               crdt: Array<{
+                cursor: string;
+                effectId: string;
                 field: string;
-                headSeq: number;
-                kind: "text" | "count" | "set";
-                projectionHash: string;
+                hash: string;
+                kind: "text" | "count" | "loro" | "set";
                 rowId: string;
                 table: string;
               }>;
@@ -1071,10 +1035,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   }
               >;
               crdt: Array<{
+                cursor: string;
+                effectId: string;
                 field: string;
-                headSeq: number;
-                kind: "text" | "count" | "set";
-                projectionHash: string;
+                hash: string;
+                kind: "text" | "count" | "loro" | "set";
                 rowId: string;
                 table: string;
               }>;
@@ -1098,12 +1063,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "internal",
       { rows: Array<{ rowId: string; table: string }> },
       Array<{
-        crdt: Array<{
-          epoch: number;
-          field: string;
-          headSeq: number;
-          projectionHash: string;
-        }>;
+        crdt: Array<{ cursor?: string; epoch: number; field: string }>;
         rowId: string;
         table: string;
       }>,
@@ -1116,6 +1076,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
+          contractId?: string;
           identity?: { tokenIdentifier: string } | { identityKey: string };
           lastSeenBefore?: number;
           moduleGraphHash?: string;
@@ -1127,7 +1088,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             maximumRowsRead?: number;
             numItems: number;
           };
-          contractId?: string;
           retired?: boolean;
           schemaHash?: string;
         },
@@ -1136,11 +1096,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           isDone: boolean;
           page: Array<{
             clientId: string;
+            contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
             identity?: string;
             lastPushAt?: number;
             lastSeenAt: number;
             moduleGraphHash: string;
-            contractId: string;
             retired: boolean;
             schemaHash: string;
           }>;
@@ -1165,14 +1125,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "mutation",
       "internal",
       {
+        captureId: string;
         rowId: string;
         snapshots: Array<{
           bytes: ArrayBuffer;
           field: string;
           hash: string;
-          headSeq: number;
-          kind: "text" | "count" | "set";
-          projectionHash: string;
+          kind: "text" | "count" | "loro" | "set";
         }>;
         table: string;
       },
@@ -1186,8 +1145,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       {
         crdt: Array<{
           field: string;
-          kind: "text" | "count" | "set";
-          projectionHash: string;
+          hash: string;
+          kind: "text" | "count" | "loro" | "set";
         }>;
         createdAt: number;
         deleted: boolean;
@@ -1206,6 +1165,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "mutation",
       "internal",
       {
+        captureId?: string;
         deleted: boolean;
         replay: { createdAt: number; mutationId: string; ordinal: number };
         rowId: string;
@@ -1213,9 +1173,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           bytes: ArrayBuffer;
           field: string;
           hash: string;
-          headSeq: number;
-          kind: "text" | "count" | "set";
-          projectionHash: string;
+          kind: "text" | "count" | "loro" | "set";
         }>;
         table: string;
         value?: any;
@@ -1223,8 +1181,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       {
         crdt: Array<{
           field: string;
-          kind: "text" | "count" | "set";
-          projectionHash: string;
+          hash: string;
+          kind: "text" | "count" | "loro" | "set";
         }>;
         createdAt: number;
         deleted: boolean;
@@ -1239,13 +1197,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       },
       Name
     >;
-    delete: FunctionReference<
-      "mutation",
-      "internal",
-      { numItems: number; revId: string; rowId: string; table: string },
-      { deleted: number; isDone: boolean },
-      Name
-    >;
     get: FunctionReference<
       "query",
       "internal",
@@ -1253,8 +1204,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       {
         crdt: Array<{
           field: string;
-          kind: "text" | "count" | "set";
-          projectionHash: string;
+          hash: string;
+          kind: "text" | "count" | "loro" | "set";
         }>;
         createdAt: number;
         deleted: boolean;
@@ -1273,8 +1224,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "query",
       "internal",
       {
-        createdBefore?: number;
-        origin?: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
         paginationOpts: {
           cursor: string | null;
           endCursor?: string | null;
@@ -1283,9 +1232,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           maximumRowsRead?: number;
           numItems: number;
         };
-        rowId?: string;
-        status?: "active" | "retained";
-        table?: string;
+        where?: {
+          createdBefore?: number;
+          origin?: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          rowId?: string;
+          status?: "active" | "retained";
+          table?: string;
+        };
       },
       {
         continueCursor: string;
@@ -1293,8 +1246,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         page: Array<{
           crdt: Array<{
             field: string;
-            kind: "text" | "count" | "set";
-            projectionHash: string;
+            hash: string;
+            kind: "text" | "count" | "loro" | "set";
           }>;
           createdAt: number;
           deleted: boolean;
@@ -1310,6 +1263,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       },
       Name
     >;
+    remove: FunctionReference<
+      "mutation",
+      "internal",
+      { numItems: number; revId: string; rowId: string; table: string },
+      { deleted: number; isDone: boolean },
+      Name
+    >;
     restore: FunctionReference<
       "mutation",
       "internal",
@@ -1317,8 +1277,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       {
         crdt: Array<{
           field: string;
-          kind: "text" | "count" | "set";
-          projectionHash: string;
+          hash: string;
+          kind: "text" | "count" | "loro" | "set";
         }>;
         createdAt: number;
         deleted: boolean;
@@ -1337,6 +1297,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "mutation",
       "internal",
       {
+        captureId?: string;
         deleted: boolean;
         origin: "conflict" | "rejected" | "displaced" | "delete";
         rowId: string;
@@ -1346,8 +1307,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       {
         crdt: Array<{
           field: string;
-          kind: "text" | "count" | "set";
-          projectionHash: string;
+          hash: string;
+          kind: "text" | "count" | "loro" | "set";
         }>;
         createdAt: number;
         deleted: boolean;

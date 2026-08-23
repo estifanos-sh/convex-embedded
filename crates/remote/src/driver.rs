@@ -7,14 +7,14 @@ use std::{
 };
 
 use convex::{
-    base_client::{AuthTokenFetcher, BaseConvexClient, FunctionResult},
     AuthenticationToken, Value,
+    base_client::{AuthTokenFetcher, BaseConvexClient, FunctionResult},
 };
 use convex_sync_types::SessionId;
 use sha2::{Digest, Sha256};
 use storage::{
-    AuthoritativeRow, DirtyHeadToken, IdMappingContent, PendingUpload, PushEnvelope, PushOutcome,
-    PushResponse, UploadLeaseWrite, CURRENT_WIRE_CONTRACT_ID,
+    AuthoritativeRow, CURRENT_WIRE_CONTRACT_ID, DirtyHeadToken, IdMappingContent, PendingUpload,
+    PushEnvelope, PushOutcome, PushResponse, UploadLeaseWrite,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::mpsc;
@@ -22,22 +22,23 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::{
-    codec,
-    config::{RemoteAuth, RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
+    ConvexArgs, RemoteError, RemotePending, RemoteResult, RemoteTick, codec,
+    config::{EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, RemoteAuth, RemoteConfig, RemoteFunction},
     protocol, pull, push,
     store::{RemoteClock, RemoteStore, RemoteStoreFuture},
     tick::RemoteMutationSettlementProducer,
     transport::{ConnectRequest, RemoteTransport, TransportEvent},
     upload,
     upload::{RemoteUploadRequest, RemoteUploader},
-    ConvexArgs, RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 
 const RECEIVE_DRAIN_LIMIT: usize = 4;
 const REPLAY_INFLIGHT_LIMIT: usize = 64;
 const REMOTE_RECEIPT_LIMIT: usize = 64;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
-const MAX_CHECKPOINT_CHUNKS: usize = 32;
+const MAX_CHECKPOINT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CHECKPOINT_CHUNK_BYTES: usize = 196_608;
+const MAX_CHECKPOINT_CHUNKS: usize = 43;
 const MAX_CHECKPOINT_PAYLOADS: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
@@ -158,7 +159,6 @@ pub struct RemoteDriver<
     table_names: Option<Vec<String>>,
     receipt_queue_empty: bool,
     push_queue_empty: bool,
-    pending_checkpoints: VecDeque<PendingCheckpoint>,
     remote_write_active: Option<ActiveRemoteWrite>,
     remote_write_order: VecDeque<String>,
     remote_write_paused: bool,
@@ -169,7 +169,6 @@ pub struct RemoteDriver<
     scope: RemoteScope,
     scope_pending_removals: BTreeSet<String>,
     inflight_remote_push: VecDeque<InflightRemotePush>,
-    blob_stage_pending: usize,
     store: S,
     transport: T,
     uploader: U,
@@ -183,28 +182,10 @@ struct InflightRemotePush {
 }
 
 enum InflightRemotePushKind {
-    Blob,
     Mutation {
         acknowledgements: Vec<String>,
         envelope: Box<PushEnvelope>,
     },
-    Checkpoint {
-        checkpoint_id: String,
-    },
-}
-
-#[derive(Clone)]
-struct SpeculativeCrdtPrefix {
-    epoch: i64,
-    head_seq: i64,
-    payloads: Vec<Vec<u8>>,
-    projection_hash: String,
-}
-
-#[derive(Clone)]
-struct PendingCheckpoint {
-    request: storage::CrdtCheckpointRequest,
-    checkpoint: storage::CrdtCheckpoint,
 }
 
 struct PullSubscription {
@@ -220,7 +201,6 @@ struct PullSubscription {
 }
 
 struct PendingRemoteWrite {
-    checkpoint_responses: Vec<PendingCheckpoint>,
     crdt_changes: usize,
     pull_changes: usize,
     result: Option<FunctionResult>,
@@ -230,8 +210,6 @@ struct PendingRemoteWrite {
 
 struct PreparedCrdt {
     change: Option<storage::RemoteCrdtChange>,
-    checkpoint_response: Option<PendingCheckpoint>,
-    blob: Option<storage::RemoteBlob>,
 }
 
 enum RemoteWrite {
@@ -382,7 +360,6 @@ where
             table_names: None,
             receipt_queue_empty: false,
             push_queue_empty: false,
-            pending_checkpoints: VecDeque::new(),
             remote_write_active: None,
             remote_write_order: VecDeque::new(),
             remote_write_paused: false,
@@ -393,7 +370,6 @@ where
             scope: RemoteScope::default(),
             scope_pending_removals: BTreeSet::new(),
             inflight_remote_push: VecDeque::new(),
-            blob_stage_pending: 0,
             store,
             transport,
             uploader,
@@ -464,15 +440,6 @@ where
 
         tick.merge(self.drive_remote_write_with_ingress().await?);
 
-        // A retained pull can expose a checkpoint request without changing the
-        // app-query descriptor. Flush that already-authorized response in this
-        // actor turn instead of waiting for a browser timer or another socket
-        // transition.
-        tick.merge(
-            self.flush_checkpoint_responses_interruptible(&mut should_yield)
-                .await?,
-        );
-
         // Browser pulls are ingress-driven, so there may be no later foreground command after the
         // final mutation response. A terminal replay writes a durable settlement receipt; clear it
         // in this same actor turn once replay and checkpoint work are empty. Otherwise the browser
@@ -518,10 +485,6 @@ where
         }
         tick.merge(self.drain_ready_messages(should_yield).await?);
         tick.merge(self.drive_remote_write_with_ingress().await?);
-        tick.merge(
-            self.flush_checkpoint_responses_interruptible(should_yield)
-                .await?,
-        );
         self.record_store_jobs(&mut tick, store_jobs_before);
         self.pending_write(&mut tick)?;
         Ok(tick)
@@ -551,7 +514,6 @@ where
             scope.insert(active.pending.subscription.clone());
         }
         Ok(RemotePending {
-            checkpoints: self.pending_checkpoints.len(),
             inflight: self.inflight_remote_push.len(),
             mutations: durable.mutations,
             scope: scope.len(),
@@ -563,20 +525,6 @@ where
     fn pending_write(&self, tick: &mut RemoteTick) -> RemoteResult<()> {
         tick.pending = Some(self.pending_read()?);
         Ok(())
-    }
-
-    async fn flush_checkpoint_responses_interruptible<F>(
-        &mut self,
-        should_yield: &mut F,
-    ) -> RemoteResult<RemoteTick>
-    where
-        F: FnMut() -> bool,
-    {
-        if should_yield() || self.pending_checkpoints.is_empty() {
-            return Ok(RemoteTick::default());
-        }
-        self.push_after_remote_write_interruptible(should_yield)
-            .await
     }
 
     fn schema_table_names(&mut self) -> RemoteResult<Vec<String>> {
@@ -895,12 +843,6 @@ where
         tick.sent += self.flush_outbound().await?;
         tick.merge(self.remote_settlement_write()?);
         tick.merge(self.dispatch_ready_remote_pushes().await?);
-        if self.remote_write_active.is_none() {
-            tick.merge(
-                self.flush_checkpoint_responses_interruptible(&mut || false)
-                    .await?,
-            );
-        }
         tick.sent += self.flush_outbound().await?;
         Ok(tick)
     }
@@ -1195,29 +1137,7 @@ where
                 acknowledgements,
                 envelope,
             } => self.remote_mutation_settle(&acknowledgements, envelope.as_ref(), result, tick),
-            InflightRemotePushKind::Checkpoint { checkpoint_id } => {
-                tick.merge(self.complete_checkpoint_push(
-                    &checkpoint_id,
-                    result,
-                    RemoteTick::default(),
-                )?);
-                Ok(())
-            }
-            InflightRemotePushKind::Blob => self.remote_blob_settle(result),
         }
-    }
-
-    fn remote_blob_settle(&mut self, result: &FunctionResult) -> RemoteResult<()> {
-        if !matches!(result, FunctionResult::Value(Value::Null)) {
-            return Err(function_result_error(protocol::EMBEDDED_PUSH, result));
-        }
-        if self.blob_stage_pending > 0 {
-            self.blob_stage_pending -= 1;
-            if self.blob_stage_pending == 0 {
-                self.push_queue_empty = false;
-            }
-        }
-        Ok(())
     }
 
     fn remote_mutation_settle(
@@ -1227,40 +1147,12 @@ where
         result: &FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        if self.remote_mutation_blob_stage(envelope, result, tick)?
-            || self.remote_mutation_retire(envelope, acknowledgements, result, tick)?
+        if self.remote_mutation_retire(envelope, acknowledgements, result, tick)?
             || self.remote_mutation_replay_write(envelope, result)?
         {
             return Ok(());
         }
         self.remote_mutation_complete(envelope, acknowledgements, result, tick)
-    }
-
-    fn remote_mutation_blob_stage(
-        &mut self,
-        envelope: &PushEnvelope,
-        result: &FunctionResult,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<bool> {
-        let FunctionResult::Value(value) = result else {
-            return Ok(false);
-        };
-        let Some((mutation_id, chunks)) = push::decode_blob_stage(value)? else {
-            return Ok(false);
-        };
-        if mutation_id != envelope.mutation_id {
-            return Err(RemoteError::Protocol(
-                "blob stage mutation ID does not match its durable envelope".to_owned(),
-            ));
-        }
-        let chunk_count = self.stage_mutation_blobs(envelope, chunks)?;
-        tick.push_attempted += chunk_count;
-        self.blob_stage_pending = chunk_count;
-        // The envelope remains durably queued. The next dispatch sends its identical replay after
-        // the scoped chunks; receipts were never acknowledged, so dropping this transient vector
-        // is intentional.
-        self.push_queue_empty = false;
-        Ok(true)
     }
 
     fn remote_mutation_retire(
@@ -1473,7 +1365,6 @@ where
             self.remote_write_pending.remove(&key);
             self.remote_write_order.retain(|queued| queued != &key);
             self.stage_remote_write(PendingRemoteWrite {
-                checkpoint_responses: Vec::new(),
                 crdt_changes: 0,
                 pull_changes: 0,
                 result: None,
@@ -1600,9 +1491,7 @@ where
     }
 
     fn has_pending_push(&self) -> bool {
-        !self.inflight_remote_push.is_empty()
-            || !self.push_queue_empty
-            || !self.pending_checkpoints.is_empty()
+        !self.inflight_remote_push.is_empty() || !self.push_queue_empty
     }
 
     async fn acknowledge_settlements(&mut self) -> RemoteResult<RemoteTick> {
@@ -1899,7 +1788,6 @@ where
         if self.replay_waiting_for_remote_write
             || self.replay_inflight_discarding
             || (self.replay_inflight_invalidated && !self.inflight_remote_push.is_empty())
-            || self.blob_stage_pending > 0
             || self.push_queue_empty
         {
             return Ok(tick);
@@ -1913,11 +1801,10 @@ where
         let inflight_envelopes = self
             .inflight_remote_push
             .iter()
-            .filter_map(|inflight| match &inflight.kind {
+            .map(|inflight| match &inflight.kind {
                 InflightRemotePushKind::Mutation { envelope, .. } => {
-                    Some((envelope.mutation_id.clone(), envelope.commit_seq))
+                    (envelope.mutation_id.clone(), envelope.commit_seq)
                 }
-                InflightRemotePushKind::Blob | InflightRemotePushKind::Checkpoint { .. } => None,
             })
             .collect::<Vec<_>>();
         if inflight_envelopes.len() >= REPLAY_INFLIGHT_LIMIT {
@@ -1949,7 +1836,6 @@ where
         {
             self.prepare_transport_runtime(envelope)?;
         }
-        let mut prefixes = self.speculative_crdt_prefixes()?;
         let mut acknowledgements = self.store.remote_receipt_read(REMOTE_RECEIPT_LIMIT)?;
         tick.sent += self.ensure_connected().await?;
         for mut envelope in queued
@@ -1957,19 +1843,8 @@ where
             .skip(inflight_envelopes.len())
             .take(capacity)
         {
-            if !self.prepare_pending_envelope(&mut envelope, &mut prefixes)? {
+            if !self.prepare_pending_envelope(&mut envelope)? {
                 break;
-            }
-            let requires_blob_stage = envelope
-                .crdt
-                .iter()
-                .filter_map(|effect| effect.checkpoint.as_ref())
-                .any(|checkpoint| checkpoint.bytes.len() > push::BLOB_CHUNK_BYTES);
-            if requires_blob_stage && self.config.runtime.contract_id != CURRENT_WIRE_CONTRACT_ID {
-                return Err(RemoteError::DeploymentMismatch(
-                    "a large Embedded checkpoint requires this wire contract; update the hosted component before replaying it"
-                        .to_owned(),
-                ));
             }
             let carried_acknowledgements = std::mem::take(&mut acknowledgements);
             let args = push::mutation_args(
@@ -1988,11 +1863,6 @@ where
                 result,
             });
             tick.push_attempted += 1;
-            if requires_blob_stage {
-                // Do not speculatively send a suffix until this prefix has either settled or
-                // completed its scoped blob-capability round trip.
-                break;
-            }
         }
         tick.sent += self.flush_outbound().await?;
         self.push_queue_empty = self.store.remote_push_envelope_read(1)?.is_empty();
@@ -2012,68 +1882,7 @@ where
         Ok(())
     }
 
-    fn speculative_crdt_prefixes(
-        &self,
-    ) -> RemoteResult<BTreeMap<(String, String, String), SpeculativeCrdtPrefix>> {
-        let mut prefixes = BTreeMap::new();
-        for inflight in &self.inflight_remote_push {
-            let InflightRemotePushKind::Mutation { envelope, .. } = &inflight.kind else {
-                continue;
-            };
-            for effect in &envelope.crdt {
-                let local_id = self.local_id_of(&effect.table, &effect.row_id)?;
-                let key = (effect.table.clone(), local_id.clone(), effect.field.clone());
-                if !prefixes.contains_key(&key) {
-                    prefixes.insert(
-                        key.clone(),
-                        self.speculative_crdt_prefix_read(&effect.table, &local_id, &effect.field)?,
-                    );
-                }
-                let prefix = prefixes.get_mut(&key).expect("prefix was inserted");
-                if effect.base_seq != prefix.head_seq {
-                    return Err(RemoteError::Protocol(
-                        "inflight CRDT effects do not form a contiguous prefix".to_owned(),
-                    ));
-                }
-                prefix.head_seq += 1;
-                effect
-                    .projection_hash
-                    .clone_into(&mut prefix.projection_hash);
-                prefix.payloads.push(effect.payload.clone());
-            }
-        }
-        Ok(prefixes)
-    }
-
-    fn speculative_crdt_prefix_read(
-        &self,
-        table: &str,
-        local_id: &str,
-        field: &str,
-    ) -> RemoteResult<SpeculativeCrdtPrefix> {
-        let state = self
-            .store
-            .crdt_read_states(table, local_id)?
-            .into_iter()
-            .find(|state| state.field == field)
-            .ok_or_else(|| {
-                RemoteError::Protocol(format!(
-                    "queued CRDT effect targets missing field {table}.{field}:{local_id}"
-                ))
-            })?;
-        Ok(SpeculativeCrdtPrefix {
-            epoch: state.epoch,
-            head_seq: state.head_seq,
-            payloads: Vec::new(),
-            projection_hash: state.projection_hash,
-        })
-    }
-
-    fn prepare_pending_envelope(
-        &self,
-        envelope: &mut PushEnvelope,
-        prefixes: &mut BTreeMap<(String, String, String), SpeculativeCrdtPrefix>,
-    ) -> RemoteResult<bool> {
+    fn prepare_pending_envelope(&self, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
         if !self.map_id_paths_to_hosted(&mut envelope.args, &envelope.id_paths)? {
             return Ok(false);
         }
@@ -2084,7 +1893,6 @@ where
                     id,
                     version,
                     content_hash,
-                    crdt,
                 } => {
                     let local_id = self.local_id_of(table, id)?;
                     if let Some(projection) = self.store.remote_doc_read(table, &local_id)? {
@@ -2093,29 +1901,6 @@ where
                             && projection.logical_clock > *version
                         {
                             *version = projection.logical_clock;
-                        }
-                    }
-                    for state in self.store.crdt_read_states(table, &local_id)? {
-                        if state.projection_hash.is_empty() {
-                            continue;
-                        }
-                        if let Some(witness) =
-                            crdt.iter_mut().find(|witness| witness.field == state.field)
-                        {
-                            witness.epoch = state.epoch;
-                            witness.head_seq = state.head_seq;
-                            witness.projection_hash = state.projection_hash;
-                        }
-                    }
-                    for witness in crdt {
-                        if let Some(prefix) =
-                            prefixes.get(&(table.clone(), local_id.clone(), witness.field.clone()))
-                        {
-                            witness.epoch = prefix.epoch;
-                            witness.head_seq = prefix.head_seq;
-                            prefix
-                                .projection_hash
-                                .clone_into(&mut witness.projection_hash);
                         }
                     }
                     if let Some(hosted) = self.hosted_id_of(&local_id)? {
@@ -2145,11 +1930,11 @@ where
                 }
             }
         }
-        self.prepare_crdt_effects(&mut envelope.crdt, prefixes)?;
+        self.prepare_crdt_effects(&mut envelope.crdt)?;
         for checkpoint in &mut envelope.revision_checkpoints {
             let snapshots = self
                 .store
-                .crdt_snapshot_read(&checkpoint.table, &checkpoint.row_id)?;
+                .crdt_materialize_read(&checkpoint.table, &checkpoint.row_id)?;
             if !snapshots.is_empty() {
                 checkpoint.snapshots = snapshots;
             }
@@ -2167,43 +1952,14 @@ where
         Ok(true)
     }
 
-    fn prepare_crdt_effects(
-        &self,
-        effects: &mut [storage::CrdtEffect],
-        prefixes: &mut BTreeMap<(String, String, String), SpeculativeCrdtPrefix>,
-    ) -> RemoteResult<()> {
+    fn prepare_crdt_effects(&self, effects: &mut [storage::CrdtEffect]) -> RemoteResult<()> {
         for effect in effects {
             let local_id = self.local_id_of(&effect.table, &effect.row_id)?;
-            let key = (effect.table.clone(), local_id.clone(), effect.field.clone());
-            if !prefixes.contains_key(&key) {
-                prefixes.insert(
-                    key.clone(),
-                    self.speculative_crdt_prefix_read(&effect.table, &local_id, &effect.field)?,
-                );
-            }
-            let prefix = prefixes.get_mut(&key).expect("prefix was inserted");
-            let prepared = self.store.crdt_remote_effect(
-                &effect.table,
-                &local_id,
-                &effect.field,
-                effect.kind,
-                &prefix.payloads,
-                &effect.payload,
-            )?;
-            if prepared.base_seq != prefix.head_seq {
+            if sha256_hex(&effect.payload) != effect.hash {
                 return Err(RemoteError::Protocol(
-                    "prepared CRDT effect does not follow its speculative prefix".to_owned(),
+                    "queued CRDT effect payload hash does not match its reference".to_owned(),
                 ));
             }
-            effect.base_seq = prepared.base_seq;
-            effect.projection = prepared.projection;
-            effect.projection_hash = sha256_value(&effect.projection)?;
-            effect.checkpoint = prepared.checkpoint;
-            prefix.head_seq += 1;
-            effect
-                .projection_hash
-                .clone_into(&mut prefix.projection_hash);
-            prefix.payloads.push(effect.payload.clone());
             if let Some(hosted) = self.hosted_id_of(&local_id)? {
                 effect.row_id = hosted;
             }
@@ -2276,7 +2032,7 @@ where
 
     async fn push_after_remote_write_interruptible<F>(
         &mut self,
-        should_yield: &mut F,
+        _should_yield: &mut F,
     ) -> RemoteResult<RemoteTick>
     where
         F: FnMut() -> bool,
@@ -2288,217 +2044,7 @@ where
         tick.merge(self.finish_active_remote_write_before_replay().await?);
         tick.merge(self.remote_settlement_write()?);
         tick.merge(self.dispatch_ready_remote_pushes().await?);
-        if self.store.remote_push_envelope_read(1)?.is_empty()
-            && self.inflight_remote_push.is_empty()
-        {
-            tick.merge(
-                self.push_checkpoint_interruptible(&mut RemoteTick::default(), should_yield)
-                    .await?,
-            );
-        }
         Ok(tick)
-    }
-
-    async fn push_checkpoint_interruptible<F>(
-        &mut self,
-        tick: &mut RemoteTick,
-        _should_yield: &mut F,
-    ) -> RemoteResult<RemoteTick>
-    where
-        F: FnMut() -> bool,
-    {
-        let Some(checkpoint) = self.pending_checkpoints.front().cloned() else {
-            return Ok(std::mem::take(tick));
-        };
-        tick.sent += self.ensure_connected().await?;
-        let scope_token = if checkpoint.checkpoint.bytes.len() > push::BLOB_CHUNK_BYTES {
-            if self.config.runtime.contract_id != CURRENT_WIRE_CONTRACT_ID {
-                return Err(RemoteError::DeploymentMismatch(
-                    "a large Embedded checkpoint response requires this wire contract; update the hosted component first"
-                        .to_owned(),
-                ));
-            }
-            let (result, scope_tick) = self
-                .mutation_with_tick(
-                    protocol::push_function()?,
-                    push::checkpoint_scope_args(
-                        self.config.author_client_id.as_str(),
-                        &self.config.runtime,
-                        &checkpoint.request,
-                        &checkpoint.checkpoint,
-                    ),
-                )
-                .await?;
-            tick.merge(scope_tick);
-            let FunctionResult::Value(value) = result else {
-                return Err(function_result_error(protocol::EMBEDDED_PUSH, &result));
-            };
-            let (chunks, ready, token) = push::decode_checkpoint_scope(&value)?;
-            if chunks
-                != checkpoint
-                    .checkpoint
-                    .bytes
-                    .len()
-                    .div_ceil(push::BLOB_CHUNK_BYTES)
-            {
-                return Err(RemoteError::Protocol(
-                    "checkpoint scope changed its blob manifest".to_owned(),
-                ));
-            }
-            if !ready {
-                tick.merge(
-                    self.stage_blob_interruptible(
-                        &checkpoint.checkpoint.bytes,
-                        &checkpoint.checkpoint.hash,
-                        &push::BlobScope::Checkpoint {
-                            token: token.clone(),
-                        },
-                    )
-                    .await?,
-                );
-            }
-            Some(token)
-        } else {
-            None
-        };
-        let args = push::checkpoint_args(
-            self.config.author_client_id.as_str(),
-            &self.config.runtime,
-            &checkpoint.request,
-            &checkpoint.checkpoint,
-            scope_token.as_deref(),
-        );
-        let result = self
-            .base
-            .mutation(protocol::push_function()?.into_udf_path(), args);
-        tick.push_attempted += 1;
-        self.inflight_remote_push.push_back(InflightRemotePush {
-            kind: InflightRemotePushKind::Checkpoint {
-                checkpoint_id: checkpoint.request.checkpoint_id,
-            },
-            result,
-        });
-        tick.sent += self.flush_outbound().await?;
-        Ok(std::mem::take(tick))
-    }
-
-    fn stage_blob(
-        &mut self,
-        bytes: &[u8],
-        hash: &str,
-        scope: &push::BlobScope,
-    ) -> RemoteResult<usize> {
-        if bytes.len() <= push::BLOB_CHUNK_BYTES {
-            return Ok(0);
-        }
-        let chunks = bytes.len().div_ceil(push::BLOB_CHUNK_BYTES);
-        for ordinal in 0..chunks {
-            let args = push::blob_args(
-                self.config.author_client_id.as_str(),
-                &self.config.runtime,
-                scope,
-                bytes,
-                hash,
-                ordinal,
-            );
-            let result = self
-                .base
-                .mutation(protocol::push_function()?.into_udf_path(), args);
-            self.inflight_remote_push.push_back(InflightRemotePush {
-                kind: InflightRemotePushKind::Blob,
-                result,
-            });
-        }
-        Ok(chunks)
-    }
-
-    async fn stage_blob_interruptible(
-        &mut self,
-        bytes: &[u8],
-        hash: &str,
-        scope: &push::BlobScope,
-    ) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
-        if bytes.len() <= push::BLOB_CHUNK_BYTES {
-            return Ok(tick);
-        }
-        for ordinal in 0..bytes.len().div_ceil(push::BLOB_CHUNK_BYTES) {
-            let (result, result_tick) = self
-                .mutation_with_tick(
-                    protocol::push_function()?,
-                    push::blob_args(
-                        self.config.author_client_id.as_str(),
-                        &self.config.runtime,
-                        scope,
-                        bytes,
-                        hash,
-                        ordinal,
-                    ),
-                )
-                .await?;
-            tick.merge(result_tick);
-            if !matches!(result, FunctionResult::Value(Value::Null)) {
-                return Err(function_result_error(protocol::EMBEDDED_PUSH, &result));
-            }
-            tick.push_attempted += 1;
-        }
-        Ok(tick)
-    }
-
-    fn stage_mutation_blobs(
-        &mut self,
-        envelope: &PushEnvelope,
-        stages: Vec<push::BlobStage>,
-    ) -> RemoteResult<usize> {
-        let mut scopes = BTreeMap::new();
-        for stage in stages {
-            if stage.bytes == 0
-                || stage.chunks != stage.bytes.div_ceil(push::BLOB_CHUNK_BYTES)
-                || stage.chunks > 32
-            {
-                return Err(RemoteError::Protocol(
-                    "blob stage returned an invalid bounded manifest".to_owned(),
-                ));
-            }
-            if scopes.insert(stage.hash.clone(), stage).is_some() {
-                return Err(RemoteError::Protocol(
-                    "blob stage returned duplicate content hashes".to_owned(),
-                ));
-            }
-        }
-        let mut attempted = 0;
-        for checkpoint in envelope
-            .crdt
-            .iter()
-            .filter_map(|effect| effect.checkpoint.as_ref())
-            .filter(|checkpoint| checkpoint.bytes.len() > push::BLOB_CHUNK_BYTES)
-        {
-            let stage = scopes.remove(&checkpoint.hash).ok_or_else(|| {
-                RemoteError::Protocol(
-                    "blob stage did not authorize a carried checkpoint".to_owned(),
-                )
-            })?;
-            if stage.bytes != checkpoint.bytes.len()
-                || stage.chunks != checkpoint.bytes.len().div_ceil(push::BLOB_CHUNK_BYTES)
-            {
-                return Err(RemoteError::Protocol(
-                    "blob stage changed a carried checkpoint manifest".to_owned(),
-                ));
-            }
-            if !stage.token.is_empty() {
-                attempted += self.stage_blob(
-                    &checkpoint.bytes,
-                    &checkpoint.hash,
-                    &push::BlobScope::Mutation { token: stage.token },
-                )?;
-            }
-        }
-        if !scopes.is_empty() {
-            return Err(RemoteError::Protocol(
-                "blob stage authorized content absent from the carried mutation".to_owned(),
-            ));
-        }
-        Ok(attempted)
     }
 
     /// Adopt the server re-run verdict (§2/§11 D2): bind each inserted local id to its hosted id,
@@ -2573,41 +2119,32 @@ where
                         || prepared.field != local.field
                         || prepared.kind != local.kind
                         || prepared.payload != local.payload
+                        || prepared.effect_id != local.effect_id
+                        || prepared.hash != local.hash
+                        || settled.effect_id != prepared.effect_id
                         || settled.table != prepared.table
                         || settled.row_id != prepared.row_id
                         || settled.field != prepared.field
                         || settled.kind != prepared.kind
-                        || settled.projection_hash != prepared.projection_hash
+                        || settled.hash != prepared.hash
+                        || settled.cursor.is_empty()
                     {
                         return Err(RemoteError::Protocol(
                             "applied settlement CRDT acknowledgement changed identity".to_owned(),
                         ));
                     }
-                    if settled.head_seq == prepared.base_seq {
-                        // A delayed idempotent replay may arrive after pull already observed the
-                        // accepted CRDT head. Consume the durable mutation without writing the
-                        // same payload at a fictitious next sequence.
-                        return Ok(None);
-                    }
-                    if settled.head_seq != prepared.base_seq + 1 {
-                        return Err(RemoteError::Protocol(
-                            "applied settlement CRDT acknowledgement changed identity".to_owned(),
-                        ));
-                    }
-                    Ok(Some(storage::CrdtRemoteWrite {
+                    Ok(storage::CrdtRemoteWrite {
                         table: local.table.clone(),
                         id: local.row_id.clone(),
                         field: local.field.clone(),
                         kind: local.kind,
-                        head_seq: settled.head_seq,
-                        projection_hash: settled.projection_hash.clone(),
+                        effect_id: local.effect_id.clone(),
+                        cursor: settled.cursor.clone(),
                         payload: prepared.payload.clone(),
-                    }))
+                        hash: prepared.hash.clone(),
+                    })
                 })
                 .collect::<RemoteResult<Vec<_>>>()?
-                .into_iter()
-                .flatten()
-                .collect()
         } else {
             if !response.crdt.is_empty() {
                 return Err(RemoteError::Protocol(
@@ -2755,27 +2292,6 @@ where
 
     fn wait_for_rebase_remote_write(&mut self) {
         self.replay_waiting_for_remote_write = true;
-    }
-
-    fn complete_checkpoint_push(
-        &mut self,
-        checkpoint_id: &str,
-        result: &FunctionResult,
-        mut tick: RemoteTick,
-    ) -> RemoteResult<RemoteTick> {
-        let FunctionResult::Value(Value::Null) = result else {
-            return Err(function_result_error(protocol::EMBEDDED_PUSH, result));
-        };
-        let checkpoint = self.pending_checkpoints.pop_front().ok_or_else(|| {
-            RemoteError::Protocol("checkpoint push completed without a pending request".to_owned())
-        })?;
-        if checkpoint.request.checkpoint_id != checkpoint_id {
-            return Err(RemoteError::Protocol(
-                "checkpoint push completed out of causal order".to_owned(),
-            ));
-        }
-        tick.pushed += 1;
-        Ok(tick)
     }
 
     fn authoritative_projections(
@@ -2989,7 +2505,6 @@ where
                 id: prepared_id,
                 version: prepared_version,
                 content_hash: prepared_hash,
-                crdt: prepared_crdt,
             } = prepared_witness
             else {
                 continue;
@@ -3003,7 +2518,6 @@ where
                     id: queued_id,
                     version: queued_version,
                     content_hash: queued_hash,
-                    crdt: queued_crdt,
                 } = queued_witness
                 else {
                     continue;
@@ -3011,7 +2525,6 @@ where
                 if queued_table == table
                     && Self::same_logical_clock(*queued_version, *prepared_version)
                     && queued_hash == prepared_hash
-                    && queued_crdt == prepared_crdt
                 {
                     structural.insert(queued_id.clone());
                 }
@@ -3173,11 +2686,7 @@ where
             let mut prepared_crdt = Vec::with_capacity(page.crdt.len());
             for crdt in &page.crdt {
                 if accepted_crdt.contains(crdt) {
-                    prepared_crdt.push(PreparedCrdt {
-                        change: None,
-                        checkpoint_response: None,
-                        blob: None,
-                    });
+                    prepared_crdt.push(PreparedCrdt { change: None });
                 } else {
                     match self.prepare_crdt(descriptor, crdt).await {
                         Ok(prepared) => prepared_crdt.push(prepared),
@@ -3265,14 +2774,6 @@ where
         subscription: &str,
     ) -> RemoteResult<PendingRemoteWrite> {
         let accepted_changes = self.accepted_changes(subscription)?;
-        let checkpoint_responses = crdt
-            .iter()
-            .filter_map(|prepared| prepared.checkpoint_response.clone())
-            .collect::<Vec<_>>();
-        let blobs = crdt
-            .iter()
-            .filter_map(|prepared| prepared.blob.clone())
-            .collect::<Vec<_>>();
         let page_members = page
             .members
             .iter()
@@ -3330,7 +2831,6 @@ where
             .transpose()?;
         let pull_changes = projections.len();
         Ok(PendingRemoteWrite {
-            checkpoint_responses,
             crdt_changes: crdt_changes.len(),
             pull_changes,
             result: Some(result),
@@ -3340,7 +2840,7 @@ where
                 members: page_members,
                 projections,
                 crdt: crdt_changes,
-                blobs,
+                blobs: Vec::new(),
                 cursor,
                 received_time: pulled_at,
                 result: result_entry.map(Box::new),
@@ -3521,9 +3021,6 @@ where
         tick.received += active.pending.crdt_changes;
         tick.rows_applied += apply.projection.committed.len();
         tick.retained_revisions.extend(apply.projection.reroots);
-        for response in &active.pending.checkpoint_responses {
-            self.checkpoint_enqueue(response.clone());
-        }
         for commit in &apply.projection.committed {
             for table in &commit.changed_tables {
                 if !tick.changed_tables.contains(table) {
@@ -3568,73 +3065,63 @@ where
         descriptor: &RemoteSubscription,
         crdt: &pull::PullCrdt,
     ) -> RemoteResult<PreparedCrdt> {
-        if let Some(payload) = &crdt.payload {
-            if sha256_hex(&payload.bytes) != payload.hash {
-                return Err(RemoteError::Protocol(
-                    "live CRDT payload failed hash verification".to_owned(),
-                ));
-            }
-        }
         let local = self
             .store
             .id_local_read(&crdt.table, &crdt.id)?
             .map(|local_id| {
                 self.store
-                    .crdt_remote_state(&crdt.table, &local_id, &crdt.field, crdt.kind)
+                    .crdt_manifest_read(&crdt.table, &local_id, &crdt.field)
             })
             .transpose()?
             .flatten();
         if let Some(local) = &local {
-            if local.epoch > crdt.epoch
-                || (local.epoch == crdt.epoch && local.head_seq > crdt.head_seq)
-            {
-                return Ok(PreparedCrdt {
-                    change: None,
-                    checkpoint_response: None,
-                    blob: None,
-                });
+            if local.kind != crdt.kind {
+                return Err(RemoteError::Protocol(
+                    "remote CRDT field changed kind".to_owned(),
+                ));
             }
-            if local.epoch == crdt.epoch && local.head_seq == crdt.head_seq {
-                if local.projection_hash != crdt.projection_hash {
-                    return Err(RemoteError::Protocol(
-                        "equal CRDT heads have different projection hashes".to_owned(),
-                    ));
-                }
-                if crdt.checkpoint_request.is_none() {
-                    return Ok(PreparedCrdt {
-                        change: None,
-                        checkpoint_response: None,
-                        blob: None,
-                    });
-                }
-            }
-            if let Some(payload) = crdt.payload.as_ref().filter(|_| {
-                local.epoch == crdt.epoch
-                    && local.head_seq + 1 == crdt.head_seq
-                    && crdt.checkpoint_request.is_none()
-            }) {
-                return Ok(PreparedCrdt {
-                    change: Some(storage::RemoteCrdtChange {
-                        table: crdt.table.clone(),
-                        document_id: crdt.id.clone(),
-                        field: crdt.field.clone(),
-                        kind: crdt.kind,
-                        epoch: crdt.epoch,
-                        checkpoint_seq: local.head_seq,
-                        head_seq: crdt.head_seq,
-                        projection_hash: crdt.projection_hash.clone(),
-                        checkpoint: None,
-                        updates: vec![payload.bytes.clone()],
-                        checkpoint_request: None,
-                    }),
-                    checkpoint_response: None,
-                    blob: None,
-                });
+            if local.epoch > crdt.epoch {
+                return Ok(PreparedCrdt { change: None });
             }
         }
-
-        let (checkpoint, updates, blob) = self.crdt_history(descriptor, crdt).await?;
-        let checkpoint_response = checkpoint_response(crdt, &checkpoint, &updates).transpose()?;
+        let install_checkpoint = crdt.checkpoint.as_ref().filter(|checkpoint| {
+            local.as_ref().is_none_or(|local| {
+                local.epoch != crdt.epoch
+                    || local.checkpoint.as_ref().is_none_or(|current| {
+                        current.hash != checkpoint.hash
+                            || current.through_cursor != checkpoint.through_cursor
+                    })
+            })
+        });
+        let start = if install_checkpoint.is_some()
+            || local
+                .as_ref()
+                .is_some_and(|local| local.epoch != crdt.epoch)
+        {
+            None
+        } else {
+            local
+                .as_ref()
+                .and_then(|local| local.accepted_cursor.as_deref())
+        };
+        let (checkpoint, effects) = match install_checkpoint {
+            Some(checkpoint) => {
+                self.crdt_checkpoint_history(descriptor, crdt, checkpoint)
+                    .await?
+            }
+            None => (
+                None,
+                self.crdt_causal_history(descriptor, crdt, start).await?,
+            ),
+        };
+        if checkpoint.is_none()
+            && effects.is_empty()
+            && local
+                .as_ref()
+                .is_some_and(|local| local.accepted_cursor == crdt.latest_cursor)
+        {
+            return Ok(PreparedCrdt { change: None });
+        }
         Ok(PreparedCrdt {
             change: Some(storage::RemoteCrdtChange {
                 table: crdt.table.clone(),
@@ -3642,44 +3129,32 @@ where
                 field: crdt.field.clone(),
                 kind: crdt.kind,
                 epoch: crdt.epoch,
-                checkpoint_seq: crdt.checkpoint.seq,
-                head_seq: crdt.head_seq,
-                projection_hash: crdt.projection_hash.clone(),
-                checkpoint: Some(checkpoint),
-                updates,
-                checkpoint_request: crdt.checkpoint_request.clone(),
+                checkpoint,
+                effects,
+                accepted_cursor: crdt.latest_cursor.clone(),
             }),
-            checkpoint_response,
-            blob,
         })
     }
 
-    async fn crdt_history(
+    async fn crdt_checkpoint_history(
         &mut self,
         descriptor: &RemoteSubscription,
         crdt: &pull::PullCrdt,
-    ) -> RemoteResult<(Vec<u8>, Vec<Vec<u8>>, Option<storage::RemoteBlob>)> {
-        let key = format!("checkpoint.{}", crdt.checkpoint.hash);
-        let cached = self.store.blob_read(&key)?.filter(|bytes| {
-            bytes.len() == crdt.checkpoint.bytes && sha256_hex(bytes) == crdt.checkpoint.hash
-        });
-        let mut bytes = cached
-            .clone()
-            .unwrap_or_else(|| Vec::with_capacity(crdt.checkpoint.bytes));
-        let mut updates = Vec::with_capacity(
-            usize::try_from(crdt.head_seq - crdt.checkpoint.seq).unwrap_or_default(),
-        );
-        let mut cursor = cached.as_ref().and_then(|_| {
-            (crdt.checkpoint.seq < crdt.head_seq)
-                .then(|| format!("payload:{}", crdt.checkpoint.seq))
-        });
-        if cached.is_some() && cursor.is_none() {
-            return Ok((bytes, updates, None));
+        checkpoint: &pull::PullCheckpoint,
+    ) -> RemoteResult<(
+        Option<storage::RemoteCrdtCheckpoint>,
+        Vec<storage::RemoteCrdtEffect>,
+    )> {
+        if checkpoint.bytes > MAX_CHECKPOINT_BYTES {
+            return Err(RemoteError::Protocol(
+                "checkpoint exceeds the hosted compaction maximum".to_owned(),
+            ));
         }
+        let mut bytes = Vec::with_capacity(checkpoint.bytes);
+        let mut effects = Vec::new();
+        let mut cursor = None;
         let mut ordinal = 0usize;
-        let mut next_seq = crdt.checkpoint.seq + 1;
-        let mut chunk_pages = 0usize;
-        let mut payload_pages = 0usize;
+        let mut chunk_count = 0usize;
         loop {
             let args = pull::checkpoint_args(
                 &self.config.runtime,
@@ -3688,9 +3163,8 @@ where
                 &crdt.table,
                 &crdt.id,
                 &crdt.field,
-                &crdt.checkpoint.id,
+                &checkpoint.id,
                 crdt.epoch,
-                crdt.head_seq,
                 cursor.as_deref(),
             )?;
             let result = self.query(protocol::pull_function()?, args).await?;
@@ -3700,31 +3174,13 @@ where
             let pull::CheckpointResult::Page(page) = pull::decode_checkpoint_page(value)? else {
                 return Err(RemoteError::StaleCheckpoint);
             };
-            if page.checkpoint != crdt.checkpoint {
+            if page.checkpoint != *checkpoint {
                 return Err(RemoteError::Protocol(
                     "checkpoint changed during immutable transfer".to_owned(),
                 ));
             }
-            if page.head_seq != crdt.head_seq
-                || (!page.chunks.is_empty() && !page.payloads.is_empty())
-            {
-                return Err(RemoteError::Protocol(
-                    "checkpoint page changed head or mixed checkpoint and payload data".to_owned(),
-                ));
-            }
-            append_checkpoint_chunks(
-                page.chunks,
-                cached.is_some(),
-                &mut bytes,
-                &mut ordinal,
-                &mut chunk_pages,
-            )?;
-            append_checkpoint_payloads(
-                page.payloads,
-                &mut updates,
-                &mut next_seq,
-                &mut payload_pages,
-            )?;
+            append_checkpoint_chunks(page.chunks, &mut bytes, &mut ordinal, &mut chunk_count)?;
+            append_causal_effects(page.effects, &mut effects)?;
             if page.is_done {
                 if page.continue_cursor.is_some() {
                     return Err(RemoteError::Protocol(
@@ -3742,32 +3198,68 @@ where
             }
             cursor = next_cursor;
         }
-        if bytes.len() != crdt.checkpoint.bytes || sha256_hex(&bytes) != crdt.checkpoint.hash {
+        if bytes.len() != checkpoint.bytes || sha256_hex(&bytes) != checkpoint.hash {
             return Err(RemoteError::Protocol(
                 "assembled checkpoint does not match its manifest".to_owned(),
             ));
         }
-        if next_seq != crdt.head_seq + 1 {
-            return Err(RemoteError::Protocol(
-                "assembled checkpoint payloads do not reach the readable head".to_owned(),
-            ));
-        }
-        let blob = cached.is_none().then(|| storage::RemoteBlob {
-            key,
-            bytes: bytes.clone(),
-        });
-        Ok((bytes, updates, blob))
+        Ok((
+            Some(storage::RemoteCrdtCheckpoint {
+                bytes,
+                hash: checkpoint.hash.clone(),
+                through_cursor: checkpoint.through_cursor.clone(),
+            }),
+            effects,
+        ))
     }
 
-    fn checkpoint_enqueue(&mut self, checkpoint: PendingCheckpoint) {
-        if self
-            .pending_checkpoints
-            .iter()
-            .any(|pending| pending.request.checkpoint_id == checkpoint.request.checkpoint_id)
-        {
-            return;
+    async fn crdt_causal_history(
+        &mut self,
+        descriptor: &RemoteSubscription,
+        crdt: &pull::PullCrdt,
+        start: Option<&str>,
+    ) -> RemoteResult<Vec<storage::RemoteCrdtEffect>> {
+        let mut cursor = start.map(str::to_owned);
+        let mut effects = Vec::new();
+        loop {
+            let args = pull::causal_args(
+                &self.config.runtime,
+                &descriptor.pull_fn,
+                &descriptor.pull_args,
+                &crdt.table,
+                &crdt.id,
+                &crdt.field,
+                crdt.epoch,
+                cursor.as_deref(),
+            )?;
+            let result = self.query(protocol::pull_function()?, args).await?;
+            let FunctionResult::Value(value) = result else {
+                return Err(function_result_error(protocol::EMBEDDED_PULL, &result));
+            };
+            let pull::CausalResult::Page(page) = pull::decode_causal_page(value)? else {
+                return Err(RemoteError::StaleCheckpoint);
+            };
+            append_causal_effects(page.effects, &mut effects)?;
+            if page.is_done {
+                if page.continue_cursor.is_some() {
+                    return Err(RemoteError::Protocol(
+                        "completed causal pull returned a continuation cursor".to_owned(),
+                    ));
+                }
+                return Ok(effects);
+            }
+            let Some(next) = page.continue_cursor else {
+                return Err(RemoteError::Protocol(
+                    "incomplete causal pull omitted a continuation cursor".to_owned(),
+                ));
+            };
+            if cursor.as_deref() == Some(next.as_str()) {
+                return Err(RemoteError::Protocol(
+                    "causal pull repeated its continuation cursor".to_owned(),
+                ));
+            }
+            cursor = Some(next);
         }
-        self.pending_checkpoints.push_back(checkpoint);
     }
 
     fn validate_revision_settlement(
@@ -4193,14 +3685,16 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn append_checkpoint_chunks(
     chunks: Vec<pull::CheckpointChunk>,
-    checkpoint_cached: bool,
     bytes: &mut Vec<u8>,
     ordinal: &mut usize,
-    pages: &mut usize,
+    chunk_count: &mut usize,
 ) -> RemoteResult<()> {
     for chunk in chunks {
-        *pages = pages.saturating_add(1);
-        if checkpoint_cached || *pages > MAX_CHECKPOINT_CHUNKS {
+        *chunk_count = chunk_count.saturating_add(1);
+        if *chunk_count > MAX_CHECKPOINT_CHUNKS
+            || chunk.bytes.len() > MAX_CHECKPOINT_CHUNK_BYTES
+            || bytes.len().saturating_add(chunk.bytes.len()) > MAX_CHECKPOINT_BYTES
+        {
             return Err(RemoteError::Protocol(
                 "checkpoint pull returned unexpected or excessive chunks".to_owned(),
             ));
@@ -4216,24 +3710,30 @@ fn append_checkpoint_chunks(
     Ok(())
 }
 
-fn append_checkpoint_payloads(
-    payloads: Vec<pull::PullPayload>,
-    updates: &mut Vec<Vec<u8>>,
-    next_seq: &mut i64,
-    pages: &mut usize,
+fn append_causal_effects(
+    incoming: Vec<pull::PullEffect>,
+    effects: &mut Vec<storage::RemoteCrdtEffect>,
 ) -> RemoteResult<()> {
-    for payload in payloads {
-        *pages = pages.saturating_add(1);
-        if *pages > MAX_CHECKPOINT_PAYLOADS
-            || payload.seq != *next_seq
-            || sha256_hex(&payload.bytes) != payload.hash
+    for effect in incoming {
+        if effects.len() >= MAX_CHECKPOINT_PAYLOADS
+            || sha256_hex(&effect.bytes) != effect.hash
+            || effects
+                .last()
+                .is_some_and(|last| effect.cursor <= last.cursor)
+            || effects
+                .iter()
+                .any(|existing| existing.effect_id == effect.effect_id)
         {
             return Err(RemoteError::Protocol(
-                "checkpoint payload failed sequence, bound, or hash verification".to_owned(),
+                "causal effect failed cursor, bound, or hash verification".to_owned(),
             ));
         }
-        updates.push(payload.bytes);
-        *next_seq += 1;
+        effects.push(storage::RemoteCrdtEffect {
+            effect_id: effect.effect_id,
+            cursor: effect.cursor,
+            payload: effect.bytes,
+            hash: effect.hash,
+        });
     }
     Ok(())
 }
@@ -4342,28 +3842,6 @@ fn pull_change_has_changed(
         .is_none_or(|prior| prior.plain_hash != change.plain_hash || prior.rev != change.rev)
 }
 
-fn checkpoint_response(
-    crdt: &pull::PullCrdt,
-    checkpoint: &[u8],
-    updates: &[Vec<u8>],
-) -> Option<RemoteResult<PendingCheckpoint>> {
-    let request = crdt.checkpoint_request.clone()?;
-    Some(
-        storage::crdt_checkpoint_response(
-            crdt.kind,
-            checkpoint,
-            crdt.checkpoint.seq,
-            updates,
-            &request,
-        )
-        .map(|checkpoint| PendingCheckpoint {
-            request,
-            checkpoint,
-        })
-        .map_err(RemoteError::from),
-    )
-}
-
 fn remote_member(member: pull::PullMember) -> storage::RemoteMember {
     storage::RemoteMember {
         table: member.table,
@@ -4438,22 +3916,21 @@ mod tests {
         ClientMessage, LogLinesMessage, QuerySetModification, ServerMessage, StateModification,
         StateVersion,
     };
-    use futures_util::{future::BoxFuture, FutureExt};
-    use tokio::sync::{mpsc, oneshot, Notify};
+    use futures_util::{FutureExt, future::BoxFuture};
+    use tokio::sync::{Notify, mpsc, oneshot};
 
     use super::{
-        function_result_error, parse_identity_response, pull_change_has_changed,
-        rejected_target_should_retain, rejected_write_targets, ActiveRemoteWrite,
-        AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind, PendingCheckpoint,
+        ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind,
         PendingRemoteWrite, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
-        RemoteSubscription, RemoteWrite,
+        RemoteSubscription, RemoteWrite, function_result_error, parse_identity_response,
+        pull_change_has_changed, rejected_target_should_retain, rejected_write_targets,
     };
     use crate::{
+        RemoteError, RemotePending, RemoteTick, SystemRemoteClock,
         config::{RemoteConfig, RemoteFunction},
         transport::{ConnectRequest, RemoteTransport, TransportEvent},
-        RemoteError, RemotePending, RemoteTick, SystemRemoteClock,
     };
-    use convex::{base_client::FunctionResult, ConvexError, Value};
+    use convex::{ConvexError, Value, base_client::FunctionResult};
     use storage::PushOutcome;
 
     #[test]
@@ -4620,9 +4097,11 @@ mod tests {
         let error = driver
             .authoritative_projections(&queued, &prepared, &response, 1)
             .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("ambiguous durable local address"));
+        assert!(
+            error
+                .to_string()
+                .contains("ambiguous durable local address")
+        );
     }
 
     #[test]
@@ -4915,7 +4394,8 @@ mod tests {
         ])))
     }
 
-    fn crdt_envelope_json(mutation_id: &str, commit_seq: i64, base_seq: i64) -> String {
+    fn crdt_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> String {
+        let payload = Vec::new();
         serde_json::json!({
             "mutationId": mutation_id,
             "commitSeq": commit_seq,
@@ -4939,14 +4419,15 @@ mod tests {
             "uploads": [],
             "afterImages": [],
             "crdt": [{
+                "effectId": format!("{mutation_id}:effect"),
                 "table": "documents",
                 "rowId": "documents|row",
                 "field": "body",
                 "kind": "text",
-                "baseSeq": base_seq,
-                "projection": "abc",
-                "projectionHash": "projection-hash",
-                "payload": { "$bytes": "" },
+                "payload": serde_json::Value::from(Value::Bytes(payload.clone())),
+                "hash": crate::push::sha256_hex(&payload),
+                "peerId": "1",
+                "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "" },
             }],
             "revisionCheckpoints": [],
         })
@@ -5131,6 +4612,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fixture keeps mixed document and CRDT rejection targets readable together"
+    )]
     fn rejected_targets_include_crdt_only_rows_and_deduplicate_mixed_rows() {
         let mut envelope = storage::PushEnvelope {
             mutation_id: "mutation".to_owned(),
@@ -5171,6 +4656,8 @@ mod tests {
         });
         envelope.crdt.extend([
             storage::CrdtEffect {
+                effect_id: "effect-mixed".to_owned(),
+                peer_id: "1".to_owned(),
                 table: "documents".to_owned(),
                 row_id: "documents|mixed".to_owned(),
                 field: "body".to_owned(),
@@ -5179,9 +4666,12 @@ mod tests {
                 projection: serde_json::json!("mixed"),
                 projection_hash: "mixed-hash".to_owned(),
                 payload: vec![1],
-                checkpoint: None,
+                hash: String::new(),
+                intent: serde_json::json!({}),
             },
             storage::CrdtEffect {
+                effect_id: "effect-crdt".to_owned(),
+                peer_id: "1".to_owned(),
                 table: "documents".to_owned(),
                 row_id: "documents|crdt".to_owned(),
                 field: "body".to_owned(),
@@ -5190,7 +4680,8 @@ mod tests {
                 projection: serde_json::json!("crdt"),
                 projection_hash: "crdt-hash".to_owned(),
                 payload: vec![2],
-                checkpoint: None,
+                hash: String::new(),
+                intent: serde_json::json!({}),
             },
         ]);
 
@@ -5330,189 +4821,13 @@ mod tests {
         driver.wait_for_rebase_remote_write();
         driver.flush_outbound().await.unwrap();
         assert_eq!(driver.pull_subscriptions[0].subscriber_id, retained);
-        assert!(trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sent
-            .is_empty());
-    }
-
-    #[tokio::test]
-    async fn covering_transition_settles_before_queued_remote_write_and_ingress_keeps_running() {
-        let trace = Arc::new(Mutex::new(TransportTrace::default()));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let mut driver = RemoteDriver::open_with_store(
-            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            test_store("remote-actor-order.db"),
-            transport,
-            SystemRemoteClock::default(),
+        assert!(
+            trace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sent
+                .is_empty()
         );
-        driver.connected = true;
-        let actor_trace = Arc::clone(&driver.actor_trace);
-        let remote_write_release = Arc::new(Notify::new());
-        let release = Arc::clone(&remote_write_release);
-        driver.remote_write_active = Some(ActiveRemoteWrite {
-            future: Box::pin(async move {
-                release.notified().await;
-                Ok(empty_pull_result())
-            }),
-            pending: PendingRemoteWrite {
-                checkpoint_responses: Vec::new(),
-                crdt_changes: 0,
-                pull_changes: 0,
-                result: Some(FunctionResult::Value(Value::Null)),
-                subscription: "watch".to_owned(),
-                write: empty_remote_write("watch"),
-            },
-        });
-        let checkpoint_id = "checkpoint".to_owned();
-        driver.pending_checkpoints.push_back(PendingCheckpoint {
-            request: storage::CrdtCheckpointRequest {
-                checkpoint_id: checkpoint_id.clone(),
-                response_token: "response".to_owned(),
-                through_seq: 1,
-                projection_hash: "projection".to_owned(),
-            },
-            checkpoint: storage::CrdtCheckpoint {
-                through_seq: 1,
-                bytes: Vec::new(),
-                hash: "hash".to_owned(),
-            },
-        });
-        let result = driver
-            .base
-            .mutation("embedded:push".parse().unwrap(), BTreeMap::new());
-        driver.flush_outbound().await.unwrap();
-        let request_id = trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sent
-            .iter()
-            .find_map(|message| match message {
-                ClientMessage::Mutation { request_id, .. } => Some(*request_id),
-                _ => None,
-            })
-            .expect("base client should emit the foreground mutation");
-        trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .events
-            .extend(covering_mutation_events(
-                request_id,
-                FunctionResult::Value(Value::Null),
-            ));
-        driver.inflight_remote_push.push_back(InflightRemotePush {
-            kind: InflightRemotePushKind::Checkpoint { checkpoint_id },
-            result,
-        });
-
-        let (commands, receiver) = mpsc::channel(1);
-        let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
-        wait_for_actor_trace(
-            &actor_trace,
-            &["mutation_response", "transition", "settlement"],
-            "socket ingress and settlement were blocked by remote-write work",
-        )
-        .await;
-        remote_write_release.notify_one();
-        wait_for_actor_trace(
-            &actor_trace,
-            &[
-                "mutation_response",
-                "transition",
-                "settlement",
-                "remote_write",
-            ],
-            "queued remote write did not complete",
-        )
-        .await;
-
-        let (response, completed) = oneshot::channel();
-        commands
-            .send(RemoteCommand::Close { response })
-            .await
-            .unwrap();
-        completed.await.unwrap().unwrap();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn remote_write_completion_flushes_checkpoint_without_pull_command() {
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            auto_respond_to_mutations: true,
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let mut driver = RemoteDriver::open_with_store(
-            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            test_store("remote-checkpoint-autoflush.db"),
-            transport,
-            SystemRemoteClock::default(),
-        );
-        driver.connected = true;
-        driver.remote_write_active = Some(ActiveRemoteWrite {
-            future: future::ready(Ok(empty_pull_result())).boxed(),
-            pending: PendingRemoteWrite {
-                checkpoint_responses: vec![PendingCheckpoint {
-                    request: storage::CrdtCheckpointRequest {
-                        checkpoint_id: "checkpoint".to_owned(),
-                        response_token: "response".to_owned(),
-                        through_seq: 1,
-                        projection_hash: "projection".to_owned(),
-                    },
-                    checkpoint: storage::CrdtCheckpoint {
-                        through_seq: 1,
-                        bytes: Vec::new(),
-                        hash: "hash".to_owned(),
-                    },
-                }],
-                crdt_changes: 0,
-                pull_changes: 0,
-                result: Some(FunctionResult::Value(Value::Null)),
-                subscription: "watch".to_owned(),
-                write: empty_remote_write("watch"),
-            },
-        });
-
-        let (commands, receiver) = mpsc::channel(1);
-        let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let mutation_sent = trace
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .sent
-                    .iter()
-                    .any(|message| matches!(message, ClientMessage::Mutation { .. }));
-                if mutation_sent {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("remote-write completion did not flush its checkpoint mutation");
-
-        let (response, completed) = oneshot::channel();
-        commands
-            .send(RemoteCommand::Close { response })
-            .await
-            .unwrap();
-        completed.await.unwrap().unwrap();
-        task.await.unwrap().unwrap();
-
-        let mutation_count = trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sent
-            .iter()
-            .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
-            .count();
-        assert_eq!(mutation_count, 1);
     }
 
     #[tokio::test]
@@ -5583,7 +4898,7 @@ mod tests {
     async fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        use convex::{base_client::AuthTokenFetcher, AuthenticationToken};
+        use convex::{AuthenticationToken, base_client::AuthTokenFetcher};
 
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let transport = TraceTransport {
@@ -6327,11 +5642,8 @@ mod tests {
         let replay_ids = driver
             .inflight_remote_push
             .iter()
-            .filter_map(|inflight| match &inflight.kind {
-                InflightRemotePushKind::Mutation { envelope, .. } => {
-                    Some(envelope.replay_id.as_str())
-                }
-                InflightRemotePushKind::Blob | InflightRemotePushKind::Checkpoint { .. } => None,
+            .map(|inflight| match &inflight.kind {
+                InflightRemotePushKind::Mutation { envelope, .. } => envelope.replay_id.as_str(),
             })
             .collect::<Vec<_>>();
         assert_eq!(replay_ids, ["first", "second"]);
@@ -6381,36 +5693,6 @@ mod tests {
         let replayed = driver.dispatch_ready_remote_pushes().await.unwrap();
         assert_eq!(replayed.push_attempted, 2);
         assert_eq!(driver.inflight_remote_push.len(), 2);
-    }
-
-    #[test]
-    fn large_blob_staging_enqueues_every_chunk_without_waiting_for_a_response() {
-        let trace = Arc::new(Mutex::new(TransportTrace::default()));
-        let transport = TraceTransport { trace };
-        let mut driver = RemoteDriver::open_with_store(
-            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            test_store("remote-blob-lane.db"),
-            transport,
-            SystemRemoteClock::default(),
-        );
-        let bytes = vec![7; crate::push::BLOB_CHUNK_BYTES * 2 + 1];
-
-        let chunks = driver
-            .stage_blob(
-                &bytes,
-                "blob-hash",
-                &crate::push::BlobScope::Mutation {
-                    token: "scope".to_owned(),
-                },
-            )
-            .unwrap();
-
-        assert_eq!(chunks, 3);
-        assert_eq!(driver.inflight_remote_push.len(), 3);
-        assert!(driver
-            .inflight_remote_push
-            .iter()
-            .all(|push| matches!(push.kind, InflightRemotePushKind::Blob)));
     }
 
     #[tokio::test]
@@ -6469,7 +5751,6 @@ mod tests {
         driver.remote_write_active = Some(ActiveRemoteWrite {
             future: Box::pin(future::pending()),
             pending: PendingRemoteWrite {
-                checkpoint_responses: Vec::new(),
                 crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::String("active".to_owned()))),
@@ -6479,7 +5760,6 @@ mod tests {
         });
         for value in ["older", "newest"] {
             driver.stage_remote_write(PendingRemoteWrite {
-                checkpoint_responses: Vec::new(),
                 crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::String(value.to_owned()))),
@@ -6513,7 +5793,6 @@ mod tests {
         );
         for subscription in ["first", "second"] {
             driver.stage_remote_write(PendingRemoteWrite {
-                checkpoint_responses: Vec::new(),
                 crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::String(
@@ -6553,7 +5832,6 @@ mod tests {
         );
         driver.replay_waiting_for_remote_write = true;
         driver.stage_remote_write(PendingRemoteWrite {
-            checkpoint_responses: Vec::new(),
             crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
@@ -6587,14 +5865,15 @@ mod tests {
             SystemRemoteClock::default(),
         );
         let (_result_sender, result) = oneshot::channel();
+        let envelope = crate::push::decode_envelope(&replay_envelope_json("inflight", 1)).unwrap();
         driver.inflight_remote_push.push_back(InflightRemotePush {
-            kind: InflightRemotePushKind::Checkpoint {
-                checkpoint_id: "checkpoint".to_owned(),
+            kind: InflightRemotePushKind::Mutation {
+                acknowledgements: Vec::new(),
+                envelope: Box::new(envelope),
             },
             result,
         });
         driver.stage_remote_write(PendingRemoteWrite {
-            checkpoint_responses: Vec::new(),
             crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
@@ -6620,7 +5899,6 @@ mod tests {
         driver.remote_write_active = Some(ActiveRemoteWrite {
             future: Box::pin(future::ready(Ok(empty_pull_result()))),
             pending: PendingRemoteWrite {
-                checkpoint_responses: Vec::new(),
                 crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
@@ -6629,7 +5907,6 @@ mod tests {
             },
         });
         driver.stage_remote_write(PendingRemoteWrite {
-            checkpoint_responses: Vec::new(),
             crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
@@ -6666,7 +5943,6 @@ mod tests {
                 Ok(empty_pull_result())
             }),
             pending: PendingRemoteWrite {
-                checkpoint_responses: Vec::new(),
                 crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
@@ -6843,7 +6119,6 @@ mod tests {
                 Ok(empty_pull_result())
             }),
             pending: PendingRemoteWrite {
-                checkpoint_responses: Vec::new(),
                 crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
@@ -6852,7 +6127,6 @@ mod tests {
             },
         });
         driver.stage_remote_write(PendingRemoteWrite {
-            checkpoint_responses: Vec::new(),
             crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
@@ -6919,10 +6193,10 @@ mod tests {
         let transport = TraceTransport { trace };
         let store = test_store("remote-crdt-rebase.db");
         store
-            .remote_push_envelope_write("edit", 1, &crdt_envelope_json("edit", 1, 0), 1)
+            .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
             .unwrap();
         store
-            .remote_push_envelope_write("suffix", 2, &crdt_envelope_json("suffix", 2, 1), 2)
+            .remote_push_envelope_write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
             .unwrap();
         let mut driver = RemoteDriver::open_with_store(
             RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
@@ -6931,8 +6205,8 @@ mod tests {
             SystemRemoteClock::default(),
         );
 
-        let edit = crate::push::decode_envelope(&crdt_envelope_json("edit", 1, 0)).unwrap();
-        let suffix = crate::push::decode_envelope(&crdt_envelope_json("suffix", 2, 1)).unwrap();
+        let edit = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+        let suffix = crate::push::decode_envelope(&replay_envelope_json("suffix", 2)).unwrap();
         let (edit_send, edit_result) = oneshot::channel();
         let (suffix_send, suffix_result) = oneshot::channel();
         driver.inflight_remote_push.extend([
@@ -7194,10 +6468,7 @@ mod tests {
         assert_eq!(sent_mutation_frames(&trace), 2);
 
         let InflightRemotePushKind::Mutation { envelope, .. } =
-            &driver.inflight_remote_push[0].kind
-        else {
-            panic!("expected the rotated mutation at the replay window front")
-        };
+            &driver.inflight_remote_push[0].kind;
         assert_eq!(envelope.mutation_id, "edit");
         assert_eq!(envelope.replay_id, rotated_front.replay_id);
     }
@@ -7291,10 +6562,9 @@ mod tests {
         }
     }
 
-    fn documents_crdt_advance_pull(
+    fn documents_crdt_effect_pull(
         server_id: &str,
-        checkpoint: Vec<u8>,
-        projection_hash: String,
+        effects: Vec<storage::RemoteCrdtEffect>,
     ) -> storage::RemotePageWrite {
         storage::RemotePageWrite {
             subscription: "documents:read:{}".to_owned(),
@@ -7309,12 +6579,9 @@ mod tests {
                 field: "body".to_owned(),
                 kind: storage::CrdtFieldKind::Text,
                 epoch: 0,
-                checkpoint_seq: 1,
-                head_seq: 1,
-                projection_hash,
-                checkpoint: Some(checkpoint),
-                updates: Vec::new(),
-                checkpoint_request: None,
+                checkpoint: None,
+                accepted_cursor: effects.last().map(|effect| effect.cursor.clone()),
+                effects,
             }],
             blobs: Vec::new(),
             cursor: Some("documents:2".to_owned()),
@@ -7323,12 +6590,132 @@ mod tests {
         }
     }
 
+    fn remote_effect(effect_id: &str, cursor: &str, payload: Vec<u8>) -> storage::RemoteCrdtEffect {
+        storage::RemoteCrdtEffect {
+            effect_id: effect_id.to_owned(),
+            hash: crate::push::sha256_hex(&payload),
+            cursor: cursor.to_owned(),
+            payload,
+        }
+    }
+
+    #[test]
+    fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
+        let first = crate::pull::PullEffect {
+            effect_id: "effect-1".to_owned(),
+            cursor: "cursor-1".to_owned(),
+            bytes: vec![1],
+            hash: crate::push::sha256_hex(&[1]),
+        };
+        let mut effects = Vec::new();
+        super::append_causal_effects(vec![first.clone()], &mut effects).unwrap();
+        let reordered = crate::pull::PullEffect {
+            cursor: "cursor-0".to_owned(),
+            ..first.clone()
+        };
+        assert!(super::append_causal_effects(vec![reordered], &mut effects).is_err());
+        let duplicate = crate::pull::PullEffect {
+            cursor: "cursor-2".to_owned(),
+            ..first
+        };
+        assert!(super::append_causal_effects(vec![duplicate], &mut effects).is_err());
+    }
+
+    fn checkpoint_chunks(bytes: &[u8], ordinal: usize) -> Vec<crate::pull::CheckpointChunk> {
+        bytes
+            .iter()
+            .enumerate()
+            .map(|(offset, byte)| crate::pull::CheckpointChunk {
+                ordinal: ordinal + offset,
+                bytes: vec![*byte],
+                hash: super::sha256_hex(&[*byte]),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn checkpoint_chunks_span_17_33_and_hosted_maximum_boundaries() {
+        let expected = (0..super::MAX_CHECKPOINT_CHUNKS as u8).collect::<Vec<_>>();
+        let mut assembled = Vec::new();
+        let mut ordinal = 0;
+        let mut chunk_count = 0;
+
+        super::append_checkpoint_chunks(
+            checkpoint_chunks(&expected[..17], 0),
+            &mut assembled,
+            &mut ordinal,
+            &mut chunk_count,
+        )
+        .unwrap();
+        assert_eq!(ordinal, 17);
+
+        super::append_checkpoint_chunks(
+            checkpoint_chunks(&expected[17..33], 17),
+            &mut assembled,
+            &mut ordinal,
+            &mut chunk_count,
+        )
+        .unwrap();
+        assert_eq!(ordinal, 33);
+
+        super::append_checkpoint_chunks(
+            checkpoint_chunks(&expected[33..], 33),
+            &mut assembled,
+            &mut ordinal,
+            &mut chunk_count,
+        )
+        .unwrap();
+        assert_eq!(ordinal, super::MAX_CHECKPOINT_CHUNKS);
+        assert_eq!(assembled, expected);
+
+        let mut overflow_bytes = Vec::new();
+        let mut overflow_ordinal = 0;
+        let mut overflow_count = 0;
+        assert!(
+            super::append_checkpoint_chunks(
+                checkpoint_chunks(
+                    &(0..=super::MAX_CHECKPOINT_CHUNKS as u8).collect::<Vec<_>>(),
+                    0,
+                ),
+                &mut overflow_bytes,
+                &mut overflow_ordinal,
+                &mut overflow_count,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn checkpoint_chunks_accept_the_full_hosted_compaction_limit() {
+        let mut remaining = super::MAX_CHECKPOINT_BYTES;
+        let chunks = (0..super::MAX_CHECKPOINT_CHUNKS)
+            .map(|ordinal| {
+                let size = remaining.min(super::MAX_CHECKPOINT_CHUNK_BYTES);
+                remaining -= size;
+                let bytes = vec![ordinal as u8; size];
+                crate::pull::CheckpointChunk {
+                    ordinal,
+                    hash: super::sha256_hex(&bytes),
+                    bytes,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(remaining, 0);
+
+        let mut assembled = Vec::new();
+        let mut ordinal = 0;
+        let mut chunk_count = 0;
+        super::append_checkpoint_chunks(chunks, &mut assembled, &mut ordinal, &mut chunk_count)
+            .unwrap();
+        assert_eq!(ordinal, super::MAX_CHECKPOINT_CHUNKS);
+        assert_eq!(assembled.len(), super::MAX_CHECKPOINT_BYTES);
+    }
+
     fn crdt_row_envelope_json(
         mutation_id: &str,
         commit_seq: i64,
-        base_seq: i64,
         row_id: &str,
-        payload: Vec<u8>,
+        hash: &str,
     ) -> String {
         serde_json::json!({
             "mutationId": mutation_id,
@@ -7353,14 +6740,14 @@ mod tests {
             "uploads": [],
             "afterImages": [],
             "crdt": [{
+                "effectId": format!("{mutation_id}:effect"),
                 "table": "documents",
                 "rowId": row_id,
                 "field": "body",
                 "kind": "text",
-                "baseSeq": base_seq,
-                "projection": "abc",
-                "projectionHash": "projection-hash",
-                "payload": serde_json::Value::from(Value::Bytes(payload)),
+                "hash": hash,
+                "peerId": "1",
+                "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "" },
             }],
             "revisionCheckpoints": [],
         })
@@ -7370,8 +6757,9 @@ mod tests {
     fn applied_push_result_with_crdt(
         mutation_id: &str,
         row_id: &str,
-        head_seq: i64,
-        projection_hash: &str,
+        effect_id: &str,
+        cursor: &str,
+        hash: &str,
     ) -> FunctionResult {
         FunctionResult::Value(Value::Object(BTreeMap::from([
             (
@@ -7391,11 +6779,9 @@ mod tests {
                     ("rowId".to_owned(), Value::String(row_id.to_owned())),
                     ("field".to_owned(), Value::String("body".to_owned())),
                     ("kind".to_owned(), Value::String("text".to_owned())),
-                    ("headSeq".to_owned(), Value::Float64(head_seq as f64)),
-                    (
-                        "projectionHash".to_owned(),
-                        Value::String(projection_hash.to_owned()),
-                    ),
+                    ("effectId".to_owned(), Value::String(effect_id.to_owned())),
+                    ("cursor".to_owned(), Value::String(cursor.to_owned())),
+                    ("hash".to_owned(), Value::String(hash.to_owned())),
                 ]))]),
             ),
             ("authoritative".to_owned(), Value::Array(Vec::new())),
@@ -7483,8 +6869,8 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
-    async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame(
-    ) {
+    async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame()
+     {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let transport = TraceTransport {
             trace: Arc::clone(&trace),
@@ -7506,45 +6892,44 @@ mod tests {
             .to_owned();
 
         let mint = documents_crdt_store("remote-crdt-rebase-mint.db");
-        mint.crdt_field_intent_write(
-            "documents",
-            "seed",
-            "body",
-            storage::CrdtFieldKind::Text,
-            &storage::CrdtOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "hi".to_owned(),
-            },
-            1,
-        )
-        .unwrap();
-        let snapshot = mint
-            .crdt_snapshot_read("documents", "seed")
-            .unwrap()
-            .into_iter()
-            .find(|snapshot| snapshot.field == "body")
-            .expect("the minted field carries a body snapshot");
-        let payload = mint
+        let initial_payload = mint
             .crdt_field_intent_write(
                 "documents",
                 "seed",
                 "body",
                 storage::CrdtFieldKind::Text,
                 &storage::CrdtOperation::TextSplice {
-                    index: 2,
+                    index: 0,
                     delete: 0,
-                    insert: "!".to_owned(),
+                    insert: "hi".to_owned(),
                 },
-                2,
+                1,
             )
+            .unwrap();
+        let pending = store
+            .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+                effect_id: "edit:effect".to_owned(),
+                peer_id: "1".to_owned(),
+                table: "documents".to_owned(),
+                row_id: local_id.clone(),
+                field: "body".to_owned(),
+                kind: storage::CrdtFieldKind::Text,
+                intent: storage::CrdtRepositoryIntentKind::Operation(
+                    storage::CrdtOperation::TextSplice {
+                        index: 0,
+                        delete: 0,
+                        insert: String::new(),
+                    },
+                ),
+                created_time: 2,
+            })
             .unwrap();
 
         store
             .remote_push_envelope_write(
                 "edit",
                 1,
-                &crdt_row_envelope_json("edit", 1, 0, &local_id, payload.clone()),
+                &crdt_row_envelope_json("edit", 1, &local_id, &pending.hash),
                 1,
             )
             .unwrap();
@@ -7557,8 +6942,7 @@ mod tests {
         );
 
         let staged =
-            crate::push::decode_envelope(&crdt_row_envelope_json("edit", 1, 0, &local_id, payload))
-                .unwrap();
+            crate::push::decode_envelope(&store.remote_push_envelope_read(1).unwrap()[0]).unwrap();
         let (edit_send, edit_result) = oneshot::channel();
         driver.inflight_remote_push.push_back(InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
@@ -7575,15 +6959,13 @@ mod tests {
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
 
         driver.stage_remote_write(PendingRemoteWrite {
-            checkpoint_responses: Vec::new(),
             crdt_changes: 1,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "documents:read:{}".to_owned(),
-            write: RemoteWrite::Page(documents_crdt_advance_pull(
+            write: RemoteWrite::Page(documents_crdt_effect_pull(
                 "srv1",
-                snapshot.bytes.clone(),
-                snapshot.projection_hash.clone(),
+                vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
             )),
         });
         driver.start_next_remote_write();
@@ -7591,10 +6973,11 @@ mod tests {
         driver.drive_remote_write_with_ingress().await.unwrap();
         assert_eq!(
             store
-                .crdt_head_read("documents", &local_id, "body")
-                .unwrap(),
-            Some(1),
-            "the authoritative pull advances the accepted CRDT head past the stale base"
+                .crdt_manifest_read("documents", &local_id, "body")
+                .unwrap()
+                .and_then(|manifest| manifest.accepted_cursor),
+            Some("cursor-1".to_owned()),
+            "the authoritative pull advances the accepted append cursor"
         );
         assert!(!driver.replay_waiting_for_remote_write);
         driver.connected = true;
@@ -7605,30 +6988,17 @@ mod tests {
         assert_eq!(driver.inflight_remote_push.len(), 1);
         let InflightRemotePushKind::Mutation {
             envelope: prepared, ..
-        } = &driver.inflight_remote_push[0].kind
-        else {
-            panic!("the retained CRDT mutation must be re-dispatched")
-        };
+        } = &driver.inflight_remote_push[0].kind;
         assert_eq!(prepared.mutation_id, "edit");
         assert_eq!(prepared.commit_seq, 1);
         assert_eq!(prepared.crdt.len(), 1);
-        assert_eq!(
-            prepared.crdt[0].base_seq, 1,
-            "the retried effect rebases onto the pulled accepted head, not the stale base"
-        );
-        let prepared_hash = prepared.crdt[0].projection_hash.clone();
+        let prepared_hash = prepared.crdt[0].hash.clone();
         let prepared_row_id = prepared.crdt[0].row_id.clone();
+        let prepared_effect_id = prepared.crdt[0].effect_id.clone();
         assert_eq!(
             sent_mutation_frames(&trace),
             1,
             "re-dispatch sends exactly one mutation frame for the retained envelope"
-        );
-        assert_eq!(
-            store
-                .crdt_head_read("documents", &local_id, "body")
-                .unwrap(),
-            Some(1),
-            "the accepted head does not advance on re-dispatch, only at settlement"
         );
 
         let request_id = trace
@@ -7647,7 +7017,13 @@ mod tests {
             .events
             .extend(covering_mutation_events(
                 request_id,
-                applied_push_result_with_crdt("edit", &prepared_row_id, 2, &prepared_hash),
+                applied_push_result_with_crdt(
+                    "edit",
+                    &prepared_row_id,
+                    &prepared_effect_id,
+                    "cursor-2",
+                    &prepared_hash,
+                ),
             ));
 
         driver
@@ -7669,10 +7045,11 @@ mod tests {
         );
         assert_eq!(
             store
-                .crdt_head_read("documents", &local_id, "body")
-                .unwrap(),
-            Some(2),
-            "the accepted head advances by exactly the acknowledged payload at settlement"
+                .crdt_manifest_read("documents", &local_id, "body")
+                .unwrap()
+                .and_then(|manifest| manifest.accepted_cursor),
+            Some("cursor-2".to_owned()),
+            "the accepted append cursor advances only at settlement"
         );
         assert_eq!(
             sent_mutation_frames(&trace),
@@ -7705,53 +7082,56 @@ mod tests {
             .to_owned();
 
         let mint = documents_crdt_store("remote-crdt-applied-replay-mint.db");
-        mint.crdt_field_intent_write(
-            "documents",
-            "seed",
-            "body",
-            storage::CrdtFieldKind::Text,
-            &storage::CrdtOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "hi".to_owned(),
-            },
-            1,
-        )
-        .unwrap();
-        let payload = mint
+        let initial_payload = mint
             .crdt_field_intent_write(
                 "documents",
                 "seed",
                 "body",
                 storage::CrdtFieldKind::Text,
                 &storage::CrdtOperation::TextSplice {
-                    index: 2,
+                    index: 0,
                     delete: 0,
-                    insert: "!".to_owned(),
+                    insert: "hi".to_owned(),
                 },
-                2,
-            )
-            .unwrap();
-        let accepted = mint
-            .crdt_snapshot_read("documents", "seed")
-            .unwrap()
-            .into_iter()
-            .find(|snapshot| snapshot.field == "body")
-            .expect("the accepted snapshot includes the queued payload");
-
-        store
-            .remote_push_envelope_write(
-                "edit",
-                1,
-                &crdt_row_envelope_json("edit", 1, 0, &local_id, payload),
                 1,
             )
             .unwrap();
         store
-            .remote_page_write(&documents_crdt_advance_pull(
+            .remote_page_write(&documents_crdt_effect_pull(
                 "srv1",
-                accepted.bytes,
-                accepted.projection_hash.clone(),
+                vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
+            ))
+            .unwrap();
+        let pending = store
+            .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+                effect_id: "edit:effect".to_owned(),
+                peer_id: "1".to_owned(),
+                table: "documents".to_owned(),
+                row_id: local_id.clone(),
+                field: "body".to_owned(),
+                kind: storage::CrdtFieldKind::Text,
+                intent: storage::CrdtRepositoryIntentKind::Operation(
+                    storage::CrdtOperation::TextSplice {
+                        index: 2,
+                        delete: 0,
+                        insert: "!".to_owned(),
+                    },
+                ),
+                created_time: 2,
+            })
+            .unwrap();
+        let mut envelope: serde_json::Value =
+            serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash))
+                .unwrap();
+        envelope["crdt"][0]["intent"] = pending.intent.clone().unwrap();
+        envelope["crdt"][0]["peerId"] = pending.peer_id.clone().unwrap().into();
+        store
+            .remote_push_envelope_write("edit", 1, &envelope.to_string(), 1)
+            .unwrap();
+        store
+            .remote_page_write(&documents_crdt_effect_pull(
+                "srv1",
+                vec![remote_effect("edit:effect", "cursor-2", pending.payload)],
             ))
             .unwrap();
 
@@ -7765,13 +7145,9 @@ mod tests {
         driver.dispatch_ready_remote_pushes().await.unwrap();
         let InflightRemotePushKind::Mutation {
             envelope: prepared, ..
-        } = &driver.inflight_remote_push[0].kind
-        else {
-            panic!("the retained mutation must be dispatched")
-        };
-        assert_eq!(prepared.crdt[0].base_seq, 1);
-        assert_eq!(prepared.crdt[0].projection_hash, accepted.projection_hash);
+        } = &driver.inflight_remote_push[0].kind;
         let row_id = prepared.crdt[0].row_id.clone();
+        let effect_id = prepared.crdt[0].effect_id.clone();
         let request_id = trace
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7788,7 +7164,13 @@ mod tests {
             .events
             .extend(covering_mutation_events(
                 request_id,
-                applied_push_result_with_crdt("edit", &row_id, 1, &accepted.projection_hash),
+                applied_push_result_with_crdt(
+                    "edit",
+                    &row_id,
+                    &effect_id,
+                    "cursor-2",
+                    &prepared.crdt[0].hash,
+                ),
             ));
 
         driver
@@ -7803,37 +7185,20 @@ mod tests {
         assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
         assert_eq!(
             store
-                .crdt_head_read("documents", &local_id, "body")
-                .unwrap(),
-            Some(1),
-            "an idempotent replay must not invent a second accepted CRDT sequence"
+                .crdt_manifest_read("documents", &local_id, "body")
+                .unwrap()
+                .and_then(|manifest| manifest.accepted_cursor),
+            Some("cursor-2".to_owned()),
+            "settling after a pull is an exact no-op"
         );
-    }
-
-    fn documents_live_crdt_result(server_id: &str, head_seq: i64, projection_hash: &str) -> Value {
-        Value::try_from(serde_json::json!({
-            "members": [{ "table": "documents", "rowId": server_id }],
-            "changes": [],
-            "crdt": [{
-                "table": "documents",
-                "rowId": server_id,
-                "field": "body",
-                "kind": "text",
-                "epoch": 0,
-                "checkpoint": { "id": "cp", "seq": head_seq, "bytes": 3, "hash": "cp-hash" },
-                "headSeq": head_seq,
-                "projectionHash": projection_hash,
-            }],
-        }))
-        .unwrap()
     }
 
     fn documents_checkpoint_result(
         server_id: &str,
         checkpoint_id: &str,
-        seq: i64,
+        epoch: i64,
         checkpoint: &[u8],
-        projection_hash: &str,
+        through_cursor: Option<&str>,
     ) -> Value {
         Value::try_from(serde_json::json!({
                 "members": [{ "table": "documents", "rowId": server_id }],
@@ -7843,42 +7208,98 @@ mod tests {
                     "rowId": server_id,
                     "field": "body",
                     "kind": "text",
-                    "epoch": 0,
+                    "epoch": epoch,
                     "checkpoint": {
                         "id": checkpoint_id,
-                        "seq": seq,
+                        "epoch": epoch,
+                        "throughCursor": through_cursor,
                         "bytes": checkpoint.len(),
                         "hash": super::sha256_hex(checkpoint),
                     },
-                    "headSeq": seq,
-                    "projectionHash": projection_hash,
+                    "latestCursor": through_cursor,
                 }],
         }))
         .unwrap()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fixture mirrors one complete causal checkpoint page"
+    )]
     fn checkpoint_page(
         checkpoint_id: &str,
-        seq: i64,
+        epoch: i64,
         checkpoint: &[u8],
+        through_cursor: Option<&str>,
         chunks: &serde_json::Value,
+        effects: &serde_json::Value,
         continue_cursor: Option<&str>,
         is_done: bool,
     ) -> Value {
         Value::try_from(serde_json::json!({
                 "checkpoint": {
                     "id": checkpoint_id,
-                    "seq": seq,
+                    "epoch": epoch,
+                    "throughCursor": through_cursor,
                     "bytes": checkpoint.len(),
                     "hash": super::sha256_hex(checkpoint),
                 },
-                "headSeq": seq,
                 "chunks": chunks,
-                "payloads": [],
+                "effects": effects,
                 "continueCursor": continue_cursor,
                 "isDone": is_done,
         }))
         .unwrap()
+    }
+
+    /// Two resumed chunks of checkpoint A, the stale outcome its deleted tail produces, and the one
+    /// complete page of the live checkpoint C the client must restart from.
+    fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
+        VecDeque::from([
+            checkpoint_page(
+                "checkpoint-a",
+                0,
+                a,
+                None,
+                &serde_json::json!([{
+                    "ordinal": 0,
+                    "bytes": { "$bytes": "AQI=" },
+                    "hash": super::sha256_hex(&a[..2]),
+                }]),
+                &serde_json::json!([]),
+                Some("chunk:0"),
+                false,
+            ),
+            checkpoint_page(
+                "checkpoint-a",
+                0,
+                a,
+                None,
+                &serde_json::json!([{
+                    "ordinal": 1,
+                    "bytes": { "$bytes": "AwQ=" },
+                    "hash": super::sha256_hex(&a[2..]),
+                }]),
+                &serde_json::json!([]),
+                Some("chunk:1"),
+                false,
+            ),
+            Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap(),
+            checkpoint_page(
+                "checkpoint-c",
+                0,
+                c,
+                None,
+                &serde_json::json!([{
+                    "ordinal": 0,
+                    "bytes": { "$bytes": "BQYH" },
+                    "hash": super::sha256_hex(c),
+                }]),
+                &serde_json::json!([]),
+                None,
+                true,
+            ),
+        ])
     }
 
     /// Once payload deletion has advanced A through B to C, resuming A may observe that its immutable tail
@@ -7888,37 +7309,12 @@ mod tests {
     async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
         let a = [1u8, 2, 3, 4];
         let c = [5u8, 6, 7];
-        let result_a = documents_checkpoint_result("srv1", "checkpoint-a", 1, &a, "projection-a");
-        let result_c = documents_checkpoint_result("srv1", "checkpoint-c", 3, &c, "projection-c");
+        let result_a = documents_checkpoint_result("srv1", "checkpoint-a", 0, &a, None);
+        let result_c = documents_checkpoint_result("srv1", "checkpoint-c", 0, &c, None);
+        let mut query_results = stale_checkpoint_pages(&a, &c);
+        query_results.push_front(result_c.clone());
         let trace = Arc::new(Mutex::new(TransportTrace {
-            query_results: VecDeque::from([
-                result_c.clone(),
-                checkpoint_page(
-                    "checkpoint-a",
-                    1,
-                    &a,
-                    &serde_json::json!([{
-                        "ordinal": 0,
-                        "bytes": { "$bytes": "AQI=" },
-                        "hash": super::sha256_hex(&a[..2]),
-                    }]),
-                    Some("chunk:0"),
-                    false,
-                ),
-                Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap(),
-                checkpoint_page(
-                    "checkpoint-c",
-                    3,
-                    &c,
-                    &serde_json::json!([{
-                        "ordinal": 0,
-                        "bytes": { "$bytes": "BQYH" },
-                        "hash": super::sha256_hex(&c),
-                    }]),
-                    None,
-                    true,
-                ),
-            ]),
+            query_results,
             state_version: Some(StateVersion::initial()),
             ..TransportTrace::default()
         }));
@@ -7981,19 +7377,45 @@ mod tests {
         let RemoteWrite::Page(write) = &staged.write else {
             panic!("expected a staged page write");
         };
-        assert_eq!(write.crdt[0].checkpoint_seq, 3);
+        assert_eq!(write.crdt[0].epoch, 0);
+    }
+
+    /// Every one-shot pull query the driver put on the wire.
+    fn pull_queries_issued(trace: &Arc<Mutex<TransportTrace>>) -> usize {
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .iter()
+            .flat_map(|message| match message {
+                ClientMessage::ModifyQuerySet { modifications, .. } => modifications.iter(),
+                _ => [].iter(),
+            })
+            .filter(|modification| matches!(modification, QuerySetModification::Add(_)))
+            .count()
     }
 
     /// A retained live manifest whose CRDT prefix the client can never reconcile — the production
-    /// shape after the component tables were wiped, where the field head advances but the checkpoint
-    /// history no longer exists — must be reported once and then held, not re-attempted on every pull
-    /// tick. The pre-fix driver returned this permanent failure straight out of `pull()`, so each
-    /// tick re-issued a fresh one-shot checkpoint pull (~9 `embedded:pull`/second in prod) that never
-    /// converged. This pins the terminal-diagnostic gate.
+    /// shape after the component tables were wiped, where the live manifest still names a checkpoint
+    /// whose history no longer exists, so the checkpoint pull comes back stale and refreshing the
+    /// live query returns the very same manifest — must be reported once and then held, not
+    /// re-attempted on every pull tick. The pre-fix driver returned this permanent failure straight
+    /// out of `pull()`, so each tick re-issued a fresh one-shot checkpoint pull (~9 `embedded:pull`
+    /// per second in prod) that never converged. This pins the terminal-diagnostic gate.
     #[tokio::test]
-    #[allow(clippy::too_many_lines)]
     async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() {
-        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let checkpoint = [1u8, 2, 3];
+        let manifest =
+            documents_checkpoint_result("srv1", "checkpoint-wiped", 0, &checkpoint, None);
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            query_results: VecDeque::from([
+                manifest.clone(),
+                Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap(),
+                manifest.clone(),
+            ]),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
         let transport = TraceTransport {
             trace: Arc::clone(&trace),
         };
@@ -8001,52 +7423,6 @@ mod tests {
         store
             .remote_page_write(&documents_page_write("srv1"))
             .unwrap();
-        let page = store
-            .doc_page_read(&storage::ReadSpec {
-                table: "documents".to_owned(),
-                ..storage::ReadSpec::default()
-            })
-            .unwrap();
-        let local_id = storage::testkit::parse_docs(&page)[0]["_id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-
-        let mint = documents_crdt_store("remote-unsatisfiable-mint.db");
-        mint.crdt_field_intent_write(
-            "documents",
-            "seed",
-            "body",
-            storage::CrdtFieldKind::Text,
-            &storage::CrdtOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "hi".to_owned(),
-            },
-            1,
-        )
-        .unwrap();
-        let snapshot = mint
-            .crdt_snapshot_read("documents", "seed")
-            .unwrap()
-            .into_iter()
-            .find(|snapshot| snapshot.field == "body")
-            .expect("the minted field carries a body snapshot");
-        store
-            .remote_page_write(&documents_crdt_advance_pull(
-                "srv1",
-                snapshot.bytes.clone(),
-                snapshot.projection_hash.clone(),
-            ))
-            .unwrap();
-        assert_eq!(
-            store
-                .crdt_head_read("documents", &local_id, "body")
-                .unwrap(),
-            Some(1),
-            "the warm client starts with an accepted CRDT head",
-        );
-
         let mut driver = RemoteDriver::open_with_store(
             RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
             Arc::clone(&store),
@@ -8082,8 +7458,7 @@ mod tests {
             cursor: None,
         });
 
-        let result =
-            FunctionResult::Value(documents_live_crdt_result("srv1", 1, "irreconcilable-hash"));
+        let result = FunctionResult::Value(manifest);
 
         let first = driver
             .enqueue_pull_result(result.clone(), &key)
@@ -8097,6 +7472,20 @@ mod tests {
             driver.remote_write_pending.is_empty(),
             "a failed manifest stages no projection and retains prior accepted state",
         );
+        assert_eq!(
+            driver.pull_subscriptions[0].last_failed_result.as_ref(),
+            Some(&result),
+            "the unsatisfiable manifest is quarantined against re-delivery",
+        );
+        assert!(
+            trace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .query_results
+                .is_empty(),
+            "the manifest was genuinely attempted: a stale checkpoint pull and one live refresh",
+        );
+        let attempted = pull_queries_issued(&trace);
 
         let second = driver
             .enqueue_pull_result(result.clone(), &key)
@@ -8111,13 +7500,10 @@ mod tests {
             crate::RemoteTick::default(),
             "no work repeats on re-delivery"
         );
-
         assert_eq!(
-            store
-                .crdt_head_read("documents", &local_id, "body")
-                .unwrap(),
-            Some(1),
-            "the accepted CRDT head is left untouched by the unsatisfiable manifest",
+            pull_queries_issued(&trace),
+            attempted,
+            "a held manifest puts no further pull query on the wire",
         );
     }
 
@@ -8487,8 +7873,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_accepted_hash(
-    ) {
+    async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_accepted_hash()
+     {
         let store = documents_crdt_store("remote-member-filtered-projection.db");
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let transport = TraceTransport { trace };

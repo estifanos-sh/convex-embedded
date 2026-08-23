@@ -23,7 +23,6 @@ const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
   pullChangesApplied: 0,
   pullSnapshots: 0,
   pending: {
-    checkpoints: 0,
     inflight: 0,
     mutations: 0,
     scope: 0,
@@ -746,7 +745,6 @@ describe("remote tick activity", () => {
     const events: EmbeddedEvent[] = [];
     let pushes = 0;
     const blocked = {
-      checkpoints: 0,
       inflight: 1,
       mutations: 1,
       scope: 0,
@@ -791,7 +789,6 @@ describe("remote tick activity", () => {
     let pulls = 0;
     let pushes = 0;
     const blocked = {
-      checkpoints: 0,
       inflight: 0,
       mutations: 1,
       scope: 0,
@@ -864,7 +861,6 @@ describe("remote tick activity", () => {
                 state: "blocked" as const,
                 tick: tick({
                   pending: {
-                    checkpoints: 0,
                     inflight: 1,
                     mutations: 1,
                     scope: 0,
@@ -1109,7 +1105,6 @@ describe("remote tick activity", () => {
               ? tick({ pullAttempted: 0, received: 1 })
               : tick({
                   pending: {
-                    checkpoints: 0,
                     inflight: 0,
                     mutations: 0,
                     scope: 1,
@@ -1224,7 +1219,7 @@ describe("remote tick activity", () => {
     expect(pulls).toEqual([true, false]);
   });
 
-  test("keeps polling while a multi-page checkpoint response stays outstanding", async () => {
+  test("keeps polling while a multi-page remote scope stays outstanding", async () => {
     const pulls: Array<boolean | undefined> = [];
     let remaining = 2;
     const state = {
@@ -1238,7 +1233,6 @@ describe("remote tick activity", () => {
               remaining -= 1;
               return tick({
                 pending: {
-                  checkpoints: 0,
                   inflight: 0,
                   mutations: 0,
                   scope: 1,

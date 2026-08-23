@@ -569,7 +569,6 @@ export interface MetalEventSummary {
     receiptsPushed?: number;
     storeJobs?: number;
     pending?: {
-      checkpoints: number;
       inflight: number;
       mutations: number;
       scope: number;

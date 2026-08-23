@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-run(process.execPath, ["scripts/contract.mjs", "--check"], packageDir);
+run(process.execPath, ["scripts/contract.ts", "--check"], packageDir);
+await import("./compactor.ts");
 run("vp", ["pack"], packageDir);
 await import("./wasm.ts");
 await import("./native.ts");

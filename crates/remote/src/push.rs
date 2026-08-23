@@ -4,147 +4,14 @@ use std::collections::BTreeMap;
 
 use convex::Value;
 use storage::{
-    ArgRef, AuthoritativeChange, BaseVersion, CrdtCheckpoint, CrdtEffect, CrdtFieldKind,
-    CrdtReadWitness, InsertRef, Order, PushEnvelope, PushOutcome, PushResponse, PushVerdict,
-    RangeVersion, ReadBound, ReadEquality, RejectionCode, RevisionCandidate, RevisionCheckpoint,
+    ArgRef, AuthoritativeChange, BaseVersion, CrdtEffect, CrdtFieldKind,
+    InsertRef, Order, PushEnvelope, PushOutcome, PushResponse, PushVerdict, RangeVersion,
+    ReadBound, ReadEquality, RejectionCode, RevisionCandidate, RevisionCheckpoint,
     RevisionCheckpointOperation, RevisionContent, RuntimeWireIdentity, ScheduleRef, SettledInsert,
     SettledSchedule, SettledUpload, UploadRef,
 };
 
-use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
-
-pub const BLOB_CHUNK_BYTES: usize = storage::WIRE_BLOB_CHUNK_BYTES;
-
-/// Authority required before the component will accept a staged blob chunk. The mutation scope
-/// is minted only after the hosted application handler has replayed successfully; the checkpoint
-/// scope is the secret response token from an already-authorized pull.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BlobScope {
-    Mutation { token: String },
-    Checkpoint { token: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlobStage {
-    pub hash: String,
-    pub bytes: usize,
-    pub chunks: usize,
-    pub token: String,
-}
-
-pub fn checkpoint_args(
-    client_id: &str,
-    runtime: &RuntimeWireIdentity,
-    request: &storage::CrdtCheckpointRequest,
-    checkpoint: &CrdtCheckpoint,
-    scope_token: Option<&str>,
-) -> ConvexArgs {
-    let mut fields = BTreeMap::from([
-        ("kind".to_owned(), Value::String("checkpoint".to_owned())),
-        ("clientId".to_owned(), Value::String(client_id.to_owned())),
-        ("runtime".to_owned(), encode_runtime(runtime)),
-        (
-            "checkpointId".to_owned(),
-            Value::String(request.checkpoint_id.clone()),
-        ),
-        (
-            "responseToken".to_owned(),
-            Value::String(request.response_token.clone()),
-        ),
-        (
-            "throughSeq".to_owned(),
-            Value::Float64(checkpoint.through_seq as f64),
-        ),
-        (
-            "projectionHash".to_owned(),
-            Value::String(request.projection_hash.clone()),
-        ),
-        (
-            "content".to_owned(),
-            encode_opaque(&checkpoint.bytes, &checkpoint.hash),
-        ),
-    ]);
-    if let Some(scope_token) = scope_token {
-        fields.insert(
-            "scopeToken".to_owned(),
-            Value::String(scope_token.to_owned()),
-        );
-    }
-    BTreeMap::from([("request".to_owned(), Value::Object(fields))])
-}
-
-pub fn checkpoint_scope_args(
-    client_id: &str,
-    runtime: &RuntimeWireIdentity,
-    request: &storage::CrdtCheckpointRequest,
-    checkpoint: &CrdtCheckpoint,
-) -> ConvexArgs {
-    BTreeMap::from([(
-        "request".to_owned(),
-        Value::Object(BTreeMap::from([
-            (
-                "kind".to_owned(),
-                Value::String("checkpointScope".to_owned()),
-            ),
-            ("clientId".to_owned(), Value::String(client_id.to_owned())),
-            ("runtime".to_owned(), encode_runtime(runtime)),
-            (
-                "checkpointId".to_owned(),
-                Value::String(request.checkpoint_id.clone()),
-            ),
-            (
-                "responseToken".to_owned(),
-                Value::String(request.response_token.clone()),
-            ),
-            ("hash".to_owned(), Value::String(checkpoint.hash.clone())),
-            (
-                "bytes".to_owned(),
-                Value::Float64(checkpoint.bytes.len() as f64),
-            ),
-        ])),
-    )])
-}
-
-pub fn blob_args(
-    client_id: &str,
-    runtime: &RuntimeWireIdentity,
-    scope: &BlobScope,
-    bytes: &[u8],
-    hash: &str,
-    ordinal: usize,
-) -> ConvexArgs {
-    let chunks = bytes.len().div_ceil(BLOB_CHUNK_BYTES);
-    let start = ordinal * BLOB_CHUNK_BYTES;
-    let chunk = &bytes[start..bytes.len().min(start + BLOB_CHUNK_BYTES)];
-    BTreeMap::from([(
-        "request".to_owned(),
-        Value::Object(BTreeMap::from([
-            ("kind".to_owned(), Value::String("blob".to_owned())),
-            ("clientId".to_owned(), Value::String(client_id.to_owned())),
-            ("runtime".to_owned(), encode_runtime(runtime)),
-            ("scope".to_owned(), encode_blob_scope(scope)),
-            ("hash".to_owned(), Value::String(hash.to_owned())),
-            ("bytes".to_owned(), Value::Float64(bytes.len() as f64)),
-            ("chunks".to_owned(), Value::Float64(chunks as f64)),
-            ("ordinal".to_owned(), Value::Float64(ordinal as f64)),
-            ("chunk".to_owned(), Value::Bytes(chunk.to_vec())),
-            ("chunkHash".to_owned(), Value::String(sha256_hex(chunk))),
-        ])),
-    )])
-}
-
-fn encode_blob_scope(scope: &BlobScope) -> Value {
-    match scope {
-        BlobScope::Mutation { token } => Value::Object(BTreeMap::from([
-            ("kind".to_owned(), Value::String("mutation".to_owned())),
-            ("token".to_owned(), Value::String(token.clone())),
-        ])),
-        BlobScope::Checkpoint { token } => Value::Object(BTreeMap::from([
-            ("kind".to_owned(), Value::String("checkpoint".to_owned())),
-            ("token".to_owned(), Value::String(token.clone())),
-        ])),
-    }
-}
+use crate::{ConvexArgs, RemoteError, RemoteResult, codec};
 
 #[allow(clippy::too_many_lines)]
 pub fn mutation_args(
@@ -309,18 +176,11 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
                                     match snapshot.kind {
                                         CrdtFieldKind::Text => "text",
                                         CrdtFieldKind::Count => "count",
+                                        CrdtFieldKind::Loro => "loro",
                                         CrdtFieldKind::Set => "set",
                                     }
                                     .to_owned(),
                                 ),
-                            ),
-                            (
-                                "headSeq".to_owned(),
-                                Value::Float64(snapshot.head_seq as f64),
-                            ),
-                            (
-                                "projectionHash".to_owned(),
-                                Value::String(snapshot.projection_hash.clone()),
                             ),
                             ("bytes".to_owned(), Value::Bytes(snapshot.bytes.clone())),
                             ("hash".to_owned(), Value::String(snapshot.hash.clone())),
@@ -406,16 +266,14 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
             id,
             version: _,
             content_hash,
-            crdt,
         } => BTreeMap::from([
             ("kind".to_owned(), Value::String("point".to_owned())),
             ("table".to_owned(), Value::String(table.clone())),
             ("rowId".to_owned(), Value::String(id.clone())),
             ("plainHash".to_owned(), Value::String(content_hash.clone())),
-            (
-                "crdt".to_owned(),
-                Value::Array(crdt.iter().map(encode_crdt_read_witness).collect()),
-            ),
+            // The hosted point witness validator requires `crdt`; the CRDT read witness itself is
+            // carried by the hosted runtime, not re-encoded here.
+            ("crdt".to_owned(), Value::Array(Vec::new())),
         ]),
         BaseVersion::Range(range) => {
             let mut fields = BTreeMap::from([
@@ -462,21 +320,6 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
     Ok(Value::Object(fields))
 }
 
-fn encode_crdt_read_witness(witness: &CrdtReadWitness) -> Value {
-    Value::Object(BTreeMap::from([
-        ("field".to_owned(), Value::String(witness.field.clone())),
-        ("epoch".to_owned(), Value::Float64(witness.epoch as f64)),
-        (
-            "headSeq".to_owned(),
-            Value::Float64(witness.head_seq as f64),
-        ),
-        (
-            "projectionHash".to_owned(),
-            Value::String(witness.projection_hash.clone()),
-        ),
-    ]))
-}
-
 fn encode_read_equality(equality: &ReadEquality) -> RemoteResult<Value> {
     let mut fields = BTreeMap::from([
         ("field".to_owned(), Value::String(equality.field.clone())),
@@ -501,7 +344,12 @@ fn encode_bound(bound: &ReadBound) -> RemoteResult<Value> {
 }
 
 fn encode_crdt_effect(effect: &CrdtEffect) -> RemoteResult<Value> {
-    let mut fields = BTreeMap::from([
+    let fields = BTreeMap::from([
+        (
+            "effectId".to_owned(),
+            Value::String(effect.effect_id.clone()),
+        ),
+        ("peerId".to_owned(), Value::String(effect.peer_id.clone())),
         ("table".to_owned(), Value::String(effect.table.clone())),
         ("rowId".to_owned(), Value::String(effect.row_id.clone())),
         ("field".to_owned(), Value::String(effect.field.clone())),
@@ -511,59 +359,20 @@ fn encode_crdt_effect(effect: &CrdtEffect) -> RemoteResult<Value> {
                 match effect.kind {
                     CrdtFieldKind::Text => "text",
                     CrdtFieldKind::Count => "count",
+                    CrdtFieldKind::Loro => "loro",
                     CrdtFieldKind::Set => "set",
                 }
                 .to_owned(),
             ),
         ),
-        ("baseSeq".to_owned(), Value::Float64(effect.base_seq as f64)),
-        (
-            "projection".to_owned(),
-            json_to_convex(effect.projection.clone())?,
-        ),
-        (
-            "projectionHash".to_owned(),
-            Value::String(effect.projection_hash.clone()),
-        ),
         ("payload".to_owned(), Value::Bytes(effect.payload.clone())),
+        ("hash".to_owned(), Value::String(effect.hash.clone())),
+        ("intent".to_owned(), json_to_convex(effect.intent.clone())?),
     ]);
-    if let Some(checkpoint) = &effect.checkpoint {
-        fields.insert("checkpoint".to_owned(), encode_checkpoint(checkpoint));
-    }
     Ok(Value::Object(fields))
 }
 
-fn encode_checkpoint(checkpoint: &CrdtCheckpoint) -> Value {
-    Value::Object(BTreeMap::from([
-        (
-            "throughSeq".to_owned(),
-            Value::Float64(checkpoint.through_seq as f64),
-        ),
-        (
-            "content".to_owned(),
-            encode_opaque(&checkpoint.bytes, &checkpoint.hash),
-        ),
-    ]))
-}
-
-fn encode_opaque(bytes: &[u8], hash: &str) -> Value {
-    if bytes.len() <= BLOB_CHUNK_BYTES {
-        Value::Object(BTreeMap::from([
-            ("kind".to_owned(), Value::String("inline".to_owned())),
-            ("bytes".to_owned(), Value::Bytes(bytes.to_vec())),
-            ("hash".to_owned(), Value::String(hash.to_owned())),
-        ]))
-    } else {
-        Value::Object(BTreeMap::from([
-            ("kind".to_owned(), Value::String("staged".to_owned())),
-            ("blobId".to_owned(), Value::String(hash.to_owned())),
-            ("bytes".to_owned(), Value::Float64(bytes.len() as f64)),
-            ("hash".to_owned(), Value::String(hash.to_owned())),
-        ]))
-    }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(bytes);
@@ -687,8 +496,6 @@ fn decode_revision_checkpoint(value: &serde_json::Value) -> RemoteResult<Revisio
                     &[
                         "field",
                         "kind",
-                        "headSeq",
-                        "projectionHash",
                         "bytes",
                         "hash",
                     ],
@@ -698,11 +505,9 @@ fn decode_revision_checkpoint(value: &serde_json::Value) -> RemoteResult<Revisio
                 let kind = CrdtFieldKind::parse_wire(&json_string(snapshot, "kind")?).ok_or_else(
                     || RemoteError::Protocol("invalid revision CRDT snapshot kind".to_owned()),
                 )?;
-                Ok(storage::CrdtSnapshot {
+                Ok(storage::CrdtMaterialization {
                     field: json_string(snapshot, "field")?,
                     kind,
-                    head_seq: json_i64(snapshot, "headSeq")?,
-                    projection_hash: json_string(snapshot, "projectionHash")?,
                     bytes: json_bytes(snapshot.get("bytes"), "bytes")?,
                     hash: json_string(snapshot, "hash")?,
                 })
@@ -834,10 +639,6 @@ fn decode_read_witness(value: &serde_json::Value) -> RemoteResult<BaseVersion> {
                 id: json_string(fields, "rowId")?,
                 version: 0.0,
                 content_hash: json_string(fields, "plainHash")?,
-                crdt: json_array(fields, "crdt")?
-                    .iter()
-                    .map(decode_crdt_read_witness)
-                    .collect::<RemoteResult<Vec<_>>>()?,
             })
         }
         "range" => {
@@ -887,22 +688,6 @@ fn decode_read_witness(value: &serde_json::Value) -> RemoteResult<BaseVersion> {
             "invalid read witness kind {kind}"
         ))),
     }
-}
-
-fn decode_crdt_read_witness(value: &serde_json::Value) -> RemoteResult<CrdtReadWitness> {
-    let fields = json_object(value, "CRDT read witness")?;
-    exact_json_fields(
-        fields,
-        &["field", "epoch", "headSeq", "projectionHash"],
-        &[],
-        "CRDT read witness",
-    )?;
-    Ok(CrdtReadWitness {
-        field: json_string(fields, "field")?,
-        epoch: json_i64(fields, "epoch")?,
-        head_seq: json_i64(fields, "headSeq")?,
-        projection_hash: json_string(fields, "projectionHash")?,
-    })
 }
 
 fn decode_read_equality(value: &serde_json::Value) -> RemoteResult<ReadEquality> {
@@ -959,32 +744,43 @@ fn decode_crdt_effect(value: &serde_json::Value) -> RemoteResult<CrdtEffect> {
     let fields = json_object(value, "CRDT effect")?;
     let kind = CrdtFieldKind::parse_wire(&json_string(fields, "kind")?)
         .ok_or_else(|| RemoteError::Protocol("invalid CRDT effect kind".to_owned()))?;
+    let payload = json_bytes(fields.get("payload"), "payload")?;
+    let hash = json_string(fields, "hash")?;
+    let actual = sha256_hex(&payload);
+    if hash != actual {
+        return Err(RemoteError::Protocol(
+            "CRDT effect payload hash does not match its causal bytes".to_owned(),
+        ));
+    }
     Ok(CrdtEffect {
+        effect_id: json_string(fields, "effectId")?,
+        peer_id: exact_peer_id(json_string(fields, "peerId")?)?,
         table: json_string(fields, "table")?,
         row_id: json_string(fields, "rowId")?,
         field: json_string(fields, "field")?,
         kind,
-        base_seq: json_i64(fields, "baseSeq")?,
-        projection: fields
-            .get("projection")
+        payload,
+        hash,
+        intent: fields
+            .get("intent")
             .cloned()
-            .unwrap_or(serde_json::Value::Null),
-        projection_hash: json_string(fields, "projectionHash")?,
-        payload: json_bytes(fields.get("payload"), "payload")?,
-        checkpoint: fields
-            .get("checkpoint")
-            .map(decode_checkpoint)
-            .transpose()?,
+            .ok_or_else(|| RemoteError::Protocol("CRDT effect missing intent".to_owned()))?,
+        base_seq: 0,
+        projection: serde_json::Value::Null,
+        projection_hash: String::new(),
     })
 }
 
-fn decode_checkpoint(value: &serde_json::Value) -> RemoteResult<CrdtCheckpoint> {
-    let fields = json_object(value, "CRDT checkpoint")?;
-    Ok(CrdtCheckpoint {
-        through_seq: json_i64(fields, "throughSeq")?,
-        bytes: json_bytes(fields.get("bytes"), "bytes")?,
-        hash: json_string(fields, "hash")?,
-    })
+fn exact_peer_id(value: String) -> RemoteResult<String> {
+    if value.is_empty()
+        || (value.len() > 1 && value.starts_with('0'))
+        || value.parse::<u64>().is_err()
+    {
+        return Err(RemoteError::Protocol(
+            "CRDT effect peerId must be an exact unsigned decimal string".to_owned(),
+        ));
+    }
+    Ok(value)
 }
 
 pub fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
@@ -1051,103 +847,6 @@ pub fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
         crdt,
         authoritative,
     })
-}
-
-/// Decode a scoped stage challenge. `None` means this is an ordinary terminal push response.
-pub fn decode_blob_stage(value: &Value) -> RemoteResult<Option<(String, Vec<BlobStage>)>> {
-    let Value::Object(fields) = value else {
-        return Ok(None);
-    };
-    if fields.get("kind") != Some(&Value::String("stage".to_owned())) {
-        return Ok(None);
-    }
-    let mutation_id = codec::expect_string(
-        fields
-            .get("mutationId")
-            .ok_or_else(|| RemoteError::Protocol("blob stage is missing mutationId".to_owned()))?,
-        "mutationId",
-    )?;
-    let Value::Array(scopes) = fields
-        .get("scopes")
-        .ok_or_else(|| RemoteError::Protocol("blob stage is missing scopes".to_owned()))?
-    else {
-        return Err(RemoteError::Protocol(
-            "blob stage scopes must be an array".to_owned(),
-        ));
-    };
-    let mut decoded = Vec::with_capacity(scopes.len());
-    for scope in scopes {
-        let Value::Object(scope) = scope else {
-            return Err(RemoteError::Protocol(
-                "blob stage scope must be an object".to_owned(),
-            ));
-        };
-        let bytes = codec::expect_integral_number(
-            scope.get("bytes").ok_or_else(|| {
-                RemoteError::Protocol("blob stage scope is missing bytes".to_owned())
-            })?,
-            "bytes",
-        )?;
-        let chunks = codec::expect_integral_number(
-            scope.get("chunks").ok_or_else(|| {
-                RemoteError::Protocol("blob stage scope is missing chunks".to_owned())
-            })?,
-            "chunks",
-        )?;
-        decoded.push(BlobStage {
-            hash: codec::expect_string(
-                scope.get("hash").ok_or_else(|| {
-                    RemoteError::Protocol("blob stage scope is missing hash".to_owned())
-                })?,
-                "hash",
-            )?,
-            bytes: usize::try_from(bytes).map_err(|_| {
-                RemoteError::Protocol("blob stage bytes are out of range".to_owned())
-            })?,
-            chunks: usize::try_from(chunks).map_err(|_| {
-                RemoteError::Protocol("blob stage chunks are out of range".to_owned())
-            })?,
-            token: codec::expect_string(
-                scope.get("token").ok_or_else(|| {
-                    RemoteError::Protocol("blob stage scope is missing token".to_owned())
-                })?,
-                "token",
-            )?,
-        });
-    }
-    Ok(Some((mutation_id, decoded)))
-}
-
-pub fn decode_checkpoint_scope(value: &Value) -> RemoteResult<(usize, bool, String)> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "checkpoint scope result must be an object".to_owned(),
-        ));
-    };
-    let chunks = codec::expect_integral_number(
-        fields.get("chunks").ok_or_else(|| {
-            RemoteError::Protocol("checkpoint scope is missing chunks".to_owned())
-        })?,
-        "chunks",
-    )?;
-    let chunks = usize::try_from(chunks).map_err(|_| {
-        RemoteError::Protocol("checkpoint scope chunks are out of range".to_owned())
-    })?;
-    let token = codec::expect_string(
-        fields
-            .get("token")
-            .ok_or_else(|| RemoteError::Protocol("checkpoint scope is missing token".to_owned()))?,
-        "token",
-    )?;
-    let ready = match fields.get("ready") {
-        Some(Value::Boolean(ready)) => *ready,
-        other => {
-            return Err(RemoteError::Protocol(format!(
-                "checkpoint scope ready must be a boolean, got {other:?}"
-            )));
-        }
-    };
-    Ok((chunks, ready, token))
 }
 
 /// Decode the closed replay failure shape. Reject every field except `code`, so arbitrary
@@ -1227,6 +926,7 @@ fn decode_settled_crdt(value: &Value) -> RemoteResult<storage::SettledCrdt> {
     };
     let kind = codec::expect_string(field("kind")?, "kind")?;
     Ok(storage::SettledCrdt {
+        effect_id: codec::expect_string(field("effectId")?, "effectId")?,
         table: codec::expect_string(field("table")?, "table")?,
         row_id: codec::expect_string(field("rowId")?, "rowId")?,
         field: codec::expect_string(field("field")?, "field")?,
@@ -1235,8 +935,8 @@ fn decode_settled_crdt(value: &Value) -> RemoteResult<storage::SettledCrdt> {
                 "embedded:push crdt settlement has invalid kind {kind}"
             ))
         })?,
-        head_seq: codec::expect_integral_number(field("headSeq")?, "headSeq")?,
-        projection_hash: codec::expect_string(field("projectionHash")?, "projectionHash")?,
+        cursor: codec::expect_string(field("cursor")?, "cursor")?,
+        hash: codec::expect_string(field("hash")?, "hash")?,
     })
 }
 
@@ -1490,10 +1190,7 @@ mod tests {
     use convex::Value;
     use storage::{BaseVersion, PushVerdict, RejectionCode};
 
-    use super::{
-        blob_args, checkpoint_scope_args, decode_checkpoint_scope, decode_envelope,
-        decode_push_response, mutation_args, BlobScope, RemoteError,
-    };
+    use super::{RemoteError, decode_envelope, decode_push_response, mutation_args};
 
     fn envelope_with_after_images(after_images: &serde_json::Value) -> String {
         serde_json::json!({
@@ -1623,83 +1320,6 @@ mod tests {
         };
         assert_eq!(equality["commitTs"], Value::Boolean(true));
         assert_eq!(equality["value"], Value::Int64(i64::MAX));
-    }
-
-    #[test]
-    fn blob_and_checkpoint_scope_args_bind_the_exact_manifest() {
-        let runtime = storage::RuntimeWireIdentity {
-            schema_hash: "schema".to_owned(),
-            module_graph_hash: "modules".to_owned(),
-            contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-        };
-        let bytes = vec![7; super::BLOB_CHUNK_BYTES + 1];
-        let blob = blob_args(
-            "client",
-            &runtime,
-            &BlobScope::Mutation {
-                token: "mutation-token".to_owned(),
-            },
-            &bytes,
-            "hash",
-            1,
-        );
-        let Value::Object(blob) = &blob["request"] else {
-            panic!("blob request must be an object");
-        };
-        let Value::Object(scope) = &blob["scope"] else {
-            panic!("blob scope must be an object");
-        };
-        assert_eq!(scope["kind"], Value::String("mutation".to_owned()));
-        assert_eq!(scope["token"], Value::String("mutation-token".to_owned()));
-        assert_eq!(blob["bytes"], Value::Float64(bytes.len() as f64));
-        assert_eq!(blob["chunks"], Value::Float64(2.0));
-
-        let request = storage::CrdtCheckpointRequest {
-            checkpoint_id: "checkpoint".to_owned(),
-            response_token: "response-token".to_owned(),
-            through_seq: 8,
-            projection_hash: "projection".to_owned(),
-        };
-        let checkpoint = storage::CrdtCheckpoint {
-            through_seq: 8,
-            bytes,
-            hash: "hash".to_owned(),
-        };
-        let scope = checkpoint_scope_args("client", &runtime, &request, &checkpoint);
-        let Value::Object(scope) = &scope["request"] else {
-            panic!("checkpoint scope request must be an object");
-        };
-        assert_eq!(scope["kind"], Value::String("checkpointScope".to_owned()));
-        assert_eq!(
-            scope["checkpointId"],
-            Value::String("checkpoint".to_owned())
-        );
-        assert_eq!(
-            scope["responseToken"],
-            Value::String("response-token".to_owned())
-        );
-        assert_eq!(scope["hash"], Value::String("hash".to_owned()));
-    }
-
-    #[test]
-    fn checkpoint_scope_decoder_requires_a_complete_capability() {
-        let ready = Value::Object(std::collections::BTreeMap::from([
-            ("chunks".to_owned(), Value::Float64(2.0)),
-            ("ready".to_owned(), Value::Boolean(false)),
-            ("token".to_owned(), Value::String("capability".to_owned())),
-        ]));
-        assert_eq!(
-            decode_checkpoint_scope(&ready).unwrap(),
-            (2, false, "capability".to_owned())
-        );
-        let incomplete = Value::Object(std::collections::BTreeMap::from([(
-            "chunks".to_owned(),
-            Value::Float64(2.0),
-        )]));
-        assert!(matches!(
-            decode_checkpoint_scope(&incomplete),
-            Err(RemoteError::Protocol(_))
-        ));
     }
 
     fn failure_response(outcome: &str, error: &serde_json::Value) -> Value {

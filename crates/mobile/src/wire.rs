@@ -110,9 +110,9 @@ pub(crate) fn decode_request(bytes: &[u8]) -> BridgeResult<Request> {
     let bridge_contract_id = bridge_contract_id
         .ok_or_else(|| BridgeError::Protocol("request bridge contract is missing".to_owned()))?;
     if bridge_contract_id != storage::CURRENT_MOBILE_BRIDGE_CONTRACT_ID {
-        return Err(BridgeError::Protocol(format!(
-            "mobile bridge contract mismatch; rebuild the native application"
-        )));
+        return Err(BridgeError::Protocol(
+            "mobile bridge contract mismatch; rebuild the native application".to_owned(),
+        ));
     }
     Ok(Request {
         operation: operation

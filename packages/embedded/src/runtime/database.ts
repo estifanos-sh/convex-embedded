@@ -14,7 +14,7 @@ import type {
   DocWrite,
   WriteBatch,
 } from "../storage/types";
-import { hashDocument, hashValue } from "../hash";
+import { hashDocument } from "../hash";
 import { cloneTree, equals } from "./codec";
 import {
   assertFiniteDelta,
@@ -93,6 +93,15 @@ export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseRea
       id: Id<T>,
       field: string,
       delta: number,
+    ): Promise<void>;
+  };
+  loro: {
+    /** Import one opaque update emitted by the application-owned LoroDoc. */
+    apply<T extends TableNamesInDataModel<DM>>(
+      table: T,
+      id: Id<T>,
+      field: string,
+      change: { update: ArrayBuffer; projection: unknown },
     ): Promise<void>;
   };
   insert<T extends TableNamesInDataModel<DM>>(
@@ -207,7 +216,11 @@ function explicitCrdtField(
   return def.crdtFields?.find((candidate) => candidate.field === field);
 }
 
-function assertCrdtField(def: TableDef, field: string, kind: "count" | "set" | "text"): void {
+function assertCrdtField(
+  def: TableDef,
+  field: string,
+  kind: "count" | "loro" | "set" | "text",
+): void {
   assertIntentField(def.name, field, kind, explicitCrdtField(def, field)?.kind);
 }
 
@@ -245,12 +258,14 @@ async function crdtReadWitnesses(
 ) {
   if (document === undefined) return [];
   return await Promise.all(
-    (def.crdtFields ?? []).map(async ({ field }) => ({
-      field,
-      epoch: 0,
-      headSeq: (await store.doc.crdt.read(def.name, String(document._id), field)) ?? 0,
-      projectionHash: await hashValue(valueAtPath(document, field) ?? null),
-    })),
+    (def.crdtFields ?? []).map(async ({ field }) => {
+      const manifest = await store.doc.crdt.manifest.read(def.name, String(document._id), field);
+      return {
+        field,
+        epoch: manifest?.epoch ?? 0,
+        ...(manifest?.acceptedCursor === undefined ? {} : { cursor: manifest.acceptedCursor }),
+      };
+    }),
   );
 }
 
@@ -510,6 +525,38 @@ export function createWriter<DM extends GenericDataModel>(
           },
         );
         crdtOps.push({ table, id, field, kind: "count.add", delta });
+      },
+    },
+    loro: {
+      async apply(
+        table: TableNamesInDataModel<DM>,
+        id: Id<TableNamesInDataModel<DM>>,
+        field: string,
+        change: { update: ArrayBuffer; projection: unknown },
+      ): Promise<void> {
+        if (view === "device")
+          throw new Error("Local functions cannot write replicated CRDT fields.");
+        if (tableFromId(id) !== table) throw new Error(`loro.apply: id is not in ${table}`);
+        const def = tableDef(schema, table);
+        assertCrdtField(def, field, "loro");
+        const current = await read(id);
+        if (!current) throw new Error(`loro.apply: document not found: ${id}`);
+        const bytes = new Uint8Array(change.update);
+        if (bytes.byteLength === 0) throw new Error("loro.apply: update must not be empty");
+        stage(
+          def,
+          id,
+          dataOf(withValueAtPath(current, field, change.projection)),
+          current._creationTime,
+          { crdtOnly: true },
+        );
+        crdtOps.push({
+          table,
+          id,
+          field,
+          kind: "loro.apply",
+          update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        });
       },
     },
     async get<T extends TableNamesInDataModel<DM>>(
@@ -963,6 +1010,17 @@ function assertCrdtInitialValues(def: TableDef, value: Record<string, unknown>):
     if (meta.kind === "text" && typeof initial === "string" && hasUnpairedSurrogate(initial)) {
       throw new Error(
         `insert: ${def.name}.${meta.field} initial text is not valid Unicode (contains an unpaired surrogate)`,
+      );
+    }
+    if (
+      meta.kind === "loro" &&
+      (typeof initial !== "object" ||
+        initial === null ||
+        Array.isArray(initial) ||
+        Object.keys(initial).length !== 0)
+    ) {
+      throw new Error(
+        `insert: ${def.name}.${meta.field} initial Loro projection must be an empty object; initialize causal structure through ctx.db.loro.apply`,
       );
     }
   }

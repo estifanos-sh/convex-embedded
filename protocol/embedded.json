@@ -2,10 +2,13 @@
   "format": "convex-embedded-wire-contract/v1",
   "surface": {
     "path": "protocol/embedded.surface.json",
-    "digest": "sha256:3ef5bd3173959b5d1242369d9b0a7e049d2d3ad5637a4d3177f0cde4261a34b8"
+    "digest": "sha256:6dece4c14e6a927b94f7b3b56abc2d88710985d8c8cbbd005bcac5a381704d92"
   },
   "identity": {
-    "request": { "kind": "identity", "offers": "contractIds:string[]" },
+    "request": {
+      "kind": "identity",
+      "offers": "contractIds:string[]"
+    },
     "response": "identity,identityKey?,contractId"
   },
   "runtime": {
@@ -17,22 +20,9 @@
     "settlement": ["applied", "conflict", "rejected", "rebase"],
     "malformed": "quarantine-verbatim"
   },
-  "blob": {
-    "flow": ["manifest", "capability", "chunk", "commit"],
-    "binding": [
-      "runtime.contractId",
-      "clientId",
-      "scope",
-      "identityKey",
-      "owner",
-      "hash",
-      "bytes",
-      "chunks",
-      "expiry"
-    ],
-    "chunkBytes": 196608,
-    "clientScopes": 16,
-    "clientBytes": 8388608,
-    "cleanup": "bounded-expiry"
+  "checkpoint": {
+    "owner": "server",
+    "compactor": "wasm",
+    "chunkBytes": 196608
   }
 }

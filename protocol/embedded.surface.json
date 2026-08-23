@@ -6,8 +6,12 @@
     "upload": "embedded:upload"
   },
   "pull": {
-    "identity": { "fields": ["contractIds", "kind"] },
-    "live": { "fields": ["args", "functionName", "kind", "runtime"] },
+    "identity": {
+      "fields": ["contractIds", "kind"]
+    },
+    "live": {
+      "fields": ["args", "functionName", "kind", "runtime"]
+    },
     "checkpoint": {
       "fields": [
         "args",
@@ -16,7 +20,19 @@
         "epoch",
         "field",
         "functionName",
-        "headSeq",
+        "kind",
+        "rowId",
+        "runtime",
+        "table"
+      ]
+    },
+    "causal": {
+      "fields": [
+        "args",
+        "cursor",
+        "epoch",
+        "field",
+        "functionName",
         "kind",
         "rowId",
         "runtime",
@@ -53,37 +69,8 @@
       ],
       "optional": ["acknowledgeReplayId"]
     },
-    "acknowledge": { "fields": ["clientId", "kind", "replayId", "runtime"] },
-    "blob": {
-      "fields": [
-        "bytes",
-        "chunk",
-        "chunkHash",
-        "chunks",
-        "clientId",
-        "hash",
-        "kind",
-        "ordinal",
-        "runtime",
-        "scope"
-      ]
-    },
-    "checkpointScope": {
-      "fields": ["bytes", "checkpointId", "clientId", "hash", "kind", "responseToken", "runtime"]
-    },
-    "checkpoint": {
-      "fields": [
-        "checkpointId",
-        "clientId",
-        "content",
-        "kind",
-        "projectionHash",
-        "responseToken",
-        "runtime",
-        "scopeToken",
-        "throughSeq"
-      ],
-      "optional": ["scopeToken"]
+    "acknowledge": {
+      "fields": ["clientId", "kind", "replayId", "runtime"]
     }
   },
   "upload": {
@@ -98,15 +85,15 @@
   },
   "errors": ["EMBEDDED_PROTOCOL_MISMATCH"],
   "validators": {
-    "pullArgs": "sha256:cc81796d2d30d32fa64be68592a486f58283454a52408343716b0e56d6ac7ce0",
-    "pushArgs": "sha256:ccd6cd0e3908e9572536c378160f023d36f201b390d0e2dea68f4617972d0ead",
+    "pullArgs": "sha256:a0205f62a5df47be4f2d4122c5277d550f64031ecf29f8d306e01339c01a1158",
+    "pushArgs": "sha256:e723459b0bf03d684039f938987e45728185897e9d8c1491e83a5b6ed163d98e",
     "uploadArgs": "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",
-    "pullReturns": "sha256:33d84c77816b0d323fad396b87ac3ca48c42820af0c7c11d44c2bdcbaa3c2a81",
-    "pushReturns": "sha256:c0f5da23bc0e9036a06e2618a14f507ee4332669e4ccb4d0a66f29615497a1a9",
+    "pullReturns": "sha256:4a54ce9d846a2f0210758c540bf9d95d1813b379c05d936b15292eb1b9af75fd",
+    "pushReturns": "sha256:474d439e9e56f5e8ad965f5afb4909ca2fcf542904168e5084265307bc57e6da",
     "uploadReturns": "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986"
   },
   "discriminators": {
-    "pull": ["identity", "live", "checkpoint", "cursor"],
-    "push": ["mutation", "acknowledge", "blob", "checkpointScope", "checkpoint"]
+    "pull": ["identity", "live", "checkpoint", "causal", "cursor"],
+    "push": ["mutation", "acknowledge"]
   }
 }

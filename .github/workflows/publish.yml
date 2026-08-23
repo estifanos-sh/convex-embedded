@@ -175,7 +175,7 @@ jobs:
 
       - name: Check source contracts and reachability
         run: |
-          node packages/embedded/scripts/contract.mjs --check
+          node packages/embedded/scripts/contract.ts --check
           vp check
           vp run style
           vp run clippy

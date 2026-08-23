@@ -55,7 +55,9 @@ test("generated contract exports schema-bound local builders without carrying th
     'import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";',
   );
   expect(source).toContain('import schema from "./schema.js";');
-  expect(source).toContain("export const local = defineLocal(schema);");
+  expect(source).toContain(
+    "export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);",
+  );
   expect(source).not.toContain("Register");
   expect(source).not.toContain('"@estifanos-sh/convex-embedded/local"');
   expect(source).not.toContain("embeddedSchema");

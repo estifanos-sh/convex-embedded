@@ -60,7 +60,7 @@ export const browserCommands = {
     const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
     const browserUrl = `/@fs${browserDistPath}?offline=${getTimerTime()}`;
     const hosted = new ConvexHttpClient(remoteUrl);
-    const history = makeFunctionReference<"query">("remote:history");
+    const history = makeFunctionReference<"query">("rev:list");
     const update = makeFunctionReference<"mutation">("documents:write");
     const remove = makeFunctionReference<"mutation">("documents:del");
     const initialTitle = `${runId}:local`;
@@ -257,7 +257,10 @@ export const browserCommands = {
       } catch (error) {
         const hostedHistory = remoteId
           ? await hosted
-              .query(history, { id: remoteId, cursor: null, numItems: 100 })
+              .query(history, {
+                where: { id: remoteId },
+                paginationOpts: { cursor: null, numItems: 100 },
+              })
               .catch((historyError) => ({
                 error: historyError instanceof Error ? historyError.message : String(historyError),
               }))

@@ -5,9 +5,12 @@
     "moduleDetection": "force",
     "module": "preserve",
     "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
     "paths": {
       "@estifanos-sh/convex-embedded/convex.config": ["./src/component/convex.config.ts"],
-      "@estifanos-sh/convex-embedded/server": ["./src/server/index.ts"]
+      "@estifanos-sh/convex-embedded/schema": ["./src/schema.ts"],
+      "@estifanos-sh/convex-embedded/server": ["./src/server/index.ts"],
+      "@estifanos-sh/convex-embedded/values": ["./src/values.ts"]
     },
     "jsx": "preserve",
     "jsxImportSource": "solid-js",

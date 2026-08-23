@@ -3,10 +3,11 @@ import { v } from "convex/values";
 
 import {
   crdtEffectValidator,
+  crdtEffectReferenceValidator,
   crdtKindValidator,
   insertRefValidator,
   readWitnessValidator,
-  revisionCheckpointValidator,
+  revisionCheckpointReferenceValidator,
   settlementValidator,
 } from "./model";
 import { CURRENT_WIRE_CONTRACT_ID } from "../protocol";
@@ -19,6 +20,7 @@ const runtimeValidator = v.object({
 const storedRuntimeValidator = runtimeValidator;
 const clientFields = {
   clientId: v.string(),
+  peerId: v.optional(v.string()),
   schemaHash: v.string(),
   moduleGraphHash: v.string(),
   lastSeenAt: v.number(),
@@ -66,8 +68,8 @@ export default defineSchema({
     inserts: v.array(insertRefValidator),
     schedules: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
     uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
-    crdt: v.array(crdtEffectValidator),
-    revisionCheckpoints: v.array(revisionCheckpointValidator),
+    crdt: v.array(crdtEffectReferenceValidator),
+    revisionCheckpoints: v.array(revisionCheckpointReferenceValidator),
     expiresAt: v.number(),
     consumedAt: v.optional(v.number()),
   })
@@ -82,49 +84,53 @@ export default defineSchema({
     field: v.string(),
     kind: crdtKindValidator,
     epoch: v.number(),
-    headSeq: v.number(),
-    projectionHash: v.string(),
-    payloads: v.number(),
-    payloadBytes: v.number(),
     detached: v.boolean(),
+    createdAt: v.number(),
+    // Updated only for explicit detach/remove lifecycle transitions, never for an effect append.
     updatedAt: v.number(),
   })
     .index("by_key", ["key"])
-    .index("by_table", ["table"])
     .index("by_table_and_key", ["table", "key"])
     .index("by_table_and_rowid_and_field", ["table", "rowId", "field"])
     .index("by_detached_and_updatedat", ["detached", "updatedAt"]),
 
   crdtPayloads: defineTable({
-    fieldId: v.id("crdtFields"),
-    epoch: v.number(),
-    seq: v.number(),
+    replayId: v.optional(v.string()),
+    state: v.union(v.literal("staged"), v.literal("applied")),
+    fieldId: v.optional(v.id("crdtFields")),
+    epoch: v.optional(v.number()),
+    effectId: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    kind: crdtKindValidator,
+    peerId: v.string(),
+    intent: crdtEffectValidator.fields.intent,
+    appendCursor: v.optional(v.string()),
     bytes: v.bytes(),
     hash: v.string(),
     createdAt: v.number(),
-  }).index("by_fieldid_and_epoch_and_seq", ["fieldId", "epoch", "seq"]),
+  })
+    .index("by_fieldid_and_epoch_and_effectid", ["fieldId", "epoch", "effectId"])
+    .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor"])
+    .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
+    .index("by_replayid_and_effectid", ["replayId", "effectId"])
+    .index("by_table_and_rowid_and_appendcursor", ["table", "rowId", "appendCursor"]),
 
   crdtCheckpoints: defineTable({
     fieldId: v.id("crdtFields"),
     epoch: v.number(),
-    throughSeq: v.number(),
-    projectionHash: v.string(),
-    responseToken: v.string(),
-    state: v.union(v.literal("requested"), v.literal("ready")),
+    sourceCheckpointId: v.optional(v.id("crdtCheckpoints")),
+    // This is an immutable causal boundary, not a mutable field head.
+    throughCursor: v.optional(v.string()),
+    state: v.union(v.literal("requested"), v.literal("ready"), v.literal("failed")),
     blobId: v.optional(v.id("blobs")),
-    retainUntil: v.optional(v.number()),
+    failure: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
-    .index("by_fieldid_and_epoch_and_throughseq", ["fieldId", "epoch", "throughSeq"])
-    .index("by_field_epoch_state_seq", ["fieldId", "epoch", "state", "throughSeq"])
-    .index("by_field_epoch_state_retain_seq", [
-      "fieldId",
-      "epoch",
-      "state",
-      "retainUntil",
-      "throughSeq",
-    ])
+    .index("by_fieldid_and_epoch_and_throughcursor", ["fieldId", "epoch", "throughCursor"])
+    .index("by_field_epoch_state_cursor", ["fieldId", "epoch", "state", "throughCursor"])
     .index("by_blobid", ["blobId"]),
 
   blobs: defineTable({
@@ -144,31 +150,6 @@ export default defineSchema({
     bytes: v.bytes(),
     hash: v.string(),
   }).index("by_blobid_and_ordinal", ["blobId", "ordinal"]),
-
-  // A capability is created only after the hosted replay has run the application's own mutation
-  // handler without committing it. It authorizes one exact blob manifest for a short window;
-  // chunks must present this token before they can allocate component storage.
-  blobScopes: defineTable({
-    tokenHash: v.string(),
-    owner: v.union(v.literal("mutation"), v.literal("checkpoint")),
-    clientId: v.string(),
-    identity: v.optional(v.string()),
-    replayId: v.optional(v.string()),
-    fingerprint: v.optional(v.string()),
-    checkpointId: v.optional(v.id("crdtCheckpoints")),
-    responseTokenHash: v.optional(v.string()),
-    hash: v.string(),
-    bytes: v.number(),
-    chunks: v.number(),
-    expiresAt: v.number(),
-    createdAt: v.number(),
-  })
-    .index("by_tokenhash", ["tokenHash"])
-    .index("by_hash", ["hash"])
-    .index("by_mutation_and_hash", ["clientId", "replayId", "fingerprint", "hash"])
-    .index("by_checkpoint_and_hash", ["checkpointId", "hash"])
-    .index("by_client_identity_expiresat", ["clientId", "identity", "expiresAt"])
-    .index("by_expiresat", ["expiresAt"]),
 
   revisions: defineTable({
     key: v.optional(v.string()),
@@ -191,10 +172,10 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_revid", ["revId"])
-    .index("by_table_and_rowid_and_createdat", ["table", "rowId", "createdAt"])
     .index("by_table_and_rowid_and_key", ["table", "rowId", "key"])
     .index("by_table_and_rowid_and_fingerprint", ["table", "rowId", "fingerprint"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
+    .index("by_table_and_rowid_and_status_and_key", ["table", "rowId", "status", "key"])
     // rev.list: each optional retention selector remains in the database range.
     .index("by_createdat", ["createdAt"])
     .index("by_table_and_createdat", ["table", "createdAt"])
@@ -208,20 +189,40 @@ export default defineSchema({
       "status",
       "origin",
       "createdAt",
+    ])
+    .index("by_table_and_rowid_and_createdat", ["table", "rowId", "createdAt"])
+    .index("by_table_and_rowid_and_status_and_createdat", ["table", "rowId", "status", "createdAt"])
+    .index("by_table_and_rowid_and_origin_and_createdat", ["table", "rowId", "origin", "createdAt"])
+    .index("by_table_rowid_status_origin_createdat", [
+      "table",
+      "rowId",
+      "status",
+      "origin",
+      "createdAt",
     ]),
 
   revisionCrdt: defineTable({
     revId: v.string(),
     field: v.string(),
     kind: crdtKindValidator,
-    projectionHash: v.string(),
     checkpointId: v.optional(v.id("crdtCheckpoints")),
-    headSeq: v.optional(v.number()),
-    bytes: v.optional(v.bytes()),
-    hash: v.optional(v.string()),
+    blobId: v.optional(v.id("blobs")),
   })
     .index("by_revid", ["revId"])
-    .index("by_checkpointid", ["checkpointId"]),
+    .index("by_checkpointid", ["checkpointId"])
+    .index("by_blobid", ["blobId"]),
+
+  revisionStaging: defineTable({
+    captureId: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    kind: crdtKindValidator,
+    blobId: v.id("blobs"),
+    createdAt: v.number(),
+  })
+    .index("by_captureid", ["captureId"])
+    .index("by_blobid", ["blobId"]),
 
   files: defineTable({
     storageId: v.string(),

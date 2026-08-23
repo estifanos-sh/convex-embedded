@@ -174,8 +174,13 @@ class CacheStore implements RuntimeStorage {
       read: (_table: string, _id: string): Promise<number | undefined> => Promise.resolve(1),
     },
     crdt: {
-      read: (): Promise<number | undefined> => Promise.resolve(undefined),
-      snapshot: { read: () => Promise.resolve([]) },
+      manifest: { read: () => Promise.resolve(undefined) },
+      checkpoint: { read: () => Promise.resolve(undefined) },
+      effect: {
+        read: () => Promise.resolve(undefined),
+        page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
+      },
+      materialize: { read: () => Promise.resolve([]) },
     },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> =>

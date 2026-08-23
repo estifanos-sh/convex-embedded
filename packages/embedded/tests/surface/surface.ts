@@ -229,7 +229,13 @@ const ENTRYPOINTS = {
   },
   server: {
     class: "stable app API",
-    exports: ["DefineEmbeddedOptions", "DefinedEmbedded", "defineEmbedded"],
+    exports: [
+      "DefineEmbeddedOptions",
+      "DefinedEmbedded",
+      "LoroFieldCapability",
+      "defineEmbedded",
+      "loroField",
+    ],
     signatures: [
       "declare function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(options: DefineEmbeddedOptions<Schema>): DefinedEmbedded<Schema>;",
     ],

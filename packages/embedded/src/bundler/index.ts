@@ -155,7 +155,7 @@ export interface EmbeddedBundleResult {
 }
 
 export type FunctionPlacement = "replicated" | "remote";
-export type EmbeddedFunctionKind = "query" | "mutation";
+export type EmbeddedFunctionKind = "query" | "mutation" | "action";
 export type EmbeddedFunctionVisibility = "public" | "internal";
 
 export interface EmbeddedFunctionManifestEntry {
@@ -928,15 +928,15 @@ function isGeneratedIdentity(value: unknown): value is EmbeddedGeneratedIdentity
 }
 
 const CANONICAL_REGISTRATION =
-  /export\s+const\s+([$A-Z_a-z][$\w]*)\s*=\s*(replicated|remote)\.(query|mutation|internalQuery|internalMutation)\s*\(/g;
+  /export\s+const\s+([$A-Z_a-z][$\w]*)\s*=\s*(replicated|remote)\.(query|mutation|action|internalQuery|internalMutation|internalAction)\s*\(/g;
 const EMBEDDED_REGISTRATION_LIKE =
-  /export\s+const\s+([$A-Z_a-z][$\w]*)(?:\s*:[^=;\n]+)?\s*=\s*(?:\(\s*)*[$A-Z_a-z][$\w]*(?:\s*\.\s*[A-Za-z_$][\w$]*){0,2}\s*\.\s*(?:query|mutation|internalQuery|internalMutation)(?:\s*\))*\s*\(/g;
+  /export\s+const\s+([$A-Z_a-z][$\w]*)(?:\s*:[^=;\n]+)?\s*=\s*(?:\(\s*)*[$A-Z_a-z][$\w]*(?:\s*\.\s*[A-Za-z_$][\w$]*){0,2}\s*\.\s*(?:query|mutation|action|internalQuery|internalMutation|internalAction)(?:\s*\))*\s*\(/g;
 const DIRECT_REGISTRATION =
   /export\s+const\s+([$A-Z_a-z][$\w]*)(?:\s*:[^=;\n]+)?\s*=\s*(?:\(\s*)*(?:query|mutation|internalQuery|internalMutation)(?:\s*\))*\s*\(/g;
 const PLACEMENT_BUILDER_REFERENCE =
-  /\b(?:replicated|remote)\s*\.\s*(?:query|mutation|internalQuery|internalMutation)\b/g;
+  /\b(?:replicated|remote)\s*\.\s*(?:query|mutation|action|internalQuery|internalMutation|internalAction)\b/g;
 const LOCAL_BUILDER_REFERENCE =
-  /\bembedded\s*\.\s*local\s*\.\s*(?:query|mutation|internalQuery|internalMutation)\b/;
+  /\bembedded\s*\.\s*local\s*\.\s*(?:query|mutation|action|internalQuery|internalMutation|internalAction)\b/;
 const PLACEMENT_IMPORT = /import\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2/g;
 const PLACEMENT_MODULE = /\/embedded(?:\.[cm]?[jt]s)?$/;
 
@@ -956,8 +956,18 @@ function readCanonicalRegistrations(
   for (const match of code.matchAll(CANONICAL_REGISTRATION)) {
     const [, name, placement, builder] = match;
     if (!name || !placement || !builder || !imported.has(placement)) continue;
+    if (placement === "replicated" && (builder === "action" || builder.endsWith("Action"))) {
+      throw new Error(
+        `function ${moduleId}:${name} in ${file} cannot register a replicated action; actions are remote`,
+      );
+    }
     entries[name] = {
-      kind: builder.endsWith("Query") || builder === "query" ? "query" : "mutation",
+      kind:
+        builder.endsWith("Query") || builder === "query"
+          ? "query"
+          : builder.endsWith("Action") || builder === "action"
+            ? "action"
+            : "mutation",
       placement: placement as FunctionPlacement,
       visibility: builder.startsWith("internal") ? "internal" : "public",
     };

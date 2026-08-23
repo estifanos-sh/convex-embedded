@@ -1,23 +1,11 @@
-import type { DataModelFromSchemaDefinition, MutationBuilder } from "convex/server";
-import { mutationGeneric } from "convex/server";
 import { v } from "convex/values";
 
-import schema from "../schema";
+import { internalMutation } from "../_generated/server";
 import { read as readTime } from "../time";
 
-type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
-
-export const write = mutation({
-  args: {
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-  },
-  returns: v.object({
-    checkpointId: v.string(),
-    state: v.union(v.literal("requested"), v.literal("ready")),
-  }),
+export const request = internalMutation({
+  args: { table: v.string(), rowId: v.string(), field: v.string() },
+  returns: v.union(v.object({ checkpointId: v.string() }), v.null()),
   handler: async (ctx, args) => {
     const field = await ctx.db
       .query("crdtFields")
@@ -26,31 +14,56 @@ export const write = mutation({
       )
       .unique();
     if (!field) throw new Error("CRDT field not found.");
+    if (field.detached) throw new Error("Detached CRDT state cannot be compacted.");
     const [requested] = await ctx.db
       .query("crdtCheckpoints")
-      .withIndex("by_field_epoch_state_seq", (q) =>
+      .withIndex("by_field_epoch_state_cursor", (q) =>
         q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "requested"),
       )
       .take(1);
-    if (requested) return { checkpointId: requested._id, state: requested.state };
-    const throughSeq = field.headSeq;
+    if (requested) return { checkpointId: requested._id };
+
+    const [latest] = await ctx.db
+      .query("crdtPayloads")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+        q.eq("fieldId", field._id).eq("epoch", field.epoch),
+      )
+      .order("desc")
+      .take(1);
+    const throughCursor = latest?.appendCursor;
+    const [source] = await ctx.db
+      .query("crdtCheckpoints")
+      .withIndex("by_field_epoch_state_cursor", (q) =>
+        q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "ready"),
+      )
+      .order("desc")
+      .take(1);
     const prior = await ctx.db
       .query("crdtCheckpoints")
-      .withIndex("by_fieldid_and_epoch_and_throughseq", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("throughSeq", throughSeq),
+      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+        q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("throughCursor", throughCursor),
       )
       .unique();
-    if (prior) return { checkpointId: prior._id, state: prior.state };
+    if (prior) {
+      if (prior.state === "ready") return null;
+      if (prior.state !== "failed") return { checkpointId: prior._id };
+      await ctx.db.patch("crdtCheckpoints", prior._id, {
+        state: "requested",
+        failure: undefined,
+        updatedAt: readTime(),
+      });
+      return { checkpointId: prior._id };
+    }
+
     const checkpointId = await ctx.db.insert("crdtCheckpoints", {
       fieldId: field._id,
       epoch: field.epoch,
-      throughSeq,
-      projectionHash: field.projectionHash,
-      responseToken: crypto.randomUUID(),
+      ...(source === undefined ? {} : { sourceCheckpointId: source._id }),
+      ...(throughCursor === undefined ? {} : { throughCursor }),
       state: "requested",
       createdAt: readTime(),
       updatedAt: readTime(),
     });
-    return { checkpointId, state: "requested" as const };
+    return { checkpointId };
   },
 });

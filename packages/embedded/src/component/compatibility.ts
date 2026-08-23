@@ -13,21 +13,22 @@ export type CurrentMutationIdentity = {
 };
 
 type ReplayCrdtIdentity = {
+  effectId: string;
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "set";
-  baseSeq: number;
-  projectionHash: string;
+  kind: "text" | "count" | "loro" | "set";
+  hash: string;
 };
 
 type SettledCrdtIdentity = {
+  effectId: string;
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "set";
-  headSeq: number;
-  projectionHash: string;
+  kind: "text" | "count" | "loro" | "set";
+  hash: string;
+  cursor: string;
 };
 
 /** Whether a current attempt is the same logical mutation as an older settlement. */
@@ -48,22 +49,34 @@ export function mutationReplayMatches(
 }
 
 /** Rebind a cached applied acknowledgement to the current prepared row identities. */
-export function mutationReplaySettlement<
-  Settlement extends { outcome: string; crdt: SettledCrdtIdentity[] },
->(settlement: Settlement, current: readonly ReplayCrdtIdentity[]): Settlement {
+export function mutationReplaySettlement<Settlement extends { outcome: string; crdt: unknown[] }>(
+  settlement: Settlement,
+  current: readonly unknown[],
+): Settlement {
+  const acknowledgements = settlement.crdt as SettledCrdtIdentity[];
+  const effects = current as ReplayCrdtIdentity[];
+  const sameEffect = (acknowledgement: SettledCrdtIdentity, effect: ReplayCrdtIdentity) => {
+    if (
+      typeof effect.effectId === "string" &&
+      typeof effect.hash === "string" &&
+      typeof acknowledgement.effectId === "string" &&
+      typeof acknowledgement.hash === "string"
+    ) {
+      return acknowledgement.effectId === effect.effectId && acknowledgement.hash === effect.hash;
+    }
+    return false;
+  };
   if (
     settlement.outcome !== "applied" ||
-    settlement.crdt.length !== current.length ||
-    !settlement.crdt.every((acknowledgement, index) => {
-      const effect = current[index];
+    acknowledgements.length !== effects.length ||
+    !acknowledgements.every((acknowledgement, index) => {
+      const effect = effects[index];
       return (
         effect !== undefined &&
         acknowledgement.table === effect.table &&
         acknowledgement.field === effect.field &&
         acknowledgement.kind === effect.kind &&
-        (acknowledgement.headSeq === effect.baseSeq + 1 ||
-          acknowledgement.headSeq === effect.baseSeq) &&
-        acknowledgement.projectionHash === effect.projectionHash
+        sameEffect(acknowledgement, effect)
       );
     })
   ) {
@@ -71,9 +84,9 @@ export function mutationReplaySettlement<
   }
   return {
     ...settlement,
-    crdt: settlement.crdt.map((acknowledgement, index) => ({
+    crdt: acknowledgements.map((acknowledgement, index) => ({
       ...acknowledgement,
-      rowId: current[index]!.rowId,
+      rowId: effects[index]!.rowId,
     })),
-  };
+  } as Settlement;
 }

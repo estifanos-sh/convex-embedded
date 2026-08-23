@@ -423,7 +423,6 @@ describe("v5 real Convex vertical slice", () => {
     const client = new ConvexHttpClient(remoteUrl);
     const prefix = `cut4-${crypto.randomUUID()}`;
     const identityKey = `identity-${prefix}`;
-    const table = `table-${prefix}`;
     const storageIds = ["a", "b", "c"].map((suffix) => `\u0001${prefix}-${suffix}`);
     const clientIds = ["a", "b", "c"].map((suffix) => `${prefix}-${suffix}`);
     const unacknowledgedClientId = `${prefix}-unacked`;
@@ -452,18 +451,23 @@ describe("v5 real Convex vertical slice", () => {
     };
 
     try {
+      const document = await client.mutation(api.documents.write, {
+        slug: prefix,
+        title: prefix,
+      });
+      documentId = document._id;
       const retained = await commit(
         "conflict",
         storageIds.map((storageId) => ({ storageId, delta: 1 })),
         Array.from({ length: 3 }, (_, index) => ({
           content: "value" as const,
-          table,
-          rowId: `row-${index}`,
+          table: "documents",
+          rowId: document._id,
           value: { index },
         })),
       );
-      for (const [index, revision] of retained.result.revisions.entries()) {
-        expect(revision).toMatchObject({ rowId: `row-${index}`, table });
+      for (const revision of retained.result.revisions) {
+        expect(revision).toMatchObject({ rowId: document._id, table: "documents" });
         revisionIds.push(revision);
       }
       await commit("applied", [{ storageId: storageIds[2]!, delta: -1 }]);
@@ -539,47 +543,42 @@ describe("v5 real Convex vertical slice", () => {
         expect.objectContaining({ clientId: clientIds[2], retired: false }),
       ]);
 
-      const firstRevisionPage = await client.query(api.revision.scan, {
-        table,
-        origin: "conflict",
-        status: "retained",
-        createdBefore: readTime() + 60_000,
+      const firstRevisionPage = await client.query(api.rev.list, {
+        where: {
+          origin: "conflict",
+          status: "retained",
+          createdBefore: readTime() + 60_000,
+        },
         paginationOpts: { cursor: null, numItems: 2 },
       });
       expect(firstRevisionPage).toMatchObject({ isDone: false, page: expect.any(Array) });
       expect(firstRevisionPage.page).toHaveLength(2);
-      const secondRevisionPage = await client.query(api.revision.scan, {
-        table,
-        origin: "conflict",
-        status: "retained",
-        createdBefore: readTime() + 60_000,
+      const secondRevisionPage = await client.query(api.rev.list, {
+        where: {
+          origin: "conflict",
+          status: "retained",
+          createdBefore: readTime() + 60_000,
+        },
         paginationOpts: { cursor: firstRevisionPage.continueCursor, numItems: 2 },
       });
       expect(secondRevisionPage).toMatchObject({ isDone: true, page: [expect.any(Object)] });
       expect([...firstRevisionPage.page, ...secondRevisionPage.page]).toHaveLength(3);
 
-      const document = await client.mutation(api.documents.write, {
-        slug: prefix,
-        title: prefix,
-      });
-      documentId = document._id;
       const savepoints: Array<{ revId: string }> = [];
       for (let count = 1; count <= 3; count += 1) {
-        const savepoint = await client.mutation(api.rev.savepoint, { id: document._id });
-        savepoints.push(savepoint);
-        revisionIds.push({ revId: savepoint.revId, rowId: document._id, table: "documents" });
-        const page = await client.query(api.remote.history, {
-          id: document._id,
-          cursor: null,
-          numItems: 2,
+        const rev = await client.mutation(api.rev.create, { id: document._id });
+        savepoints.push(rev);
+        revisionIds.push({ revId: rev.revId, rowId: document._id, table: "documents" });
+        const page = await client.query(api.rev.list, {
+          where: { id: document._id },
+          paginationOpts: { cursor: null, numItems: 2 },
         });
         expect(page.page).toHaveLength(Math.min(count, 2));
         expect(page.isDone).toBe(count <= 2);
         if (count === 3) {
-          const tail = await client.query(api.remote.history, {
-            id: document._id,
-            cursor: page.continueCursor,
-            numItems: 2,
+          const tail = await client.query(api.rev.list, {
+            where: { id: document._id },
+            paginationOpts: { cursor: page.continueCursor, numItems: 2 },
           });
           expect(tail).toMatchObject({ isDone: true, page: [expect.any(Object)] });
         }
@@ -601,7 +600,11 @@ describe("v5 real Convex vertical slice", () => {
         });
       }
       for (const revision of revisionIds) {
-        await client.mutation(api.revision.remove, { ...revision, numItems: 2 });
+        await client.mutation(api.rev.remove, {
+          id: revision.rowId as never,
+          revId: revision.revId,
+          numItems: 2,
+        });
       }
       if (documentId !== undefined) {
         await client.mutation(api.documents.del, { id: documentId as never });
@@ -741,17 +744,16 @@ describe("v5 real Convex vertical slice", () => {
       }
       if (!local) throw new Error("Hosted-watch client did not pull the document.");
 
-      const history = client.watchQuery(api.remote.history, {
-        id: local._id,
-        cursor: null,
-        numItems: 10,
+      const history = client.watchQuery(api.rev.list, {
+        where: { id: local._id },
+        paginationOpts: { cursor: null, numItems: 10 },
       });
       let latest: { page: Array<{ revId: string }> } | undefined;
       stopHistory = history.onUpdate(() => {
         latest = history.localQueryResult();
       });
 
-      const revision = await hosted.mutation(api.rev.savepoint, { id: created._id });
+      const revision = await hosted.mutation(api.rev.create, { id: created._id });
       const updateDeadline = getTimerTime() + 15_000;
       while (
         !latest?.page.some((row) => row.revId === revision.revId) &&
@@ -939,7 +941,7 @@ describe("v5 real Convex vertical slice", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       await (client as unknown as { __pullRemoteOnce(): Promise<unknown> }).__pullRemoteOnce();
 
-      const revision = await client.mutation(api.rev.savepoint, { id: local._id });
+      const revision = await client.mutation(api.rev.create, { id: local._id });
       const savepointDeadline = getTimerTime() + 15_000;
       while (acceptedPushes < 2 && getTimerTime() < savepointDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -947,7 +949,7 @@ describe("v5 real Convex vertical slice", () => {
       expect(acceptedPushes, JSON.stringify(remoteTicks.slice(-20))).toBeGreaterThanOrEqual(2);
       expect(remoteErrors).toEqual([]);
       expect(
-        await hosted.query(api.revision.get, { rowId: created._id, revId: revision.revId }),
+        await hosted.query(api.rev.get, { id: created._id, revId: revision.revId }),
       ).toMatchObject({
         crdt: [{ field: "body", kind: "text" }],
         rowId: created._id,
@@ -965,7 +967,7 @@ describe("v5 real Convex vertical slice", () => {
       expect(acceptedPushes, JSON.stringify(remoteTicks.slice(-20))).toBeGreaterThanOrEqual(3);
       await new Promise((resolve) => setTimeout(resolve, 100));
       await (client as unknown as { __pullRemoteOnce(): Promise<unknown> }).__pullRemoteOnce();
-      await client.mutation(api.remote.restore, { id: local._id, revId: revision.revId });
+      await client.mutation(api.rev.restore, { id: local._id, revId: revision.revId });
       const restoreDeadline = getTimerTime() + 15_000;
       while (acceptedPushes < 4 && getTimerTime() < restoreDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -984,7 +986,7 @@ describe("v5 real Convex vertical slice", () => {
     }
   }, 40_000);
 
-  test("answers a checkpoint request and pulls after covered payload deletion", async () => {
+  test("compacts explicitly and removes only detached CRDT state", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `v5-crdt-checkpoint-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
@@ -1005,39 +1007,6 @@ describe("v5 real Convex vertical slice", () => {
     });
     const firstWatch = first.watchQuery(api.documents.read, { prefix: slug });
     const stopFirst = firstWatch.onUpdate(() => undefined);
-    const remoteEvents: Array<{
-      error?: string;
-      status: string;
-      tick?: {
-        pullAttempted?: number;
-        pushAccepted?: number;
-        pushAttempted?: number;
-        pushConflicts?: number;
-        pushFailed?: number;
-        pushed?: number;
-        received?: number;
-      };
-    }> = [];
-    const stopEvents = readDevtoolsBridge(first).subscribe((event) => {
-      if (event.type !== "remote") return;
-      remoteEvents.push({
-        ...(event.error === undefined ? {} : { error: event.error }),
-        status: event.status,
-        ...(event.tick === undefined
-          ? {}
-          : {
-              tick: {
-                pullAttempted: event.tick.pullAttempted,
-                pushAccepted: event.tick.pushAccepted,
-                pushAttempted: event.tick.pushAttempted,
-                pushConflicts: event.tick.pushConflicts,
-                pushFailed: event.tick.pushFailed,
-                pushed: event.tick.pushed,
-                received: event.tick.received,
-              },
-            }),
-      });
-    });
     let second: ConvexEmbeddedClient | undefined;
     let stopSecond: (() => void) | undefined;
     let removed = false;
@@ -1084,96 +1053,24 @@ describe("v5 real Convex vertical slice", () => {
       }
       expect(remote?.body).toBe("aXYZbc");
 
-      const checkpointField = await hosted.query(api.crdt.field, {
+      let field = await hosted.query(api.crdt.get, {
         rowId: created._id,
         field: "body",
       });
-      if (!checkpointField?.checkpoint) throw new Error("CRDT field has no checkpoint.");
-      const firstCheckpointPage = (await hosted.query(api.embedded.pull, {
-        request: {
-          kind: "checkpoint",
-          functionName: "documents:read",
-          args: { slug },
-          runtime: testRuntime,
-          table: "documents",
-          rowId: created._id,
-          field: "body",
-          checkpointId: checkpointField.checkpoint.id,
-          epoch: checkpointField.epoch,
-          headSeq: checkpointField.headSeq,
-          cursor: null,
-        },
-      })) as {
-        chunks: Array<{ ordinal: number }>;
-        continueCursor: string | null;
-        isDone: boolean;
-        payloads: Array<{ seq: number }>;
-      };
-      expect(firstCheckpointPage.chunks.map((chunk) => chunk.ordinal)).toEqual([0]);
-      expect(firstCheckpointPage.payloads).toEqual([]);
-      expect(firstCheckpointPage.continueCursor).toBe(
-        `payload:${checkpointField.checkpoint.throughSeq}`,
-      );
-      expect(firstCheckpointPage.isDone).toBe(false);
+      expect(field).toMatchObject({ epoch: expect.any(Number) });
+      expect(field?.compaction).toMatchObject({ state: "complete" });
 
-      const requested = await hosted.mutation(api.crdt.checkpoint, {
-        rowId: created._id,
-        field: "body",
-      });
-      expect(requested.state).toBe("requested");
-      await expect(
-        hosted.mutation(api.crdt.payloadDelete, {
-          checkpointId: requested.checkpointId,
-          numItems: 100,
-        }),
-      ).rejects.toThrow(/ready checkpoint/i);
-      await (first as unknown as { __pullRemoteOnce(): Promise<unknown> }).__pullRemoteOnce();
-
+      await hosted.action(api.crdt.compact, { rowId: created._id, field: "body" });
+      field = await hosted.query(api.crdt.get, { rowId: created._id, field: "body" });
       deadline = getTimerTime() + 15_000;
-      let field = await hosted.query(api.crdt.field, {
-        rowId: created._id,
-        field: "body",
-      });
-      while (field?.checkpoint?.state !== "ready" && getTimerTime() < deadline) {
+      while (field?.compaction?.state === "pending" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        field = await hosted.query(api.crdt.field, {
+        field = await hosted.query(api.crdt.get, {
           rowId: created._id,
           field: "body",
         });
       }
-      expect(
-        field?.checkpoint,
-        JSON.stringify(
-          remoteEvents.filter((event) => event.error || (event.tick?.pushAttempted ?? 0) > 0),
-        ),
-      ).toMatchObject({
-        id: requested.checkpointId,
-        state: "ready",
-        throughSeq: 3,
-      });
-
-      const deleted = await hosted.mutation(api.crdt.payloadDelete, {
-        checkpointId: requested.checkpointId,
-        numItems: 100,
-      });
-      expect(deleted).toEqual({ deleted: 1, isDone: true });
-      const finalCheckpointPage = (await hosted.query(api.embedded.pull, {
-        request: {
-          kind: "checkpoint",
-          functionName: "documents:read",
-          args: { slug },
-          runtime: testRuntime,
-          table: "documents",
-          rowId: created._id,
-          field: "body",
-          checkpointId: checkpointField.checkpoint.id,
-          epoch: checkpointField.epoch,
-          headSeq: checkpointField.headSeq,
-          cursor: firstCheckpointPage.continueCursor,
-        },
-      })) as { isDone: boolean; payloads: Array<{ seq: number }> };
-      expect(finalCheckpointPage.payloads.map((payload) => payload.seq)).toEqual([2, 3]);
-      expect(finalCheckpointPage.isDone).toBe(true);
+      expect(field?.compaction).toMatchObject({ state: "complete" });
 
       await first.mutation(api.documents.write, {
         id: local._id,
@@ -1185,14 +1082,15 @@ describe("v5 real Convex vertical slice", () => {
         remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
       }
       expect(remote?.body).toBe("aXYZWbc");
-      field = await hosted.query(api.crdt.field, {
+      field = await hosted.query(api.crdt.get, {
         rowId: created._id,
         field: "body",
       });
       if (!field) throw new Error("Hosted CRDT field disappeared after checkpointing.");
       await expect(
-        hosted.mutation(api.crdt.clear, {
-          fieldId: field.id,
+        hosted.mutation(api.crdt.remove, {
+          rowId: created._id,
+          field: "body",
           expectedEpoch: field.epoch,
           numItems: 100,
         }),
@@ -1215,16 +1113,16 @@ describe("v5 real Convex vertical slice", () => {
       expect((await hosted.query(api.documents.read, { id: created._id }))[0]?.body).toBe(
         "aXYZWbc",
       );
-      const revision = await first.mutation(api.rev.savepoint, { id: local._id });
+      const revision = await first.mutation(api.rev.create, { id: local._id });
       deadline = getTimerTime() + 15_000;
-      let hostedRevision = await hosted.query(api.revision.get, {
-        rowId: created._id,
+      let hostedRevision = await hosted.query(api.rev.get, {
+        id: created._id,
         revId: revision.revId,
       });
       while (!hostedRevision && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        hostedRevision = await hosted.query(api.revision.get, {
-          rowId: created._id,
+        hostedRevision = await hosted.query(api.rev.get, {
+          id: created._id,
           revId: revision.revId,
         });
       }
@@ -1238,30 +1136,50 @@ describe("v5 real Convex vertical slice", () => {
         if (getTimerTime() >= deadline) throw new Error("Embedded delete did not settle remotely.");
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
+      expect(
+        await hosted.query(api.rev.get, { id: created._id, revId: revision.revId }),
+      ).toMatchObject({ revId: revision.revId });
+      expect(
+        (
+          await hosted.query(api.rev.list, {
+            where: { id: created._id, status: "retained" },
+            paginationOpts: { cursor: null, numItems: 10 },
+          })
+        ).page.map((row) => row.revId),
+      ).toContain(revision.revId);
+      expect(
+        (
+          await hosted.query(api.crdt.list, {
+            where: { detached: true },
+            paginationOpts: { cursor: null, numItems: 10 },
+          })
+        ).page,
+      ).toContainEqual(expect.objectContaining({ field: "body", rowId: created._id }));
       await expect(
-        hosted.mutation(api.crdt.clear, {
-          fieldId: field.id,
+        hosted.mutation(api.crdt.remove, {
+          rowId: created._id,
+          field: "body",
           expectedEpoch: field.epoch,
           numItems: 100,
         }),
       ).rejects.toThrow(/retained revision/i);
       expect(
-        await hosted.mutation(api.crdt.revisionDelete, {
-          rowId: created._id,
+        await hosted.mutation(api.rev.remove, {
+          id: created._id,
           revId: revision.revId,
           numItems: 100,
         }),
       ).toMatchObject({ isDone: true });
       expect(
-        await hosted.mutation(api.crdt.clear, {
-          fieldId: field.id,
+        await hosted.mutation(api.crdt.remove, {
+          rowId: created._id,
+          field: "body",
           expectedEpoch: field.epoch,
           numItems: 100,
         }),
       ).toMatchObject({ isDone: true });
     } finally {
       stopFirst();
-      stopEvents();
       stopSecond?.();
       await Promise.all([first.close(), second?.close()]);
       if (!removed) await hosted.mutation(api.documents.del, { id: created._id });
@@ -1271,16 +1189,16 @@ describe("v5 real Convex vertical slice", () => {
     }
   }, 30_000);
 
-  test("requests and answers a checkpoint before a CRDT tail grows unbounded", async () => {
+  test("compacts CRDT history only after an explicit request", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-crdt-auto-checkpoint-${crypto.randomUUID()}`;
+    const slug = `v5-crdt-manual-checkpoint-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
       body: "a",
       slug,
       title: slug,
       updatedAt: readTime(),
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-auto-checkpoint-"));
+    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-manual-checkpoint-"));
     const client = new ConvexEmbeddedClient({
       modules: { documents },
       path: join(directory, "embedded.sqlite3"),
@@ -1296,7 +1214,7 @@ describe("v5 real Convex vertical slice", () => {
         await new Promise((resolve) => setTimeout(resolve, 100));
         local = (await client.query(api.documents.read, { slug }))[0];
       }
-      if (!local) throw new Error("Automatic checkpoint client did not pull the document.");
+      if (!local) throw new Error("Manual checkpoint client did not pull the document.");
 
       let body = "a";
       for (let edit = 0; edit < 17; edit += 1) {
@@ -1315,23 +1233,22 @@ describe("v5 real Convex vertical slice", () => {
         expect(remote?.body).toBe(body);
       }
 
-      deadline = getTimerTime() + 15_000;
-      let field = await hosted.query(api.crdt.field, {
+      let field = await hosted.query(api.crdt.get, {
         rowId: created._id,
         field: "body",
       });
-      while (
-        (field?.checkpoint?.state !== "ready" || field.checkpoint.throughSeq !== field.headSeq) &&
-        getTimerTime() < deadline
-      ) {
+      expect(field?.epoch).toBeGreaterThanOrEqual(0);
+      expect(field?.compaction).toMatchObject({ state: "complete" });
+
+      await hosted.action(api.crdt.compact, { rowId: created._id, field: "body" });
+      await hosted.action(api.crdt.compact, { rowId: created._id, field: "body" });
+      field = await hosted.query(api.crdt.get, { rowId: created._id, field: "body" });
+      deadline = getTimerTime() + 15_000;
+      while (field?.compaction?.state === "pending" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        field = await hosted.query(api.crdt.field, {
-          rowId: created._id,
-          field: "body",
-        });
+        field = await hosted.query(api.crdt.get, { rowId: created._id, field: "body" });
       }
-      expect(field?.headSeq).toBe(17);
-      expect(field?.checkpoint).toMatchObject({ state: "ready", throughSeq: 17 });
+      expect(field?.compaction).toMatchObject({ state: "complete" });
     } finally {
       stop();
       await client.close();
@@ -1581,9 +1498,8 @@ describe("v5 real Convex vertical slice", () => {
       const first = await runPull(hosted, request);
       expect(first.members).toContainEqual({ rowId: created._id, table: "documents" });
       const firstBody = first.crdt.find(
-        (field) => field.rowId === created._id && field.field === "body",
+        (field: any) => field.rowId === created._id && field.field === "body",
       );
-      expect(firstBody?.payload).toBeUndefined();
       expect(firstBody?.checkpoint).toBeDefined();
       if (!firstBody) throw new Error("Initial pull did not carry the CRDT body field.");
 
@@ -1602,9 +1518,9 @@ describe("v5 real Convex vertical slice", () => {
       const second = await runPull(hosted, request);
       expect(second.members).toEqual(first.members);
       const secondBody = second.crdt.find(
-        (field) => field.rowId === created._id && field.field === "body",
+        (field: any) => field.rowId === created._id && field.field === "body",
       );
-      expect(secondBody?.payload?.seq).toBe(firstBody.headSeq + 1);
+      expect(secondBody?.latestCursor).not.toBe(firstBody.latestCursor);
       expect(secondBody?.checkpoint).toBeDefined();
     } finally {
       stop();
@@ -1738,7 +1654,7 @@ describe("v5 real Convex vertical slice", () => {
       runtime: testRuntime,
     });
     const base = pulled.changes.find(
-      (change) => change.op === "put" && change.rowId === document._id,
+      (change: any) => change.op === "put" && change.rowId === document._id,
     );
     if (!base) throw new Error("Expected the denied document in pull.");
     const rejectedTitle = `rejected-${slug}`;
@@ -1893,7 +1809,7 @@ describe("v5 real Convex vertical slice", () => {
       runtime: testRuntime,
     });
     const base = pulled.changes.find(
-      (change) => change.op === "put" && change.rowId === document._id,
+      (change: any) => change.op === "put" && change.rowId === document._id,
     );
     if (!base) throw new Error("Expected the created document in pull.");
     const hostedTitle = `hosted-${prefix}`;
@@ -1943,7 +1859,12 @@ describe("v5 real Convex vertical slice", () => {
     const retry = await runPush(client, request);
     expect(retry.revisions).toEqual(settlement.revisions);
     expect(
-      (await client.query(api.revision.list, { rowId: document._id, cursor: null })).page,
+      (
+        await client.query(api.rev.list, {
+          where: { id: document._id },
+          paginationOpts: { cursor: null, numItems: 100 },
+        })
+      ).page,
     ).toHaveLength(1);
     expect((await client.query(api.documents.read, { id: document._id }))[0]?.title).toBe(
       hostedTitle,
@@ -1988,7 +1909,12 @@ describe("v5 real Convex vertical slice", () => {
       expect(settlement.outcome).toBe("conflict");
       expect(settlement.revisions).toEqual([]);
       expect(
-        (await client.query(api.revision.list, { rowId: document._id, cursor: null })).page,
+        (
+          await client.query(api.rev.list, {
+            where: { id: document._id },
+            paginationOpts: { cursor: null, numItems: 100 },
+          })
+        ).page,
       ).toEqual([]);
     } finally {
       await client.mutation(api.documents.del, { id: document._id });
@@ -2169,7 +2095,12 @@ describe("v5 real Convex vertical slice", () => {
         expect.objectContaining({ rowId: changed._id, table: "documents" }),
       ]);
       expect(
-        (await client.query(api.revision.list, { rowId: unrelated._id, cursor: null })).page,
+        (
+          await client.query(api.rev.list, {
+            where: { id: unrelated._id },
+            paginationOpts: { cursor: null, numItems: 100 },
+          })
+        ).page,
       ).toEqual([]);
     } finally {
       await Promise.all([
@@ -2179,7 +2110,7 @@ describe("v5 real Convex vertical slice", () => {
     }
   });
 
-  test("exposes app-authorized savepoint, paging, restore, and bounded deletion", async () => {
+  test("exposes canonical rev facade paging, restore, active protection, and removal", async () => {
     const client = new ConvexHttpClient(remoteUrl);
     const title = `v5-rev-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, {
@@ -2188,56 +2119,70 @@ describe("v5 real Convex vertical slice", () => {
       title,
     });
     try {
-      const first = await client.mutation(api.rev.savepoint, { id: document._id });
+      const first = await client.mutation(api.rev.create, { id: document._id });
       await client.mutation(api.documents.write, {
         id: document._id,
         title: `${title}-two`,
         updatedAt: readTime(),
       });
-      const second = await client.mutation(api.rev.savepoint, { id: document._id });
+      const second = await client.mutation(api.rev.create, { id: document._id });
 
-      const firstPage = await client.query(api.remote.history, {
-        id: document._id,
-        cursor: null,
-        numItems: 1,
+      await expect(
+        client.query(api.rev.get, { id: document._id, revId: first.revId }),
+      ).resolves.toMatchObject({
+        revId: first.revId,
+      });
+
+      const firstPage = await client.query(api.rev.list, {
+        where: { id: document._id },
+        paginationOpts: { cursor: null, numItems: 1 },
       });
       expect(firstPage).toMatchObject({ isDone: false, page: [{ revId: second.revId }] });
-      const secondPage = await client.query(api.remote.history, {
-        id: document._id,
-        cursor: firstPage.continueCursor,
-        numItems: 1,
+      const secondPage = await client.query(api.rev.list, {
+        where: { id: document._id },
+        paginationOpts: { cursor: firstPage.continueCursor, numItems: 1 },
       });
       expect(secondPage).toMatchObject({ isDone: true, page: [{ revId: first.revId }] });
 
       expect(
-        await client.mutation(api.remote.restore, { id: document._id, revId: first.revId }),
+        await client.mutation(api.rev.restore, { id: document._id, revId: first.revId }),
       ).toMatchObject({ document: { title } });
+      expect(
+        (
+          await client.query(api.rev.list, {
+            where: { id: document._id, status: "retained" },
+            paginationOpts: {
+              cursor: null,
+              numItems: 10,
+              maximumRowsRead: 10,
+              maximumBytesRead: 1024 * 1024,
+            },
+          })
+        ).page.map((rev) => rev.revId),
+      ).toEqual([second.revId]);
       await expect(
-        client.mutation(api.revision.remove, {
-          table: "documents",
-          rowId: document._id,
+        client.mutation(api.rev.remove, {
+          id: document._id,
           revId: first.revId,
           numItems: 1,
         }),
       ).rejects.toThrow(/active revision/i);
 
       expect(
-        await client.mutation(api.remote.restore, { id: document._id, revId: second.revId }),
+        await client.mutation(api.rev.restore, { id: document._id, revId: second.revId }),
       ).toMatchObject({ document: { title: `${title}-two` } });
       expect(
-        await client.mutation(api.revision.remove, {
-          table: "documents",
-          rowId: document._id,
+        await client.mutation(api.rev.remove, {
+          id: document._id,
           revId: first.revId,
           numItems: 1,
         }),
       ).toEqual({ deleted: 1, isDone: true });
       expect(
         (
-          await client.query(api.remote.history, {
-            id: document._id,
-            cursor: null,
-            numItems: 10,
+          await client.query(api.rev.list, {
+            where: { id: document._id },
+            paginationOpts: { cursor: null, numItems: 10 },
           })
         ).page.map((revision) => revision.revId),
       ).toEqual([second.revId]);

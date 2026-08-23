@@ -1,6 +1,11 @@
 import { v } from "convex/values";
 
-export const crdtKindValidator = v.union(v.literal("text"), v.literal("count"), v.literal("set"));
+export const crdtKindValidator = v.union(
+  v.literal("text"),
+  v.literal("count"),
+  v.literal("loro"),
+  v.literal("set"),
+);
 
 export const deleteResultValidator = v.object({ deleted: v.number(), isDone: v.boolean() });
 
@@ -44,12 +49,13 @@ const settlementFields = {
   ...settlementInputFields,
   crdt: v.array(
     v.object({
+      effectId: v.string(),
       table: v.string(),
       rowId: v.string(),
       field: v.string(),
       kind: crdtKindValidator,
-      headSeq: v.number(),
-      projectionHash: v.string(),
+      hash: v.string(),
+      cursor: v.string(),
     }),
   ),
   authoritative: v.array(
@@ -129,49 +135,69 @@ export const pullCrdtValidator = v.object({
   field: v.string(),
   kind: crdtKindValidator,
   epoch: v.number(),
-  checkpoint: v.object({
-    id: v.string(),
-    seq: v.number(),
-    bytes: v.number(),
-    hash: v.string(),
-  }),
-  headSeq: v.number(),
-  projectionHash: v.string(),
-  checkpointRequest: v.optional(
+  checkpoint: v.optional(
     v.object({
-      checkpointId: v.string(),
-      responseToken: v.string(),
-      throughSeq: v.number(),
-      projectionHash: v.string(),
+      id: v.string(),
+      bytes: v.number(),
+      hash: v.string(),
+      throughCursor: v.optional(v.string()),
     }),
   ),
-  payload: v.optional(v.object({ seq: v.number(), bytes: v.bytes(), hash: v.string() })),
+  latestCursor: v.optional(v.string()),
 });
 
-export const opaqueBytesValidator = v.union(
-  v.object({ kind: v.literal("inline"), bytes: v.bytes(), hash: v.string() }),
-  v.object({
-    kind: v.literal("staged"),
-    blobId: v.string(),
-    bytes: v.number(),
-    hash: v.string(),
-  }),
-);
-
 export const crdtEffectValidator = v.object({
+  effectId: v.string(),
+  peerId: v.string(),
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
   kind: crdtKindValidator,
-  baseSeq: v.number(),
-  projection: v.any(),
-  projectionHash: v.string(),
   payload: v.bytes(),
-  checkpoint: v.optional(
+  hash: v.string(),
+  intent: v.union(
     v.object({
-      throughSeq: v.number(),
-      content: opaqueBytesValidator,
+      op: v.literal("splice"),
+      index: v.number(),
+      delete: v.number(),
+      insert: v.string(),
+      seed: v.optional(v.string()),
     }),
+    v.object({ op: v.literal("add"), delta: v.number(), seed: v.optional(v.string()) }),
+    v.object({
+      op: v.union(v.literal("add"), v.literal("delete")),
+      value: v.any(),
+      seed: v.optional(v.string()),
+    }),
+    v.object({ op: v.literal("apply"), updateHash: v.string() }),
+    v.object({ op: v.literal("initialize"), value: v.any() }),
+  ),
+});
+
+export const crdtEffectReferenceValidator = v.object({
+  effectId: v.string(),
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  kind: crdtKindValidator,
+  hash: v.string(),
+  peerId: v.string(),
+  intent: v.union(
+    v.object({
+      op: v.literal("splice"),
+      index: v.number(),
+      delete: v.number(),
+      insert: v.string(),
+      seed: v.optional(v.string()),
+    }),
+    v.object({ op: v.literal("add"), delta: v.number(), seed: v.optional(v.string()) }),
+    v.object({
+      op: v.union(v.literal("add"), v.literal("delete")),
+      value: v.any(),
+      seed: v.optional(v.string()),
+    }),
+    v.object({ op: v.literal("apply"), updateHash: v.string() }),
+    v.object({ op: v.literal("initialize"), value: v.any() }),
   ),
 });
 
@@ -179,13 +205,27 @@ export const revisionCheckpointValidator = v.object({
   ordinal: v.number(),
   operation: v.union(v.literal("create"), v.literal("retain")),
   table: v.string(),
+  rowId: v.string(),
   snapshots: v.array(
     v.object({
       field: v.string(),
       kind: crdtKindValidator,
-      headSeq: v.number(),
-      projectionHash: v.string(),
       bytes: v.bytes(),
+      hash: v.string(),
+    }),
+  ),
+});
+
+export const revisionCheckpointReferenceValidator = v.object({
+  captureId: v.string(),
+  ordinal: v.number(),
+  operation: v.union(v.literal("create"), v.literal("retain")),
+  table: v.string(),
+  rowId: v.string(),
+  snapshots: v.array(
+    v.object({
+      field: v.string(),
+      kind: crdtKindValidator,
       hash: v.string(),
     }),
   ),
@@ -237,8 +277,7 @@ export const readWitnessValidator = v.union(
       v.object({
         field: v.string(),
         epoch: v.number(),
-        headSeq: v.number(),
-        projectionHash: v.string(),
+        cursor: v.optional(v.string()),
       }),
     ),
   }),

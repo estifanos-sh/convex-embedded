@@ -9,7 +9,6 @@ export const rawMutationTarget = remote.mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     await ctx.db.insert("documents", {
-      body: "",
       slug: args.slug,
       title: args.slug,
       updatedAt: readTime(),

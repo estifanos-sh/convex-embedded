@@ -1,4 +1,3 @@
-import { paginationOptsValidator } from "convex/server";
 import type { DataModelFromSchemaDefinition, MutationBuilder, QueryBuilder } from "convex/server";
 import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
@@ -6,6 +5,7 @@ import { paginator } from "convex-helpers/server/pagination";
 
 import { identityKey } from "../identity";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../protocol";
+import { componentPaginationOptsValidator, pageOptions } from "../pagination";
 import schema from "../schema";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
@@ -25,7 +25,7 @@ export const read = query({
     contractId: v.optional(v.string()),
     lastSeenBefore: v.optional(v.number()),
     retired: v.optional(v.boolean()),
-    paginationOpts: paginationOptsValidator,
+    paginationOpts: componentPaginationOptsValidator,
   },
   returns: v.object({
     page: v.array(
@@ -63,11 +63,7 @@ export const read = query({
           (args.lastSeenBefore === undefined || client.lastSeenAt < args.lastSeenBefore) &&
           (args.retired === undefined || client.retired === args.retired),
       )
-      .paginate({
-        cursor: args.paginationOpts.cursor,
-        numItems: limit,
-        maximumRowsRead: limit + 1,
-      });
+      .paginate(pageOptions(args.paginationOpts, limit));
     return {
       isDone: rows.isDone,
       continueCursor: rows.continueCursor,

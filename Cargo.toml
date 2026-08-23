@@ -1,6 +1,15 @@
+cargo-features = ["panic-immediate-abort"]
+
 [workspace]
 resolver = "2"
-members = ["crates/storage", "crates/remote", "crates/node", "crates/mobile"]
+members = [
+  "crates/storage",
+  "crates/remote",
+  "crates/node",
+  "crates/mobile",
+  "crates/compactor",
+  "vendor/convex-loro",
+]
 exclude = ["vendor/convex"]
 
 [workspace.package]
@@ -34,6 +43,12 @@ strip = "symbols"
 inherits = "release"
 lto = "fat"
 opt-level = "z"
+
+# Compactor only: immediate-abort requires a rebuilt core, which compactor.ts supplies via
+# -Z build-std. The node/browser wasm build does not rebuild std and must not inherit it.
+[profile.release-compactor]
+inherits = "release-wasm"
+panic = "immediate-abort"
 
 [patch.crates-io]
 convex = { path = "vendor/convex" }

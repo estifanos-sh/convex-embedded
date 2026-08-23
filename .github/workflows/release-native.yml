@@ -62,7 +62,7 @@ jobs:
       - name: Verify generated contracts
         run: |
           pnpm install --frozen-lockfile
-          node packages/embedded/scripts/contract.mjs --check
+          node packages/embedded/scripts/contract.ts --check
 
       # Leaving CONVEX_EMBEDDED_MOBILE_SLICES unset builds every triple in `iosTargetTriples`.
       # mobile.ts verifies the assembled XCFramework's slices, architectures, exported symbols,
@@ -125,7 +125,7 @@ jobs:
       - name: Verify generated contracts
         run: |
           pnpm install --frozen-lockfile
-          node packages/embedded/scripts/contract.mjs --check
+          node packages/embedded/scripts/contract.ts --check
 
       # Leaving CONVEX_EMBEDDED_MOBILE_SLICES unset builds every ABI in `androidAbis`. mobile.ts
       # verifies each library's machine type, 16 KiB page alignment, and JNI exports before this
