@@ -1,8 +1,8 @@
 import { httpRouter } from "convex/server";
 
-import { components, internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
-import { httpAction, type ActionCtx } from "./_generated/server";
+import { components, internal } from "./_generated/api.d";
+import type { Id } from "./_generated/dataModel.d";
+import { httpAction, type ActionCtx } from "./_generated/server.d";
 
 const http = httpRouter();
 

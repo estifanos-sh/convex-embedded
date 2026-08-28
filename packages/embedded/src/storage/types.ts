@@ -1,7 +1,7 @@
 import type { UserIdentity } from "convex/server";
 import type { JSONValue, ValidatorJSON } from "convex/values";
 
-import type { EmbeddedCrdtMeta } from "../meta";
+import type { EmbeddedCrdtMeta } from "../schema/meta";
 
 /**
  * Scalar value that can be stored in an extracted indexed column or bound.

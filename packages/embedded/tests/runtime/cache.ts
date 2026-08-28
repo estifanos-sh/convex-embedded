@@ -27,7 +27,7 @@ import type { ReadAuthority } from "../../src/runtime/cache";
 import type { ReadTracker } from "../../src/runtime/query";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { NativeStore } from "../../src/node/native";
-import { toRuntimeStoreSchema } from "../../src/schema";
+import { toRuntimeStoreSchema } from "../../src/schema/define";
 import { localIdForKey } from "../testkit/id";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";

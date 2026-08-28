@@ -2,9 +2,9 @@ import {
   CURRENT_WIRE_CONTRACT_ID,
   WIRE_ERROR_PROTOCOL_MISMATCH,
   type WireContractId,
-} from "./contract/generated";
+} from "./generated";
 
-export { CURRENT_WIRE_CONTRACT_ID, type WireContractId } from "./contract/generated";
+export { CURRENT_WIRE_CONTRACT_ID, type WireContractId } from "./generated";
 
 export function isWireContractId(value: string): value is WireContractId {
   return value === CURRENT_WIRE_CONTRACT_ID;

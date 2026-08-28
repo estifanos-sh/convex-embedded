@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
 import { defineLocal } from "../../src/local/internal";
-import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/schema";
+import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/schema/define";
 import { defineEmbedded } from "../../src/server";
 import { e } from "../../src/values";
 

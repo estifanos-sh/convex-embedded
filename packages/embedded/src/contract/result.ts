@@ -1,4 +1,4 @@
-import { pointerPart } from "./id/path";
+import { pointerPart } from "../schema/id";
 
 export type ResultInsert = {
   ordinal: number;

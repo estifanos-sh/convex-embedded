@@ -11,7 +11,7 @@ import { EMBEDDED_STORE_EPOCH } from "../../src/abi";
 import { getTimerTime } from "../../src/lib/time";
 import { EmbeddedClient } from "../../src/client";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";
 import {
   WorkerCommand,

@@ -1,4 +1,4 @@
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../protocol";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { normalizeStorageError } from "../lib/error";
 import { StoreAdapter, type StoreBinding } from "../storage/binding";
 import type { RemoteStartOptions, RemoteTick } from "../storage/types";

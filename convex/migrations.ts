@@ -1,7 +1,7 @@
 import { Migrations } from "@convex-dev/migrations";
 
-import { components, internal } from "./_generated/api";
-import { internalMutation } from "./_generated/server";
+import { components, internal } from "./_generated/api.d";
+import { internalMutation } from "./_generated/server.d";
 import schema from "./schema";
 
 const migrations = new Migrations(components.migrations, {

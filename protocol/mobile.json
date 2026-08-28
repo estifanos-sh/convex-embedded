@@ -2,7 +2,7 @@
   "format": "convex-embedded-mobile-bridge/v1",
   "surface": {
     "algorithm": "semantic-source/v2",
-    "digest": "sha256:4aa2992ee2f3a8b42c37c5691b371b01fb35b76cf684244792f968c0f17db9d5"
+    "digest": "sha256:90c0f7d341017a685f09e8570dc9f66499c1c3408627697915753fc26e092cb2"
   },
   "rejection": "wrong-or-missing-contract-id-rebuilds-native-app"
 }

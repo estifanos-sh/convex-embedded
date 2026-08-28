@@ -5,7 +5,7 @@ import {
   type EmbeddedAnnotatedValidator,
   type EmbeddedCrdtValidator,
   withEmbeddedFieldMeta,
-} from "./meta";
+} from "./schema/meta";
 
 export type EmbeddedValue<
   Value extends Validator<any, any, any>,

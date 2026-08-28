@@ -7,8 +7,8 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import * as documents from "../../../../../convex/documents";
-import { api } from "../../../../../convex/_generated/api";
-import type { Id } from "../../../../../convex/_generated/dataModel";
+import { api } from "../../../../../convex/_generated/api.d";
+import type { Id } from "../../../../../convex/_generated/dataModel.d";
 import schema from "../../../../../convex/schema";
 import { readDevtoolsBridge } from "../../../src/devtools/bridge";
 import { getTimerTime } from "../../../src/lib/time";

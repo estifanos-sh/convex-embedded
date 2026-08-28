@@ -23,7 +23,7 @@ import path from "node:path";
 import { createUnplugin, type UnpluginInstance } from "unplugin";
 
 import { generateEmbedded, type EmbeddedBundleInput } from "./bundler";
-import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "./schema";
+import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "./schema/define";
 import {
   fromVirtualSourceId,
   fromVirtualFacadeId,

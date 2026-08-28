@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
-import { api } from "../fixture/convex/_generated/api";
+import { api } from "../fixture/convex/_generated/api.d";
 import * as documents from "../../../../convex/documents";
 import schema from "../../../../convex/schema";
 import { hashDocument, hashValue } from "../../src/lib/hash";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { readDevtoolsBridge } from "../../src/devtools/bridge";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { fixtureRemoteUrl } from "../testkit/remote";
 import { read as readTime } from "../testkit/time";

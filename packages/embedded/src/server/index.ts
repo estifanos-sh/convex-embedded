@@ -37,7 +37,7 @@ import type {
   VObject,
 } from "convex/values";
 
-import { embeddedFieldMeta } from "../meta";
+import { embeddedFieldMeta } from "../schema/meta";
 import {
   assertFiniteDelta,
   assertIntentField,
@@ -49,14 +49,14 @@ import {
   validateTextSplice,
 } from "../crdt/intent";
 import { bytesHash, canonicalJson, hashDocument, hashValue } from "../lib/hash";
-import { validatorIdReferences, validatorIdValues } from "../id/path";
+import { validatorIdReferences, validatorIdValues } from "../schema/id";
 import {
   EMBEDDED_PROTOCOL_MISMATCH,
   CURRENT_WIRE_CONTRACT_ID,
   isWireContractId,
   selectWireContractId,
   type WireContractId,
-} from "../protocol";
+} from "../contract/wire";
 import { withEntropy } from "../lib/entropy";
 import { read as readTime } from "../component/time";
 import {
@@ -81,8 +81,8 @@ import {
   type EmbeddedSchemaPlacements,
   type ReplicatedDataModel,
   type ServerDataModel,
-} from "../schema";
-import { normalizeMutationResult } from "../result";
+} from "../schema/define";
+import { normalizeMutationResult } from "../contract/result";
 import {
   assertReplicatedReference,
   assertReplicatedTarget,

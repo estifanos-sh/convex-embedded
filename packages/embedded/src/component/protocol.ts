@@ -41,7 +41,7 @@ import {
   EMBEDDED_PROTOCOL_MISMATCH,
   CURRENT_WIRE_CONTRACT_ID,
   isWireContractId,
-} from "../protocol";
+} from "../contract/wire";
 import { WIRE_BLOB_CHUNK_BYTES } from "../contract/generated";
 import { checkpointRemove, readyCheckpointRead } from "./crdt/field";
 import { instantiateLoro } from "./crdt/loro";

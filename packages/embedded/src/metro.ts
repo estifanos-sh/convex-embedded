@@ -31,7 +31,7 @@ import {
   VIRTUAL_MODULE_ID,
   VIRTUAL_SOURCE_MODULE_PREFIX,
 } from "./bundler/virtual";
-import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "./schema";
+import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "./schema/define";
 
 /** Options for {@link withConvexEmbedded}. @public */
 export interface ConvexEmbeddedMetroOptions extends Omit<EmbeddedBundleInput, "analysis" | "root"> {

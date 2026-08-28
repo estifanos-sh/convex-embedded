@@ -6,7 +6,7 @@ import {
   type ConvexEmbeddedSchema,
   type DeviceDataModel,
   type EmbeddedSchemaDefinition,
-} from "../schema";
+} from "../schema/define";
 import type { FunctionVisibility } from "../runtime/functions";
 
 export const EMBEDDED_LOCAL_REFERENCE = "__embeddedLocalReference";

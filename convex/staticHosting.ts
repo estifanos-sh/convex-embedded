@@ -1,6 +1,6 @@
 import { exposeDeploymentQuery, exposeUploadApi } from "@convex-dev/static-hosting";
 
-import { components } from "./_generated/api";
+import { components } from "./_generated/api.d";
 
 export const {
   generateUploadUrl,

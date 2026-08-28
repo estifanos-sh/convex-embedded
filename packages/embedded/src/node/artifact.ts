@@ -6,7 +6,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path
 import { fileURLToPath } from "node:url";
 
 import { errorMessage } from "../lib/error";
-import { CURRENT_WIRE_CONTRACT_ID } from "../protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 
 /**

@@ -8,7 +8,7 @@ import {
   projectWireDoc,
   toRuntimeStoreSchema,
   toStoreSchema,
-} from "../../src/schema";
+} from "../../src/schema/define";
 import { e } from "../../src/values";
 
 describe("Convex schema storage conversion", () => {

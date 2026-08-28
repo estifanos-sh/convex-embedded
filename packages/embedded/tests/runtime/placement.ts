@@ -15,7 +15,7 @@ import {
   type DeviceDataModel,
   type EmbeddedSchemaDefinition,
   type ReplicatedDataModel,
-} from "../../src/schema";
+} from "../../src/schema/define";
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { e } from "../../src/values";

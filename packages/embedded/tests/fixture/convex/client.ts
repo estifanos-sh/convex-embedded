@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
-import { components } from "./_generated/api";
+import { components } from "./_generated/api.d";
 import { remote } from "./embedded";
 
 export const list = remote.query({

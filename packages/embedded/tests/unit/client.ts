@@ -15,12 +15,12 @@ import type { WorkerRunner } from "../../src/browser/proxy";
 import { WorkerEvent, type EmbeddedWorker, type RuntimeIdentity } from "../../src/browser/protocol";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
 import { readDevtoolsBridge } from "../../src/devtools/bridge";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteMutationSettlement, RemoteTick } from "../../src/storage/types";
 import { setEmbeddedIdentity } from "../../src/browser/identity";
 import { defineLocal, stampLocal } from "../../src/local/internal";
-import { defineEmbeddedSchema } from "../../src/schema";
+import { defineEmbeddedSchema } from "../../src/schema/define";
 import { v } from "convex/values";
 
 type PageLocks = NonNullable<Parameters<typeof createBrowserStorageOwnership>[1]>;

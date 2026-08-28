@@ -19,7 +19,11 @@ import type { EmbeddedClient } from "../../src/client";
 import { loroField, type LoroDocumentStatus, type LoroFieldCapability } from "../../src/loro";
 import { createConvexEmbeddedClientForTest } from "../../src/node/client";
 import { defineFunctions } from "../../src/runtime/functions";
-import { defineEmbeddedSchema, replicatedTable, type ReplicatedDataModel } from "../../src/schema";
+import {
+  defineEmbeddedSchema,
+  replicatedTable,
+  type ReplicatedDataModel,
+} from "../../src/schema/define";
 import { e } from "../../src/values";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
