@@ -10,7 +10,11 @@ import { v } from "convex/values";
 
 import { createEmbeddedBundle, generateEmbedded, toModuleId } from "../../src/bundler";
 import { toEmbeddedGeneratedSchema } from "../../src/bundler/generated";
-import { analyzeEmbeddedSchema, defineEmbeddedSchema, replicatedTable } from "../../src/schema";
+import {
+  analyzeEmbeddedSchema,
+  defineEmbeddedSchema,
+  replicatedTable,
+} from "../../src/schema/define";
 import { convexEmbeddedUnplugin } from "../../src/unplugin";
 import {
   fromVirtualSourceId,

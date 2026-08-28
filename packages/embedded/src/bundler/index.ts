@@ -15,7 +15,7 @@ import path from "node:path";
 
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../expo/contract";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
-import type { EmbeddedSchemaAnalysis } from "../schema";
+import type { EmbeddedSchemaAnalysis } from "../schema/define";
 import {
   EMBEDDED_GENERATED_FORMAT_VERSION,
   toEmbeddedGeneratedSchema,

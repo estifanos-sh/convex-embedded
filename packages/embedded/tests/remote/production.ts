@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
-import { api } from "../../../../convex/_generated/api";
+import { api } from "../../../../convex/_generated/api.d";
 import schema from "../../../../convex/schema";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { readDevtoolsBridge } from "../../src/devtools/bridge";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 import { fixtureAdminKey, fixtureRemoteUrl } from "../testkit/remote";

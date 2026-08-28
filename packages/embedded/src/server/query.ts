@@ -22,9 +22,9 @@ import {
   EMBEDDED_PROTOCOL_MISMATCH,
   CURRENT_WIRE_CONTRACT_ID,
   isWireContractId,
-} from "../protocol";
-import { pointerPart } from "../id/path";
-import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema";
+} from "../contract/wire";
+import { pointerPart } from "../schema/id";
+import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 
 const TRANSPORT_FIELD = "embeddedTransport";
 const MAX_CAPTURED_ROWS = 1_024;

@@ -38,7 +38,7 @@ import type {
   StoreSchema,
 } from "../storage/types";
 import { getElapsedTime, getTimerTime } from "../lib/time";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../protocol";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "../retirement";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
 import { type StoreRecovery } from "./recovery";

@@ -41,7 +41,7 @@ import {
   replicatedTable,
   toRuntimeStoreSchema,
   toStoreSchema,
-} from "../../src/schema";
+} from "../../src/schema/define";
 
 export const benchSchema = defineEmbeddedSchema({
   messages: replicatedTable({

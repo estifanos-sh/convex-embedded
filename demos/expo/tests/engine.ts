@@ -60,7 +60,7 @@ after(async () => {
 async function openHarness(path: string): Promise<Harness> {
   const { ConvexEmbeddedClient } = await import("@estifanos-sh/convex-embedded/node");
   const { createTextField } = await import("@estifanos-sh/convex-embedded/text");
-  const { api } = await import("../../../convex/_generated/api.js");
+  const { api } = await import("../../../convex/_generated/api.d.js");
   const schema = (await import("../../../convex/schema.ts")).default;
   const documents = await import("../../../convex/documents.ts");
   const client = new ConvexEmbeddedClient({

@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { withEmbeddedComponentTables, type EmbeddedSchemaAnalysis } from "../schema";
+import { withEmbeddedComponentTables, type EmbeddedSchemaAnalysis } from "../schema/define";
 import type { StoreSchema } from "../storage/types";
 import type { EmbeddedBundleResult } from "./index";
 

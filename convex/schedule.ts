@@ -1,5 +1,5 @@
 import { type GenericId, v } from "convex/values";
-import { internal } from "./_generated/api";
+import { internal } from "./_generated/api.d";
 import { replicated } from "./embedded";
 import { read as readTime } from "./time";
 

@@ -10,7 +10,7 @@ import {
   revisionCheckpointReferenceValidator,
   settlementValidator,
 } from "./model";
-import { CURRENT_WIRE_CONTRACT_ID } from "../protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 
 const runtimeValidator = v.object({
   schemaHash: v.string(),

@@ -15,7 +15,7 @@ import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
 import { pull as componentPull } from "../../src/component/protocol";
 import { retire as componentRetire } from "../../src/component/remote/client";
 import { completeQueryRows } from "../../src/server/query";
-import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
+import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { WIRE_SURFACE } from "../../src/contract/generated";
 import { seedEntropy } from "../../src/lib/entropy";
 import {
@@ -25,7 +25,7 @@ import {
   validateTextSplice,
 } from "../../src/crdt/intent";
 import { e } from "../../src/values";
-import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({

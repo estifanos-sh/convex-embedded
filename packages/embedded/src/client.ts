@@ -43,7 +43,7 @@ import type {
 } from "./local";
 import { isLocalFunction, localGraphHash, localReferenceName } from "./local/internal";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
-import { toRuntimeStoreSchema, type ConvexEmbeddedSchema } from "./schema";
+import { toRuntimeStoreSchema, type ConvexEmbeddedSchema } from "./schema/define";
 import { openCandidate } from "./candidate";
 import type {
   RemoteStartOptions,
@@ -67,7 +67,7 @@ import {
 } from "./lib/error";
 import { randomId } from "./lib/random";
 import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "./retirement";
-import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "./protocol";
+import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "./contract/wire";
 import type {
   DiagnosticEvent,
   EmbeddedOperationEvent,
@@ -85,7 +85,7 @@ import {
 } from "./devtools/bridge";
 import { openLoroDocument, type LoroDocumentHandle, type LoroDocumentOptions } from "./loro";
 
-export type { ConvexEmbeddedSchema } from "./schema";
+export type { ConvexEmbeddedSchema } from "./schema/define";
 export type {
   LoroDocumentHandle,
   LoroDocumentOptions,

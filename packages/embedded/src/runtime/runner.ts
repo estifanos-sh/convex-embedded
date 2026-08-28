@@ -40,12 +40,12 @@ import {
   validatorIdValues,
   type ValidatorIdReference,
   type ValidatorIdValue,
-} from "../id/path";
+} from "../schema/id";
 import { EmbeddedUnsupportedError, errorMessage } from "../lib/error";
 import { isLocalFunction, stampLocal } from "../local/internal";
-import { normalizeMutationResult } from "../result";
+import { normalizeMutationResult } from "../contract/result";
 import { embeddedComponentModules } from "../component/local";
-import { embeddedComponentStoreSchema } from "../schema";
+import { embeddedComponentStoreSchema } from "../schema/define";
 import { isLocalIdShape, tableFromId } from "./doc";
 import {
   assertValueWalk,
@@ -103,7 +103,7 @@ import {
   type UploadUrl,
 } from "./storage/service";
 import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
-import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../protocol";
+import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 
 /**
  * Convex function modules keyed by module path.

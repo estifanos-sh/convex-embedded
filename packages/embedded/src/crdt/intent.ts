@@ -1,5 +1,5 @@
 import { hashValue } from "../lib/hash";
-import type { EmbeddedCrdtKind } from "../meta";
+import type { EmbeddedCrdtKind } from "../schema/meta";
 
 const STALE_TEXT_BASE_ERROR_NAME = "ConvexEmbeddedStaleTextBaseError";
 

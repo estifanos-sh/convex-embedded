@@ -15,7 +15,7 @@ import type { Runner } from "../../src/runtime/runner";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-} from "../../src/protocol";
+} from "../../src/contract/wire";
 import { defineFunctions } from "../../src/runtime/functions";
 import type { StoreBinding } from "../../src/storage/binding";
 import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
@@ -25,7 +25,7 @@ import {
   localTable,
   replicatedTable,
   toRuntimeStoreSchema,
-} from "../../src/schema";
+} from "../../src/schema/define";
 import { hashValue } from "../../src/lib/hash";
 import { e } from "../../src/values";
 import { getTimerTime } from "../../src/lib/time";

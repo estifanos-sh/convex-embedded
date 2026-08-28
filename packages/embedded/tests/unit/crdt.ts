@@ -87,7 +87,7 @@ import { embeddedComponentModules } from "../../src/component/local";
 import { causalRead, commit, materialize } from "../../src/component/protocol";
 import { commitTsPlaceholder } from "../../src/runtime/pending";
 import { bytesHash } from "../../src/lib/hash";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 
 type Checkpoint = {
   _id: string;

@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 
 import type { EmbeddedClient } from "../../src/client";
 import { defineLocal } from "../../src/local/internal";
-import { defineEmbeddedSchema } from "../../src/schema";
+import { defineEmbeddedSchema } from "../../src/schema/define";
 
 const local = defineLocal(defineEmbeddedSchema({}));
 const valid = local.internalAction({

@@ -4,7 +4,11 @@ import { expect, test } from "vitest";
 import { generateEmbedded, renderEmbeddedGenerated } from "../../src/bundler";
 import { toEmbeddedGeneratedSchema } from "../../src/bundler/generated";
 import { createLocalFacade, localGraphHash, localReferenceName } from "../../src/local/internal";
-import { analyzeEmbeddedSchema, defineEmbeddedSchema, replicatedTable } from "../../src/schema";
+import {
+  analyzeEmbeddedSchema,
+  defineEmbeddedSchema,
+  replicatedTable,
+} from "../../src/schema/define";
 import { e } from "../../src/values";
 
 test("generated contract exports schema-bound local builders without carrying the device schema", () => {

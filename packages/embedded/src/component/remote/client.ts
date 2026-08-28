@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
 import { identityKey } from "../identity";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../contract/wire";
 import { componentPaginationOptsValidator, pageOptions } from "../pagination";
 import schema from "../schema";
 

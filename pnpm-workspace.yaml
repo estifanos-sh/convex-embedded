@@ -22,10 +22,17 @@ catalog:
   ws: ^8.21.0
   "@types/ws": ^8.18.1
   convex: ^1.45.0
+  oxc-resolver: ^11.24.2
   unplugin: ^2.3.10
-  "@napi-rs/cli": ^3.7.0
-  "@emnapi/core": 1.11.0
-  "@emnapi/runtime": 1.11.0
+  # Held to the 3.7 line: 3.8 requires an explicit .d.cts --dts path for WASI builds in module
+  # packages and otherwise refuses to emit, which breaks the wasm artifact.
+  "@napi-rs/cli": ~3.7.0
+  # Required by @napi-rs/cli for the wasm32-wasip1-threads build; it arrived transitively before
+  # and vanished on a lockfile regeneration, taking the wasm artifact with it. All three emnapi
+  # packages must be the exact same version or napi refuses the build.
+  emnapi: 1.11.3
+  "@emnapi/core": 1.11.3
+  "@emnapi/runtime": 1.11.3
   "@napi-rs/wasm-runtime": ^1.1.4
   binaryen: ^130.0.0
   expo: ~54.0.34

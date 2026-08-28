@@ -14,7 +14,7 @@ import {
   type ServerDataModel,
   type ServerModel,
   type WireModel,
-} from "../../src/schema";
+} from "../../src/schema/define";
 import { e } from "../../src/values";
 
 const schema = defineEmbeddedSchema({

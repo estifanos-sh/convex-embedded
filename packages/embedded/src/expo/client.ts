@@ -21,7 +21,7 @@ export type {
   EmbeddedRetainedRevision,
   Watch,
 } from "../client";
-export type { ConvexEmbeddedSchema } from "../schema";
+export type { ConvexEmbeddedSchema } from "../schema/define";
 
 const DEFAULT_PATH = "convex-embedded.sqlite3";
 

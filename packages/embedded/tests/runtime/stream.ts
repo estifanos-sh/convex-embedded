@@ -8,7 +8,7 @@ import { describe, expect, test } from "vitest";
 
 import { defineFunctions } from "../../src/runtime/functions";
 import { createRunner, type Runner } from "../../src/runtime/runner";
-import { toStoreSchema } from "../../src/schema";
+import { toStoreSchema } from "../../src/schema/define";
 import { NativeStore } from "../../src/node/native";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";

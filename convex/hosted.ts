@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { action } from "./_generated/server";
+import { action } from "./_generated/server.d";
 
 export const echo = action({
   args: { value: v.string() },

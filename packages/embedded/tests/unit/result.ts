@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { v } from "convex/values";
 
-import { validatorIdReferences } from "../../src/id/path";
-import { normalizeMutationResult } from "../../src/result";
+import { validatorIdReferences } from "../../src/schema/id";
+import { normalizeMutationResult } from "../../src/contract/result";
 
 describe("mutation result normalization", () => {
   test("discovers only validator-proven ID paths with their tables", () => {

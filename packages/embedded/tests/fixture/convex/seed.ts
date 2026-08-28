@@ -1,9 +1,9 @@
 import { v } from "convex/values";
 
-import { components } from "./_generated/api";
+import { components } from "./_generated/api.d";
 import { remote } from "./embedded";
 import { read as readTime } from "./time";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../../src/protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../../src/contract/wire";
 
 const revisionValidator = v.union(
   v.object({

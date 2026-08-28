@@ -42,7 +42,7 @@ const main = defineConfig({
     "internal/storage": "src/storage/binding.ts",
     local: "src/local.ts",
     node: "src/node/index.ts",
-    schema: "src/tables.ts",
+    schema: "src/schema.ts",
     server: "src/server/index.ts",
     text: "src/text.ts",
     unplugin: "src/unplugin.ts",
@@ -201,7 +201,7 @@ const config = defineConfig({
   clean: false,
   dts: true,
   entry: {
-    schema: "src/tables.ts",
+    schema: "src/schema.ts",
     values: "src/values.ts",
   },
   format: "cjs",

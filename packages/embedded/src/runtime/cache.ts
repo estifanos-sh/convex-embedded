@@ -1,7 +1,7 @@
 import type { JSONValue } from "convex/values";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
 import { hashDocument } from "../lib/hash";
-import { pointerPart, validatorIdReferences } from "../id/path";
+import { pointerPart, validatorIdReferences } from "../schema/id";
 import { fromJson } from "./codec";
 import { isLocalIdShape, tableFromId } from "./doc";
 

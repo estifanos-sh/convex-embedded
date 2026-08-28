@@ -2,7 +2,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { test } from "vitest";
 
 import { hostedRemoteUrl } from "../../../../config/env.js";
-import { api } from "../../../../convex/_generated/api";
+import { api } from "../../../../convex/_generated/api.d";
 import {
   cursorRead,
   deviceClose,

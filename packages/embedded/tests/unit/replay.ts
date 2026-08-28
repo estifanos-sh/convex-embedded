@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { replayConsume, replayTokenHash, replayWrite } from "../../src/component/protocol";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { read as readTime } from "../testkit/time";
 
 function handler<T>(registered: unknown): (ctx: unknown, args: unknown) => Promise<T> {

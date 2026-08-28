@@ -14,9 +14,9 @@ import {
   type ConvexModules,
   validateLoadedSetupIdentity,
 } from "../client";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../protocol";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { localGraphHash, localReferenceName } from "../local/internal";
-import type { ConvexEmbeddedSchema } from "../schema";
+import type { ConvexEmbeddedSchema } from "../schema/define";
 import { loadNativeModule, validateNativeModule, type NativeModule } from "./artifact";
 import { NativeStore } from "./native";
 
@@ -33,7 +33,7 @@ export type {
   EmbeddedRetainedRevision,
   Watch,
 } from "../client";
-export type { ConvexEmbeddedSchema } from "../schema";
+export type { ConvexEmbeddedSchema } from "../schema/define";
 
 /**
  * Configuration for {@link ConvexEmbeddedClient}.

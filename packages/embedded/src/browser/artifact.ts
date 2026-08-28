@@ -16,7 +16,7 @@ import {
 } from "@napi-rs/wasm-runtime";
 import { OpfsDirectory, opfsImports } from "./opfs";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
-import { CURRENT_WIRE_CONTRACT_ID } from "../protocol";
+import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { EmbeddedError } from "../lib/error";
 
 type BrowserWorker = {

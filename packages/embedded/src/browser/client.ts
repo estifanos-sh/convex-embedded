@@ -16,8 +16,8 @@ import {
   type EmbeddedAuthState,
 } from "../client";
 import { localGraphHash, localReferenceName } from "../local/internal";
-import type { ConvexEmbeddedSchema } from "../schema";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../protocol";
+import type { ConvexEmbeddedSchema } from "../schema/define";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { loadWasmModule, type WasmModule, type WasmSource } from "./artifact";
 import { createRuntimeIdentity } from "./identity";
 import { storageOwnerLockName } from "./coordinator/protocol";
@@ -48,7 +48,7 @@ export type {
   EmbeddedRetainedRevision,
   Watch,
 } from "../client";
-export type { ConvexEmbeddedSchema } from "../schema";
+export type { ConvexEmbeddedSchema } from "../schema/define";
 
 /**
  * Configuration for {@link ConvexEmbeddedClient}.
