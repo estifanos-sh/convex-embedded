@@ -65,6 +65,10 @@ export function namespaceStore(
           read: (table, rowId, ops) =>
             store.doc.crdt.materialize.read(physicalTable(instancePath, table), rowId, ops),
         },
+        value: {
+          read: (table, rowId, field, ops) =>
+            store.doc.crdt.value.read(physicalTable(instancePath, table), rowId, field, ops),
+        },
       },
       page: {
         read: (spec) => store.doc.page.read(mapScan(spec)),

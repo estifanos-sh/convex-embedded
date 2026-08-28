@@ -847,6 +847,7 @@ class FakeStorage implements RuntimeStorage {
         page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
       },
       materialize: { read: () => Promise.resolve([]) },
+      value: { read: () => Promise.resolve(undefined) },
     },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> =>
@@ -1297,6 +1298,13 @@ describe("runtime", () => {
       afterImages: [{ content: "value", rowId: id, table: "docs" }],
       crdt: [{ field: "body", kind: "text" }],
     });
+
+    // The hosted replay validates every wire after-image against the row's wire projection, so a
+    // collaborative value riding along with a plain write rejects the whole push.
+    const plain = (await push("title", 4)).afterImages[0] as { value: Record<string, unknown> };
+    const mixed = (await push("mixed", 5)).afterImages[0] as { value: Record<string, unknown> };
+    expect(plain.value).toEqual({ title: "plain" });
+    expect(mixed.value).toEqual({ title: "mixed" });
   });
 
   test("seeds every entropy source from one stream on the local push path", async () => {

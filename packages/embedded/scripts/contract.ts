@@ -20,8 +20,7 @@ interface DeclarationRoot {
   names: string[];
 }
 
-interface PrintedDeclaration {
-  file: string;
+interface ContractDeclaration {
   kind: string;
   text: string;
 }
@@ -46,9 +45,15 @@ const { checkpoint, surface: wireSurface } = validateDescriptor(descriptor, surf
 const id = contractId(descriptor);
 const update = process.argv.includes("--update");
 const sourceMutation = readSourceMutation();
-const browser = validateSemanticDescriptor("browser", browserSurface());
-const mobile = validateSemanticDescriptor("mobile", mobileSurface());
-const storage = validateSemanticDescriptor("storage", storageSurface());
+const semanticSurfaces = new Map<string, unknown>([
+  ["browser", browserSurface()],
+  ["mobile", mobileSurface()],
+  ["storage", storageSurface()],
+]);
+printSemanticSurface();
+const browser = validateSemanticDescriptor("browser", semanticSurfaces.get("browser"));
+const mobile = validateSemanticDescriptor("mobile", semanticSurfaces.get("mobile"));
+const storage = validateSemanticDescriptor("storage", semanticSurfaces.get("storage"));
 const browserId = contractId(browser);
 const mobileId = contractId(mobile);
 const storageId = contractId(storage);
@@ -97,6 +102,23 @@ if (!check && changed) {
 if (check && changed) {
   console.error(`Generated contract drift: ${changedPaths.join(", ")}`);
   process.exitCode = 1;
+}
+
+/**
+ * Prints one semantic surface and exits, so the hashed inputs can be asserted directly. Without it
+ * the only observable is the digest, which cannot distinguish "no path participates" from "the path
+ * happens to be unchanged".
+ */
+function printSemanticSurface(): void {
+  const at = process.argv.indexOf("--print-surface");
+  if (at < 0) return;
+  const name = process.argv[at + 1] ?? "";
+  if (!semanticSurfaces.has(name)) {
+    throw new Error(`unknown semantic surface: ${name}`);
+  }
+  // Synchronous write to fd 1: process.exit discards a buffered async write to a pipe.
+  writeFileSync(1, `${canonicalJson(semanticSurfaces.get(name))}\n`);
+  process.exit(0);
 }
 
 function canonicalJson(value: unknown): string {
@@ -283,6 +305,15 @@ function sortStrings(values: string[]): string[] {
   return values.sort((left, right) => left.localeCompare(right));
 }
 
+/**
+ * Orders by UTF-16 code unit. `localeCompare` collates by the host's locale and ICU version, which
+ * two machines need not share; a contract identity that depends on the sort order of its inputs
+ * must not be able to differ between a developer's machine and CI.
+ */
+function compareStrings(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function markersIn(file: string): string[] {
   const source = sourceText(file);
   const values: string[] = [];
@@ -301,14 +332,17 @@ function markersIn(file: string): string[] {
  * Swift, Kotlin, and C have no parser in this build toolchain, so their exact source is a
  * deliberate conservative input: comment or formatting edits rotate the affected native ABI ID
  * rather than risking an unsound normalization.
+ *
+ * Only content participates, never the path a file sits at. A contract ID states what the ABI is,
+ * and relocating a file does not change it; hashing paths would rotate all three local contract IDs
+ * on any reorganization and demand a store migration for what is really a rename. Adding, removing,
+ * or editing a file still rotates the ID, because the multiset of sources changes.
  */
-function implementationSources(roots: string[]): Array<{ file: string; source: string }> {
+function implementationSources(roots: string[]): string[] {
   const ts = readTypeScript();
   const files = new Set<string>();
   for (const entry of roots) collectSourceFiles(resolve(root, entry), files);
-  return [...files]
-    .sort((left, right) => left.localeCompare(right))
-    .map((file) => ({ file, source: canonicalSource(file, ts) }));
+  return [...files].map((file) => canonicalSource(file, ts)).sort(compareStrings);
 }
 
 function collectSourceFiles(path: string, files: Set<string>): void {
@@ -374,7 +408,7 @@ function sourceText(file: string): string {
   return source.replace(sourceMutation.before, sourceMutation.after);
 }
 
-function typescriptDeclarations(entries: DeclarationRoot[]): PrintedDeclaration[] {
+function typescriptDeclarations(entries: DeclarationRoot[]): ContractDeclaration[] {
   const ts = readTypeScript();
   const paths = entries.map(({ file }) => resolve(root, file));
   const program = ts.createProgram(paths, {
@@ -388,7 +422,7 @@ function typescriptDeclarations(entries: DeclarationRoot[]): PrintedDeclaration[
   const rootPrefix = `${root}/`;
   const projectSource = (node: TypeScript.Node) =>
     node.getSourceFile().fileName.startsWith(rootPrefix);
-  const declarations = new Map<string, PrintedDeclaration>();
+  const declarations = new Map<string, ContractDeclaration>();
   const visited = new Set<string>();
 
   const addSymbol = (input: TypeScript.Symbol | undefined): void => {
@@ -404,7 +438,6 @@ function typescriptDeclarations(entries: DeclarationRoot[]): PrintedDeclaration[
       const relative = file.fileName.slice(rootPrefix.length);
       const printed = printer.printNode(ts.EmitHint.Unspecified, declaration, file);
       declarations.set(`${relative}:${declaration.pos}`, {
-        file: relative,
         kind: ts.SyntaxKind[declaration.kind],
         text: printed,
       });
@@ -449,7 +482,7 @@ function typescriptDeclarations(entries: DeclarationRoot[]): PrintedDeclaration[
     }
   }
   return [...declarations.values()].sort((left, right) =>
-    `${left.file}:${left.text}`.localeCompare(`${right.file}:${right.text}`),
+    compareStrings(`${left.kind}:${left.text}`, `${right.kind}:${right.text}`),
   );
 }
 

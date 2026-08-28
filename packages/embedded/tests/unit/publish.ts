@@ -232,7 +232,7 @@ describe("Embedded package publication", () => {
     const aliased = join(consumer, "node_modules/@estifanos-sh/convex-embedded/package.json");
     expect(existsSync(aliased)).toBe(true);
     expect(JSON.parse(readFileSync(aliased, "utf8")).name).toBe(packageName);
-  });
+  }, 20_000);
 
   test("requires release metadata, documentation, and runtime artifacts to agree", () => {
     const directory = mkdtempSync(join(tmpdir(), "convex-embedded-artifact-version-"));

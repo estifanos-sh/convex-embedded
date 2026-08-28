@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
-import { api, components } from "./_generated/api";
+import { components } from "./_generated/api";
 import { remote } from "./embedded";
 
 const removeResultValidator = v.object({ deleted: v.number(), isDone: v.boolean() });
@@ -31,26 +31,12 @@ export const list = remote.query({
       args.where === undefined
         ? { table: "documents" }
         : "detached" in args.where
-          ? { table: "documents", detached: args.where.detached }
+          ? { detached: args.where.detached }
           : { table: "documents", rowId: args.where.rowId };
     return await ctx.runQuery(components.embedded.crdt.list, {
       where,
       paginationOpts: args.paginationOpts,
     });
-  },
-});
-
-export const compact = remote.action({
-  args: { rowId: v.id("documents"), field: v.string() },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    await ctx.runQuery(api.crdt.get, args);
-    await ctx.runAction(components.embedded.crdt.compact, {
-      table: "documents",
-      rowId: args.rowId,
-      field: args.field,
-    });
-    return null;
   },
 });
 

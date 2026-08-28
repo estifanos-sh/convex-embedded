@@ -526,11 +526,16 @@ jobs:
           node packages/embedded/scripts/mobile.ts verify
           vp run '@estifanos-sh/convex-embedded#test:node'
 
+      # The root package carries no Node addon. Each target ships as its own optional dependency,
+      # so the platform packages are assembled from the downloaded addons and packed first.
       - name: Prepare and pack the verified Embedded package
         env:
           CONVEX_EMBEDDED_PUBLISH_VERSION: ${{ needs.gate.outputs.version }}
         run: |
           node packages/embedded/scripts/publish.ts prepare
+          node packages/embedded/scripts/publish.ts build-platform-packages
+          node packages/embedded/scripts/publish.ts verify-platform-packages "${{ needs.gate.outputs.mode }}"
+          node packages/embedded/scripts/publish.ts pack-platform-packages artifacts "${{ needs.gate.outputs.mode }}"
           node packages/embedded/scripts/publish.ts pack artifacts "${{ needs.gate.outputs.mode }}"
 
       - name: Qualify exact packed artifact
@@ -553,7 +558,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: embedded-package
-          path: artifacts/convex-embedded.tgz
+          path: artifacts
           if-no-files-found: error
           retention-days: 2
 
@@ -653,11 +658,11 @@ jobs:
           NOTES="Complete @estifanos-sh/convex-embedded preview assembled from $SHA. This is not an npm release."
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/convex-embedded.tgz \
+            gh release upload "$TAG" artifacts/*.tgz \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
           else
-            gh release create "$TAG" artifacts/convex-embedded.tgz \
+            gh release create "$TAG" artifacts/*.tgz \
               --repo "$GITHUB_REPOSITORY" \
               --target "$SHA" \
               --prerelease \
@@ -684,9 +689,12 @@ jobs:
 
             This preview contains JavaScript, WASM, all four supported Node targets, both Apple slices, and all four Android ABIs. It is stored as an authenticated GitHub prerelease asset and is not published to npm.
 
+            Each Node target is its own package, so install the one matching this machine alongside the root package.
+
             \`\`\`sh
-            gh release download ${process.env.PREVIEW_TAG} --repo ${process.env.PREVIEW_REPOSITORY} --pattern convex-embedded.tgz --dir . --clobber
-            pnpm add "@estifanos-sh/convex-embedded@file:./convex-embedded.tgz" convex
+            gh release download ${process.env.PREVIEW_TAG} --repo ${process.env.PREVIEW_REPOSITORY} --pattern 'convex-embedded*.tgz' --dir . --clobber
+            TARGET=darwin-arm64 # or linux-arm64-gnu, linux-x64-gnu, win32-x64
+            pnpm add "@estifanos-sh/convex-embedded@file:./convex-embedded.tgz" "@estifanos-sh/convex-embedded-$TARGET@file:./convex-embedded-$TARGET.tgz" convex
             \`\`\`
 
             Source: \`${process.env.SOURCE_SHA}\``;
@@ -723,9 +731,12 @@ jobs:
             echo
             echo "Authenticate \`gh\`, then run:"
             echo
-            echo "\`gh release download $PREVIEW_TAG --repo $GITHUB_REPOSITORY --pattern convex-embedded.tgz --dir . --clobber\`"
+            echo "\`gh release download $PREVIEW_TAG --repo $GITHUB_REPOSITORY --pattern 'convex-embedded*.tgz' --dir . --clobber\`"
             echo
-            echo "\`pnpm add \"@estifanos-sh/convex-embedded@file:./convex-embedded.tgz\" convex\`"
+            echo "Then add the root package together with the Node addon for this machine's target"
+            echo "(\`darwin-arm64\`, \`linux-arm64-gnu\`, \`linux-x64-gnu\`, or \`win32-x64\`):"
+            echo
+            echo "\`pnpm add \"@estifanos-sh/convex-embedded@file:./convex-embedded.tgz\" \"@estifanos-sh/convex-embedded-darwin-arm64@file:./convex-embedded-darwin-arm64.tgz\" convex\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
@@ -815,6 +826,39 @@ jobs:
           echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
           echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
 
+      # Each Node target is its own optional dependency of the root package, so every addon must
+      # already resolve on the registry before the root package that points at it is published.
+      - name: Publish platform addon packages
+        env:
+          NPM_CONFIG_PROVENANCE: "true"
+          DIST_TAG: ${{ steps.release.outputs.dist_tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          rm -rf publish/native
+          mkdir -p publish/native
+          unset NODE_AUTH_TOKEN
+          for TARGET in darwin-arm64 linux-arm64-gnu linux-x64-gnu win32-x64; do
+            ARCHIVE="artifacts/convex-embedded-$TARGET.tgz"
+            MANIFEST=$(tar -xOzf "$ARCHIVE" package/package.json)
+            NAME=$(node -p "JSON.parse(process.argv[1]).name" "$MANIFEST")
+            PACKED_VERSION=$(node -p "JSON.parse(process.argv[1]).version" "$MANIFEST")
+            if [[ "$NAME" != "@estifanos-sh/convex-embedded-$TARGET" ]]; then
+              echo "::error::Refusing to publish unexpected package $NAME."
+              exit 1
+            fi
+            if [[ "$PACKED_VERSION" != "$VERSION" ]]; then
+              echo "::error::Platform package $NAME is at $PACKED_VERSION, not $VERSION."
+              exit 1
+            fi
+            if npm view "$NAME@$VERSION" version --json >/dev/null 2>&1; then
+              echo "$NAME@$VERSION is already published."
+              continue
+            fi
+            tar -xzf "$ARCHIVE" -C publish/native
+            mv publish/native/package "publish/native/$TARGET"
+            npm publish "publish/native/$TARGET" --ignore-scripts --access public --tag "$DIST_TAG"
+          done
+
       # Publishing the unpacked directory causes npm to store its root README as package metadata.
       # Repacking proves that directory is byte-identical to the qualified archive before publish.
       - name: Publish qualified package
@@ -871,4 +915,6 @@ jobs:
           prerelease: ${{ needs.gate.outputs.mode == 'prerelease' }}
           tag_name: ${{ steps.release.outputs.tag }}
           name: ${{ steps.release.outputs.package }} ${{ steps.release.outputs.version }}
-          files: artifacts/convex-embedded.tgz
+          files: |
+            artifacts/convex-embedded.tgz
+            artifacts/convex-embedded-*.tgz

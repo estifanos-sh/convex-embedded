@@ -5,16 +5,21 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# `test = false` for the same reason `convex-loro` sets it: upstream's in-crate unit tests reach for
+# development tooling (`dev_utils`) this manifest deliberately does not vendor, so they can never
+# run here and only break `--all-targets`.
 [lib]
 doctest = false
 bench = false
+test = false
 
+# `jsonpath` and `wasm` are not declared: this manifest excludes upstream's JSONPath module and its
+# JavaScript bindings, so enabling either named a module that was never vendored. Upstream's
+# `cfg!(feature = "wasm")` expressions stay verbatim and resolve to false; see `check-cfg` below.
 [features]
 counter = ["loro-common/counter"]
 logging = ["loro-common/logging"]
-jsonpath = []
 test_utils = []
-wasm = []
 
 [dependencies]
 append-only-bytes = { version = "0.1.12", features = ["u32_range"] }
@@ -56,7 +61,7 @@ xxhash-rust = { version = "0.8.12", features = ["xxh32"] }
 [lints.rust.unexpected_cfgs]
 level = "warn"
 priority = 0
-check-cfg = ["cfg(loom)"]
+check-cfg = ["cfg(loom)", 'cfg(feature, values("jsonpath", "wasm"))']
 
 [lints.clippy]
 for_kv_map = "allow"

@@ -839,6 +839,24 @@ mod tests {
     }
 
     #[test]
+    fn decode_rejects_a_checkpoint_manifest_without_an_epoch() {
+        let value = Value::try_from(serde_json::json!({
+            "members": [{ "table": "documents", "rowId": "d1" }],
+            "changes": [],
+            "crdt": [
+                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                  "epoch": 2, "latestCursor": "cursor-9",
+                  "checkpoint": { "id": "ready-1", "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" } },
+            ],
+        }))
+        .unwrap();
+        let Err(RemoteError::Protocol(message)) = decode(value) else {
+            panic!("expected a protocol error");
+        };
+        assert_eq!(message, "checkpoint manifest missing epoch");
+    }
+
+    #[test]
     fn decode_reads_a_bounded_checkpoint_page() {
         let value = Value::try_from(serde_json::json!({
             "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 3, "hash": "whole" },

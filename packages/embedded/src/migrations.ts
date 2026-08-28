@@ -1,5 +1,7 @@
+import type { ValidatorJSON } from "convex/values";
+
 import { validateJson } from "./runtime/validate";
-import { normalizeStorageError } from "./error";
+import { errorMessage, normalizeStorageError } from "./error";
 import type { RuntimeStorage, StoreSchema, StoredDoc, TableDef } from "./storage/types";
 
 interface MigrationBinding {
@@ -111,7 +113,9 @@ export async function validateStoreSetup(
         pageSize: 512,
         table: table.name,
       });
-      for (const doc of page.docs) validateTargetDoc(table, doc, page.deviceFields?.[doc._id]);
+      for (const doc of page.docs) {
+        validateTargetDoc(table, doc, page.deviceFields?.[doc._id], generation);
+      }
       cursor = page.cursor ?? undefined;
     } while (cursor !== undefined);
   }
@@ -243,7 +247,7 @@ function isQueuedEnvelopeCompatible(
       if (!("value" in candidate)) return false;
       if (table.document === undefined) continue;
       try {
-        validateJson(candidate.value, table.document, table.name);
+        validateJson(candidate.value, wireDocumentValidator(table), table.name);
       } catch {
         return false;
       }
@@ -284,6 +288,41 @@ function isQueuedEnvelopeCompatible(
     if (replicated(read.table) === undefined) return false;
   }
   return true;
+}
+
+/**
+ * A queued after-image carries the row's wire projection, so the collaborative and device-only
+ * fields the document validator declares are absent by construction. Validate the queued value
+ * against the same projection rather than the whole document, or every queued collaborative write
+ * reads as incompatible with a schema it in fact still fits.
+ */
+function wireDocumentValidator(table: TableDef): ValidatorJSON {
+  const document = table.document as ValidatorJSON;
+  const omitted = [
+    ...(table.crdtFields ?? []).map(({ field }) => field),
+    ...(table.localFields ?? []).map(({ field }) => field),
+  ];
+  if (omitted.length === 0 || document.type !== "object") return document;
+  let projected: ValidatorJSON = document;
+  for (const field of omitted) projected = omitValidatorPath(projected, field.split("."));
+  return projected;
+}
+
+function omitValidatorPath(
+  validator: ValidatorJSON,
+  [head, ...tail]: readonly string[],
+): ValidatorJSON {
+  if (head === undefined || validator.type !== "object" || validator.value[head] === undefined) {
+    return validator;
+  }
+  const fields = { ...validator.value };
+  if (tail.length === 0) {
+    delete fields[head];
+  } else {
+    const child = fields[head]!;
+    fields[head] = { ...child, fieldType: omitValidatorPath(child.fieldType, tail) };
+  }
+  return { ...validator, value: fields };
 }
 
 function arrayObjects(value: unknown): Array<Record<string, unknown>> {
@@ -342,8 +381,15 @@ async function validateOriginatedLocalFields(
       }
       try {
         validateJson(origin.value, field.validator, `${origin.table}.${origin.field}`);
-      } catch {
-        await quarantineOrigin(binding, generation, record, `${reason} without a base document`);
+      } catch (error) {
+        // The durable disposition is the only record of why this overlay was retained, so it
+        // carries the validator's own reason rather than the generic target-contract one.
+        await quarantineOrigin(
+          binding,
+          generation,
+          record,
+          `${reason} without a base document: ${errorMessage(error)}`,
+        );
       }
     }
     cursor = page.cursor;
@@ -380,12 +426,17 @@ function validateTargetDoc(
   table: TableDef,
   doc: StoredDoc,
   localFields: Record<string, unknown> | undefined,
+  generation?: bigint | number,
 ): void {
   if (table.document !== undefined) {
     const data: Record<string, unknown> = { ...doc };
     delete data._creationTime;
     delete data._id;
-    validateJson(data, table.document, table.name);
+    try {
+      validateJson(data, table.document, table.name);
+    } catch (error) {
+      throw targetDocError(table.name, doc._id, generation, errorMessage(error), error);
+    }
   }
   if (localFields === undefined) return;
   const validators = new Map(
@@ -394,8 +445,37 @@ function validateTargetDoc(
   for (const [field, value] of Object.entries(localFields)) {
     const validator = validators.get(field);
     if (validator === undefined) {
-      throw new Error(`${table.name}.${field} is not a declared local field`);
+      throw targetDocError(
+        table.name,
+        doc._id,
+        generation,
+        `${table.name}.${field} is not a declared local field`,
+      );
     }
-    validateJson(value, validator, `${table.name}.${field}`);
+    try {
+      validateJson(value, validator, `${table.name}.${field}`);
+    } catch (error) {
+      throw targetDocError(table.name, doc._id, generation, errorMessage(error), error);
+    }
   }
+}
+
+/**
+ * A schema validation failure on a hydrated row names the row and, when one exists, the candidate
+ * generation it came from. The validator alone reports only a field path and an expected type,
+ * which is the same text whether one row is wrong or the whole candidate was hydrated empty.
+ */
+function targetDocError(
+  table: string,
+  id: string,
+  generation: bigint | number | undefined,
+  detail: string,
+  cause?: unknown,
+): Error {
+  const scope =
+    generation === undefined ? "The target schema" : `Candidate migration generation ${generation}`;
+  return new Error(
+    `${scope} rejected ${table} row ${JSON.stringify(id)}: ${detail}. Fix the setup action or migration that writes ${table} so every hydrated row satisfies the target schema; the active generation was preserved.`,
+    cause === undefined ? undefined : { cause },
+  );
 }

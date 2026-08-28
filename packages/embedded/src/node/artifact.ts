@@ -26,6 +26,12 @@ const require = createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url));
 
 /**
+ * Prebuilt addons ship as one optional dependency per Node target rather than inside this package,
+ * so an install downloads a single addon instead of every supported platform's.
+ */
+const platformPackagePrefix = "@estifanos-sh/convex-embedded-";
+
+/**
  * Loads and validates the platform native storage artifact.
  *
  * @internal
@@ -122,7 +128,9 @@ function nativeArtifactCandidates(): string[] {
     throw new Error("CONVEX_EMBEDDED_NATIVE must be an absolute path to a .node artifact");
   }
   const target = nativeTarget();
+  const platform = platformPackageArtifact(target);
   const packageCandidates = [
+    ...(platform ? [platform] : []),
     resolve(here, "native", target, "convex-embedded.node"),
     resolve(here, "..", "native", target, "convex-embedded.node"),
     resolve(here, "../../dist/native", target, "convex-embedded.node"),
@@ -152,6 +160,24 @@ function nativeArtifactCandidates(): string[] {
   ]);
 
   return unique([...(explicit ? [explicit] : []), ...devCandidates, ...packageCandidates]);
+}
+
+/**
+ * Locate the addon installed by this platform's optional dependency.
+ *
+ * A miss is ordinary: package managers skip optional dependencies whose `os`, `cpu`, or `libc`
+ * do not match, and a workspace checkout has none of them installed at all.
+ */
+function platformPackageArtifact(target: string): string | undefined {
+  const name = `${platformPackagePrefix}${target}`;
+  for (const specifier of [`${name}/convex-embedded.node`, name]) {
+    try {
+      return require.resolve(specifier);
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
 }
 
 /** Return the actionable reason a Node target lacks a package-owned native artifact. @internal */
@@ -187,7 +213,7 @@ function hasGlibc(): boolean {
 function nativeArtifactError(candidates: string[], failures: string[]): string {
   const lines = [
     "ConvexEmbeddedClient could not load the native storage artifact.",
-    "Set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run `vp run @estifanos-sh/convex-embedded#build` to package the Node artifact.",
+    `Reinstall so the optional dependency ${platformPackagePrefix}${nativeTarget()} is present, set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`vp run @estifanos-sh/convex-embedded#build\` to package the Node artifact.`,
     "Checked:",
     ...candidates.map((candidate) => `  - ${candidate}`),
   ];

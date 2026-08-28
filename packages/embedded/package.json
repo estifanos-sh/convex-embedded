@@ -35,7 +35,6 @@
     "dist/devtools",
     "dist/expo",
     "dist/internal",
-    "dist/native",
     "dist/local.d.mts",
     "dist/local.mjs",
     "dist/node.d.mts",
@@ -68,8 +67,7 @@
     "README.md",
     "LICENSE",
     "expo-module.config.json",
-    "ConvexEmbeddedNative.podspec",
-    "src"
+    "ConvexEmbeddedNative.podspec"
   ],
   "type": "module",
   "exports": {
@@ -128,13 +126,11 @@
       }
     },
     "./convex.config": {
-      "@convex-dev/component-source": "./src/component/convex.config.ts",
       "types": "./dist/component/convex.config.d.mts",
       "import": "./dist/component/convex.config.js",
       "default": "./dist/component/convex.config.js"
     },
     "./convex.config.js": {
-      "@convex-dev/component-source": "./src/component/convex.config.ts",
       "types": "./dist/component/convex.config.d.mts",
       "import": "./dist/component/convex.config.js",
       "default": "./dist/component/convex.config.js"
@@ -197,6 +193,7 @@
     "test:server": "vp test run --config vite/tests.ts --project server",
     "test:remote": "vp test run --config vite/tests.ts --project remote",
     "test:browser": "node scripts/browser.ts",
+    "test:demo": "node scripts/demo.ts",
     "test:metal": "vp pack && node scripts/wasm.ts && vp test run --config vite/tests.ts --project metal",
     "test:surface": "vp test run --config vite/tests.ts --project surface",
     "bench": "node scripts/bench.ts",
@@ -241,19 +238,24 @@
     "@emnapi/runtime": "catalog:",
     "@napi-rs/cli": "catalog:",
     "@types/node": "catalog:",
+    "@types/ws": "catalog:",
     "@typescript/native-preview": "catalog:",
     "binaryen": "catalog:",
     "convex": "catalog:",
     "expo": "catalog:",
     "expo-crypto": "catalog:",
     "fast-check": "catalog:",
+    "loro-prosemirror": "catalog:",
     "playwright": "catalog:",
+    "prosemirror-model": "catalog:",
+    "prosemirror-state": "catalog:",
     "react-native": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plugin-solid": "catalog:",
     "vite-plus": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "ws": "catalog:"
   },
   "peerDependencies": {
     "convex": "^1.43.0",

@@ -5,10 +5,7 @@
     "packages/embedded/src/browser/embedded.ts",
     "packages/embedded/src/browser/index.ts",
     "packages/embedded/src/component/crdt.ts",
-    "packages/embedded/src/component/crdt/checkpoint.ts",
-    "packages/embedded/src/component/crdt/compaction.ts",
     "packages/embedded/src/component/crdt/field.ts",
-    "packages/embedded/src/component/crdt/payload.ts",
     "packages/embedded/src/component/convex.config.ts",
     "packages/embedded/src/component/_generated/component.ts",
     "packages/embedded/src/component/file.ts",
@@ -44,8 +41,20 @@
     "patterns": ["packages/*", "demos/*", "demos/browser/*"]
   },
   "ignoreExportsUsedInFile": true,
-  "ignoreDependencies": ["@napi-rs/cli", "binaryen", "~convex"],
-  "ignoreDependencyOverrides": [{ "package": "@voidzero-dev/vite-plus" }],
+  "ignoreDependencies": [
+    "@napi-rs/cli",
+    "binaryen",
+    "expo-dev-client",
+    "pkg-pr-new",
+    "react-native-web",
+    "react-native-webview",
+    "~convex"
+  ],
+  "ignoreDependencyOverrides": [
+    {
+      "package": "@voidzero-dev/vite-plus"
+    }
+  ],
   "ignorePatterns": ["vendor/**", "dist/**", "**/_generated/**", "tests/bench/.out/**"],
   "ignoreUnresolvedImports": [
     "**/wasm/index.wasm",
@@ -53,5 +62,36 @@
     "**/browser-embedded.mjs",
     "**/dist/component/schema.mjs",
     "**/tests/bench/.out/**"
-  ]
+  ],
+  "boundaries": {
+    "zones": [
+      {
+        "name": "component-transport",
+        "patterns": [
+          "packages/embedded/src/component/protocol.ts",
+          "packages/embedded/src/component/remote/**"
+        ]
+      },
+      {
+        "name": "component-public",
+        "patterns": [
+          "packages/embedded/src/component/crdt.ts",
+          "packages/embedded/src/component/crdt/**",
+          "packages/embedded/src/component/rev.ts",
+          "packages/embedded/src/component/file.ts",
+          "packages/embedded/src/component/mutation.ts"
+        ]
+      },
+      {
+        "name": "local-map",
+        "patterns": ["packages/embedded/src/component/local.ts"]
+      }
+    ],
+    "rules": [
+      {
+        "from": "local-map",
+        "allow": ["component-public"]
+      }
+    ]
+  }
 }

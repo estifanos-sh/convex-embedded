@@ -60,6 +60,8 @@ type PushResult = {
 type PullArgs = Extract<FunctionArgs<typeof api.embedded.pull>["request"], { kind: "live" }>;
 type PullResult = Extract<FunctionReturnType<typeof api.embedded.pull>, { members: unknown }>;
 const readSettlement = makeFunctionReference<"query">("mutation:settlement");
+/** Every CRDT field on `documents`. The server omits all of them from a row's plain hash. */
+const documentCrdtFields = ["body", "title"];
 
 interface RemoteClientMetadata {
   clientId: string;
@@ -229,24 +231,21 @@ describe("v5 real Convex vertical slice", () => {
       const created = await client.mutation(api.documents.write, {});
       const id = created._id;
 
+      expect(created.title).toBe("Untitled");
+
       const slugged = await client.mutation(api.documents.write, { id, slug: "intent-slug" });
       expect(slugged.slug).toBe("intent-slug");
-      const patched = await client.mutation(api.documents.write, {
+      const patched = await client.mutation(api.documents.write, { id, updatedAt: 123 });
+      expect(patched).toMatchObject({ slug: "intent-slug", updatedAt: 123 });
+      const spliced = await client.mutation(api.documents.write, {
         id,
-        title: "Patched",
-        updatedAt: 123,
+        splices: [{ index: 0, delete: "Untitled".length, insert: "Flushed" }],
       });
-      expect(patched).toMatchObject({ title: "Patched", updatedAt: 123 });
-      const flushed = await client.mutation(api.documents.write, {
-        id,
-        splices: [],
-        title: "Flushed",
-      });
-      expect(flushed.title).toBe("Flushed");
+      expect(spliced.title).toBe("Flushed");
 
-      await expect(
-        client.mutation(api.documents.write, { id, slug: "conflict", title: "conflict" }),
-      ).rejects.toThrow(/slug change must be the only edit/);
+      await expect(client.mutation(api.documents.write, { id, title: "conflict" })).rejects.toThrow(
+        /title is create-only/,
+      );
       await expect(
         client.mutation(api.documents.write, {
           id,
@@ -262,7 +261,7 @@ describe("v5 real Convex vertical slice", () => {
         }),
       ).rejects.toThrow(/separate edits/);
       await expect(client.mutation(api.documents.write, { id })).rejects.toThrow(
-        /An update requires splices, slug, title, or updatedAt/,
+        /An update requires splices, slug, or updatedAt/,
       );
     } finally {
       await client.close();
@@ -637,8 +636,9 @@ describe("v5 real Convex vertical slice", () => {
     });
     await client.mutation(api.migrations.run, {});
 
+    // `title` is a CRDT field now, so the migration normalizes plain columns only and leaves it be.
     expect((await client.query(api.documents.read, { id: document._id }))[0]).toMatchObject({
-      title: `migrated:${prefix}`,
+      title: prefix,
       updatedAt: 123,
     });
     const pulled = await runPull(client, {
@@ -648,7 +648,7 @@ describe("v5 real Convex vertical slice", () => {
     });
     expect(pulled.changes).toContainEqual(
       expect.objectContaining({
-        fields: expect.objectContaining({ title: `migrated:${prefix}`, updatedAt: 123 }),
+        fields: expect.objectContaining({ slug: prefix, updatedAt: 123 }),
         op: "put",
         rowId: document._id,
       }),
@@ -677,9 +677,8 @@ describe("v5 real Convex vertical slice", () => {
     let hostedId: string | undefined;
     try {
       const local = await client.mutation(api.documents.write, {
-        body: "abc",
         slug,
-        title: slug,
+        title: "abc",
         updatedAt: readTime(),
       });
       let deadline = getTimerTime() + 15_000;
@@ -691,20 +690,20 @@ describe("v5 real Convex vertical slice", () => {
       expect(remote).not.toBeNull();
       if (!remote) throw new Error("Native V5 replay did not reach hosted Convex.");
       hostedId = remote._id;
-      expect(remote.title).toBe(slug);
+      expect(remote.title).toBe("abc");
       expect(remote._id).not.toBe(local._id);
       const locallySpliced = await client.mutation(api.documents.write, {
         id: local._id,
         splices: [{ index: 1, delete: 0, insert: "X" }],
       });
-      expect(locallySpliced.body).toBe("aXbc");
+      expect(locallySpliced.title).toBe("aXbc");
       deadline = getTimerTime() + 15_000;
-      while (remote.body !== "aXbc" && getTimerTime() < deadline) {
+      while (remote.title !== "aXbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { slug }))[0];
         if (!remote) throw new Error("Native V5 CRDT target disappeared from hosted Convex.");
       }
-      expect(remote.body, JSON.stringify(events)).toBe("aXbc");
+      expect(remote.title, JSON.stringify(events)).toBe("aXbc");
     } finally {
       stopEvents();
       stop();
@@ -721,9 +720,8 @@ describe("v5 real Convex vertical slice", () => {
     const slug = `v5-hosted-watch-${crypto.randomUUID()}`;
     const hosted = new ConvexHttpClient(remoteUrl);
     const created = await hosted.mutation(api.documents.write, {
-      body: "hosted watch",
       slug,
-      title: slug,
+      title: "hosted watch",
       updatedAt: readTime(),
     });
     const client = new ConvexEmbeddedClient({
@@ -775,9 +773,8 @@ describe("v5 real Convex vertical slice", () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `v5-crdt-rebase-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
-      body: "abc",
       slug,
-      title: slug,
+      title: "abc",
       updatedAt: readTime(),
     });
     const directories = await Promise.all([
@@ -836,22 +833,22 @@ describe("v5 real Convex vertical slice", () => {
       let remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
       while (
         remote &&
-        (!remote.body.includes("A") || !remote.body.includes("B")) &&
+        (!remote.title.includes("A") || !remote.title.includes("B")) &&
         getTimerTime() < deadline
       ) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
       }
-      expect(remote?.body).toHaveLength(5);
-      expect(remote?.body).toContain("A");
-      expect(remote?.body).toContain("B");
-      const hostedBody = remote?.body;
+      expect(remote?.title).toHaveLength(5);
+      expect(remote?.title).toContain("A");
+      expect(remote?.title).toContain("B");
+      const hostedTitle = remote?.title;
       const convergenceDeadline = getTimerTime() + 15_000;
       let converged = await Promise.all(
         clients.map((client) => client.query(api.documents.read, { slug }).then((rows) => rows[0])),
       );
       while (
-        converged.some((row) => row?.body !== hostedBody) &&
+        converged.some((row) => row?.title !== hostedTitle) &&
         getTimerTime() < convergenceDeadline
       ) {
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -862,9 +859,9 @@ describe("v5 real Convex vertical slice", () => {
         );
       }
       expect(
-        converged.map((row) => row?.body),
+        converged.map((row) => row?.title),
         JSON.stringify(events),
-      ).toEqual([hostedBody, hostedBody]);
+      ).toEqual([hostedTitle, hostedTitle]);
     } finally {
       stopEvents.forEach((stop) => stop());
       watches.forEach((stop) => stop());
@@ -880,9 +877,8 @@ describe("v5 real Convex vertical slice", () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `v5-crdt-revision-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
-      body: "seed",
       slug,
-      title: slug,
+      title: "seed",
       updatedAt: readTime(),
     });
     const directory = await mkdtemp(join(tmpdir(), "embedded-v5-crdt-revision-"));
@@ -951,9 +947,11 @@ describe("v5 real Convex vertical slice", () => {
       expect(
         await hosted.query(api.rev.get, { id: created._id, revId: revision.revId }),
       ).toMatchObject({
-        crdt: [{ field: "body", kind: "text" }],
+        // A retained revision keeps the plain after-image plus a manifest per CRDT field; the
+        // materialized CRDT text itself never travels inside `value`.
+        crdt: [{ field: "title", kind: "text" }],
         rowId: created._id,
-        value: { body: "seed saved" },
+        value: { slug },
       });
 
       await client.mutation(api.documents.write, {
@@ -975,7 +973,7 @@ describe("v5 real Convex vertical slice", () => {
       expect(acceptedPushes, JSON.stringify(remoteTicks.slice(-20))).toBeGreaterThanOrEqual(4);
       expect(remoteErrors).toEqual([]);
       expect((await hosted.query(api.documents.read, { id: created._id }))[0]).toMatchObject({
-        body: "seed saved",
+        title: "seed saved",
       });
     } finally {
       stop();
@@ -990,9 +988,8 @@ describe("v5 real Convex vertical slice", () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `v5-crdt-checkpoint-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
-      body: "abc",
       slug,
-      title: slug,
+      title: "abc",
       updatedAt: readTime(),
     });
     const directories = await Promise.all([
@@ -1025,51 +1022,39 @@ describe("v5 real Convex vertical slice", () => {
       });
       deadline = getTimerTime() + 15_000;
       let remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      while (remote?.body !== "aXbc" && getTimerTime() < deadline) {
+      while (remote?.title !== "aXbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
       }
-      expect(remote?.body).toBe("aXbc");
+      expect(remote?.title).toBe("aXbc");
 
       await first.mutation(api.documents.write, {
         id: local._id,
         splices: [{ index: 2, delete: 0, insert: "Y" }],
       });
       deadline = getTimerTime() + 15_000;
-      while (remote?.body !== "aXYbc" && getTimerTime() < deadline) {
+      while (remote?.title !== "aXYbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
       }
-      expect(remote?.body).toBe("aXYbc");
+      expect(remote?.title).toBe("aXYbc");
 
       await first.mutation(api.documents.write, {
         id: local._id,
         splices: [{ index: 3, delete: 0, insert: "Z" }],
       });
       deadline = getTimerTime() + 15_000;
-      while (remote?.body !== "aXYZbc" && getTimerTime() < deadline) {
+      while (remote?.title !== "aXYZbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
       }
-      expect(remote?.body).toBe("aXYZbc");
+      expect(remote?.title).toBe("aXYZbc");
 
       let field = await hosted.query(api.crdt.get, {
         rowId: created._id,
-        field: "body",
+        field: "title",
       });
       expect(field).toMatchObject({ epoch: expect.any(Number) });
-      expect(field?.compaction).toMatchObject({ state: "complete" });
-
-      await hosted.action(api.crdt.compact, { rowId: created._id, field: "body" });
-      field = await hosted.query(api.crdt.get, { rowId: created._id, field: "body" });
-      deadline = getTimerTime() + 15_000;
-      while (field?.compaction?.state === "pending" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        field = await hosted.query(api.crdt.get, {
-          rowId: created._id,
-          field: "body",
-        });
-      }
       expect(field?.compaction).toMatchObject({ state: "complete" });
 
       await first.mutation(api.documents.write, {
@@ -1077,20 +1062,20 @@ describe("v5 real Convex vertical slice", () => {
         splices: [{ index: 4, delete: 0, insert: "W" }],
       });
       deadline = getTimerTime() + 15_000;
-      while (remote?.body !== "aXYZWbc" && getTimerTime() < deadline) {
+      while (remote?.title !== "aXYZWbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
       }
-      expect(remote?.body).toBe("aXYZWbc");
+      expect(remote?.title).toBe("aXYZWbc");
       field = await hosted.query(api.crdt.get, {
         rowId: created._id,
-        field: "body",
+        field: "title",
       });
       if (!field) throw new Error("Hosted CRDT field disappeared after checkpointing.");
       await expect(
         hosted.mutation(api.crdt.remove, {
           rowId: created._id,
-          field: "body",
+          field: "title",
           expectedEpoch: field.epoch,
           numItems: 100,
         }),
@@ -1105,12 +1090,12 @@ describe("v5 real Convex vertical slice", () => {
       stopSecond = secondWatch.onUpdate(() => undefined);
       deadline = getTimerTime() + 15_000;
       let pulled = (await second.query(api.documents.read, { slug }))[0];
-      while (pulled?.body !== "aXYZWbc" && getTimerTime() < deadline) {
+      while (pulled?.title !== "aXYZWbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         pulled = (await second.query(api.documents.read, { slug }))[0];
       }
-      expect(pulled?.body).toBe("aXYZWbc");
-      expect((await hosted.query(api.documents.read, { id: created._id }))[0]?.body).toBe(
+      expect(pulled?.title).toBe("aXYZWbc");
+      expect((await hosted.query(api.documents.read, { id: created._id }))[0]?.title).toBe(
         "aXYZWbc",
       );
       const revision = await first.mutation(api.rev.create, { id: local._id });
@@ -1127,7 +1112,7 @@ describe("v5 real Convex vertical slice", () => {
         });
       }
       expect(hostedRevision?.crdt).toEqual([
-        expect.objectContaining({ field: "body", kind: "text" }),
+        expect.objectContaining({ field: "title", kind: "text" }),
       ]);
       await first.mutation(api.documents.del, { id: local._id });
       removed = true;
@@ -1154,11 +1139,11 @@ describe("v5 real Convex vertical slice", () => {
             paginationOpts: { cursor: null, numItems: 10 },
           })
         ).page,
-      ).toContainEqual(expect.objectContaining({ field: "body", rowId: created._id }));
+      ).toContainEqual(expect.objectContaining({ field: "title", rowId: created._id }));
       await expect(
         hosted.mutation(api.crdt.remove, {
           rowId: created._id,
-          field: "body",
+          field: "title",
           expectedEpoch: field.epoch,
           numItems: 100,
         }),
@@ -1173,7 +1158,7 @@ describe("v5 real Convex vertical slice", () => {
       expect(
         await hosted.mutation(api.crdt.remove, {
           rowId: created._id,
-          field: "body",
+          field: "title",
           expectedEpoch: field.epoch,
           numItems: 100,
         }),
@@ -1193,9 +1178,8 @@ describe("v5 real Convex vertical slice", () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `v5-crdt-manual-checkpoint-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
-      body: "a",
       slug,
-      title: slug,
+      title: "a",
       updatedAt: readTime(),
     });
     const directory = await mkdtemp(join(tmpdir(), "embedded-v5-manual-checkpoint-"));
@@ -1216,38 +1200,28 @@ describe("v5 real Convex vertical slice", () => {
       }
       if (!local) throw new Error("Manual checkpoint client did not pull the document.");
 
-      let body = "a";
+      let text = "a";
       for (let edit = 0; edit < 17; edit += 1) {
         const insert = String.fromCharCode(98 + edit);
         await client.mutation(api.documents.write, {
           id: local._id,
-          splices: [{ index: body.length, delete: 0, insert }],
+          splices: [{ index: text.length, delete: 0, insert }],
         });
-        body += insert;
+        text += insert;
         deadline = getTimerTime() + 15_000;
         let remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-        while (remote?.body !== body && getTimerTime() < deadline) {
+        while (remote?.title !== text && getTimerTime() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 50));
           remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
         }
-        expect(remote?.body).toBe(body);
+        expect(remote?.title).toBe(text);
       }
 
-      let field = await hosted.query(api.crdt.get, {
+      const field = await hosted.query(api.crdt.get, {
         rowId: created._id,
-        field: "body",
+        field: "title",
       });
       expect(field?.epoch).toBeGreaterThanOrEqual(0);
-      expect(field?.compaction).toMatchObject({ state: "complete" });
-
-      await hosted.action(api.crdt.compact, { rowId: created._id, field: "body" });
-      await hosted.action(api.crdt.compact, { rowId: created._id, field: "body" });
-      field = await hosted.query(api.crdt.get, { rowId: created._id, field: "body" });
-      deadline = getTimerTime() + 15_000;
-      while (field?.compaction?.state === "pending" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        field = await hosted.query(api.crdt.get, { rowId: created._id, field: "body" });
-      }
       expect(field?.compaction).toMatchObject({ state: "complete" });
     } finally {
       stop();
@@ -1261,7 +1235,6 @@ describe("v5 real Convex vertical slice", () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `v5-schedule-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
-      body: "abc",
       slug,
       title: slug,
       updatedAt: readTime(),
@@ -1316,7 +1289,6 @@ describe("v5 real Convex vertical slice", () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `v5-schedule-cancel-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
-      body: "abc",
       slug,
       title: slug,
       updatedAt: readTime(),
@@ -1441,9 +1413,8 @@ describe("v5 real Convex vertical slice", () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `v5-crdt-delta-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
-      body: "abc",
       slug,
-      title: slug,
+      title: "abc",
       updatedAt: readTime(),
     });
     const directory = await mkdtemp(join(tmpdir(), "embedded-v5-crdt-delta-"));
@@ -1484,24 +1455,24 @@ describe("v5 real Convex vertical slice", () => {
       });
       deadline = getTimerTime() + 15_000;
       let remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      while (remote?.body !== "aXbc" && getTimerTime() < deadline) {
+      while (remote?.title !== "aXbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
       }
-      expect(remote?.body).toBe("aXbc");
+      expect(remote?.title).toBe("aXbc");
 
-      expect(await crdtSettlement(hosted, "documents", created._id, "body")).toMatchObject({
+      expect(await crdtSettlement(hosted, "documents", created._id, "title")).toMatchObject({
         authoritative: [],
-        crdt: [{ field: "body", rowId: created._id, table: "documents" }],
+        crdt: [{ field: "title", rowId: created._id, table: "documents" }],
       });
 
       const first = await runPull(hosted, request);
       expect(first.members).toContainEqual({ rowId: created._id, table: "documents" });
-      const firstBody = first.crdt.find(
-        (field: any) => field.rowId === created._id && field.field === "body",
+      const firstField = first.crdt.find(
+        (field: any) => field.rowId === created._id && field.field === "title",
       );
-      expect(firstBody?.checkpoint).toBeDefined();
-      if (!firstBody) throw new Error("Initial pull did not carry the CRDT body field.");
+      expect(firstField?.checkpoint).toBeDefined();
+      if (!firstField) throw new Error("Initial pull did not carry the CRDT title field.");
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -1509,19 +1480,19 @@ describe("v5 real Convex vertical slice", () => {
       });
       deadline = getTimerTime() + 15_000;
       remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      while (remote?.body !== "aXYbc" && getTimerTime() < deadline) {
+      while (remote?.title !== "aXYbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
       }
-      expect(remote?.body, JSON.stringify(events)).toBe("aXYbc");
+      expect(remote?.title, JSON.stringify(events)).toBe("aXYbc");
 
       const second = await runPull(hosted, request);
       expect(second.members).toEqual(first.members);
-      const secondBody = second.crdt.find(
-        (field: any) => field.rowId === created._id && field.field === "body",
+      const secondField = second.crdt.find(
+        (field: any) => field.rowId === created._id && field.field === "title",
       );
-      expect(secondBody?.latestCursor).not.toBe(firstBody.latestCursor);
-      expect(secondBody?.checkpoint).toBeDefined();
+      expect(secondField?.latestCursor).not.toBe(firstField.latestCursor);
+      expect(secondField?.checkpoint).toBeDefined();
     } finally {
       stop();
       stopEvents();
@@ -1671,7 +1642,7 @@ describe("v5 real Convex vertical slice", () => {
             kind: "point",
             table: "documents",
             rowId: document._id,
-            plainHash: await hashDocument(document, ["body"]),
+            plainHash: await hashDocument(document, documentCrdtFields),
             crdt: [],
           },
         ],
@@ -1681,7 +1652,6 @@ describe("v5 real Convex vertical slice", () => {
             table: "documents",
             rowId: document._id,
             value: {
-              body: document.body,
               slug: document.slug,
               title: rejectedTitle,
               updatedAt: rejectedAt,
@@ -1717,10 +1687,10 @@ describe("v5 real Convex vertical slice", () => {
     };
     const first = await runPull(client, request);
     expect(first.members).toContainEqual({ rowId: document._id, table: "documents" });
+    // `documents:read` ranges its prefix over `slug`; `title` is a CRDT field and cannot be indexed.
     await client.mutation(api.documents.write, {
       id: document._id,
-      title: `moved-${prefix}`,
-      updatedAt: readTime(),
+      slug: `moved-${prefix}`,
     });
     const second = await runPull(client, request);
     expect(second.members).not.toContainEqual({ rowId: document._id, table: "documents" });
@@ -1735,11 +1705,11 @@ describe("v5 real Convex vertical slice", () => {
     const prefix = `v5-window-${crypto.randomUUID()}`;
     const older = await client.mutation(api.documents.write, {
       title: `${prefix}-b-older`,
-      slug: `${prefix}-older`,
+      slug: `${prefix}-b-older`,
     });
     const newer = await client.mutation(api.documents.write, {
       title: `${prefix}-a-newer`,
-      slug: `${prefix}-newer`,
+      slug: `${prefix}-a-newer`,
     });
     const request = {
       functionName: "documents:read",
@@ -1763,11 +1733,11 @@ describe("v5 real Convex vertical slice", () => {
     const prefix = `v5-window-reentry-${crypto.randomUUID()}`;
     const first = await client.mutation(api.documents.write, {
       title: `${prefix}-b-first`,
-      slug: `${prefix}-first`,
+      slug: `${prefix}-b-first`,
     });
     const second = await client.mutation(api.documents.write, {
       title: `${prefix}-a-second`,
-      slug: `${prefix}-second`,
+      slug: `${prefix}-a-second`,
     });
     const request = {
       functionName: "documents:read",
@@ -1779,7 +1749,7 @@ describe("v5 real Convex vertical slice", () => {
 
     const replacement = await client.mutation(api.documents.write, {
       title: `${prefix}-0-replacement`,
-      slug: `${prefix}-replacement`,
+      slug: `${prefix}-0-replacement`,
     });
     const entered = await runPull(client, request);
     expect(entered.members).toEqual([{ rowId: replacement._id, table: "documents" }]);
@@ -1812,26 +1782,26 @@ describe("v5 real Convex vertical slice", () => {
       (change: any) => change.op === "put" && change.rowId === document._id,
     );
     if (!base) throw new Error("Expected the created document in pull.");
-    const hostedTitle = `hosted-${prefix}`;
+    // `title` is a CRDT field and is omitted from every plain hash, so the witness this test moves
+    // has to be a plain column.
+    const hostedUpdatedAt = readTime() + 1_000;
     await client.mutation(api.documents.write, {
       id: document._id,
-      title: hostedTitle,
-      updatedAt: readTime(),
+      updatedAt: hostedUpdatedAt,
     });
 
     const mutationId = crypto.randomUUID();
-    const localTitle = `local-${prefix}`;
-    const localUpdatedAt = readTime();
+    const localUpdatedAt = hostedUpdatedAt + 1_000;
     const request = await pushArgs({
       mutationId,
       functionName: "documents:write",
-      args: { id: document._id, title: localTitle, updatedAt: localUpdatedAt },
+      args: { id: document._id, updatedAt: localUpdatedAt },
       reads: [
         {
           kind: "point",
           table: "documents",
           rowId: document._id,
-          plainHash: await hashDocument(document),
+          plainHash: await hashDocument(document, documentCrdtFields),
           crdt: [],
         },
       ],
@@ -1841,9 +1811,8 @@ describe("v5 real Convex vertical slice", () => {
           table: "documents",
           rowId: document._id,
           value: {
-            body: document.body,
             slug: document.slug,
-            title: localTitle,
+            title: document.title,
             updatedAt: localUpdatedAt,
           },
         },
@@ -1866,8 +1835,8 @@ describe("v5 real Convex vertical slice", () => {
         })
       ).page,
     ).toHaveLength(1);
-    expect((await client.query(api.documents.read, { id: document._id }))[0]?.title).toBe(
-      hostedTitle,
+    expect((await client.query(api.documents.read, { id: document._id }))[0]?.updatedAt).toBe(
+      hostedUpdatedAt,
     );
     await client.mutation(api.documents.del, { id: document._id });
   });
@@ -1876,22 +1845,21 @@ describe("v5 real Convex vertical slice", () => {
     const client = new ConvexHttpClient(remoteUrl);
     const prefix = `v5-equal-conflict-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, { title: prefix, slug: prefix });
-    const title = `${prefix}-same`;
-    const updatedAt = readTime();
+    const updatedAt = readTime() + 1_000;
     try {
-      await client.mutation(api.documents.write, { id: document._id, title, updatedAt });
+      await client.mutation(api.documents.write, { id: document._id, updatedAt });
       const settlement = await runPush(
         client,
         await pushArgs({
           mutationId: crypto.randomUUID(),
           functionName: "documents:write",
-          args: { id: document._id, title, updatedAt },
+          args: { id: document._id, updatedAt },
           reads: [
             {
               kind: "point",
               table: "documents",
               rowId: document._id,
-              plainHash: await hashDocument(document),
+              plainHash: await hashDocument(document, documentCrdtFields),
               crdt: [],
             },
           ],
@@ -1900,7 +1868,7 @@ describe("v5 real Convex vertical slice", () => {
               content: "value",
               table: "documents",
               rowId: document._id,
-              value: { body: document.body, slug: document.slug, title, updatedAt },
+              value: { slug: document.slug, title: document.title, updatedAt },
             },
           ],
         }),
@@ -1925,26 +1893,22 @@ describe("v5 real Convex vertical slice", () => {
     const client = new ConvexHttpClient(remoteUrl);
     const prefix = `v5-group-${crypto.randomUUID()}`;
     const first = await client.mutation(api.documents.write, {
-      body: "one",
       slug: `${prefix}-one`,
       title: `${prefix}-one`,
       updatedAt: 1,
     });
     const second = await client.mutation(api.documents.write, {
-      body: "two",
       slug: `${prefix}-two`,
       title: `${prefix}-two`,
       updatedAt: 1,
     });
     try {
-      const hostedTitle = `${prefix}-hosted`;
-      await client.mutation(api.documents.write, {
-        id: first._id,
-        title: hostedTitle,
-        updatedAt: 2,
-      });
-      const firstTitle = `${prefix}-local-one`;
-      const secondTitle = `${prefix}-local-two`;
+      // The grouped write moves `slug`: a title-only move would leave both after-images equal to
+      // the server's plain image, because every plain hash omits the CRDT fields.
+      const hostedSlug = `${prefix}-hosted`;
+      await client.mutation(api.documents.write, { id: first._id, slug: hostedSlug });
+      const firstSlug = `${prefix}-local-one`;
+      const secondSlug = `${prefix}-local-two`;
       const updatedAt = 3;
       const mutationId = crypto.randomUUID();
       const settlement = await runPush(
@@ -1955,8 +1919,8 @@ describe("v5 real Convex vertical slice", () => {
           args: {
             first: first._id,
             second: second._id,
-            firstTitle,
-            secondTitle,
+            firstSlug,
+            secondSlug,
             updatedAt,
           },
           reads: [
@@ -1964,14 +1928,14 @@ describe("v5 real Convex vertical slice", () => {
               kind: "point",
               table: "documents",
               rowId: first._id,
-              plainHash: await hashDocument(first, ["body"]),
+              plainHash: await hashDocument(first, documentCrdtFields),
               crdt: [],
             },
             {
               kind: "point",
               table: "documents",
               rowId: second._id,
-              plainHash: await hashDocument(second, ["body"]),
+              plainHash: await hashDocument(second, documentCrdtFields),
               crdt: [],
             },
           ],
@@ -1981,9 +1945,8 @@ describe("v5 real Convex vertical slice", () => {
               table: "documents",
               rowId: first._id,
               value: {
-                body: first.body,
-                slug: first.slug,
-                title: firstTitle,
+                slug: firstSlug,
+                title: first.title,
                 updatedAt,
               },
             },
@@ -1992,9 +1955,8 @@ describe("v5 real Convex vertical slice", () => {
               table: "documents",
               rowId: second._id,
               value: {
-                body: second.body,
-                slug: second.slug,
-                title: secondTitle,
+                slug: secondSlug,
+                title: second.title,
                 updatedAt,
               },
             },
@@ -2009,11 +1971,9 @@ describe("v5 real Convex vertical slice", () => {
           expect.objectContaining({ table: "documents", rowId: second._id }),
         ]),
       );
-      expect((await client.query(api.documents.read, { id: first._id }))[0]?.title).toBe(
-        hostedTitle,
-      );
-      expect((await client.query(api.documents.read, { id: second._id }))[0]?.title).toBe(
-        second.title,
+      expect((await client.query(api.documents.read, { id: first._id }))[0]?.slug).toBe(hostedSlug);
+      expect((await client.query(api.documents.read, { id: second._id }))[0]?.slug).toBe(
+        second.slug,
       );
     } finally {
       await Promise.all([
@@ -2027,36 +1987,29 @@ describe("v5 real Convex vertical slice", () => {
     const client = new ConvexHttpClient(remoteUrl);
     const prefix = `v5-witness-boundary-${crypto.randomUUID()}`;
     const changed = await client.mutation(api.documents.write, {
-      body: "changed",
       slug: `${prefix}-changed`,
       title: `${prefix}-changed`,
       updatedAt: 1,
     });
     const unrelated = await client.mutation(api.documents.write, {
-      body: "private",
       slug: `${prefix}-unrelated`,
       title: `${prefix}-unrelated`,
       updatedAt: 1,
     });
     try {
-      await client.mutation(api.documents.write, {
-        id: unrelated._id,
-        title: `${prefix}-hosted`,
-        updatedAt: 2,
-      });
-      const localTitle = `${prefix}-local`;
+      await client.mutation(api.documents.write, { id: unrelated._id, updatedAt: 2 });
       const settlement = await runPush(
         client,
         await pushArgs({
           mutationId: crypto.randomUUID(),
           functionName: "documents:write",
-          args: { id: changed._id, title: localTitle, updatedAt: 3 },
+          args: { id: changed._id, updatedAt: 3 },
           reads: [
             {
               kind: "point",
               table: "documents",
               rowId: unrelated._id,
-              plainHash: await hashDocument(unrelated, ["body"]),
+              plainHash: await hashDocument(unrelated, documentCrdtFields),
               crdt: [],
             },
           ],
@@ -2066,9 +2019,8 @@ describe("v5 real Convex vertical slice", () => {
               table: "documents",
               rowId: changed._id,
               value: {
-                body: changed.body,
                 slug: changed.slug,
-                title: localTitle,
+                title: changed.title,
                 updatedAt: 3,
               },
             },
@@ -2077,7 +2029,6 @@ describe("v5 real Convex vertical slice", () => {
               table: "documents",
               rowId: unrelated._id,
               value: {
-                body: unrelated.body,
                 slug: unrelated.slug,
                 title: unrelated.title,
                 updatedAt: unrelated.updatedAt,
@@ -2113,17 +2064,13 @@ describe("v5 real Convex vertical slice", () => {
   test("exposes canonical rev facade paging, restore, active protection, and removal", async () => {
     const client = new ConvexHttpClient(remoteUrl);
     const title = `v5-rev-${crypto.randomUUID()}`;
-    const document = await client.mutation(api.documents.write, {
-      body: "one",
-      slug: title,
-      title,
-    });
+    const document = await client.mutation(api.documents.write, { slug: title, title });
     try {
       const first = await client.mutation(api.rev.create, { id: document._id });
+      // `title` is a CRDT field, so the edit between the two revisions is a splice.
       await client.mutation(api.documents.write, {
         id: document._id,
-        title: `${title}-two`,
-        updatedAt: readTime(),
+        splices: [{ index: title.length, delete: 0, insert: "-two" }],
       });
       const second = await client.mutation(api.rev.create, { id: document._id });
 
@@ -2144,9 +2091,12 @@ describe("v5 real Convex vertical slice", () => {
       });
       expect(secondPage).toMatchObject({ isDone: true, page: [{ revId: first.revId }] });
 
+      // A restore's returned document carries the plain after-image; the CRDT text it restores is
+      // observable only by reading the row back.
       expect(
         await client.mutation(api.rev.restore, { id: document._id, revId: first.revId }),
-      ).toMatchObject({ document: { title } });
+      ).toMatchObject({ rev: { revId: first.revId } });
+      expect((await client.query(api.documents.read, { id: document._id }))[0]?.title).toBe(title);
       expect(
         (
           await client.query(api.rev.list, {
@@ -2170,7 +2120,10 @@ describe("v5 real Convex vertical slice", () => {
 
       expect(
         await client.mutation(api.rev.restore, { id: document._id, revId: second.revId }),
-      ).toMatchObject({ document: { title: `${title}-two` } });
+      ).toMatchObject({ rev: { revId: second.revId } });
+      expect((await client.query(api.documents.read, { id: document._id }))[0]?.title).toBe(
+        `${title}-two`,
+      );
       expect(
         await client.mutation(api.rev.remove, {
           id: document._id,
@@ -2204,15 +2157,15 @@ describe("v5 real Convex vertical slice", () => {
       await Promise.all(
         rows.map(async (row: Record<string, unknown> & { _id: string }) => ({
           id: row._id,
-          hash: await hashDocument(row),
+          hash: await hashDocument(row, documentCrdtFields),
         })),
       ),
     );
-    const hostedTitle = `hosted-${prefix}`;
+    // The range members hash omits every CRDT field, so only a plain column can move this window.
+    const hostedUpdatedAt = document.updatedAt + 1_000;
     await client.mutation(api.documents.write, {
       id: document._id,
-      title: hostedTitle,
-      updatedAt: document.updatedAt,
+      updatedAt: hostedUpdatedAt,
     });
 
     const mutationId = crypto.randomUUID();
@@ -2221,7 +2174,7 @@ describe("v5 real Convex vertical slice", () => {
       await pushArgs({
         mutationId,
         functionName: "documents:write",
-        args: { id: document._id, title: `local-${prefix}`, updatedAt: document.updatedAt },
+        args: { id: document._id, updatedAt: hostedUpdatedAt + 1_000 },
         reads: [
           {
             kind: "range",
@@ -2236,8 +2189,8 @@ describe("v5 real Convex vertical slice", () => {
       }),
     );
     expect(settlement.outcome).toBe("conflict");
-    expect((await client.query(api.documents.read, { id: document._id }))[0]?.title).toBe(
-      hostedTitle,
+    expect((await client.query(api.documents.read, { id: document._id }))[0]?.updatedAt).toBe(
+      hostedUpdatedAt,
     );
     await client.mutation(api.documents.del, { id: document._id });
   });

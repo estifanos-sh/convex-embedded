@@ -629,6 +629,14 @@ export interface DocSurface {
     materialize: {
       read(table: string, rowId: string, ops?: CrdtOp[]): Promise<CrdtRevisionSnapshot[]>;
     };
+    /**
+     * Materialize one CRDT field's projection, applying `ops` to a fork so a mutation reads the
+     * value its own staged-but-uncommitted CRDT writes will produce. `undefined` when the field
+     * has neither durable state nor a pending operation.
+     */
+    value: {
+      read(table: string, rowId: string, field: string, ops?: CrdtOp[]): Promise<unknown>;
+    };
   };
   /** One page of documents. */
   page: { read(spec: ReadSpec): Promise<DocPage> };
@@ -978,6 +986,12 @@ export interface RemoteTick {
   /** Permanent pull-application failure detail for diagnostics. */
   pullError?: string;
   /**
+   * Why the first replay retired this tick was retired, as `code: message`. Bounded and live-only:
+   * the durable disposition is still the settlement code, so without this a retirement reaches the
+   * device as a bare `EMBEDDED_REJECTED`.
+   */
+  pushError?: string;
+  /**
    * Retained-result cache keys (Cut 7 §5) whose reconstruction changed this tick with no member or
    * projection row change. The runtime reruns the matching table-invisible watch by key.
    */
@@ -1007,6 +1021,20 @@ export interface RemoteReroot {
   revId: string;
 }
 
+/**
+ * Bounded reason a replay was rejected without a server-described settlement.
+ *
+ * @remarks
+ * Reported, never persisted: `code` is the Convex application error code the hosted failure
+ * carried, and `message` is its text truncated to 512 characters.
+ *
+ * @internal
+ */
+export interface RemoteMutationCause {
+  code?: string;
+  message: string;
+}
+
 /** A terminal hosted replay verdict that committed locally. @internal */
 export type RemoteMutationSettlement =
   | {
@@ -1027,6 +1055,8 @@ export type RemoteMutationSettlement =
       functionName: string;
       outcome: "rejected";
       code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+      /** Present when the rejection came from a thrown hosted error rather than a settlement. */
+      cause?: RemoteMutationCause;
       retainedRevisions: RemoteReroot[];
     };
 

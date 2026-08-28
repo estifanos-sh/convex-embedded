@@ -14,6 +14,7 @@ import {
 import { mergeRemoteTicks, remotePendingIsEmpty, remoteTickHasWork } from "../../src/rev";
 import type { RemoteTick } from "../../src/storage/types";
 import { getTimerTime } from "../../src/time";
+import { withScriptedSocketServer } from "../testkit/socket";
 
 const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
   changedResults: [],
@@ -64,61 +65,32 @@ function transportLimits(overrides: Partial<RemoteTransportLimits> = {}): Remote
   };
 }
 
-class TransportSocket {
-  static readonly OPEN = 1;
-  static instances: TransportSocket[] = [];
-  closed: { code?: number; reason?: string } | undefined;
-  onclose: ((event: { code: number; reason: string; wasClean: boolean }) => void) | null = null;
-  onerror: (() => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onopen: (() => void) | null = null;
-  readyState = 0;
-
-  constructor(_url: string) {
-    TransportSocket.instances.push(this);
-  }
-
-  close(code?: number, reason?: string): void {
-    this.closed = { code, reason };
-    this.readyState = 3;
-  }
-
-  message(data: string): void {
-    this.onmessage?.({ data });
-  }
-
-  open(): void {
-    this.readyState = TransportSocket.OPEN;
-    this.onopen?.();
-  }
-
-  send(_message: string): void {}
-}
-
+/**
+ * A transport plus a signal for the moment it gives up on its connection.
+ *
+ * Over a real socket the server's frames arrive on separate turns, so a burst overflows the inbox
+ * only if nothing reads between arrivals. `disconnected` is the transport's own
+ * `onConnectionChange` edge, which is the one deterministic point at which the burst has landed;
+ * polling `receive` instead consumes the burst it is supposed to overflow.
+ */
 function createTestTransport(limits: RemoteTransportLimits) {
-  return createRemoteTransport(
+  let announce: (() => void) | undefined;
+  const disconnected = new Promise<void>((resolve) => {
+    announce = resolve;
+  });
+  const transport = createRemoteTransport(
     30_000,
     () => undefined,
     () => undefined,
     async () => ({ storageId: "" }),
     () => undefined,
     () => undefined,
-    () => undefined,
+    (connected) => {
+      if (!connected) announce?.();
+    },
     limits,
   );
-}
-
-async function withTransportSocket(run: () => Promise<void>): Promise<void> {
-  const scope = globalThis as { WebSocket?: unknown };
-  const original = scope.WebSocket;
-  TransportSocket.instances = [];
-  scope.WebSocket = TransportSocket;
-  try {
-    await run();
-  } finally {
-    scope.WebSocket = original;
-    TransportSocket.instances = [];
-  }
+  return Object.assign(transport, { disconnected });
 }
 
 describe("transition chunk reassembly", () => {
@@ -184,52 +156,48 @@ describe("transition chunk reassembly", () => {
   });
 });
 
-describe("remote transport input limits", () => {
+describe("remote transport over a real websocket", () => {
   test("closes on an inbox-byte burst before retaining the overflowing message", async () => {
-    await withTransportSocket(async () => {
+    await withScriptedSocketServer(async (server) => {
       const transport = createTestTransport(transportLimits({ inboxBytes: 80, inboxCount: 4 }));
-      const connected = transport.connect({ url: "wss://example.convex.cloud" });
-      const socket = TransportSocket.instances.at(-1)!;
-      socket.open();
-      await connected;
+      await transport.connect({ url: server.url });
+      const connection = await server.connection(0);
       const message = JSON.stringify({ payload: "x".repeat(45), type: "Ping" });
 
-      socket.message(message);
-      socket.message(message);
+      connection.send(message);
+      connection.send(message);
 
+      await transport.disconnected;
       await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
         kind: "closed",
         reason: "websocket transport input limit exceeded",
       });
-      expect(socket.closed).toEqual({ code: 1009, reason: "invalid server message" });
+      expect(await connection.closed()).toEqual({ code: 4009, reason: "invalid server message" });
     });
   });
 
   test("closes on an inbox-count burst and reconnects with empty accounting", async () => {
-    await withTransportSocket(async () => {
+    await withScriptedSocketServer(async (server) => {
       const transport = createTestTransport(transportLimits({ inboxCount: 2 }));
-      const connected = transport.connect({ url: "wss://example.convex.cloud" });
-      const socket = TransportSocket.instances.at(-1)!;
-      socket.open();
-      await connected;
+      await transport.connect({ url: server.url });
+      const connection = await server.connection(0);
 
-      socket.message('{"type":"Ping","n":1}');
-      socket.message('{"type":"Ping","n":2}');
-      socket.message('{"type":"Ping","n":3}');
+      connection.send('{"type":"Ping","n":1}');
+      connection.send('{"type":"Ping","n":2}');
+      connection.send('{"type":"Ping","n":3}');
 
+      await transport.disconnected;
       await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
         kind: "closed",
         reason: "websocket transport input limit exceeded",
       });
-      expect(socket.closed).toEqual({ code: 1009, reason: "invalid server message" });
+      expect(await connection.closed()).toEqual({ code: 4009, reason: "invalid server message" });
 
-      const reconnected = transport.connect({ url: "wss://example.convex.cloud" });
-      const replacement = TransportSocket.instances.at(-1)!;
-      replacement.open();
-      await reconnected;
+      await transport.connect({ url: server.url });
+      const replacement = await server.connection(1);
       const message = '{"type":"Ping","n":4}';
-      replacement.message(message);
-      await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
+      replacement.send(message);
+      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
         kind: "message",
         message,
       });
@@ -238,61 +206,147 @@ describe("remote transport input limits", () => {
   });
 
   test("releases inbox bytes when messages are received", async () => {
-    await withTransportSocket(async () => {
+    await withScriptedSocketServer(async (server) => {
       const limits = transportLimits({ inboxBytes: 80, inboxCount: 4 });
       const transport = createTestTransport(limits);
-      const connected = transport.connect({ url: "wss://example.convex.cloud" });
-      const socket = TransportSocket.instances.at(-1)!;
-      socket.open();
-      await connected;
+      await transport.connect({ url: server.url });
+      const connection = await server.connection(0);
       const message = JSON.stringify({ payload: "x".repeat(45), type: "Ping" });
 
-      socket.message(message);
-      await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
+      connection.send(message);
+      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
         kind: "message",
         message,
       });
-      socket.message(message);
-      await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
+      connection.send(message);
+      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
         kind: "message",
         message,
       });
-      expect(socket.closed).toBeUndefined();
+      expect(connection.closes).toEqual([]);
       await transport.close();
     });
   });
 
   test("drops a partial chunk buffer after overflow before reconnecting", async () => {
-    await withTransportSocket(async () => {
+    await withScriptedSocketServer(async (server) => {
       const limits = transportLimits({ messageBytes: 180, totalParts: 4 });
       const transport = createTestTransport(limits);
-      const connected = transport.connect({ url: "wss://example.convex.cloud" });
-      const socket = TransportSocket.instances.at(-1)!;
-      socket.open();
-      await connected;
+      await transport.connect({ url: server.url });
+      const connection = await server.connection(0);
 
-      socket.message(chunkFrame("a".repeat(70), 0, 4, "old"));
-      socket.message(chunkFrame("b".repeat(70), 1, 4, "old"));
-      socket.message(chunkFrame("c".repeat(70), 2, 4, "old"));
+      connection.send(chunkFrame("a".repeat(70), 0, 4, "old"));
+      connection.send(chunkFrame("b".repeat(70), 1, 4, "old"));
+      connection.send(chunkFrame("c".repeat(70), 2, 4, "old"));
 
+      await transport.disconnected;
       await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
         kind: "closed",
         reason: "websocket transport input limit exceeded",
       });
-      expect(socket.closed).toEqual({ code: 1009, reason: "invalid server message" });
+      expect(await connection.closed()).toEqual({ code: 4009, reason: "invalid server message" });
 
-      const reconnected = transport.connect({ url: "wss://example.convex.cloud" });
-      const replacement = TransportSocket.instances.at(-1)!;
-      replacement.open();
-      await reconnected;
+      await transport.connect({ url: server.url });
+      const replacement = await server.connection(1);
       const message = '{"type":"Transition","modifications":[]}';
-      replacement.message(message);
-      await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
+      replacement.send(message);
+      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
         kind: "message",
         message,
       });
       await transport.close();
     });
+  });
+
+  // Every close the transport issues goes through `WebSocket.close`, which throws
+  // `InvalidAccessError` for the reserved range. A fake that accepted any number certified 1009 as
+  // correct three times over, so the code the transport actually chooses is asserted here against
+  // the socket that enforces the rule.
+  test("closes with a code and reason the real socket accepts", async () => {
+    await withScriptedSocketServer(async (server) => {
+      const transport = createTestTransport(transportLimits({ inboxCount: 1 }));
+      await transport.connect({ url: server.url });
+      const connection = await server.connection(0);
+
+      connection.send('{"type":"Ping","n":1}');
+      connection.send('{"type":"Ping","n":2}');
+      await transport.disconnected;
+
+      const close = await connection.closed();
+      expect(close.code).toBeGreaterThanOrEqual(3_000);
+      expect(close.code).toBeLessThanOrEqual(4_999);
+      expect(new TextEncoder().encode(close.reason).byteLength).toBeLessThanOrEqual(123);
+    });
+  });
+
+  test("puts what it sends on the wire", async () => {
+    await withScriptedSocketServer(async (server) => {
+      const transport = createTestTransport(transportLimits());
+      await transport.connect({ url: server.url });
+      const connection = await server.connection(0);
+
+      await transport.send({ message: '{"type":"Connect"}' });
+
+      expect(await connection.waitForReceived(1)).toEqual(['{"type":"Connect"}']);
+      await transport.close();
+    });
+  });
+
+  test("refuses to send once the connection is gone", async () => {
+    await withScriptedSocketServer(async (server) => {
+      const transport = createTestTransport(transportLimits());
+      await transport.connect({ url: server.url });
+      const connection = await server.connection(0);
+
+      connection.terminate(4_100, "deployment restarted");
+      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
+        kind: "closed",
+        reason: "deployment restarted",
+      });
+
+      await expect(transport.send({ message: '{"type":"Ping"}' })).rejects.toThrow(
+        /websocket is not connected/,
+      );
+    });
+  });
+
+  // The fake never fired `onclose` at all, so a server-initiated drop and the reconnect after it
+  // were both unreachable from this file.
+  test("recovers a working connection after the server drops it", async () => {
+    await withScriptedSocketServer(async (server) => {
+      const transport = createTestTransport(transportLimits());
+      await transport.connect({ url: server.url });
+      (await server.connection(0)).terminate(4_100, "deployment restarted");
+      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
+        kind: "closed",
+        reason: "deployment restarted",
+      });
+
+      await transport.connect({ url: server.url });
+      const replacement = await server.connection(1);
+      await transport.send({ message: '{"type":"Connect"}' });
+      expect(await replacement.waitForReceived(1)).toEqual(['{"type":"Connect"}']);
+
+      replacement.send('{"type":"Transition","modifications":[]}');
+      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
+        kind: "message",
+        message: '{"type":"Transition","modifications":[]}',
+      });
+      await transport.close();
+    });
+  });
+
+  test("reports a connect failure rather than hanging when nothing is listening", async () => {
+    const server = await (async () => {
+      let captured = "";
+      await withScriptedSocketServer(async (running) => {
+        captured = running.url;
+      });
+      return captured;
+    })();
+
+    const transport = createTestTransport(transportLimits());
+    await expect(transport.connect({ url: server })).rejects.toThrow();
   });
 });
 

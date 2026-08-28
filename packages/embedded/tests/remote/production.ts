@@ -40,7 +40,7 @@ type PullResult = Extract<FunctionReturnType<typeof api.embedded.pull>, { member
 interface Document {
   _creationTime: number;
   _id: string;
-  body: string;
+  body: Record<string, unknown>;
   slug: string;
   title: string;
   updatedAt: number;
@@ -169,18 +169,19 @@ describe("v5 production pull contract", () => {
       await new Promise((resolve) => setTimeout(resolve, 750));
       expect(updates).toBe(updatesBeforeUnrelatedWrite);
 
-      const title = `${prefix}-hosted`;
+      // `title` is a CRDT field and create-only on an existing row, so the hosted edit that must
+      // reach this retained query is a plain-column patch.
+      const hostedUpdatedAt = readTime() + 1_000;
       await hosted.mutation(api.documents.write, {
         id: document._id,
-        title,
-        updatedAt: readTime(),
+        updatedAt: hostedUpdatedAt,
       });
 
-      while (local?.title !== title && getTimerTime() < deadline) {
+      while (local?.updatedAt !== hostedUpdatedAt && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         local = (await embedded.query(api.documents.read, { slug: prefix }))[0];
       }
-      expect(local?.title).toBe(title);
+      expect(local?.updatedAt).toBe(hostedUpdatedAt);
       expect(updates).toBeGreaterThan(updatesBeforeUnrelatedWrite);
     } finally {
       stop();
@@ -195,9 +196,8 @@ describe("v5 production pull contract", () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const prefix = `production-crdt-${crypto.randomUUID()}`;
     const document = await hosted.mutation(api.documents.write, {
-      body: "abc",
       slug: prefix,
-      title: prefix,
+      title: "abc",
     });
     const directory = await mkdtemp(join(tmpdir(), "embedded-production-crdt-"));
     const embedded = new ConvexEmbeddedClient({
@@ -222,23 +222,23 @@ describe("v5 production pull contract", () => {
       });
       deadline = getTimerTime() + 15_000;
       let remote = (await hosted.query(api.documents.read, { id: document._id }))[0];
-      while (remote?.body !== "aXbc" && getTimerTime() < deadline) {
+      while (remote?.title !== "aXbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: document._id }))[0];
       }
-      expect(remote?.body).toBe("aXbc");
+      expect(remote?.title).toBe("aXbc");
 
       const first = await pull(hosted, {
         functionName: "documents:read",
         args: { prefix },
         runtime,
       });
-      const firstBody = first.crdt.find(
-        (field: any) => field.field === "body" && field.rowId === document._id,
+      const firstField = first.crdt.find(
+        (field: any) => field.field === "title" && field.rowId === document._id,
       );
-      expect(firstBody?.payload).toBeUndefined();
-      expect(firstBody?.checkpoint).toBeDefined();
-      if (!firstBody) throw new Error("Initial pull did not contain the CRDT field.");
+      expect(firstField?.payload).toBeUndefined();
+      expect(firstField?.checkpoint).toBeDefined();
+      if (!firstField) throw new Error("Initial pull did not contain the CRDT field.");
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -246,51 +246,28 @@ describe("v5 production pull contract", () => {
       });
       deadline = getTimerTime() + 15_000;
       remote = (await hosted.query(api.documents.read, { id: document._id }))[0];
-      while (remote?.body !== "aXYbc" && getTimerTime() < deadline) {
+      while (remote?.title !== "aXYbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: document._id }))[0];
       }
-      expect(remote?.body).toBe("aXYbc");
+      expect(remote?.title).toBe("aXYbc");
 
       const beforeRequest = await pull(hosted, {
         functionName: "documents:read",
         args: { prefix },
         runtime,
       });
-      const beforeRequestBody = beforeRequest.crdt.find(
-        (field: any) => field.field === "body" && field.rowId === document._id,
+      const beforeRequestField = beforeRequest.crdt.find(
+        (field: any) => field.field === "title" && field.rowId === document._id,
       );
-      expect(beforeRequestBody?.checkpoint?.hash).toBe(firstBody.checkpoint?.hash);
-      expect(beforeRequestBody?.latestCursor).not.toBe(firstBody.latestCursor);
+      expect(beforeRequestField?.checkpoint?.hash).toBe(firstField.checkpoint?.hash);
+      expect(beforeRequestField?.latestCursor).not.toBe(firstField.latestCursor);
 
-      await hosted.action(api.crdt.compact, {
+      const compactedField = await hosted.query(api.crdt.get, {
         rowId: document._id,
-        field: "body",
+        field: "title",
       });
-
-      deadline = getTimerTime() + 15_000;
-      let compactedField = await hosted.query(api.crdt.get, {
-        rowId: document._id,
-        field: "body",
-      });
-      while (compactedField?.compaction?.state === "pending" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        compactedField = await hosted.query(api.crdt.get, {
-          rowId: document._id,
-          field: "body",
-        });
-      }
       expect(compactedField?.compaction).toMatchObject({ state: "complete" });
-
-      const checkpointed = await pull(hosted, {
-        functionName: "documents:read",
-        args: { prefix },
-        runtime,
-      });
-      const checkpointedBody = checkpointed.crdt.find(
-        (field: any) => field.field === "body" && field.rowId === document._id,
-      );
-      expect(checkpointedBody?.checkpoint?.throughCursor).toBe(beforeRequestBody?.latestCursor);
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -298,22 +275,24 @@ describe("v5 production pull contract", () => {
       });
       deadline = getTimerTime() + 15_000;
       remote = (await hosted.query(api.documents.read, { id: document._id }))[0];
-      while (remote?.body !== "aXYZbc" && getTimerTime() < deadline) {
+      while (remote?.title !== "aXYZbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { id: document._id }))[0];
       }
-      expect(remote?.body).toBe("aXYZbc");
+      expect(remote?.title).toBe("aXYZbc");
 
       const afterCheckpoint = await pull(hosted, {
         functionName: "documents:read",
         args: { prefix },
         runtime,
       });
-      const afterCheckpointBody = afterCheckpoint.crdt.find(
-        (field: any) => field.field === "body" && field.rowId === document._id,
+      const afterCheckpointField = afterCheckpoint.crdt.find(
+        (field: any) => field.field === "title" && field.rowId === document._id,
       );
-      expect(afterCheckpointBody?.checkpoint?.throughCursor).toBe(beforeRequestBody?.latestCursor);
-      expect(afterCheckpointBody?.latestCursor).not.toBe(beforeRequestBody?.latestCursor);
+      expect(afterCheckpointField?.checkpoint?.throughCursor).toBe(
+        beforeRequestField?.latestCursor,
+      );
+      expect(afterCheckpointField?.latestCursor).not.toBe(beforeRequestField?.latestCursor);
     } finally {
       stop();
       await embedded.close();
@@ -325,11 +304,10 @@ describe("v5 production pull contract", () => {
   test("pulls a checkpoint larger than one Convex value into a fresh client", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const prefix = `production-large-${crypto.randomUUID()}`;
-    const body = largeBody(350_000);
+    const text = largeText(350_000);
     const document = await hosted.mutation(api.documents.write, {
-      body,
       slug: prefix,
-      title: prefix,
+      title: text,
     });
     const directories = await Promise.all([
       mkdtemp(join(tmpdir(), "embedded-production-large-a-")),
@@ -351,18 +329,18 @@ describe("v5 production pull contract", () => {
         "large checkpoint source pull",
       );
       if (!local) throw new Error("Large checkpoint source document disappeared.");
-      const expectedBody = `${body.slice(0, 1)}X${body.slice(1)}`;
+      const expectedText = `${text.slice(0, 1)}X${text.slice(1)}`;
       await first.mutation(api.documents.write, {
         id: local._id,
         splices: [{ delete: 0, index: 1, insert: "X" }],
       });
       await waitUntil(
         () => hosted.query(api.documents.read, { id: document._id }),
-        (value) => value[0]?.body === expectedBody,
+        (value) => value[0]?.title === expectedText,
         "large checkpoint hosted replay",
       );
       const field = await waitUntil(
-        () => hosted.query(api.crdt.get, { rowId: document._id, field: "body" }),
+        () => hosted.query(api.crdt.get, { rowId: document._id, field: "title" }),
         (value) =>
           value?.compaction?.state === "complete" && value.compaction.bytes > BLOB_CHUNK_BYTES,
         "multi-chunk checkpoint",
@@ -381,11 +359,11 @@ describe("v5 production pull contract", () => {
       stopSecond = second.watchQuery(api.documents.read, { prefix }).onUpdate(() => undefined);
       const [fresh] = await waitUntil(
         () => second!.query(api.documents.read, { slug: prefix }),
-        (value) => value[0]?.body === expectedBody,
+        (value) => value[0]?.title === expectedText,
         "multi-chunk checkpoint pull",
       );
       if (!fresh) throw new Error("Fresh client did not retain the large checkpoint document.");
-      expect(fresh.body).toBe(expectedBody);
+      expect(fresh.title).toBe(expectedText);
     } finally {
       stopSecond?.();
       await second?.close();
@@ -539,14 +517,15 @@ async function stableCount(read: () => number, quietMs = 250, timeoutMs = 2_000)
   throw new Error("Timed out waiting for the retained-query callback baseline.");
 }
 
-function largeBody(bytes: number): string {
-  const body = new Uint8Array(bytes);
+/** Seed text for the CRDT text field, large enough that its checkpoint spans several blob chunks. */
+function largeText(bytes: number): string {
+  const text = new Uint8Array(bytes);
   let state = 0x9e3779b9;
-  for (let index = 0; index < body.length; index += 1) {
+  for (let index = 0; index < text.length; index += 1) {
     state ^= state << 13;
     state ^= state >>> 17;
     state ^= state << 5;
-    body[index] = 32 + ((state >>> 0) % 95);
+    text[index] = 32 + ((state >>> 0) % 95);
   }
-  return new TextDecoder().decode(body);
+  return new TextDecoder().decode(text);
 }

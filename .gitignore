@@ -44,3 +44,6 @@ rustc-ice-*.txt
 crates/storage/tests/fixtures/**/store.sqlite3-wal
 crates/storage/tests/fixtures/**/store.sqlite3-shm
 crates/storage/tests/fixtures/**/store.sqlite3.owner
+
+# Agent worktrees: linked clones of this repo, multi-GB, never part of a commit.
+.claude/worktrees/

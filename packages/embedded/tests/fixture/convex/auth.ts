@@ -34,7 +34,7 @@ export const deniedMutation = replicated.mutation({
       throw new ConvexError({ code: "UNAUTHENTICATED" });
     }
     await ctx.db.insert("documents", {
-      body: "",
+      body: {},
       slug: args.slug,
       title: args.slug,
       updatedAt: readTime(),

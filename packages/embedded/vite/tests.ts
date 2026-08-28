@@ -4,6 +4,8 @@ import { browserRuntimeLog } from "../tests/browser/harness/log.js";
 import { benchProject } from "./bench.js";
 import { browserProject } from "./browser.js";
 import { causalProject } from "./causal.js";
+import { compactionProject } from "./compaction.js";
+import { demoProject } from "./demo.js";
 import { metalProject } from "./metal.js";
 import { remoteProject } from "./remote.js";
 import { runtimeProject } from "./runtime.js";
@@ -19,12 +21,14 @@ export default defineConfig({
     projects: [
       benchProject,
       causalProject,
+      compactionProject,
       unitProject,
       runtimeProject,
       storageProject,
       serverProject,
       remoteProject,
       metalProject,
+      demoProject,
       surfaceProject,
       browserProject,
       webkitProject,

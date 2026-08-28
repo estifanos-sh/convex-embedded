@@ -50,6 +50,67 @@ impl RemoteMutationOutcome {
     }
 }
 
+/// Longest cause message that may leave the driver. A hosted application error is untrusted text
+/// of unbounded length; a device diagnostic must stay small enough to carry on every tick.
+const CAUSE_MESSAGE_MAX: usize = 512;
+
+/// Why one replay was retired, when the failure never produced an `embedded:push` settlement.
+///
+/// This is a bounded, live-only diagnostic. It is deliberately not persisted and never enters the
+/// settlement wire shape, which stays closed to `code` alone (see `push::decode_push_failure`) —
+/// the durable disposition remains `EMBEDDED_REJECTED`. Without it a thrown hosted error is
+/// indistinguishable from every other rejection once it reaches the device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteMutationCause {
+    code: Option<String>,
+    message: String,
+}
+
+impl RemoteMutationCause {
+    pub(crate) fn new(code: Option<&str>, message: &str) -> Self {
+        Self {
+            code: code.map(str::to_owned),
+            message: truncate_cause_message(message),
+        }
+    }
+
+    #[must_use]
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Move the bounded value across an FFI boundary without making it constructible there.
+    #[must_use]
+    pub fn into_parts(self) -> (Option<String>, String) {
+        (self.code, self.message)
+    }
+
+    /// The single-line form carried on [`RemoteTick::push_error`].
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match &self.code {
+            Some(code) => format!("{code}: {}", self.message),
+            None => self.message.clone(),
+        }
+    }
+}
+
+fn truncate_cause_message(message: &str) -> String {
+    if message.len() <= CAUSE_MESSAGE_MAX {
+        return message.to_owned();
+    }
+    let mut end = CAUSE_MESSAGE_MAX;
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &message[..end])
+}
+
 /// One terminal mutation settlement produced after its local durable transaction commits.
 ///
 /// Its fields remain private so an application-facing transport cannot pair an arbitrary code
@@ -60,6 +121,7 @@ pub struct RemoteMutationSettlement {
     mutation_id: String,
     function: String,
     outcome: RemoteMutationOutcome,
+    cause: Option<RemoteMutationCause>,
     retained_revisions: Vec<storage::RetainedRevision>,
 }
 
@@ -84,6 +146,12 @@ impl RemoteMutationSettlement {
         &self.retained_revisions
     }
 
+    /// Bounded diagnostic for a rejection the server never described in a settlement.
+    #[must_use]
+    pub fn cause(&self) -> Option<&RemoteMutationCause> {
+        self.cause.as_ref()
+    }
+
     /// Move the closed value across an FFI boundary without making it constructible there.
     #[must_use]
     pub fn into_parts(
@@ -92,12 +160,14 @@ impl RemoteMutationSettlement {
         String,
         String,
         RemoteMutationOutcome,
+        Option<RemoteMutationCause>,
         Vec<storage::RetainedRevision>,
     ) {
         (
             self.mutation_id,
             self.function,
             self.outcome,
+            self.cause,
             self.retained_revisions,
         )
     }
@@ -110,6 +180,7 @@ pub(crate) struct RemoteMutationSettlementProducer {
     mutation_id: String,
     function: String,
     outcome: RemoteMutationOutcome,
+    cause: Option<RemoteMutationCause>,
 }
 
 impl RemoteMutationSettlementProducer {
@@ -128,7 +199,14 @@ impl RemoteMutationSettlementProducer {
             mutation_id: mutation_id.to_owned(),
             function: function.to_owned(),
             outcome,
+            cause: None,
         })
+    }
+
+    #[must_use]
+    pub(crate) fn cause(mut self, cause: Option<RemoteMutationCause>) -> Self {
+        self.cause = cause;
+        self
     }
 
     #[must_use]
@@ -140,6 +218,7 @@ impl RemoteMutationSettlementProducer {
             mutation_id: self.mutation_id,
             function: self.function,
             outcome: self.outcome,
+            cause: self.cause,
             retained_revisions,
         }
     }
@@ -182,6 +261,10 @@ pub struct RemoteTick {
     pub pull_diagnostics: usize,
     /// First permanent pull-application failure observed in this merged tick.
     pub pull_error: Option<String>,
+    /// First retired-replay cause observed in this merged tick, as `code: message`. Counted by
+    /// `push_failed`; this is the bounded reason that count exists, so a retirement is not reported
+    /// to the device as a bare `EMBEDDED_REJECTED`.
+    pub push_error: Option<String>,
     /// Retained-result cache keys whose entry this tick durably rewrote (Cut 7 §5). These watches
     /// are table-invisible by construction — a scalar/aggregate/transformed result changed server-side
     /// with no member/projection row — so the runtime reruns them by key, bypassing table invalidation.
@@ -246,6 +329,9 @@ impl RemoteTick {
         self.pull_diagnostics += other.pull_diagnostics;
         if self.pull_error.is_none() {
             self.pull_error = other.pull_error;
+        }
+        if self.push_error.is_none() {
+            self.push_error = other.push_error;
         }
         if other.pending.is_some() {
             self.pending = other.pending;

@@ -53,8 +53,6 @@ pub mod dag;
 pub mod encoding;
 pub(crate) mod fork;
 pub mod id;
-#[cfg(feature = "jsonpath")]
-pub mod jsonpath;
 pub mod kv_store;
 pub mod loro;
 pub mod op;
@@ -95,8 +93,6 @@ pub use loro_common::{
     LoroResult, LoroTreeError, PeerID, TreeID, ID,
 };
 pub use loro_common::{LoroBinaryValue, LoroListValue, LoroMapValue, LoroStringValue};
-#[cfg(feature = "wasm")]
-pub use value::wasm;
 pub use value::{ApplyDiff, LoroValue, ToJson};
 pub use version::VersionVector;
 

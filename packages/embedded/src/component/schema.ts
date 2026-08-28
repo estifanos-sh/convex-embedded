@@ -20,7 +20,15 @@ const runtimeValidator = v.object({
 const storedRuntimeValidator = runtimeValidator;
 const clientFields = {
   clientId: v.string(),
+  /** The device store's own CRDT peer: one stable author for every scalar field effect. */
   peerId: v.optional(v.string()),
+  /**
+   * Additional peers this client owns. An application-owned `LoroDoc` is an independent Loro
+   * session with its own peer, so one client legitimately authors under one peer per live
+   * structural document. The set is bounded and oldest-first, and every effect must name a peer
+   * inside it, so a client still cannot mint operations under an arbitrary peer.
+   */
+  peerIds: v.optional(v.array(v.string())),
   schemaHash: v.string(),
   moduleGraphHash: v.string(),
   lastSeenAt: v.number(),

@@ -76,6 +76,7 @@ export function mergeRemoteTicks(first: RemoteTick, last: RemoteTick): RemoteTic
     pullChangesApplied: first.pullChangesApplied + last.pullChangesApplied,
     pullDiagnostics: first.pullDiagnostics + last.pullDiagnostics,
     pullError: first.pullError ?? last.pullError,
+    pushError: first.pushError ?? last.pushError,
     pullSnapshots: first.pullSnapshots + last.pullSnapshots,
     pushAccepted: first.pushAccepted + last.pushAccepted,
     pushAttempted: first.pushAttempted + last.pushAttempted,

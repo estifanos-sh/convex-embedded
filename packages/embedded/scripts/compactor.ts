@@ -7,7 +7,7 @@ import { cargoTargetDir, skipWasmOpt } from "../../../config/build.ts";
 const repo = resolve(import.meta.dirname, "../../..");
 const target = cargoTargetDir();
 const output = resolve(target, "wasm32-unknown-unknown/release-compactor/loro_compactor.wasm");
-const artifacts = ["compact", "scalar", "verify", "loro"] as const;
+const artifacts = ["scalar", "verify", "loro"] as const;
 const destination = (artifact: (typeof artifacts)[number]) =>
   resolve(import.meta.dirname, `../src/component/crdt/${artifact}.wasm`);
 const cargo = execFileSync("rustup", ["which", "cargo"], { cwd: repo, encoding: "utf8" }).trim();
@@ -111,7 +111,6 @@ const expected: Record<
     }[];
   }
 > = {
-  compact: { exports: [...common, "update_import", "snapshot_export"], imports: [] },
   scalar: {
     exports: [
       ...common,
@@ -120,11 +119,12 @@ const expected: Record<
       "verify_base_import",
       "intent_verify",
       "materialize_json",
+      "snapshot_export",
     ],
     imports: [{ module: "env", name: "random_get", kind: "function" }],
   },
   verify: {
-    exports: [...common, "verify_reset", "verify_base_import", "intent_verify"],
+    exports: [...common, "verify_reset", "verify_base_import", "intent_verify", "snapshot_export"],
     imports: [],
   },
   loro: {
@@ -174,15 +174,15 @@ for (const artifact of artifacts) {
     throw new Error(`${artifact}.wasm import audit failed: ${JSON.stringify(imports)}`);
   }
 }
-const compactModule = new WebAssembly.Module(readFileSync(destination("compact")));
-const compact = new WebAssembly.Instance(compactModule).exports as {
+const verifyModule = new WebAssembly.Module(readFileSync(destination("verify")));
+const verify = new WebAssembly.Instance(verifyModule).exports as {
   snapshot_export(maxLen: number): number;
   output_len(): number;
   error_len(): number;
 };
-if (compact.snapshot_export(0) !== -1 || compact.output_len() !== 0 || compact.error_len() === 0) {
+if (verify.snapshot_export(0) !== -1 || verify.output_len() !== 0 || verify.error_len() === 0) {
   throw new Error("Loro compactor WASM ABI smoke test did not reject an oversized export.");
 }
-if (compact.snapshot_export(1_024) !== 0 || compact.output_len() === 0) {
+if (verify.snapshot_export(1_024) !== 0 || verify.output_len() === 0) {
   throw new Error("Loro compactor WASM ABI smoke test failed to export an empty checkpoint.");
 }

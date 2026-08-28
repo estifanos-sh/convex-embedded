@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::{
-    ConvexArgs, RemoteError, RemotePending, RemoteResult, RemoteTick, codec,
+    ConvexArgs, RemoteError, RemoteMutationCause, RemotePending, RemoteResult, RemoteTick, codec,
     config::{EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, RemoteAuth, RemoteConfig, RemoteFunction},
     protocol, pull, push,
     store::{RemoteClock, RemoteStore, RemoteStoreFuture},
@@ -163,6 +163,10 @@ pub struct RemoteDriver<
     remote_write_order: VecDeque<String>,
     remote_write_paused: bool,
     remote_write_pending: BTreeMap<String, PendingRemoteWrite>,
+    /// Subscriptions whose page already spent its one drop-and-reprocess recovery from a
+    /// page-commit disclosure violation. A second violation on the same page is the failure state,
+    /// not another retry.
+    desync_reprocessing: BTreeSet<String>,
     replay_inflight_discarding: bool,
     replay_inflight_invalidated: bool,
     replay_waiting_for_remote_write: bool,
@@ -369,6 +373,7 @@ where
             remote_write_order: VecDeque::new(),
             remote_write_paused: false,
             remote_write_pending: BTreeMap::new(),
+            desync_reprocessing: BTreeSet::new(),
             replay_inflight_discarding: false,
             replay_inflight_invalidated: false,
             replay_waiting_for_remote_write: false,
@@ -815,7 +820,7 @@ where
                     Err(error) => return Err(error),
                 },
                 ActorEvent::RemoteWrite(applied) => {
-                    let written = self.complete_remote_write(applied)?;
+                    let written = self.complete_remote_write(applied).await?;
                     let tick = if deferred_commands.is_empty() {
                         self.complete_actor_turn(written).await?
                     } else {
@@ -1069,7 +1074,7 @@ where
                     tick.merge(self.queue_changed_subscription_results().await?);
                 }
                 ActorEvent::RemoteWrite(applied) => {
-                    tick.merge(self.complete_remote_write(applied)?);
+                    tick.merge(self.complete_remote_write(applied).await?);
                     tick.merge(self.queue_changed_subscription_results().await?);
                     tick.sent += self.flush_outbound().await?;
                 }
@@ -1084,7 +1089,7 @@ where
         let mut tick = RemoteTick::default();
         while let Some(active) = self.remote_write_active.as_mut() {
             let applied = active.future.as_mut().await;
-            tick.merge(self.complete_remote_write(applied)?);
+            tick.merge(self.complete_remote_write(applied).await?);
             tick.merge(self.queue_changed_subscription_results().await?);
             tick.sent += self.flush_outbound().await?;
         }
@@ -1175,7 +1180,11 @@ where
         // the same durable envelope. Settle it locally as a closed rejection, retaining its
         // after-image for recovery. Transport failures never reach this branch: they leave the
         // receiver pending and are retried by the normal actor reconnect path.
-        tick.merge(self.retire_remote_push(envelope, RemoteTick::default())?);
+        tick.merge(self.retire_remote_push(
+            envelope,
+            push_function_error_cause(result),
+            RemoteTick::default(),
+        )?);
         if !acknowledgements.is_empty() {
             // This failed invocation may not have run the component at all, so its carried receipt
             // acknowledgements remain durable for retry.
@@ -2101,7 +2110,14 @@ where
             let key = (envelope.mutation_id.clone(), envelope.commit_seq);
             if self.replay_rebase_retried.as_ref() == Some(&key) {
                 self.replay_rebase_retried = None;
-                let retired = self.retire_remote_push(envelope, result_tick)?;
+                let retired = self.retire_remote_push(
+                    envelope,
+                    Some(RemoteMutationCause::new(
+                        None,
+                        "Replay was rebased twice against a CRDT witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
+                    )),
+                    result_tick,
+                )?;
                 tick.merge(retired);
                 return Ok((tick, PushOutcome::Rejected));
             }
@@ -2242,12 +2258,18 @@ where
     }
 
     /// Retire one durable replay whose target function produced a terminal Convex application
-    /// error instead of the Embedded settlement envelope. The error text is intentionally not
-    /// persisted: application text is untrusted, while `EMBEDDED_REJECTED` is the closed public
-    /// disposition. The durable after-image is retained as a revision so app code can recover it.
+    /// error instead of the Embedded settlement envelope. The durable after-image is retained as a
+    /// revision so app code can recover it.
+    ///
+    /// `cause` is reported, never persisted: the durable disposition stays the closed
+    /// `EMBEDDED_REJECTED` code and untrusted application text never enters the settlement wire
+    /// shape, which stays closed to `code` alone. It rides only on this tick, bounded by
+    /// [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot distinguish the several
+    /// conditions that reach here.
     fn retire_remote_push(
         &mut self,
         envelope: &PushEnvelope,
+        cause: Option<RemoteMutationCause>,
         result_tick: RemoteTick,
     ) -> RemoteResult<RemoteTick> {
         let queued = self.read_queued_envelope()?.ok_or_else(|| {
@@ -2258,12 +2280,14 @@ where
                 "remote push retirement is not at the durable queue front".to_owned(),
             ));
         }
+        let described = cause.as_ref().map(RemoteMutationCause::describe);
         let producer = RemoteMutationSettlementProducer::new(
             &envelope.mutation_id,
             &envelope.function,
             storage::PushVerdict::Rejected(storage::RejectionCode::Rejected),
         )
-        .expect("a rejected replay is terminal");
+        .expect("a rejected replay is terminal")
+        .cause(cause);
         let settled = self
             .store
             .remote_settlement_write(&storage::RemoteSettlementWrite {
@@ -2302,6 +2326,9 @@ where
                 .extend(retained_revisions.iter().cloned());
         }
         tick.push_failed += 1;
+        if tick.push_error.is_none() {
+            tick.push_error = described;
+        }
         tick.settlements.push(producer.complete(retained_revisions));
         self.receipt_queue_empty = false;
         Ok(tick)
@@ -2816,35 +2843,18 @@ where
         result: FunctionResult,
         subscription: &str,
     ) -> RemoteResult<PendingRemoteWrite> {
-        let accepted_changes = self.accepted_changes(subscription)?;
         let page_members = page
             .members
             .iter()
             .cloned()
             .map(remote_member)
             .collect::<Vec<_>>();
-        let member_rows = page
-            .members
-            .iter()
-            .map(|member| (member.table.clone(), member.id.clone()))
-            .collect::<BTreeSet<_>>();
         let pulled_at = self.clock.now_ms()?;
         let mut projections = Vec::new();
         for change in &page.changes {
             let pull::PullChangeBody::Row(row) = &change.body;
-            if !pull_change_has_changed(change, &accepted_changes) {
-                let missing_member_projection =
-                    if member_rows.contains(&(row.table.clone(), row.id.clone())) {
-                        match self.store.id_local_read(&row.table, &row.id)? {
-                            Some(local_id) => self.store.doc_read(&row.table, &local_id)?.is_none(),
-                            None => true,
-                        }
-                    } else {
-                        false
-                    };
-                if !missing_member_projection {
-                    continue;
-                }
+            if self.pull_change_is_settled(change, row)? {
+                continue;
             }
             projections.push(pull_projection_record(
                 row.table.clone(),
@@ -2968,29 +2978,35 @@ where
         })
     }
 
-    fn accepted_changes(
+    /// Whether the store already holds what this delivered change carries, and may therefore skip it.
+    ///
+    /// Acceptance must never be derived from `last_result`: Convex delivers subscription
+    /// *transitions*, so a driver whose in-memory acceptance outlives the data it described is never
+    /// woken to reconsider, and a store emptied underneath it (devtools reset, storage clearing, OPFS
+    /// eviction) can never be refilled. One indexed point read per changed row in the delivered page
+    /// keeps the decision a statement about durable state, bounded by page size.
+    fn pull_change_is_settled(
         &self,
-        subscription: &str,
-    ) -> RemoteResult<BTreeMap<(String, String), pull::PullChange>> {
-        let Some(result) = self
-            .pull_subscriptions
-            .iter()
-            .find(|active| active.key == subscription)
-            .and_then(|active| active.last_result.as_ref())
-        else {
-            return Ok(BTreeMap::new());
+        change: &pull::PullChange,
+        row: &storage::RowChange,
+    ) -> RemoteResult<bool> {
+        let Some(projection) = self.store.remote_projection_read(&row.table, &row.id)? else {
+            return Ok(false);
         };
-        let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(protocol::EMBEDDED_PULL, result));
-        };
-        Ok(pull::decode(value.clone())?
-            .changes
-            .into_iter()
-            .map(|change| {
-                let pull::PullChangeBody::Row(row) = &change.body;
-                ((row.table.clone(), row.id.clone()), change)
-            })
-            .collect())
+        if projection.server_base.as_deref() != Some(change.plain_hash.as_str())
+            || projection.current_root_id != change.rev
+        {
+            return Ok(false);
+        }
+        if row.row.is_none() {
+            return Ok(true);
+        }
+        // A membership exit retains the projection metadata but drops the materialized document, so
+        // an equal hash alone does not mean the row is readable. Re-entry must rematerialize it.
+        Ok(self
+            .store
+            .doc_read(&row.table, &projection.local_document_id)?
+            .is_some())
     }
 
     fn observed_remote_result(&self, subscription: &str) -> Option<&FunctionResult> {
@@ -3044,7 +3060,7 @@ where
         completed
     }
 
-    fn complete_remote_write(
+    async fn complete_remote_write(
         &mut self,
         apply: Result<storage::RemotePageWriteResult, storage::StorageError>,
     ) -> RemoteResult<RemoteTick> {
@@ -3056,7 +3072,14 @@ where
         let active = self.remote_write_active.take().ok_or_else(|| {
             RemoteError::Protocol("remote write completed without active work".to_owned())
         })?;
-        let apply = apply?;
+        let apply = match apply {
+            Ok(apply) => apply,
+            Err(error @ storage::StorageError::Desync { .. }) => {
+                return self.recover_remote_page_desync(active.pending, error).await;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.desync_reprocessing.remove(&active.pending.subscription);
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         let crdt_rows = apply.crdt.clone();
@@ -3088,6 +3111,59 @@ where
             self.replay_waiting_for_remote_write = false;
         }
         Ok(tick)
+    }
+
+    /// Answer a page-commit disclosure violation: recover once, then settle it as a failure state.
+    ///
+    /// A first violation is treated as driver state that is merely behind the store. The in-memory
+    /// pull acceptance is dropped and the delivered result is reprocessed from scratch against the
+    /// store, which is enough whenever the store moved underneath a live driver. A second violation
+    /// on the same subscription's page means the deployment's disclosed members genuinely cannot be
+    /// resolved by this replica: that is `EMBEDDED_DESYNC`, reported on the tick as the pull lane's
+    /// first failure so the replication status becomes `error` without a new status value.
+    async fn recover_remote_page_desync(
+        &mut self,
+        pending: PendingRemoteWrite,
+        error: storage::StorageError,
+    ) -> RemoteResult<RemoteTick> {
+        let subscription = pending.subscription;
+        let descriptor = pending.result.as_ref().and_then(|_| {
+            self.scope
+                .subscriptions
+                .iter()
+                .find(|candidate| {
+                    remote_subscription_key(candidate).ok().as_deref() == Some(&subscription)
+                })
+                .cloned()
+        });
+        let (Some(result), Some(descriptor)) = (pending.result, descriptor) else {
+            return Err(error.into());
+        };
+        if self.desync_reprocessing.insert(subscription.clone()) {
+            if let Some(active) = self
+                .pull_subscriptions
+                .iter_mut()
+                .find(|active| active.key == subscription)
+            {
+                active.last_result = None;
+                active.last_failed_result = None;
+            }
+            match self
+                .stage_prepared_pull_result(result.clone(), &subscription, &descriptor)
+                .await
+            {
+                Ok(()) => return Ok(RemoteTick::default()),
+                Err(reprocess) if reprocess.is_transient() => return Err(reprocess),
+                Err(_) => {}
+            }
+        }
+        self.desync_reprocessing.remove(&subscription);
+        self.record_pull_failure(&subscription, result);
+        Ok(RemoteTick {
+            pull_diagnostics: 1,
+            pull_error: Some(format!("{}: {error}", error.code())),
+            ..RemoteTick::default()
+        })
     }
 
     fn commit_remote_result(&mut self, pending: &PendingRemoteWrite) {
@@ -3674,6 +3750,20 @@ fn mutation_reuse_prior_outcome(result: &FunctionResult) -> Option<PushOutcome> 
 /// executed (or could not resolve) this exact call, so replaying the unchanged envelope cannot
 /// repair it. Keep component-wide retirement and protocol mismatch distinct because those are
 /// deployment state, not an individual application replay verdict.
+/// Recover the bounded reason a terminal push failure was retired. The hosted runtime already
+/// produced this text; discarding it leaves `EMBEDDED_REJECTED` as the only signal, which cannot
+/// tell an application-level reject apart from a component contract violation.
+fn push_function_error_cause(result: &FunctionResult) -> Option<RemoteMutationCause> {
+    match result {
+        FunctionResult::Value(_) => None,
+        FunctionResult::ErrorMessage(message) => Some(RemoteMutationCause::new(None, message)),
+        FunctionResult::ConvexError(error) => Some(RemoteMutationCause::new(
+            convex_error_code(&error.data),
+            &error.message,
+        )),
+    }
+}
+
 fn push_function_error_is_terminal(result: &FunctionResult) -> bool {
     match result {
         FunctionResult::ErrorMessage(_) => true,
@@ -3875,16 +3965,6 @@ fn pull_change_hash(change: &storage::RowChange) -> String {
     format!("sha256:{}", codec::hex(&hash.finalize()))
 }
 
-fn pull_change_has_changed(
-    change: &pull::PullChange,
-    accepted: &BTreeMap<(String, String), pull::PullChange>,
-) -> bool {
-    let pull::PullChangeBody::Row(row) = &change.body;
-    accepted
-        .get(&(row.table.clone(), row.id.clone()))
-        .is_none_or(|prior| prior.plain_hash != change.plain_hash || prior.rev != change.rev)
-}
-
 fn remote_member(member: pull::PullMember) -> storage::RemoteMember {
     storage::RemoteMember {
         table: member.table,
@@ -3966,7 +4046,7 @@ mod tests {
         ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind,
         PendingRemoteWrite, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
         RemoteSubscription, RemoteWrite, function_result_error, parse_identity_response,
-        pull_change_has_changed, rejected_target_should_retain, rejected_write_targets,
+        push_function_error_cause, rejected_target_should_retain, rejected_write_targets,
     };
     use crate::{
         RemoteError, RemotePending, RemoteTick, SystemRemoteClock,
@@ -4145,30 +4225,6 @@ mod tests {
                 .to_string()
                 .contains("ambiguous durable local address")
         );
-    }
-
-    #[test]
-    fn accepted_pull_rows_filter_unchanged_projections() {
-        let change = crate::pull::PullChange {
-            body: crate::pull::PullChangeBody::Row(storage::RowChange {
-                op: storage::RowChangeOp::Write,
-                table: "documents".into(),
-                id: "document:1".into(),
-                row: Some(r#"{"title":"before"}"#.into()),
-            }),
-            plain_hash: "plain:before".into(),
-            rev: None,
-        };
-        let accepted =
-            BTreeMap::from([(("documents".into(), "document:1".into()), change.clone())]);
-
-        assert!(!pull_change_has_changed(&change, &accepted));
-        let mut changed = change;
-        let crate::pull::PullChangeBody::Row(row) = &mut changed.body;
-        row.row = Some(r#"{"title":"after","body":"crdt"}"#.into());
-        assert!(!pull_change_has_changed(&changed, &accepted));
-        changed.plain_hash = "plain:after".into();
-        assert!(pull_change_has_changed(&changed, &accepted));
     }
 
     struct WaitingTransport {
@@ -5991,6 +6047,14 @@ mod tests {
                 assert_eq!(tick.settlements.len(), 1);
                 assert_eq!(tick.settlements[0].mutation_id(), "edit");
                 assert_eq!(tick.settlements[0].outcome().as_str(), "rejected");
+                // This rejection shares `EMBEDDED_REJECTED` with a thrown hosted failure, so the
+                // cause is the only thing that tells the two apart on the device.
+                let cause = tick.settlements[0]
+                    .cause()
+                    .expect("a rebase retirement states why it stopped retrying");
+                assert_eq!(cause.code(), None);
+                assert!(cause.message().contains("rebased twice"));
+                assert_eq!(tick.push_error.as_deref(), Some(cause.message()));
                 assert!(
                     !driver.replay_waiting_for_remote_write,
                     "a repeat rebase never arms the wait again"
@@ -6546,6 +6610,75 @@ mod tests {
         assert!(driver.inflight_remote_push.is_empty());
         assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
     }
+
+    /// A component contract violation and an ordinary application reject both settle as
+    /// `EMBEDDED_REJECTED`. Without the cause, the device cannot tell them apart and a real
+    /// mismatch stays invisible.
+    #[test]
+    fn retired_replay_reports_the_thrown_hosted_error_code_and_message() {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let store = test_store("remote-retire-cause.db");
+        store
+            .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
+            .unwrap();
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            TraceTransport { trace },
+            SystemRemoteClock::default(),
+        );
+        let envelope = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+        let (send, result) = oneshot::channel();
+        driver.inflight_remote_push.push_back(InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                acknowledgements: Vec::new(),
+                envelope: Box::new(envelope),
+            },
+            result,
+        });
+
+        send.send(FunctionResult::ConvexError(ConvexError {
+            message: "CRDT effect intent does not match the application-authorized operation."
+                .to_owned(),
+            data: Value::Object(BTreeMap::from([(
+                "code".to_owned(),
+                Value::String("EMBEDDED_CRDT_EFFECT".to_owned()),
+            )])),
+        }))
+        .unwrap();
+        let retired = driver.remote_settlement_write().unwrap();
+
+        assert_eq!(retired.push_failed, 1);
+        assert_eq!(
+            retired.settlements[0].outcome().code(),
+            Some("EMBEDDED_REJECTED")
+        );
+        let cause = retired.settlements[0]
+            .cause()
+            .expect("a thrown hosted failure carries its cause");
+        assert_eq!(cause.code(), Some("EMBEDDED_CRDT_EFFECT"));
+        assert_eq!(
+            cause.message(),
+            "CRDT effect intent does not match the application-authorized operation."
+        );
+        assert_eq!(
+            retired.push_error.as_deref(),
+            Some(
+                "EMBEDDED_CRDT_EFFECT: CRDT effect intent does not match the application-authorized operation."
+            )
+        );
+    }
+
+    #[test]
+    fn a_retired_cause_message_is_bounded_before_it_leaves_the_driver() {
+        let cause = push_function_error_cause(&FunctionResult::ErrorMessage("é".repeat(600)))
+            .expect("an error message is a cause");
+        assert_eq!(cause.code(), None);
+        assert!(cause.message().ends_with('…'));
+        assert!(cause.message().len() <= 512 + '…'.len_utf8());
+        assert!(cause.message().starts_with("éé"));
+    }
+
 
     #[tokio::test]
     async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suffix() {
@@ -8091,6 +8224,231 @@ mod tests {
             docs.iter()
                 .any(|doc| doc["_id"].as_str() == Some(&local_id)),
             "a result-channel-only re-pull must retain the disclosed row instead of deleting it",
+        );
+    }
+
+    #[tokio::test]
+    async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted() {
+        let store = documents_crdt_store("remote-emptied-store-reaccept.db");
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport { trace };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let subscription = RemoteSubscription {
+            pull_fn: "documents:read".to_owned(),
+            pull_args: serde_json::json!({ "id": "srv1" }),
+            result_cache_key: Some("documents:read:srv1".to_owned()),
+            cursor: None,
+        };
+        let key = super::remote_subscription_key(&subscription).unwrap();
+        let subscriber_id = driver.base.subscribe(
+            crate::protocol::pull_function().unwrap().into_udf_path(),
+            crate::pull::args(
+                &driver.config.runtime,
+                &subscription.pull_fn,
+                &subscription.pull_args,
+            )
+            .unwrap(),
+        );
+        driver.scope = RemoteScope {
+            subscriptions: vec![subscription],
+        };
+
+        let disclosed = Value::try_from(serde_json::json!({
+            "members": [{ "table": "documents", "rowId": "srv1" }],
+            "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
+            "crdt": [],
+            "result": null,
+            "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
+        })).unwrap();
+        // The device applied this page, then its store was emptied underneath the live driver — a
+        // devtools reset, browser storage clearing, OPFS eviction. Convex delivers only transitions,
+        // so the driver is never woken to notice its acceptance now describes data nothing holds.
+        driver.pull_subscriptions.push(PullSubscription {
+            last_result: Some(FunctionResult::Value(disclosed)),
+            last_failed_result: None,
+            key,
+            subscriber_id,
+            cursor: None,
+        });
+
+        let repull = Value::try_from(serde_json::json!({
+            "members": [],
+            "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
+            "crdt": [],
+            "result": null,
+            "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
+        })).unwrap();
+        let pull = assemble_result_pull(&mut driver, repull.clone());
+        assert_eq!(
+            pull.projections.len(),
+            1,
+            "an emptied store must re-accept a delivered change its memory still calls accepted",
+        );
+
+        driver.store().remote_page_write(&pull).unwrap();
+        let local_id = driver
+            .store()
+            .id_local_read("documents", "srv1")
+            .unwrap()
+            .expect("the re-accepted change restores the server id mapping");
+        assert!(
+            driver
+                .store()
+                .doc_read("documents", &local_id)
+                .unwrap()
+                .is_some(),
+            "the re-accepted change rematerializes the row the result channel discloses",
+        );
+
+        let steady = assemble_result_pull(&mut driver, repull);
+        assert_eq!(
+            steady.projections.len(),
+            0,
+            "acceptance derived from the store still skips a change the store already holds",
+        );
+    }
+
+    fn undisclosed_member_driver(
+        name: &str,
+    ) -> (
+        RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock>,
+        String,
+    ) {
+        let store = documents_crdt_store(name);
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport { trace };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            store,
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let subscription = RemoteSubscription {
+            pull_fn: "documents:read".to_owned(),
+            pull_args: serde_json::json!({ "id": "srv1" }),
+            result_cache_key: Some("documents:read:srv1".to_owned()),
+            cursor: None,
+        };
+        let key = super::remote_subscription_key(&subscription).unwrap();
+        let subscriber_id = driver.base.subscribe(
+            crate::protocol::pull_function().unwrap().into_udf_path(),
+            crate::pull::args(
+                &driver.config.runtime,
+                &subscription.pull_fn,
+                &subscription.pull_args,
+            )
+            .unwrap(),
+        );
+        driver.scope = RemoteScope {
+            subscriptions: vec![subscription],
+        };
+        driver.pull_subscriptions.push(PullSubscription {
+            last_result: None,
+            last_failed_result: None,
+            key: key.clone(),
+            subscriber_id,
+            cursor: None,
+        });
+        (driver, key)
+    }
+
+    /// A page whose deployment discloses a member the page carries nothing for.
+    fn undisclosed_member_page() -> Value {
+        Value::try_from(serde_json::json!({
+            "members": [{ "table": "documents", "rowId": "srv1" }],
+            "changes": [],
+            "crdt": [],
+            "result": null,
+            "resultRows": [],
+        }))
+        .unwrap()
+    }
+
+    fn desync_error() -> storage::StorageError {
+        storage::StorageError::Desync {
+            table: "documents".to_owned(),
+            row_id: "srv1".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_that_cannot_resolve_its_own_disclosure_fails_at_the_write_site() {
+        let (mut driver, _key) = undisclosed_member_driver("remote-page-commit-invariant.db");
+        let pull = assemble_result_pull(&mut driver, undisclosed_member_page());
+        let error = driver.store().remote_page_write(&pull).unwrap_err();
+        assert!(
+            matches!(error, storage::StorageError::Desync { .. }),
+            "an unresolvable disclosure is its own failure, not a generic storage fault: {error}",
+        );
+        assert_eq!(error.code(), "EMBEDDED_DESYNC");
+        let message = error.to_string();
+        assert!(
+            message.contains("documents") && message.contains("srv1"),
+            "the violation names the table and row id it was created for: {message}",
+        );
+        assert!(
+            driver
+                .store()
+                .id_local_read("documents", "srv1")
+                .unwrap()
+                .is_none(),
+            "the violating page rolled back instead of committing a replica it cannot read",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_state() {
+        let (mut driver, key) = undisclosed_member_driver("remote-page-commit-desync.db");
+        let value = undisclosed_member_page();
+        let page = crate::pull::decode(value.clone()).unwrap();
+        let pending = driver
+            .prepare_remote_write(&page, Vec::new(), FunctionResult::Value(value), &key)
+            .unwrap();
+        driver.remote_write_active = Some(ActiveRemoteWrite {
+            future: Box::pin(async { Ok(empty_pull_result()) }),
+            pending,
+        });
+        let first = driver
+            .complete_remote_write(Err(desync_error()))
+            .await
+            .unwrap();
+        assert_eq!(
+            first.pull_error, None,
+            "a first violation recovers instead of reporting a failure state",
+        );
+        assert!(
+            driver.remote_write_pending.contains_key(&key),
+            "recovery reprocesses the delivered result against the store",
+        );
+        assert!(
+            driver
+                .pull_subscriptions
+                .iter()
+                .all(|active| active.last_result.is_none()),
+            "recovery drops the in-memory acceptance the reprocess must not consult",
+        );
+
+        let pending = driver.remote_write_pending.remove(&key).unwrap();
+        driver.remote_write_active = Some(ActiveRemoteWrite {
+            future: Box::pin(async { Ok(empty_pull_result()) }),
+            pending,
+        });
+        let repeat = driver
+            .complete_remote_write(Err(desync_error()))
+            .await
+            .unwrap();
+        assert_eq!(repeat.pull_diagnostics, 1);
+        assert_eq!(
+            repeat.pull_error.as_deref(),
+            Some(format!("EMBEDDED_DESYNC: {}", desync_error()).as_str()),
+            "a repeat violation is carried on the tick as the pull lane's first failure",
         );
     }
 

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { compareValues, v } from "convex/values";
+import { localIdForIndex } from "../testkit/id";
 import type { Value } from "convex/values";
 import { type DataModelFromSchemaDefinition } from "convex/server";
 
@@ -350,6 +351,7 @@ export class BenchStorage implements RuntimeStorage {
         page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
       },
       materialize: { read: () => Promise.resolve([]) },
+      value: { read: () => Promise.resolve(undefined) },
     },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> => {
@@ -547,7 +549,7 @@ export class BenchStorage implements RuntimeStorage {
 }
 
 export function benchId(index: number): string {
-  return `messages|${index.toString(16).padStart(32, "0")}`;
+  return localIdForIndex("messages", index);
 }
 
 export function adapterWrite(

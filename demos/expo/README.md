@@ -7,6 +7,30 @@ to the configured Convex deployment.
 The app requires an Expo development build or a release build. Expo Go cannot load the custom
 `ConvexEmbeddedNative` module.
 
+## What this demo covers today
+
+`documents.title` is an `e.text()` collaborative field, and the document screen edits it directly:
+every keystroke becomes a guarded splice against `documents:write`, and a title that changes
+elsewhere is adopted as the new baseline.
+
+`documents.body` is an `e.loro()` structural document and this demo does not open it. `client.loro`
+needs a real `loro-crdt` `LoroDoc` in the process that owns the embedded client, `loro-crdt` is
+WebAssembly, and Hermes has no `WebAssembly`. The body is also unreachable indirectly: `documents:read`
+returns metadata only, and `documents:body` returns an authorization capability rather than the
+durable bytes. The screen states that gap instead of rendering an editor that cannot persist. The
+browser demo, whose editor runs in a real web runtime, is where the structural body is exercised.
+
+Local checks:
+
+```sh
+vp run @estifanos-sh/convex-embedded-demo-expo#typecheck
+vp run @estifanos-sh/convex-embedded-demo-expo#test
+```
+
+`tests/engine.ts` drives the title path against the real embedded engine through the Node client. It
+needs the package's built TypeScript and native artifacts and reports why it skipped when they are
+absent.
+
 From the repository root, install dependencies, build the artifact for your platform, and typecheck:
 
 ```sh

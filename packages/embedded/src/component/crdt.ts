@@ -1,17 +1,16 @@
 import { paginationOptsValidator } from "convex/server";
 import type {
-  ActionBuilder,
   DataModelFromSchemaDefinition,
   GenericMutationCtx,
   GenericQueryCtx,
   MutationBuilder,
   QueryBuilder,
 } from "convex/server";
-import { actionGeneric, makeFunctionReference, mutationGeneric, queryGeneric } from "convex/server";
+import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
-import { crdtValue, crdtValueValidator } from "./crdt/field";
+import { checkpointRemove, crdtValue, crdtValueValidator } from "./crdt/field";
 import { deleteResult, deleteResultValidator } from "./model";
 import schema from "./schema";
 
@@ -22,16 +21,7 @@ type Field = DataModel["crdtFields"]["document"];
 type Checkpoint = DataModel["crdtCheckpoints"]["document"];
 const query = queryGeneric as QueryBuilder<DataModel, "public">;
 const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
-const action = actionGeneric as ActionBuilder<DataModel, "public">;
 const MAX_REMOVE = 1_024;
-const checkpointRequest = makeFunctionReference<
-  "mutation",
-  { table: string; rowId: string; field: string },
-  { checkpointId: string } | null
->("crdt/checkpoint:request");
-const compactionRun = makeFunctionReference<"action", { checkpointId: string }, null>(
-  "crdt/compaction:run",
-);
 
 const crdtWhereValidator = v.union(
   v.object({ table: v.string(), rowId: v.string() }),
@@ -100,16 +90,6 @@ export const list = query({
   },
 });
 
-export const compact = action({
-  args: { table: v.string(), rowId: v.string(), field: v.string() },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    const request = await ctx.runMutation(checkpointRequest, args);
-    if (request) await ctx.runAction(compactionRun, request);
-    return null;
-  },
-});
-
 export const remove = mutation({
   args: {
     table: v.string(),
@@ -172,58 +152,11 @@ async function removeCheckpoint(
   checkpoint: Checkpoint,
   limit: number,
 ): Promise<{ deleted: number; isDone: boolean }> {
-  const [reference] = await ctx.db
-    .query("revisionCrdt")
-    .withIndex("by_checkpointid", (q) => q.eq("checkpointId", checkpoint._id))
-    .take(1);
-  if (reference) {
+  const result = await checkpointRemove(ctx, checkpoint, limit);
+  if (!result) {
     throw new Error("Cannot remove a CRDT checkpoint referenced by a retained revision.");
   }
-  const blobId = checkpoint.blobId;
-  if (!blobId) {
-    await ctx.db.delete("crdtCheckpoints", checkpoint._id);
-    return deleteResult(1, true);
-  }
-
-  // revisionStaging owns a blob for an in-flight capture exactly like a retained revision does.
-  const [checkpoints, staged, revisions] = await Promise.all([
-    ctx.db
-      .query("crdtCheckpoints")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-      .take(2),
-    ctx.db
-      .query("revisionStaging")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-      .take(1),
-    ctx.db
-      .query("revisionCrdt")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-      .take(1),
-  ]);
-  if (checkpoints.length > 1 || staged.length > 0 || revisions.length > 0) {
-    await ctx.db.delete("crdtCheckpoints", checkpoint._id);
-    return deleteResult(1, true);
-  }
-
-  // The blob row goes before its first chunk: a paged removal must never commit a readable blob
-  // whose bytes it has already released, and a hash lookup can no longer adopt this one.
-  const blob = await ctx.db.get(blobId);
-  let deleted = 0;
-  if (blob) {
-    await ctx.db.delete("blobs", blob._id);
-    deleted = 1;
-  }
-  const chunks = await ctx.db
-    .query("blobChunks")
-    .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
-    .take(limit - deleted + 1);
-  const chunkPage = chunks.slice(0, limit - deleted);
-  for (const chunk of chunkPage) await ctx.db.delete("blobChunks", chunk._id);
-  deleted += chunkPage.length;
-  if (chunks.length > chunkPage.length) return deleteResult(deleted, false);
-  if (deleted >= limit) return deleteResult(deleted, false);
-  await ctx.db.delete("crdtCheckpoints", checkpoint._id);
-  return deleteResult(deleted + 1, true);
+  return result;
 }
 
 async function pageResult(

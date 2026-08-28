@@ -12,11 +12,11 @@ export function fieldValue(document: unknown, field: string): unknown {
   return cursor;
 }
 
-export function isHighSurrogate(unit: number): boolean {
+function isHighSurrogate(unit: number): boolean {
   return unit >= 0xd800 && unit <= 0xdbff;
 }
 
-export function isLowSurrogate(unit: number): boolean {
+function isLowSurrogate(unit: number): boolean {
   return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
@@ -126,6 +126,34 @@ export function validateTextSplice(
     throw new Error("text.splice: insert is not valid Unicode (contains an unpaired surrogate)");
   }
   return source;
+}
+
+/**
+ * The positional intent one validated `text.splice` denotes. The app expresses `index` and `delete`
+ * in the UTF-16 units of its own string; the causal engine addresses text by Unicode scalar. Both
+ * the authoring runtime and the hosted replay derive the intent through here against the same
+ * source text, so the replay authorizes the very intent the client carried.
+ */
+export function textSpliceIntent(
+  source: string,
+  change: { delete: number; index: number; insert: string },
+): { delete: number; index: number; insert: string } {
+  const end = change.index + change.delete;
+  return {
+    delete: codePointLength(source.slice(change.index, end)),
+    index: codePointLength(source.slice(0, change.index)),
+    insert: change.insert,
+  };
+}
+
+/** Count Unicode scalars in a boundary-aligned substring, the position unit the causal engine expects. */
+function codePointLength(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (isHighSurrogate(text.charCodeAt(i)) && isLowSurrogate(text.charCodeAt(i + 1))) i += 1;
+    count += 1;
+  }
+  return count;
 }
 
 /** A positional {@link validateTextSplice} was computed against a value that has since changed. */

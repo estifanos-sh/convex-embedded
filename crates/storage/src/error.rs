@@ -33,6 +33,15 @@ pub enum StorageError {
     #[error("unsatisfiable: {0}")]
     Unsatisfiable(String),
 
+    /// A committed pull page left a row the deployment disclosed unresolvable on this replica.
+    ///
+    /// The invariant holds at the page-commit boundary, so this names the exact row that broke it
+    /// rather than surfacing three layers later as a missing document under a server id.
+    #[error(
+        "the deployment's disclosed members cannot be resolved by this replica: {table} {row_id}"
+    )]
+    Desync { table: String, row_id: String },
+
     #[error("decode: expected {expected} at column {index}, got {got}")]
     Decode {
         expected: &'static str,
@@ -56,6 +65,7 @@ impl StorageError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::PreBaselineStore { .. } => "EMBEDDED_PRE_BASELINE_STORE",
+            Self::Desync { .. } => "EMBEDDED_DESYNC",
             _ => "EMBEDDED_STORAGE",
         }
     }
@@ -75,6 +85,7 @@ impl StorageError {
             ),
             Self::Clock
             | Self::Decode { .. }
+            | Self::Desync { .. }
             | Self::IncompatibleStore(_)
             | Self::PreBaselineStore { .. }
             | Self::InvalidCursor(_)

@@ -53,8 +53,13 @@ Use `e.loro(...)` when an editor binding needs a real `loro-crdt` `LoroDoc`,
 for example `loro-prosemirror`. Its validator describes the logical value made
 available to application code; it is not durable CRDT projection storage.
 
+The projection must admit every root container the binding creates, because the
+materialized projection is validated against it on every write. `loro-prosemirror`
+creates the roots `doc` and `data`, so the shape stays an open record rather than
+one the schema guesses:
+
 ```ts
-body: e.loro(v.object({ pm: v.optional(v.any()) }));
+body: e.loro(v.record(v.string(), v.any()));
 ```
 
 The application defines both authorization boundaries. The query returns only a
@@ -96,39 +101,58 @@ const doc = body.doc;
 await body.flush();
 ```
 
+`create` fixes the handle's document type, so a binding-specific container shape
+reaches the binding without a cast at the call site. For `loro-prosemirror`:
+
+```ts
+import type { LoroDocType } from "loro-prosemirror";
+
+const body = await client.loro({
+  capability: api.documents.body,
+  apply: api.documents.bodyApply,
+  args: { id },
+  create: (): LoroDocType => new LoroDoc() as LoroDocType,
+});
+
+const editor = EditorState.create({ schema, plugins: [LoroSyncPlugin({ doc: body.doc })] });
+```
+
+`loro-crdt` is a peer dependency of `loro-prosemirror` and Embedded never
+constructs a `LoroDoc` itself, so the binding and the handle share one Loro
+runtime instance as long as the app resolves a single `loro-crdt` copy.
+
 `flush()` waits until updates observed before the call are durable locally.
 Use `onDocument` to rebind an editor if an authoritative rejection replaces the
 document identity, and `onStatus` to surface dirty or failed local writes.
 
 ## Explicit maintenance
 
-The hosted component exposes four CRDT operations:
+The hosted component exposes three CRDT operations:
 
 - `components.embedded.crdt.get({ table, rowId, field })`
 - `components.embedded.crdt.list({ where, paginationOpts })`
-- `components.embedded.crdt.compact({ table, rowId, field })`
 - `components.embedded.crdt.remove({ table, rowId, field, expectedEpoch, numItems })`
 
 `get` returns one field or `null`; `list` returns
 `{ page, isDone, continueCursor }`. They expose field lifecycle state, including
-kind, epoch, detached state, and explicit compaction status. Cursors,
-checkpoints, effects, and materialization internals are not application data.
+kind, epoch, detached state, and compaction status. Cursors, checkpoints,
+effects, and materialization internals are not application data.
 
-`compact` is an explicit, idempotent action. It preserves the visible value,
-causal history, and mergeability. It is not causal garbage collection. The call
-returns after the requested Wasm compaction finishes. Embedded never runs
-compaction, removal, a scheduler, or a size threshold automatically.
+Compaction has no entry point. A push folds the field it is already writing into
+a fresh checkpoint once that field's tail has grown enough to pay for the
+rewrite, reusing the checkpoint and tail the push already read to verify its own
+effect. The fold preserves the visible value, causal history, and mergeability,
+and it removes only the checkpoint its own output supersedes. Embedded never
+runs removal, a scheduler, or a size threshold automatically.
 
 Embedded never performs causal garbage collection. Retention, revision removal,
-detached-state removal, and compaction policy stay in application code.
+and detached-state removal stay in application code.
 
-An app owns when and for whom maintenance runs. Its action authorizes access,
-then calls `ctx.runAction(components.embedded.crdt.compact, { table, rowId,
-field })`. A client awaits that wrapper with `client.action(api.crdt.compact, {
-rowId, field })`. For unattended work, target the app action with
-`ctx.scheduler`, a Convex cron, Workpool, or a CLI. The app rechecks its durable
-tenant or document policy; Embedded does not create a second maintenance
-scheduler.
+An app owns when and for whom maintenance runs. Its function authorizes access,
+then calls `components.embedded.crdt.remove` or the `rev` operations. For
+unattended work, target the app function with `ctx.scheduler`, a Convex cron,
+Workpool, or a CLI. The app rechecks its durable tenant or document policy;
+Embedded does not create a maintenance scheduler.
 
 `remove` targets exactly one epoch. Pass the field's current epoch as
 `expectedEpoch` to remove detached state, or an epoch that `rev.restore` has

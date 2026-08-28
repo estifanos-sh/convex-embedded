@@ -23,13 +23,6 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> = {
   crdt: {
-    compact: FunctionReference<
-      "action",
-      "internal",
-      { field: string; rowId: string; table: string },
-      null,
-      Name
-    >;
     get: FunctionReference<
       "query",
       "internal",
@@ -296,7 +289,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               logicalFingerprint: string;
               replayId: string;
               runtime: {
-                contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
+                contractId: "sha256:30bebc0e8953072a50c3447cee52e8e97cc5f0c1dfc330e05c8e749150801e8d";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -368,7 +361,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { content: "deleted"; rowId: string; table: string }
               >;
               runtime: {
-                contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
+                contractId: "sha256:30bebc0e8953072a50c3447cee52e8e97cc5f0c1dfc330e05c8e749150801e8d";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -540,7 +533,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
       Name
     >;
-    installation: FunctionReference<"query", "internal", {}, string, Name>;
     materialize: FunctionReference<
       "query",
       "internal",
@@ -561,7 +553,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
+          contractId: "sha256:30bebc0e8953072a50c3447cee52e8e97cc5f0c1dfc330e05c8e749150801e8d";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -580,6 +572,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         crdt: Array<{
           checkpoint?: {
             bytes: number;
+            epoch: number;
             hash: string;
             id: string;
             throughCursor?: string;
@@ -680,7 +673,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
+          contractId: "sha256:30bebc0e8953072a50c3447cee52e8e97cc5f0c1dfc330e05c8e749150801e8d";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -777,7 +770,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
+          contractId: "sha256:30bebc0e8953072a50c3447cee52e8e97cc5f0c1dfc330e05c8e749150801e8d";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -1096,7 +1089,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           isDone: boolean;
           page: Array<{
             clientId: string;
-            contractId: "sha256:73600ed7046c24a8a4bc08c0466e19572d92c5596645d44fa43bce84b8fb039c";
+            contractId: "sha256:30bebc0e8953072a50c3447cee52e8e97cc5f0c1dfc330e05c8e749150801e8d";
             identity?: string;
             lastPushAt?: number;
             lastSeenAt: number;

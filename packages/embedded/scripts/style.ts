@@ -2,6 +2,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { laws } from "../tests/testkit/laws.ts";
+
 type Violation = {
   file?: string;
   message: string;
@@ -45,6 +47,8 @@ const rawTimeAllowedFiles = new Set([
   "packages/embedded/tests/testkit/time.ts",
 ]);
 const nativePlatformSymbols = new Set(["sync_url"]);
+const lawDocument = resolve(repoDir, "AGENTS.md");
+const lawRegistry = "packages/embedded/tests/testkit/laws.ts";
 const testFiles = new Set([
   "tests/runtime/client.ts",
   "tests/runtime/runtime.ts",
@@ -102,6 +106,7 @@ for (const crateRoot of ["crates/storage/src", "crates/remote/src", "crates/node
 auditRawTimeCalls();
 auditVersionedNames();
 auditDeprecatedTerms();
+auditLaws();
 
 if (violations.length > 0) {
   console.error("Style audit failed:");
@@ -260,6 +265,121 @@ function auditDeprecatedTerms(): void {
           });
         }
       }
+    }
+  }
+}
+
+/**
+ * Binds `AGENTS.md` to the checkers that refuse a violation of it, in all four directions: an
+ * anchor with no registry entry, a registry tag that resolves to nothing, a `law:` tag in the tree
+ * naming an unregistered law, and a registry entry with no anchor.
+ *
+ * This asserts linkage and existence only. It must never run a check or judge behaviour — a linkage
+ * audit that graded behaviour could certify a bug, which is the failure mode the registry exists to
+ * close. Only anchors are read from `AGENTS.md`; coupling this to headings or prose structure would
+ * make the document expensive to edit, which teaches people not to improve it.
+ */
+function auditLaws(): void {
+  // The tag spelling is assembled rather than written, so this file does not read as a tag site to
+  // the stray-tag direction below, which scans `scripts` along with `src`, `tests`, and `crates`.
+  const tag = `${"law"}:`;
+  const anchorPattern = new RegExp(`<!--\\s*${tag}([a-z0-9][a-z0-9-]*)\\s*-->`, "g");
+  const tagPattern = new RegExp(`\\b${tag}([a-z0-9][a-z0-9-]*)`, "g");
+  const agents = relative(repoDir, lawDocument);
+
+  const anchors = new Map<string, number>();
+  for (const match of readFileSync(lawDocument, "utf8").matchAll(anchorPattern)) {
+    anchors.set(match[1], (anchors.get(match[1]) ?? 0) + 1);
+  }
+  for (const [id, count] of anchors) {
+    if (count > 1) {
+      violations.push({ file: agents, message: `law "${id}" is anchored ${count} times` });
+    }
+  }
+
+  const registered = new Set<string>();
+  for (const law of laws) {
+    if (registered.has(law.id)) {
+      violations.push({ file: lawRegistry, message: `law "${law.id}" is registered twice` });
+    }
+    registered.add(law.id);
+    const unbound = law.class === "unchecked" || law.class === "prose";
+    if (unbound && law.checks.length > 0) {
+      violations.push({
+        file: lawRegistry,
+        message: `law "${law.id}" is ${law.class} but lists checks; drop them or classify it by the checker`,
+      });
+    }
+    if (!unbound && law.checks.length === 0) {
+      violations.push({
+        file: lawRegistry,
+        message: `law "${law.id}" is ${law.class} but names no check; name the tag that binds it, or mark it unchecked with a reason`,
+      });
+    }
+    if (law.class === "unchecked" && (law.reason ?? "") === "") {
+      violations.push({
+        file: lawRegistry,
+        message: `law "${law.id}" is unchecked without a reason; an unchecked law is a reviewed confession, never a silence`,
+      });
+    }
+  }
+
+  for (const id of anchors.keys()) {
+    if (registered.has(id)) continue;
+    violations.push({
+      file: agents,
+      message: `law "${id}" is anchored but not registered in ${lawRegistry}`,
+    });
+  }
+  for (const law of laws) {
+    if (anchors.has(law.id)) continue;
+    violations.push({
+      file: lawRegistry,
+      message: `law "${law.id}" is registered but anchored nowhere in ${agents}`,
+    });
+  }
+
+  const corpus = [...lawCorpus()];
+  for (const law of laws) {
+    for (const check of law.checks) {
+      if (corpus.some((entry) => entry.source.includes(check))) continue;
+      violations.push({
+        file: lawRegistry,
+        message: `law "${law.id}" names check "${check}", which occurs nowhere under src, tests, scripts, or crates`,
+      });
+    }
+  }
+  for (const entry of corpus) {
+    for (const match of entry.source.matchAll(tagPattern)) {
+      if (registered.has(match[1])) continue;
+      violations.push({
+        file: entry.file,
+        message: `${tag}${match[1]} names no law registered in ${lawRegistry}`,
+      });
+    }
+  }
+}
+
+function* lawCorpus(): Generator<{ file: string; source: string }> {
+  const roots = [
+    resolve(packageDir, "src"),
+    resolve(packageDir, "tests"),
+    resolve(packageDir, "scripts"),
+    resolve(repoDir, "crates/compactor/src"),
+    resolve(repoDir, "crates/mobile/src"),
+    resolve(repoDir, "crates/node/src"),
+    resolve(repoDir, "crates/remote/src"),
+    resolve(repoDir, "crates/storage/src"),
+    resolve(repoDir, "crates/storage/tests"),
+  ];
+  for (const root of roots) {
+    for (const file of walk(root, isAuditedSource)) {
+      if (statSync(file).isDirectory()) continue;
+      const rel = relative(repoDir, file);
+      const packageRel = relative(packageDir, file);
+      if (rel === lawRegistry) continue;
+      if (!packageRel.startsWith("..") && isGeneratedPath(packageRel)) continue;
+      yield { file: rel, source: readFileSync(file, "utf8") };
     }
   }
 }

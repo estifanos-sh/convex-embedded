@@ -15,6 +15,7 @@ const abi: WasmAbi = {
     verify_base_import: "function",
     intent_verify: "function",
     materialize_json: "function",
+    snapshot_export: "function",
   },
   random: true,
 };

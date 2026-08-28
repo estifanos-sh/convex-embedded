@@ -25,16 +25,16 @@ Docs are local at `node_modules/vite-plus/docs` or online at https://viteplus.de
 This section is the authoritative naming and shape contract for public APIs,
 component functions, storage interfaces, and bindings. Read it before adding or
 renaming a public function, validator, argument, return field, or namespace.
-Deviating from it requires updating this section in the same change.
+Deviating from it requires updating this section in the same change. <!-- law:lexicon-authority -->
 
 Convex API names, platform APIs, generated files, external protocols, and
 tool-required configuration keep their native spellings. Embedded does not force
-one vocabulary across architectural boundaries.
+one vocabulary across architectural boundaries. <!-- law:native-spellings -->
 
 ### Public entity verbs
 
 Public client APIs, server facades, and app-facing component functions use these
-verbs for ordinary entity operations:
+verbs for ordinary entity operations: <!-- law:entity-verbs -->
 
 | Verb     | Meaning                                                     | Do not use                               |
 | -------- | ----------------------------------------------------------- | ---------------------------------------- |
@@ -47,29 +47,29 @@ verbs for ordinary entity operations:
 
 `delete` remains correct for `ctx.db.delete` and low-level storage. It is not a
 public entity verb: TypeScript cannot declare `export const delete`, which
-otherwise produces aliases such as `export { deletion as delete }`.
+otherwise produces aliases such as `export { deletion as delete }`. <!-- law:public-delete -->
 
 ### Public domain verbs
 
 A workflow that is more specific than CRUD uses a domain verb whose semantics
-are registered here. Do not hide a meaningful state transition behind `write`.
+are registered here. Do not hide a meaningful state transition behind `write`. <!-- law:domain-verbs -->
 
-- `compact`: rewrite CRDT representation while preserving the visible value,
-  causal history, and mergeability. Compaction may fold payloads into a new
-  checkpoint; it never performs causal garbage collection.
 - `restore`: make a retained revision the active document state. Restoration
-  preserves the revision record and must restore its matching CRDT state.
+  preserves the revision record and must restore its matching CRDT state. <!-- law:restore-semantics -->
+
+`compact` is not a public verb. Compaction is internal representation work with
+one call site, the push fold defined below; do not re-expose it. <!-- law:compact-not-public -->
 
 Add a new domain verb here before exposing it. `squash` is not a synonym for
 revision removal. `checkpoint`, `payload`, `blob`, and similar representation
 terms do not become public operations merely because the implementation uses
-them.
+them. <!-- law:domain-verb-registry -->
 
 ### Storage-shaped verbs
 
 Rust stores, napi/wasm bindings, and TypeScript modules under `storage/` use the
 small storage vocabulary below. These restrictions do not apply to public APIs
-or native Convex calls.
+or native Convex calls. <!-- law:storage-verbs -->
 
 | Verb                | Meaning                                                        | Absorbs — do not use                                                                                                       |
 | ------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -83,12 +83,12 @@ or native Convex calls.
 
 Whole-store and transaction-scope roots stay bare verbs: `open`, `setup`,
 `commit`, `close`. Durable job lifecycle transitions stay `complete`, `fail`,
-and `cancel`.
+and `cancel`. <!-- law:bare-verbs -->
 
 Within the storage and binding layers, names flatten mechanically across the
 FFI: `rev.read` (TS) → `revRead` (napi/binding) → `rev_read` / `rev::read`
 (Rust). A public operation maps to those primitives through an explicit adapter;
-its name is not mechanically inherited from the storage method it calls.
+its name is not mechanically inherited from the storage method it calls. <!-- law:ffi-flattening -->
 
 ### Convex-native vocabulary
 
@@ -96,35 +96,75 @@ Code operating directly on Convex primitives keeps Convex's terminology:
 `ctx.db.get`, `query`, `insert`, `patch`, `replace`, `delete`, `collect`, `take`,
 `first`, `unique`, and `paginate`; `ctx.scheduler.runAfter` / `runAt`; and
 `query`, `mutation`, and `action` for function kinds. Do not rename these through
-the Embedded lexicon.
+the Embedded lexicon. <!-- law:convex-native-vocabulary -->
 
 ### Public nouns and boundaries
 
 - `crdt`: the live replicated state belonging to one collaborative document
-  field, including the causal history required to merge future operations.
+  field, including the causal history required to merge future operations. <!-- law:noun-crdt -->
 - `rev`: a retained, restorable after-image of one Convex document. Public
   namespaces and identity fields use `rev` / `revId`, never `history`, `branch`,
-  or `ref`. Internal type names and prose may use the full word `revision`.
+  or `ref`. Internal type names and prose may use the full word `revision`. <!-- law:noun-rev -->
 - `doc`: a Convex document. Do not use `doc` as a namespace for CRDT maintenance
-  metadata; `doc.get` would misleadingly imply that it returns the document.
+  metadata; `doc.get` would misleadingly imply that it returns the document. <!-- law:noun-doc -->
+- `loro`: a CRDT field whose value is a whole structural Loro document rather
+  than one scalar. `e.loro(projection)` declares it, `loroField(...)` mints the
+  authorization capability an app query returns, `ctx.db.loro.apply` durably
+  imports one authored update, and `client.loro(...)` opens a
+  `LoroDocumentHandle`. The handle's nouns are `doc` (the caller's own
+  `loro-crdt` document — Embedded never constructs one, so an editor binding and
+  the handle share a single Loro runtime instance), `value` (the materialized
+  projection), and the `dirty` / `rebind` / `error` statuses. Do not name any of
+  this `crdt.*`; `crdt` stays the maintenance namespace for stored field state. <!-- law:noun-loro -->
+
+  A rejected write is not a verdict on what it carried. A terminated worker, a
+  suspended runtime, and an indeterminate mutation all reject a write the store
+  would have accepted, so the handle first re-derives the operations durable
+  state is missing and offers them once more through the same authorized
+  mutation. That re-offer names the operations under the `(peer, counter)`
+  identities they were authored with — it is a retry of those operations, never
+  a re-authoring of them, which is the one divergence a CRDT cannot heal. <!-- law:loro-reoffer -->
+
+  The re-offer's own outcome is then classified, not assumed. Exactly two things
+  are a verdict on the operations: a terminal mutation settlement, and a
+  `ConvexError` — the value application and component code raise as their own
+  answer, and the one error class every boundary between that code and the
+  handle rebuilds as itself. Every other failure, a terminated worker and a
+  crashed handler alike, arrives as a bare `Error` and names no verdict; the
+  codes in `EMBEDDED_ERROR_CODES` cannot supply one either, because each of them
+  names an infrastructure disposition and so is evidence for the transient case
+  rather than against it. `rebind` therefore reports only a refusal the handle
+  can point to. Any other failure, including one it cannot classify, keeps the
+  session and its text, reports `error`, and parks the operations to re-offer
+  when the field is next writable — an unclassifiable failure must never destroy
+  authored text, because preserving it is recoverable and discarding it is not.
+  An authoritative settlement skips the re-offer: it has already refused those
+  operations downstream of this device. <!-- law:loro-verdict -->
+
+  `rebind` carries `discarded`, the retiring session, alongside its `cause`.
+  Discarding authored text is a reportable outcome, not a silent one: the
+  retiring session holds the only copy of the operations the replacement lacks,
+  and it is handed to status listeners before it is dropped so a refusal can be
+  shown, exported, or re-authored. A handle must never destroy authored text
+  without the application seeing it first. <!-- law:loro-discarded -->
+
 - `storage`: the implementation boundary for bytes and durable records. Do not
-  place revision or CRDT lifecycle operations under a public `storage` namespace.
+  place revision or CRDT lifecycle operations under a public `storage` namespace. <!-- law:noun-storage -->
 - `key`, `blob`, `file`, `id`, `ledger`, `mutation`, `clock`, `schedule`,
   `upload`, and `remote` remain storage or protocol nouns unless a separately
-  documented public entity genuinely exists.
+  documented public entity genuinely exists. <!-- law:storage-nouns -->
 
 Public namespaces use singular nouns and `noun.[noun.]verb` grammar. Nest only
 true sub-resources. Do not create a public namespace for one method; put that
 operation on the closest existing entity until at least two coherent operations
 justify the namespace. File organization does not by itself justify a public
-namespace.
+namespace. <!-- law:namespace-grammar -->
 
-The canonical public maintenance vocabulary is:
+The canonical public maintenance vocabulary is: <!-- law:maintenance-vocabulary -->
 
 ```text
 crdt.get
 crdt.list
-crdt.compact
 crdt.remove
 
 rev.create
@@ -137,56 +177,310 @@ rev.remove
 `crdt.remove` removes the CRDT state of exactly one `expectedEpoch`: the current
 epoch only once the field is detached, or an epoch already superseded by
 `rev.restore` while the field stays active. Removing a superseded epoch retains
-the field itself. It must reject the current epoch of an attached field.
-`rev.remove` removes one retained revision and must reject the active revision.
+the field itself. It must reject the current epoch of an attached field. <!-- law:crdt-remove-epoch -->
+`rev.remove` removes one retained revision and must reject the active revision. <!-- law:rev-remove-active -->
 Blocking revisions are still revisions: enumerate them through `rev.list`, not
 through a single-method `blocker` namespace. Checkpoints and payloads remain
-private implementation details.
+private implementation details. <!-- law:blocking-revisions -->
 
-Embedded exposes maintenance primitives but never chooses a maintenance policy.
-It must not compact, remove, garbage-collect, retain, or restore application data
-because of a write count, byte threshold, timer, cron, or background heuristic.
-Only an explicit application call may start one of the operations above. An
-application owns any scheduling or cron policy; Embedded maintenance operations
-must not call `ctx.scheduler`. `crdt.compact` is an action that returns only after
-its requested Wasm compaction finishes. True causal garbage collection is not
-part of the public surface.
+Embedded exposes maintenance primitives but never chooses a removal policy for
+application data. It must not remove, garbage-collect, retain, or restore
+application data because of a write count, byte threshold, timer, cron, or
+background heuristic. Only an explicit application call may start `crdt.remove`,
+`rev.restore`, or `rev.remove`. An application owns any scheduling or cron
+policy; Embedded maintenance operations must not call `ctx.scheduler`. True
+causal garbage collection is not part of the public surface. <!-- law:no-removal-policy -->
+
+Compaction is representation, not application data, so it is internal and has no
+public entry point. It is the one operation Embedded starts on its own, and only
+in the bounded form named here: a push may fold one CRDT field's own checkpoint
+and tail into a new checkpoint, because that push has already read both and
+imported them into Wasm to verify the effect it carries. The fold reads nothing
+the push did not already read, writes only that field's checkpoint, and cannot
+run outside a mutation the application itself called. <!-- law:compaction-internal -->
+
+The fold may remove exactly one record: the checkpoint its own output supersedes,
+of the same field and epoch, which is unreachable because reads resolve the
+highest cursor and is byte-for-byte redundant with its successor. It must skip
+that removal whenever a retained revision references the checkpoint or its blob
+is shared, so a pinned checkpoint can never fail the push it rode in on. No
+causal effect, payload, revision, or document row is ever removed this way.
+Anything wider stays prohibited: no folding a field the push did not touch, no
+scheduler, and no timer. <!-- law:fold-single-removal -->
+
+Because the fold rewrites a field's checkpoint inside one epoch, a checkpoint is
+identified by `(epoch, throughCursor)` on both sides of the wire, never by epoch
+alone. Every checkpoint manifest — the one `pull` reports per CRDT field and the
+one each bounded checkpoint page repeats — carries `epoch`, and the local store
+accepts a same-epoch checkpoint whose cursor advances, treats a repeat of the
+same fold as a no-op regardless of install time, and refuses a cursor regression
+or a kind change. <!-- law:checkpoint-identity -->
+
+A CRDT field's `kind` is part of its durable identity, not a property of the
+schema that declares it. Kind is immutable for as long as the field holds causal
+state, on the device and on the server alike: a `text`, `count`, or `set` history
+is a single mergeable container at the reserved value key, a `loro` history is
+whatever containers the application authored, and neither can be read as the
+other. The hosted field already refuses a pushed effect whose kind differs from
+the one it records; the local store applies the same rule to durable state. <!-- law:kind-immutability -->
+
+Three schema transitions therefore have three distinct, registered outcomes:
+
+- A plain field that becomes a CRDT field (`v.string()` to `e.text()`) is a
+  seeded conversion, not a kind change. The field holds no causal state, so
+  nothing is reinterpreted: the row's stored plain value stays where it is and
+  the first local edit seeds it under `SEED_PEER`, byte-identically on every
+  device. Migration must carry this through. A row rebuilt from an after-image
+  under the new schema no longer carries that plain value, so the seed exists
+  only while the durable row predates the change. <!-- law:seeded-conversion -->
+- A CRDT field whose kind changes while it holds causal state is refused, by the
+  candidate copy, before the candidate is published and before anything is
+  discarded. The failure names the table, the row id, both kinds, and the
+  candidate generation, and the active store is preserved. Embedded does not
+  reinterpret the history, and it does not silently start the field over: both
+  would destroy collaborative state the application never asked it to destroy.
+  The supported route is to declare the new kind under a new field name and carry
+  the value across in `setup`; the old field is then removed by the ordinary
+  `crdt.remove` path once the application has detached it. A kind change on a
+  field that holds no state is free and is never refused. <!-- law:kind-change-refused -->
+- A CRDT field the target schema no longer declares — dropped, or demoted to a
+  plain field — keeps its state dormant in the generation rather than making the
+  store impossible to open, the same disposition an incompatible originated local
+  field already gets. A later release that declares the same field and kind again
+  reclaims it. <!-- law:dropped-field-dormant -->
+
+The candidate CRDT repository copy is the one part of a generation that is
+transplanted rather than rebuilt from origins, so a candidate projection reset
+must leave it standing and rewind the copy that produced it. Every copy write is
+therefore idempotent: re-copying an identical manifest, checkpoint, or effect is
+a no-op, and the same effect id carrying different causal bytes is refused. This
+is a property of the copy, not of `crdt.effect` appends, which stay append-only. <!-- law:copy-idempotence -->
 
 Expiring internal replay envelopes and protocol leases is transport correctness,
 not application maintenance. A durable replay envelope references the single
 staged CRDT effect or retained revision blob; it never stores a second copy of
 causal bytes. Expiry may remove only uncommitted transport state or a lease; it
 must never mutate or remove canonical document, applied CRDT, revision, or file
-records.
+records. <!-- law:envelope-expiry -->
 
 ### Public argument and return shapes
 
 - Public facades take `ctx` followed by one object argument. Component functions
   define one flat argument object. Do not add positional domain arguments or
-  `input` / `opts` envelopes.
+  `input` / `opts` envelopes. <!-- law:facade-arguments -->
 - Use `id` for a primary entity identity, `ids` for batch identity, and
   `<entity>Id` for a foreign identity. Revision operations whose authorization
   and idempotency require the document identity use the complete
   `{ table, rowId, revId }` tuple. CRDT field operations use
   `{ table, rowId, field }` and include the expected epoch when a destructive
-  transition must compare against one exact generation.
-- `list` filters live under optional `where`. Sorting uses `orderBy` and `order`.
+  transition must compare against one exact generation. <!-- law:id-argument-names -->
+- `list` filters live under optional `where`. Sorting uses `orderBy` and `order`. <!-- law:list-filters -->
 - Pagination input is `paginationOpts`; pagination output is exactly
-  `{ page, isDone, continueCursor }`.
+  `{ page, isDone, continueCursor }`. <!-- law:pagination-shape -->
 - A single `get` returns the entity or `null`. A naturally bounded `list` may
-  return an array; otherwise it must paginate.
+  return an array; otherwise it must paginate. <!-- law:get-list-shape -->
 - Public maintenance commands are explicit, idempotent, and independently
   revalidate advisory reads. They must be directly composable with Convex crons,
-  `ctx.scheduler`, Workpool, CLI calls, and retries.
-- Embedded never invokes compaction, detached-state removal, or revision removal
-  automatically. Do not add threshold-triggered maintenance.
+  `ctx.scheduler`, Workpool, CLI calls, and retries. <!-- law:maintenance-composability -->
+- Embedded never invokes detached-state removal or revision removal
+  automatically, and never schedules anything. Do not add threshold-triggered
+  maintenance beyond the in-push checkpoint fold defined above. <!-- law:no-automatic-maintenance -->
 - Do not build a parallel request/status/cancellation system when Convex
   scheduling primitives already own orchestration. Expose durable status through
-  the entity's existing `get` / `list` result when status is part of that entity.
+  the entity's existing `get` / `list` result when status is part of that entity. <!-- law:no-parallel-status -->
+
+### Id currency across the replication boundary
+
+A document has two ids and they are not interchangeable. The local id
+(`table|<32 hex>`, minted by `createId`) is the application's currency: it is the
+only id a replicated read may publish and the only one `v.id()` validation, an
+index, or a `db.get` resolves without a lookup. The hosted Convex id is wire
+currency: it belongs to the deployment, to a retained result's addresses, and to
+`remote.*` functions, which run on the deployment and speak only in it. <!-- law:id-currency -->
+
+The rule is symmetric. An application never sees a hosted id from a replicated
+read, and never sees a local id from a `remote.*` function. Between them sit
+exactly three translation seams, and each one is total for the values it carries: <!-- law:id-seams -->
+
+- Reads: `reconstruct` turns one retained result entry into an application value.
+  Every id it emits is local — the addresses it splices, the `_id` of a
+  projection the server could not match whole, the hosted `_id` a dirty-deleted
+  row's retained base carries, and every `v.id` position the function's `returns`
+  validator declares. An id with no local twin is the same storage-invariant
+  fault an unmapped address is, because a pull ships every row its query read;
+  it raises `EMBEDDED_DESYNC` and the local compute answers instead. A retained
+  entry itself keeps hosted ids: it is device-independent and outlives any one
+  replica's id map, so translation belongs at the read, never in the stored entry. <!-- law:id-seam-reads -->
+- Arguments: a hosted id is admissible at a `v.id` position for either function
+  kind, and admission substitutes its local twin when the row is disclosed. A
+  query admits an undisclosed one verbatim and runs foreign; a mutation is
+  refused at admission, so it never runs against a row it cannot read. <!-- law:id-seam-arguments -->
+- Mutation results: the `returns` validator names the id positions a replay
+  compares, so a result's ids cross as hosted and come back as local. <!-- law:id-seam-results -->
+
+Do not resolve a mismatch by widening `v.id()`, by publishing the hosted id, or
+by dropping the row. Any of the three loses the property that makes a local id
+worth having: that whatever the application read, it can write back. <!-- law:id-no-widening -->
+
+### The pull page-commit invariant
+
+Acceptance of a delivered pull change is a statement about the local store, never
+a cache of the last wire message. Convex delivers subscription _transitions_, so
+a driver whose in-memory acceptance outlives the data it described is never woken
+to reconsider, and a store emptied underneath it — a devtools reset, browser
+storage clearing, OPFS eviction, partial corruption — could otherwise never be
+refilled. A delivered change may be skipped only while the store currently holds
+a projection for `(table, serverId)` carrying the same `plainHash` and `rev`, and
+only while the row that projection describes is still readable. That is one
+indexed point read per changed row in the delivered page, bounded by page size. <!-- law:pull-acceptance -->
+
+The page write then holds the matching invariant: once a pull page commits, every
+row that page disclosed resolves locally — its server id maps to a local id, and
+that local id carries a projection whose document is readable or is a local edit
+awaiting its push. Disclosure is the page's membership plus the rows it wrote
+projections for; a retained result received before its first cursor stays
+cache-only and claims no projection dependency. The invariant is enforced at
+exactly one place, inside the `remote_page_write` transaction, so a violation
+rolls the page back and is attributable to the write that created it rather than
+surfacing layers later as a document missing under a server id. <!-- law:pull-commit -->
+
+A first violation is recovered, not reported: the driver drops its in-memory pull
+acceptance and reprocesses the delivered result against the store, which is
+enough whenever the driver was merely behind. Only a repeat violation on the same
+page is the `EMBEDDED_DESYNC` failure state. <!-- law:pull-desync-recovery -->
+
+### Connection status values
+
+`connectionState()` reports two independent lifecycles, and a value from one
+never stands in for the other. `local` is the device runtime: `idle`,
+`starting`, `ready`, `failed`, `closed`. `replication` is durable push/pull:
+`disabled`, `starting`, `offline`, `online`, `blocked`, `error`, `closed`. <!-- law:connection-lifecycles -->
+
+`blocked` and `error` name different faults and must not be collapsed. `blocked`
+means replication never ran because the local runtime failed to open — a
+storage, migration, or wasm fault, reported identically on `local.failed`.
+`error` means replication itself failed while the local runtime is usable. An
+app that renders both as one "sync error" sends its reader looking for a
+replication bug that is really a local one; adding a status that conflates them
+again is a regression. <!-- law:blocked-vs-error -->
+
+### Devtools views
+
+The devtools panel's tab identifiers are `activity`, `data`, `replication`,
+`crdt`, `storage`, `scheduler`, and `functions`. `replication` renders the
+`type: "remote"` diagnostic stream; `crdt` renders device-local collaborative
+field state. Neither issues a network round trip: `crdt` reports only what the
+local store holds and names `detached` and server-side `compaction` as
+unavailable rather than fetching them. <!-- law:devtools-tabs -->
+
+The panel renders the diagnostic stream in-page, which no terminal, headless
+run, or remote session can read. `startEmbeddedDevtoolsSink` forwards that
+stream to the dev server, which writes it to a local JSONL file during
+`vite dev` only. TanStack's own bus carries browser events to server listeners
+but not to its SSE clients, so the log is the supported way to read the stream
+outside the browser. Forwarding is best-effort telemetry: it disables itself
+when the collector is absent and never fails a client operation. <!-- law:devtools-sink -->
+
+One log holds exactly one dev-server run. The prior run is renamed aside to
+`*.prev.jsonl` at startup and never merged into the current file, because a log
+spanning restarts cannot be read: each client's `at` clock starts at zero, so
+interleaved runs produce a timeline that is not one timeline. Each line is
+`{ event, seq, session }` — `session` identifies one page load, `seq` orders the
+run — so reloads and concurrent tabs stay separable within a run. <!-- law:devtools-log-shape -->
+
+### Failure reporting
+
+An error code is a closed disposition, not a diagnosis. When several distinct
+conditions settle under one code, the code is not widened — the failure carries
+a `cause` alongside it. <!-- law:error-code-closed -->
+
+- `cause` is the registered name for a bounded reason a closed disposition was
+  reached, shaped `{ code?, message }`: `code` is the originating error code
+  when the failure carried one, and `message` is that failure's text truncated
+  to 512 characters. It is reported, never persisted — the durable record keeps
+  the closed code alone, and untrusted application text never enters a wire
+  shape that is closed to `code`. Do not name this `reason`, `detail`, `error`,
+  or `info`. <!-- law:cause-shape -->
+- A per-tick first-failure summary is `<lane>Error`: `pullError` and
+  `pushError`, each a single `code: message` line for the first failure that
+  lane saw in the merged tick. <!-- law:lane-error -->
+- A validation message names the failing value's path, and distinguishes an
+  absent required field (`… is required but absent`) from a value of the wrong
+  type (`… must be a string; received a number`). A failure on a stored row also
+  names the table, the row id, and the candidate generation the row was
+  hydrated into. <!-- law:validation-message -->
+- `EMBEDDED_DESYNC` is the closed disposition for a replica that cannot resolve
+  what the deployment disclosed to it. It is a code, never a status: it reaches
+  the application as `pullError` on the tick and therefore as
+  `replication: "error"`, and it must not be reported as `blocked`, whose fault
+  is a local runtime that never opened. The failure names the table and the row
+  id the pull page-commit invariant rejected. <!-- law:desync-disposition -->
 
 Authored file and folder names under package source, tests, and scripts are one
 lowercase word; use folders for broad, meaningful scopes instead of kebab-case,
-camelCase, snake_case, or folder-per-test segmentation.
+camelCase, snake_case, or folder-per-test segmentation. <!-- law:file-naming -->
+
+## Test lanes
+
+Every lane is one of three tiers, and the tier decides what a green result is allowed to mean. <!-- law:lane-tiers -->
+
+- **Gate lanes** run on every change and must be green: `unit`, `runtime`, `storage`, `server`,
+  `surface`, `browser`, `webkit`, and `demo`. `vp run ready` and CI run all of them. `demo` is
+  currently red on three of its seven tests, and those three are open product bugs, not lane bugs:
+  a body that does not materialize for a client that did not author it, and a title draft that a
+  concurrent body push overwrites mid-keystroke. <!-- law:gate-lanes -->
+- **Durability lanes** are gate lanes that assert a user's characters are still there afterwards
+  rather than that a pixel appeared. `demo` is the only one today. They must never be given
+  `retry`: a liveness flake retried into green is a masked data-loss bug, which is the exact class
+  these lanes exist to catch. <!-- law:durability-lanes -->
+- **Quarantined lanes** are runnable and red — kept red on purpose rather than deleted, because the
+  failures are findings. `remote` is quarantined today (see below). A quarantined lane is not in
+  `ready` or CI, and it stays quarantined only while an entry here names what is wrong with it. <!-- law:quarantined-lanes -->
+
+A lane that can silently execute fewer tests than it holds proves nothing, so the counts live in
+`packages/embedded/tests/testkit/lanes.ts` and the lane script fails a short run. A lane whose
+inputs are environmental checks them in `globalSetup`, before any test, so "this lane could not
+run" is a named failure and never a skip. <!-- law:lane-counts -->
+
+### The `remote` lane
+
+`packages/embedded/tests/remote/` runs against an isolated fixture deployment, never the
+application deployment. Its safety check refuses to run unless `contract:read` answers with the
+fixture sentinel, and that check must not be weakened — it is the only thing between a test run and
+the user's data. Satisfying it means genuinely deploying `packages/embedded/tests/fixture`: <!-- law:remote-fixture-safety -->
+
+1. `vp run @estifanos-sh/convex-embedded#build:ts` first — `tests/fixture/convex/convex.config.ts`
+   mounts the component from `dist/component`, and a stale `dist` fails in ways that read as a
+   Convex bug.
+2. Deploy the fixture from `packages/embedded/tests/fixture`, and put its
+   `CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY` in that directory's `.env.local`.
+3. Pass `VITE_CONVEX_URL=<fixture url>` in the child environment. `resolveDeploymentUrl` reads the
+   process environment before the root `.env.local`, and the root `.env.local` must not be
+   rewritten — the development server depends on it. <!-- law:remote-lane-setup -->
+
+The lane is quarantined because it has drifted from the product while it was unrunnable: 25 of its
+36 failures are one root cause, a hosted `documents:write` that the server now refuses because
+`documents.body` became a collaborative field, so the tests cannot seed a row. <!-- law:remote-quarantine -->
+
+## Fakes
+
+A fake stands in for a real thing only when it can pass the same file the real thing passes, and
+the file must be run against both. A fake that is more permissive than the thing it replaces does
+not fail to catch a bug — it certifies the bug as correct, which is strictly worse than no test.
+Three tests pinned the reserved WebSocket close code `1009` as expected behaviour because the fake
+socket accepted any code; the transport tests now open a real `WebSocket` against a scripted
+loopback server (`packages/embedded/tests/testkit/socket.ts`), and reintroducing `1009` fails four
+of them. <!-- law:fake-parity -->
+
+The same rule governs fixtures. An id a test mints must come from the production constructor or be
+checked against the production grammar before the test sees it, because a fixture id that quietly
+fails `isLocalIdShape` reads as a hosted id and the discriminator under test is never exercised.
+`packages/embedded/tests/testkit/id.ts` is the only place tests mint ids, and `toBeLocalId` /
+`toBeHostedId` (`tests/testkit/matchers.ts`) are implemented from the id-grammar module itself so
+an assertion and the product can never disagree. <!-- law:fixture-ids -->
+
+Prefer a real dependency with a scripted server over a fake with a scripted shape. Keep a fake only
+for a schedule the real thing cannot physically produce, and then run the same file against both. <!-- law:real-over-fake -->
 
 ## Layout
 
@@ -196,9 +490,11 @@ to `packages/embedded/tests/bench/.out/`, never the package root. Root tool conf
 is `.fallowrc.json` (dead-code baseline) and `rust-toolchain.toml`. Test harness
 code — Playwright page installers, bench orchestrators, and option/env readers —
 lives in `packages/embedded/tests/browser/harness/` and
-`packages/embedded/tests/bench/harness/`; the per-project vitest definitions sit
+`packages/embedded/tests/bench/harness/`, while runner-facing setup shared across
+lanes — `globalSetup` modules, `setupFiles`, id fixtures, and the scripted socket
+server — lives in `packages/embedded/tests/testkit/`; the per-project vitest definitions sit
 under `packages/embedded/vite/`, so `vite.config.ts` is imports plus one
-`defineConfig` assembly and nothing else.
+`defineConfig` assembly and nothing else. <!-- law:layout -->
 
 <!-- convex-ai-start -->
 

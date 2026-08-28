@@ -102,6 +102,8 @@ export class ExpoStoreBinding implements StoreBinding {
     this.invoke("crdtEffectPageRead", [request]);
   crdtMaterializeRead: StoreBinding["crdtMaterializeRead"] = (table, rowId, ops) =>
     this.invoke("crdtMaterializeRead", [table, rowId, ops]);
+  crdtValueRead: StoreBinding["crdtValueRead"] = (table, rowId, field, ops) =>
+    this.invoke("crdtValueRead", [table, rowId, field, ops]);
   docPageRead: StoreBinding["docPageRead"] = (spec) => this.invoke("docPageRead", [spec]);
   keyPageRead: StoreBinding["keyPageRead"] = (spec) => this.invoke("keyPageRead", [spec]);
   docCountRead: StoreBinding["docCountRead"] = (spec) => this.invoke("docCountRead", [spec]);

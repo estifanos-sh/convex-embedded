@@ -122,5 +122,8 @@ function crossOriginIsolationHeaders(): Record<string, string> {
   return {
     "Cross-Origin-Embedder-Policy": "require-corp",
     "Cross-Origin-Opener-Policy": "same-origin",
+    // `require-corp` also gates same-origin subresources, and the storage runtime loads its pthread
+    // worker through one. Without this the nested worker is refused and the store wedges on wal-write.
+    "Cross-Origin-Resource-Policy": "same-origin",
   };
 }

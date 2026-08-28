@@ -1502,12 +1502,14 @@ describe("browser boot stress", () => {
 
     expect(phases[0]).toBe("opfs-register");
     expect(phases.at(-1)).toBe("ready");
-    expect(phases).toEqual([
+    // Setup is a resumable candidate phase: it runs once the write-ahead log is live, and may be
+    // attempted more than once in a boot. Pin the order phases first appear, not their multiplicity.
+    expect([...new Set(phases)]).toEqual([
       "opfs-register",
       "wasm-load",
       "store-open",
-      "store-setup",
       "store-wal-write",
+      "store-setup",
       "ready",
     ]);
     expect(booted.runtimeEvents.every((event) => event.type === "runtime")).toBe(true);

@@ -46,10 +46,6 @@ export type {
   EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
   EmbeddedRetainedRevision,
-  LoroDocumentHandle,
-  LoroDocumentOptions,
-  LoroDocumentStatus,
-  LoroFieldCapability,
   Watch,
 } from "../client";
 export type { ConvexEmbeddedSchema } from "../schema";
@@ -554,6 +550,11 @@ interface BrowserNetworkGlobal {
   removeEventListener?: (type: "online" | "offline", callback: () => void) => void;
 }
 
+/** Re-reads the offline hint while damped, so a flip with no `online` event still recovers. */
+const OFFLINE_HINT_PROBE_MS = 5_000;
+/** Longest an unconfirmed offline hint may suppress replication before the socket takes over. */
+const OFFLINE_HINT_RELEASE_MS = 60_000;
+
 /** Forwards browser hints as retry nudges; the worker-owned socket remains authoritative. @internal */
 export function installBrowserNetworkLifecycle(
   _remoteUrl: string,
@@ -566,16 +567,45 @@ export function installBrowserNetworkLifecycle(
   ) {
     return () => undefined;
   }
+  // `navigator.onLine === false` is a hint, not authority: it reads false on fully connected
+  // machines, and the `online` event that would clear it only fires on a transition the browser
+  // believes it made. Damping must therefore always expire on its own, or one false negative
+  // strands replication for the lifetime of the page. Suppression stays worthwhile for a genuinely
+  // offline device, so it is bounded rather than removed; past the bound the socket and its own
+  // backoff decide.
+  let damped = false;
+  let probe: ReturnType<typeof setInterval> | undefined;
+  let release: ReturnType<typeof setTimeout> | undefined;
+  const disarm = () => {
+    if (probe !== undefined) clearInterval(probe);
+    if (release !== undefined) clearTimeout(release);
+    probe = undefined;
+    release = undefined;
+    damped = false;
+  };
+  const undamp = () => {
+    if (!damped) return;
+    disarm();
+    write(true);
+  };
   const onOnline = () => {
+    disarm();
     write(true);
   };
   const onOffline = () => {
+    if (damped) return;
+    damped = true;
+    probe = setInterval(() => {
+      if (global.navigator?.onLine !== false) undamp();
+    }, OFFLINE_HINT_PROBE_MS);
+    release = setTimeout(undamp, OFFLINE_HINT_RELEASE_MS);
     write(false);
   };
   global.addEventListener("online", onOnline);
   global.addEventListener("offline", onOffline);
   if (global.navigator?.onLine === false) queueMicrotask(onOffline);
   return () => {
+    disarm();
     global.removeEventListener?.("online", onOnline);
     global.removeEventListener?.("offline", onOffline);
   };

@@ -1,74 +1,48 @@
 import type { ModuleMap } from "../runtime/runner";
-import { actionGeneric, internalActionGeneric } from "convex/server";
-import { v } from "convex/values";
 
-import { get as crdtGet, list as crdtList, remove as crdtRemove } from "./crdt";
-import { read as fileRead, remove as fileRemove } from "./file";
-import { delete as mutationDelete, read as mutationCacheRead } from "./mutation";
-import {
-  acknowledge,
-  commit,
-  pull,
-  replayConsume,
-  replayWrite,
-  settlementRead,
-  witnessRead,
-} from "./protocol";
-import { read as clientRead, retire as clientRetire } from "./remote/client";
-import {
-  checkpointWrite as revisionCheckpointWrite,
-  create,
-  createLocal,
-  createReplay,
-  get,
-  list,
-  remove as revisionRemove,
-  restoreRead,
-  retain,
-  retainLocal,
-  restore,
-} from "./rev";
-
-const crdtCompactLocal = actionGeneric({
-  args: { table: v.string(), rowId: v.string(), field: v.string() },
-  returns: v.null(),
-  handler: () => null,
-});
-
-/** Package-owned component modules recognized by the local runtime. @internal */
+// Loaded on first call rather than at module scope. `protocol` statically imports the three CRDT
+// verifier artifacts, so an eager entry pulls 2.7 MB of Wasm into every client's initial graph and,
+// in a browser worker, blocks its bundle evaluation on three top-level-await fetches. The Convex
+// runtime is unaffected: it loads each component module as its own entry, not through this map.
 export const embeddedComponentModules: ModuleMap = {
-  crdt: { compact: crdtCompactLocal, get: crdtGet, list: crdtList, remove: crdtRemove },
-  "crdt/compaction": {
-    // Hosted compaction owns the authoritative checkpoint; local execution must not create pending work.
-    run: internalActionGeneric({
-      args: { checkpointId: v.string() },
-      returns: v.null(),
-      handler: () => null,
-    }),
+  crdt: async () => {
+    const { get, list, remove } = await import("./crdt");
+    return { get, list, remove };
   },
-  file: { read: fileRead, remove: fileRemove },
-  mutation: { delete: mutationDelete, read: mutationCacheRead },
-  protocol: {
-    acknowledge,
-    commit,
-    pull,
-    replayConsume,
-    replayWrite,
-    settlementRead,
-    witnessRead,
+  file: async () => {
+    const { read, remove } = await import("./file");
+    return { read, remove };
   },
-  "remote/client": { read: clientRead, retire: clientRetire },
-  rev: {
-    checkpointWrite: revisionCheckpointWrite,
-    create,
-    createLocal,
-    createReplay,
-    remove: revisionRemove,
-    get,
-    list,
-    restoreRead,
-    retain,
-    retainLocal,
-    restore,
+  mutation: async () => {
+    const { delete: mutationDelete, read } = await import("./mutation");
+    return { delete: mutationDelete, read };
+  },
+  rev: async () => {
+    const {
+      checkpointWrite,
+      create,
+      createLocal,
+      createReplay,
+      get,
+      list,
+      remove,
+      restoreRead,
+      retain,
+      retainLocal,
+      restore,
+    } = await import("./rev");
+    return {
+      checkpointWrite,
+      create,
+      createLocal,
+      createReplay,
+      get,
+      list,
+      remove,
+      restoreRead,
+      retain,
+      retainLocal,
+      restore,
+    };
   },
 };

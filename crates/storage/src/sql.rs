@@ -482,6 +482,17 @@ pub(crate) fn generation_identifier(identifier: &str, generation: i64) -> String
     }
 }
 
+/// The generation-scoped CRDT repository tables. Their content is copied from the source
+/// generation once, and origin replay deliberately no-ops on `OriginKind::CrdtEffect`, so a
+/// candidate projection reset that dropped them would lose the state irrecoverably.
+pub(crate) fn crdt_repository_tables(generation: i64) -> [String; 3] {
+    [
+        generation_identifier(CRDT_MANIFEST, generation),
+        generation_identifier(CRDT_EFFECTS, generation),
+        generation_identifier(CRDT_CHECKPOINT, generation),
+    ]
+}
+
 static CREATE_COMMITS: LazyLock<String> = LazyLock::new(|| {
     strict(
         &Table::create()
@@ -1605,6 +1616,23 @@ static READ_PROJECTION_BY_SERVER: LazyLock<String> = LazyLock::new(|| {
         [eq(IDENTITY_KEY), eq(TABLE_NAME), eq(SERVER_DOCUMENT_ID)],
     )
 });
+static READ_PROJECTION_HEAD_BY_SERVER: LazyLock<String> = LazyLock::new(|| {
+    select_where(
+        PROJECTIONS,
+        [
+            Expr::col(alias(DOCUMENT_ID)),
+            Expr::col(alias(CURRENT_REV_ID)),
+            Expr::col(alias(PROJECTION_HASH)),
+            Expr::col(alias(REV_ROOT_ID)),
+            Expr::col(alias(REV_NODE_ID)),
+            Expr::col(alias(SERVER_BASE)),
+            Expr::col(alias(SERVER_ROW)),
+            Expr::col(alias(UPDATED_TIME)),
+            Expr::col(alias(LOGICAL_CLOCK)),
+        ],
+        [eq(IDENTITY_KEY), eq(TABLE_NAME), eq(SERVER_DOCUMENT_ID)],
+    )
+});
 
 static CREATE_RESULTS: LazyLock<String> = LazyLock::new(|| {
     strict(
@@ -2672,6 +2700,10 @@ pub(crate) fn delete_result() -> &'static str {
 
 pub(crate) fn read_projection_by_server() -> &'static str {
     &READ_PROJECTION_BY_SERVER
+}
+
+pub(crate) fn read_projection_head_by_server() -> &'static str {
+    &READ_PROJECTION_HEAD_BY_SERVER
 }
 
 pub(crate) fn read_peer() -> &'static str {

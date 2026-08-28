@@ -69,9 +69,11 @@ application diagnostics.
 
 ## Explicit maintenance
 
-Embedded does not compact CRDTs, collect causal garbage, remove retained state,
-or schedule work automatically. Select eligible work in application code,
-authorize it from durable policy, and have an app action call
-`components.embedded.crdt.compact`. Use Convex crons or `ctx.scheduler` to run
-that wrapper when desired. Recheck policy in every scheduled invocation and
-reschedule only when its result reports remaining work.
+Embedded does not collect causal garbage, remove retained state, or schedule
+work automatically; the only representation work it starts on its own is the
+checkpoint fold a push performs on the field it is already writing. Select
+eligible removal work in application code, authorize it from durable policy, and
+have an app function call `components.embedded.crdt.remove` or the `rev`
+operations. Use Convex crons or `ctx.scheduler` to run that wrapper when
+desired. Recheck policy in every scheduled invocation and reschedule only when
+its result reports remaining work.

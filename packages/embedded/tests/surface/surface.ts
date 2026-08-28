@@ -107,11 +107,15 @@ const ENTRYPOINTS = {
   devtools: {
     class: "experimental devtools",
     exports: [
+      "EMBEDDED_DEVTOOLS_SINK_PATH",
+      "EmbeddedDevtoolsSinkOptions",
       "EmbeddedDevtoolsSource",
       "MountEmbeddedDevtoolsOptions",
       "MountedEmbeddedDevtools",
+      "StartedEmbeddedDevtoolsSink",
       "createEmbeddedDevtoolsSource",
       "mountEmbeddedDevtools",
+      "startEmbeddedDevtoolsSink",
     ],
     signatures: [
       "declare function mountEmbeddedDevtools(client: EmbeddedClient, options?: MountEmbeddedDevtoolsOptions): MountedEmbeddedDevtools;",
@@ -119,9 +123,14 @@ const ENTRYPOINTS = {
   },
   "devtools/vite": {
     class: "experimental devtools",
-    exports: ["EmbeddedDevtoolsVitePlugin", "EmbeddedDevtoolsVitePlugins", "embeddedDevtools"],
+    exports: [
+      "EmbeddedDevtoolsSinkFileOptions",
+      "EmbeddedDevtoolsVitePlugin",
+      "EmbeddedDevtoolsVitePlugins",
+      "embeddedDevtools",
+    ],
     signatures: [
-      "declare function embeddedDevtools(config?: TanStackDevtoolsViteConfig): EmbeddedDevtoolsVitePlugins;",
+      "declare function embeddedDevtools(config?: EmbeddedDevtoolsSinkFileOptions & TanStackDevtoolsViteConfig): EmbeddedDevtoolsVitePlugins;",
     ],
   },
   node: {

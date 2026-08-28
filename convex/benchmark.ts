@@ -1,7 +1,7 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 
-import { mutation, query } from "./_generated/server";
+import { remote } from "./embedded";
 
 const metric = v.object({ remaining: v.number(), used: v.number() });
 const metrics = v.object({
@@ -47,7 +47,7 @@ function bounded(value: number, maximum: number): number {
   return value;
 }
 
-export const status = query({
+export const status = remote.query({
   args: {},
   returns: v.object({
     class: v.union(v.literal("s16"), v.literal("s256"), v.literal("d1024"), v.literal("d2048")),
@@ -57,7 +57,7 @@ export const status = query({
   handler: async (ctx) => await ctx.meta.getDeploymentMetadata(),
 });
 
-export const documentCreate = mutation({
+export const documentCreate = remote.mutation({
   args: {
     documentId: v.string(),
     projection: v.string(),
@@ -71,7 +71,7 @@ export const documentCreate = mutation({
   },
 });
 
-export const documentRead = query({
+export const documentRead = remote.query({
   args: { documentId: v.string(), runId: v.string() },
   returns: v.object({
     metrics,
@@ -94,7 +94,7 @@ export const documentRead = query({
   },
 });
 
-export const documentUpdate = mutation({
+export const documentUpdate = remote.mutation({
   args: {
     id: v.id("benchmarkDocuments"),
     projection: v.string(),
@@ -107,7 +107,7 @@ export const documentUpdate = mutation({
   },
 });
 
-export const blocksCreate = mutation({
+export const blocksCreate = remote.mutation({
   args: {
     blocks: v.array(block),
     documentId: v.string(),
@@ -126,7 +126,7 @@ export const blocksCreate = mutation({
   },
 });
 
-export const blocksRead = query({
+export const blocksRead = remote.query({
   args: { documentId: v.string(), limit: v.number(), runId: v.string() },
   returns: v.object({ blocks: v.array(blockResult), metrics }),
   handler: async (ctx, { documentId, limit, runId }) => {
@@ -149,7 +149,7 @@ export const blocksRead = query({
   },
 });
 
-export const blocksPage = query({
+export const blocksPage = remote.query({
   args: {
     documentId: v.string(),
     paginationOpts: paginationOptsValidator,
@@ -179,7 +179,7 @@ export const blocksPage = query({
   },
 });
 
-export const blockUpdate = mutation({
+export const blockUpdate = remote.mutation({
   args: {
     id: v.id("benchmarkBlocks"),
     projection: v.string(),
@@ -192,7 +192,7 @@ export const blockUpdate = mutation({
   },
 });
 
-export const updateCreate = mutation({
+export const updateCreate = remote.mutation({
   args: {
     blockId: v.string(),
     bytes: v.bytes(),
@@ -210,7 +210,7 @@ export const updateCreate = mutation({
   },
 });
 
-export const updatesCreate = mutation({
+export const updatesCreate = remote.mutation({
   args: {
     blockId: v.string(),
     documentId: v.string(),
@@ -235,7 +235,7 @@ export const updatesCreate = mutation({
   },
 });
 
-export const updatesRead = query({
+export const updatesRead = remote.query({
   args: { blockId: v.string(), limit: v.number(), runId: v.string() },
   returns: v.object({ metrics, updates: v.array(updateResult) }),
   handler: async (ctx, { blockId, limit, runId }) => {
@@ -252,7 +252,7 @@ export const updatesRead = query({
   },
 });
 
-export const remove = mutation({
+export const remove = remote.mutation({
   args: { limit: v.number(), runId: v.string() },
   returns: v.object({ done: v.boolean(), metrics, removed: v.number() }),
   handler: async (ctx, { limit, runId }) => {

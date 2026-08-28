@@ -298,6 +298,50 @@ pub(crate) fn apply_repository_intent(
     }
 }
 
+/// The peer that authored one structural Loro update.
+///
+/// An application-owned `LoroDoc` is an independent Loro session, not the device store's single
+/// `operation_lock`-serialized actor: two live documents on one device (two tabs, two handles, or
+/// a document rebuilt after a rewind) would mint conflicting ops under the same `(peer, counter)`
+/// if they shared the device peer, and replicas that imported different versions would diverge
+/// permanently. So a structural effect is attributed to the peer its own bytes name, and that
+/// peer must be exactly one non-seed author — the invariant the hosted verifier re-checks.
+///
+/// `base` is the field's hydrated document. Every update after a session's first names operations
+/// that live only in that history, so reading the span in isolation resolves nothing and would
+/// reject every write but the first; the span is resolved against a fork of `base` instead, and the
+/// fork is discarded so attribution never mutates the field.
+pub(crate) fn loro_update_peer(base: &LoroDoc, update: &[u8]) -> Result<u64, StorageError> {
+    let probe = base.fork();
+    let before = probe.oplog_vv();
+    let status = probe.import(update).map_err(loro_error)?;
+    if status.pending.is_some() {
+        return Err(StorageError::Unsatisfiable(
+            "Loro update depends on unavailable history".to_owned(),
+        ));
+    }
+    let peers = probe
+        .oplog_vv()
+        .sub_iter(&before)
+        .map(|span| span.peer)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut authors = peers.into_iter();
+    match (authors.next(), authors.next()) {
+        (Some(peer), None) if peer != SEED_PEER => Ok(peer),
+        (Some(_), None) => Err(StorageError::Unsatisfiable(
+            "a structural Loro update cannot be authored by the reserved seed peer".to_owned(),
+        )),
+        (None, _) => Err(StorageError::Unsatisfiable(
+            "a structural Loro update must carry at least one authored operation".to_owned(),
+        )),
+        (Some(_), Some(_)) => Err(StorageError::Unsatisfiable(
+            "a structural Loro update must be authored by exactly one peer; relay another peer's \
+             operations through replication instead of re-authoring them"
+                .to_owned(),
+        )),
+    }
+}
+
 pub(crate) fn crdt_doc_value(
     doc: &LoroDoc,
     kind: CrdtFieldKind,

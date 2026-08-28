@@ -1,6 +1,5 @@
 import { describe, expect, test, vi } from "vite-plus/test";
 
-vi.mock("../../src/component/crdt/compact.wasm", () => ({ default: {} }));
 vi.mock("../../src/component/crdt/scalar.wasm", () => ({ default: {} }));
 vi.mock("../../src/component/crdt/verify.wasm", () => ({ default: {} }));
 vi.mock("../../src/component/crdt/loro.wasm", () => ({ default: {} }));
@@ -41,9 +40,17 @@ const wasm = vi.hoisted(() => {
       error_pointer: () => output,
       error_len: () => 0,
     };
-    // Mirrors the real builds: only scalar.wasm and verify.wasm export intent verification, and
-    // only scalar.wasm and loro.wasm export materialization.
+    // Mirrors the real builds: only scalar.wasm and verify.wasm export intent verification and
+    // checkpoint export, and only scalar.wasm and loro.wasm export materialization.
     if (artifact !== "loro") exports.intent_verify = () => 1;
+    if (artifact !== "loro")
+      exports.snapshot_export = (max: number) => {
+        const snapshot = new Uint8Array([sources, bytes]);
+        if (snapshot.byteLength > max) return -1;
+        new Uint8Array(memory.buffer, output, snapshot.byteLength).set(snapshot);
+        length = snapshot.byteLength;
+        return 0;
+      };
     if (artifact !== "verify")
       exports.materialize_json = () => {
         const json = new TextEncoder().encode(JSON.stringify({ sources, bytes }));
@@ -64,9 +71,8 @@ vi.mock("../../src/component/crdt/verify", () => ({
   instantiateVerify: () => wasm.instance("verify"),
 }));
 
-import { compact, remove } from "../../src/component/crdt";
+import { remove } from "../../src/component/crdt";
 import { crdtValue } from "../../src/component/crdt/field";
-import { run } from "../../src/component/crdt/compaction";
 import {
   create as revisionCreate,
   createReplay as revisionCreateReplay,
@@ -388,87 +394,6 @@ describe("CRDT maintenance", () => {
     ]);
   });
 
-  test("compact returns only after the requested Wasm action finishes", async () => {
-    const events: string[] = [];
-    let finish: (() => void) | undefined;
-    const wasm = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    const running = handler(compact)(
-      {
-        runMutation: async () => {
-          events.push("request");
-          return { checkpointId: "checkpoint:1" };
-        },
-        runAction: async () => {
-          events.push("wasm:start");
-          await wasm;
-          events.push("wasm:finish");
-        },
-      },
-      { table: "documents", rowId: "documents:1", field: "body" },
-    ).then(() => events.push("compact:return"));
-
-    await Promise.resolve();
-    await Promise.resolve();
-    events.push("caller:waiting");
-    finish?.();
-    await running;
-
-    expect(events).toEqual([
-      "request",
-      "wasm:start",
-      "caller:waiting",
-      "wasm:finish",
-      "compact:return",
-    ]);
-  });
-
-  test("compact skips Wasm when the current head already has a ready checkpoint", async () => {
-    const actions: unknown[] = [];
-    const result = await handler(compact)(
-      {
-        runMutation: async () => null,
-        runAction: async (...args: unknown[]) => {
-          actions.push(args);
-        },
-      },
-      { table: "documents", rowId: "documents:1", field: "body" },
-    );
-
-    expect({ actions, result }).toEqual({ actions: [], result: null });
-  });
-
-  test("compaction reports a frozen-plan failure to its caller", async () => {
-    const mutations: Array<{ checkpointId: string; failure: string }> = [];
-    await expect(
-      handler(run)(
-        {
-          runQuery: async () => ({ kind: "failed", failure: "source detached" }),
-          runMutation: async (_reference: unknown, value: unknown) => {
-            mutations.push(value as { checkpointId: string; failure: string });
-          },
-        },
-        { checkpointId: "checkpoint:1" },
-      ),
-    ).rejects.toThrow("source detached");
-    expect(mutations).toEqual([{ checkpointId: "checkpoint:1", failure: "source detached" }]);
-  });
-
-  test("compaction publishes an existing checkpoint without cleaning causal effects", async () => {
-    const mutations: unknown[] = [];
-    await expect(
-      handler(run)(
-        {
-          runQuery: async () => ({ kind: "complete" }),
-          runMutation: async (...args: unknown[]) => mutations.push(args),
-        },
-        { checkpointId: "checkpoint:1" },
-      ),
-    ).resolves.toBeNull();
-    expect(mutations).toEqual([]);
-  });
-
   test("revision create reuses its matching fingerprint on retry", async () => {
     const existing = {
       _id: "revisions:1",
@@ -767,7 +692,7 @@ describe("CRDT maintenance", () => {
     };
 
     await handler(commit)(
-      { db },
+      { db, meta: transactionMeta(8 * 1024 * 1024) },
       {
         request: {
           clientId: "client:1",
@@ -816,12 +741,11 @@ describe("CRDT maintenance", () => {
     });
   });
 
-  test("keeps the local compact action a no-op", async () => {
-    const compact = (embeddedComponentModules.crdt as Record<string, unknown> | undefined)?.compact;
-    expect(compact).toBeDefined();
-    expect(
-      await handler(compact)({}, { table: "documents", rowId: "documents:1", field: "body" }),
-    ).toBe(null);
+  test("exposes no compaction entry point to applications", async () => {
+    const entry = embeddedComponentModules.crdt;
+    const crdt = typeof entry === "function" ? await entry() : entry;
+    expect(Object.keys(crdt ?? {}).sort()).toEqual(["get", "list", "remove"]);
+    expect(embeddedComponentModules["crdt/compaction"]).toBeUndefined();
   });
 
   test("rejects active state and removes a detached field", async () => {
@@ -1236,8 +1160,9 @@ describe("CRDT maintenance", () => {
   });
 
   test("materializes a field whose lifetime effects exceed the bound but whose tail is small", async () => {
-    // MAX_MATERIALIZE_EFFECTS is 8191. Compaction never deletes causal history, so an active field
-    // keeps every applied effect forever; the bound may only cover the post-checkpoint tail.
+    // MAX_MATERIALIZE_EFFECTS is 8191. Folding a checkpoint never deletes causal history, so an
+    // active field keeps every applied effect forever; the bound may only cover the
+    // post-checkpoint tail.
     const lifetime = 8_300;
     const payloads = Array.from({ length: lifetime }, (_, index) => ({
       _id: `payload:${index}`,
@@ -1288,6 +1213,57 @@ describe("CRDT maintenance", () => {
       ),
     ).resolves.toEqual([
       { table: "documents", rowId: "documents:1", values: { body: { sources: 4, bytes: 5 } } },
+    ]);
+  });
+
+  test("imports a checkpoint spanning several chunks as one source, not one import per chunk", async () => {
+    // A chunk is a fixed-width slice of one Loro update, so importing chunks individually fails the
+    // whole-blob checksum as soon as a checkpoint outgrows WIRE_BLOB_CHUNK_BYTES.
+    const payloads = Array.from({ length: 3 }, (_, index) => ({
+      _id: `payload:${index}`,
+      state: "applied",
+      fieldId: "field:1",
+      epoch: 1,
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      kind: "text",
+      appendCursor: `${String(index + 1).padStart(20, "0")}:effect`,
+      bytes: new Uint8Array([index]).buffer,
+    }));
+    const store = database({
+      crdtFields: [
+        {
+          _id: "field:1",
+          table: "documents",
+          rowId: "documents:1",
+          field: "body",
+          kind: "text",
+          epoch: 1,
+          detached: false,
+        },
+      ],
+      crdtCheckpoints: [
+        { _id: "checkpoint:1", fieldId: "field:1", epoch: 1, state: "ready", blobId: "blob:1" },
+      ],
+      crdtPayloads: payloads,
+      blobs: [blobRow("blob:1")],
+      blobChunks: [0, 1, 2].map((ordinal) => ({
+        _id: `chunk:${ordinal}`,
+        blobId: "blob:1",
+        ordinal,
+        bytes: new Uint8Array([ordinal, ordinal]).buffer,
+      })),
+    });
+
+    // Three two-byte chunks arrive as a single six-byte source, then the three one-byte effects.
+    await expect(
+      handler(materialize)(
+        { db: store.db },
+        { rows: [{ table: "documents", rowId: "documents:1", fields: ["body"] }] },
+      ),
+    ).resolves.toEqual([
+      { table: "documents", rowId: "documents:1", values: { body: { sources: 4, bytes: 9 } } },
     ]);
   });
 });
@@ -1358,10 +1334,17 @@ function commitRequest(crdt: CommitEffect[], witnesses: unknown[] = []) {
 
 // `db.vars.commitTs` is the real unresolved placeholder a Convex mutation hands a handler, not a
 // number: a fixture that substitutes a number hides every misuse that stringifies it.
+function transactionMeta(bytesWritten: number) {
+  return {
+    getTransactionMetrics: async () => ({ bytesWritten: { remaining: bytesWritten, used: 0 } }),
+  };
+}
+
 function commitContext() {
   const store = database({});
   return {
     db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
+    meta: transactionMeta(8 * 1024 * 1024),
   };
 }
 
@@ -1510,6 +1493,105 @@ describe("CRDT verifier artifacts", () => {
     ).resolves.toMatchObject({ effects: [{ effectId: "effect:y" }], isDone: true });
   });
 
+  test("accepts a genesis witness whose hosted tail this client authored itself", async () => {
+    const ctx = commitContext();
+    const commitOne = async (
+      clientId: string,
+      replay: string,
+      effect: CommitEffect,
+      witnesses: unknown[] = [],
+    ) =>
+      await handler<{ crdt: Array<{ effectId: string }> }>(commit)(ctx, {
+        request: {
+          ...commitRequest([effect], witnesses),
+          clientId,
+          replayId: replay,
+          fingerprint: `fingerprint:${replay}`,
+          logicalFingerprint: `logical:${replay}`,
+          settlement: {
+            mutationId: `mutation:${replay}`,
+            inserts: [],
+            schedules: [],
+            uploads: [],
+            revisions: [],
+            outcome: "applied",
+            result: null,
+          },
+        },
+      });
+    const genesis = [
+      { table: "documents", rowId: "documents:1", field: "body", epoch: 0, genesis: true },
+    ];
+    await commitOne(
+      "client:1",
+      "replay:1",
+      await commitEffect({
+        effectId: "effect:1",
+        field: "body",
+        kind: "text",
+        peerId: SEED_PEER,
+        intent: { op: "initialize", value: "" },
+      }),
+    );
+
+    // The device pushed the seed but has not ingested its settlement, so it still witnesses genesis.
+    const spliced = await commitOne(
+      "client:1",
+      "replay:2",
+      await commitEffect({
+        effectId: "effect:2",
+        field: "body",
+        kind: "text",
+        peerId: "42",
+        intent: { op: "splice", index: 0, delete: 0, insert: "x" },
+      }),
+      genesis,
+    );
+    expect(spliced.crdt.map((entry) => entry.effectId)).toEqual(["effect:2"]);
+
+    // Its own unsettled splice is in the tail too, and is likewise part of the base it read.
+    const again = await commitOne(
+      "client:1",
+      "replay:3",
+      await commitEffect({
+        effectId: "effect:3",
+        field: "body",
+        kind: "text",
+        peerId: "42",
+        intent: { op: "splice", index: 0, delete: 0, insert: "y" },
+      }),
+      genesis,
+    );
+    expect(again.crdt.map((entry) => entry.effectId)).toEqual(["effect:3"]);
+
+    // A second device appends without a witness of its own; its effect is foreign to the first.
+    await commitOne(
+      "client:2",
+      "replay:4",
+      await commitEffect({
+        effectId: "effect:4",
+        field: "body",
+        kind: "text",
+        peerId: "43",
+        intent: { op: "splice", index: 0, delete: 0, insert: "z" },
+      }),
+    );
+    await expect(
+      commitOne(
+        "client:1",
+        "replay:5",
+        await commitEffect({
+          effectId: "effect:5",
+          field: "body",
+          kind: "text",
+          peerId: "42",
+          intent: { op: "splice", index: 0, delete: 0, insert: "w" },
+        }),
+        genesis,
+      ),
+    ).rejects.toThrow("EMBEDDED_REBASE");
+  });
+
   test("rejects more CRDT witnesses than one Convex argument array can carry", async () => {
     const witnesses = Array.from({ length: 8_193 }, (_, index) => ({
       table: "documents",
@@ -1521,5 +1603,167 @@ describe("CRDT verifier artifacts", () => {
     await expect(
       handler(commit)(commitContext(), { request: commitRequest([], witnesses) }),
     ).rejects.toThrow("Embedded commit accepts at most 8192 CRDT witnesses");
+  });
+});
+
+interface FoldOptions {
+  checkpointBytes?: number;
+  effects?: number;
+  headroom?: number;
+  tail?: number;
+}
+
+describe("CRDT push fold", () => {
+  const cursor = (index: number) => String(index).padStart(15, "0");
+
+  function foldSeed(links: Row[] = [], options: FoldOptions = {}) {
+    const tail = options.tail ?? 3;
+    const checkpointBytes = options.checkpointBytes ?? 2;
+    return {
+      crdtFields: [
+        {
+          _id: "field:1",
+          table: "documents",
+          rowId: "documents:1",
+          field: "body",
+          kind: "loro",
+          epoch: 1,
+          detached: false,
+        },
+      ],
+      crdtCheckpoints: [
+        {
+          _id: "checkpoint:1",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "ready",
+          throughCursor: cursor(0),
+          blobId: "blob:1",
+        },
+      ],
+      crdtPayloads: Array.from({ length: tail }, (_, index) => ({
+        _id: `payload:${index}`,
+        state: "applied",
+        fieldId: "field:1",
+        epoch: 1,
+        table: "documents",
+        rowId: "documents:1",
+        field: "body",
+        kind: "loro",
+        appendCursor: cursor(index + 1),
+        bytes: new Uint8Array([1, 2, 3, 4]).buffer,
+      })),
+      blobs: [blobRow({ _id: "blob:1", bytes: checkpointBytes, chunks: 1 })],
+      blobChunks: [
+        {
+          _id: "chunk:1",
+          blobId: "blob:1",
+          ordinal: 0,
+          bytes: new Uint8Array(checkpointBytes).fill(9).buffer,
+        },
+      ],
+      revisionCrdt: links,
+      revisionStaging: [],
+    };
+  }
+
+  // A 2-byte checkpoint under a 3-effect tail of 4 bytes each clears `tailBytes * tail >= 2C`.
+  async function fold(links: Row[] = [], options: FoldOptions = {}) {
+    const store = database(foldSeed(links, options));
+    const ctx = {
+      db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
+      meta: transactionMeta(options.headroom ?? 8 * 1024 * 1024),
+    };
+    await handler(commit)(ctx, {
+      request: commitRequest(
+        await Promise.all(
+          Array.from({ length: options.effects ?? 1 }, (_, index) =>
+            commitEffect({
+              effectId: `effect:${index + 1}`,
+              field: "body",
+              kind: "loro",
+              peerId: "42",
+              intent: { op: "apply", updateHash: `update:${index + 1}` },
+            }),
+          ),
+        ),
+      ),
+    });
+    return store;
+  }
+
+  test("replaces the checkpoint it folded from and removes the superseded one", async () => {
+    const store = await fold();
+    const checkpoints = store.table("crdtCheckpoints");
+
+    expect(checkpoints).toHaveLength(1);
+    expect(checkpoints[0]?._id).not.toBe("checkpoint:1");
+    expect(checkpoints[0]).toMatchObject({ epoch: 1, fieldId: "field:1", state: "ready" });
+    expect(checkpoints[0]?.sourceCheckpointId).toBeUndefined();
+    expect(store.table("blobs").map((row) => row._id)).not.toContain("blob:1");
+    expect(store.table("blobChunks").map((row) => row._id)).not.toContain("chunk:1");
+  });
+
+  test("folds the checkpoint, its tail, and the effect into one causal base", async () => {
+    const store = await fold();
+    const [blobId] = store
+      .table("crdtCheckpoints")
+      .map((row) => row.blobId as string | undefined)
+      .filter(Boolean);
+    const [chunk] = store.table("blobChunks").filter((row) => row.blobId === blobId);
+
+    // The fake verifier encodes what it imported: one checkpoint, three tail effects, this effect.
+    expect(new Uint8Array(chunk?.bytes as ArrayBuffer)[0]).toBe(5);
+  });
+
+  test("carries the committed effect's cursor as the new causal boundary", async () => {
+    const store = await fold();
+    const [folded] = store.table("crdtCheckpoints");
+    const newest = store
+      .table("crdtPayloads")
+      .map((row) => row.appendCursor as string)
+      .sort()
+      .at(-1);
+
+    expect(folded?.throughCursor).toBe(newest);
+  });
+
+  test("leaves a tail below the minimum effect count unfolded", async () => {
+    const store = await fold([], { tail: 2 });
+
+    expect(store.table("crdtCheckpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
+  });
+
+  test("leaves a tail that has not paid for the rewrite unfolded", async () => {
+    const store = await fold([], { checkpointBytes: 100 });
+
+    expect(store.table("crdtCheckpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
+  });
+
+  test("refuses a fold the transaction has no headroom to write", async () => {
+    const store = await fold([], { headroom: 1 });
+
+    expect(store.table("crdtCheckpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
+  });
+
+  test("folds once for a batch of effects landing on one field", async () => {
+    const store = await fold([], { effects: 3 });
+    const checkpoints = store.table("crdtCheckpoints");
+
+    expect(checkpoints).toHaveLength(1);
+    expect(checkpoints[0]?._id).not.toBe("checkpoint:1");
+    expect(store.table("blobs")).toHaveLength(1);
+  });
+
+  test("keeps a checkpoint a retained revision pins and records it as the source", async () => {
+    const store = await fold([
+      { _id: "link:1", revId: "revision:1", checkpointId: "checkpoint:1" },
+    ]);
+    const checkpoints = store.table("crdtCheckpoints");
+    const folded = checkpoints.find((row) => row._id !== "checkpoint:1");
+
+    expect(checkpoints.map((row) => row._id)).toContain("checkpoint:1");
+    expect(folded?.sourceCheckpointId).toBe("checkpoint:1");
+    expect(store.table("blobs").map((row) => row._id)).toContain("blob:1");
   });
 });

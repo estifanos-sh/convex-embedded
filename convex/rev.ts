@@ -2,7 +2,6 @@ import { paginationOptsValidator } from "convex/server";
 import { type Infer, v } from "convex/values";
 
 import { components } from "./_generated/api";
-import { documentValidator } from "./documents";
 import { remote } from "./embedded";
 
 export const revValidator = v.object({
@@ -86,9 +85,18 @@ export const list = remote.query({
   },
 });
 
+// A remote handler's `ctx.db.get` yields only plain columns, so a hosted facade can never return
+// `title` or `body`. Read those back through a replicated query once the restore has settled.
+const restoredDocumentValidator = v.object({
+  _creationTime: v.number(),
+  _id: v.id("documents"),
+  slug: v.string(),
+  updatedAt: v.number(),
+});
+
 export const restore = remote.mutation({
   args: { id: v.id("documents"), revId: v.string() },
-  returns: v.object({ document: documentValidator, rev: revValidator }),
+  returns: v.object({ document: restoredDocumentValidator, rev: revValidator }),
   handler: async (ctx, args) => {
     if (!(await ctx.db.get(args.id))) throw new Error("Document not found.");
     const rev = await ctx.runMutation(components.embedded.rev.restore, {
@@ -101,7 +109,7 @@ export const restore = remote.mutation({
     const document = await ctx.db.get(args.id);
     if (!document) throw new Error("Document not found after restore.");
     return {
-      document: document as Infer<typeof documentValidator>,
+      document,
       rev: rev as Infer<typeof revValidator>,
     };
   },

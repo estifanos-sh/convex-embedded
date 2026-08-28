@@ -101,6 +101,7 @@ describe("Expo package surface", () => {
       "crdtEffectRead",
       "crdtEffectPageRead",
       "crdtMaterializeRead",
+      "crdtValueRead",
       "docPageRead",
       "keyPageRead",
       "docCountRead",

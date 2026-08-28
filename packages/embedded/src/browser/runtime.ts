@@ -926,7 +926,13 @@ export function createRemoteTransport(
       current.onerror = null;
       current.onmessage = null;
       current.onopen = null;
-      current.close(1009, "invalid server message");
+      // WebSocket.close only accepts 1000 or 3000-4999; a reserved code such as 1009 throws
+      // InvalidAccessError, which would escape failInput and leave the socket never woken.
+      try {
+        current.close(4009, "invalid server message");
+      } catch {
+        // The socket is already unreachable, which is the state this path wanted.
+      }
     }
     wake();
   };

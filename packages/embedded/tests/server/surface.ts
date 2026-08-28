@@ -47,18 +47,20 @@ const schema = defineEmbeddedSchema({
 const componentPullReference = {
   [Symbol.for("toReferencePath")]: "components/embedded/protocol:pull",
 };
-const componentInstallationReference = {
-  [Symbol.for("toReferencePath")]: "components/embedded/protocol:installation",
-};
+/** Capture provenance is the component's own reference path, not a component round trip. */
+const installation = "components/embedded/protocol:pull";
 const componentCausalReadReference = {
   [Symbol.for("toReferencePath")]: "components/embedded/protocol:causalRead",
 };
 const componentMaterializeReference = {
   [Symbol.for("toReferencePath")]: "components/embedded/protocol:materialize",
 };
+/** Stands in for any component mutation a handler may run mid-transaction, such as `crdt.remove`. */
+const componentCrdtRemoveReference = {
+  [Symbol.for("toReferencePath")]: "_reference/childComponent/embedded/crdt/remove",
+};
 const component = {
   protocol: {
-    installation: componentInstallationReference,
     pull: componentPullReference,
     causalRead: componentCausalReadReference,
     materialize: componentMaterializeReference,
@@ -180,7 +182,6 @@ describe("v5 server surface", () => {
             reference: Record<PropertyKey, unknown>,
             args: Record<string, unknown>,
           ) => {
-            if (reference === component.protocol.installation) return "components/embedded";
             if (reference === component.protocol.causalRead) {
               causalCalls.push(args);
               return { effects: [], continueCursor: null, isDone: true };
@@ -188,7 +189,7 @@ describe("v5 server surface", () => {
             if (getFunctionName(reference as never) === "documents:read") {
               return {
                 embeddedResult: "eligible",
-                installation: "components/embedded",
+                installation,
                 result: null,
                 rows: [
                   {
@@ -233,6 +234,82 @@ describe("v5 server surface", () => {
     ]);
   });
 
+  test("delivers a foreign device's effect through pull without an installation round trip", async () => {
+    const embedded = defineEmbedded({
+      component,
+      manifest: {
+        documents: { read: { kind: "query", placement: "replicated", visibility: "public" } },
+      },
+      schema,
+    });
+    const document = {
+      _id: "documents:1",
+      _creationTime: 1,
+      owner: "owner-1",
+      title: "T",
+      body: "authored elsewhere",
+    };
+    const read = embedded.replicated.query({
+      args: {},
+      returns: v.any(),
+      handler: async (ctx) => await ctx.db.get("documents", document._id as never),
+    });
+    const crdt = {
+      table: "documents",
+      rowId: document._id,
+      field: "body",
+      kind: "text" as const,
+      epoch: 0,
+      latestCursor: "000000000000007",
+    };
+    const componentQueries: string[] = [];
+    const ctx = {
+      db: { get: async () => document, normalizeId: () => null },
+      meta: {
+        getFunctionMetadata: async () => ({
+          name: "documents:read",
+          componentPath: "",
+          type: "query" as const,
+          visibility: "public" as const,
+        }),
+      },
+      runQuery: async (reference: unknown, args: unknown): Promise<unknown> => {
+        if (reference === component.protocol.materialize) {
+          componentQueries.push("materialize");
+          return materializeOverlays(() => document, args);
+        }
+        if (reference === component.protocol.pull) {
+          componentQueries.push("pull");
+          return { members: [], changes: [], crdt: [crdt] };
+        }
+        if (getFunctionName(reference as never) === "documents:read") {
+          return await (
+            read as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+          )._handler(ctx, args);
+        }
+        throw new Error("Unexpected query.");
+      },
+    };
+
+    const result = await (
+      embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+    )._handler(ctx, {
+      request: {
+        kind: "live",
+        functionName: "documents:read",
+        args: {},
+        runtime: {
+          schemaHash: "schema",
+          moduleGraphHash: "modules",
+          contractId: CURRENT_WIRE_CONTRACT_ID,
+        },
+      },
+    });
+
+    expect(result).toMatchObject({ crdt: [crdt] });
+    expect(componentQueries).toEqual(["materialize", "pull"]);
+  });
+
   test("does not reveal causal pages outside captured app-query membership", async () => {
     const embedded = defineEmbedded({ component, schema });
     const handler = (
@@ -246,7 +323,6 @@ describe("v5 server surface", () => {
       handler(
         {
           runQuery: async (reference: Record<PropertyKey, unknown>) => {
-            if (reference === component.protocol.installation) return "components/embedded";
             if (reference === component.protocol.causalRead) {
               causalReads += 1;
               return { effects: [], continueCursor: null, isDone: true };
@@ -254,7 +330,7 @@ describe("v5 server surface", () => {
             if (getFunctionName(reference as never) === "documents:read") {
               return {
                 embeddedResult: "eligible",
-                installation: "components/embedded",
+                installation,
                 result: null,
                 rows: [],
               };
@@ -521,7 +597,7 @@ describe("v5 server surface", () => {
       {
         embeddedTransport: {
           kind: "capture",
-          installation: "components/embedded",
+          installation,
           stack: [],
           topLevel: true,
         },
@@ -627,7 +703,7 @@ describe("v5 server surface", () => {
       {
         embeddedTransport: {
           kind: "capture",
-          installation: "components/embedded",
+          installation,
           stack: [],
           topLevel: true,
         },
@@ -899,7 +975,7 @@ describe("v5 server surface", () => {
 
   const replayHarness = async (
     effects: Array<Record<string, unknown>>,
-    handler: (ctx: { db: any }) => Promise<unknown>,
+    handler: (ctx: { db: any; runMutation: any }) => Promise<unknown>,
     identity: { tokenIdentifier: string } | null = null,
     seedRows?: Array<Record<string, unknown>>,
     reads: unknown[] = [],
@@ -916,9 +992,12 @@ describe("v5 server surface", () => {
         materialize: componentMaterializeReference,
       },
       rev: {
-        create: { [Symbol.for("toReferencePath")]: "components/embedded/rev/create" },
+        create: {
+          [Symbol.for("toReferencePath")]: "_reference/childComponent/embedded/rev/create",
+        },
         get: {},
       },
+      crdt: { remove: componentCrdtRemoveReference },
     } as unknown as ComponentApi<"embedded">;
     const rowId = "counters:1";
     const rows = new Map<string, Record<string, unknown>>(
@@ -929,6 +1008,7 @@ describe("v5 server surface", () => {
     );
     const patches: Array<Record<string, unknown>> = [];
     const commits: Array<Record<string, unknown>> = [];
+    let materializes = 0;
     const envelope = {
       clientId: "client-1",
       mutationId: "mutation-1",
@@ -990,12 +1070,17 @@ describe("v5 server surface", () => {
       },
       scheduler: {},
       storage: {},
-      runQuery: async (reference: unknown, args: unknown) =>
-        reference === componentMaterializeReference
-          ? materializeOverlays((id) => rows.get(id), args)
-          : null,
+      runQuery: async (reference: unknown, args: unknown) => {
+        if (reference !== componentMaterializeReference) return null;
+        materializes += 1;
+        return materializeOverlays((id) => rows.get(id), args);
+      },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
         if (reference === replayConsume) return envelope;
+        if (reference === componentCrdtRemoveReference) {
+          Object.assign(rows.get(String(args.rowId)) ?? {}, { value: 41 });
+          return null;
+        }
         if (reference === commit) {
           commits.push(args);
           return settlementStub;
@@ -1008,7 +1093,7 @@ describe("v5 server surface", () => {
     const result = await (
       bump as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
     )._handler(ctx, {});
-    return { result, patches, commits, rowId };
+    return { result, patches, commits, materializes, rowId };
   };
 
   let effectOrdinal = 0;
@@ -1068,6 +1153,30 @@ describe("v5 server surface", () => {
     expect(request.crdt).toHaveLength(2);
     expect(request.changes).toEqual([]);
     expect((request.settlement as { outcome: string }).outcome).toBe("applied");
+  });
+
+  test("materializes one row once for every read in a mutation transaction", async () => {
+    const rowId = "counters:1";
+    const { materializes } = await replayHarness([await countEffect(rowId, 1)], async (ctx) => {
+      await ctx.db.get("counters", rowId);
+      await ctx.db.count.add("counters", rowId, "value", 1);
+      await ctx.db.get("counters", rowId);
+      return null;
+    });
+    expect(materializes).toBe(1);
+  });
+
+  test("re-materializes after a nested component mutation moves causal state", async () => {
+    const rowId = "counters:1";
+    const observed: unknown[] = [];
+    const { materializes } = await replayHarness([], async (ctx) => {
+      observed.push(((await ctx.db.get("counters", rowId)) as { value: unknown }).value);
+      await ctx.runMutation(componentCrdtRemoveReference, { table: "counters", rowId });
+      observed.push(((await ctx.db.get("counters", rowId)) as { value: unknown }).value);
+      return null;
+    });
+    expect(observed).toEqual([0, 41]);
+    expect(materializes).toBe(2);
   });
 
   test("keeps only plain-write rows in applied authoritative for a mixed mutation", async () => {
@@ -1220,6 +1329,35 @@ describe("v5 server surface", () => {
       },
       null,
       [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "seed" }],
+    );
+    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    expect(request.crdt).toHaveLength(1);
+  });
+
+  test("authorizes an astral splice in the causal engine's Unicode-scalar units", async () => {
+    effectOrdinal += 1;
+    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer as ArrayBuffer;
+    const rowId = "documents:1";
+    const { commits } = await replayHarness(
+      [
+        {
+          effectId: `effect:${effectOrdinal}`,
+          peerId: "7",
+          table: "documents",
+          rowId,
+          field: "body",
+          kind: "text" as const,
+          payload,
+          hash: await bytesHash(payload),
+          intent: { op: "splice" as const, index: 2, delete: 1, insert: "c", seed: "a\u{1f642}b" },
+        },
+      ],
+      async (ctx) => {
+        await ctx.db.text.splice("documents", rowId, "body", { index: 3, delete: 1, insert: "c" });
+        return null;
+      },
+      null,
+      [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "a\u{1f642}b" }],
     );
     const request = (commits[0] as { request: Record<string, unknown> }).request;
     expect(request.crdt).toHaveLength(1);
@@ -1722,10 +1860,7 @@ describe("v5 server surface", () => {
       (registered as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> })._handler;
 
     await expect(
-      handler(internal)(
-        context("documents:internal", "internal"),
-        transport("components/embedded"),
-      ),
+      handler(internal)(context("documents:internal", "internal"), transport(installation)),
     ).resolves.toMatchObject({ embeddedResult: "ineligible", reason: "internal" });
     await expect(
       handler(local)(context("documents:local", "public"), transport("components/other")),
@@ -1733,7 +1868,7 @@ describe("v5 server surface", () => {
     await expect(
       handler(local)(
         context("documents:local", "public"),
-        transport("components/embedded", ["documents:local"]),
+        transport(installation, ["documents:local"]),
       ),
     ).resolves.toMatchObject({ embeddedResult: "ineligible", reason: "cycle" });
   });
@@ -1783,7 +1918,6 @@ describe("v5 server surface", () => {
         }),
       },
       runQuery: async (reference: unknown, args: unknown) => {
-        if (reference === component.protocol.installation) return "components/embedded";
         if (reference === component.protocol.materialize) {
           return materializeOverlays(() => document, args);
         }
@@ -1798,7 +1932,7 @@ describe("v5 server surface", () => {
       registered(parent)(context("documents:parent", "public"), {
         embeddedTransport: {
           kind: "capture",
-          installation: "components/embedded",
+          installation,
           stack: [],
           topLevel: true,
         },
@@ -2355,6 +2489,40 @@ describe("v5 server surface", () => {
         JSON.parse((embedded.upload as unknown as { exportReturns(): string }).exportReturns()),
       ),
     }).toEqual(WIRE_SURFACE.validators);
+  });
+
+  test("names one checkpoint manifest shape across pull's live and checkpoint variants", () => {
+    const embedded = defineEmbedded({ component, schema });
+    type ExportedField = { fieldType: ExportedType; optional: boolean };
+    type ExportedType = {
+      type: string;
+      value?: ExportedType | Array<ExportedType> | Record<string, ExportedField>;
+    };
+    const returns = JSON.parse(
+      (embedded.pull as unknown as { exportReturns(): string }).exportReturns(),
+    ) as { value: Array<{ value: Record<string, ExportedField> }> };
+    const variant = (field: string) =>
+      returns.value.find((member) => member.value[field] !== undefined)!;
+    const array = variant("crdt").value.crdt!.fieldType.value as ExportedType;
+    const element = array.value as Record<string, ExportedField>;
+    const live = element.checkpoint!;
+    const page = variant("chunks").value.checkpoint!;
+
+    // The pull driver assembles a checkpoint over many pages and refuses the transfer when the
+    // manifest it re-reads differs, so the two variants must name the same fields, including the
+    // `epoch` that separates an in-epoch fold from a reroot.
+    const fields = (field: ExportedField) => field.fieldType.value as Record<string, ExportedField>;
+    expect(Object.keys(fields(live)).sort()).toEqual([
+      "bytes",
+      "epoch",
+      "hash",
+      "id",
+      "throughCursor",
+    ]);
+    expect(fields(live).epoch?.optional).toBe(false);
+    expect(fields(live).throughCursor?.optional).toBe(true);
+    expect(live.optional).toBe(true);
+    expect(canonicalWireValidatorJson(fields(live))).toBe(canonicalWireValidatorJson(fields(page)));
   });
 
   test("does not add engine tables to the app schema", () => {

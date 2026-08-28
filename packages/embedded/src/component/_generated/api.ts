@@ -8,11 +8,9 @@
  * @module
  */
 
+import type * as blob from "../blob.js";
 import type * as compatibility from "../compatibility.js";
 import type * as crdt from "../crdt.js";
-import type * as crdt_checkpoint from "../crdt/checkpoint.js";
-import type * as crdt_compact from "../crdt/compact.js";
-import type * as crdt_compaction from "../crdt/compaction.js";
 import type * as crdt_field from "../crdt/field.js";
 import type * as crdt_loro from "../crdt/loro.js";
 import type * as crdt_scalar from "../crdt/scalar.js";
@@ -34,11 +32,9 @@ import type { ApiFromModules, FilterApi, FunctionReference } from "convex/server
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  blob: typeof blob;
   compatibility: typeof compatibility;
   crdt: typeof crdt;
-  "crdt/checkpoint": typeof crdt_checkpoint;
-  "crdt/compact": typeof crdt_compact;
-  "crdt/compaction": typeof crdt_compaction;
   "crdt/field": typeof crdt_field;
   "crdt/loro": typeof crdt_loro;
   "crdt/scalar": typeof crdt_scalar;

@@ -9,6 +9,7 @@ import {
   reconstruct,
   splicePointer,
 } from "../../../src/runtime/cache";
+import { hostedId, localIdForIndex } from "../../testkit/id";
 
 function skeletonBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(convexToJson(value as Value)));
@@ -120,47 +121,90 @@ function reader(
   } as unknown as RuntimeStorageReader;
 }
 
+const localId = (suffix: string): string => localIdForIndex("messages", Number(suffix));
+
+const [hosted1, hosted2, hosted3, hosted4, hosted5, hosted6] = Array.from({ length: 6 }, hostedId);
+
+const scope = { tables: ["messages"] as const };
+
 describe("retained-result reconstruction", () => {
   test("splices the current local projection of a present referenced row", async () => {
-    const doc = { _id: "messages|1", _creationTime: 1, title: "current" } as StoredDoc;
+    const doc = { _id: localId("1"), _creationTime: 1, title: "current" } as StoredDoc;
     const store = reader(new Map([[doc._id, doc]]), new Map(), [
-      { localId: doc._id, convexId: "hosted1" },
+      { localId: doc._id, convexId: hosted1 },
     ]);
     const value = (await reconstruct(
-      entry({ latest: null, total: 5 }, [{ path: "/latest", table: "messages", rowId: "hosted1" }]),
+      entry({ latest: null, total: 5 }, [{ path: "/latest", table: "messages", rowId: hosted1 }]),
       store,
+      scope,
     )) as { latest: StoredDoc; total: number };
     expect(value.latest.title).toBe("current");
     expect(value.total).toBe(5);
   });
 
-  test("splices the retained base of a dirty-deleted referenced row", async () => {
-    const base = { _id: "messages|2", _creationTime: 1, title: "base" } as StoredDoc;
-    const store = reader(new Map(), new Map([[base._id, base]]), [
-      { localId: base._id, convexId: "hosted2" },
+  // The retained base is keyed by the local id but carries the HOSTED `_id` in its body
+  // (`crates/remote/src/codec.rs`), so splicing one in without localizing hands the app a wire id.
+  test("splices the retained base of a dirty-deleted referenced row under its local id", async () => {
+    const base = { _id: hosted2, _creationTime: 1, title: "base" } as StoredDoc;
+    const store = reader(new Map(), new Map([[localId("2"), base]]), [
+      { localId: localId("2"), convexId: hosted2 },
     ]);
     const value = (await reconstruct(
-      entry({ latest: null }, [{ path: "/latest", table: "messages", rowId: "hosted2" }]),
+      entry({ latest: null }, [{ path: "/latest", table: "messages", rowId: hosted2 }]),
       store,
+      scope,
     )) as { latest: StoredDoc };
     expect(value.latest.title).toBe("base");
+    expect(value.latest._id).toBe(localId("2"));
+    expect(value.latest._id).toBeLocalId("messages");
   });
 
   test("an absent, non-dirty-deleted referenced row is a storage-invariant fault", async () => {
-    const store = reader(new Map(), new Map(), [{ localId: "messages|3", convexId: "hosted3" }]);
+    const store = reader(new Map(), new Map(), [{ localId: localId("3"), convexId: hosted3 }]);
     await expect(
       reconstruct(
-        entry({ latest: null }, [{ path: "/latest", table: "messages", rowId: "hosted3" }]),
+        entry({ latest: null }, [{ path: "/latest", table: "messages", rowId: hosted3 }]),
         store,
+        scope,
       ),
     ).rejects.toThrow(/storage invariant/);
   });
 
   test("an entry with no resultRows returns its skeleton verbatim", async () => {
     const store = reader(new Map(), new Map(), []);
-    expect(await reconstruct(entry({ total: 42, label: "server" }), store)).toEqual({
+    expect(await reconstruct(entry({ total: 42, label: "server" }), store, scope)).toEqual({
       total: 42,
       label: "server",
     });
+  });
+
+  // A projection the server could not match whole is spliced by nothing, so its `_id` is the only
+  // copy of the row's identity in the entry and arrives as the hosted id.
+  test("localizes the `_id` of a projection no resultRow covers", async () => {
+    const store = reader(new Map(), new Map(), [{ localId: localId("4"), convexId: hosted4 }]);
+    expect(hosted4).toBeHostedId();
+    const rows = (await reconstruct(entry([{ _id: hosted4, title: "server" }]), store, scope)) as [
+      { _id: string },
+    ];
+    expect(rows).toEqual([{ _id: localId("4"), title: "server" }]);
+    expect(rows[0]._id).toBeLocalId("messages");
+  });
+
+  test("localizes a declared `v.id` field that is not a document `_id`", async () => {
+    const store = reader(new Map(), new Map(), [{ localId: localId("5"), convexId: hosted5 }]);
+    expect(
+      await reconstruct(entry({ pinned: hosted5 }), store, {
+        tables: ["messages"],
+        returns: v.object({ pinned: v.id("messages") }),
+      }),
+    ).toEqual({ pinned: localId("5") });
+    expect(localId("5")).toBeLocalId("messages");
+  });
+
+  test("a projected id with no local twin is a storage-invariant fault", async () => {
+    const store = reader(new Map(), new Map(), []);
+    await expect(
+      reconstruct(entry([{ _id: hosted6, title: "server" }]), store, scope),
+    ).rejects.toThrow(/storage invariant/);
   });
 });

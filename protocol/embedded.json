@@ -2,7 +2,7 @@
   "format": "convex-embedded-wire-contract/v1",
   "surface": {
     "path": "protocol/embedded.surface.json",
-    "digest": "sha256:6dece4c14e6a927b94f7b3b56abc2d88710985d8c8cbbd005bcac5a381704d92"
+    "digest": "sha256:b1e6d5d62bf03b50e0a16705f995338bbc61f66ae9f7db0a596e2c294dc61eab"
   },
   "identity": {
     "request": {

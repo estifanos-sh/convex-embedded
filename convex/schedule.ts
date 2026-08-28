@@ -36,9 +36,12 @@ export const scheduledAppend = replicated.internalMutation({
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);
     if (!document) return null;
-    const title = `${document.title}!`;
-    const updatedAt = readTime();
-    await ctx.db.patch(args.id, { title, updatedAt });
+    await ctx.db.text.splice("documents", args.id, "title", {
+      index: document.title.length,
+      delete: 0,
+      insert: "!",
+    });
+    await ctx.db.patch(args.id, { updatedAt: readTime() });
     return null;
   },
 });

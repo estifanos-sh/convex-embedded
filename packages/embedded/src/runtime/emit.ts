@@ -18,10 +18,11 @@ import { normalizeCopy } from "./codec";
 function commitRowChanges(commit: CommitResult, batch: WriteBatch): StorageRowChange[] {
   const changes = commit.changes.length ? [...commit.changes] : batchRowChanges(batch);
   for (const mapping of batch.idMappings ?? []) {
+    // `createId` already prefixes the local id with its table, so the id is used as authored.
     changes.push({
-      id: `${mapping.table}|${mapping.localId}`,
+      id: mapping.localId,
       op: "write",
-      row: { ...mapping, id: `${mapping.table}|${mapping.localId}` },
+      row: { ...mapping, id: mapping.localId },
       table: "_id_mappings",
     });
   }

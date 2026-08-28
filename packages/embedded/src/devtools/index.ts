@@ -8,9 +8,16 @@
 import { TanStackDevtoolsCore } from "@tanstack/devtools";
 import type { EmbeddedClient } from "../client";
 import { createEmbeddedDevtoolsSource } from "./core/source";
+import { startEmbeddedDevtoolsSink } from "./sink";
 import type { MountEmbeddedDevtoolsOptions, MountedEmbeddedDevtools } from "./types";
 
 export { createEmbeddedDevtoolsSource } from "./core/source";
+export {
+  EMBEDDED_DEVTOOLS_SINK_PATH,
+  startEmbeddedDevtoolsSink,
+  type EmbeddedDevtoolsSinkOptions,
+  type StartedEmbeddedDevtoolsSink,
+} from "./sink";
 export type {
   EmbeddedDevtoolsSource,
   MountEmbeddedDevtoolsOptions,
@@ -31,6 +38,7 @@ export function mountEmbeddedDevtools(
 ): MountedEmbeddedDevtools {
   const ownsSource = options.source === undefined;
   const source = options.source ?? createEmbeddedDevtoolsSource(client);
+  const sink = options.sink === false ? undefined : startEmbeddedDevtoolsSink(client, options.sink);
   const target = options.target ?? document.body;
   const host = document.createElement("div");
   target.append(host);
@@ -67,6 +75,7 @@ export function mountEmbeddedDevtools(
   return {
     unmount() {
       destroyPanel();
+      sink?.stop();
       if (ownsSource) source.dispose();
       devtools.unmount();
       host.remove();

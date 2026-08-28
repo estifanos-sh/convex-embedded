@@ -121,7 +121,6 @@ void describe("embedded query subscriptions", () => {
       {
         _creationTime: 1,
         _id: "hosted-remote" as Id<"documents">,
-        body: "[]",
         slug: "remote",
         title: "Remote",
         updatedAt: 1,
@@ -173,7 +172,6 @@ void describe("embedded query subscriptions", () => {
       {
         _creationTime: 1,
         _id: id,
-        body: "[]",
         slug: "remote",
         title: "Remote",
         updatedAt: 1,
@@ -222,7 +220,6 @@ void describe("embedded query subscriptions", () => {
       {
         _creationTime: 1,
         _id: id,
-        body: "[]",
         slug: "remote",
         title: "First",
         updatedAt: 1,
@@ -232,10 +229,10 @@ void describe("embedded query subscriptions", () => {
     assert.equal((await subscription.result)[0]?.title, "First");
     assert.equal(updates.length, 0);
 
-    value = [{ ...value[0]!, body: '[{"type":"paragraph","content":"peer"}]', title: "Peer" }];
+    value = [{ ...value[0]!, slug: "peer", title: "Peer" }];
     callback();
     assert.equal(updates.at(-1)?.[0]?.title, "Peer");
-    assert.equal(updates.at(-1)?.[0]?.body, value[0]?.body);
+    assert.equal(updates.at(-1)?.[0]?.slug, value[0]?.slug);
 
     value = [];
     callback();
