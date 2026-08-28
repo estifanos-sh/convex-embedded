@@ -218,6 +218,13 @@ const thread = defineConfig({
   entry: { "browser-worker": "src/browser/worker.ts" },
   format: "esm",
   outDir: "dist/thread",
+  // Without this the bundler assumes Node and injects a `createRequire` shim to give the bundled
+  // emnapi packages a `__require`, which is a bare `node:module` import in a file the browser
+  // loads as a worker. The surface lane pins that this entry has no top-level imports.
+  platform: "browser",
+  // `platform: browser` would otherwise emit `.js`; the published path and every `?url` import in
+  // the tests reference `browser-worker.mjs`.
+  outExtensions: () => ({ js: ".mjs" }),
 });
 
 export default defineConfig([main, config, metro, thread]);
