@@ -67,4 +67,11 @@ function local<T extends Validator<any, any, any>>(member: T): EmbeddedValue<T, 
 }
 
 /** Embedded-aware value constructors and field placement annotations. */
-export const e = Object.freeze({ count, local, loro, remote, set, text });
+export const e: Readonly<{
+  count: typeof count;
+  local: typeof local;
+  loro: typeof loro;
+  remote: typeof remote;
+  set: typeof set;
+  text: typeof text;
+}> = Object.freeze({ count, local, loro, remote, set, text });

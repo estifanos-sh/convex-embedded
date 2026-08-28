@@ -10,13 +10,9 @@ const resolveDependency = createRequire(import.meta.url).resolve;
 // Resolved rather than written out: both sit under a pnpm store path carrying a version this test
 // must not pin. contract.ts fails loudly when a mutation reaches no input, so a path that goes
 // stale is a red test rather than a vacuous green one.
-// `typescript6`, not `typescript`: the repository compiles with TypeScript 7, but the declaration
-// closure is printed by TypeScript 6 because 7 ships no classic compiler API. Mutating 7's library
-// would perturb a file the printer never opens, which contract.ts reports as a mutation that was
-// never applied rather than passing vacuously.
 const TYPESCRIPT_LIB_ES5 = relative(
   repoRoot,
-  resolve(dirname(resolveDependency("typescript6")), "lib.es5.d.ts"),
+  resolve(dirname(resolveDependency("typescript")), "lib.es5.d.ts"),
 );
 const CONVEX_VALIDATOR_TYPES = relative(
   repoRoot,

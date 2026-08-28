@@ -4,9 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-// TypeScript 7's root entry is a version stub around the Go binary; the classic compiler types
-// live in the 6.x alias this script also loads at runtime.
-import type * as TypeScript from "typescript6";
+import type * as TypeScript from "typescript";
 
 type TypeScriptApi = typeof TypeScript;
 type JsonObject = Record<string, unknown>;
@@ -560,10 +558,9 @@ function readTypeScript(): TypeScriptApi {
   const packages = readdirSync(store)
     .filter((entry) => entry.startsWith("typescript@"))
     .sort();
-  // The repository compiles with TypeScript 7, whose public surface is the Go rewrite's
-  // `unstable/*` API and exposes no createProgram/createPrinter. The declaration closure therefore
-  // stays on TypeScript 6, kept installed as the `typescript6` alias for exactly this reason.
-  // Falling back to the newest available would print against an API that does not exist.
+  // The declaration closure needs createProgram/createPrinter, which exist only in the 6.x line;
+  // TypeScript 7 is the Go rewrite and ships no classic compiler API. Falling back to the newest
+  // installed would print against an API that does not exist.
   const packageDir = packages.filter((entry) => entry.startsWith("typescript@6.")).at(-1);
   if (!packageDir)
     throw new Error("TypeScript 6 is required to derive contract surfaces; run vp install");
