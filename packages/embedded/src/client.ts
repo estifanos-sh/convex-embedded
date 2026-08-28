@@ -20,6 +20,7 @@ import type {
   UserIdentity,
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher, type QueryJournal } from "convex/browser";
+import type { LoroDoc } from "loro-crdt";
 import { freezeNormalizedTree, normalizeObject } from "./runtime/codec";
 import {
   createRunner,
@@ -312,12 +313,24 @@ export type EmbeddedLocalConnectionState =
   | { readonly status: "failed"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
-/** The lifecycle of durable replication, distinct from hosted Convex requests. @public */
+/**
+ * The lifecycle of durable replication, distinct from hosted Convex requests.
+ *
+ * @remarks
+ * `blocked` and `error` are deliberately separate causes. `blocked` means replication never ran
+ * because the device-local runtime failed to open — the fault is local (storage, migration, wasm),
+ * and `local.status` is `failed` with the same cause. `error` means replication itself failed while
+ * the local runtime is usable. Rendering both as one "sync error" hides a local fault behind a
+ * network-shaped label.
+ *
+ * @public
+ */
 export type EmbeddedReplicationConnectionState =
   | { readonly status: "disabled" }
   | { readonly status: "starting" }
   | { readonly status: "offline" }
   | { readonly status: "online"; readonly sync: "pending" | "idle" }
+  | { readonly status: "blocked"; readonly error: EmbeddedConnectionError }
   | { readonly status: "error"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
@@ -330,6 +343,7 @@ export interface EmbeddedConnectionState {
 /** Stable categories produced while the local runtime or replication driver changes state. @public */
 export type EmbeddedConnectionErrorCode =
   | "EMBEDDED_CLIENT_RETIRED"
+  | "EMBEDDED_DESYNC"
   | "EMBEDDED_PRE_BASELINE_STORE"
   | "EMBEDDED_PROTOCOL_MISMATCH"
   | "EMBEDDED_REPLICATION"
@@ -475,6 +489,8 @@ function sameReplicationState(
   switch (left.status) {
     case "online":
       return right.status === "online" && left.sync === right.sync;
+    case "blocked":
+      return right.status === "blocked" && sameError(left.error, right.error);
     case "error":
       return right.status === "error" && sameError(left.error, right.error);
     case "disabled":
@@ -615,9 +631,14 @@ export class EmbeddedClient {
   }
 
   /** Open an application-authorized structural Loro field as a durable real LoroDoc. */
-  loro<Args extends Record<string, Value>, Projection extends Value, MutationResult>(
-    options: LoroDocumentOptions<Args, Projection, MutationResult>,
-  ): Promise<LoroDocumentHandle<Projection>> {
+  loro<
+    Args extends Record<string, Value>,
+    Projection extends Value,
+    MutationResult,
+    Doc extends LoroDoc = LoroDoc,
+  >(
+    options: LoroDocumentOptions<Args, Projection, MutationResult, Doc>,
+  ): Promise<LoroDocumentHandle<Projection, Doc>> {
     this.ensureOpen();
     return openLoroDocument(this, options, async (table, rowId, field) => {
       this.ensureOpen();
@@ -682,12 +703,9 @@ export class EmbeddedClient {
           error: toConnectionError(error, "EMBEDDED_RUNTIME"),
           status: "failed",
         });
-        if (this.replicationConnection.status === "starting") {
-          this.setReplicationConnection({
-            error: toConnectionError(error, "EMBEDDED_RUNTIME", "Embedded runtime failed to start"),
-            status: "error",
-          });
-        }
+        this.blockReplication(
+          toConnectionError(error, "EMBEDDED_RUNTIME", "Embedded runtime failed to start"),
+        );
       },
     );
     void this.state.catch(() => undefined);
@@ -831,11 +849,41 @@ export class EmbeddedClient {
     mutation: FunctionReference<"mutation"> | LocalMutation<"public", any, any>,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
+    return await this.runMutation(mutation, args[0]);
+  }
+
+  /**
+   * Executes a mutation and reports the replication mutation id it was allocated.
+   *
+   * @remarks
+   * {@link subscribeToMutationSettlements} is client-wide, so a caller that acts on a refusal —
+   * a structural Loro handle, which rewinds its document and discards what it held — has to be able
+   * to tell a settlement for a write it authored from one for a write another caller made through
+   * the same function. The mutation id is the only thing a settlement carries that can answer that.
+   * `onAuthored` runs before the mutation resolves and therefore before any settlement for it, and
+   * it does not run for a mutation that resolves locally, because such a mutation never replicates
+   * and never settles.
+   *
+   * @internal
+   */
+  async mutationAuthored(
+    mutation: FunctionReference<"mutation">,
+    args: Record<string, Value>,
+    onAuthored: (this: void, mutationId: string) => void,
+  ): Promise<unknown> {
+    return await this.runMutation(mutation, args, onAuthored);
+  }
+
+  private async runMutation(
+    mutation: FunctionReference<"mutation"> | LocalMutation<"public", any, any>,
+    args: Record<string, Value> | undefined,
+    onAuthored?: (this: void, mutationId: string) => void,
+  ): Promise<unknown> {
     this.ensureOpen();
     const { runner } = await this.state;
     this.ensureOpen();
     const reference = toReference(mutation, runner.localConfigured);
-    const normalized = toArgs(args[0]);
+    const normalized = toArgs(args);
     let runnerTiming: RunMutationTiming | undefined;
     const result = await this.recordOperation(
       "mutation",
@@ -866,6 +914,7 @@ export class EmbeddedClient {
           return value;
         }
         const mutationId = this.allocateMutationId();
+        onAuthored?.(mutationId);
         const value = await runner.runMutation(
           reference,
           normalized,
@@ -1516,6 +1565,16 @@ export class EmbeddedClient {
     this.connection.write(connectionState(this.localConnection, this.replicationConnection));
   }
 
+  /**
+   * Report that replication never ran because the local runtime failed. A configured remote that
+   * already reached the network owns its own `error`; overwriting it would relabel a real
+   * replication failure as a local one.
+   */
+  private blockReplication(error: EmbeddedConnectionError): void {
+    if (this.replicationConnection.status !== "starting") return;
+    this.setReplicationConnection({ error, status: "blocked" });
+  }
+
   private processRemoteTick(tick: RemoteTick, runner: Runner): void {
     consumeRemoteTick(tick, runner, (event) => this.emitDiagnostic(event));
     this.emitDiagnostic(remoteTickEvent(tick));
@@ -1642,10 +1701,12 @@ export class EmbeddedClient {
       return;
     }
     if (event.degradation === "failed") {
-      this.setLocalConnection({
-        error: toConnectionError(event.error ?? "The embedded runtime failed.", "EMBEDDED_RUNTIME"),
-        status: "failed",
-      });
+      const error = toConnectionError(
+        event.error ?? "The embedded runtime failed.",
+        "EMBEDDED_RUNTIME",
+      );
+      this.setLocalConnection({ error, status: "failed" });
+      this.blockReplication(error);
       return;
     }
     if (event.phase === "ready") {
@@ -2293,13 +2354,18 @@ function toConnectionError(
 
 function connectionErrorCode(error: unknown): EmbeddedConnectionErrorCode | undefined {
   if (error instanceof EmbeddedError && isConnectionErrorCode(error.code)) return error.code;
-  const marker = /\[convex-embedded:(EMBEDDED_[A-Z_]+)\]/.exec(errorMessage(error))?.[1];
-  return marker !== undefined && isConnectionErrorCode(marker) ? marker : undefined;
+  const message = errorMessage(error);
+  // A per-tick lane summary is `code: message`; a native binding wraps its code in a marker.
+  const code =
+    /\[convex-embedded:(EMBEDDED_[A-Z_]+)\]/.exec(message)?.[1] ??
+    /^(EMBEDDED_[A-Z_]+): /.exec(message)?.[1];
+  return code !== undefined && isConnectionErrorCode(code) ? code : undefined;
 }
 
 function isConnectionErrorCode(value: string): value is EmbeddedConnectionErrorCode {
   switch (value) {
     case "EMBEDDED_CLIENT_RETIRED":
+    case "EMBEDDED_DESYNC":
     case "EMBEDDED_PRE_BASELINE_STORE":
     case "EMBEDDED_PROTOCOL_MISMATCH":
     case "EMBEDDED_STORAGE":

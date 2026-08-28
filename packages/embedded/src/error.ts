@@ -25,6 +25,7 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_STORAGE: "local durable storage could not open or commit",
   EMBEDDED_PRE_BASELINE_STORE:
     "the existing store predates the supported migration baseline and was preserved",
+  EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
   EMBEDDED_UNSUPPORTED: "a local-capable function used a primitive the server cannot reproduce",
 } as const;
 

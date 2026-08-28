@@ -46,6 +46,11 @@ pub trait RemoteStore {
     fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError>;
     fn remote_doc_read(&self, table: &str, local_id: &str)
     -> Result<Option<RowHead>, StorageError>;
+    fn remote_projection_read(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<RowHead>, StorageError>;
 
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError>;
     fn remote_progress_has(&self) -> Result<bool, StorageError>;
@@ -203,6 +208,13 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
     ) -> Result<Option<RowHead>, StorageError> {
         storage::EmbeddedStore::remote_doc_read(self, table, local_id)
     }
+    fn remote_projection_read(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<RowHead>, StorageError> {
+        storage::EmbeddedStore::remote_projection_read(self, table, server_document_id)
+    }
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         storage::EmbeddedStore::remote_cursor_read(self, subscription)
     }
@@ -351,6 +363,13 @@ impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
         local_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
         self.as_ref().remote_doc_read(table, local_id)
+    }
+    fn remote_projection_read(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<RowHead>, StorageError> {
+        self.as_ref().remote_projection_read(table, server_document_id)
     }
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         self.as_ref().remote_cursor_read(subscription)
@@ -519,6 +538,14 @@ mod tests {
             _local_id: &str,
         ) -> Result<Option<RowHead>, StorageError> {
             self.record("remote_doc_read");
+            Ok(None)
+        }
+        fn remote_projection_read(
+            &self,
+            _table: &str,
+            _server_document_id: &str,
+        ) -> Result<Option<RowHead>, StorageError> {
+            self.record("remote_projection_read");
             Ok(None)
         }
         fn remote_cursor_read(&self, _subscription: &str) -> Result<Option<String>, StorageError> {

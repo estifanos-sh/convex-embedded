@@ -1680,7 +1680,7 @@ void modules.messages;
     });
   });
 
-  test("builds the package-owned browser worker entry with the virtual registry", async () => {
+  test("builds the package-owned browser worker entry with the virtual registry and no verifier Wasm", async () => {
     await withFixture(async ({ convexDir, root }) => {
       await file(convexDir, "schema.ts", "export default {};\n");
       await embeddedEntrypoint(convexDir);
@@ -1723,12 +1723,10 @@ void modules.messages;
       const chunks = generated.filter((file) => file.type === "chunk");
       expect(chunks.some((chunk) => chunk.code.includes("data:text/javascript"))).toBe(false);
 
-      const artifacts = generated.filter((file) => file.fileName.endsWith(".wasm"));
+      const emitted = generated.map((file) => file.fileName).join("\n");
       for (const verifier of ["loro", "scalar", "verify"]) {
-        const artifact = artifacts.find((file) => file.fileName.includes(`/${verifier}-`));
-        expect(artifact?.type).toBe("asset");
-        const referencing = chunks.filter((chunk) => chunk.code.includes(artifact?.fileName ?? ""));
-        expect(referencing).toHaveLength(1);
+        expect(emitted).not.toMatch(new RegExp(`${verifier}-[^/]*\\.wasm`));
+        expect(chunks.some((chunk) => chunk.code.includes(`${verifier}.wasm`))).toBe(false);
       }
     });
   });

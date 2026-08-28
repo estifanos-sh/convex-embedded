@@ -221,4 +221,22 @@ export const styleText = `${themeText}
 .ce-pill{border:1px solid var(--ce-border-primary);background:transparent;color:var(--ce-foreground-muted);border-radius:6px;padding:5px 9px;cursor:pointer;font:12px var(--ce-font-sans);font-weight:600}
 .ce-pill:hover{color:var(--ce-foreground-primary)}
 .ce-pill[data-active=true]{border-color:var(--ce-border-selected);background:var(--ce-background-accent-secondary);color:var(--ce-foreground-primary)}
+.ce-alerts{display:flex;flex-direction:column;gap:8px;padding:12px 16px;border-bottom:1px solid var(--ce-border-primary);background:var(--ce-background-secondary)}
+.ce-alert{border:1px solid var(--ce-border-primary);border-left-width:4px;border-radius:7px;padding:9px 12px;background:var(--ce-background-primary)}
+.ce-alert[data-severity=warn]{border-left-color:var(--ce-foreground-warning);background:var(--ce-background-warning-secondary)}
+.ce-alert[data-severity=alarm]{border-left-color:var(--ce-foreground-error);background:var(--ce-background-error-secondary)}
+.ce-alert-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.ce-alert-head strong{font-size:13px;color:var(--ce-foreground-primary)}
+.ce-alert[data-severity=alarm] .ce-alert-head strong{color:var(--ce-foreground-error)}
+.ce-alert[data-kind=retained-revisions] .ce-alert-head strong{text-transform:uppercase;letter-spacing:.03em}
+.ce-alert-head span{color:var(--ce-foreground-muted);font:11px var(--ce-font-mono);flex-shrink:0}
+.ce-alert-body{margin:6px 0 0;color:var(--ce-foreground-secondary);font:12px/1.5 var(--ce-font-sans)}
+.ce-metric[data-warn=true] strong{color:var(--ce-foreground-warning)}
+.ce-metric[data-alarm=true]{border-color:var(--ce-border-error);background:var(--ce-background-error-secondary)}
+.ce-metric[data-alarm=true] strong{color:var(--ce-foreground-error)}
+.ce-cell-alarm{color:var(--ce-foreground-error);font-weight:700}
+.ce-cell-warn{color:var(--ce-foreground-warning)}
+.ce-row[data-alarm=true]{box-shadow:inset 3px 0 0 var(--ce-foreground-error)}
+.ce-conflicts{max-height:200px;overflow:auto;border-top:1px solid var(--ce-border-primary);border-bottom:0}
+.ce-notes{margin:0;padding-left:16px;color:var(--ce-foreground-muted);font:12px/1.6 var(--ce-font-sans)}
 `;

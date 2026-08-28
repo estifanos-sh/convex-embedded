@@ -1,14 +1,35 @@
-import { v } from "convex/values";
+import { loroField } from "@estifanos-sh/convex-embedded/server";
+import { type GenericId, v } from "convex/values";
+
 import { replicated } from "./embedded";
 import { read as readTime } from "./time";
+
+/** Matches `e.loro(...)` in the schema: the editor binding owns the top-level container names. */
+export const bodyProjectionValidator = v.record(v.string(), v.any());
 
 export const documentValidator = v.object({
   _creationTime: v.number(),
   _id: v.id("documents"),
-  body: v.string(),
+  body: bodyProjectionValidator,
   slug: v.string(),
   title: v.string(),
   updatedAt: v.number(),
+});
+
+const summaryValidator = v.object({
+  _creationTime: v.number(),
+  _id: v.id("documents"),
+  slug: v.string(),
+  title: v.string(),
+  updatedAt: v.number(),
+});
+
+const capabilityValidator = v.object({
+  digest: v.string(),
+  empty: v.boolean(),
+  field: v.string(),
+  rowId: v.string(),
+  table: v.string(),
 });
 
 const textSpliceValidator = v.object({
@@ -18,19 +39,23 @@ const textSpliceValidator = v.object({
   insert: v.string(),
 });
 
-const emptyBody = JSON.stringify([
-  {
-    type: "heading",
-    props: { level: 1 },
-    content: "Untitled",
-  },
-  {
-    type: "paragraph",
-    content: "",
-  },
-]);
 const MAX_DOCUMENTS = 1_024;
 
+/**
+ * This demo has no accounts, so every existing document is editable and authorization reduces to
+ * proving the row exists. `body` and `bodyApply` each run this for themselves, and neither takes a
+ * table or field argument, so a caller can never widen either one past `documents.body`.
+ */
+function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
+  document: Document | null,
+): asserts document is Document {
+  if (!document) throw new Error("Document not found.");
+}
+
+/**
+ * Document metadata without the Loro body. `title` is a CRDT string, so it cannot back an index:
+ * `prefix` ranges over `slug`, which the demo derives from the title.
+ */
 export const read = replicated.query({
   args: {
     id: v.optional(v.id("documents")),
@@ -38,11 +63,11 @@ export const read = replicated.query({
     limit: v.optional(v.number()),
     prefix: v.optional(v.string()),
   },
-  returns: v.array(documentValidator),
+  returns: v.array(summaryValidator),
   handler: async (ctx, args) => {
     if (args.id !== undefined) {
       const document = await ctx.db.get(args.id);
-      return document ? [document] : [];
+      return document ? [summary(document)] : [];
     }
     if (args.slug !== undefined) {
       const slug = args.slug;
@@ -50,19 +75,41 @@ export const read = replicated.query({
         .query("documents")
         .withIndex("by_slug", (q) => q.eq("slug", slug))
         .unique();
-      return document ? [document] : [];
+      return document ? [summary(document)] : [];
     }
     const limit = documentLimit(args.limit);
     if (args.prefix !== undefined) {
       const prefix = args.prefix;
-      return await ctx.db
+      const rows = await ctx.db
         .query("documents")
-        .withIndex("by_title", (q) => q.gte("title", prefix).lt("title", `${prefix}\uffff`))
+        .withIndex("by_slug", (q) => q.gte("slug", prefix).lt("slug", `${prefix}\uffff`))
         .take(limit);
+      return rows.map(summary);
     }
-    return await ctx.db.query("documents").withIndex("by_updatedAt").order("desc").take(limit);
+    const rows = await ctx.db
+      .query("documents")
+      .withIndex("by_updatedAt")
+      .order("desc")
+      .take(limit);
+    return rows.map(summary);
   },
 });
+
+function summary(document: {
+  _creationTime: number;
+  _id: GenericId<"documents">;
+  slug: string;
+  title: string;
+  updatedAt: number;
+}) {
+  return {
+    _creationTime: document._creationTime,
+    _id: document._id,
+    slug: document.slug,
+    title: document.title,
+    updatedAt: document.updatedAt,
+  };
+}
 
 function documentLimit(value: number | undefined): number {
   if (value === undefined) return 40;
@@ -71,74 +118,102 @@ function documentLimit(value: number | undefined): number {
 }
 
 /**
- * Persist a document. Without `id`, inserts a new document. With `id`, the arguments must carry
- * exactly one write intent: a body edit (`splices`, optionally alongside a `title`), a `slug`
- * change (which must stand alone), or a `title`/`updatedAt` patch. Combining intents throws
- * rather than silently dropping the extra fields, and an `id` that names no intent throws too —
- * a deliberate timestamp bump is a `title`/`updatedAt` patch, not a bare `id`.
+ * Persist a document's metadata. Without `id`, inserts a new document whose `title` seeds the CRDT
+ * string and whose `body` starts as an empty Loro document. With `id`, the arguments must carry
+ * exactly one write intent: `splices` against the collaborative `title`, a `slug` change, or an
+ * `updatedAt` patch. Combining intents throws rather than silently dropping the extra fields, and
+ * an `id` that names no intent throws too. `title` is create-only once a document exists — an
+ * existing title changes only through `splices` — and `body` never travels here at all; it moves
+ * through {@link body} and {@link bodyApply}.
  */
 export const write = replicated.mutation({
   args: {
     id: v.optional(v.id("documents")),
-    body: v.optional(v.string()),
     slug: v.optional(v.string()),
     title: v.optional(v.string()),
     updatedAt: v.optional(v.number()),
     splices: v.optional(v.array(textSpliceValidator)),
   },
-  returns: documentValidator,
+  returns: summaryValidator,
   handler: async (ctx, args) => {
     if (args.id === undefined) {
       const id = await ctx.db.insert("documents", {
-        body: args.body ?? emptyBody,
+        body: {},
         slug: args.slug ?? "untitled",
         title: args.title ?? "Untitled",
         updatedAt: args.updatedAt ?? readTime(),
       });
       const created = await ctx.db.get(id);
       if (!created) throw new Error("Document was not created.");
-      return created;
+      return summary(created);
     }
     const existing = await ctx.db.get(args.id);
     if (!existing) throw new Error("Document not found.");
-    if (
-      args.slug !== undefined &&
-      (args.splices !== undefined || args.title !== undefined || args.updatedAt !== undefined)
-    ) {
-      throw new Error(
-        "A slug change must be the only edit; do not combine slug with splices, title, or updatedAt.",
-      );
+    if (args.title !== undefined) {
+      throw new Error("An existing title changes through splices; title is create-only.");
+    }
+    if (args.slug !== undefined && (args.splices !== undefined || args.updatedAt !== undefined)) {
+      throw new Error("A slug change must be the only edit; do not combine slug with splices.");
     }
     if (args.splices !== undefined && args.updatedAt !== undefined) {
       throw new Error(
-        "A body edit and an updatedAt patch are separate edits; do not send updatedAt with splices.",
+        "A title edit and an updatedAt patch are separate edits; do not send updatedAt with splices.",
       );
     }
     if (args.splices !== undefined) {
-      for (const s of args.splices) {
-        await ctx.db.text.splice("documents", args.id, "body", {
-          index: s.index,
-          delete: s.delete,
-          insert: s.insert,
-          base: s.base,
+      for (const splice of args.splices) {
+        await ctx.db.text.splice("documents", args.id, "title", {
+          index: splice.index,
+          delete: splice.delete,
+          insert: splice.insert,
+          base: splice.base,
         });
       }
-      if (args.title !== undefined && existing.title !== args.title) {
-        await ctx.db.patch(args.id, { title: args.title, updatedAt: readTime() });
-      }
+      await ctx.db.patch(args.id, { updatedAt: readTime() });
     } else if (args.slug !== undefined) {
       await ctx.db.patch(args.id, { slug: args.slug });
-    } else if (args.title !== undefined || args.updatedAt !== undefined) {
-      await ctx.db.patch(args.id, {
-        ...(args.title === undefined ? {} : { title: args.title }),
-        updatedAt: args.updatedAt ?? readTime(),
-      });
+    } else if (args.updatedAt !== undefined) {
+      await ctx.db.patch(args.id, { updatedAt: args.updatedAt });
     } else {
-      throw new Error("An update requires splices, slug, title, or updatedAt.");
+      throw new Error("An update requires splices, slug, or updatedAt.");
     }
     const updated = await ctx.db.get(args.id);
     if (!updated) throw new Error("Document not found.");
-    return updated;
+    return summary(updated);
+  },
+});
+
+/**
+ * Authorization boundary for opening `documents.body` as a real `LoroDoc`. The returned capability
+ * addresses exactly one field; its change marker keeps `client.loro`'s watch subscribed.
+ */
+export const body = replicated.query({
+  args: { id: v.id("documents") },
+  returns: capabilityValidator,
+  handler: async (ctx, args) => {
+    const document = await ctx.db.get(args.id);
+    requireCanEdit(document);
+    return loroField("documents", args.id, "body", document.body);
+  },
+});
+
+/**
+ * Second authorization boundary: re-checks the same field before forwarding one opaque LoroDoc
+ * update to the CRDT writer. The update is the whole write — the projection it produces is
+ * recomputed from the field's own causal state. `updatedAt` deliberately does not move here: a
+ * body keystroke must not rewrite the indexed column the document list is ordered by.
+ */
+export const bodyApply = replicated.mutation({
+  args: {
+    id: v.id("documents"),
+    update: v.bytes(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const document = await ctx.db.get(args.id);
+    requireCanEdit(document);
+    await ctx.db.loro.apply("documents", args.id, "body", { update: args.update });
+    return null;
   },
 });
 

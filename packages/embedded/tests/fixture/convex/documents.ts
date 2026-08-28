@@ -14,7 +14,7 @@ export const page = replicated.query({
   handler: async (ctx, args) => {
     return await ctx.db
       .query("documents")
-      .withIndex("by_title", (q) => q.gte("title", args.prefix).lt("title", `${args.prefix}\uffff`))
+      .withIndex("by_slug", (q) => q.gte("slug", args.prefix).lt("slug", `${args.prefix}\uffff`))
       .paginate(args.paginationOpts);
   },
 });

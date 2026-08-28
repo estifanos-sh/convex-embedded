@@ -789,6 +789,92 @@ fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
 }
 
 #[test]
+fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refused() {
+    let store = store();
+    let doc = LoroDoc::new();
+    let _ = next_update(&doc, CrdtFieldKind::Text, 0);
+    let first = checkpoint(
+        CrdtFieldKind::Text,
+        doc.export(ExportMode::snapshot()).expect("export first fold"),
+        "applied:0000001",
+    );
+    store
+        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .expect("install empty manifest");
+    store
+        .crdt_checkpoint_write(&first)
+        .expect("install the first fold");
+    store
+        .crdt_manifest_write(&manifest(
+            CrdtFieldKind::Text,
+            2,
+            Some(CrdtCheckpointRef {
+                hash: first.hash.clone(),
+                through_cursor: first.through_cursor.clone(),
+            }),
+        ))
+        .expect("reference the first fold");
+
+    // The hosted in-push fold rewrites a field's checkpoint inside one epoch: new bytes, new hash,
+    // and an advanced append cursor. The pull driver re-installs it in the order used here.
+    let _ = next_update(&doc, CrdtFieldKind::Text, 1);
+    let second = checkpoint(
+        CrdtFieldKind::Text,
+        doc.export(ExportMode::snapshot()).expect("export second fold"),
+        "applied:0000002",
+    );
+    assert_ne!(second.hash, first.hash);
+    store
+        .crdt_checkpoint_write(&second)
+        .expect("an advancing fold replaces the stored checkpoint");
+    store
+        .crdt_manifest_write(&manifest(
+            CrdtFieldKind::Text,
+            3,
+            Some(CrdtCheckpointRef {
+                hash: second.hash.clone(),
+                through_cursor: second.through_cursor.clone(),
+            }),
+        ))
+        .expect("reference the second fold");
+    assert_eq!(
+        store
+            .crdt_checkpoint_read("issues", "row-1", "body", 0)
+            .expect("read the folded checkpoint"),
+        Some(second.clone())
+    );
+
+    // Two pulls that resolve the same fold differ only in install time, which is not identity.
+    let mut reinstalled = second.clone();
+    reinstalled.created_time = second.created_time + 5_000;
+    store
+        .crdt_checkpoint_write(&reinstalled)
+        .expect("re-installing the same fold is idempotent");
+
+    let regressed = checkpoint(
+        CrdtFieldKind::Text,
+        doc.export(ExportMode::snapshot()).expect("export regression"),
+        "applied:0000001",
+    );
+    assert!(matches!(
+        store.crdt_checkpoint_write(&regressed),
+        Err(StorageError::Unsatisfiable(_))
+    ));
+    let mut cursorless = second.clone();
+    cursorless.through_cursor = None;
+    assert!(matches!(
+        store.crdt_checkpoint_write(&cursorless),
+        Err(StorageError::Unsatisfiable(_))
+    ));
+    assert_eq!(
+        store
+            .crdt_checkpoint_read("issues", "row-1", "body", 0)
+            .expect("read after refused writes"),
+        Some(second)
+    );
+}
+
+#[test]
 fn manifest_effect_pages_round_trip_and_reject_corruption() {
     let store = store();
     store
@@ -1159,6 +1245,38 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
     );
 }
 
+/// A real editing session authors every update after its first on top of operations it already
+/// holds, so the span carries dependencies that live in the field's history and not in the update.
+/// Attribution must read the span's author out of those bytes anyway, and both updates must be
+/// attributed to the authoring document's own peer rather than to this device's store peer.
+#[test]
+fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
+    let store = store();
+    let authored = LoroDoc::new();
+    let peer = authored.peer_id().to_string();
+    assert_ne!(peer, "7", "the fixture's device peer must not be the author");
+    for phase in 0..2 {
+        let update = next_update(&authored, CrdtFieldKind::Loro, phase);
+        let effect = store
+            .crdt_repository_intent_apply(&repository_intent(
+                &format!("effect-{phase}"),
+                CrdtFieldKind::Loro,
+                CrdtRepositoryIntentKind::Operation(CrdtOperation::LoroApply { update }),
+                phase as i64 + 1,
+            ))
+            .expect("apply a structural update authored on the field's existing history");
+        assert_eq!(effect.peer_id.as_deref(), Some(peer.as_str()));
+    }
+    assert_eq!(
+        store
+            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .expect("hydrate the structural field")
+            .expect("repository document exists")
+            .get_deep_value(),
+        loro::LoroValue::from(serde_json::json!({ "root": { "field-0": 0, "field-1": 1 } })),
+    );
+}
+
 #[test]
 fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
     let store = store();
@@ -1297,5 +1415,354 @@ fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once
     assert_eq!(
         document_body(&store, "read the spliced row"),
         serde_json::json!("hello world")
+    );
+}
+
+#[cfg(feature = "testkit")]
+fn document_target(hash: char, kind: CrdtFieldKind) -> StoreSchema {
+    StoreSchema {
+        hash: hash.to_string().repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "issues".to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: vec![ColumnDef {
+                name: "title".to_owned(),
+                field: None,
+            }],
+            crdt_fields: vec![CrdtFieldDef {
+                field: "body".to_owned(),
+                kind,
+            }],
+            local_fields: Vec::new(),
+            indexes: Vec::new(),
+        }],
+    }
+}
+
+#[cfg(feature = "testkit")]
+fn seed_text_document(store: &EmbeddedStore) {
+    store
+        .commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "issues".to_owned(),
+                    id: "row-1".to_owned(),
+                    data: document_input(CrdtFieldKind::Text).to_owned(),
+                    cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
+                    creation_time: 1.0,
+                }],
+                crdt_ops: vec![CrdtOp {
+                    row: RowKey {
+                        table: "issues".to_owned(),
+                        document_id: "row-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    operation: CrdtOperation::TextSplice {
+                        index: 0,
+                        delete: 0,
+                        insert: "history".to_owned(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("commit seed document");
+}
+
+/// The finalize reset deliberately leaves the CRDT repository standing, so the copy it rewinds
+/// replays over rows that already exist. Every copy write must therefore be an idempotent upsert.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_replayed_copy_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+    seed_text_document(&store);
+    let source_effects = store
+        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .expect("read source effects");
+    assert_eq!(source_effects.len(), 1);
+    let target = document_target('2', CrdtFieldKind::Text);
+    let candidate = store.migration_prepare(&target).expect("prepare candidate");
+    let generation = candidate.candidate_generation;
+    while !store.migration_copy_step(generation).expect("copy").done {}
+    store
+        .migration_queue_policy_write(
+            generation,
+            r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
+        )
+        .expect("queue policy");
+    store
+        .migration_finalize_prepare(&target, generation)
+        .expect("finalize prepare");
+
+    // A process that dies between finalization and cutover reopens here: the resume path resets the
+    // candidate projection again and the driver replays every copy phase from the start.
+    let resumed = store.migration_prepare(&target).expect("resume candidate");
+    assert!(resumed.resumed);
+    assert_eq!(resumed.candidate_generation, generation);
+    while !store
+        .migration_copy_step(generation)
+        .expect("replayed copy")
+        .done
+    {}
+
+    store
+        .migration_bind_prepare(&target, generation)
+        .expect("bind candidate");
+    while !store
+        .migration_materialize_step(generation)
+        .expect("materialize")
+        .done
+    {}
+    let copied = store
+        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .expect("read replayed effects");
+    store.migration_unbind().expect("unbind candidate");
+    assert_eq!(copied, source_effects);
+}
+
+/// A CRDT field's kind is part of its durable identity. The copy refuses the change before anything
+/// is published, naming the row and both kinds, instead of carrying state a later read cannot
+/// interpret.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_crdt_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_kind_change_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+    seed_text_document(&store);
+    let target = document_target('3', CrdtFieldKind::Loro);
+    let candidate = store.migration_prepare(&target).expect("prepare candidate");
+    let generation = candidate.candidate_generation;
+    let error = loop {
+        match store.migration_copy_step(generation) {
+            Ok(step) => assert!(!step.done, "the copy accepted a CRDT field kind change"),
+            Err(error) => break error.to_string(),
+        }
+    };
+
+    for expected in [
+        "issues.body",
+        "row-1",
+        "text",
+        "loro",
+        &format!("generation {generation}"),
+        "new field name",
+    ] {
+        assert!(error.contains(expected), "{error} omits {expected}");
+    }
+    assert_eq!(document_body(&store, "preserved active body"), "history");
+}
+
+/// A field that gains CRDT status has no causal state to reinterpret, so the copy must carry the
+/// migration through rather than treat it as the kind change it superficially resembles.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_plain_field_that_becomes_a_crdt_field_migrates_without_refusing_the_copy() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_seeded_kind_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+    seed_text_document(&store);
+    let source_effects = store
+        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .expect("read source effects");
+    assert_eq!(source_effects.len(), 1);
+    let mut target = document_target('4', CrdtFieldKind::Text);
+    target.tables[0].crdt_fields.push(CrdtFieldDef {
+        field: "title".to_owned(),
+        kind: CrdtFieldKind::Text,
+    });
+    let candidate = store.migration_begin(&target).expect("copy candidate");
+    let generation = candidate.candidate_generation;
+    store
+        .migration_queue_policy_write(
+            generation,
+            r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
+        )
+        .expect("queue policy");
+    store
+        .migration_finalize_prepare(&target, generation)
+        .expect("finalize prepare");
+    store
+        .migration_bind_prepare(&target, generation)
+        .expect("bind candidate");
+    while !store
+        .migration_materialize_step(generation)
+        .expect("materialize")
+        .done
+    {}
+    store.migration_unbind().expect("unbind candidate");
+    store
+        .migration_cutover(&target, generation)
+        .expect("cut over");
+
+    // The field that kept its kind kept its history; the field that gained CRDT status starts with
+    // none, which is what lets its first edit seed from the row's stored plain value.
+    assert_eq!(
+        store
+            .crdt_effect_page_read("issues", "row-1", "body", 8)
+            .expect("read migrated effects"),
+        source_effects
+    );
+    assert!(store
+        .crdt_manifest_read("issues", "row-1", "title")
+        .expect("read title manifest")
+        .is_none());
+}
+
+/// Refusing a kind change is only tolerable because declaring the field under a different name is a
+/// migration that goes through. The abandoned field's state is retained, not discarded: it stays
+/// dormant in the new generation, so a later release can declare it again and reclaim it.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_dormant_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+    seed_text_document(&store);
+    let source_effects = store
+        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .expect("read source effects");
+    assert_eq!(source_effects.len(), 1);
+    let source_manifest = store
+        .crdt_manifest_read("issues", "row-1", "body")
+        .expect("read source manifest")
+        .expect("source manifest is present");
+
+    // `body: e.text()` is replaced by `note: e.loro()` under a new name, exactly the remedy the
+    // kind-change refusal names.
+    let mut target = document_target('5', CrdtFieldKind::Text);
+    target.tables[0].crdt_fields = vec![CrdtFieldDef {
+        field: "note".to_owned(),
+        kind: CrdtFieldKind::Loro,
+    }];
+    let candidate = store.migration_begin(&target).expect("copy candidate");
+    let generation = candidate.candidate_generation;
+    store
+        .migration_queue_policy_write(
+            generation,
+            r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
+        )
+        .expect("queue policy");
+    store
+        .migration_finalize_prepare(&target, generation)
+        .expect("finalize prepare");
+    store
+        .migration_bind_prepare(&target, generation)
+        .expect("bind candidate");
+    while !store
+        .migration_materialize_step(generation)
+        .expect("materialize")
+        .done
+    {}
+    store.migration_unbind().expect("unbind candidate");
+    store
+        .migration_cutover(&target, generation)
+        .expect("cut over");
+
+    assert_eq!(
+        store
+            .crdt_manifest_read("issues", "row-1", "body")
+            .expect("read dormant manifest"),
+        Some(source_manifest)
+    );
+    assert_eq!(
+        store
+            .crdt_effect_page_read("issues", "row-1", "body", 8)
+            .expect("read dormant effects"),
+        source_effects
+    );
+}
+
+
+/// A cold first pull writes its rows through a batched seed path. That path must strip declared
+/// CRDT fields exactly like every other durable write: a server row's plain value for a CRDT field
+/// is not that field's causal state, and surfacing it makes the app edit content the CRDT does not
+/// have.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_cold_pull_seed_does_not_leave_plain_values_in_a_crdt_field() {
+    use storage::{AuthoritativeRow, RemoteMember, RemotePageWrite};
+
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_cold_seed_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = document_store(&path, CrdtFieldKind::Text);
+
+    // The seed path engages only on a cold store and only above its batch floor.
+    let count = 64;
+    let members = (0..count)
+        .map(|ordinal| RemoteMember {
+            table: "issues".to_owned(),
+            server_document_id: format!("srv-{ordinal}"),
+        })
+        .collect::<Vec<_>>();
+    let projections = (0..count)
+        .map(|ordinal| AuthoritativeRow {
+            table: "issues".to_owned(),
+            local_document_id: None,
+            server_document_id: format!("srv-{ordinal}"),
+            plain_hash: format!("plain:{ordinal}"),
+            projection_hash: format!("projection:{ordinal}"),
+            current_root_id: None,
+            current_node_id: None,
+            row: Some(format!(
+                r#"{{"_id":"srv-{ordinal}","_creationTime":1,"title":"draft","body":"stale plain"}}"#
+            )),
+            logical_clock: Some(1.0),
+            received_time: 1,
+        })
+        .collect::<Vec<_>>();
+
+    store
+        .remote_page_write(&RemotePageWrite {
+            subscription: "issues:list".to_owned(),
+            members,
+            projections,
+            crdt: vec![],
+            blobs: vec![],
+            cursor: Some("cursor:cold".to_owned()),
+            received_time: 1,
+            result: None,
+        })
+        .expect("cold pull seed");
+
+    let mappings = store.id_page_read("issues").expect("read id mappings");
+    let local_id = mappings
+        .iter()
+        .find(|mapping| mapping.convex_id() == Some("srv-0"))
+        .map(|mapping| mapping.local_id.clone())
+        .expect("seeded row has a local id");
+    let row = store
+        .doc_read("issues", &local_id)
+        .expect("read seeded row")
+        .expect("seeded row is present");
+    let value = serde_json::from_str::<serde_json::Value>(&row).expect("decode seeded row");
+    assert_eq!(value["title"], "draft", "a plain column must survive the seed");
+    assert!(
+        value.get("body").is_none(),
+        "the CRDT field kept a plain value from the cold pull seed: {row}"
     );
 }

@@ -1,6 +1,7 @@
 import { embeddedSchema, modules } from "virtual:convex-embedded";
 
 import { initRuntime } from "../../src/browser/runtime";
+import { localIdForIndex } from "../testkit/id";
 import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
 import wasmUrl from "../../dist/wasm/index.wasm?url";
 
@@ -61,7 +62,7 @@ export async function seedBrowserVolume(options: {
                 title: `${options.prefix}row-${sequence}`,
                 updatedAt: -sequence - 1,
               },
-              id: `documents|${sequence.toString(16).padStart(32, "0")}`,
+              id: localIdForIndex("documents", sequence),
               table: "documents",
             };
           }),

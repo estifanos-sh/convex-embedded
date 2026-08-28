@@ -952,21 +952,20 @@ The hosted CRDT maintenance surface is:
 
 - `components.embedded.crdt.get`
 - `components.embedded.crdt.list`
-- `components.embedded.crdt.compact`
 - `components.embedded.crdt.remove`
 
 `get` identifies one `{ table, rowId, field }`; `list` accepts optional `where` and
 `paginationOpts`. They report field lifecycle state, including its kind, epoch, detached state, and
-explicit compaction status. Cursors, checkpoints, effects, and materialization internals are not
+compaction status. Cursors, checkpoints, effects, and materialization internals are not
 application data.
 
-`compact` is an explicit, idempotent action. It preserves the visible value, causal history, and
-mergeability; it is not causal garbage collection. The action returns after the requested Wasm
-compaction finishes. Embedded has no payload threshold, scheduler, or cron policy and never
-compacts, collects causal garbage, or schedules work automatically. An app action calls
-`ctx.runAction(components.embedded.crdt.compact, { table, rowId, field })`; clients call that
-authorized wrapper with `client.action(api.crdt.compact, { rowId, field })`. Apps may target their
-wrapper with `ctx.scheduler`, a cron, Workpool, or a CLI when they want unattended maintenance.
+Compaction is not an application concern and has no entry point. A push folds the field it is
+already writing into a fresh checkpoint once that field's tail has grown enough to pay for the
+rewrite, using the checkpoint and tail the push has already read to verify the effect it carries.
+The fold preserves the visible value, causal history, and mergeability; it is not causal garbage
+collection, and it removes only the checkpoint its own output supersedes byte for byte. Embedded
+still has no scheduler or cron policy, never touches a field a push did not write, and never
+removes application data on its own.
 `remove` is likewise explicit and bounded: it removes the state of exactly one `expectedEpoch`,
 either the current epoch of a detached field or an epoch already superseded by `rev.restore`, and
 callers repeat `{ table, rowId, field, expectedEpoch, numItems }` until it returns
@@ -974,8 +973,8 @@ callers repeat `{ table, rowId, field, expectedEpoch, numItems }` until it retur
 mergeable; the current epoch of an attached field is rejected. Repeating a completed removal is
 safe.
 
-Embedded never performs causal garbage collection. Retention, revision removal, detached-state
-removal, and compaction policy remain application responsibilities.
+Embedded never performs causal garbage collection. Retention, revision removal, and detached-state
+removal remain application responsibilities.
 
 ## Troubleshooting browser builds
 

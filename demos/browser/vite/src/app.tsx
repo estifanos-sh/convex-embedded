@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ReactElement } from "react";
 import type { Block, PartialBlock } from "@blocknote/core";
 import { filterSuggestionItems } from "@blocknote/core/extensions";
@@ -9,6 +17,7 @@ import {
   useEditorChange,
 } from "@blocknote/react";
 import type { FunctionReference } from "convex/server";
+import { updateLoroToPmState, type LoroDocType } from "loro-prosemirror";
 import {
   ArrowLeft,
   ChevronDown,
@@ -45,10 +54,17 @@ import {
   expanded as expandedDocumentsQuery,
   toggleExpanded as toggleExpandedMutation,
 } from "~local/view";
+import {
+  carryPendingEdits,
+  debounceEditorCommits,
+  loroBodyExtension,
+  openBodyDocument,
+  type BodyHandle,
+  type CommitWindow,
+} from "./lib/body";
 import { client, subscribeBrowserDebug } from "./lib/client";
 import { readQuery, type QueryState } from "./lib/query";
 
-const diffDelayMs = 90;
 const createDocumentMutation = api.documents.write;
 const getDocument = api.documents.read;
 const listDocuments = api.documents.read;
@@ -67,6 +83,12 @@ const uploadFetch = createConvexEmbeddedUploadFetch(client);
 
 type StoredDoc = Record<string, unknown>;
 
+type CrdtFieldWire = {
+  field: string;
+  kind: "text" | "count" | "loro" | "set";
+  hash: string;
+};
+
 type RevisionWire = {
   revId: string;
   groupId: string;
@@ -74,6 +96,7 @@ type RevisionWire = {
   status: "active" | "retained" | "acknowledged";
   createdAt: number;
   deleted: boolean;
+  crdt?: CrdtFieldWire[];
   value?: StoredDoc;
 };
 
@@ -85,17 +108,6 @@ type EmbeddedRev = {
   updatedTime: number;
 };
 
-type EmbeddedRevEntry = { rev: EmbeddedRev; doc: StoredDoc | null };
-
-type DocumentDoc = {
-  _creationTime: number;
-  _id: Id<"documents">;
-  body: string;
-  slug: string;
-  title: string;
-  updatedAt: number;
-};
-
 type DocumentSummary = {
   _creationTime: number;
   _id: Id<"documents">;
@@ -104,43 +116,16 @@ type DocumentSummary = {
   updatedAt: number;
 };
 
-type Baseline = {
-  body: string;
-  docId: Id<"documents">;
-  revId?: string;
-  title: string;
-};
-
-type DiffLine = {
-  key: string;
-  text: string;
-  type: string;
-};
-
-type DiffEdit = {
-  after: DiffLine;
-  before: DiffLine;
-};
-
-type DiffResult = {
-  added: DiffLine[];
-  changed: DiffEdit[];
-  removed: DiffLine[];
-  total: number;
-};
-
-type SnapshotRow =
-  | { kind: "added"; line: DiffLine }
-  | { kind: "changed"; after: DiffLine; before: DiffLine }
-  | { kind: "removed"; line: DiffLine }
-  | { kind: "same"; line: DiffLine };
-
+/**
+ * A revision keeps CRDT fields as restorable bytes addressed by digest, never as a value a query
+ * can return, so a snapshot is described by its fields rather than previewed as a document.
+ */
 type HistoryPreview = {
-  body: string;
   createdAt: number;
-  delta: DiffResult | null;
+  crdt: CrdtFieldWire[];
   rev: EmbeddedRev;
-  title: string;
+  slug: string;
+  updatedAt: number;
 };
 
 type HistoryGroup = {
@@ -166,6 +151,19 @@ type PendingUploadBlock = {
   type: MediaBlockType;
 };
 
+/**
+ * One live structural body document.
+ *
+ * `epoch` counts documents this handle has produced, so `0` is the one the handle opened with.
+ * `generation` counts them across handles and never repeats, so it alone identifies a binding.
+ */
+type BodyBinding = {
+  doc: LoroDocType;
+  documentId: Id<"documents">;
+  epoch: number;
+  generation: number;
+};
+
 const uploadAccept = "image/*,audio/*,video/*,application/pdf,text/plain";
 const mediaUploadAccept: Record<MediaBlockType, string> = {
   audio: "audio/*",
@@ -174,20 +172,15 @@ const mediaUploadAccept: Record<MediaBlockType, string> = {
   video: "video/*",
 };
 
-const emptyBlocks: PartialBlock[] = [
-  {
-    type: "heading",
-    props: { level: 1 },
-    content: "Untitled",
-  },
-  { type: "paragraph", content: "" },
-];
+const emptyBlocks: PartialBlock[] = [{ type: "paragraph", content: "" }];
+const reselectGraceMs = 1_500;
 
 export function App(): ReactElement {
   const [selectedDocumentId, setSelectedDocumentId] = useState<Id<"documents"> | null>(null);
   const selectedDocumentIdRef = useRef(selectedDocumentId);
   selectedDocumentIdRef.current = selectedDocumentId;
   const [appError, setAppError] = useState<string | null>(null);
+  const reportError = useCallback((message: string) => setAppError(message), []);
   const [uploadNotice, setUploadNotice] = useState<UploadNotice | null>(null);
   const uploadNoticeRef = useRef<UploadNotice | null>(null);
   const uploadVerifyRef = useRef<string | null>(null);
@@ -245,7 +238,29 @@ export function App(): ReactElement {
     hosted.searchParams.set("token", token);
     return hosted.href;
   }, []);
-  const editor = useCreateBlockNote({ initialContent: emptyBlocks, resolveFileUrl, uploadFile });
+
+  const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
+  const body = useBodyDocument(selectedDocumentId, bodyReopenNonce, reportError);
+  const binding = body.binding;
+  const bodyPending = body.pending;
+  const editorFocusedRef = useRef(false);
+  // The undo manager and the sync plugin both capture a document and its peer, so a rewound
+  // identity has to reach them as a new editor rather than as a swapped field. `generation` counts
+  // every document this component has been handed: a per-handle epoch restarts at zero when the
+  // handle is reopened, which would leave a replaced document sharing the retired one's key and the
+  // editor bound to a session nothing reads any more.
+  const bodyKey = binding ? `${binding.documentId}:${binding.epoch}` : "unbound";
+  const editor = useCreateBlockNote(
+    {
+      disableExtensions: binding ? ["history"] : undefined,
+      extensions: binding ? [loroBodyExtension(binding.doc)] : undefined,
+      initialContent: emptyBlocks,
+      resolveFileUrl,
+      uploadFile,
+    },
+    [bodyKey, resolveFileUrl, uploadFile],
+  );
+  (globalThis as unknown as { __demoEditor?: unknown }).__demoEditor = editor;
   const [slashPalette, setSlashPalette] = useState<SlashPaletteState | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const slashItems = useMemo(
@@ -260,7 +275,7 @@ export function App(): ReactElement {
     listDocuments,
     useMemo(() => ({}), []),
   );
-  const selectedDocumentQuery = useEmbeddedQuery<DocumentDoc[]>(
+  const selectedDocumentQuery = useEmbeddedQuery<DocumentSummary[]>(
     getDocument,
     useMemo(() => (selectedDocumentId ? { id: selectedDocumentId } : {}), [selectedDocumentId]),
     selectedDocumentId !== null,
@@ -299,7 +314,7 @@ export function App(): ReactElement {
       : selectedDocumentQuery.query === "failed"
         ? selectedDocumentQuery.error
         : undefined;
-  const [createdFallback, setCreatedFallback] = useState<DocumentDoc | null>(null);
+  const [createdFallback, setCreatedFallback] = useState<DocumentSummary | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -307,21 +322,15 @@ export function App(): ReactElement {
   const [revs, setRevs] = useState<EmbeddedRev[]>([]);
   const [preview, setPreview] = useState<HistoryPreview | null>(null);
   const [selectedHistoryRevId, setSelectedHistoryRevId] = useState<string | null>(null);
-  const [currentBody, setCurrentBody] = useState(JSON.stringify(emptyBlocks));
-  const [currentDelta, setCurrentDelta] = useState<DiffResult | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const diffTimerRef = useRef<number | undefined>(undefined);
-  const fieldRef = useRef<TextFieldWriter | null>(null);
+  const [titleDraft, setTitleDraft] = useState("");
+  const titleFieldRef = useRef<TextFieldWriter | null>(null);
+  const titleDocIdRef = useRef<Id<"documents"> | null>(null);
+  const queryTitlesRef = useRef(new Map<Id<"documents">, string>());
   const settlingRef = useRef(false);
-  const queryDocsRef = useRef(new Map<Id<"documents">, { body: string; title: string }>());
-  const desiredBodyRef = useRef("");
-  const baselineRef = useRef<Baseline | null>(null);
   const previewCacheRef = useRef(new Map<string, HistoryPreview>());
   const selectedHistoryRevIdRef = useRef<string | null>(null);
   const snapshotPendingRef = useRef(false);
-  const lastAppliedBodyRef = useRef("");
-  const lastAppliedDocIdRef = useRef<Id<"documents"> | null>(null);
-  const applyingRemoteRef = useRef(false);
   const documents = queriedDocuments;
   const orderedDocuments = useMemo(() => {
     if (pinnedIds.size === 0) return documents;
@@ -375,126 +384,139 @@ export function App(): ReactElement {
       : createdFallback?._id === selectedDocumentId
         ? createdFallback
         : null;
-  const selectedDocumentPending =
-    selectedDocumentId !== null &&
-    (selectedDocumentQuery.query === "loading" ||
-      (selectedQueryDocument !== null && selectedQueryDocument._id !== selectedDocumentId));
-  const keepsPreviousEditor =
-    selectedDocumentPending && lastAppliedDocIdRef.current !== null && selectedDocument === null;
-  const selectedSummary = documents.find((document) => document._id === selectedDocumentId);
-  const currentTitle = selectedDocument
-    ? titleFromBlocks(parseBlocks(selectedDocument.body))
-    : selectedDocumentPending
-      ? (selectedSummary?.title ?? titleFromBlocks(editor.document))
-      : "No document selected";
-  const titleBlock = editor.document.at(0);
-  const editableTitle =
-    (selectedDocument || keepsPreviousEditor) && titleBlock ? blockText(titleBlock) : currentTitle;
+  const currentTitle = selectedDocument ? selectedDocument.title : "No document selected";
   const currentRev = useMemo(() => currentRevFromList(revs), [revs]);
   const historyGroups = useMemo(() => groupSavedRevs(revs), [revs]);
   const historyConnected = connection.replication.status === "online";
 
-  const setBaseline = useCallback(
-    (next: Baseline | null, bodyForDiff = JSON.stringify(editor.document)) => {
-      baselineRef.current = next;
-      setCurrentDelta(next ? nonEmptyDelta(diffBodies(next.body, bodyForDiff)) : null);
-    },
-    [editor],
-  );
-
+  // A push rebases the local rows against the server's answer, and a list read taken inside that
+  // window omits rows that are about to come back. Re-selecting on such a snapshot moves the user
+  // onto another document and discards the title they were typing, so an absence only counts as a
+  // deletion once it outlives the window. Every list change restarts the wait, so a row that
+  // reappears never reaches the fallback.
   useEffect(() => {
     if (!documents.length) return;
     if (createdFallback && documents.some((item) => item._id === createdFallback._id)) {
       setCreatedFallback(null);
     }
-    setSelectedDocumentId((current) => {
-      if (
-        current &&
-        (documents.some((item) => item._id === current) || createdFallback?._id === current)
-      ) {
-        return current;
-      }
-      return orderedDocuments[0]?._id ?? createdFallback?._id ?? null;
-    });
-  }, [createdFallback, documents, orderedDocuments]);
-
-  useLayoutEffect(() => {
-    editor.isEditable = selectedDocument !== null;
-  }, [editor, selectedDocument !== null]);
-
-  useLayoutEffect(() => {
-    if (!selectedDocument) return;
-    queryDocsRef.current.set(selectedDocument._id, {
-      body: selectedDocument.body,
-      title: selectedDocument.title,
-    });
-    const switchingDocuments = lastAppliedDocIdRef.current !== selectedDocument._id;
-    if (!switchingDocuments && selectedDocument.body === lastAppliedBodyRef.current) return;
-    if (diffTimerRef.current !== undefined) window.clearTimeout(diffTimerRef.current);
-    applyingRemoteRef.current = true;
-    editor.replaceBlocks(editor.document, parseBlocks(selectedDocument.body));
-    lastAppliedBodyRef.current = selectedDocument.body;
-    if (!switchingDocuments) fieldRef.current?.adopt(selectedDocument.body);
-    lastAppliedDocIdRef.current = selectedDocument._id;
-    setCurrentBody(selectedDocument.body);
-    if (switchingDocuments) {
-      setPreview(null);
-      setSelectedHistoryRevId(null);
-      selectedHistoryRevIdRef.current = null;
-      previewCacheRef.current.clear();
-      setRevs([]);
-      setBaseline(null, selectedDocument.body);
-      setCurrentDelta(null);
+    const present = (id: Id<"documents">): boolean =>
+      documents.some((item) => item._id === id) || createdFallback?._id === id;
+    const fallback = (): Id<"documents"> | null =>
+      orderedDocuments[0]?._id ?? createdFallback?._id ?? null;
+    if (selectedDocumentId === null) {
+      setSelectedDocumentId(fallback());
+      return;
     }
-    queueMicrotask(() => {
-      applyingRemoteRef.current = false;
-    });
-  }, [editor, selectedDocument, setBaseline]);
-
-  const refreshHistory = useCallback(
-    async (resetBaseline = false) => {
-      if (!selectedDocument) return;
-      const result = (await client.query(listRevsQuery, {
-        where: { id: selectedDocument._id },
-        paginationOpts: { cursor: null, numItems: 256 },
-      })) as { page: RevisionWire[] };
-      const list = sortRevs(result.page.map(revisionFromWire));
-      setRevs(list);
-      if (!resetBaseline) return;
-      const current = currentRevFromList(list);
-      if (!current) {
-        setBaseline(
-          {
-            body: selectedDocument.body,
-            docId: selectedDocument._id,
-            title: titleFromBlocks(parseBlocks(selectedDocument.body)),
-          },
-          JSON.stringify(editor.document),
-        );
-        return;
-      }
-      const revision = (await client.query(getRevQuery, {
-        id: selectedDocument._id,
-        revId: current.revId,
-      })) as RevisionWire | null;
-      const entry = revision ? entryFromRevision(revision) : null;
-      const body = documentBody(entry?.doc) ?? selectedDocument.body;
-      setBaseline(
-        {
-          body,
-          docId: selectedDocument._id,
-          revId: current.revId,
-          title: documentTitle(entry?.doc) ?? titleFromBlocks(parseBlocks(selectedDocument.body)),
-        },
-        JSON.stringify(editor.document),
+    if (present(selectedDocumentId)) return;
+    const reselect = window.setTimeout(() => {
+      setSelectedDocumentId((current) =>
+        current !== null && present(current) ? current : fallback(),
       );
-    },
-    [editor, selectedDocument, setBaseline],
-  );
+    }, reselectGraceMs);
+    return () => window.clearTimeout(reselect);
+  }, [createdFallback, documents, orderedDocuments, selectedDocumentId]);
+
+  // `LoroSyncPlugin` initializes an untouched field by deleting the whole ProseMirror document,
+  // which leaves BlockNote's required block structure mangled and its node mapping empty; the
+  // first keystroke then rewrites the whole tree and the editor accepts nothing after it. Seeding
+  // the field from the editor's own valid initial document keeps the plugin on its non-empty
+  // path. This must be a layout effect: the plugin schedules that initialization on a macrotask
+  // from the view it creates during commit, and a passive effect can run after it.
+  useLayoutEffect(() => {
+    if (binding === null || binding.doc.getMap("doc").size > 0) return;
+    updateLoroToPmState(binding.doc, new Map(), editor.prosemirrorState);
+  }, [binding, editor]);
+
+  // Toggling `isEditable` while a rebind is in flight would clear `contenteditable` and drop every
+  // keystroke of that window on the floor, so editability tracks the binding alone.
+  useEffect(() => {
+    editor.isEditable = binding !== null;
+  }, [binding, editor]);
+
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent): void => {
+      editorFocusedRef.current =
+        event.target instanceof Element && event.target.closest(".bn-editor") !== null;
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
+
+  // A replicated insert keeps its provisional row id only until the push is acknowledged, so the
+  // document the user just created is rebound once under its durable id. Carry the caret across
+  // that rebind: a rebuilt editor that silently drops focus reads exactly like lost keystrokes.
+  useEffect(() => {
+    if (binding === null || bodyPending || !editorFocusedRef.current) return;
+    const restore = window.setTimeout(() => {
+      const last = editor.document.at(-1);
+      if (last) editor.setTextCursorPosition(last, "end");
+      editor.focus();
+    }, 0);
+    return () => window.clearTimeout(restore);
+  }, [binding, bodyPending, editor]);
+
+  useEffect(() => {
+    if (selectedDocumentId === null) {
+      titleFieldRef.current = null;
+      return;
+    }
+    const docId = selectedDocumentId;
+    const field = createTextField<DocumentSummary>({
+      read: () => queryTitlesRef.current.get(docId) ?? "",
+      write: async (splice, base) => {
+        const result = (await client.mutation(writeDocumentMutation, {
+          id: docId,
+          splices: [{ base, delete: splice.delete, index: splice.index, insert: splice.insert }],
+        })) as DocumentSummary;
+        // The watched query trails its own local write, so `read` must be advanced here: the next
+        // diff is computed against it, and a stale base splices against a value that no longer
+        // exists.
+        queryTitlesRef.current.set(docId, result.title);
+        return result;
+      },
+      extract: (result) => result.title,
+    });
+    titleFieldRef.current = field;
+    return () => {
+      field.flush();
+      field.close();
+      if (titleFieldRef.current === field) titleFieldRef.current = null;
+    };
+  }, [selectedDocumentId]);
+
+  useEffect(() => {
+    if (!selectedDocument) return;
+    queryTitlesRef.current.set(selectedDocument._id, selectedDocument.title);
+    const field = titleFieldRef.current;
+    const switching = titleDocIdRef.current !== selectedDocument._id;
+    titleDocIdRef.current = selectedDocument._id;
+    // An in-flight local edit is the newer value; overwriting the input with the arriving one is
+    // exactly how a keystroke disappears.
+    if (switching || field === null || !field.isDirty) setTitleDraft(selectedDocument.title);
+    field?.adopt(selectedDocument.title);
+  }, [selectedDocument]);
+
+  useEffect(() => {
+    if (!selectedDocument) return;
+    setPreview(null);
+    setSelectedHistoryRevId(null);
+    selectedHistoryRevIdRef.current = null;
+    previewCacheRef.current.clear();
+    setRevs([]);
+  }, [selectedDocument?._id]);
+
+  const refreshHistory = useCallback(async () => {
+    if (!selectedDocument) return;
+    const result = (await client.query(listRevsQuery, {
+      where: { id: selectedDocument._id },
+      paginationOpts: { cursor: null, numItems: 256 },
+    })) as { page: RevisionWire[] };
+    setRevs(sortRevs(result.page.map(revisionFromWire)));
+  }, [selectedDocument]);
 
   useEffect(() => {
     if (!selectedDocument || !historyOpen || !historyConnected) return;
-    void refreshHistory(true).catch((error) => setAppError(errorMessage(error)));
+    void refreshHistory().catch((error) => setAppError(errorMessage(error)));
   }, [historyConnected, historyOpen, refreshHistory, selectedDocument]);
 
   useEffect(() => {
@@ -516,47 +538,12 @@ export function App(): ReactElement {
     return unsubscribe;
   }, [historyConnected, historyOpen, selectedDocument]);
 
-  const updateCurrentDelta = useCallback((body: string) => {
-    const current = baselineRef.current;
-    if (!current || current.docId !== lastAppliedDocIdRef.current) {
-      setCurrentDelta(null);
-      return;
-    }
-    setCurrentDelta(nonEmptyDelta(diffBodies(current.body, body)));
+  const settleTitle = useCallback(async () => {
+    await titleFieldRef.current?.settle();
   }, []);
 
-  useLayoutEffect(() => {
-    if (selectedDocumentId === null) return;
-    const docId = selectedDocumentId;
-    const field = createTextField<DocumentDoc>({
-      read: () => queryDocsRef.current.get(docId)?.body ?? "",
-      write: async (splice, base) => {
-        const body = desiredBodyRef.current;
-        lastAppliedBodyRef.current = body;
-        const title = titleFromBlocks(parseBlocks(body));
-        const stored = queryDocsRef.current.get(docId);
-        return (await client.mutation(writeDocumentMutation, {
-          id: docId,
-          splices: [{ index: splice.index, delete: splice.delete, insert: splice.insert, base }],
-          ...(stored && title === stored.title ? {} : { title }),
-        })) as DocumentDoc;
-      },
-      extract: (result) => result.body,
-    });
-    fieldRef.current = field;
-    return () => {
-      field.flush();
-      field.close();
-      if (fieldRef.current === field) fieldRef.current = null;
-    };
-  }, [editor, selectedDocumentId]);
-
-  const settleDraftDocument = useCallback(async () => {
-    await fieldRef.current?.settle();
-  }, []);
-
-  const watchSettle = useCallback(() => {
-    const field = fieldRef.current;
+  const watchTitleSettle = useCallback(() => {
+    const field = titleFieldRef.current;
     if (field === null || settlingRef.current) return;
     if (!field.isDirty && !field.isSettling) return;
     settlingRef.current = true;
@@ -667,29 +654,24 @@ export function App(): ReactElement {
   }, [runSlashItem, slashIndex, slashItems, slashPalette]);
 
   useEditorChange((currentEditor) => {
-    if (!selectedDocument || applyingRemoteRef.current) return;
+    if (binding === null) return;
     updateSlashPalette(currentEditor);
-    const body = JSON.stringify(currentEditor.document);
-    setCurrentBody(body);
-    if (diffTimerRef.current !== undefined) window.clearTimeout(diffTimerRef.current);
-    diffTimerRef.current = window.setTimeout(() => updateCurrentDelta(body), diffDelayMs);
-    if (body === lastAppliedBodyRef.current) return;
-    desiredBodyRef.current = body;
-    fieldRef.current?.queue(body);
-    watchSettle();
   }, editor);
 
   useEffect(() => {
     return () => {
-      if (diffTimerRef.current !== undefined) window.clearTimeout(diffTimerRef.current);
       if (slashFrameRef.current !== undefined) window.cancelAnimationFrame(slashFrameRef.current);
     };
   }, []);
 
+  const flushBodyCommits = body.flushCommits;
   useEffect(() => {
-    const flush = (): void => fieldRef.current?.flush();
+    const flush = (): void => {
+      titleFieldRef.current?.flush();
+      flushBodyCommits();
+    };
     const onVisibility = (): void => {
-      if (document.visibilityState === "hidden") fieldRef.current?.flush();
+      if (document.visibilityState === "hidden") flush();
     };
     window.addEventListener("blur", flush);
     window.addEventListener("beforeunload", flush);
@@ -699,13 +681,13 @@ export function App(): ReactElement {
       window.removeEventListener("beforeunload", flush);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [flushBodyCommits]);
 
   const createDocument = useCallback(async () => {
     if (documentsQuery.query !== "ready") return;
     setAppError(null);
     try {
-      const created = (await client.mutation(createDocumentMutation, {})) as DocumentDoc;
+      const created = (await client.mutation(createDocumentMutation, {})) as DocumentSummary;
       setCreatedFallback(created);
       setSelectedDocumentId(created._id);
       setMobilePane("editor");
@@ -764,6 +746,7 @@ export function App(): ReactElement {
     [editor, selectedDocument, uploadFile],
   );
 
+  const closeBody = body.close;
   const deleteDocument = useCallback(async () => {
     if (!selectedDocument) return;
     setDeleteBusy(true);
@@ -771,7 +754,10 @@ export function App(): ReactElement {
     const selectedIndex = documents.findIndex((item) => item._id === selectedDocument._id);
     const nextDocument = documents[selectedIndex + 1] ?? documents[selectedIndex - 1] ?? null;
     try {
-      await settleDraftDocument();
+      await settleTitle();
+      // Close before the row disappears: an open handle whose capability query starts throwing
+      // reports a write failure for a document the user deliberately removed.
+      await closeBody();
       await client.mutation(removeDocumentMutation, { id: selectedDocument._id });
       setSelectedDocumentId(nextDocument?._id ?? null);
       setMobilePane(nextDocument ? "editor" : "documents");
@@ -783,47 +769,33 @@ export function App(): ReactElement {
     } finally {
       setDeleteBusy(false);
     }
-  }, [createdFallback, documents, selectedDocument, settleDraftDocument]);
+  }, [closeBody, createdFallback, documents, selectedDocument, settleTitle]);
 
+  const flushBody = body.flush;
   const createSnapshot = useCallback(async () => {
     if (!selectedDocument || snapshotPendingRef.current) return;
     snapshotPendingRef.current = true;
     setHistoryBusy(true);
     setAppError(null);
     try {
-      const body = JSON.stringify(editor.document);
-      setCurrentBody(body);
-      desiredBodyRef.current = body;
-      fieldRef.current?.queue(body);
-      await settleDraftDocument();
+      await flushBody();
+      await settleTitle();
       const revision = (await client.mutation(createRevMutation, {
         id: selectedDocument._id,
       })) as RevisionWire;
-      const entry = entryFromRevision(revision);
-      if (entry.doc) {
-        const nextPreview = previewFromEntry(entry, undefined, null);
-        previewCacheRef.current.set(nextPreview.rev.revId, nextPreview);
-        selectedHistoryRevIdRef.current = nextPreview.rev.revId;
-        setSelectedHistoryRevId(nextPreview.rev.revId);
-        setPreview(nextPreview);
-        setBaseline(
-          {
-            body: nextPreview.body,
-            docId: selectedDocument._id,
-            revId: nextPreview.rev.revId,
-            title: nextPreview.title,
-          },
-          body,
-        );
-      }
-      await refreshHistory(false);
+      const nextPreview = previewFromRevision(revision);
+      previewCacheRef.current.set(nextPreview.rev.revId, nextPreview);
+      selectedHistoryRevIdRef.current = nextPreview.rev.revId;
+      setSelectedHistoryRevId(nextPreview.rev.revId);
+      setPreview(nextPreview);
+      await refreshHistory();
     } catch (error) {
       setAppError(errorMessage(error));
     } finally {
       snapshotPendingRef.current = false;
       setHistoryBusy(false);
     }
-  }, [editor, refreshHistory, selectedDocument, setBaseline, settleDraftDocument]);
+  }, [flushBody, refreshHistory, selectedDocument, settleTitle]);
 
   const selectRev = useCallback(
     async (rev: EmbeddedRev) => {
@@ -843,14 +815,13 @@ export function App(): ReactElement {
           id: selectedDocument._id,
           revId: rev.revId,
         })) as RevisionWire | null;
-        const entry = revision ? entryFromRevision(revision) : null;
         if (selectedHistoryRevIdRef.current !== rev.revId) return;
-        if (!entry) {
+        if (!revision) {
           setPreview(null);
           setAppError(`Snapshot from ${formatTime(rev.updatedTime)} could not be loaded.`);
           return;
         }
-        const nextPreview = previewFromEntry(entry, rev);
+        const nextPreview = previewFromRevision(revision, rev);
         previewCacheRef.current.set(rev.revId, nextPreview);
         setPreview(nextPreview);
       } catch (error) {
@@ -866,46 +837,28 @@ export function App(): ReactElement {
     if (!selectedDocument || !preview || preview.rev.status === "current") return;
     setHistoryBusy(true);
     setAppError(null);
-    let queuedRemoteReset = false;
     try {
-      await settleDraftDocument();
-      if (diffTimerRef.current !== undefined) {
-        window.clearTimeout(diffTimerRef.current);
-        diffTimerRef.current = undefined;
-      }
-      applyingRemoteRef.current = true;
-      const restored = (await client.mutation(restoreRevMutation, {
+      await flushBody();
+      await settleTitle();
+      await client.mutation(restoreRevMutation, {
         id: selectedDocument._id,
         revId: preview.rev.revId,
-      })) as { document: StoredDoc; rev: RevisionWire };
-      const body = documentBody(restored.document) ?? preview.body;
-      editor.replaceBlocks(editor.document, parseBlocks(body));
-      lastAppliedBodyRef.current = body;
-      setCurrentBody(body);
-      queueMicrotask(() => {
-        applyingRemoteRef.current = false;
       });
-      queuedRemoteReset = true;
-      setBaseline(
-        {
-          body,
-          docId: selectedDocument._id,
-          revId: restored.rev.revId,
-          title: documentTitle(restored.document) ?? preview.title,
-        },
-        body,
-      );
-      await refreshHistory(true);
+      // Restoring installs a new CRDT epoch for every field of the revision, so the open handle
+      // and the editor bound to it are addressing a superseded generation. Reopen rather than
+      // import: importing older bytes into a live document merges, it does not roll back.
+      setBodyReopenNonce((nonce) => nonce + 1);
+      previewCacheRef.current.clear();
+      await refreshHistory();
       setPreview(null);
       setSelectedHistoryRevId(null);
       selectedHistoryRevIdRef.current = null;
     } catch (error) {
-      if (!queuedRemoteReset) applyingRemoteRef.current = false;
       setAppError(errorMessage(error));
     } finally {
       setHistoryBusy(false);
     }
-  }, [editor, preview, refreshHistory, selectedDocument, setBaseline, settleDraftDocument]);
+  }, [flushBody, preview, refreshHistory, selectedDocument, settleTitle]);
 
   const filteredDocuments = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -1017,19 +970,18 @@ export function App(): ReactElement {
                   <input
                     className="documentTitleInput"
                     aria-label="Document title"
-                    disabled={!selectedDocument}
+                    // A local query re-read reports `loading` for a frame, so `selectedDocument`
+                    // is null while the row is unchanged. Disabling on that blurs the focused
+                    // input and the browser drops every keystroke until it is re-enabled.
+                    disabled={selectedDocumentId === null}
                     placeholder="Untitled"
                     title={currentTitle}
-                    value={editableTitle}
-                    onBlur={() => {
-                      const first = editor.document.at(0);
-                      if (first && !blockText(first).trim()) {
-                        editor.updateBlock(first, { content: "Untitled" });
-                      }
-                    }}
+                    value={titleDraft}
                     onChange={(event) => {
-                      const first = editor.document.at(0);
-                      if (first) editor.updateBlock(first, { content: event.currentTarget.value });
+                      const next = event.currentTarget.value;
+                      setTitleDraft(next);
+                      titleFieldRef.current?.queue(next);
+                      watchTitleSettle();
                     }}
                     onKeyDown={(event) => {
                       if (event.key === "Escape") {
@@ -1038,11 +990,7 @@ export function App(): ReactElement {
                       }
                       if (event.key !== "Enter") return;
                       event.preventDefault();
-                      const bodyBlock = editor.document.at(1);
-                      if (bodyBlock) {
-                        editor.setTextCursorPosition(bodyBlock, "start");
-                        editor.focus();
-                      }
+                      editor.focus();
                     }}
                   />
                 </div>
@@ -1147,11 +1095,17 @@ export function App(): ReactElement {
             {uploadNotice ? <UploadStatus notice={uploadNotice} connection={connection} /> : null}
 
             <div className="documentViewport">
-              {selectedDocument || keepsPreviousEditor ? (
+              {binding ? (
                 <div
-                  aria-busy={selectedDocumentPending}
+                  aria-busy={bodyPending}
                   className="editor-shell documentEnter"
-                  key={selectedDocument?._id ?? lastAppliedDocIdRef.current}
+                  key={bodyKey}
+                  onBlur={() => {
+                    editorFocusedRef.current = false;
+                  }}
+                  onFocus={() => {
+                    editorFocusedRef.current = true;
+                  }}
                 >
                   <BlockNoteView
                     editor={editor}
@@ -1168,7 +1122,7 @@ export function App(): ReactElement {
                 </div>
               ) : (
                 <EmptyDocumentState
-                  query={documentsQuery.query}
+                  query={selectedDocumentId === null ? documentsQuery.query : "loading"}
                   onCreate={() => void createDocument()}
                 />
               )}
@@ -1179,10 +1133,9 @@ export function App(): ReactElement {
         {historyOpen ? (
           <HistoryModal
             busy={historyBusy}
-            currentBody={currentBody}
-            currentDelta={currentDelta}
             currentRev={currentRev}
             currentTitle={currentTitle}
+            document={selectedDocument}
             error={
               historyConnected ? appError : "Snapshot history becomes available when connected."
             }
@@ -1191,7 +1144,7 @@ export function App(): ReactElement {
             selectedRevId={selectedHistoryRevId}
             onClose={() => setHistoryOpen(false)}
             onRefresh={() => {
-              if (historyConnected) void refreshHistory(true);
+              if (historyConnected) void refreshHistory();
             }}
             onRestore={() => void restorePreview()}
             onCreateSnapshot={() => void createSnapshot()}
@@ -1207,7 +1160,7 @@ export function App(): ReactElement {
         {deleteOpen && selectedDocument ? (
           <DeleteDialog
             busy={deleteBusy}
-            title={titleFromBlocks(parseBlocks(selectedDocument.body))}
+            title={selectedDocument.title || "Untitled"}
             onCancel={() => setDeleteOpen(false)}
             onConfirm={() => void deleteDocument()}
           />
@@ -1215,6 +1168,115 @@ export function App(): ReactElement {
       </main>
     </div>
   );
+}
+
+/**
+ * Open one document's structural `body` field and keep the editor bound to the live document.
+ *
+ * @remarks
+ * `onDocument` fires immediately with the current document and again whenever an authoritative
+ * refusal rewinds local state onto a fresh Loro session. The replacement carries a new peer, so
+ * every binding that captured the old one has to be rebuilt against the new `epoch`.
+ */
+function useBodyDocument(
+  documentId: Id<"documents"> | null,
+  reopenNonce: number,
+  onError: (message: string) => void,
+): {
+  binding: BodyBinding | null;
+  pending: boolean;
+  close: () => Promise<void>;
+  flush: () => Promise<void>;
+  flushCommits: () => void;
+} {
+  const [binding, setBinding] = useState<BodyBinding | null>(null);
+  const [pending, setPending] = useState(false);
+  const handleRef = useRef<BodyHandle | null>(null);
+  const commitsRef = useRef<CommitWindow | null>(null);
+  const previousDocRef = useRef<LoroDocType | null>(null);
+  const generationRef = useRef(0);
+
+  useEffect(() => {
+    if (documentId === null) {
+      setBinding(null);
+      setPending(false);
+      return;
+    }
+    // The outgoing binding stays rendered until the incoming one is ready, so reopening never
+    // unmounts the editor for a frame and drops whatever was typed into that frame.
+    setPending(true);
+    let cancelled = false;
+    let opened: BodyHandle | null = null;
+    let stopDocument = (): void => undefined;
+    let stopStatus = (): void => undefined;
+    void openBodyDocument(documentId)
+      .then((handle) => {
+        if (cancelled) {
+          void handle.close().catch(() => undefined);
+          return;
+        }
+        opened = handle;
+        handleRef.current = handle;
+        let epoch = -1;
+        stopDocument = handle.onDocument((doc) => {
+          commitsRef.current?.release();
+          commitsRef.current = debounceEditorCommits(doc);
+          epoch += 1;
+          // Only a reopen carries edits forward. A rewind replaces the document precisely because
+          // the operations it held were refused, and replaying them would undo that decision.
+          const previous = previousDocRef.current;
+          if (epoch === 0 && previous !== null && previous !== doc) {
+            void carryPendingEdits(previous, doc, documentId).catch((error: unknown) =>
+              onError(errorMessage(error)),
+            );
+          }
+          previousDocRef.current = doc;
+          generationRef.current += 1;
+          (globalThis as unknown as { __demoBody?: unknown }).__demoBody = doc;
+          setBinding({ doc, documentId, epoch, generation: generationRef.current });
+          setPending(false);
+        });
+        stopStatus = handle.onStatus((status) => {
+          if (status.state !== "error") return;
+          const message = status.error.message;
+          // A row that has just traded its provisional id for a durable one fails this handle's
+          // authorization query before the reopen it triggers can retire the handle. Give the
+          // reopen a moment to cancel the report rather than pinning a stale failure on screen.
+          window.setTimeout(() => {
+            if (!cancelled) onError(message);
+          }, 400);
+        });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setPending(false);
+        onError(errorMessage(error));
+      });
+    return () => {
+      cancelled = true;
+      stopDocument();
+      stopStatus();
+      commitsRef.current?.release();
+      commitsRef.current = null;
+      handleRef.current = null;
+      void opened?.close().catch(() => undefined);
+    };
+  }, [documentId, onError, reopenNonce]);
+
+  const flushCommits = useCallback(() => commitsRef.current?.flush(), []);
+  const flush = useCallback(async () => {
+    commitsRef.current?.flush();
+    await handleRef.current?.flush();
+  }, []);
+  const close = useCallback(async () => {
+    const handle = handleRef.current;
+    commitsRef.current?.release();
+    commitsRef.current = null;
+    handleRef.current = null;
+    await handle?.close();
+  }, []);
+
+  return { binding, close, flush, flushCommits, pending };
 }
 
 function useEmbeddedQuery<T>(
@@ -1310,7 +1372,7 @@ function DebugOverlay(props: { connection: EmbeddedConnectionState }): ReactElem
       }}
     >
       <div style={{ color: "#fff" }}>
-        {`local=${connection.local.status} remote=${connection.replication.status} localError=${connection.local.status === "failed" ? connection.local.error.message : "-"} remoteError=${connection.replication.status === "error" ? connection.replication.error.message : "-"} ua=${navigator.userAgent.slice(0, 80)}`}
+        {`local=${connection.local.status} remote=${connection.replication.status} localError=${connection.local.status === "failed" ? connection.local.error.message : "-"} remoteError=${connection.replication.status === "error" || connection.replication.status === "blocked" ? connection.replication.error.message : "-"} ua=${navigator.userAgent.slice(0, 80)}`}
       </div>
       {lines.map((line, index) => (
         <div key={index}>{line}</div>
@@ -1365,7 +1427,12 @@ function RemoteStatus(props: { connection: EmbeddedConnectionState }): ReactElem
   const { connection } = props;
   const replication = connection.replication;
   if (replication.status === "disabled") return null;
-  const remoteError = replication.status === "error" ? replication.error.message : undefined;
+  // `blocked` means the local store never opened, so this is not a sync fault at all. Labelling it
+  // "Sync error" sends the reader hunting for a replication bug that is really a local one.
+  const failure =
+    replication.status === "error" || replication.status === "blocked"
+      ? replication.error.message
+      : undefined;
   const label =
     replication.status === "online"
       ? replication.sync === "idle"
@@ -1377,7 +1444,9 @@ function RemoteStatus(props: { connection: EmbeddedConnectionState }): ReactElem
           ? "Connecting"
           : replication.status === "closed"
             ? "Offline"
-            : "Sync error";
+            : replication.status === "blocked"
+              ? "Local store failed"
+              : "Sync error";
   const icon =
     replication.status === "online" ? (
       <Cloud size={15} strokeWidth={2} />
@@ -1391,8 +1460,8 @@ function RemoteStatus(props: { connection: EmbeddedConnectionState }): ReactElem
   return (
     <span
       className={`syncStatus syncStatus--${replication.status}`}
-      title={remoteError ?? label}
-      aria-label={remoteError ? `Sync error: ${remoteError}` : label}
+      title={failure ?? label}
+      aria-label={failure ? `${label}: ${failure}` : label}
       role="status"
     >
       <span className="syncStatusIcon" aria-hidden="true">
@@ -1559,10 +1628,9 @@ function EmptyDocumentState(props: {
 
 function HistoryModal(props: {
   busy: boolean;
-  currentBody: string;
-  currentDelta: DiffResult | null;
   currentRev: EmbeddedRev | null;
   currentTitle: string;
+  document: DocumentSummary | null;
   error: string | null;
   onClose: () => void;
   onCreateSnapshot: () => void;
@@ -1578,15 +1646,12 @@ function HistoryModal(props: {
   const loadingSelectedVersion =
     props.selectedRevId !== null && props.preview === null && props.busy;
   const canRestore = props.preview !== null && props.preview.rev.status !== "current";
-  const detailTitle = props.preview?.title ?? props.currentTitle;
-  const detailBody = props.preview?.body ?? props.currentBody;
+  const detailTitle = props.currentTitle || "Untitled";
   const detailTime = props.preview
     ? `Snapshot from ${formatTime(props.preview.createdAt)}`
     : loadingSelectedVersion
       ? "Loading snapshot"
-      : props.currentDelta
-        ? "Live local document with snapshot changes"
-        : "Live local document";
+      : "Live local document";
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent): void => {
@@ -1647,7 +1712,7 @@ function HistoryModal(props: {
                 Loading snapshot
               </div>
             ) : (
-              <SnapshotDocument body={detailBody} delta={null} />
+              <SnapshotFields document={props.document} preview={props.preview} />
             )}
           </div>
         </div>
@@ -1701,13 +1766,11 @@ function HistoryModal(props: {
             >
               <FileText size={15} />
               <span>
-                <strong>{props.currentDelta ? "Local edits" : "Current document"}</strong>
+                <strong>Current document</strong>
                 <small>
-                  {props.currentDelta
-                    ? diffSummary(props.currentDelta)
-                    : props.currentRev
-                      ? `Updated ${formatTime(props.currentRev.updatedTime)}`
-                      : "No snapshot baseline yet"}
+                  {props.currentRev
+                    ? `Updated ${formatTime(props.currentRev.updatedTime)}`
+                    : "No snapshot baseline yet"}
                 </small>
               </span>
             </button>
@@ -1762,148 +1825,77 @@ function HistoryModal(props: {
   );
 }
 
-function SnapshotDocument(props: { body: string; delta: DiffResult | null }): ReactElement {
-  if (props.delta) {
-    return (
-      <article className="mx-auto max-w-3xl px-8 py-12 md:px-12">
-        {snapshotRows(props.body, props.delta).map((row, index) => (
-          <SnapshotDiffRow key={snapshotRowKey(row, index)} row={row} />
-        ))}
-      </article>
-    );
-  }
-
+/**
+ * What a revision actually holds. `title` and `body` are CRDT fields, so a revision keeps their
+ * restorable bytes under a digest instead of a value any query could hand back — there is no
+ * document to render here, only the fields a restore would reinstate.
+ */
+function SnapshotFields(props: {
+  document: DocumentSummary | null;
+  preview: HistoryPreview | null;
+}): ReactElement {
+  const { document, preview } = props;
+  const rows: Array<{ label: string; value: string }> = preview
+    ? [
+        { label: "slug", value: preview.slug || "—" },
+        { label: "updatedAt", value: formatTime(preview.updatedAt) },
+      ]
+    : document
+      ? [
+          { label: "title", value: document.title || "—" },
+          { label: "slug", value: document.slug || "—" },
+          { label: "updatedAt", value: formatTime(document.updatedAt) },
+        ]
+      : [];
   return (
     <article className="mx-auto max-w-3xl px-8 py-12 md:px-12">
-      {parseBlocks(props.body).map((block, index) => (
-        <SnapshotBlock key={snapshotKey(block, index)} block={block} depth={0} />
-      ))}
+      <h2 className="mb-6 font-display text-2xl font-bold leading-tight text-content-primary">
+        {preview ? "Snapshot contents" : "Live document"}
+      </h2>
+      <dl className="mb-8 grid grid-cols-[8rem_1fr] gap-y-2 text-[0.95rem] leading-7">
+        {rows.map((row) => (
+          <Fragment key={row.label}>
+            <dt className="text-content-tertiary">{row.label}</dt>
+            <dd className="truncate text-content-secondary">{row.value}</dd>
+          </Fragment>
+        ))}
+      </dl>
+      {preview ? (
+        <>
+          <h3 className="mb-3 font-display text-lg font-bold text-content-primary">
+            Collaborative fields
+          </h3>
+          {preview.crdt.length === 0 ? (
+            <p className="text-[0.95rem] leading-7 text-content-secondary">
+              This revision captured no collaborative field state.
+            </p>
+          ) : (
+            <dl className="grid grid-cols-[8rem_1fr] gap-y-2 text-[0.95rem] leading-7">
+              {preview.crdt.map((field) => (
+                <Fragment key={field.field}>
+                  <dt className="text-content-tertiary">
+                    {field.field} · {field.kind}
+                  </dt>
+                  <dd className="truncate font-mono text-xs text-content-secondary">
+                    {field.hash}
+                  </dd>
+                </Fragment>
+              ))}
+            </dl>
+          )}
+          <p className="mt-8 text-[0.95rem] leading-7 text-content-tertiary">
+            Restoring reinstates these fields from their retained bytes. They are stored as causal
+            history addressed by digest, not as a value a query can return, so there is nothing to
+            preview here.
+          </p>
+        </>
+      ) : (
+        <p className="text-[0.95rem] leading-7 text-content-tertiary">
+          Create a snapshot to retain the current title and body alongside this metadata.
+        </p>
+      )}
     </article>
   );
-}
-
-function SnapshotDiffRow(props: { row: SnapshotRow }): ReactElement {
-  if (props.row.kind === "changed") {
-    return (
-      <div className="snapshotDiffRow changed">
-        <SnapshotLine line={props.row.before} marker="-" tone="removed" />
-        <SnapshotLine line={props.row.after} marker="+" tone="added" />
-      </div>
-    );
-  }
-  if (props.row.kind === "added") {
-    return (
-      <div className="snapshotDiffRow added">
-        <SnapshotLine line={props.row.line} marker="+" tone="added" />
-      </div>
-    );
-  }
-  if (props.row.kind === "removed") {
-    return (
-      <div className="snapshotDiffRow removed">
-        <SnapshotLine line={props.row.line} marker="-" tone="removed" />
-      </div>
-    );
-  }
-  return <SnapshotLine line={props.row.line} marker="" tone="same" />;
-}
-
-function SnapshotLine(props: {
-  line: DiffLine;
-  marker: "" | "+" | "-";
-  tone: string;
-}): ReactElement {
-  const content = props.line.text || `Empty ${props.line.type}`;
-  const isHeading = props.line.type === "heading";
-  const isBullet = props.line.type === "bulletListItem";
-  return (
-    <div
-      className={[
-        "snapshotLine",
-        isHeading ? "heading" : "",
-        isBullet ? "bullet" : "",
-        props.tone,
-      ].join(" ")}
-    >
-      <span>{props.marker}</span>
-      <div>
-        {isHeading ? (
-          <h1>{content}</h1>
-        ) : isBullet ? (
-          <p>
-            <span>•</span>
-            {content}
-          </p>
-        ) : (
-          <p>{content}</p>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function SnapshotBlock(props: { block: PartialBlock | Block; depth: number }): ReactElement {
-  const text = blockText(props.block);
-  const type = String(props.block.type ?? "paragraph");
-  const children = (props.block as { children?: unknown }).children;
-  const nested = Array.isArray(children) ? (children as readonly (PartialBlock | Block)[]) : [];
-
-  let content: ReactElement;
-  if (type === "heading") {
-    const level = headingLevel(props.block);
-    const Tag: "h1" | "h2" | "h3" = level <= 1 ? "h1" : level === 2 ? "h2" : "h3";
-    const className =
-      level <= 1
-        ? "mb-8 mt-1 font-display text-4xl font-bold leading-tight text-content-primary md:text-5xl"
-        : "mb-4 mt-8 font-display text-2xl font-bold leading-tight text-content-primary";
-    content = <Tag className={className}>{text || "Untitled"}</Tag>;
-  } else if (type === "bulletListItem") {
-    content = (
-      <div className="mb-2 flex gap-3 text-[1.05rem] leading-8 text-content-secondary">
-        <span className="mt-0.5 text-content-tertiary">•</span>
-        <p>{text}</p>
-      </div>
-    );
-  } else {
-    content = <p className="mb-4 text-[1.05rem] leading-8 text-content-secondary">{text}</p>;
-  }
-
-  return (
-    <div style={{ marginLeft: props.depth ? props.depth * 18 : undefined }}>
-      {content}
-      {nested.map((child, index) => (
-        <SnapshotBlock key={snapshotKey(child, index)} block={child} depth={props.depth + 1} />
-      ))}
-    </div>
-  );
-}
-
-function snapshotKey(block: PartialBlock | Block, index: number): string {
-  const id = (block as { id?: unknown }).id;
-  return typeof id === "string" ? id : `snapshot:${index}`;
-}
-
-function headingLevel(block: PartialBlock | Block): number {
-  const level = (block as { props?: { level?: unknown } }).props?.level;
-  return typeof level === "number" ? level : 1;
-}
-
-function snapshotRows(body: string, delta: DiffResult): SnapshotRow[] {
-  const added = new Set(delta.added.map((line) => line.key));
-  const changed = new Map(delta.changed.map((edit) => [edit.after.key, edit]));
-  const rows: SnapshotRow[] = flattenBlocks(parseBlocks(body)).map((line) => {
-    const edit = changed.get(line.key);
-    if (edit) return { kind: "changed", before: edit.before, after: edit.after };
-    if (added.has(line.key)) return { kind: "added", line };
-    return { kind: "same", line };
-  });
-  rows.push(...delta.removed.map((line) => ({ kind: "removed" as const, line })));
-  return rows;
-}
-
-function snapshotRowKey(row: SnapshotRow, index: number): string {
-  if (row.kind === "changed") return `changed:${row.after.key}`;
-  return `${row.kind}:${row.line.key}:${index}`;
 }
 
 function sortRevs(list: readonly EmbeddedRev[]): EmbeddedRev[] {
@@ -1926,13 +1918,6 @@ function revisionFromWire(revision: RevisionWire): EmbeddedRev {
           : "reroot",
     status: revision.status === "active" ? "current" : conflict ? "conflict" : "archived",
     updatedTime: revision.createdAt,
-  };
-}
-
-function entryFromRevision(revision: RevisionWire): EmbeddedRevEntry {
-  return {
-    rev: revisionFromWire(revision),
-    doc: revision.deleted ? null : (revision.value ?? null),
   };
 }
 
@@ -1996,130 +1981,16 @@ function historyGroupSubtitle(group: HistoryGroup): string {
   return formatTime(group.latestTime);
 }
 
-function previewFromEntry(
-  entry: EmbeddedRevEntry,
-  fallback?: EmbeddedRev,
-  delta: DiffResult | null = null,
-): HistoryPreview {
-  const body = documentBody(entry.doc) ?? JSON.stringify(emptyBlocks);
-  const title = documentTitle(entry.doc) || titleFromBlocks(parseBlocks(body));
+function previewFromRevision(revision: RevisionWire, fallback?: EmbeddedRev): HistoryPreview {
+  const rev = fallback ?? revisionFromWire(revision);
+  const value = revision.value ?? {};
   return {
-    body,
-    createdAt: fallback?.updatedTime ?? entry.rev.updatedTime,
-    delta,
-    rev: fallback ?? entry.rev,
-    title,
+    createdAt: fallback?.updatedTime ?? rev.updatedTime,
+    crdt: revision.crdt ?? [],
+    rev,
+    slug: typeof value.slug === "string" ? value.slug : "",
+    updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : rev.updatedTime,
   };
-}
-
-function documentBody(doc: StoredDoc | null | undefined): string | null {
-  const body = docField(doc, "body");
-  return typeof body === "string" ? body : null;
-}
-
-function documentTitle(doc: StoredDoc | null | undefined): string | null {
-  const title = docField(doc, "title");
-  return typeof title === "string" ? title : null;
-}
-
-function docField(doc: StoredDoc | null | undefined, field: string): unknown {
-  return doc ? (doc as Record<string, unknown>)[field] : undefined;
-}
-
-function parseBlocks(body: string): PartialBlock[] {
-  try {
-    const parsed = JSON.parse(body) as unknown;
-    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as PartialBlock[]) : emptyBlocks;
-  } catch {
-    return emptyBlocks;
-  }
-}
-
-function diffBodies(beforeBody: string, afterBody: string): DiffResult {
-  return diffBlocks(parseBlocks(beforeBody), parseBlocks(afterBody));
-}
-
-function diffBlocks(
-  before: readonly (PartialBlock | Block)[],
-  after: readonly (PartialBlock | Block)[],
-): DiffResult {
-  const beforeLines = flattenBlocks(before);
-  const afterLines = flattenBlocks(after);
-  const useKeys =
-    beforeLines.every((line) => !line.key.startsWith("pos:")) &&
-    afterLines.every((line) => !line.key.startsWith("pos:"));
-  return useKeys ? keyedDiff(beforeLines, afterLines) : positionalDiff(beforeLines, afterLines);
-}
-
-function keyedDiff(before: DiffLine[], after: DiffLine[]): DiffResult {
-  const beforeByKey = new Map(before.map((line) => [line.key, line]));
-  const afterByKey = new Map(after.map((line) => [line.key, line]));
-  const added = after.filter((line) => !beforeByKey.has(line.key));
-  const removed = before.filter((line) => !afterByKey.has(line.key));
-  const changed = after.flatMap((line) => {
-    const previous = beforeByKey.get(line.key);
-    return previous && !sameLine(previous, line) ? [{ before: previous, after: line }] : [];
-  });
-  return { added, changed, removed, total: added.length + changed.length + removed.length };
-}
-
-function positionalDiff(before: DiffLine[], after: DiffLine[]): DiffResult {
-  const added: DiffLine[] = [];
-  const removed: DiffLine[] = [];
-  const changed: DiffEdit[] = [];
-  const length = Math.max(before.length, after.length);
-  for (let index = 0; index < length; index += 1) {
-    const previous = before[index];
-    const next = after[index];
-    if (previous === undefined && next !== undefined) added.push(next);
-    else if (previous !== undefined && next === undefined) removed.push(previous);
-    else if (previous !== undefined && next !== undefined && !sameLine(previous, next)) {
-      changed.push({ before: previous, after: next });
-    }
-  }
-  return { added, changed, removed, total: added.length + changed.length + removed.length };
-}
-
-function flattenBlocks(blocks: readonly (PartialBlock | Block)[], prefix = ""): DiffLine[] {
-  return blocks.flatMap((block, index) => {
-    const rawId = (block as { id?: unknown }).id;
-    const key = typeof rawId === "string" ? rawId : `pos:${prefix}${index}`;
-    const line = {
-      key,
-      text: blockText(block).trim(),
-      type: String(block.type ?? "paragraph"),
-    };
-    const children = (block as { children?: unknown }).children;
-    const nested = Array.isArray(children)
-      ? flattenBlocks(children as readonly (PartialBlock | Block)[], `${prefix}${index}.`)
-      : [];
-    return [line, ...nested];
-  });
-}
-
-function sameLine(before: DiffLine, after: DiffLine): boolean {
-  return before.text === after.text && before.type === after.type;
-}
-
-function nonEmptyDelta(delta: DiffResult): DiffResult | null {
-  return delta.total > 0 ? delta : null;
-}
-
-function diffSummary(delta: DiffResult): string {
-  const parts = [
-    delta.added.length ? `${delta.added.length} added` : "",
-    delta.changed.length ? `${delta.changed.length} edited` : "",
-    delta.removed.length ? `${delta.removed.length} removed` : "",
-  ].filter(Boolean);
-  return parts.length ? parts.join(", ") : "No changes";
-}
-
-function titleFromBlocks(blocks: readonly (PartialBlock | Block)[]): string {
-  for (const block of blocks) {
-    const text = blockText(block).trim();
-    if (text) return text.slice(0, 90);
-  }
-  return "Untitled";
 }
 
 function blockText(block: PartialBlock | Block): string {

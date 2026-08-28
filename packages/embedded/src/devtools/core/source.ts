@@ -7,13 +7,17 @@ import type {
   RunnerDevtoolsSnapshot,
 } from "../../runtime/runner";
 import type {
+  EmbeddedDevtoolsCrdt,
   EmbeddedDevtoolsRuntime,
   EmbeddedDevtoolsRunFunctionInput,
   EmbeddedDevtoolsSnapshot,
   EmbeddedDevtoolsSource,
   EmbeddedDevtoolsView,
 } from "./types";
-import { emptySnapshot, mergeSnapshots } from "./types";
+import { emptyCrdt, emptySnapshot, mergeSnapshots } from "./types";
+import { CrdtLog } from "./crdt";
+import { ReplicationLog } from "./replication";
+import { getTimerTime } from "../../time";
 
 /**
  * Creates a structured devtools source from an embedded client.
@@ -40,6 +44,9 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private pendingClientRebuild = false;
   private readonly pendingViews = new Set<EmbeddedDevtoolsView>();
   private readonly unsubscribe: () => void;
+  private readonly replicationLog = new ReplicationLog();
+  private readonly crdtLog = new CrdtLog();
+  private crdt: EmbeddedDevtoolsCrdt = emptyCrdt();
 
   constructor(private readonly bridge: DevtoolsBridge) {
     this.unsubscribe = bridge.subscribe((event) => this.queueDiagnostic(event));
@@ -109,8 +116,13 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
 
   clearActivity(): void {
     this.bridge.clearActivity();
+    this.replicationLog.clear();
+    this.crdtLog.clear();
+    this.crdt = emptyCrdt();
     this.rebuild();
     this.emit("activity");
+    this.emit("replication");
+    this.emit("crdt");
   }
 
   dispose(): void {
@@ -151,6 +163,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       .then((snapshot) => {
         if (requestId !== this.refreshRequestId) return;
         this.runtime = snapshot as RunnerDevtoolsSnapshot;
+        this.crdt = this.crdtLog.record(this.runtime.crdt, getTimerTime());
         this.runtimeError = null;
         this.runtimeStatus = "ready";
         this.rebuild();
@@ -162,6 +175,15 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
         this.runtimeStatus = "error";
         this.rebuild();
         this.emitAll();
+      })
+      // A panel observing a failing runtime must not itself become a second failure. Rendering the
+      // error can throw the same way reading it did, and an escaped rejection here reaches the
+      // application as an unhandled rejection from code the application never called.
+      .catch((error: unknown) => {
+        if (requestId !== this.refreshRequestId) return;
+        this.runtime = undefined;
+        this.runtimeError = formatRuntimeError(error);
+        this.runtimeStatus = "error";
       })
       .finally(() => {
         if (this.refreshPromise === refresh) this.refreshPromise = undefined;
@@ -206,6 +228,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
 
   private rebuild(): void {
     const client = this.bridge.snapshot();
+    const replication = this.replicationLog.read();
     if (!this.runtime) {
       this.snapshot = {
         ...emptySnapshot(),
@@ -214,6 +237,8 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
           queries: client.queries,
           uploads: client.uploads,
         },
+        crdt: this.crdt,
+        replication,
         runtime: {
           ...emptySnapshot().runtime,
           clientId: client.clientId,
@@ -224,7 +249,14 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       };
       return;
     }
-    this.snapshot = mergeSnapshots(client, this.runtime, this.runtimeStatus, this.runtimeError);
+    this.snapshot = mergeSnapshots(
+      client,
+      this.runtime,
+      this.crdt,
+      replication,
+      this.runtimeStatus,
+      this.runtimeError,
+    );
   }
 
   private emit(view: EmbeddedDevtoolsView): void {
@@ -255,6 +287,20 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     if (event.type === "scheduler") {
       this.queueView("scheduler");
       if (this.hasViewListeners("scheduler")) this.scheduleRuntimeRefresh();
+    }
+    // Remote and conflict events are retained unconditionally: the window that diagnoses a
+    // replication defect is the one that elapsed before anyone opened the tab.
+    if (event.type === "remote") {
+      this.replicationLog.record(event);
+      this.queueView("replication");
+      // A tick that touched a collaborative table may have folded a checkpoint on the way through.
+      if (this.hasViewListeners("crdt") && (event.tick?.rowsApplied ?? 0) > 0) {
+        this.scheduleRuntimeRefresh();
+      }
+    }
+    if (event.type === "conflict") {
+      this.replicationLog.recordConflict(event);
+      this.queueView("replication");
     }
   }
 

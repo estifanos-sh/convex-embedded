@@ -15,6 +15,8 @@ import {
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
+import { inlineBlobInsert } from "./blob";
+import { readyCheckpointRead } from "./crdt/field";
 import { crdtKindValidator, deleteResult, deleteResultValidator, revisionKey } from "./model";
 import schema from "./schema";
 import { read as readTime } from "./time";
@@ -583,13 +585,7 @@ async function liveSnapshots(ctx: MutationCtx, table: string, rowId: string) {
     fields
       .filter((field) => !field.detached)
       .map(async (field) => {
-        const [checkpoint] = await ctx.db
-          .query("crdtCheckpoints")
-          .withIndex("by_field_epoch_state_cursor", (q) =>
-            q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "ready"),
-          )
-          .order("desc")
-          .take(1);
+        const checkpoint = await readyCheckpointRead(ctx, field);
         if (!checkpoint?.blobId)
           throw new Error(`Revision requires an explicit checkpoint for ${table}.${field.field}.`);
         const bytes = await blobBytes(ctx, checkpoint.blobId);
@@ -677,17 +673,7 @@ async function inlineBlob(ctx: MutationCtx, bytes: ArrayBuffer, hash: string) {
     if (existing.state !== "ready") throw new Error("Revision blob is unavailable.");
     return existing._id;
   }
-  const now = readTime();
-  const blobId = await ctx.db.insert("blobs", {
-    hash,
-    bytes: bytes.byteLength,
-    chunks: 1,
-    state: "ready",
-    createdAt: now,
-    updatedAt: now,
-  });
-  await ctx.db.insert("blobChunks", { blobId, ordinal: 0, bytes, hash });
-  return blobId;
+  return await inlineBlobInsert(ctx, bytes, hash);
 }
 async function blobBytes(ctx: QueryCtx | MutationCtx, blobId: any): Promise<ArrayBuffer> {
   const blob = await ctx.db.get("blobs", blobId);

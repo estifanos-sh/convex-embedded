@@ -383,6 +383,18 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
                 host.run(move |store| store.crdt_materialize_read(&table, &row_id, &ops))?;
             materialization_response(values)
         }
+        "crdtValueRead" => {
+            let (table, row_id, field, ops): (String, String, String, Option<Vec<model::CrdtOp>>) =
+                wire::payload(request)?;
+            let ops = ops
+                .unwrap_or_default()
+                .into_iter()
+                .map(convert::crdt_op)
+                .collect::<BridgeResult<Vec<_>>>()?;
+            let value =
+                host.run(move |store| store.crdt_value_read(&table, &row_id, &field, &ops))?;
+            Response::value(&value.map(|value| value.to_string()))
+        }
         "docPageRead" | "keyPageRead" => {
             let (spec,): (model::ReadSpec,) = wire::payload(request)?;
             let spec = convert::read_spec(spec)?;

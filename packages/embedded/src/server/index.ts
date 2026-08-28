@@ -29,7 +29,13 @@ import {
   queryGeneric,
 } from "convex/server";
 import { asObjectValidator, ConvexError, v } from "convex/values";
-import type { GenericValidator, PropertyValidators, Validator, VObject } from "convex/values";
+import type {
+  GenericValidator,
+  Infer,
+  PropertyValidators,
+  Validator,
+  VObject,
+} from "convex/values";
 
 import { embeddedFieldMeta } from "../meta";
 import {
@@ -37,6 +43,7 @@ import {
   assertIntentField,
   assertTextBase,
   fieldValue,
+  textSpliceIntent,
   validateCountAdd,
   validateSetField,
   validateTextSplice,
@@ -52,7 +59,17 @@ import {
 } from "../protocol";
 import { withEntropy } from "../entropy";
 import { read as readTime } from "../component/time";
-import { pullChangeValidator, pullCrdtValidator, resultRowValidator } from "../component/model";
+import {
+  authoritativeChange,
+  crdtCheckpointManifestValidator,
+  crdtEffectValidator,
+  insertRefValidator,
+  pullChangeValidator,
+  pullCrdtValidator,
+  resultRowValidator,
+  revisionCheckpointValidator,
+  settlementFields,
+} from "../component/model";
 import {
   analyzeEmbeddedSchema,
   embeddedSchemaMeta,
@@ -109,22 +126,7 @@ type EmbeddedRegisteredFunction = {
 type EmbeddedComponent = ComponentApi<string | undefined>;
 type CrdtKind = "text" | "count" | "loro" | "set";
 
-type CrdtEffect = {
-  effectId: string;
-  peerId: string;
-  table: string;
-  rowId: string;
-  field: string;
-  kind: CrdtKind;
-  payload: ArrayBuffer;
-  hash: string;
-  intent:
-    | { op: "splice"; index: number; delete: number; insert: string; seed?: string }
-    | { op: "add"; delta: number; seed?: string }
-    | { op: "add" | "delete"; value: unknown; seed?: string }
-    | { op: "apply"; updateHash: string }
-    | { op: "initialize"; value: unknown };
-};
+type CrdtEffect = Infer<typeof crdtEffectValidator>;
 
 type RevisionCheckpoint = {
   ordinal: number;
@@ -241,12 +243,7 @@ type WireSettlement = Settlement;
 
 type CrdtIntentWriter = {
   loro: {
-    apply(
-      table: string,
-      id: string,
-      field: string,
-      change: { update: ArrayBuffer; projection: unknown },
-    ): Promise<void>;
+    apply(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
   };
   text: {
     splice(
@@ -637,12 +634,6 @@ function buildMutationBuilder(
   };
 }
 
-const insertRefValidator = v.object({
-  mutationId: v.string(),
-  ordinal: v.number(),
-  table: v.string(),
-});
-
 const scheduleRefValidator = v.object({
   mutationId: v.string(),
   ordinal: v.number(),
@@ -707,94 +698,9 @@ const replayValidator = v.object({
   reads: v.array(readWitnessValidator),
   schedules: v.array(scheduleRefValidator),
   uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
-  crdt: v.array(
-    v.object({
-      effectId: v.string(),
-      peerId: v.string(),
-      table: v.string(),
-      rowId: v.string(),
-      field: v.string(),
-      kind: v.union(v.literal("text"), v.literal("count"), v.literal("loro"), v.literal("set")),
-      payload: v.bytes(),
-      hash: v.string(),
-      intent: v.union(
-        v.object({
-          op: v.literal("splice"),
-          index: v.number(),
-          delete: v.number(),
-          insert: v.string(),
-          seed: v.optional(v.string()),
-        }),
-        v.object({ op: v.literal("add"), delta: v.number(), seed: v.optional(v.string()) }),
-        v.object({
-          op: v.union(v.literal("add"), v.literal("delete")),
-          value: v.any(),
-          seed: v.optional(v.string()),
-        }),
-        v.object({ op: v.literal("apply"), updateHash: v.string() }),
-        v.object({ op: v.literal("initialize"), value: v.any() }),
-      ),
-    }),
-  ),
-  revisionCheckpoints: v.array(
-    v.object({
-      ordinal: v.number(),
-      operation: v.union(v.literal("create"), v.literal("retain")),
-      table: v.string(),
-      rowId: v.string(),
-      snapshots: v.array(
-        v.object({
-          field: v.string(),
-          kind: v.union(v.literal("text"), v.literal("count"), v.literal("loro"), v.literal("set")),
-          bytes: v.bytes(),
-          hash: v.string(),
-        }),
-      ),
-    }),
-  ),
+  crdt: v.array(crdtEffectValidator),
+  revisionCheckpoints: v.array(revisionCheckpointValidator),
 });
-
-const settlementFields = {
-  mutationId: v.string(),
-  inserts: v.array(v.object({ ordinal: v.number(), table: v.string(), id: v.string() })),
-  schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
-  uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
-  revisions: v.array(
-    v.object({
-      table: v.string(),
-      rowId: v.string(),
-      revId: v.string(),
-    }),
-  ),
-  crdt: v.array(
-    v.object({
-      effectId: v.string(),
-      table: v.string(),
-      rowId: v.string(),
-      field: v.string(),
-      kind: v.union(v.literal("text"), v.literal("count"), v.literal("loro"), v.literal("set")),
-      hash: v.string(),
-      cursor: v.string(),
-    }),
-  ),
-  authoritative: v.array(
-    v.union(
-      v.object({
-        op: v.literal("put"),
-        table: v.string(),
-        rowId: v.string(),
-        fields: v.any(),
-        plainHash: v.string(),
-      }),
-      v.object({
-        op: v.literal("del"),
-        table: v.string(),
-        rowId: v.string(),
-        plainHash: v.string(),
-      }),
-    ),
-  ),
-};
 
 const conflictSettlementErrorValidator = v.object({ code: v.literal("EMBEDDED_CONFLICT") });
 const rejectedSettlementErrorValidator = v.object({
@@ -897,6 +803,15 @@ class RevisionCapture {
     }
   }
 
+  /** Any nested component mutation may move committed causal state, so the memo cannot survive it. */
+  private readonly invoked: RevisionRunMutation = async (ref, args) => {
+    try {
+      return await this.invoke(ref, args);
+    } finally {
+      this.capture.clearMaterialized();
+    }
+  };
+
   readonly runMutation: RevisionRunMutation = async (ref, args) => {
     const operation = this.operation(ref);
     if (operation === "create") {
@@ -915,7 +830,7 @@ class RevisionCapture {
         : undefined;
       this.nextOrdinal += 1;
       const captureId = await this.stage("create", requested);
-      const result = await this.invoke(replay ? this.createReplay : ref, {
+      const result = await this.invoked(replay ? this.createReplay : ref, {
         ...revisionArgs(args, requested),
         ...(replay ? { replay } : {}),
         ...(captureId === undefined ? {} : { captureId }),
@@ -926,7 +841,7 @@ class RevisionCapture {
       const requested = this.project(revisionExpectation(args));
       const captureId = await this.stage("retain", requested);
       return this.projectResult(
-        await this.invoke(ref, {
+        await this.invoked(ref, {
           ...revisionArgs(args, requested),
           ...(captureId === undefined ? {} : { captureId }),
         }),
@@ -939,9 +854,9 @@ class RevisionCapture {
           "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
         );
       }
-      return await this.invoke(ref, args);
+      return await this.invoked(ref, args);
     }
-    if (operation !== "restore") return await this.invoke(ref, args);
+    if (operation !== "restore") return await this.invoked(ref, args);
 
     const displaced = await this.current(args);
     const selected = this.projectResult(await this.inspect(this.get, args));
@@ -949,13 +864,13 @@ class RevisionCapture {
     const target = revisionExpectation(selected as Record<string, unknown>);
     if (!sameRevisionValue(displaced, target)) {
       const captureId = await this.stage("retain", displaced);
-      await this.invoke(this.retain, {
+      await this.invoked(this.retain, {
         ...displaced,
         origin: "displaced",
         ...(captureId === undefined ? {} : { captureId }),
       });
     }
-    const result = this.projectResult(await this.invoke(ref, args));
+    const result = this.projectResult(await this.invoked(ref, args));
     this.capture.revisionRestore(target);
     this.expectations.push(target);
     return result;
@@ -1048,7 +963,7 @@ class RevisionCapture {
       fields.add(snapshot.field);
     }
     const captureId = `${this.replay.replayId}:${ordinal}`;
-    await this.invoke(this.checkpointWrite, {
+    await this.invoked(this.checkpointWrite, {
       captureId,
       table: revision.table,
       rowId: revision.rowId,
@@ -1270,13 +1185,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         resultRows: v.array(resultRowValidator),
       }),
       v.object({
-        checkpoint: v.object({
-          id: v.string(),
-          epoch: v.number(),
-          throughCursor: v.optional(v.string()),
-          bytes: v.number(),
-          hash: v.string(),
-        }),
+        checkpoint: crdtCheckpointManifestValidator,
         chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
         effects: v.array(
           v.object({
@@ -1753,6 +1662,7 @@ class WriteCapture {
   >();
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
   private readonly initialCrdt = new Map<string, Map<string, unknown>>();
+  private readonly materialized = new Map<string, Record<string, unknown>>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
   private hostedOnly = false;
   readonly db: GenericDatabaseWriter<any>;
@@ -1821,6 +1731,16 @@ class WriteCapture {
 
   revisionRestore(expectation: RevisionExpectation): void {
     this.restoreGrants.set(`${expectation.table}\u0000${expectation.rowId}`, expectation);
+  }
+
+  /**
+   * Drop every memoized collaborative overlay. Only a nested component mutation can move committed
+   * causal state inside this transaction, so the revision capture calls this after each one; the
+   * intent methods stage effects that `protocol.commit` appends after the handler returns, so they
+   * leave the materialized value alone.
+   */
+  clearMaterialized(): void {
+    this.materialized.clear();
   }
 
   async changes() {
@@ -2114,11 +2034,25 @@ class WriteCapture {
     // projection source; force an explicit client-side/materialization boundary instead.
     const id = projected._id;
     if (typeof id !== "string") return projected;
-    const [overlay] = await this.hydrate([{ table, rowId: id, fields: [...fields.keys()] }]);
+    const overlay = await this.overlay(table, id, [...fields.keys()]);
     // A row this mutation just inserted has no committed causal state yet, so its collaborative
     // values live only in the capture. Without them the handler would read the row back without
     // the field it just supplied, and its result would diverge from the client's.
-    return this.withInitialCrdt(table, id, { ...projected, ...overlay?.values });
+    return this.withInitialCrdt(table, id, { ...projected, ...overlay });
+  }
+
+  private async overlay(
+    table: string,
+    id: string,
+    fields: string[],
+  ): Promise<Record<string, unknown>> {
+    const key = `${table}\u0000${id}`;
+    const memo = this.materialized.get(key);
+    if (memo !== undefined) return memo;
+    const [hydrated] = await this.hydrate([{ table, rowId: id, fields }]);
+    const values = hydrated?.values ?? {};
+    this.materialized.set(key, values);
+    return values;
   }
 
   private projectQuery(table: string, query: object): object {
@@ -2584,7 +2518,7 @@ class EffectCursor {
           table: string,
           id: string,
           field: string,
-          change: { update: ArrayBuffer; projection: unknown },
+          change: { update: ArrayBuffer },
         ) => {
           assertIntentField(table, field, "loro", this.crdtFields.get(table)?.get(field));
           if (!(await this.current(table, id))) {
@@ -2648,12 +2582,7 @@ class EffectCursor {
             table,
             id,
             field,
-            {
-              op: "splice",
-              index: change.index,
-              delete: change.delete,
-              insert: change.insert,
-            },
+            { op: "splice", ...textSpliceIntent(source, change) },
             source,
           );
         },
@@ -3206,22 +3135,7 @@ async function refreshAppliedSettlement(
         (change) =>
           change.op === "del" || originalTargets.has(`${change.table}\u0000${change.rowId}`),
       )
-      .map((change) =>
-        change.op === "put"
-          ? {
-              op: change.op,
-              table: change.table,
-              rowId: change.rowId,
-              fields: change.fields,
-              plainHash: change.contentHash,
-            }
-          : {
-              op: change.op,
-              table: change.table,
-              rowId: change.rowId,
-              plainHash: change.contentHash,
-            },
-      ),
+      .map(authoritativeChange),
   };
 }
 

@@ -600,12 +600,22 @@ pub struct JsReroot {
     pub current_root_id: Option<String>,
 }
 
+/// Bounded, live-only reason a replay was retired. Never persisted; the durable disposition
+/// stays the closed settlement `code`.
+#[napi(object)]
+pub struct JsRemoteMutationCause {
+    /// Convex application error code the failure carried, when it had one.
+    pub code: Option<String>,
+    pub message: String,
+}
+
 #[napi(object)]
 pub struct JsRemoteMutationSettlement {
     pub mutation_id: String,
     pub function_name: String,
     pub outcome: String,
     pub code: Option<String>,
+    pub cause: Option<JsRemoteMutationCause>,
     pub retained_revisions: Vec<JsReroot>,
 }
 
@@ -641,6 +651,7 @@ pub struct JsRemoteTick {
     pub pull_snapshots: u32,
     pub pull_diagnostics: u32,
     pub pull_error: Option<String>,
+    pub push_error: Option<String>,
     pub changed_results: Vec<String>,
     pub pending: Option<JsRemotePending>,
 }
@@ -1336,6 +1347,24 @@ impl Store {
         self.run(move |store| store.crdt_materialize_read(&table, &row_id, &ops))
             .await
             .map(|values| values.into_iter().map(js_crdt_materialization).collect())
+    }
+
+    #[napi]
+    pub async fn crdt_value_read(
+        &self,
+        table: String,
+        row_id: String,
+        field: String,
+        ops: Option<Vec<JsCrdtOp>>,
+    ) -> napi::Result<Option<String>> {
+        let ops = ops
+            .unwrap_or_default()
+            .into_iter()
+            .map(to_crdt_op)
+            .collect::<napi::Result<Vec<_>>>()?;
+        self.run(move |store| store.crdt_value_read(&table, &row_id, &field, &ops))
+            .await
+            .and_then(crdt_value_json)
     }
 
     #[napi]
@@ -2178,6 +2207,23 @@ impl Store {
     }
 
     #[napi]
+    pub fn crdt_value_read(
+        &self,
+        table: String,
+        row_id: String,
+        field: String,
+        ops: Option<Vec<JsCrdtOp>>,
+    ) -> napi::Result<Option<String>> {
+        let ops = ops
+            .unwrap_or_default()
+            .into_iter()
+            .map(to_crdt_op)
+            .collect::<napi::Result<Vec<_>>>()?;
+        self.run(|store| store.crdt_value_read(&table, &row_id, &field, &ops))
+            .and_then(crdt_value_json)
+    }
+
+    #[napi]
     pub fn doc_page_read(&self, spec: JsReadSpec) -> napi::Result<JsPage> {
         let spec = to_read_spec(spec)?;
         self.run(|store| store.doc_page_read(&spec).map(js_page))
@@ -2874,6 +2920,16 @@ impl RemoteStore for NativeRemoteStore {
         self.run(move |store| store.remote_doc_read(&table, &local_id))
     }
 
+    fn remote_projection_read(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<storage::RowHead>, StorageError> {
+        let table = table.to_owned();
+        let server_document_id = server_document_id.to_owned();
+        self.run(move |store| store.remote_projection_read(&table, &server_document_id))
+    }
+
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         let subscription = subscription.to_owned();
         self.run(move |store| store.remote_cursor_read(&subscription))
@@ -3111,6 +3167,16 @@ impl RemoteStore for WasmRemoteStore {
         let table = table.to_owned();
         let local_id = local_id.to_owned();
         self.run(move |store| store.remote_doc_read(&table, &local_id))
+    }
+
+    fn remote_projection_read(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<storage::RowHead>, StorageError> {
+        let table = table.to_owned();
+        let server_document_id = server_document_id.to_owned();
+        self.run(move |store| store.remote_projection_read(&table, &server_document_id))
     }
 
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
@@ -3617,6 +3683,7 @@ fn js_remote_tick(tick: remote::RemoteTick) -> JsRemoteTick {
         pull_snapshots: saturating_u32(tick.pull_snapshots),
         pull_diagnostics: saturating_u32(tick.pull_diagnostics),
         pull_error: tick.pull_error,
+        push_error: tick.push_error,
         changed_results: tick.changed_results,
         pending: tick.pending.map(|pending| JsRemotePending {
             inflight: saturating_u32(pending.inflight),
@@ -3644,12 +3711,16 @@ fn js_reroot(reroot: storage::RetainedRevision) -> JsReroot {
 fn js_remote_mutation_settlement(
     settlement: remote::RemoteMutationSettlement,
 ) -> JsRemoteMutationSettlement {
-    let (mutation_id, function_name, outcome, retained_revisions) = settlement.into_parts();
+    let (mutation_id, function_name, outcome, cause, retained_revisions) = settlement.into_parts();
     JsRemoteMutationSettlement {
         mutation_id,
         function_name,
         outcome: outcome.as_str().to_owned(),
         code: outcome.code().map(str::to_owned),
+        cause: cause.map(|cause| {
+            let (code, message) = cause.into_parts();
+            JsRemoteMutationCause { code, message }
+        }),
         retained_revisions: retained_revisions.into_iter().map(js_reroot).collect(),
     }
 }
@@ -4368,6 +4439,14 @@ fn js_crdt_materialization(value: CrdtMaterialization) -> JsCrdtMaterialization 
         bytes: value.bytes.into(),
         hash: value.hash,
     }
+}
+
+fn crdt_value_json(value: Option<serde_json::Value>) -> napi::Result<Option<String>> {
+    value
+        .map(|value| {
+            serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
+        })
+        .transpose()
 }
 
 fn js_row_change(change: RowChange) -> JsRowChange {

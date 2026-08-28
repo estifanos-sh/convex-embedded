@@ -1,8 +1,8 @@
 import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/expo";
 
-import type { EditorSaveState } from "./types";
+import type { DocumentSaveState } from "./types";
 
-export type DocumentStatusState = EditorSaveState | "opening";
+export type DocumentStatusState = DocumentSaveState | "opening";
 export type DocumentStatusTone = "error" | "idle" | "progress" | "success" | "warning";
 
 export type DocumentStatus = {
@@ -12,7 +12,7 @@ export type DocumentStatus = {
   tone: DocumentStatusTone;
 };
 
-/** Keep local durability and deployment replication distinct in the editor header. */
+/** Keep local durability and deployment replication distinct in the document header. */
 export function documentStatus(
   state: DocumentStatusState,
   connection: EmbeddedConnectionState,
@@ -20,7 +20,6 @@ export function documentStatus(
   if (state === "dirty") return status("Unsaved", "warning", true);
   if (state === "error") return status("Retry", "error", true);
   if (state === "opening") return status("Opening", "idle", false);
-  if (state === "recovered") return status("Recovered", "warning", true);
   if (state === "saving") return status("Saving", "progress", true);
 
   const replication = connection.replication;

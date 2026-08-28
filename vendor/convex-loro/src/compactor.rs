@@ -75,11 +75,37 @@ impl Compactor {
         result
     }
 
-    /// Decode an isolated causal span and return every author peer carried by it.
-    pub fn span_peers(bytes: &[u8]) -> Result<std::collections::BTreeSet<u64>, CompactorError> {
-        let mut compactor = Self::new();
-        compactor.decode(bytes)?;
-        Ok(compactor.oplog.change_peers())
+    /// Decode one causal span against this oplog's history and return the author peers of the
+    /// operations it contributes.
+    ///
+    /// A span read in isolation resolves only when every operation it names travels with it, which
+    /// is true of an editing session's first update and of nothing after it. Resolving against the
+    /// history already decoded here is therefore the only reading that admits a real document's
+    /// second write. The decode is rolled back before returning, because the caller must decide
+    /// whether the span is admissible before it becomes part of the log.
+    pub fn contributed_peers(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<std::collections::BTreeSet<u64>, CompactorError> {
+        let parsed = parse_header_and_body(bytes, true).map_err(display_error)?;
+        let before = self.oplog.vv().clone();
+        self.oplog.begin_import_rollback();
+        let result = (|| {
+            let changes = decode_oplog_changes(&mut self.oplog, parsed).map_err(display_error)?;
+            let applied = apply_decoded_changes_to_oplog(&mut self.oplog, changes);
+            if applied.has_deps_before_shallow_root || applied.status.pending.is_some() {
+                return Err(CompactorError::MissingHistory);
+            }
+
+            Ok(self
+                .oplog
+                .vv()
+                .sub_iter(&before)
+                .map(|span| span.peer)
+                .collect())
+        })();
+        self.oplog.rollback_import();
+        result
     }
 
     /// Encode the complete oplog as a history-preserving Loro update within `max_len` bytes.

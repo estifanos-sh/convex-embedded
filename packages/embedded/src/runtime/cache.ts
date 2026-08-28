@@ -1,9 +1,9 @@
 import type { JSONValue } from "convex/values";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
 import { hashDocument } from "../hash";
-import { pointerPart } from "../id/path";
+import { pointerPart, validatorIdReferences } from "../id/path";
 import { fromJson } from "./codec";
-import { tableFromId } from "./doc";
+import { isLocalIdShape, tableFromId } from "./doc";
 
 /**
  * One entry in a retained result's `resultRows`: the RFC-6901 pointer into the skeleton, the row's
@@ -38,6 +38,18 @@ export function decodePaths(bytes: Uint8Array): ResultRow[] {
 }
 
 /**
+ * What {@link reconstruct} needs to spend an entry's wire ids as local ones: every replicated table
+ * whose id map may hold a twin, and the watched function's `returns` validator when it declares one,
+ * which is the only thing that names a `v.id` position that is not a document `_id`.
+ *
+ * @internal
+ */
+export interface IdScope {
+  tables: readonly string[];
+  returns?: unknown;
+}
+
+/**
  * Reconstructs a retained result's authored value against local row state (Cut 7 §4.3). Each
  * `resultRow` resolves its hosted id to a local id, then splices at its pointer: a present row (clean
  * or dirty-edited) contributes its current local projection; a locally dirty-deleted row contributes
@@ -45,31 +57,37 @@ export function decodePaths(bytes: Uint8Array): ResultRow[] {
  * invariant fault — the entry can only reference rows that shipped, and stopping a watch deletes its
  * entry with its edges, so no reference can dangle while the entry exists.
  *
+ * Splicing covers only the subtrees the server matched whole. Every id the splice leaves standing is
+ * localized afterwards, so the value that leaves here is in the application's currency (AGENTS.md,
+ * "Id currency across the replication boundary").
+ *
  * @internal
  */
 export async function reconstruct(
   entry: ResultEntry,
   store: RuntimeStorageReader,
+  scope: IdScope,
 ): Promise<unknown> {
   const skeleton = decodeSkeleton(entry.skeleton);
   const rows = decodePaths(entry.paths);
-  if (rows.length === 0) return skeleton;
   const localByTable = new Map<string, Map<string, string>>();
-  for (const row of rows) {
-    if (localByTable.has(row.table)) continue;
+  const readTable = async (table: string): Promise<ReadonlyMap<string, string>> => {
+    const loaded = localByTable.get(table);
+    if (loaded !== undefined) return loaded;
     const reverse = new Map<string, string>();
-    for (const mapping of (await store.id?.page.read(row.table)) ?? []) {
+    for (const mapping of (await store.id?.page.read(table)) ?? []) {
       const convexId =
         mapping.mapping === "mapped" || mapping.mapping === "deleted"
           ? mapping.convexId
           : undefined;
       if (convexId !== undefined) reverse.set(convexId, mapping.localId);
     }
-    localByTable.set(row.table, reverse);
-  }
+    localByTable.set(table, reverse);
+    return reverse;
+  };
   let root = skeleton;
   for (const row of rows) {
-    const localId = localByTable.get(row.table)?.get(row.rowId);
+    const localId = (await readTable(row.table)).get(row.rowId);
     if (localId === undefined) {
       throw new Error(
         `retained result references unmapped row ${row.table}/${row.rowId}: storage invariant`,
@@ -78,7 +96,75 @@ export async function reconstruct(
     const value = await resolveReferencedRow(store, row.table, localId);
     root = splicePointer(root, row.path, value);
   }
-  return root;
+  return await localizeIds(root, scope, readTable);
+}
+
+/**
+ * Resolves every hosted id the row splice left in the value. Two positions carry one: a projection
+ * the server could not match whole keeps its own `_id` and any `v.id` field the `returns` validator
+ * declares, and a dirty-deleted row's retained base carries the HOSTED `_id` by construction
+ * (`crates/remote/src/codec.rs`). An id with no local twin is the same storage-invariant fault an
+ * unmapped row is — the entry can only address rows the pull shipped — so it raises rather than
+ * reaching the application as wire currency.
+ */
+async function localizeIds(
+  root: unknown,
+  scope: IdScope,
+  readTable: (table: string) => Promise<ReadonlyMap<string, string>>,
+): Promise<unknown> {
+  const paths = new Set<string>();
+  collectIdPaths(root, "", paths);
+  for (const reference of validatorIdReferences(scope.returns, root)) paths.add(reference.path);
+  const hosted: Array<{ path: string; id: string }> = [];
+  for (const path of paths) {
+    const id = readPointer(root, path);
+    if (typeof id === "string" && !isLocalIdShape(id)) hosted.push({ path, id });
+  }
+  if (hosted.length === 0) return root;
+  const pending = new Set(hosted.map((position) => position.id));
+  const localById = new Map<string, string>();
+  for (const table of scope.tables) {
+    if (pending.size === 0) break;
+    for (const [convexId, localId] of await readTable(table)) {
+      if (pending.delete(convexId)) localById.set(convexId, localId);
+    }
+  }
+  let value = root;
+  for (const position of hosted) {
+    const localId = localById.get(position.id);
+    if (localId === undefined) {
+      throw new Error(
+        `retained result references unmapped id ${position.id} at ${position.path || "/"}: storage invariant`,
+      );
+    }
+    value = splicePointer(value, position.path, localId);
+  }
+  return value;
+}
+
+/** Every document `_id` position in a decoded skeleton; `_id` is reserved, so a string there is an id. */
+function collectIdPaths(value: unknown, pointer: string, paths: Set<string>): void {
+  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return;
+  if (Array.isArray(value)) {
+    value.forEach((child, index) => collectIdPaths(child, `${pointer}/${index}`, paths));
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  if (typeof record._id === "string") paths.add(`${pointer}/_id`);
+  for (const [key, child] of Object.entries(record)) {
+    collectIdPaths(child, `${pointer}/${pointerPart(key)}`, paths);
+  }
+}
+
+function readPointer(root: unknown, pointer: string): unknown {
+  if (pointer === "") return root;
+  let current = root;
+  for (const raw of pointer.slice(1).split("/")) {
+    if (current === null || typeof current !== "object") return undefined;
+    const part = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+    current = (current as Record<string, unknown>)[part];
+  }
+  return current;
 }
 
 async function resolveReferencedRow(

@@ -146,10 +146,15 @@ export default defineConfig(async () => {
       ],
     },
     resolve: {
-      alias: {
-        "~convex": convexDir,
-        "~local": localDir,
-      },
+      alias: [
+        { find: "~convex", replacement: convexDir },
+        { find: "~local", replacement: localDir },
+        // `loro-crdt` resolves its `development` export condition to the `bundler` build, whose
+        // bare `.wasm` import only a bundler can satisfy — the dev server answers it with a 500.
+        // Pinning the browser entry makes `vite dev` and `vite build` load one Loro runtime the
+        // same way, which is also what keeps the editor binding and the handle on one instance.
+        { find: /^loro-crdt$/, replacement: "loro-crdt/browser" },
+      ],
     },
     server: {
       watch: {

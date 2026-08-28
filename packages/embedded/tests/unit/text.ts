@@ -101,9 +101,11 @@ function casStore(initial: string) {
   const stale = "text.splice: docs.body changed since this edit was computed; rebase and retry";
   const store = {
     value: initial,
+    writes: 0,
     firstAttemptExternal: undefined as string | undefined,
     read: (): string => store.value,
     write: async (splice: Splice, providedBase: string): Promise<string> => {
+      store.writes += 1;
       if (store.firstAttemptExternal !== undefined) {
         store.value = store.firstAttemptExternal;
         store.firstAttemptExternal = undefined;
@@ -200,6 +202,93 @@ describe("createTextField", () => {
     expect(store.value).toBe("hello world");
     expect(field.isDirty).toBe(false);
     field.close();
+  });
+
+  test("a read that arrives after construction is never mistaken for a whole-value delete", async () => {
+    const stored = "the body a previous session wrote".repeat(8);
+    const store = casStore("");
+    const field = createTextField<string>({
+      read: store.read,
+      write: store.write,
+      extract: (result) => result,
+      delayMs: 1,
+      maxLatencyMs: 4,
+    });
+
+    store.value = stored;
+
+    expect(field.isDirty).toBe(false);
+    expect(field.isSettling).toBe(false);
+    field.flush();
+    field.close();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 25);
+    });
+
+    expect(store.writes).toBe(0);
+    expect(store.value).toBe(stored);
+  });
+
+  test("flush without a queued edit writes nothing even when the read moved", async () => {
+    const store = casStore("hello");
+    const field = createTextField<string>({
+      read: store.read,
+      write: store.write,
+      extract: (result) => result,
+      delayMs: 1,
+      maxLatencyMs: 4,
+    });
+
+    store.value = "hello, said someone else";
+    field.flush();
+    await field.settle();
+
+    expect(store.writes).toBe(0);
+    expect(store.value).toBe("hello, said someone else");
+    expect(field.isDirty).toBe(false);
+    expect(field.isSettling).toBe(false);
+    field.close();
+  });
+
+  test("a queued clear of the whole value still writes", async () => {
+    const store = casStore("hello world");
+    const field = createTextField<string>({
+      read: store.read,
+      write: store.write,
+      extract: (result) => result,
+      delayMs: 1,
+      maxLatencyMs: 4,
+    });
+
+    field.queue("");
+    expect(field.isDirty).toBe(true);
+    field.flush();
+    await field.settle();
+
+    expect(store.writes).toBe(1);
+    expect(store.value).toBe("");
+    expect(field.isDirty).toBe(false);
+    field.close();
+  });
+
+  test("a queued edit still flushes at teardown", async () => {
+    const store = casStore("hello");
+    const field = createTextField<string>({
+      read: store.read,
+      write: store.write,
+      extract: (result) => result,
+      delayMs: 40,
+      maxLatencyMs: 160,
+    });
+
+    field.queue("hello world");
+    field.flush();
+    field.close();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 25);
+    });
+
+    expect(store.value).toBe("hello world");
   });
 
   test("a lagging read retries until the snapshot freshens, then converges", async () => {

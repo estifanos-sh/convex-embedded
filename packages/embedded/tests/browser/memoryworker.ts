@@ -2,6 +2,7 @@
 import type { WasmSource } from "../../src/browser/artifact";
 import { initRuntime, type WorkerState } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";
+import { localIdForIndex } from "../testkit/id";
 
 import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
 import wasmUrl from "../../dist/wasm/index.wasm?url";
@@ -144,7 +145,7 @@ async function writeCandidateRows(
               cols: [],
               creationTime: index + 1,
               data: { version: index },
-              id: `setupState|${index.toString(16).padStart(32, "0")}`,
+              id: localIdForIndex("setupState", index),
               table: "setupState",
             };
           }),
@@ -313,7 +314,7 @@ function remoteWrite(index: number): {
       title: `memory-row-${index}`,
       updatedAt: -index - 1,
     },
-    id: `documents|${index.toString(16).padStart(32, "0")}`,
+    id: localIdForIndex("documents", index),
     table: "documents",
   };
 }

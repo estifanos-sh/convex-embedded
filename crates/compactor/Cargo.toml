@@ -13,8 +13,7 @@ doctest = false
 
 [features]
 default = ["full"]
-full = ["compact", "scalar", "verify", "loro"]
-compact = []
+full = ["scalar", "verify", "loro"]
 scalar = ["convex-loro/state", "convex-loro/counter"]
 verify = []
 loro = ["convex-loro/state", "convex-loro/counter"]

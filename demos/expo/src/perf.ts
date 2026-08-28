@@ -62,7 +62,7 @@ export function markMaterialized(id: string): void {
   openMaterializedMs = Math.round(performance.now() - openStartMs);
 }
 
-/** Record when the editor for the tapped document becomes interactive. */
+/** Record when the screen for the tapped document becomes interactive. */
 export function markOpenReady(id: string): void {
   if (id !== openId) return;
   const totalMs = Math.round(performance.now() - openStartMs);

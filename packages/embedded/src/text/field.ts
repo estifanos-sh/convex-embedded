@@ -15,7 +15,12 @@ import { base, diff } from "./base";
 
 /** Inputs {@link createTextField} needs to persist one text field on the caller's behalf. */
 export interface TextFieldOptions<R> {
-  /** The live local value of the field, re-read on every write so a diff never uses a stale mirror. */
+  /**
+   * The live local value of the field, re-read on every write so a diff never uses a stale mirror.
+   * It seeds the initial baseline, but only {@link TextFieldWriter.queue} and
+   * {@link TextFieldWriter.adopt} make a value authoritative; a read that moves on its own is
+   * never written back.
+   */
   read: () => string;
   /** Persist one splice under its whole-base fingerprint; resolves once the write has applied. */
   write: (splice: { index: number; delete: number; insert: string }, base: string) => Promise<R>;
@@ -31,7 +36,10 @@ export interface TextFieldOptions<R> {
 export interface TextFieldWriter {
   /** Record the latest desired value and re-arm the write debounce. */
   queue(desired: string): void;
-  /** Write any pending edit now instead of waiting for the debounce. */
+  /**
+   * Write any pending edit now instead of waiting for the debounce. A field with no queued edit
+   * writes nothing, so flushing at teardown can never turn an unobserved `read` into a splice.
+   */
   flush(): void;
   /** Resolve once the field has converged on the desired value; rejects if a write finally failed. */
   settle(): Promise<void>;
@@ -122,6 +130,13 @@ export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWrite
   }
 
   function beginWrite(): void {
+    // Only an authored edit may become a splice. `read` moving on its own — a value hydrating
+    // after construction, a replication pull — leaves desired at the baseline, and diffing the
+    // arrived value against it would delete the whole field nobody edited.
+    if (desired === baseline) {
+      settleClean();
+      return;
+    }
     const before = read();
     const splice = diff(before, desired);
     if (splice === undefined) {

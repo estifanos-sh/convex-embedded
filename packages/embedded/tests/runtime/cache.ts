@@ -28,6 +28,7 @@ import type { ReadTracker } from "../../src/runtime/query";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { NativeStore } from "../../src/node/native";
 import { toRuntimeStoreSchema } from "../../src/schema";
+import { localIdForKey } from "../testkit/id";
 import { getTimerTime } from "../../src/time";
 import { nativeModule } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
@@ -152,6 +153,20 @@ class CacheStore implements RuntimeStorage {
     });
   }
 
+  // The pull that delivers a projection also ships every row the query read, so each id the skeleton
+  // carries has a local twin by the time the entry is readable. A projection reads only that map —
+  // never the document — so a mapping alone is the faithful seed for one.
+  seedMapping(localId: string, hostedId: string): void {
+    this.ids.set(`messages\0${localId}`, {
+      table: "messages",
+      localId,
+      mapping: "mapped",
+      convexId: hostedId,
+      createdTime: 1,
+      updatedTime: 1,
+    });
+  }
+
   dirtyDelete(localId: string, base: StoredDoc, hostedId: string): void {
     this.docs.delete(localId);
     this.bases.set(localId, { ...base, _id: hostedId });
@@ -181,6 +196,7 @@ class CacheStore implements RuntimeStorage {
         page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
       },
       materialize: { read: () => Promise.resolve([]) },
+      value: { read: () => Promise.resolve(undefined) },
     },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> =>
@@ -307,9 +323,7 @@ function makeEntry(
   };
 }
 
-function localId(table: string, suffix: string): string {
-  return `${table}|${suffix.padStart(32, "0")}`;
-}
+const localId = localIdForKey;
 
 // A pull page carrying only a rewritten result skeleton (no member/projection row): the tick reports
 // the membership-free change through `changedResults`, and nothing through `changedTables`.
@@ -552,13 +566,19 @@ describe("retained-result cache read path", () => {
     await waitFor(() => store.scope !== undefined, "scope not published");
     const key = store.scope!.subscriptions[0]!.resultCacheKey;
 
-    // A server-authoritative projection: the skeleton still carries the row (a HOSTED id the server
-    // sends, never a local twin) and captures no member path, so clause C defers to the entry.
-    const rows = [{ _id: "hostedS1", channel: "live", title: "server" }];
-    await store.result.write(makeEntry(key, rows));
+    // A server-authoritative projection: the skeleton carries the row under the HOSTED id the server
+    // sends and captures no member path, so clause C defers to the entry. What the watch publishes is
+    // the local twin — the skeleton's wire id never reaches the application.
+    const local = localId("messages", "s1");
+    store.seedMapping(local, "hostedS1");
+    await store.result.write(
+      makeEntry(key, [{ _id: "hostedS1", channel: "live", title: "server" }]),
+    );
     pullResultSkeleton(r, [key]);
 
-    expect(await nextUpdate(updates, 1)).toEqual(rows);
+    expect(await nextUpdate(updates, 1)).toEqual([
+      { _id: local, channel: "live", title: "server" },
+    ]);
     const snapshot = (await r.devtools({ kind: "snapshot" })) as {
       runtime: { foreignEvaluations?: number; cacheServes?: number };
     };
@@ -582,11 +602,12 @@ describe("retained-result cache read path", () => {
     await waitFor(() => store.scope !== undefined, "scope not published");
     const key = store.scope!.subscriptions[0]!.resultCacheKey;
 
-    const rows = [{ _id: id, channel: "live", title: "server" }];
-    await store.result.write(makeEntry(key, rows));
+    await store.result.write(
+      makeEntry(key, [{ _id: "hostedL1", channel: "live", title: "server" }]),
+    );
     pullResultSkeleton(r, [key]);
 
-    expect(await nextUpdate(updates, 1)).toEqual(rows);
+    expect(await nextUpdate(updates, 1)).toEqual([{ _id: id, channel: "live", title: "server" }]);
     const snapshot = (await r.devtools({ kind: "snapshot" })) as {
       runtime: { foreignEvaluations?: number; cacheServes?: number };
     };
@@ -594,6 +615,61 @@ describe("retained-result cache read path", () => {
     // foreign; clause C alone drives the deferral to the projection entry.
     expect(snapshot.runtime.foreignEvaluations).toBe(0);
     expect(snapshot.runtime.cacheServes).toBe(1);
+    off();
+  });
+
+  // The defect this pins: `documents:read` projects each row, so the server matches no row whole and
+  // the entry's only copy of each identity is the hosted `_id` in its skeleton. Serving that verbatim
+  // handed the application a wire id, and every replicated write it addressed was then rejected by
+  // `v.id("documents")` — the title edit reverted on every keystroke.
+  test("a served projection publishes local ids, so a replicated mutation accepts what it read", async () => {
+    const store = new CacheStore();
+    const id = localId("messages", "w1");
+    store.seedDoc(
+      { _id: id, _creationTime: 1, channel: "live", title: "local" } as StoredDoc,
+      "hostedW1",
+    );
+    const r = runner(store);
+    const updates: unknown[] = [];
+    const off = r.onUpdate("cache:list", { channel: "live" }, (value) => updates.push(value));
+
+    await nextUpdate(updates, 0);
+    await waitFor(() => store.scope !== undefined, "scope not published");
+    const key = store.scope!.subscriptions[0]!.resultCacheKey;
+    await store.result.write(
+      makeEntry(key, [{ _id: "hostedW1", channel: "live", title: "server" }]),
+    );
+    pullResultSkeleton(r, [key]);
+
+    const served = (await nextUpdate(updates, 1)) as Array<{ _id: string }>;
+    expect(served[0]!._id).toBe(id);
+    // The application spends exactly the id the watch published; `v.id` admits it and the handler runs.
+    mutationProbe.id = undefined;
+    await r.runMutation("cache:touch", { id: served[0]!._id }).catch(() => undefined);
+    expect(mutationProbe.id).toBe(id);
+    off();
+  });
+
+  test("a projection entry addressing a row the pull never localized is refused, not published", async () => {
+    const store = new CacheStore();
+    const events: EmbeddedEvent[] = [];
+    const r = runner(store, events);
+    const updates: unknown[] = [];
+    const off = r.onUpdate("cache:list", { channel: "live" }, (value) => updates.push(value));
+
+    expect(await nextUpdate(updates, 0)).toEqual([]);
+    await waitFor(() => store.scope !== undefined, "scope not published");
+    const key = store.scope!.subscriptions[0]!.resultCacheKey;
+    await store.result.write(makeEntry(key, [{ _id: "hostedGone", channel: "live", title: "s" }]));
+    pullResultSkeleton(r, [key]);
+
+    // The local compute stands rather than the entry's wire ids reaching the application, and the
+    // unresolvable disclosure is reported on the stream that owns it.
+    await waitFor(
+      () => events.some((e) => e.type === "remote" && /EMBEDDED_DESYNC/.test(String(e.error))),
+      "expected a desync report",
+    );
+    expect(updates).toEqual([[]]);
     off();
   });
 
@@ -687,14 +763,22 @@ describe("retained-result cache read path", () => {
     await waitFor(() => store.scope !== undefined, "scope not published");
     const key = store.scope!.subscriptions[0]!.resultCacheKey;
 
-    const projected = [
-      { _id: "hostedP2a", channel: "live", title: "one" },
-      { _id: "hostedP2b", channel: "live", title: "two" },
-    ];
-    await store.result.write(makeEntry(key, projected));
+    const first = localId("messages", "p2a");
+    const second = localId("messages", "p2b");
+    store.seedMapping(first, "hostedP2a");
+    store.seedMapping(second, "hostedP2b");
+    await store.result.write(
+      makeEntry(key, [
+        { _id: "hostedP2a", channel: "live", title: "one" },
+        { _id: "hostedP2b", channel: "live", title: "two" },
+      ]),
+    );
     pullResultSkeleton(r, [key]);
 
-    expect(await nextUpdate(updates, 1)).toEqual(projected);
+    expect(await nextUpdate(updates, 1)).toEqual([
+      { _id: first, channel: "live", title: "one" },
+      { _id: second, channel: "live", title: "two" },
+    ]);
     off();
   });
 
@@ -717,11 +801,14 @@ describe("retained-result cache read path", () => {
     await waitFor(() => store.scope !== undefined, "scope not published");
     const key = store.scope!.subscriptions[0]!.resultCacheKey;
 
-    const projected = [{ _id: "hostedSelf", channel: "live", title: "server-fresh" }];
-    await store.result.write(makeEntry(key, projected));
+    await store.result.write(
+      makeEntry(key, [{ _id: "hostedSelf", channel: "live", title: "server-fresh" }]),
+    );
     pullResultSkeleton(r, [key]);
 
-    expect(await nextUpdate(updates, 1)).toEqual(projected);
+    expect(await nextUpdate(updates, 1)).toEqual([
+      { _id: seeded, channel: "live", title: "server-fresh" },
+    ]);
     off();
   });
 

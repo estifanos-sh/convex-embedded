@@ -1,11 +1,17 @@
 import { defineConfig } from "vite-plus";
 
+import { runtimeProject } from "./packages/embedded/vite/runtime.js";
+import { serverProject } from "./packages/embedded/vite/server.js";
+import { storageProject } from "./packages/embedded/vite/storage.js";
+import { surfaceProject } from "./packages/embedded/vite/surface.js";
+import { unitProject } from "./packages/embedded/vite/unit.js";
+
 export default defineConfig({
   fmt: {
-    ignorePatterns: [".agents/**", ".claude/**", "convex/_generated/**", "vendor/**"],
+    ignorePatterns: [".agents/**", ".claude/**", "**/convex/_generated/**", "vendor/**"],
   },
   lint: {
-    ignorePatterns: [".agents/**", ".claude/**", "convex/_generated/**", "vendor/**"],
+    ignorePatterns: [".agents/**", ".claude/**", "**/convex/_generated/**", "vendor/**"],
     options: { typeAware: true, typeCheck: true },
   },
   staged: {
@@ -13,12 +19,7 @@ export default defineConfig({
   },
   test: {
     fileParallelism: false,
-    include: [
-      "packages/embedded/tests/unit/**/*.ts",
-      "packages/embedded/tests/storage/**/*.ts",
-      "packages/embedded/tests/runtime/**/*.ts",
-      "packages/embedded/tests/server/**/*.ts",
-      "packages/embedded/tests/surface/**/*.ts",
-    ],
+    projects: [unitProject, storageProject, runtimeProject, serverProject, surfaceProject],
+    root: "packages/embedded",
   },
 });

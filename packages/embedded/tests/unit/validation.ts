@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import { normalizeCopy } from "../../src/runtime/codec";
+import { validateJson, validateValue } from "../../src/runtime/validate";
 
 describe("convex value limits", () => {
   test("rejects reserved and empty field names", () => {
@@ -27,5 +28,43 @@ describe("convex value limits", () => {
   test("rejects strings with unpaired surrogates", () => {
     expect(() => normalizeCopy({ s: "\uD800" })).toThrow(/Unicode/);
     expect(() => normalizeCopy({ s: "ok" })).not.toThrow();
+  });
+});
+
+describe("validator failure messages", () => {
+  const document = {
+    type: "object",
+    value: {
+      body: { fieldType: { type: "string" }, optional: false },
+      title: { fieldType: { type: "string" }, optional: true },
+    },
+  } as const;
+
+  test("reports an absent required field as absent, not as a type mismatch", () => {
+    expect(() => validateJson({ title: "note" }, document as never, "documents")).toThrow(
+      "documents.body is required but absent",
+    );
+  });
+
+  test("reports a mistyped field with the type that arrived", () => {
+    expect(() => validateJson({ body: 7 }, document as never, "documents")).toThrow(
+      "documents.body must be a string; received a number",
+    );
+  });
+
+  test("separates an absent field from an explicit null", () => {
+    expect(() => validateJson({ body: null }, document as never, "documents")).toThrow(
+      "documents.body must be a string; received null",
+    );
+  });
+
+  test("an optional field stays absent-tolerant", () => {
+    expect(() => validateJson({ body: "text" }, document as never, "documents")).not.toThrow();
+  });
+
+  test("the runtime validator form reports absence the same way", () => {
+    expect(() => validateValue(undefined, { kind: "string" } as never, "args.channel")).toThrow(
+      "args.channel is required but absent",
+    );
   });
 });

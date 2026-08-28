@@ -1,0 +1,559 @@
+/**
+ * Every law anchored in `AGENTS.md`, bound to whatever refuses a violation of it today.
+ *
+ * @remarks
+ * Five data-loss bugs shipped from code written to fix data loss, and nearly every one violated a
+ * law this document already stated. The specification predicted the bugs; nothing compared the code
+ * to the specification. This registry is that comparison's index: `scripts/style.ts` asserts that
+ * every `law:` anchor has an entry here, that every entry has an anchor, that every tag an entry
+ * lists still occurs somewhere in the tree, and that no `law:` tag in the tree names a law nobody
+ * registered.
+ *
+ * The mechanism verifies linkage and existence only. It never runs a check and never judges
+ * behaviour — a linkage audit that graded behaviour could certify a bug the way the fake socket and
+ * the fixture ids did. What it buys is that a law with no checker is a reviewed `unchecked` entry
+ * carrying a reason, visible in a diff, instead of silence.
+ *
+ * `class` is the strongest checker that refuses *every* violation of the law as written. A checker
+ * that covers only part of a law leaves it `unchecked`, and the `reason` names both what is covered
+ * and what is not; that keeps the `unchecked` list usable as a work queue rather than as a
+ * half-truth. `prod` means production code raises on the violation. `oracle` means a gate-lane test
+ * asserts the law against real behaviour. `surface` means the `surface` lane pins it. `lint` means a
+ * static audit refuses it. `property` means a randomized test explores it. `prose` means the
+ * statement is definitional, advisory, or a rule about editing this document, so there is nothing
+ * mechanical to check; those entries exist so the completeness check can be total.
+ *
+ * `checks` are literal tags that must each occur at least once under `src`, `tests`, `scripts`, or
+ * `crates` — a production symbol, the text a refusal emits, a test title, or a `law:<id>` marker
+ * comment placed at an enforcement site. This file is excluded from that search, so an entry can
+ * never satisfy itself. `unchecked` and `prose` entries carry no tags and must carry a `reason`.
+ *
+ * This module deliberately imports nothing, so the plain-Node style script and the Vite-resolved
+ * test graph can both read it.
+ *
+ * @internal
+ */
+
+type LawClass = "prod" | "oracle" | "property" | "lint" | "surface" | "unchecked" | "prose";
+
+interface Law {
+  /** The `law:<id>` anchor this entry answers to, as written in `AGENTS.md`. */
+  readonly id: string;
+  readonly class: LawClass;
+  readonly checks: readonly string[];
+  /** Required when nothing checks the law: what is missing, and what is covered instead. */
+  readonly reason?: string;
+}
+
+export const laws: readonly Law[] = [
+  {
+    id: "lexicon-authority",
+    class: "prose",
+    checks: [],
+    reason: "A rule about editing this document, addressed to authors rather than to code.",
+  },
+  {
+    id: "native-spellings",
+    class: "prose",
+    checks: [],
+    reason:
+      "An exemption that narrows the other lexicon laws rather than a rule of its own. The style audit implements slices of it as allowlists (nativePlatformSymbols, toolRequiredFiles, generatedPaths), but there is no violation of this statement to refuse.",
+  },
+  {
+    id: "entity-verbs",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing verifies that a public operation's verb comes from the approved set. The style audit bans a subset of the disallowed spellings on exported symbols (find/lookup/collect/put/upsert/update/modify/persist/make), so `insert`, `add`, `save`, `set`, `fetch`, `scan`, `all`, and `getAll` are unrefused, and no check knows which exports are public entity operations.",
+  },
+  {
+    id: "public-delete",
+    class: "surface",
+    checks: ["exports its exact declaration surface", "classifies every exported package path"],
+    reason:
+      "The surface lane pins each entrypoint's exact export list, so a `delete` alias cannot appear on the published surface without failing. Component functions the package does not export are outside that pin.",
+  },
+  {
+    id: "domain-verbs",
+    class: "prose",
+    checks: [],
+    reason: "A rule about registering semantics in this document before exposing them.",
+  },
+  {
+    id: "restore-semantics",
+    class: "oracle",
+    checks: [
+      "revision restore replaces the opaque CRDT head atomically",
+      "restore advances the field epoch and removes nothing from the superseded one",
+    ],
+  },
+  {
+    id: "compact-not-public",
+    class: "oracle",
+    checks: ["exposes no compaction entry point to applications"],
+  },
+  {
+    id: "domain-verb-registry",
+    class: "prose",
+    checks: [],
+    reason: "A rule about editing this document before exposing a verb.",
+  },
+  {
+    id: "storage-verbs",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Same gap as `entity-verbs` in the other direction: the style audit bans a subset of absorbed spellings on exported TS symbols and public Rust items, but nothing verifies a storage method's verb comes from the approved set, and `store`, `stage`, `import`, `drop`, `prune`, `truncate`, `serialize`, and `deserialize` are unrefused.",
+  },
+  {
+    id: "bare-verbs",
+    class: "prose",
+    checks: [],
+    reason: "An exemption list for the storage verb table, not a rule with a violation.",
+  },
+  {
+    id: "ffi-flattening",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing compares a TS storage method name against its napi/wasm and Rust spellings, so a seam can drift silently; nothing detects a public operation that inherited its name from the storage primitive it calls.",
+  },
+  {
+    id: "convex-native-vocabulary",
+    class: "prose",
+    checks: [],
+    reason: "Names the boundary where the lexicon stops applying; there is no violation to refuse.",
+  },
+  { id: "noun-crdt", class: "prose", checks: [], reason: "A noun definition." },
+  {
+    id: "noun-rev",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The definition is prose, but the prohibition is concrete and unrefused: nothing bans `history`, `branch`, or `ref` from a public namespace or identity field.",
+  },
+  { id: "noun-doc", class: "prose", checks: [], reason: "A noun definition and its rationale." },
+  {
+    id: "noun-loro",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The handle's nouns are only pinned where they reach the published declaration surface. Nothing checks that `e.loro`, `loroField`, `ctx.db.loro.apply`, and `client.loro` keep these spellings together, and nothing refuses a new `crdt.*` name for handle state.",
+  },
+  {
+    id: "loro-reoffer",
+    class: "oracle",
+    checks: [
+      "re-offers text typed while the runtime was unreachable once it is readable again",
+      "carries every operation when the row traded its id before anything landed",
+      "carries what the replacement is missing when part of the session landed",
+    ],
+  },
+  {
+    id: "loro-verdict",
+    class: "oracle",
+    checks: [
+      "keeps authored text when a write fails without the store refusing it",
+      "keeps authored text when the write and its one re-offer both fail unanswered",
+      "rewinds only for a re-offer the store answered, never for one it failed to deliver",
+    ],
+  },
+  {
+    id: "loro-discarded",
+    class: "oracle",
+    checks: ["hands the retiring session to status listeners before a refusal replaces it"],
+  },
+  { id: "noun-storage", class: "prose", checks: [], reason: "A boundary definition." },
+  { id: "storage-nouns", class: "prose", checks: [], reason: "A list of reserved nouns." },
+  {
+    id: "namespace-grammar",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing counts the operations behind a public namespace or refuses a plural or a namespace minted for one method.",
+  },
+  {
+    id: "maintenance-vocabulary",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Only the `crdt` namespace is pinned, by `exposes no compaction entry point to applications`. Nothing pins the `rev` namespace to exactly create/get/list/restore/remove, so a new public maintenance operation would be registered nowhere.",
+  },
+  {
+    id: "crdt-remove-epoch",
+    class: "prod",
+    checks: [
+      "Only the expected detached CRDT epoch can be removed.",
+      "rejects active state and removes a detached field",
+      "removes an epoch superseded by restore while the field stays active",
+    ],
+  },
+  {
+    id: "rev-remove-active",
+    class: "prod",
+    checks: ["The active revision cannot be removed."],
+    reason:
+      "The component refuses the removal, so the law itself is enforced. No gate lane exercises the refusal: its only test lives in the quarantined `remote` lane, so a regression would be caught by nothing but review.",
+  },
+  {
+    id: "blocking-revisions",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing refuses a `blocker` namespace or a public read of a checkpoint or payload; the prohibition is honoured only by review.",
+  },
+  {
+    id: "no-removal-policy",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The no-silent-archival law. Nothing refuses a threshold-, timer-, or count-triggered removal, and nothing bans `ctx.scheduler` from the component's maintenance modules — the ban is exactly the shape a static check could hold and does not.",
+  },
+  {
+    id: "compaction-internal",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "`compact-not-public` pins the absence of an entry point, but the bound on what the fold may touch is unrefused: nothing checks that the fold reads only what the push already read, writes only that field's checkpoint, and cannot run outside an application-called mutation.",
+  },
+  {
+    id: "fold-single-removal",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Vague as written, and the code and the prose disagree. `checkpointRemove` refuses outright when a retained revision references the checkpoint, but when only the blob is shared it still deletes the checkpoint row and merely spares the blob — so `skip that removal` means two different things on the two branches. Sharpen the prose before writing a check.",
+  },
+  {
+    id: "checkpoint-identity",
+    class: "prod",
+    checks: [
+      "crdt_checkpoint_fold_advances",
+      "crdt_checkpoint_content_matches",
+      "CRDT checkpoint epoch is immutable unless its fold advances",
+    ],
+  },
+  {
+    id: "kind-immutability",
+    class: "prod",
+    checks: [
+      "candidate_crdt_kind_assert",
+      "CRDT checkpoint kind is immutable within one epoch",
+      "CRDT effect repository kind does not match its manifest",
+    ],
+  },
+  {
+    id: "seeded-conversion",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "`SEED_PEER` seeding exists in `crates/storage/src/crdt/field.rs` and the server refuses a non-seed peer at a first touch, but nothing compares two devices' seeded bytes for the byte-identical claim, and nothing checks that migration carries the plain value through.",
+  },
+  {
+    id: "kind-change-refused",
+    class: "prod",
+    checks: [
+      "candidate_crdt_kind_assert",
+      "field's kind cannot change while the field holds causal history",
+    ],
+  },
+  {
+    id: "dropped-field-dormant",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Enforced by the absence of a refusal, which nothing can pin. Its only test, `a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant`, is in `crates/storage/tests/crdt_repository.rs`, which neither `vp run ready` nor CI runs — CI runs only the `migration` and `stress` Rust targets.",
+  },
+  {
+    id: "copy-idempotence",
+    class: "prod",
+    checks: [
+      "crdt_effect_copy_unlocked",
+      "CRDT effect id was reused with different causal bytes",
+      "crdt_checkpoint_content_matches",
+    ],
+  },
+  {
+    id: "envelope-expiry",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing refuses an expiry path that reaches a canonical document, applied CRDT, revision, or file record, and nothing checks that a replay envelope holds a reference rather than a second copy of causal bytes.",
+  },
+  {
+    id: "facade-arguments",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing counts a public facade's parameters or refuses an `input` / `opts` envelope; both are the shape a static check could hold.",
+  },
+  {
+    id: "id-argument-names",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing checks that a revision operation takes the whole `{ table, rowId, revId }` tuple or that a destructive CRDT transition carries an expected epoch; the epoch requirement is honoured today only because `crdt.remove` happens to declare it.",
+  },
+  {
+    id: "list-filters",
+    class: "unchecked",
+    checks: [],
+    reason: "Nothing inspects a `list` argument validator for `where`, `orderBy`, and `order`.",
+  },
+  {
+    id: "pagination-shape",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The shape is repeated by hand in each paginating validator; nothing compares those declarations against one another or against this law.",
+  },
+  {
+    id: "get-list-shape",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Vague as written: `a naturally bounded list` names no bound, so no check can decide whether a given `list` was entitled to return an array. Sharpen the prose before writing a check.",
+  },
+  {
+    id: "maintenance-composability",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Vague as written: `independently revalidate advisory reads` and `directly composable with crons/Workpool/CLI/retries` name no observable either a test or a static check could hold. Sharpen the prose before writing a check.",
+  },
+  {
+    id: "no-automatic-maintenance",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The same prohibition as `no-removal-policy`, restated as an argument-shape rule and equally unrefused.",
+  },
+  {
+    id: "no-parallel-status",
+    class: "prose",
+    checks: [],
+    reason: "An architectural preference; a parallel status system has no mechanical signature.",
+  },
+  {
+    id: "id-currency",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The local id grammar has one production home, `isLocalIdShape`, but `src/devtools/ui/json/editor.ts` re-inlines the `table|<32 hex>` regex instead of importing it, so the grammar already has two definitions that can drift.",
+  },
+  {
+    id: "id-seams",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The totality claim is false today. `validatorIdReferences` (`src/id/path.ts`) walks `id`, `object`, `array`, and `union` but not `record`, so a `v.id` under a `v.record` is invisible to all three seams at once. The demo's projection validator is `v.record(v.string(), v.any())`.",
+  },
+  {
+    id: "id-seam-reads",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "`EMBEDDED_DESYNC` is raised for an address with no local twin, but the `returns`-validator half of the seam runs through `validatorIdReferences`, which skips `record` — so a hosted id under a record is published to the application instead of being translated or refused.",
+  },
+  {
+    id: "id-seam-arguments",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Admission substitutes the local twin through `validatorIdValues`, which inherits the missing `record` branch, so a hosted id under a record is neither substituted nor refused at a mutation.",
+  },
+  {
+    id: "id-seam-results",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The replay's id positions come from the same `returns`-validator walk, so a result id under a record crosses as hosted and never comes back as local.",
+  },
+  {
+    id: "id-no-widening",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing detects a widened `v.id()`, a published hosted id, or a dropped row offered as a resolution.",
+  },
+  {
+    id: "pull-acceptance",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Enforced on the row lane only, by `pull_change_is_settled`, which reads the store. The CRDT lane still derives acceptance from the last wire message: `accepted_crdt` (`crates/remote/src/driver.rs`) consults `last_result` without a store read, so the starvation shape this law exists to prevent is open there.",
+  },
+  {
+    id: "pull-commit",
+    class: "prod",
+    checks: ["remote_page_disclosure_verify_unlocked", "local_id_for_server_unlocked"],
+  },
+  {
+    id: "pull-desync-recovery",
+    class: "prod",
+    checks: ["recover_remote_page_desync", "desync_reprocessing"],
+  },
+  {
+    id: "connection-lifecycles",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The two unions are declared in `src/client.ts` and nothing pins their members, so a status can be added to either lifecycle without a failure. A third closed code set already drifted this way: `EmbeddedConnectionErrorCode` carries `EMBEDDED_REPLICATION` and `EMBEDDED_RUNTIME`, which are in neither `EMBEDDED_ERROR_CODES` nor this document.",
+  },
+  {
+    id: "blocked-vs-error",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "One instance is pinned — `a desync pull diagnostic surfaces its own code as a replication error, not blocked` — but the law itself is unrefused: nothing prevents another local fault from being reported as `error` or another replication fault as `blocked`. The prose is also unsettled for the case that matters most, a local runtime that dies after replication came online.",
+  },
+  {
+    id: "devtools-tabs",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The tab identifiers are declared in `src/devtools/core/types.ts` and repeated in `src/devtools/ui/tabs/index.ts`; nothing compares the two lists, and nothing checks that the `crdt` tab issues no network round trip.",
+  },
+  {
+    id: "devtools-sink",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "`never fails a client operation` is the load-bearing half and nothing exercises it: the surface lane checks that the collector rejects a malformed batch, not that a client survives an absent or failing collector.",
+  },
+  {
+    id: "devtools-log-shape",
+    class: "surface",
+    checks: [
+      "appends forwarded events to the log as one JSON object per line",
+      "rotates the previous run aside so one file is never two servers",
+    ],
+  },
+  {
+    id: "error-code-closed",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing enumerates the closed code sets or refuses a new one. `EmbeddedConnectionErrorCode` (`src/client.ts`) is a third such set that no law names, and two of its members are absent from `EMBEDDED_ERROR_CODES`.",
+  },
+  {
+    id: "cause-shape",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The bounded half is enforced in production by `CAUSE_MESSAGE_MAX` and `truncate_cause_message`, and the settlement wire shape stays closed to `code`. The naming half — never `reason`, `detail`, `error`, or `info` — is unrefused, and nothing checks that a `cause` is never persisted.",
+  },
+  {
+    id: "lane-error",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing checks that `pullError` and `pushError` carry only the tick's first failure, or that the value is one `code: message` line.",
+  },
+  {
+    id: "validation-message",
+    class: "oracle",
+    checks: [
+      "documents.body is required but absent",
+      "documents.body must be a string; received a number",
+      "Candidate migration generation 7 rejected documents row",
+    ],
+  },
+  {
+    id: "desync-disposition",
+    class: "oracle",
+    checks: [
+      "a desync pull diagnostic surfaces its own code as a replication error, not blocked",
+      "StorageError::Desync",
+    ],
+  },
+  {
+    id: "file-naming",
+    class: "lint",
+    checks: ["authored file and folder names must be one lowercase word"],
+  },
+  {
+    id: "lane-tiers",
+    class: "prose",
+    checks: [],
+    reason: "Names the three tiers the following laws use; there is no violation of it alone.",
+  },
+  {
+    id: "gate-lanes",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The membership list lives here and the `ready` script lists the lanes separately; nothing compares them, so a lane can leave the gate without an edit to this document.",
+  },
+  {
+    id: "durability-lanes",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing refuses a `retry` on the demo lane's project definition, which is the one configuration this law exists to prevent.",
+  },
+  {
+    id: "quarantined-lanes",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing checks that a lane excluded from `ready` and CI has an entry here explaining why, so a lane can be quarantined and then forgotten.",
+  },
+  {
+    id: "lane-counts",
+    class: "oracle",
+    checks: [
+      "demo lane sentinel",
+      "fails a run whose tests were rewritten to test.todo",
+      "fails a run that skipped, filtered, or deleted tests",
+    ],
+    reason:
+      "The sentinel and its own verdict are both pinned. Folding `laneTestCounts` into this registry so the count and the law share one home is deferred; `tests/testkit/lanes.ts` is under concurrent edit.",
+  },
+  {
+    id: "remote-fixture-safety",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The safety check exists in the lane's `globalSetup`, but the law is that it must not be weakened, and nothing holds that: the check guards the lane and nothing guards the check.",
+  },
+  {
+    id: "remote-lane-setup",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "A runbook for a quarantined lane. Nothing verifies the build-before-deploy ordering or that the root `.env.local` was left alone.",
+  },
+  {
+    id: "remote-quarantine",
+    class: "prose",
+    checks: [],
+    reason: "The standing entry `quarantined-lanes` requires; a finding, not a rule.",
+  },
+  {
+    id: "fake-parity",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The transport tests do run against a real socket, but the law is that a fake and the thing it replaces must be run against the same file, and nothing enforces that pairing — a new fake can be introduced with no counterpart run at all.",
+  },
+  {
+    id: "fixture-ids",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "`tests/testkit/id.ts` checks each id it mints against the production grammar, but nothing enforces that it is the only place tests mint ids, which is the half that failed before.",
+  },
+  {
+    id: "real-over-fake",
+    class: "prose",
+    checks: [],
+    reason: "A preference between two admissible designs, not a rule with a violation.",
+  },
+  {
+    id: "layout",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The file-name grammar is audited but placement is not: nothing refuses harness code outside `tests/browser/harness/` or `tests/bench/harness/`, runner setup outside `tests/testkit/`, a project definition outside `vite/`, or a bench artifact written to the package root.",
+  },
+];

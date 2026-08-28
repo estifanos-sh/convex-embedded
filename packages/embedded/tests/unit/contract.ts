@@ -45,7 +45,46 @@ describe("generated contracts", () => {
       "export class ChangedOpfsDirectory",
     );
   }, 20_000);
+
+  test("identify each local ABI by content alone, never by where its files sit", () => {
+    for (const name of ["browser", "mobile", "storage"]) {
+      const surface = semanticSurface(name);
+
+      expect(surface.implementation.every((entry) => typeof entry === "string")).toBe(true);
+      for (const declaration of surface.declarations) {
+        expect(Object.keys(declaration).sort()).toEqual(["kind", "text"]);
+      }
+
+      // Order is hashed as much as content is, so it must also be derived from content: sorting
+      // these by path would survive the shape checks above and still rotate the ID on a rename.
+      expect([...surface.implementation].sort(compareStrings)).toEqual(surface.implementation);
+      const keys = surface.declarations.map(({ kind, text }) => `${kind}:${text}`);
+      expect([...keys].sort(compareStrings)).toEqual(keys);
+    }
+  }, 30_000);
 });
+
+interface SemanticSurface {
+  declarations: Array<{ kind: string; text: string }>;
+  implementation: string[];
+}
+
+function compareStrings(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function semanticSurface(name: string): SemanticSurface {
+  const printed = execFileSync(
+    process.execPath,
+    ["packages/embedded/scripts/contract.ts", "--print-surface", name],
+    {
+      cwd: resolve(import.meta.dirname, "../../../.."),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  return JSON.parse(printed) as SemanticSurface;
+}
 
 function expectSurfaceDrift(contract: string, file: string, before: string, after: string): void {
   const result = spawnSync(

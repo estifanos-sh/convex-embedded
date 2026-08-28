@@ -48,6 +48,9 @@ catalogs:
     '@types/react-test-renderer':
       specifier: 19.1.0
       version: 19.1.0
+    '@types/ws':
+      specifier: ^8.18.1
+      version: 8.18.1
     '@typescript/native-preview':
       specifier: latest
       version: 7.0.0-dev.20260707.2
@@ -78,12 +81,18 @@ catalogs:
     loro-crdt:
       specifier: 1.13.1
       version: 1.13.1
+    loro-prosemirror:
+      specifier: ^0.4.4
+      version: 0.4.4
     pkg-pr-new:
       specifier: 0.0.75
       version: 0.0.75
     playwright:
       specifier: ^1.56.0
       version: 1.60.0
+    prosemirror-state:
+      specifier: ^1.4.4
+      version: 1.4.4
     react-native:
       specifier: 0.81.5
       version: 0.81.5
@@ -108,8 +117,12 @@ catalogs:
     vite-plus:
       specifier: 0.1.24
       version: 0.1.24
+    ws:
+      specifier: ^8.21.0
+      version: 8.21.0
 
 overrides:
+  prosemirror-model: 1.25.9
   vite: npm:@voidzero-dev/vite-plus-core@0.1.24
   vitest: npm:@voidzero-dev/vite-plus-test@0.1.24
   '@voidzero-dev/vite-plus-core': 0.1.24
@@ -181,9 +194,21 @@ importers:
       convex:
         specifier: 'catalog:'
         version: 1.45.0(react@19.2.7)
+      loro-crdt:
+        specifier: 'catalog:'
+        version: 1.13.1
+      loro-prosemirror:
+        specifier: 'catalog:'
+        version: 0.4.4(loro-crdt@1.13.1)
       lucide-react:
         specifier: ^0.577.0
         version: 0.577.0(react@19.2.7)
+      prosemirror-model:
+        specifier: 1.25.9
+        version: 1.25.9
+      prosemirror-state:
+        specifier: 'catalog:'
+        version: 1.4.4
       react:
         specifier: ^19.2.4
         version: 19.2.7
@@ -319,6 +344,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 25.9.1
+      '@types/ws':
+        specifier: 'catalog:'
+        version: 8.18.1
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
@@ -337,9 +365,18 @@ importers:
       fast-check:
         specifier: 'catalog:'
         version: 4.8.0
+      loro-prosemirror:
+        specifier: 'catalog:'
+        version: 0.4.4(loro-crdt@1.13.1)
       playwright:
         specifier: 'catalog:'
         version: 1.60.0
+      prosemirror-model:
+        specifier: 1.25.9
+        version: 1.25.9
+      prosemirror-state:
+        specifier: 'catalog:'
+        version: 1.4.4
       react-native:
         specifier: 'catalog:'
         version: 0.81.5(@babel/core@7.29.7)(@types/react@19.2.17)(react@19.2.7)
@@ -358,6 +395,9 @@ importers:
       vitest:
         specifier: npm:@voidzero-dev/vite-plus-test@0.1.24
         version: '@voidzero-dev/vite-plus-test@0.1.24(@types/node@25.9.1)(@voidzero-dev/vite-plus-core@0.1.24(@types/node@25.9.1)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(tsx@4.23.1)(typescript@6.0.3)(yaml@2.9.0))(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(tsx@4.23.1)(typescript@6.0.3)(yaml@2.9.0)'
+      ws:
+        specifier: 'catalog:'
+        version: 8.21.0
     optionalDependencies:
       '@codemirror/lang-json':
         specifier: 'catalog:'
@@ -1500,7 +1540,7 @@ packages:
   '@handlewithcare/prosemirror-inputrules@0.1.4':
     resolution: {integrity: sha512-GMqlBeG2MKM+tXEFd2N+wIv5z4VvJTg8JtfJUrdjvFq2W6v+AW8oTgiWyFw8L3iEQwvtQcVJxU873iB0LXUNNw==}
     peerDependencies:
-      prosemirror-model: ^1.0.0
+      prosemirror-model: 1.25.9
       prosemirror-state: ^1.0.0
       prosemirror-view: ^1.0.0
 
@@ -3231,6 +3271,9 @@ packages:
   '@types/use-sync-external-store@1.5.0':
     resolution: {integrity: sha512-5dyB8nLC/qogMrlCizZnYWQTA4lnb/v+It+sqNl5YnSRAPMlIqY/X0Xn+gZw8vOL+TgTTr28VEbn3uf8fUtAkw==}
 
+  '@types/ws@8.18.1':
+    resolution: {integrity: sha512-ThVF6DCVhA8kUGy+aazFQ4kXQ7E1Ty7A3ypFOe0IcJV8O/M511G99AW24irKrW56Wt44yG9+ij8FaqoBGkuBXg==}
+
   '@types/yargs-parser@21.0.3':
     resolution: {integrity: sha512-I4q9QU9MQv4oEOz4tAHJtNz1cwuLxn2F3xcc2iV5WdqLPpUnj30aUuxt1mAxYTG+oe8CZMV/+6rU4S4gRDzqtQ==}
 
@@ -4894,6 +4937,11 @@ packages:
   loro-crdt@1.13.1:
     resolution: {integrity: sha512-iTeMr6HE3UbBUL1c2a+CnsQGyEZtJmv9M+QonPkDPC3VA+OJGWUPHcQaL5QNIuGMPZVuTb4RXAhUVJGuCEuWVw==}
 
+  loro-prosemirror@0.4.4:
+    resolution: {integrity: sha512-9Ttd3yHcb6Y+qxsqiS+fNMy9c9bNeimlLd7FShbVwRUBer8iosI9txWZlegzKnNjUUqIRyV15ybM6w3c2zS+Jg==}
+    peerDependencies:
+      loro-crdt: ^1.10.2
+
   lru-cache@10.4.3:
     resolution: {integrity: sha512-JNAzZcXrCt42VGLuYz0zfAzDfAvJWW6AfYlDBQyDV5DClI2m5sAmK+OIO7s59XfsRsWHp02jAJrRadPRGTt6SQ==}
 
@@ -5537,7 +5585,7 @@ packages:
       '@types/hast': ^3.0.0
       highlight.js: ^11.9.0
       lowlight: ^3.1.0
-      prosemirror-model: ^1.19.3
+      prosemirror-model: 1.25.9
       prosemirror-state: ^1.4.3
       prosemirror-transform: ^1.8.0
       prosemirror-view: ^1.32.4
@@ -6446,7 +6494,7 @@ packages:
     resolution: {integrity: sha512-NpM99WSdD4Fx4if5xOMDpPtU3oAmTSjlzh5U4353ABbRHl1HtAFUx6HlebLZfyFxXN9jzKMDkVbcRjqOZVkYQg==}
     engines: {node: '>=16.0.0', npm: '>=8.0.0'}
     peerDependencies:
-      prosemirror-model: ^1.7.1
+      prosemirror-model: 1.25.9
       prosemirror-state: ^1.2.3
       prosemirror-view: ^1.9.10
       y-protocols: ^1.0.1
@@ -9996,6 +10044,10 @@ snapshots:
 
   '@types/use-sync-external-store@1.5.0': {}
 
+  '@types/ws@8.18.1':
+    dependencies:
+      '@types/node': 25.9.1
+
   '@types/yargs-parser@21.0.3': {}
 
   '@types/yargs@17.0.35':
@@ -11765,6 +11817,14 @@ snapshots:
       js-tokens: 4.0.0
 
   loro-crdt@1.13.1: {}
+
+  loro-prosemirror@0.4.4(loro-crdt@1.13.1):
+    dependencies:
+      lib0: 0.2.117
+      loro-crdt: 1.13.1
+      prosemirror-model: 1.25.9
+      prosemirror-state: 1.4.4
+      prosemirror-view: 1.41.9
 
   lru-cache@10.4.3: {}
 

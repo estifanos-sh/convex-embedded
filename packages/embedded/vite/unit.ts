@@ -6,5 +6,6 @@ export const unitProject = {
     environment: "node",
     include: ["tests/unit/**/*.ts"],
     name: "unit",
+    setupFiles: ["tests/testkit/matchers.ts"],
   },
 };

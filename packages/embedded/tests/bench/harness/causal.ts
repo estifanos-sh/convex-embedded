@@ -30,7 +30,7 @@ export const CAUSAL_TIMER_CONTRACT = [
 ].join(" ");
 
 const DOCUMENT_LIMIT = 512;
-const SEED_BODY = "seed";
+const SEED_TEXT = "seed";
 const CONVERGE_TIMEOUT_MS = 60_000;
 
 const status = makeFunctionReference<
@@ -39,7 +39,7 @@ const status = makeFunctionReference<
   { class: string; name: string; region: string | null }
 >("benchmark:status");
 
-export interface CausalBenchOptions {
+interface CausalBenchOptions {
   backlogDepths: number[];
   hardLimitMs: number;
   operations: number;
@@ -51,7 +51,7 @@ export interface CausalBenchOptions {
   writers: number[];
 }
 
-export interface Distribution {
+interface Distribution {
   maximum: number;
   mean: number;
   minimum: number;
@@ -60,7 +60,7 @@ export interface Distribution {
   p99: number;
 }
 
-export interface PushCounters {
+interface PushCounters {
   pushAccepted: number;
   pushAttempted: number;
   pushConflicts: number;
@@ -68,7 +68,7 @@ export interface PushCounters {
   pushRebases: number;
 }
 
-export interface CausalCaseResult {
+interface CausalCaseResult {
   backlogDepth: number;
   errorCodes: Record<string, number>;
   errors: string[];
@@ -87,7 +87,7 @@ export interface CausalCaseResult {
   writers: number;
 }
 
-export interface ServiceLevel {
+interface ServiceLevel {
   candidateCases: string[];
   hardLimitMs: number;
   passed: boolean;
@@ -113,7 +113,7 @@ export interface CausalBenchReport {
 
 interface Device {
   busy: boolean;
-  /** Local document identity per benchmark row title; a device never sees the deployment's IDs. */
+  /** Local document identity per benchmark row slug; a device never sees the deployment's IDs. */
   rowIds: Map<string, string>;
   client: ConvexEmbeddedClient;
   counters: PushCounters;
@@ -133,7 +133,7 @@ interface Sample {
 
 interface Row {
   id: Id<"documents">;
-  title: string;
+  slug: string;
 }
 
 type Splice = { base?: string; delete: number; index: number; insert: string };
@@ -282,6 +282,7 @@ export async function runCausalBench(
       "rebases come from the remote diagnostic tick counter pushRebases summed per case. EmbeddedMutationSettlement deliberately omits rebases because a rebase is an internal retry, so this counter is the only rebase signal.",
       "Each device keeps at most one outstanding mutation, so settlements correlate to mutations by per-device FIFO order.",
       "contention.different gives every writer its own row, so no two writers share a CRDT witness; it is the contention-free control for the same-field case.",
+      "Splices target documents.title, which became the schema's CRDT text field; runs before that change spliced documents.body and keyed rows by title. The splice shape is identical, but every row now also carries an empty structural Loro body field that the pull enumerates, so these numbers are a new series and are not continuous with earlier artifacts.",
     ],
     remoteErrors: [...new Set(devices.flatMap((device) => device.remoteErrors))].slice(0, 10),
     runId,
@@ -354,34 +355,33 @@ async function rowCreate(
   suffix: string,
   timeoutMs: number,
 ): Promise<Row> {
-  const title = `${prefix}-${suffix}`;
+  const slug = `${prefix}-${suffix}`;
   const sample = await run(
     device,
     () =>
       device.client.mutation(api.documents.write, {
-        body: SEED_BODY,
-        slug: title,
-        title,
+        slug,
+        title: SEED_TEXT,
         updatedAt: 0,
       }),
     timeoutMs,
   );
   if (!sample.settled) {
     throw new Error(
-      `Causal benchmark could not create ${title}: ${sample.code ?? "unknown"} ${sample.error ?? ""}`.trim(),
+      `Causal benchmark could not create ${slug}: ${sample.code ?? "unknown"} ${sample.error ?? ""}`.trim(),
     );
   }
   const deadline = getTimerTime() + CONVERGE_TIMEOUT_MS;
   while (getTimerTime() < deadline) {
-    const [row] = await hosted.query(api.documents.read, { limit: 1, prefix: title });
-    if (row) return { id: row._id, title };
+    const [row] = await hosted.query(api.documents.read, { limit: 1, prefix: slug });
+    if (row) return { id: row._id, slug };
     await sleep(100);
   }
-  throw new Error(`Causal benchmark row ${title} never reached the deployment.`);
+  throw new Error(`Causal benchmark row ${slug} never reached the deployment.`);
 }
 
 function rowRead(rows: Row[], prefix: string, suffix: string): Row {
-  const row = rows.find((entry) => entry.title === `${prefix}-${suffix}`);
+  const row = rows.find((entry) => entry.slug === `${prefix}-${suffix}`);
   if (!row) throw new Error(`Causal benchmark row ${prefix}-${suffix} was never created.`);
   return row;
 }
@@ -403,7 +403,7 @@ async function backlogSeed(
     const sample = await spliceMany(device, row, batch, options.timeoutMs);
     if (sample.settled) continue;
     throw new Error(
-      `Causal benchmark could not seed backlog depth ${depth} on ${row.title}: ${sample.code ?? "unknown"} ${sample.error ?? ""}`.trim(),
+      `Causal benchmark could not seed backlog depth ${depth} on ${row.slug}: ${sample.code ?? "unknown"} ${sample.error ?? ""}`.trim(),
     );
   }
 }
@@ -466,8 +466,8 @@ function spliceMany(
   splices: Splice[],
   timeoutMs: number,
 ): Promise<Sample> {
-  const id = device.rowIds.get(row.title);
-  if (id === undefined) throw new Error(`Device has no local identity for ${row.title}.`);
+  const id = device.rowIds.get(row.slug);
+  if (id === undefined) throw new Error(`Device has no local identity for ${row.slug}.`);
   return run(
     device,
     () => device.client.mutation(api.documents.write, { id: id as Id<"documents">, splices }),
@@ -554,7 +554,7 @@ function countersDelta(before: PushCounters, after: PushCounters): PushCounters 
   };
 }
 
-/** Blocks until every device's local body for every benchmark row equals the authoritative body. */
+/** Blocks until every device's local title for every benchmark row equals the authoritative title. */
 async function convergeAssert(
   devices: Device[],
   hosted: ConvexHttpClient,
@@ -564,20 +564,20 @@ async function convergeAssert(
   const deadline = getTimerTime() + CONVERGE_TIMEOUT_MS;
   while (getTimerTime() < deadline) {
     const remote = await hosted.query(api.documents.read, watch);
-    const authoritative = new Map(remote.map((row) => [row.title, row.body]));
+    const authoritative = new Map(remote.map((row) => [row.slug, row.title]));
     if (authoritative.size === expected) {
       const local = await Promise.all(
         devices.map((device) => device.client.query(api.documents.read, watch)),
       );
       for (const [index, found] of local.entries()) {
         const device = devices[index]!;
-        for (const row of found) device.rowIds.set(row.title, row._id);
+        for (const row of found) device.rowIds.set(row.slug, row._id);
       }
       if (
         local.every(
           (found) =>
             found.length === expected &&
-            found.every((row) => authoritative.get(row.title) === row.body),
+            found.every((row) => authoritative.get(row.slug) === row.title),
         )
       ) {
         return;
@@ -591,7 +591,7 @@ async function convergeAssert(
   const errors = [...new Set(devices.flatMap((device) => device.remoteErrors))].slice(0, 5);
   const remote = await hosted.query(api.documents.read, watch);
   throw new Error(
-    `Causal benchmark devices did not converge on ${expected} rows under prefix ${watch.prefix}. Remote bodies: ${JSON.stringify(remote.map((row) => [row.title, row.body.length]))}. Local bodies: ${JSON.stringify(local.map((rows) => rows.map((row) => [row.title, row.body.length])))}. Remote errors: ${errors.join(" | ") || "none"}.`,
+    `Causal benchmark devices did not converge on ${expected} rows under prefix ${watch.prefix}. Remote titles: ${JSON.stringify(remote.map((row) => [row.slug, row.title.length]))}. Local titles: ${JSON.stringify(local.map((rows) => rows.map((row) => [row.slug, row.title.length])))}. Remote errors: ${errors.join(" | ") || "none"}.`,
   );
 }
 
@@ -628,7 +628,7 @@ function serviceLevel(
   };
 }
 
-export function distribution(values: number[]): Distribution {
+function distribution(values: number[]): Distribution {
   if (values.length === 0) return { maximum: 0, mean: 0, minimum: 0, p50: 0, p95: 0, p99: 0 };
   const sorted = [...values].sort((left, right) => left - right);
   return {

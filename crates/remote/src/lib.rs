@@ -29,7 +29,9 @@ pub use error::RemoteError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::SystemRemoteClock;
 pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture};
-pub use tick::{RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick};
+pub use tick::{
+    RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
+};
 pub use transport::{
     ConnectRequest, RemoteTransport, SendRemoteTransport, ServerMessage, TransportEvent,
 };

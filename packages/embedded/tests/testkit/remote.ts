@@ -1,14 +1,27 @@
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { deploymentUrl } from "../../../../config/deployment.js";
 import { fixtureAdminKey } from "../../../../config/env.js";
-import { repoRoot } from "../../../../config/read.js";
+import { parseEnvFile, rootEnvFile } from "../../../../config/read.js";
 
+const fixtureEnvFile = new URL("packages/embedded/tests/fixture/.env.local", rootEnvFile);
+
+/**
+ * The isolated fixture deployment, never the application one.
+ *
+ * The fixture's own `.env.local` is the default rather than the repository root's, so forgetting to
+ * prefix a run cannot aim destructive remote tests at the application deployment. A process
+ * override still wins, for CI and for a fixture deployed elsewhere.
+ */
 export function fixtureRemoteUrl(): string {
-  const url = deploymentUrl(repoRoot);
+  const override = process.env.VITE_CONVEX_URL?.trim() ?? process.env.CONVEX_URL?.trim();
+  if (override) return override;
+  const fixture = parseEnvFile(fixtureEnvFile);
+  const url = fixture.CONVEX_URL?.trim() ?? fixture.VITE_CONVEX_URL?.trim();
   if (!url) {
-    throw new Error("Set VITE_CONVEX_URL in the root .env.local before running remote tests.");
+    throw new Error(
+      "The remote lane needs its own fixture deployment. Run `vp run @estifanos-sh/convex-embedded#build:ts`, deploy packages/embedded/tests/fixture, then re-run; or pass VITE_CONVEX_URL for a fixture hosted elsewhere.",
+    );
   }
   return url;
 }
@@ -29,7 +42,7 @@ export default async function setup(): Promise<void> {
     result = await new ConvexHttpClient(url).query(contract, {});
   } catch (cause) {
     throw new Error(
-      `The root .env.local Convex deployment at ${url} does not expose the embedded test fixture contract. Refusing to run destructive remote tests against an application deployment.`,
+      `The Convex deployment at ${url} does not expose the embedded test fixture contract. Refusing to run destructive remote tests against an application deployment.`,
       { cause },
     );
   }

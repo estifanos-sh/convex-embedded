@@ -146,6 +146,38 @@ pub mod hosted_state {
             self.0.import(bytes).map(|_| ())
         }
 
+        /// Import one span and report whether every operation it carries became reachable. A
+        /// `false` return means the span depends on history this document does not hold, so its
+        /// operations are parked and no reader will ever observe them.
+        pub fn import_applied(&self, bytes: &[u8]) -> Result<bool, loro_common::LoroError> {
+            self.0.import(bytes).map(|status| status.pending.is_none())
+        }
+
+        /// Decode one causal span against this document's history and return the author peers of
+        /// the operations it contributes.
+        ///
+        /// A span read in isolation resolves only when every operation it names travels with it,
+        /// which is true of an editing session's first update and of nothing after it. The span is
+        /// resolved on a fork so the caller can still decide whether to admit it, and an
+        /// unresolvable span is an error rather than an empty answer.
+        pub fn contributed_peers(
+            &self,
+            bytes: &[u8],
+        ) -> Result<std::collections::BTreeSet<u64>, loro_common::LoroError> {
+            let probe = self.fork();
+            let before = probe.oplog_vv();
+            if !probe.import_applied(bytes)? {
+                return Err(loro_common::LoroError::DecodeError(
+                    "Loro update depends on unavailable history".into(),
+                ));
+            }
+            Ok(probe
+                .oplog_vv()
+                .sub_iter(&before)
+                .map(|span| span.peer)
+                .collect())
+        }
+
         #[must_use]
         pub fn fork(&self) -> Self {
             Self(self.0.fork())

@@ -1,8 +1,8 @@
 //! Tiny stateful Loro checkpoint compactor for Convex's default WebAssembly runtime.
 //!
 //! The ABI deliberately owns no transport, storage, hashing, or projection logic. The trusted
-//! component action pages immutable checkpoint bytes and updates into one instance, then stages the
-//! exported history-preserving checkpoint through normal component mutations.
+//! component mutation pages immutable checkpoint bytes and effects into one instance to verify the
+//! effect it carries, then exports the folded history-preserving checkpoint back through it.
 
 use std::{
     alloc::{Layout, alloc, dealloc, handle_alloc_error},
@@ -10,10 +10,7 @@ use std::{
     ptr,
 };
 
-#[cfg(any(
-    feature = "compact",
-    all(feature = "verify", not(any(feature = "scalar", feature = "loro")))
-))]
+#[cfg(all(feature = "verify", not(any(feature = "scalar", feature = "loro"))))]
 use convex_loro::Compactor;
 #[cfg(feature = "scalar")]
 use convex_loro::hosted_state::{
@@ -62,8 +59,6 @@ mod random {
 getrandom::register_custom_getrandom!(random::fill);
 
 thread_local! {
-    #[cfg(feature = "compact")]
-    static DOC: RefCell<Compactor> = RefCell::new(Compactor::new());
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     #[cfg(any(feature = "scalar", feature = "loro"))]
@@ -78,6 +73,12 @@ thread_local! {
 struct VerifyRequest {
     kind: VerifyKind,
     peer_id: String,
+    /// Every CRDT peer the calling client has registered. A structural effect is authored by an
+    /// application-owned document with its own peer, so one client legitimately presents several;
+    /// the set is bounded by the caller and never widens to "any peer".
+    #[cfg(feature = "verify")]
+    #[serde(default)]
+    peers: Vec<String>,
     #[cfg(feature = "scalar")]
     #[serde(default)]
     seed: Option<String>,
@@ -130,25 +131,6 @@ pub unsafe extern "C" fn input_free(pointer: *mut u8, len: usize) {
         // SAFETY: the caller promises that this exact pointer/layout pair came from `input_alloc`.
         unsafe { dealloc(pointer, layout) };
     }
-}
-
-/// Import one complete Loro snapshot or update into the active compaction document.
-///
-/// # Safety
-///
-/// `pointer..pointer + len` must be readable linear memory owned by this instance.
-#[unsafe(no_mangle)]
-#[cfg(feature = "compact")]
-pub unsafe extern "C" fn update_import(pointer: *const u8, len: usize) -> i32 {
-    if len == 0 || pointer.is_null() {
-        return error_write("Loro compaction input is empty");
-    }
-    // SAFETY: upheld by the exported ABI contract above.
-    let bytes = unsafe { std::slice::from_raw_parts(pointer, len) };
-    DOC.with_borrow_mut(|doc| match doc.decode(bytes) {
-        Ok(()) => 0,
-        Err(error) => error_write(error),
-    })
 }
 
 /// Clear the causal base used by [`intent_verify`]. The caller imports the field checkpoint and
@@ -273,9 +255,23 @@ fn verify_intent(intent: &[u8], candidate: &[u8]) -> Result<bool, String> {
             if peer_id == SEED_PEER || hex(&Sha256::digest(candidate)) != expected {
                 return Ok(false);
             }
-            return Compactor::span_peers(candidate)
-                .map(|peers| peers.len() == 1 && peers.contains(&peer_id))
-                .map_err(|error| error.to_string());
+            // The declaring peer is registered by the caller before it verifies, so it is always a
+            // member; `peers` adds the client's other live document sessions.
+            let mut registered = std::collections::BTreeSet::from([peer_id]);
+            for peer in &request.peers {
+                registered.insert(exact_peer_id(peer)?);
+            }
+            // Loro operations are `(peer, counter)` pairs with no signature, so bytes naming a peer
+            // this client never registered would let it mint a conflicting operation under an OpID
+            // another replica already holds and diverge them permanently.
+            let contributed = VERIFY_BASE
+                .with_borrow_mut(|base| base.contributed_peers(candidate))
+                .map_err(|error| error.to_string())?;
+            return Ok(!contributed.is_empty()
+                && contributed.contains(&peer_id)
+                && contributed
+                    .iter()
+                    .all(|peer| *peer != SEED_PEER && registered.contains(peer)));
         }
     }
     #[cfg(not(feature = "scalar"))]
@@ -610,16 +606,34 @@ fn loro_to_json(value: &LoroValue) -> Result<JsonValue, String> {
     })
 }
 
-/// Export a bounded history-preserving update. The bytes remain valid until the next export.
+/// Export the verifier's own causal base as one bounded history-preserving update, so a caller that
+/// has already imported a checkpoint and its tail can fold them without a second pass over the log.
 #[unsafe(no_mangle)]
-#[cfg(feature = "compact")]
+#[cfg(all(feature = "verify", not(any(feature = "scalar", feature = "loro"))))]
 pub extern "C" fn snapshot_export(max_len: usize) -> i32 {
     OUTPUT.with_borrow_mut(Vec::clear);
-    match DOC.with_borrow(|doc| doc.encode_bounded(max_len)) {
+    match VERIFY_BASE.with_borrow(|compactor| compactor.encode_bounded(max_len)) {
         Ok(update) => {
             OUTPUT.with_borrow_mut(|output| *output = update);
             0
         }
+        Err(error) => error_write(error),
+    }
+}
+
+/// Export the verifier's own causal base as one bounded history-preserving update, so a caller that
+/// has already imported a checkpoint and its tail can fold them without a second pass over the log.
+#[unsafe(no_mangle)]
+#[cfg(feature = "scalar")]
+pub extern "C" fn snapshot_export(max_len: usize) -> i32 {
+    OUTPUT.with_borrow_mut(Vec::clear);
+    let empty = LoroDoc::new().oplog_vv();
+    match VERIFY_BASE.with_borrow(|doc| doc.export(ExportMode::updates(&empty))) {
+        Ok(update) if update.len() <= max_len => {
+            OUTPUT.with_borrow_mut(|output| *output = update);
+            0
+        }
+        Ok(_) => error_write("Loro checkpoint exceeds its bounded export"),
         Err(error) => error_write(error),
     }
 }

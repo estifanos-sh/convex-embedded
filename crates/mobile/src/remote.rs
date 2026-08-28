@@ -347,6 +347,7 @@ fn tick_value(tick: RemoteTick) -> serde_json::Value {
         "pullSnapshots": tick.pull_snapshots,
         "pullDiagnostics": tick.pull_diagnostics,
         "pullError": tick.pull_error,
+        "pushError": tick.push_error,
         "changedResults": tick.changed_results,
         "pending": tick.pending.map(|pending| serde_json::json!({
             "inflight": pending.inflight,
@@ -377,7 +378,7 @@ fn reroot_value(revision: storage::RetainedRevision) -> serde_json::Value {
 }
 
 fn settlement_value(settlement: remote::RemoteMutationSettlement) -> serde_json::Value {
-    let (mutation_id, function_name, outcome, retained_revisions) = settlement.into_parts();
+    let (mutation_id, function_name, outcome, cause, retained_revisions) = settlement.into_parts();
     let mut fields = serde_json::Map::from_iter([
         (
             "mutationId".to_owned(),
@@ -401,6 +402,17 @@ fn settlement_value(settlement: remote::RemoteMutationSettlement) -> serde_json:
             "code".to_owned(),
             serde_json::Value::String(code.to_owned()),
         );
+    }
+    if let Some(cause) = cause {
+        let (cause_code, message) = cause.into_parts();
+        let mut wire = serde_json::Map::from_iter([(
+            "message".to_owned(),
+            serde_json::Value::String(message),
+        )]);
+        if let Some(cause_code) = cause_code {
+            wire.insert("code".to_owned(), serde_json::Value::String(cause_code));
+        }
+        fields.insert("cause".to_owned(), serde_json::Value::Object(wire));
     }
     serde_json::Value::Object(fields)
 }
@@ -527,6 +539,16 @@ impl RemoteStore for MobileRemoteStore {
         let table = table.to_owned();
         let id = id.to_owned();
         self.run(move |s| s.remote_doc_read(&table, &id))
+    }
+
+    fn remote_projection_read(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<storage::RowHead>, StorageError> {
+        let table = table.to_owned();
+        let server_document_id = server_document_id.to_owned();
+        self.run(move |s| s.remote_projection_read(&table, &server_document_id))
     }
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         let value = subscription.to_owned();

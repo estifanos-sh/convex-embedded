@@ -2,12 +2,17 @@ import { v } from "convex/values";
 
 import { replicated } from "./embedded";
 
+/**
+ * Moves plain columns on two rows in one mutation. `slug` rather than `title` carries the string
+ * edit: `title` is a CRDT field, and the settlement compares after-images by their plain hash, so a
+ * title-only move would leave both after-images equal to the server's and retain no revision.
+ */
 export const updatePair = replicated.mutation({
   args: {
     first: v.id("documents"),
     second: v.id("documents"),
-    firstTitle: v.string(),
-    secondTitle: v.string(),
+    firstSlug: v.string(),
+    secondSlug: v.string(),
     updatedAt: v.number(),
   },
   returns: v.null(),
@@ -15,9 +20,9 @@ export const updatePair = replicated.mutation({
     const first = await ctx.db.get(args.first);
     const second = await ctx.db.get(args.second);
     if (!first || !second) throw new Error("Document not found.");
-    await ctx.db.patch(args.first, { title: `${args.firstTitle}-intermediate` });
-    await ctx.db.patch(args.first, { title: args.firstTitle, updatedAt: args.updatedAt });
-    await ctx.db.patch(args.second, { title: args.secondTitle, updatedAt: args.updatedAt });
+    await ctx.db.patch(args.first, { slug: `${args.firstSlug}-intermediate` });
+    await ctx.db.patch(args.first, { slug: args.firstSlug, updatedAt: args.updatedAt });
+    await ctx.db.patch(args.second, { slug: args.secondSlug, updatedAt: args.updatedAt });
     return null;
   },
 });
@@ -27,7 +32,7 @@ export const insertNull = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     await ctx.db.insert("documents", {
-      body: "",
+      body: {},
       slug: args.slug,
       title: args.title,
       updatedAt: args.updatedAt,

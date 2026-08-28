@@ -9,6 +9,7 @@ import type {
 } from "convex/values";
 import type {
   CommitOptions,
+  CrdtEffectPage,
   CrdtRevisionSnapshot,
   DirtyHeadDebug,
   OneDocWriteCommit,
@@ -20,6 +21,7 @@ import type {
   ScheduledFunctionKind,
   ScheduledJob,
   StoreSchema,
+  TableDef,
   WriteBatch,
 } from "../storage/types";
 import type {
@@ -39,7 +41,7 @@ import {
   type ValidatorIdReference,
   type ValidatorIdValue,
 } from "../id/path";
-import { EmbeddedUnsupportedError } from "../error";
+import { EmbeddedUnsupportedError, errorMessage } from "../error";
 import { isLocalFunction, stampLocal } from "../local/internal";
 import { normalizeMutationResult } from "../result";
 import { embeddedComponentModules } from "../component/local";
@@ -100,7 +102,7 @@ import {
   type StorageWriterService,
   type UploadUrl,
 } from "./storage/service";
-import { fullStore, functionName, type RuntimeCalls } from "./service";
+import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../protocol";
 
 /**
@@ -278,9 +280,37 @@ export interface RunnerDevtoolsSchemaTable {
   name: string;
 }
 
+/**
+ * One collaborative field's device-local CRDT state exposed to devtools.
+ *
+ * @remarks
+ * Everything here is read from the local store. `detached` is deliberately absent: it lives only on
+ * the component's `crdtFields` row on the deployment and never reaches the device, so devtools
+ * reports it as unknown rather than inventing a round trip.
+ *
+ * @internal
+ */
+export interface RunnerDevtoolsCrdtField {
+  table: string;
+  rowId: string;
+  field: string;
+  kind: "text" | "count" | "loro" | "set";
+  epoch: number;
+  version: number;
+  acceptedCursor?: string;
+  checkpoint?: { bytes?: number; createdTime?: number; hash: string; throughCursor?: string };
+  /** Accepted effects past the checkpoint's `throughCursor`; a fold resets this to zero. */
+  tail: number;
+  tailBytes: number;
+  /** Local effects the server has not accepted yet. */
+  pending: number;
+  rejected: number;
+  /** False when the effect scan hit its page cap, so the counts above are lower bounds. */
+  counted: boolean;
+}
+
 /** Runtime storage snapshot exposed to devtools. @internal */
 export interface RunnerDevtoolsStorage {
-  crdtFields: Array<{ cursor?: string; epoch: number; field: string; id: string; table: string }>;
   dirtyHeads: DirtyHeadDebug[];
   files: Record<string, unknown>[];
   idMappings: Record<string, unknown>[];
@@ -324,6 +354,7 @@ export interface RunnerDevtoolsRuntime {
 
 /** Runtime snapshot exposed to devtools. @internal */
 export interface RunnerDevtoolsSnapshot {
+  crdt: RunnerDevtoolsCrdtField[];
   data: RunnerDevtoolsTable[];
   functions: RunnerDevtoolsFunction[];
   runtime: RunnerDevtoolsRuntime;
@@ -582,7 +613,41 @@ function pointerRead(value: unknown, reference: ValidatorIdReference): string | 
   return typeof current === "string" ? current : undefined;
 }
 
-function afterImages(batch: WriteBatch): Array<
+/**
+ * A wire after-image carries the row's wire projection and nothing else: the hosted replay compares
+ * it against `projectWireDoc` and rejects the whole push otherwise. A collaborative write stages the
+ * materialized field value onto the row so local reads see it, so the same mutation writing one
+ * plain field would otherwise carry that value across the wire and settle as a rejection.
+ */
+function wireAfterImage(table: TableDef | undefined, data: Record<string, unknown>): unknown {
+  const omitted = [
+    ...(table?.crdtFields ?? []).map(({ field }) => field),
+    ...(table?.localFields ?? []).map(({ field }) => field),
+  ];
+  if (omitted.length === 0) return convexToJson(data as Value);
+  const projected = { ...data };
+  for (const field of omitted) deleteFieldPath(projected, field.split("."));
+  return convexToJson(projected as Value);
+}
+
+function deleteFieldPath(value: Record<string, unknown>, [head, ...tail]: readonly string[]): void {
+  if (head === undefined) return;
+  if (tail.length === 0) {
+    delete value[head];
+    return;
+  }
+  const child = value[head];
+  if (typeof child === "object" && child !== null && !Array.isArray(child)) {
+    const branch = { ...(child as Record<string, unknown>) };
+    deleteFieldPath(branch, tail);
+    value[head] = branch;
+  }
+}
+
+function afterImages(
+  batch: WriteBatch,
+  tables: ReadonlyMap<string, TableDef>,
+): Array<
   | {
       content: "value";
       table: string;
@@ -612,7 +677,7 @@ function afterImages(batch: WriteBatch): Array<
       rowId: docWrite.id,
       // The durable push envelope is JSON. Encode Convex leaves explicitly so BigInts and the
       // pending commit timestamp never invoke their throwing JavaScript `toJSON` methods.
-      value: convexToJson(docWrite.data as Value),
+      value: wireAfterImage(tables.get(docWrite.table), docWrite.data),
       creationTime: docWrite.creationTime,
     });
   }
@@ -651,6 +716,11 @@ export function createRunner(
       new Set((table.crdtFields ?? []).map((field) => field.field)),
     ]),
   );
+  const schemaTables = new Map(storeSchema.tables.map((table) => [table.name, table]));
+  // Only a replicated table has an id map, so only those can hold the local twin of a hosted id.
+  const replicatedTables = storeSchema.tables
+    .filter((table) => table.placement === "replicated")
+    .map((table) => table.name);
   const moduleCache = new Map<string, Promise<ModuleExports>>();
   const functionCache = new Map<string, Promise<RunnableFunction>>();
   const localFunctions = new Map<string, RunnableFunction>();
@@ -777,7 +847,7 @@ export function createRunner(
             scopedTracker(resolved.scope, tracker),
             fn.placement === "local" ? "device" : "replicated",
           ));
-    const checked = await resolveQueryArgs(scopeStore, fn, args);
+    const checked = await admitArgs(scopeStore, fn, args);
     let storageService: StorageReaderService | undefined;
     const result = await fn.handler(
       {
@@ -1402,7 +1472,7 @@ export function createRunner(
           randomSeed: options.pushCall.rngSeed,
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
           uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
-          afterImages: afterImages(batchInfo!.rootBatch),
+          afterImages: afterImages(batchInfo!.rootBatch, schemaTables),
           crdt: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             ...checkpoint,
@@ -1834,7 +1904,30 @@ export function createRunner(
     if (!defer) return { value, cache: false };
     cacheCounters.cacheEntries.add(entry.key);
     cacheCounters.cacheServes += 1;
-    return { value: await reconstruct(entry, store), cache: true };
+    try {
+      const resolved = resolveFunctionAddress(watcher.ref, rootScope);
+      const watched = await resolveFunction(resolved.scope, resolved.name);
+      return {
+        value: await reconstruct(entry, store, {
+          tables: replicatedTables,
+          returns: watched.returns ?? watched.returnsJson,
+        }),
+        cache: true,
+      };
+    } catch (error) {
+      // The page-commit invariant is what keeps a retained entry's addresses resolvable, so a throw
+      // here means replication already produced a replica that cannot read what it was told it has.
+      // That is a replication fault, not this query's: report it on the stream that owns it and
+      // answer with the local compute rather than failing every watch that touches the row.
+      emit({
+        at: getTimerTime(),
+        attempt: 0,
+        error: `EMBEDDED_DESYNC: ${errorMessage(error)}`,
+        status: "error",
+        type: "remote",
+      });
+      return { value, cache: false };
+    }
   };
 
   const emitCacheServe = (tables: Set<InvalidationKey>): void => {
@@ -1964,8 +2057,7 @@ export function createRunner(
         const fn = await resolveFunction(resolved.scope, resolved.name);
         if (fn.kind !== kind) throw kindMismatch(fn, ref, kind);
         ensureVisible(fn, ref, {});
-        if (kind === "query") await resolveQueryArgs(store, fn, detached);
-        else validateArgs(fn, detached, true);
+        await admitArgs(store, fn, detached);
         if (fn.placement === "replicated" || fn.placement === "local") {
           return { execution: "local", placement: fn.placement };
         }
@@ -2147,7 +2239,7 @@ export function createRunner(
 
   async function devtoolsSnapshot(): Promise<RunnerDevtoolsSnapshot> {
     const service = fullStore(store);
-    const [tables, storage, jobs, functions] = await Promise.all([
+    const [tables, storage, jobs, functions, crdt] = await Promise.all([
       Promise.all(
         storeSchema.tables.map(async (table) => ({
           name: table.name,
@@ -2158,8 +2250,10 @@ export function createRunner(
       devtoolsStorage(),
       service.schedule?.read() ?? Promise.resolve([]),
       devtoolsFunctions(),
+      devtoolsCrdt(),
     ]);
     return {
+      crdt,
       data: [
         ...tables,
         { name: "_storage", rowCount: storage.files.length, system: true },
@@ -2394,29 +2488,6 @@ export function createRunner(
         )
       : [];
     const dirtyHeads = service.dirtyHeadsDebugRead ? await service.dirtyHeadsDebugRead() : [];
-    const crdtFields: RunnerDevtoolsStorage["crdtFields"] = [];
-    const tables = new Map(storeSchema.tables.map((table) => [table.name, table] as const));
-    for (const mapping of idMappings) {
-      if (typeof mapping.table !== "string" || typeof mapping.localId !== "string") continue;
-      const table = tables.get(mapping.table);
-      if (!table) continue;
-      for (const field of table.crdtFields ?? []) {
-        const manifest = await service.doc.crdt.manifest.read(
-          mapping.table,
-          mapping.localId,
-          field.field,
-        );
-        if (manifest) {
-          crdtFields.push({
-            field: field.field,
-            epoch: manifest.epoch,
-            ...(manifest.acceptedCursor === undefined ? {} : { cursor: manifest.acceptedCursor }),
-            id: mapping.localId,
-            table: mapping.table,
-          });
-        }
-      }
-    }
     const projections: Record<string, unknown>[] = [];
     if (service.remoteDocDebugRead) {
       for (const mapping of idMappings) {
@@ -2441,8 +2512,115 @@ export function createRunner(
         if (metadata) files.push(normalizeCopy(metadata) as Record<string, unknown>);
       }
     }
-    return { crdtFields, dirtyHeads, files, idMappings, projections, uploads };
+    return { dirtyHeads, files, idMappings, projections, uploads };
   }
+
+  async function devtoolsCrdt(): Promise<RunnerDevtoolsCrdtField[]> {
+    const service = fullStore(store);
+    if (!service.id) return [];
+    const fields: RunnerDevtoolsCrdtField[] = [];
+    for (const table of storeSchema.tables) {
+      const declared = table.crdtFields ?? [];
+      if (!declared.length || table.placement !== "replicated") continue;
+      for (const mapping of await service.id.page.read(table.name)) {
+        const rowId = mapping.localId;
+        for (const declaration of declared) {
+          const manifest = await service.doc.crdt.manifest.read(
+            table.name,
+            rowId,
+            declaration.field,
+          );
+          if (!manifest) continue;
+          const checkpoint = await service.doc.crdt.checkpoint
+            .read(table.name, rowId, declaration.field, manifest.epoch)
+            .catch(() => undefined);
+          const counts = await crdtEffectCounts(
+            service,
+            table.name,
+            rowId,
+            declaration.field,
+            manifest.epoch,
+            manifest.checkpoint?.throughCursor ?? checkpoint?.throughCursor,
+          );
+          fields.push({
+            table: table.name,
+            rowId,
+            field: declaration.field,
+            kind: manifest.kind,
+            epoch: manifest.epoch,
+            version: manifest.version,
+            ...(manifest.acceptedCursor === undefined
+              ? {}
+              : { acceptedCursor: manifest.acceptedCursor }),
+            ...(manifest.checkpoint === undefined
+              ? {}
+              : {
+                  checkpoint: {
+                    hash: manifest.checkpoint.hash,
+                    ...(manifest.checkpoint.throughCursor === undefined
+                      ? {}
+                      : { throughCursor: manifest.checkpoint.throughCursor }),
+                    ...(checkpoint === undefined
+                      ? {}
+                      : {
+                          bytes: checkpoint.bytes.byteLength,
+                          createdTime: checkpoint.createdTime,
+                        }),
+                  },
+                }),
+            ...counts,
+          });
+        }
+      }
+    }
+    return fields;
+  }
+}
+
+/** Effects are ordered by `(createdTime, effectId)`; one bounded page keeps devtools cheap. */
+const DEVTOOLS_CRDT_EFFECT_PAGE = 256;
+
+async function crdtEffectCounts(
+  service: ServiceStore,
+  table: string,
+  rowId: string,
+  field: string,
+  epoch: number,
+  throughCursor: string | undefined,
+): Promise<
+  Pick<RunnerDevtoolsCrdtField, "counted" | "pending" | "rejected" | "tail" | "tailBytes">
+> {
+  let page: CrdtEffectPage;
+  try {
+    page = await service.doc.crdt.effect.page.read({
+      epoch,
+      field,
+      limit: DEVTOOLS_CRDT_EFFECT_PAGE,
+      rowId,
+      table,
+    });
+  } catch {
+    return { counted: false, pending: 0, rejected: 0, tail: 0, tailBytes: 0 };
+  }
+  let pending = 0;
+  let rejected = 0;
+  let tail = 0;
+  let tailBytes = 0;
+  for (const effect of page.entries) {
+    if (effect.status === "pending") {
+      pending += 1;
+      continue;
+    }
+    if (effect.status === "rejected") {
+      rejected += 1;
+      continue;
+    }
+    if (effect.cursor === undefined) continue;
+    if (throughCursor !== undefined && effect.cursor <= throughCursor) continue;
+    tail += 1;
+    tailBytes += effect.bytes.byteLength;
+  }
+  return { counted: page.isDone, pending, rejected, tail, tailBytes };
 }
 
 function manifestFunction(
@@ -3343,11 +3521,16 @@ function placeholderLocalId(table: string): string {
 }
 
 /**
- * A remote-scoped query argument at a `v.id` position may carry a hosted id: substitute its local
- * twin when disclosed so the handler reads the local row, otherwise admit it verbatim so the
- * handler runs, `db.get` returns foreign+null, and the watch publishes its subscription and pulls.
+ * A remote-scoped argument at a `v.id` position may carry a hosted id: substitute its local twin
+ * when disclosed so the handler reads the local row, otherwise admit it verbatim so the handler
+ * runs, `db.get` returns foreign+null, and the watch publishes its subscription and pulls.
+ *
+ * This is admission, not disclosure: `route` runs it for a mutation too, because a mutation that
+ * reaches execution is admitted or refused by {@link resolveMutationArgs} against the same id map,
+ * and a hosted-placement mutation never consults the local map at all. Validating the raw hosted id
+ * at admission would reject a call both of those paths accept.
  */
-async function resolveQueryArgs(
+async function admitArgs(
   store: RuntimeStorageWriter,
   fn: RunnableFunction,
   args: Record<string, unknown>,

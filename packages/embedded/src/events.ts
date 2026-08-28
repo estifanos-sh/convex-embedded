@@ -154,11 +154,17 @@ export interface EmbeddedRemoteEvent {
   tick?: {
     connected?: boolean;
     changedTables: string[];
+    /** Retained-result cache keys whose reconstruction changed with no member row change. */
+    changedResults?: string[];
     rowsApplied: number;
     /** Permanent pull-application diagnostics retained until a new snapshot succeeds. */
     pullDiagnostics?: number;
     pullError?: string;
+    /** Why the first replay retired this tick was retired, as `code: message`. */
+    pushError?: string;
     pullAttempted: number;
+    /** Authoritative row changes durably applied during this tick. */
+    pullChangesApplied?: number;
     pullSnapshots?: number;
     pushAccepted: number;
     pushAttempted: number;

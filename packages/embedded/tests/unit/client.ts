@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test, vi } from "vite-plus/test";
 import { makeFunctionReference } from "convex/server";
 
 import { EMBEDDED_STORE_EPOCH } from "../../src/abi";
@@ -38,7 +38,7 @@ function identity(storageId: string): RuntimeIdentity {
 }
 
 describe("browser page lifecycle", () => {
-  test("suspends while hidden or frozen and resumes in place without reloading", () => {
+  test("suspends only when the page can be frozen, never for an ordinary tab switch", () => {
     const listeners = new Map<string, (event: { persisted?: boolean }) => void>();
     const document = {
       addEventListener: (type: string, callback: (event: { persisted?: boolean }) => void) =>
@@ -62,19 +62,119 @@ describe("browser page lifecycle", () => {
       },
     );
 
+    // A hidden page is still running; discarding its worker here would strand in-memory CRDT state.
     document.visibilityState = "hidden";
     listeners.get("document:visibilitychange")?.({});
-    listeners.get("freeze")?.({});
-    listeners.get("pagehide")?.({ persisted: false });
-    expect(suspends).toBe(3);
+    expect(suspends).toBe(0);
     document.visibilityState = "visible";
     listeners.get("document:visibilitychange")?.({});
-    listeners.get("pageshow")?.({ persisted: false });
+    expect(suspends).toBe(0);
+    expect(resumes).toBe(1);
+
+    listeners.get("freeze")?.({});
+    listeners.get("pagehide")?.({ persisted: true });
+    expect(suspends).toBe(2);
+    listeners.get("pageshow")?.({ persisted: true });
     listeners.get("resume")?.({});
     expect(resumes).toBe(3);
 
     cleanup();
     expect(listeners.size).toBe(0);
+  });
+
+  test("does not suspend a page that loads while hidden", async () => {
+    const listeners = new Map<string, (event: { persisted?: boolean }) => void>();
+    let suspends = 0;
+    const cleanup = installPageLifecycle(
+      () => {
+        suspends += 1;
+      },
+      () => undefined,
+      {
+        addEventListener: (type, callback) => listeners.set(type, callback),
+        document: {
+          addEventListener: (type, callback) => listeners.set(`document:${type}`, callback),
+          removeEventListener: (type) => listeners.delete(`document:${type}`),
+          visibilityState: "hidden",
+        },
+        removeEventListener: (type) => listeners.delete(type),
+      },
+    );
+
+    await Promise.resolve();
+    expect(suspends).toBe(0);
+
+    cleanup();
+  });
+
+  test("keeps one worker generation across a tab switch", async () => {
+    const opened: string[] = [];
+    const closed: string[] = [];
+    const makeRunner = () =>
+      ({
+        close: async () => undefined,
+        devtools: async () => undefined,
+        handleUpload: async () => ({ storageId: "upload" }),
+        identity: { read: async () => undefined, write: async () => undefined },
+        invalidate: () => undefined,
+        onUpdate: () => () => undefined,
+        remote: {
+          identity: { read: async () => undefined },
+          network: { write: async () => undefined },
+          scope: { write: async () => undefined },
+        },
+        rerunResults: () => undefined,
+        route: async () => ({ execution: "local" }),
+        runAction: async () => undefined,
+        runMutation: async () => undefined,
+        runQuery: async () => undefined,
+        storage: { owner: { write: async () => undefined } },
+        subscribeEvents: () => () => undefined,
+      }) as unknown as WorkerRunner;
+    const runtime = new BrowserLifecycleRunner(() => {
+      const name = `worker-${opened.length}`;
+      opened.push(name);
+      const runner = makeRunner();
+      return {
+        close: () => {
+          closed.push(`${name}:close`);
+        },
+        closeNow: () => {
+          closed.push(`${name}:terminate`);
+        },
+        eagerRunner: runner,
+        runner,
+      };
+    });
+
+    const listeners = new Map<string, (event: { persisted?: boolean }) => void>();
+    const document = {
+      addEventListener: (type: string, callback: (event: { persisted?: boolean }) => void) =>
+        listeners.set(`document:${type}`, callback),
+      removeEventListener: (type: string) => listeners.delete(`document:${type}`),
+      visibilityState: "visible",
+    };
+    const cleanup = installPageLifecycle(
+      () => runtime.suspend(),
+      () => void runtime.resume(),
+      {
+        addEventListener: (type, callback) => listeners.set(type, callback),
+        document,
+        removeEventListener: (type) => listeners.delete(type),
+      },
+    );
+
+    document.visibilityState = "hidden";
+    listeners.get("document:visibilitychange")?.({});
+    document.visibilityState = "visible";
+    listeners.get("document:visibilitychange")?.({});
+    await Promise.resolve();
+
+    expect(opened).toEqual(["worker-0"]);
+    expect(closed).toEqual([]);
+
+    cleanup();
+    await runtime.close();
   });
 
   test("replaces the worker generation and reattaches watches without publishing teardown errors", async () => {
@@ -521,6 +621,69 @@ describe("browser network lifecycle", () => {
 
     cleanup();
   });
+
+  test("releases a stuck offline hint that never sees an online event", async () => {
+    vi.useFakeTimers();
+    try {
+      const listeners = new Map<string, () => void>();
+      const writes: boolean[] = [];
+      // A machine that is fully reachable while `navigator.onLine` reads false: the browser never
+      // fires `online` because it does not believe it transitioned.
+      const cleanup = installBrowserNetworkLifecycle(
+        "https://deployment.convex.cloud",
+        (online) => writes.push(online),
+        {
+          addEventListener: (type, callback) => listeners.set(type, callback),
+          navigator: { onLine: false },
+          removeEventListener: (type) => listeners.delete(type),
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writes).toEqual([false]);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(writes).toEqual([false, true]);
+
+      cleanup();
+      expect(listeners.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("recovers from a damped offline hint as soon as the hint itself flips", async () => {
+    vi.useFakeTimers();
+    try {
+      const listeners = new Map<string, () => void>();
+      const writes: boolean[] = [];
+      const navigator = { onLine: false };
+      const cleanup = installBrowserNetworkLifecycle(
+        "https://deployment.convex.cloud",
+        (online) => writes.push(online),
+        {
+          addEventListener: (type, callback) => listeners.set(type, callback),
+          navigator,
+          removeEventListener: (type) => listeners.delete(type),
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writes).toEqual([false]);
+
+      navigator.onLine = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(writes).toEqual([false, true]);
+
+      // Releasing must be one-shot: no further writes flap the reported status.
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(writes).toEqual([false, true]);
+
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("connection invariants", () => {
@@ -809,6 +972,59 @@ describe("connection invariants", () => {
       emit?.({ at: 1, attempt: 1, status: "offline", type: "remote" });
       emit?.({ at: 2, attempt: 2, status: "tick", type: "remote" });
       expect(client.connectionState().replication).toEqual({ status: "offline" });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("a desync pull diagnostic surfaces its own code as a replication error, not blocked", async () => {
+    let emit: ((event: EmbeddedEvent) => void) | undefined;
+    const runner = {
+      identity: { read: async () => undefined, write: async () => undefined },
+      remote: { identity: { read: async () => undefined } },
+      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
+        emit = listener;
+        return () => undefined;
+      },
+    } as unknown as Runner;
+    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      emit?.({
+        at: 1,
+        attempt: 1,
+        status: "tick",
+        tick: {
+          changedTables: [],
+          pending: { inflight: 0, mutations: 0, scope: 0, settlements: 0, uploads: 0 },
+          pullAttempted: 0,
+          pullDiagnostics: 1,
+          pullError:
+            "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica: documents srv1",
+          pushAccepted: 0,
+          pushAttempted: 0,
+          pushConflicts: 0,
+          pushFailed: 0,
+          pushRebases: 0,
+          pushed: 0,
+          received: 0,
+          receiptsPushed: 0,
+          reconnected: false,
+          retainedRevisions: 0,
+          rowsApplied: 0,
+          sent: 0,
+          storeJobs: 0,
+        },
+        type: "remote",
+      });
+      expect(client.connectionState().replication).toEqual({
+        error: {
+          code: "EMBEDDED_DESYNC",
+          message:
+            "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica: documents srv1",
+        },
+        status: "error",
+      });
     } finally {
       await client.close();
     }

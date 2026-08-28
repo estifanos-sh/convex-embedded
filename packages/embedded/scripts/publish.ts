@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -20,7 +21,29 @@ export const packageRepository = "https://github.com/estifanos-sh/convex-embedde
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repositoryDir = resolve(packageDir, "../..");
 const lifecycleScripts = ["install", "postinstall", "prepack", "prepare", "prepublishOnly"];
-const nodeTargets = ["darwin-arm64", "linux-arm64-gnu", "linux-x64-gnu", "win32-x64"] as const;
+
+/**
+ * Node platforms that receive their own npm package.
+ *
+ * `os`, `cpu`, and `libc` are what let a package manager download exactly one addon: every
+ * platform package is an optional dependency of the root package, and the resolver discards the
+ * ones whose fields do not describe the installing machine.
+ */
+export interface NodePlatform {
+  readonly target: string;
+  readonly os: string;
+  readonly cpu: string;
+  readonly libc?: string;
+}
+
+export const nodePlatforms: readonly NodePlatform[] = [
+  { target: "darwin-arm64", os: "darwin", cpu: "arm64" },
+  { target: "linux-arm64-gnu", os: "linux", cpu: "arm64", libc: "glibc" },
+  { target: "linux-x64-gnu", os: "linux", cpu: "x64", libc: "glibc" },
+  { target: "win32-x64", os: "win32", cpu: "x64" },
+];
+const platformArtifactName = "convex-embedded.node";
+const platformPackagesDir = "npm";
 const androidAbis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"] as const;
 const appleSlices = ["ios-arm64", "ios-arm64-simulator"] as const;
 const readmeContract = [
@@ -101,6 +124,7 @@ export function preparePackage(directory: string, version?: string): PackageJson
   manifest.bugs = { url: `${packageRepository}/issues` };
   manifest.publishConfig = { ...manifest.publishConfig, access: "public" };
   resolveCatalogRanges(manifest);
+  bindPlatformDependencies(manifest);
   if (manifest.scripts) {
     for (const script of lifecycleScripts) delete manifest.scripts[script];
   }
@@ -163,6 +187,175 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   );
 }
 
+export function platformPackageName(target: string): string {
+  return `${packageName}-${target}`;
+}
+
+/**
+ * Pin the per-platform addon packages to this exact release.
+ *
+ * The root package carries no Node addon of its own, so these ranges are the only way an installer
+ * can find one. They must be exact: a caret range would let a consumer pair a new runtime with an
+ * addon built against an older wire contract, which the loader would then reject at open time.
+ */
+function bindPlatformDependencies(manifest: PackageJson): void {
+  const version = manifest.version;
+  if (typeof version !== "string" || version.length === 0) {
+    throw new Error("Embedded package must carry a version before binding platform addons.");
+  }
+  const optional: Record<string, string> = isStringRecord(manifest.optionalDependencies)
+    ? { ...manifest.optionalDependencies }
+    : {};
+  for (const platform of nodePlatforms) optional[platformPackageName(platform.target)] = version;
+  manifest.optionalDependencies = optional;
+}
+
+function verifyPlatformDependencies(manifest: PackageJson): void {
+  const optional = manifest.optionalDependencies;
+  if (!isStringRecord(optional ?? {})) {
+    throw new Error("Embedded package optionalDependencies must be a dependency map.");
+  }
+  for (const platform of nodePlatforms) {
+    const name = platformPackageName(platform.target);
+    const range = (optional as Record<string, string> | undefined)?.[name];
+    if (range !== manifest.version) {
+      throw new Error(
+        `Embedded package must depend on ${name}@${String(manifest.version)}; found ${String(range)}.`,
+      );
+    }
+  }
+}
+
+function platformManifest(platform: NodePlatform, version: string): PackageJson {
+  return {
+    name: platformPackageName(platform.target),
+    version,
+    description: `Prebuilt ${platform.target} Node addon for ${packageName}.`,
+    author: "estifanos-sh",
+    license: "MIT",
+    repository: { type: "git", url: `git+${packageRepository}.git` },
+    homepage: `${packageRepository}#readme`,
+    bugs: { url: `${packageRepository}/issues` },
+    main: platformArtifactName,
+    exports: {
+      ".": `./${platformArtifactName}`,
+      [`./${platformArtifactName}`]: `./${platformArtifactName}`,
+      "./package.json": "./package.json",
+    },
+    files: [platformArtifactName, "LICENSE", "README.md"],
+    os: [platform.os],
+    cpu: [platform.cpu],
+    ...(platform.libc === undefined ? {} : { libc: [platform.libc] }),
+    engines: { node: ">=20.19.0" },
+    publishConfig: { access: "public" },
+  };
+}
+
+function platformReadme(platform: NodePlatform, version: string): string {
+  return [
+    `# ${platformPackageName(platform.target)}`,
+    "",
+    `Prebuilt \`${platform.target}\` Node addon for [\`${packageName}\`](${packageRepository}#readme) ${version}.`,
+    "",
+    `Install \`${packageName}\` instead; npm selects this package automatically through \`os\`, \`cpu\`, and \`libc\`.`,
+    "",
+  ].join("\n");
+}
+
+/**
+ * Assemble one npm package per Node target from the addons already staged under `dist/native`.
+ */
+export function buildPlatformPackages(directory: string): string[] {
+  const manifest = readPackageJson(resolve(directory, "package.json"));
+  const version = manifest.version;
+  if (typeof version !== "string" || version.length === 0) {
+    throw new Error("Embedded package must carry a version before assembling platform addons.");
+  }
+  const root = resolve(directory, platformPackagesDir);
+  rmSync(root, { force: true, recursive: true });
+  const built: string[] = [];
+  for (const platform of nodePlatforms) {
+    const source = resolve(directory, "dist/native", platform.target, platformArtifactName);
+    if (!existsSync(source) || statSync(source).size === 0) {
+      throw new Error(`Embedded package is missing the ${platform.target} Node addon: ${source}`);
+    }
+    const target = resolve(root, platform.target);
+    mkdirSync(target, { recursive: true });
+    copyFileSync(source, resolve(target, platformArtifactName));
+    copyFileSync(resolve(directory, "LICENSE"), resolve(target, "LICENSE"));
+    writeFileSync(
+      resolve(target, "package.json"),
+      `${JSON.stringify(platformManifest(platform, version), null, 2)}\n`,
+    );
+    writeFileSync(resolve(target, "README.md"), platformReadme(platform, version));
+    built.push(target);
+  }
+  return built;
+}
+
+export function verifyPlatformPackages(directory: string, mode: PublishMode): void {
+  const root = readPackageJson(resolve(directory, "package.json"));
+  verifyPlatformDependencies(root);
+  for (const platform of nodePlatforms) {
+    const target = resolve(directory, platformPackagesDir, platform.target);
+    const manifest = readPackageJson(resolve(target, "package.json"));
+    const name = platformPackageName(platform.target);
+    if (manifest.name !== name) {
+      throw new Error(`Refusing to publish ${String(manifest.name)}; expected ${name}.`);
+    }
+    if (manifest.version !== root.version) {
+      throw new Error(
+        `${name} is at ${String(manifest.version)}; expected ${String(root.version)}.`,
+      );
+    }
+    if (
+      JSON.stringify(manifest.os) !== JSON.stringify([platform.os]) ||
+      JSON.stringify(manifest.cpu) !== JSON.stringify([platform.cpu])
+    ) {
+      throw new Error(`${name} does not select ${platform.os}/${platform.cpu}.`);
+    }
+    for (const path of [platformArtifactName, "LICENSE", "README.md"]) {
+      const absolute = resolve(target, path);
+      if (!existsSync(absolute) || !statSync(absolute).isFile() || statSync(absolute).size === 0) {
+        throw new Error(`${name} is missing required artifact: ${path}`);
+      }
+    }
+    verifyManifest({ ...manifest, name: packageName }, mode);
+  }
+}
+
+export function packPlatformPackages(
+  directory: string,
+  destination: string,
+  mode: PublishMode,
+): string[] {
+  verifyPlatformPackages(directory, mode);
+  mkdirSync(destination, { recursive: true });
+  const packed: string[] = [];
+  for (const platform of nodePlatforms) {
+    const target = resolve(directory, platformPackagesDir, platform.target);
+    const before = new Set(readdirSync(destination));
+    execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", destination], {
+      cwd: target,
+      env: process.env,
+      stdio: "inherit",
+    });
+    const created = readdirSync(destination).filter(
+      (name) => name.endsWith(".tgz") && !before.has(name),
+    );
+    if (created.length !== 1) {
+      throw new Error(
+        `Expected npm pack to create one ${platform.target} tarball, found ${created.length}.`,
+      );
+    }
+    const stable = resolve(destination, `convex-embedded-${platform.target}.tgz`);
+    renameSync(resolve(destination, created[0]!), stable);
+    packed.push(stable);
+    console.log(stable);
+  }
+  return packed;
+}
+
 /** Every prebuilt that must be present in the npm tarball. */
 export function requiredPackageFiles(): string[] {
   return [
@@ -181,7 +374,6 @@ export function requiredPackageFiles(): string[] {
     "dist/wasm/index.wasm",
     "expo-module.config.json",
     "ios/ConvexEmbeddedNativeModule.swift",
-    ...nodeTargets.map((target) => `dist/native/${target}/convex-embedded.node`),
     ...androidAbis.map((abi) => `native/android/${abi}/libconvex_embedded_mobile.so`),
     "native/apple/ConvexEmbedded.xcframework/Info.plist",
     ...appleSlices.flatMap((slice) => [
@@ -195,6 +387,7 @@ export function requiredPackageFiles(): string[] {
 export function verifyPackageTree(directory: string, mode: PublishMode): void {
   const manifest = readPackageJson(resolve(directory, "package.json"));
   verifyManifest(manifest, mode);
+  verifyPlatformDependencies(manifest);
   for (const path of new Set([...requiredPackageFiles(), ...exportedPackageFiles(manifest)])) {
     const absolute = resolve(directory, path);
     if (!existsSync(absolute) || !statSync(absolute).isFile() || statSync(absolute).size === 0) {
@@ -249,6 +442,7 @@ export function verifyTarball(path: string, mode: PublishMode): void {
   ) as PackageJson;
   verifyPackedFiles(files, manifest);
   verifyManifest(manifest, mode);
+  verifyPlatformDependencies(manifest);
   verifyReadme(execFileSync("tar", ["-xOzf", path, "package/README.md"], { encoding: "utf8" }));
   const artifact = JSON.parse(
     execFileSync("tar", ["-xOzf", path, "package/dist/artifact.json"], { encoding: "utf8" }),
@@ -440,7 +634,11 @@ function main(): void {
   } else if (command === "prepare-build") {
     const version = process.env.CONVEX_EMBEDDED_PUBLISH_VERSION?.trim() || undefined;
     prepareBuildVersion(directory, version);
-  } else if (command === "verify") verifyPackageTree(directory, mode(3));
+  } else if (command === "build-platform-packages") buildPlatformPackages(directory);
+  else if (command === "verify-platform-packages") verifyPlatformPackages(directory, mode(3));
+  else if (command === "pack-platform-packages")
+    packPlatformPackages(directory, resolve(argument(3, "destination")), mode(4));
+  else if (command === "verify") verifyPackageTree(directory, mode(3));
   else if (command === "pack") packPackage(directory, resolve(argument(3, "destination")), mode(4));
   else if (command === "verify-tarball") verifyTarball(resolve(argument(3, "tarball")), mode(4));
   else if (command === "verify-published-readme")

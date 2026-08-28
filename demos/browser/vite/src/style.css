@@ -485,12 +485,14 @@
     line-height: 1;
   }
 
-  .syncStatus--error {
+  .syncStatus--error,
+  .syncStatus--blocked {
     background: var(--color-background-error);
     color: var(--color-content-error);
   }
 
-  .syncStatus--error .syncStatusIcon {
+  .syncStatus--error .syncStatusIcon,
+  .syncStatus--blocked .syncStatusIcon {
     color: currentColor;
   }
 
@@ -852,10 +854,6 @@
     margin: 0 auto;
     background: transparent !important;
     padding: clamp(2rem, 5vh, 3.5rem) clamp(2rem, 5vw, 4.5rem);
-  }
-
-  .editor-shell .bn-editor > .bn-block-group > .bn-block-outer:first-child {
-    display: none;
   }
 
   .editor-shell .bn-block-content[data-content-type="heading"] h1,
@@ -1394,7 +1392,8 @@
     .syncStatus--starting,
     .syncStatus--offline,
     .syncStatus--closed,
-    .syncStatus--error {
+    .syncStatus--error,
+    .syncStatus--blocked {
       width: auto;
       height: 36px;
       gap: 6px;
@@ -1406,7 +1405,8 @@
     .syncStatus--starting .syncStatusLabel,
     .syncStatus--offline .syncStatusLabel,
     .syncStatus--closed .syncStatusLabel,
-    .syncStatus--error .syncStatusLabel {
+    .syncStatus--error .syncStatusLabel,
+    .syncStatus--blocked .syncStatusLabel {
       display: inline;
       font-size: 11px;
     }
@@ -1429,10 +1429,6 @@
       max-width: none;
       padding: 16px max(16px, env(safe-area-inset-right))
         max(120px, calc(72px + env(safe-area-inset-bottom))) max(16px, env(safe-area-inset-left));
-    }
-
-    .editor-shell .bn-editor > .bn-block-group > .bn-block-outer:first-child {
-      display: block;
     }
 
     .editor-shell .bn-block-group,

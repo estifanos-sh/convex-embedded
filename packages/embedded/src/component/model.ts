@@ -45,7 +45,7 @@ export const failureSettlementInputValidator = v.union(
   v.object({ ...settlementInputFields, outcome: v.literal("rebase"), error: v.any() }),
 );
 
-const settlementFields = {
+export const settlementFields = {
   ...settlementInputFields,
   crdt: v.array(
     v.object({
@@ -83,6 +83,28 @@ export const settlementValidator = v.union(
   v.object({ ...settlementFields, outcome: v.literal("rejected"), error: v.any() }),
   v.object({ ...settlementFields, outcome: v.literal("rebase"), error: v.any() }),
 );
+
+/** The authoritative image a settlement carries for one change: the row, keyed by its plain hash. */
+export function authoritativeChange(
+  change:
+    | { op: "put"; table: string; rowId: string; fields: unknown; contentHash: string }
+    | { op: "del"; table: string; rowId: string; contentHash: string },
+) {
+  return change.op === "put"
+    ? {
+        op: change.op,
+        table: change.table,
+        rowId: change.rowId,
+        fields: change.fields,
+        plainHash: change.contentHash,
+      }
+    : {
+        op: change.op,
+        table: change.table,
+        rowId: change.rowId,
+        plainHash: change.contentHash,
+      };
+}
 
 export const rowInputValidator = v.object({
   table: v.string(),
@@ -129,22 +151,46 @@ export const resultRowValidator = v.object({
   rowId: v.string(),
 });
 
+/**
+ * Checkpoint identity on the wire is `(epoch, throughCursor)`: an in-push fold rewrites a field's
+ * checkpoint within one epoch, so a reader that drops `epoch` cannot tell a fold from a reroot.
+ * Every endpoint that names a checkpoint manifest shares this validator so the shapes cannot drift.
+ */
+export const crdtCheckpointManifestValidator = v.object({
+  id: v.string(),
+  epoch: v.number(),
+  bytes: v.number(),
+  hash: v.string(),
+  throughCursor: v.optional(v.string()),
+});
+
 export const pullCrdtValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
   kind: crdtKindValidator,
   epoch: v.number(),
-  checkpoint: v.optional(
-    v.object({
-      id: v.string(),
-      bytes: v.number(),
-      hash: v.string(),
-      throughCursor: v.optional(v.string()),
-    }),
-  ),
+  checkpoint: v.optional(crdtCheckpointManifestValidator),
   latestCursor: v.optional(v.string()),
 });
+
+const crdtIntentValidator = v.union(
+  v.object({
+    op: v.literal("splice"),
+    index: v.number(),
+    delete: v.number(),
+    insert: v.string(),
+    seed: v.optional(v.string()),
+  }),
+  v.object({ op: v.literal("add"), delta: v.number(), seed: v.optional(v.string()) }),
+  v.object({
+    op: v.union(v.literal("add"), v.literal("delete")),
+    value: v.any(),
+    seed: v.optional(v.string()),
+  }),
+  v.object({ op: v.literal("apply"), updateHash: v.string() }),
+  v.object({ op: v.literal("initialize"), value: v.any() }),
+);
 
 export const crdtEffectValidator = v.object({
   effectId: v.string(),
@@ -155,23 +201,7 @@ export const crdtEffectValidator = v.object({
   kind: crdtKindValidator,
   payload: v.bytes(),
   hash: v.string(),
-  intent: v.union(
-    v.object({
-      op: v.literal("splice"),
-      index: v.number(),
-      delete: v.number(),
-      insert: v.string(),
-      seed: v.optional(v.string()),
-    }),
-    v.object({ op: v.literal("add"), delta: v.number(), seed: v.optional(v.string()) }),
-    v.object({
-      op: v.union(v.literal("add"), v.literal("delete")),
-      value: v.any(),
-      seed: v.optional(v.string()),
-    }),
-    v.object({ op: v.literal("apply"), updateHash: v.string() }),
-    v.object({ op: v.literal("initialize"), value: v.any() }),
-  ),
+  intent: crdtIntentValidator,
 });
 
 export const crdtEffectReferenceValidator = v.object({
@@ -182,23 +212,7 @@ export const crdtEffectReferenceValidator = v.object({
   kind: crdtKindValidator,
   hash: v.string(),
   peerId: v.string(),
-  intent: v.union(
-    v.object({
-      op: v.literal("splice"),
-      index: v.number(),
-      delete: v.number(),
-      insert: v.string(),
-      seed: v.optional(v.string()),
-    }),
-    v.object({ op: v.literal("add"), delta: v.number(), seed: v.optional(v.string()) }),
-    v.object({
-      op: v.union(v.literal("add"), v.literal("delete")),
-      value: v.any(),
-      seed: v.optional(v.string()),
-    }),
-    v.object({ op: v.literal("apply"), updateHash: v.string() }),
-    v.object({ op: v.literal("initialize"), value: v.any() }),
-  ),
+  intent: crdtIntentValidator,
 });
 
 export const revisionCheckpointValidator = v.object({

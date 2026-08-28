@@ -6,7 +6,6 @@ import { documentRowIsEqual, type DocumentRowProps, type DocumentSummary } from 
 const document: DocumentSummary = {
   _creationTime: 1,
   _id: "documents|row" as DocumentSummary["_id"],
-  body: "[]",
   slug: "row",
   title: "Row",
   updatedAt: 1,
@@ -34,10 +33,6 @@ void describe("document row memo boundary", () => {
     const current = row();
 
     assert.equal(documentRowIsEqual(current, row({ document: { ...document } })), true);
-    assert.equal(
-      documentRowIsEqual(current, row({ document: { ...document, body: "changed" } })),
-      true,
-    );
     assert.equal(
       documentRowIsEqual(current, row({ document: { ...document, _creationTime: 2 } })),
       true,

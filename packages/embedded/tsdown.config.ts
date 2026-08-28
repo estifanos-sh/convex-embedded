@@ -3,7 +3,6 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -14,7 +13,7 @@ import { defineConfig } from "vite-plus/pack";
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ) as { version: string };
-const crdtArtifacts = ["compact", "scalar", "verify", "loro"] as const;
+const crdtArtifacts = ["scalar", "verify", "loro"] as const;
 
 const main = defineConfig({
   define: { __EMBEDDED_PACKAGE_VERSION__: JSON.stringify(version) },
@@ -24,8 +23,6 @@ const main = defineConfig({
     "browser-embedded": "src/browser/embedded.ts",
     browser: "src/browser/index.ts",
     "component/crdt": "src/component/crdt.ts",
-    "component/crdt/checkpoint": "src/component/crdt/checkpoint.ts",
-    "component/crdt/compaction": "src/component/crdt/compaction.ts",
     "component/crdt/field": "src/component/crdt/field.ts",
     "component/convex.config": "src/component/convex.config.ts",
     "component/_generated/component": "src/component/_generated/component.ts",
@@ -101,7 +98,6 @@ const main = defineConfig({
         copyFileSync(componentSchema, new URL("./dist/component/schema.js", import.meta.url));
         unlinkSync(componentSchema);
       }
-      rmSync(new URL("./dist/component/crdt/compactor.wasm", import.meta.url), { force: true });
       for (const artifact of crdtArtifacts) {
         const source = new URL(`./src/component/crdt/${artifact}.wasm`, import.meta.url);
         if (existsSync(source)) {
@@ -122,8 +118,6 @@ const main = defineConfig({
       }
       const componentModules = [
         "crdt",
-        "crdt/checkpoint",
-        "crdt/compaction",
         "crdt/field",
         "file",
         "mutation",
@@ -155,8 +149,6 @@ const main = defineConfig({
         const rewritten = [
           "schema",
           "crdt",
-          "crdt/checkpoint",
-          "crdt/compaction",
           "crdt/field",
           "file",
           "mutation",

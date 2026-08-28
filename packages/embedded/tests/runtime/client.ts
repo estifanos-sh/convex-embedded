@@ -27,6 +27,7 @@ import {
   toRuntimeStoreSchema,
 } from "../../src/schema";
 import { hashValue } from "../../src/hash";
+import { e } from "../../src/values";
 import { getTimerTime } from "../../src/time";
 import { nativeModule } from "../testkit/native";
 
@@ -226,6 +227,53 @@ const droppedPreferencesModule = {
 };
 stampLocal("local/upgrade", "dropped-preferences-v2", droppedPreferencesModule);
 
+const crdtSchema = defineEmbeddedSchema({
+  documents: replicatedTable({
+    body: e.text(),
+    title: v.string(),
+  }).index("by_title", ["title"]),
+  preferences: localTable({ compact: v.boolean() }),
+});
+const upgradedCrdtSchema = defineEmbeddedSchema({
+  documents: replicatedTable({
+    body: e.text(),
+    title: v.string(),
+  }).index("by_title", ["title"]),
+  preferences: localTable({ compact: v.boolean() }),
+  notices: localTable({ read: v.boolean() }),
+});
+const twiceUpgradedCrdtSchema = defineEmbeddedSchema({
+  documents: replicatedTable({
+    body: e.text(),
+    title: v.string(),
+  }).index("by_title", ["title"]),
+  preferences: localTable({ compact: v.boolean() }),
+  notices: localTable({ read: v.boolean() }),
+  drafts: localTable({ text: v.string() }),
+});
+type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
+const crdtFunctions = defineFunctions<CrdtDataModel>().replicated;
+const crdtModules = {
+  create: crdtFunctions.mutation({
+    args: { body: v.string(), title: v.string() },
+    handler: (ctx, args) => ctx.db.insert("documents", args),
+  }),
+  list: crdtFunctions.query({
+    args: {},
+    handler: (ctx) => ctx.db.query("documents").collect(),
+  }),
+};
+const createCrdtDocument = makeFunctionReference<
+  "mutation",
+  { body: string; title: string },
+  string
+>("documents:create");
+const listCrdtDocuments = makeFunctionReference<
+  "query",
+  Record<string, never>,
+  Array<{ body: string; title: string }>
+>("documents:list");
+
 describe("v5 embedded client", () => {
   test("does not acquire the runtime and rejects operations before explicit open", async () => {
     const path = join(tmpdir(), `convex-embedded-v5-not-open-${crypto.randomUUID()}.sqlite3`);
@@ -373,6 +421,52 @@ describe("v5 embedded client", () => {
       );
       try {
         await expect(second.open()).resolves.toBeUndefined();
+      } finally {
+        await second.close();
+      }
+    } finally {
+      await first.close();
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("carries CRDT field state through a compatible schema upgrade", async () => {
+    const path = join(tmpdir(), `convex-embedded-v5-crdt-upgrade-${crypto.randomUUID()}.sqlite3`);
+    const native = nativeModule();
+    const first = createConvexEmbeddedClientForTest(
+      { schema: crdtSchema, modules: { documents: crdtModules }, path },
+      native,
+    );
+    try {
+      await first.open();
+      await first.mutation(createCrdtDocument, { body: "abc", title: "one" });
+      await first.close();
+      const second = createConvexEmbeddedClientForTest(
+        { schema: upgradedCrdtSchema, modules: { documents: crdtModules }, path },
+        native,
+      );
+      try {
+        // A candidate reset that dropped the copied CRDT repository leaves the target projection
+        // without the field at all, so setup validation rejects the document as it cuts over.
+        await expect(second.open()).resolves.toBeUndefined();
+        await expect(second.query(listCrdtDocuments, {})).resolves.toMatchObject([
+          { body: "abc", title: "one" },
+        ]);
+        await second.close();
+        // A second upgrade proves the reset left the copy replayable rather than claiming the
+        // repository was already carried into a generation it had just cleared.
+        const third = createConvexEmbeddedClientForTest(
+          { schema: twiceUpgradedCrdtSchema, modules: { documents: crdtModules }, path },
+          native,
+        );
+        try {
+          await expect(third.open()).resolves.toBeUndefined();
+          await expect(third.query(listCrdtDocuments, {})).resolves.toMatchObject([
+            { body: "abc", title: "one" },
+          ]);
+        } finally {
+          await third.close();
+        }
       } finally {
         await second.close();
       }

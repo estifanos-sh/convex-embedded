@@ -13,6 +13,7 @@ const abi: WasmAbi = {
     verify_reset: "function",
     verify_base_import: "function",
     intent_verify: "function",
+    snapshot_export: "function",
   },
   random: false,
 };

@@ -206,6 +206,74 @@ jobs:
           vp run @estifanos-sh/convex-embedded#test:surface
           vp run @estifanos-sh/convex-embedded#test:runtime
 
+  # The durability lane drives the built demo in a real browser against a real deployment. It is
+  # deliberately not gated on the secret being present: a lane that skips itself when its
+  # deployment URL is missing reports green for a suite that never ran, which is the exact failure
+  # mode this lane exists to remove.
+  demo:
+    name: Demo durability
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: ./.github/actions/rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: demo
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 24.18.0
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
+
+      - name: Require a demo deployment
+        env:
+          DEMO_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: |
+          if [[ -z "$DEMO_URL" ]]; then
+            echo "The CONVEX_DEMO_URL secret is unset, so the demo durability lane cannot run." >&2
+            exit 1
+          fi
+
+      - name: Build the runtime and the demo
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: |
+          vp run '@estifanos-sh/convex-embedded#build:ts'
+          vp run '@estifanos-sh/convex-embedded#wasm'
+          vp run build:browser:vite
+
+      - name: Install Chromium
+        run: vp exec playwright install --with-deps chromium
+
+      - name: Run the demo durability lane
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: vp run '@estifanos-sh/convex-embedded#test:demo'
+
+      - name: Upload the durability witness
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo-witness
+          path: packages/embedded/tests/browser/.out/demo.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
   wasm:
     name: WASM
     runs-on: blacksmith-8vcpu-ubuntu-2404

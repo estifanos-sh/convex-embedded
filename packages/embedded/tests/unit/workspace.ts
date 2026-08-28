@@ -107,7 +107,45 @@ describe("candidate setup workspace", () => {
     } as unknown as RuntimeStorage;
 
     await expect(validateStoreSetup(store, targetSchema)).rejects.toThrow(
-      "docs.status must be a string",
+      'The target schema rejected docs row "docs:1": docs.status must be a string; received a number',
+    );
+  });
+
+  test("names the candidate generation and the row when a hydrated field is absent", async () => {
+    const targetSchema: StoreSchema = {
+      hash: "target-absent-field",
+      tables: [
+        {
+          name: "documents",
+          placement: "replicated",
+          columns: [],
+          document: {
+            type: "object",
+            value: { body: { fieldType: { type: "string" }, optional: false } },
+          },
+          indexes: [],
+        },
+      ],
+    };
+    const store = {
+      doc: {
+        page: {
+          read: async () => ({
+            cursor: null,
+            docs: [{ _creationTime: 1, _id: "documents:abc" }],
+          }),
+        },
+      },
+    } as unknown as RuntimeStorage;
+    const binding = {
+      migrationBegin: async () => "{}",
+      migrationCommit: async () => undefined,
+      migrationRecordDispositionWrite: async () => undefined,
+      originPageRead: async () => JSON.stringify({ cursor: null, records: [] }),
+    };
+
+    await expect(validateStoreSetup(store, targetSchema, binding, 7)).rejects.toThrow(
+      'Candidate migration generation 7 rejected documents row "documents:abc": documents.body is required but absent',
     );
   });
 
@@ -159,7 +197,7 @@ describe("candidate setup workspace", () => {
       3,
       expect.any(Uint8Array),
       "__embedded_target_contract__",
-      "target contract does not accept docs.draft without a base document",
+      "target contract does not accept docs.draft without a base document: docs.draft must be a string; received a number",
       false,
     );
   });

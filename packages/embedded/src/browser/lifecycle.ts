@@ -377,7 +377,7 @@ interface PageLifecycleGlobal {
   ) => void;
 }
 
-/** Releases storage while hidden and recreates the worker in place when the page returns. @internal */
+/** Releases storage before the page can be frozen and recreates the worker when it returns. @internal */
 export function installPageLifecycle(
   suspend: () => void,
   resume: () => void,
@@ -389,16 +389,21 @@ export function installPageLifecycle(
   ) {
     return () => undefined;
   }
+  // Only `freeze` and `pagehide` may suspend. A hidden page is still running, so suspending on
+  // `visibilitychange` discards the worker on an ordinary tab switch: the replacement re-hydrates
+  // the store from OPFS while the application's in-memory CRDT documents keep causal history the
+  // new store has never seen, and their next update is rejected as depending on unavailable
+  // history. Concurrent tabs do not need the handoff either — they attach to this runtime as
+  // coordinator followers rather than waiting for the storage lock. Becoming visible still
+  // resumes, so a freeze whose `resume`/`pageshow` never arrives cannot strand the runtime.
   const onVisibilityChange = () => {
-    if (global.document?.visibilityState === "hidden") suspend();
-    else if (global.document?.visibilityState === "visible") resume();
+    if (global.document?.visibilityState === "visible") resume();
   };
   global.addEventListener("freeze", suspend);
   global.addEventListener("pagehide", suspend);
   global.addEventListener("pageshow", resume);
   global.addEventListener("resume", resume);
   global.document?.addEventListener?.("visibilitychange", onVisibilityChange);
-  if (global.document?.visibilityState === "hidden") queueMicrotask(onVisibilityChange);
   return () => {
     global.removeEventListener?.("freeze", suspend);
     global.removeEventListener?.("pagehide", suspend);

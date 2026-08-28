@@ -61,7 +61,7 @@ function checkFields(
 
 function checkValue(value: unknown, validator: GenericValidator, path: string): string | undefined {
   if (isOptional(validator) && value === undefined) return undefined;
-  if (value === undefined) return `${path} is required`;
+  if (value === undefined) return absentError(path);
   return checkValueByKind[validator.kind](value, validator as never, path);
 }
 
@@ -78,40 +78,42 @@ const checkValueByKind = {
     return checkAnyValue(value, path);
   },
   id(value, validator, path) {
-    if (typeof value !== "string") return `${path} must be an id`;
+    if (typeof value !== "string") return `${path} must be an id${received(value)}`;
     if (validator.tableName && tableFromId(value) !== validator.tableName) {
       return formatIdTableError(path, validator.tableName, value);
     }
     return undefined;
   },
   string(value, _validator, path) {
-    return typeof value === "string" ? undefined : `${path} must be a string`;
+    return typeof value === "string" ? undefined : `${path} must be a string${received(value)}`;
   },
   float64(value, _validator, path) {
-    return typeof value === "number" ? undefined : `${path} must be a number`;
+    return typeof value === "number" ? undefined : `${path} must be a number${received(value)}`;
   },
   int64(value, _validator, path) {
-    return typeof value === "bigint" ? undefined : `${path} must be an int64`;
+    return typeof value === "bigint" ? undefined : `${path} must be an int64${received(value)}`;
   },
   commitTs(value, _validator, path) {
     return typeof value === "bigint" || isPendingCommitTs(value)
       ? undefined
-      : `${path} must be a commit timestamp`;
+      : `${path} must be a commit timestamp${received(value)}`;
   },
   boolean(value, _validator, path) {
-    return typeof value === "boolean" ? undefined : `${path} must be a boolean`;
+    return typeof value === "boolean" ? undefined : `${path} must be a boolean${received(value)}`;
   },
   bytes(value, _validator, path) {
-    return value instanceof ArrayBuffer ? undefined : `${path} must be bytes`;
+    return value instanceof ArrayBuffer ? undefined : `${path} must be bytes${received(value)}`;
   },
   null(value, _validator, path) {
-    return value === null ? undefined : `${path} must be null`;
+    return value === null ? undefined : `${path} must be null${received(value)}`;
   },
   literal(value, validator, path) {
-    return equals(value, validator.value) ? undefined : `${path} must be the literal value`;
+    return equals(value, validator.value)
+      ? undefined
+      : `${path} must be the literal value${received(value)}`;
   },
   array(value, validator, path) {
-    if (!Array.isArray(value)) return `${path} must be an array`;
+    if (!Array.isArray(value)) return `${path} must be an array${received(value)}`;
     for (const [i, entry] of value.entries()) {
       const error = checkValue(entry, validator.element, `${path}[${i}]`);
       if (error !== undefined) return error;
@@ -140,11 +142,14 @@ const checkValueByKind = {
     for (const member of validator.members) {
       if (checkValue(value, member, path) === undefined) return undefined;
     }
-    return `${path} does not match any union member`;
+    return `${path} does not match any union member${received(value)}`;
   },
 } satisfies RuntimeValidatorHandlers;
 
 function checkJson(value: unknown, validator: ValidatorJSON, path: string): string | undefined {
+  // Without this the handlers below report an absent required field as a type mismatch, which
+  // reads identically to a value of the wrong type but has a completely different cause.
+  if (value === undefined) return absentError(path);
   return checkJsonByType[validator.type](value, validator as never, path);
 }
 
@@ -161,42 +166,42 @@ const checkJsonByType = {
     return checkAnyValue(value, path);
   },
   id(value, validator, path) {
-    if (typeof value !== "string") return `${path} must be an id`;
+    if (typeof value !== "string") return `${path} must be an id${received(value)}`;
     if (tableFromId(value) !== validator.tableName) {
       return formatIdTableError(path, validator.tableName, value);
     }
     return undefined;
   },
   string(value, _validator, path) {
-    return typeof value === "string" ? undefined : `${path} must be a string`;
+    return typeof value === "string" ? undefined : `${path} must be a string${received(value)}`;
   },
   number(value, _validator, path) {
-    return typeof value === "number" ? undefined : `${path} must be a number`;
+    return typeof value === "number" ? undefined : `${path} must be a number${received(value)}`;
   },
   bigint(value, _validator, path) {
-    return typeof value === "bigint" ? undefined : `${path} must be an int64`;
+    return typeof value === "bigint" ? undefined : `${path} must be an int64${received(value)}`;
   },
   commitTs(value, _validator, path) {
     return typeof value === "bigint" || isPendingCommitTs(value)
       ? undefined
-      : `${path} must be a commit timestamp`;
+      : `${path} must be a commit timestamp${received(value)}`;
   },
   boolean(value, _validator, path) {
-    return typeof value === "boolean" ? undefined : `${path} must be a boolean`;
+    return typeof value === "boolean" ? undefined : `${path} must be a boolean${received(value)}`;
   },
   bytes(value, _validator, path) {
-    return value instanceof ArrayBuffer ? undefined : `${path} must be bytes`;
+    return value instanceof ArrayBuffer ? undefined : `${path} must be bytes${received(value)}`;
   },
   null(value, _validator, path) {
-    return value === null ? undefined : `${path} must be null`;
+    return value === null ? undefined : `${path} must be null${received(value)}`;
   },
   literal(value, validator, path) {
     return equals(value, fromJson(validator.value))
       ? undefined
-      : `${path} must be the literal value`;
+      : `${path} must be the literal value${received(value)}`;
   },
   array(value, validator, path) {
-    if (!Array.isArray(value)) return `${path} must be an array`;
+    if (!Array.isArray(value)) return `${path} must be an array${received(value)}`;
     for (const [i, entry] of value.entries()) {
       const error = checkJson(entry, validator.value, `${path}[${i}]`);
       if (error !== undefined) return error;
@@ -225,7 +230,7 @@ const checkJsonByType = {
     for (const member of validator.value) {
       if (checkJson(value, member, path) === undefined) return undefined;
     }
-    return `${path} does not match any union member`;
+    return `${path} does not match any union member${received(value)}`;
   },
 } satisfies JsonValidatorHandlers;
 
@@ -261,7 +266,7 @@ function checkAnyValue(value: unknown, path: string): string | undefined {
 }
 
 function checkRecordObject(value: unknown, path: string): string | undefined {
-  return isSimpleObject(value) ? undefined : `${path} must be an object`;
+  return isSimpleObject(value) ? undefined : `${path} must be an object${received(value)}`;
 }
 
 function recordKeyError(key: string, path: string): string | undefined {
@@ -275,6 +280,23 @@ function recordKeyError(key: string, path: string): string | undefined {
     }
   }
   return undefined;
+}
+
+function absentError(path: string): string {
+  return `${path} is required but absent`;
+}
+
+/** Names what actually arrived, so a wrong type is never mistaken for a missing field. */
+function received(value: unknown): string {
+  return `; received ${describeType(value)}`;
+}
+
+function describeType(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  if (value instanceof ArrayBuffer) return "bytes";
+  const kind = typeof value;
+  return kind === "object" ? "an object" : `a ${kind}`;
 }
 
 function isOptional(validator: GenericValidator): boolean {

@@ -231,10 +231,11 @@ export function buildQueryBuilder(
         }
         if (transport.stack.includes(metadata.name)) return ineligible("cycle");
 
-        const componentId = transport.kind === "live" ? componentIdentity(component) : "";
+        // Provenance is the component reference path this deployment already holds, so a capture
+        // never pays a component round trip to learn an installation identity it can name locally.
+        const componentId = transport.kind === "direct" ? "" : componentIdentity(component);
         if (transport.kind === "capture") {
-          const installation = await installationRead(ctx, component);
-          if (installation !== transport.installation) return ineligible("foreign");
+          if (componentId !== transport.installation) return ineligible("foreign");
         } else if (
           transport.kind === "live" &&
           !transport.topLevel &&
@@ -333,7 +334,7 @@ export async function invokeQueryCapture(
   functionName: string,
   args: unknown,
 ): Promise<{ result: unknown; rows: QueryRow[] }> {
-  const installation = await installationRead(ctx, component);
+  const installation = componentIdentity(component);
   const result = await runQuery(
     ctx,
     makeFunctionReference<"query">(functionName),
@@ -376,18 +377,6 @@ function componentIdentity(component: EmbeddedComponent): string {
     throw new Error("Embedded component pull reference has no component path.");
   }
   return path;
-}
-
-async function installationRead(
-  ctx: GenericQueryCtx<any>,
-  component: EmbeddedComponent,
-): Promise<string> {
-  const reference = (
-    component.protocol as unknown as {
-      installation: FunctionReference<"query", "internal", Record<string, never>, string>;
-    }
-  ).installation;
-  return await ctx.runQuery(reference, {});
 }
 
 async function runQuery(

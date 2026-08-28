@@ -551,6 +551,12 @@ export interface StoreBinding {
     rowId: string,
     ops?: BindingCrdtOp[],
   ): Promise<BindingCrdtRevisionSnapshot[]>;
+  crdtValueRead(
+    table: string,
+    rowId: string,
+    field: string,
+    ops?: BindingCrdtOp[],
+  ): Promise<string | null | undefined>;
   docPageRead(spec: BindingReadSpec): Promise<BindingPage>;
   keyPageRead(spec: BindingReadSpec): Promise<BindingPage>;
   docCountRead(spec: BindingCountSpec): Promise<number | bigint | null>;
@@ -968,6 +974,17 @@ export class StoreAdapter implements StorageBackend {
               hash: value.hash,
             }),
           ),
+      },
+      value: {
+        read: async (table, rowId, field, ops) => {
+          const json = await this.inner.crdtValueRead(
+            table,
+            rowId,
+            field,
+            ops?.map(toBindingCrdtOp),
+          );
+          return json === null || json === undefined ? undefined : (JSON.parse(json) as unknown);
+        },
       },
     },
     page: {

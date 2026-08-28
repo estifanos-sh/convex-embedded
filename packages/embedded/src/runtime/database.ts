@@ -21,8 +21,7 @@ import {
   assertIntentField,
   assertTextBase,
   hasUnpairedSurrogate,
-  isHighSurrogate,
-  isLowSurrogate,
+  textSpliceIntent,
   validateCountAdd,
   validateSetField,
   validateTextSplice,
@@ -96,12 +95,15 @@ export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseRea
     ): Promise<void>;
   };
   loro: {
-    /** Import one opaque update emitted by the application-owned LoroDoc. */
+    /**
+     * Import one opaque update emitted by the application-owned LoroDoc. The projection is
+     * recomputed from the field's own causal state, so the update is the whole write.
+     */
     apply<T extends TableNamesInDataModel<DM>>(
       table: T,
       id: Id<T>,
       field: string,
-      change: { update: ArrayBuffer; projection: unknown },
+      change: { update: ArrayBuffer },
     ): Promise<void>;
   };
   insert<T extends TableNamesInDataModel<DM>>(
@@ -532,7 +534,7 @@ export function createWriter<DM extends GenericDataModel>(
         table: TableNamesInDataModel<DM>,
         id: Id<TableNamesInDataModel<DM>>,
         field: string,
-        change: { update: ArrayBuffer; projection: unknown },
+        change: { update: ArrayBuffer },
       ): Promise<void> {
         if (view === "device")
           throw new Error("Local functions cannot write replicated CRDT fields.");
@@ -543,20 +545,20 @@ export function createWriter<DM extends GenericDataModel>(
         if (!current) throw new Error(`loro.apply: document not found: ${id}`);
         const bytes = new Uint8Array(change.update);
         if (bytes.byteLength === 0) throw new Error("loro.apply: update must not be empty");
-        stage(
-          def,
-          id,
-          dataOf(withValueAtPath(current, field, change.projection)),
-          current._creationTime,
-          { crdtOnly: true },
-        );
-        crdtOps.push({
+        const op = {
           table,
           id,
           field,
           kind: "loro.apply",
           update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        } as const;
+        // The projection is derived, never carried: the store folds this update into the field's
+        // own causal state so the value staged here is the value the durable field will hold.
+        const projection = await store.doc.crdt.value.read(table, id, field, [...crdtOps, op]);
+        stage(def, id, dataOf(withValueAtPath(current, field, projection)), current._creationTime, {
+          crdtOnly: true,
         });
+        crdtOps.push(op);
       },
     },
     async get<T extends TableNamesInDataModel<DM>>(
@@ -784,9 +786,7 @@ export function createWriter<DM extends GenericDataModel>(
           id,
           field,
           kind: "text.splice",
-          index: codePointLength(source.slice(0, change.index)),
-          delete: codePointLength(source.slice(change.index, end)),
-          insert: change.insert,
+          ...textSpliceIntent(source, change),
         });
       },
     },
@@ -989,16 +989,6 @@ export function createWriter<DM extends GenericDataModel>(
 }
 
 const EMPTY_DELETES: ReadonlySet<string> = new Set();
-
-/** Count Unicode scalars in a boundary-aligned substring, the position unit the Loro boundary expects. */
-function codePointLength(text: string): number {
-  let count = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    if (isHighSurrogate(text.charCodeAt(i)) && isLowSurrogate(text.charCodeAt(i + 1))) i += 1;
-    count += 1;
-  }
-  return count;
-}
 
 function assertCrdtInitialValues(def: TableDef, value: Record<string, unknown>): void {
   for (const meta of def.crdtFields ?? []) {

@@ -3,12 +3,20 @@ import { v, type GenericId, type Infer } from "convex/values";
 import { replicated } from "./embedded";
 import {
   del as documentsDel,
-  documentValidator,
   read as documentsRead,
   write as documentsWrite,
 } from "../../../../../convex/documents";
 
-type DocumentRow = Infer<typeof documentValidator>;
+/** Mirrors the demo's own (unexported) summary shape: metadata without the Loro `body`. */
+const documentSummaryValidator = v.object({
+  _creationTime: v.number(),
+  _id: v.id("documents"),
+  slug: v.string(),
+  title: v.string(),
+  updatedAt: v.number(),
+});
+
+type DocumentRow = Infer<typeof documentSummaryValidator>;
 
 /**
  * The static bundler manifest lists only inline `replicated.<builder>` registrations and never
@@ -40,20 +48,19 @@ export const read = replicated.query({
     limit: v.optional(v.number()),
     prefix: v.optional(v.string()),
   },
-  returns: v.array(documentValidator),
+  returns: v.array(documentSummaryValidator),
   handler: (ctx, args): Promise<DocumentRow[]> => delegate(documentsRead, ctx, args),
 });
 
 export const write = replicated.mutation({
   args: {
     id: v.optional(v.id("documents")),
-    body: v.optional(v.string()),
     slug: v.optional(v.string()),
     title: v.optional(v.string()),
     updatedAt: v.optional(v.number()),
     splices: v.optional(v.array(textSpliceValidator)),
   },
-  returns: documentValidator,
+  returns: documentSummaryValidator,
   handler: (ctx, args): Promise<DocumentRow> => delegate(documentsWrite, ctx, args),
 });
 
@@ -72,8 +79,9 @@ const summaryValidator = v.object({
 /**
  * Bench-owned body-omitting projection over `documents` (`{_id, title, updatedAt}`). The demo folded
  * its list into `documents:read`, so the browser remote benchmark keeps this partial list in its own
- * fixture to exercise the engine's retained-result cache: a body edit leaves the projection
- * byte-identical and is cache-served, while a title edit rewrites it.
+ * fixture to exercise the engine's retained-result cache: an edit to a field outside the projection
+ * leaves it byte-identical and is cache-served, while a title edit rewrites it. `prefix` ranges over
+ * `slug`, because `title` is a CRDT field and cannot back an index.
  */
 export const summaries = replicated.query({
   args: {
@@ -89,7 +97,7 @@ export const summaries = replicated.query({
         ? await ctx.db.query("documents").withIndex("by_updatedAt").order("desc").take(limit)
         : await ctx.db
             .query("documents")
-            .withIndex("by_title", (q) => q.gte("title", prefix).lt("title", `${prefix}\uffff`))
+            .withIndex("by_slug", (q) => q.gte("slug", prefix).lt("slug", `${prefix}\uffff`))
             .take(limit);
     return rows.map((row: { [key: string]: unknown; _id: GenericId<string> }) => ({
       _id: row._id as GenericId<"documents">,

@@ -7,6 +7,7 @@ export const storageProject = {
     fileParallelism: false,
     include: ["tests/storage/**/*.ts"],
     name: "storage",
+    setupFiles: ["tests/testkit/matchers.ts"],
     testTimeout: 15_000,
   },
 };
