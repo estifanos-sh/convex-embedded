@@ -34,7 +34,8 @@
     "packages/embedded/tests/browser/**/*.ts",
     "packages/embedded/tests/bench/**/*.ts",
     "packages/embedded/tests/metal/**/*.ts",
-    "packages/embedded/tests/fixture/convex/**/*.ts"
+    "packages/embedded/tests/fixture/convex/**/*.ts",
+    "packages/embedded/lint/embedded.js"
   ],
   "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
   "workspaces": {
