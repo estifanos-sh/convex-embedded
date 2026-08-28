@@ -1,7 +1,7 @@
-import { EmbeddedUnsupportedError } from "../error";
+import { EmbeddedUnsupportedError } from "../lib/error";
 import type { DiagnosticEventListener } from "../events";
 import type { RuntimeStorageWriter, ScheduledJob } from "../storage/types";
-import { getTimerTime } from "../time";
+import { getTimerTime } from "../lib/time";
 import { decode, encode, normalizeCopy } from "./codec";
 import { assertNoPendingCommitTs } from "./pending";
 import { createId } from "./doc";

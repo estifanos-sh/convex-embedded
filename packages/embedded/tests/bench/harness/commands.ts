@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { getTimerTime } from "../../../src/time.js";
+import { getTimerTime } from "../../../src/lib/time.js";
 import {
   runMetalDocumentsSync,
   runMetalReconnectVolumeBenchmark,

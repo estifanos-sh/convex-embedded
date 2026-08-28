@@ -1,6 +1,6 @@
-import { randomId } from "../id/random";
-import { getTimerTime } from "../time";
-import { assertSameRuntimeIdentity, createRuntimeIdentity, runtimeScope } from "./identity";
+import { randomId } from "../lib/random";
+import { getTimerTime } from "../lib/time";
+import { assertSameBundleIdentity, createRuntimeIdentity, runtimeScope } from "./identity";
 import {
   serializeError,
   WorkerCommand,
@@ -309,7 +309,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
       throw new Error("ConvexEmbeddedClient did not send runtime identity.");
     }
     const expected = createRuntimeIdentity(init.identity.storageId);
-    assertSameRuntimeIdentity(init.identity, expected);
+    assertSameBundleIdentity(init.identity, expected);
 
     const workerId = env.randomId("worker");
     const scope = runtimeScope(init.identity);

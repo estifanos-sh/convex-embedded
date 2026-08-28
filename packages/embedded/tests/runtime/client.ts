@@ -26,9 +26,9 @@ import {
   replicatedTable,
   toRuntimeStoreSchema,
 } from "../../src/schema";
-import { hashValue } from "../../src/hash";
+import { hashValue } from "../../src/lib/hash";
 import { e } from "../../src/values";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 
 const schema = defineEmbeddedSchema({

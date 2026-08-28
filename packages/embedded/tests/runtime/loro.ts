@@ -21,7 +21,7 @@ import { createConvexEmbeddedClientForTest } from "../../src/node/client";
 import { defineFunctions } from "../../src/runtime/functions";
 import { defineEmbeddedSchema, replicatedTable, type ReplicatedDataModel } from "../../src/schema";
 import { e } from "../../src/values";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 
 const bodyProjection = v.record(v.string(), v.any());

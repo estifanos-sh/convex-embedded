@@ -17,7 +17,7 @@ import type {
 import { emptyCrdt, emptySnapshot, mergeSnapshots } from "./types";
 import { CrdtLog } from "./crdt";
 import { ReplicationLog } from "./replication";
-import { getTimerTime } from "../../time";
+import { getTimerTime } from "../../lib/time";
 
 /**
  * Creates a structured devtools source from an embedded client.

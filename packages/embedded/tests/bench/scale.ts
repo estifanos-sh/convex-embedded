@@ -20,7 +20,7 @@ import {
   createConvexEmbeddedClientForTest,
   type ConvexEmbeddedClient,
 } from "../../src/node/client";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 
 interface ScaleOptions {
   clients: number;

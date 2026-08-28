@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import { isEmbeddedError } from "../../src/error";
+import { isEmbeddedError } from "../../src/lib/error";
 import { createSchedulerService } from "../../src/runtime/scheduler";
 import type { RuntimeCalls } from "../../src/runtime/service";
 import type { RuntimeStorageWriter, ScheduledFunctionKind } from "../../src/storage/types";

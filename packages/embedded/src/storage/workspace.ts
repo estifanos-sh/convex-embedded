@@ -1,4 +1,4 @@
-import { sha256Text } from "../sha";
+import { sha256Text } from "../lib/sha";
 import type { StoreSchema, TableDef } from "./types";
 
 /**

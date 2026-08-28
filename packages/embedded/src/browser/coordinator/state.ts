@@ -1,4 +1,4 @@
-export { deferred, type Deferred } from "../../promise";
+export { deferred, type Deferred } from "../../lib/promise";
 
 export const HELLO_INTERVAL_MS = 100;
 export const ATTACH_TIMEOUT_MS = 1_000;

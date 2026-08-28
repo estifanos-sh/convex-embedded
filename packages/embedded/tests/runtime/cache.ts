@@ -5,7 +5,7 @@ import { compareValues } from "convex/values";
 import { describe, expect, test } from "vite-plus/test";
 
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
-import { isEmbeddedError } from "../../src/error";
+import { isEmbeddedError } from "../../src/lib/error";
 import type {
   CountSpec,
   DocPage,
@@ -29,7 +29,7 @@ import { createRunner, type Runner } from "../../src/runtime/runner";
 import { NativeStore } from "../../src/node/native";
 import { toRuntimeStoreSchema } from "../../src/schema";
 import { localIdForKey } from "../testkit/id";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 

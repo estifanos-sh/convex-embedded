@@ -17,8 +17,8 @@ import type {
 } from "../events";
 import type { ConvexEmbeddedRemoteOptions } from "../client";
 import type { FunctionReference } from "../runtime/functions";
-import { getTimerTime } from "../time";
-import { randomId } from "../id/random";
+import { getTimerTime } from "../lib/time";
+import { randomId } from "../lib/random";
 import { CURRENT_WIRE_CONTRACT_ID } from "../protocol";
 import type { RemoteIdentity, RemoteMutationSettlement } from "../storage/types";
 import {

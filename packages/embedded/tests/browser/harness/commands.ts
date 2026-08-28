@@ -4,7 +4,7 @@ import path from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { getTimerTime } from "../../../src/time.js";
+import { getTimerTime } from "../../../src/lib/time.js";
 import { runBrowserLatencyBenchmark } from "../../bench/harness/latency.js";
 import {
   readBrowserLatencyBenchOptions,

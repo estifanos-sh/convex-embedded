@@ -48,7 +48,7 @@ import {
   validateSetField,
   validateTextSplice,
 } from "../crdt/intent";
-import { bytesHash, canonicalJson, hashDocument, hashValue } from "../hash";
+import { bytesHash, canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { validatorIdReferences, validatorIdValues } from "../id/path";
 import {
   EMBEDDED_PROTOCOL_MISMATCH,
@@ -57,7 +57,7 @@ import {
   selectWireContractId,
   type WireContractId,
 } from "../protocol";
-import { withEntropy } from "../entropy";
+import { withEntropy } from "../lib/entropy";
 import { read as readTime } from "../component/time";
 import {
   authoritativeChange,

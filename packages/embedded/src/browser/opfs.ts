@@ -1,4 +1,4 @@
-import { getTimerTime } from "../time";
+import { getTimerTime } from "../lib/time";
 
 type SyncAccessHandle = {
   close(): void;

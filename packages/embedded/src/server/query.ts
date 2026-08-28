@@ -17,7 +17,7 @@ import {
 } from "convex/values";
 
 import { pullChangeValidator, pullCrdtValidator, resultRowValidator } from "../component/model";
-import { canonicalJson, hashDocument } from "../hash";
+import { canonicalJson, hashDocument } from "../lib/hash";
 import {
   EMBEDDED_PROTOCOL_MISMATCH,
   CURRENT_WIRE_CONTRACT_ID,

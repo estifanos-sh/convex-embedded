@@ -17,7 +17,7 @@ import {
   type ReplicatedDataModel,
 } from "../../src/schema";
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { e } from "../../src/values";
 import { nativeModule } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";

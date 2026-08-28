@@ -1,8 +1,8 @@
 import type { DiagnosticEventListener } from "../../events";
 import type { FileMetadata, FileStore, RuntimeStorageWriter } from "../../storage/types";
-import { getTimerTime } from "../../time";
+import { getTimerTime } from "../../lib/time";
 import { createUploadUrl, readUploadToken } from "../../upload";
-import { randomId } from "../../id/random";
+import { randomId } from "../../lib/random";
 import { copyArrayBuffer, localStorageId, sha256Hex } from "../../storage/file";
 import { normalizeCopy } from "../codec";
 import { emitFileStore } from "../emit";

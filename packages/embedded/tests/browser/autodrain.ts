@@ -8,7 +8,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { initRuntime, transferRemoteUpload, type WorkerState } from "../../src/browser/runtime";
 import type { RemoteTransportHost } from "../../src/storage/types";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
 
 import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";

@@ -53,7 +53,7 @@ import type {
   StorageBackend,
   StoreSchema,
 } from "./storage/types";
-import { getElapsedTime, getTimerTime } from "./time";
+import { getElapsedTime, getTimerTime } from "./lib/time";
 import {
   EmbeddedClientRetiredError,
   EmbeddedClosedError,
@@ -64,8 +64,8 @@ import {
   EmbeddedHostedWriteIndeterminateError,
   EmbeddedOfflineError,
   errorMessage,
-} from "./error";
-import { randomId } from "./id/random";
+} from "./lib/error";
+import { randomId } from "./lib/random";
 import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "./retirement";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "./protocol";
 import type {

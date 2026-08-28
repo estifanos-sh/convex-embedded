@@ -1,4 +1,4 @@
-import { deferred, type Deferred } from "../../promise";
+import { deferred, type Deferred } from "../../lib/promise";
 import {
   serializeError,
   WorkerCommand,

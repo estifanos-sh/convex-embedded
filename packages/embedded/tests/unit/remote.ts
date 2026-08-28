@@ -13,7 +13,7 @@ import {
 } from "../../src/browser/runtime";
 import { mergeRemoteTicks, remotePendingIsEmpty, remoteTickHasWork } from "../../src/rev";
 import type { RemoteTick } from "../../src/storage/types";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";
 
 const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({

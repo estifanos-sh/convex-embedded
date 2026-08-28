@@ -4,7 +4,7 @@ import { ConvexError, type Value } from "convex/values";
 import type { LoroDoc } from "loro-crdt";
 
 import type { EmbeddedClient, Watch } from "./client";
-import { EmbeddedError } from "./error";
+import { EmbeddedError } from "./lib/error";
 import type { LoroFieldCapability } from "./loro/capability";
 
 export { loroField, type LoroFieldCapability } from "./loro/capability";

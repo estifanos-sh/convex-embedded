@@ -1,5 +1,5 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../protocol";
-import { normalizeStorageError } from "../error";
+import { normalizeStorageError } from "../lib/error";
 import { StoreAdapter, type StoreBinding } from "../storage/binding";
 import type { RemoteStartOptions, RemoteTick } from "../storage/types";
 import { decodeResponse, encodeRequest } from "./codec";

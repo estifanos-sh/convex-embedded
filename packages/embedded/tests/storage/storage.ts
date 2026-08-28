@@ -13,7 +13,7 @@ import {
   type StoredDoc,
   type StoreSchema,
 } from "../../src/storage/types";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { defineConformance } from "../testkit/conformance";
 import { nativeModule } from "../testkit/native";
 

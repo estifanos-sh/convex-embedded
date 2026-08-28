@@ -11,7 +11,7 @@ import type {
 } from "../../src/events";
 import { subscribeToDevtoolsDiagnostics } from "../../dist/devtools/testing.mjs";
 import { defineLocal, localReferenceName } from "../../src/local/internal";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 import schema from "./convex/schema";
 import { documentCount } from "./local/insights";

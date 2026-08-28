@@ -35,7 +35,7 @@ import {
 import { inlineBlobInsert } from "./blob";
 import schema from "./schema";
 import { read as readTime } from "./time";
-import { bytesHash, hashDocument, hashValue } from "../hash";
+import { bytesHash, hashDocument, hashValue } from "../lib/hash";
 import {
   EMBEDDED_CLIENT_RETIRED,
   EMBEDDED_PROTOCOL_MISMATCH,

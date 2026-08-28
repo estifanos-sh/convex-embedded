@@ -45,11 +45,16 @@ const { checkpoint, surface: wireSurface } = validateDescriptor(descriptor, surf
 const id = contractId(descriptor);
 const update = process.argv.includes("--update");
 const sourceMutation = readSourceMutation();
+let sourceMutationApplied = false;
 const semanticSurfaces = new Map<string, unknown>([
   ["browser", browserSurface()],
   ["mobile", mobileSurface()],
   ["storage", storageSurface()],
 ]);
+if (sourceMutation && !sourceMutationApplied) {
+  // A mutation that reached no input makes "this edit did not rotate the ID" vacuously true.
+  throw new Error(`test source mutation was never applied to ${sourceMutation.file}`);
+}
 printSemanticSurface();
 const browser = validateSemanticDescriptor("browser", semanticSurfaces.get("browser"));
 const mobile = validateSemanticDescriptor("mobile", semanticSurfaces.get("mobile"));
@@ -400,28 +405,73 @@ function readSourceMutation(): SourceMutation | undefined {
 }
 
 function sourceText(file: string): string {
-  const source = readFileSync(resolve(root, file), "utf8");
+  return applySourceMutation(file, readFileSync(resolve(root, file), "utf8"));
+}
+
+function applySourceMutation(file: string, source: string): string {
   if (!sourceMutation || sourceMutation.file !== file) return source;
   if (!source.includes(sourceMutation.before)) {
     throw new Error(`test source mutation did not match ${file}`);
   }
+  sourceMutationApplied = true;
   return source.replace(sourceMutation.before, sourceMutation.after);
+}
+
+/**
+ * Routes the program's reads through the same mutation hook as {@link sourceText}, so
+ * `--test-source-mutation` reaches the declaration closure and not only the implementation
+ * sources. Without it the compiler reads its own files straight from disk, and no test can
+ * perturb a declaration at all: half the hashed surface would be unprovable either way.
+ */
+function declarationHost(
+  ts: TypeScriptApi,
+  options: TypeScript.CompilerOptions,
+): TypeScript.CompilerHost {
+  const host = ts.createCompilerHost(options, true);
+  const readFile = host.readFile.bind(host);
+  const rootPrefix = `${root}/`;
+  host.readFile = (fileName) => {
+    const source = readFile(fileName);
+    if (source === undefined || !fileName.startsWith(rootPrefix)) return source;
+    return applySourceMutation(fileName.slice(rootPrefix.length), source);
+  };
+  host.getSourceFile = (fileName, languageVersion) => {
+    const source = host.readFile(fileName);
+    // Parent pointers: the closure calls getSourceFile() and getText() on the nodes it reaches.
+    return source === undefined
+      ? undefined
+      : ts.createSourceFile(fileName, source, languageVersion, true);
+  };
+  return host;
 }
 
 function typescriptDeclarations(entries: DeclarationRoot[]): ContractDeclaration[] {
   const ts = readTypeScript();
   const paths = entries.map(({ file }) => resolve(root, file));
-  const program = ts.createProgram(paths, {
+  const options: TypeScript.CompilerOptions = {
     allowJs: false,
     noEmit: true,
     skipLibCheck: true,
     target: ts.ScriptTarget.ESNext,
-  });
+  };
+  const program = ts.createProgram(paths, options, declarationHost(ts, options));
   const checker = program.getTypeChecker();
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
-  const rootPrefix = `${root}/`;
-  const projectSource = (node: TypeScript.Node) =>
-    node.getSourceFile().fileName.startsWith(rootPrefix);
+  /**
+   * Every reached declaration participates except TypeScript's own standard library. `Promise`,
+   * `Uint8Array`, and `ReadonlyArray` are the host language rather than this ABI: Rust, Swift, and
+   * Kotlin implement them natively and never read `lib.es5.d.ts`, so no edit to one changes what
+   * crosses a boundary. Hashing them made a TypeScript upgrade rotate all three local IDs and
+   * demand a WASM and native rebuild for nothing — 258 of the browser surface's 336 declarations
+   * were standard library against 78 that were ours.
+   *
+   * Dependency declarations are deliberately kept. `StoreSchema` embeds `ValidatorJSON` from the
+   * `convex` peer dependency by structure and the Rust binding decodes exactly that shape, so a
+   * change to it is a real ABI change. Excluding node_modules wholesale would silence it, and a
+   * binary that loads against a shape it cannot decode is worse than one rebuild too many.
+   */
+  const abiSource = (node: TypeScript.Node) =>
+    !program.isSourceFileDefaultLibrary(node.getSourceFile());
   const declarations = new Map<string, ContractDeclaration>();
   const visited = new Set<string>();
 
@@ -433,11 +483,12 @@ function typescriptDeclarations(entries: DeclarationRoot[]): ContractDeclaration
     if (visited.has(key)) return;
     visited.add(key);
     for (const declaration of symbol.declarations ?? []) {
-      if (!projectSource(declaration)) continue;
+      if (!abiSource(declaration)) continue;
       const file = declaration.getSourceFile();
-      const relative = file.fileName.slice(rootPrefix.length);
       const printed = printer.printNode(ts.EmitHint.Unspecified, declaration, file);
-      declarations.set(`${relative}:${declaration.pos}`, {
+      // Dedupe key only; the hashed value is `{ kind, text }`, so the absolute path stays out of
+      // the surface while remaining correct for a declaration resolved outside the repo root.
+      declarations.set(`${file.fileName}:${declaration.pos}`, {
         kind: ts.SyntaxKind[declaration.kind],
         text: printed,
       });

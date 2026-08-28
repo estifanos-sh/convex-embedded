@@ -31,8 +31,8 @@ export {
   EMBEDDED_SETTLEMENT_CODES,
   EmbeddedError,
   isEmbeddedError,
-} from "../error";
-export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "../error";
+} from "../lib/error";
+export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "../lib/error";
 export {
   EMBEDDED_UPLOAD_PATH,
   createConvexEmbeddedUploadFetch,

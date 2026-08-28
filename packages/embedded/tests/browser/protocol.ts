@@ -3,7 +3,7 @@ import { commands } from "vitest/browser";
 
 import type { EmbeddedWorker } from "../../src/browser/protocol";
 import { WorkerRunner } from "../../src/browser/proxy";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;
 

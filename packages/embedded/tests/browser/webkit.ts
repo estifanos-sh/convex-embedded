@@ -2,7 +2,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;
