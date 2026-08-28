@@ -1,4 +1,4 @@
-import { expect, test } from "vite-plus/test";
+import { expect, test } from "vitest";
 import { commands } from "vitest/browser";
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;

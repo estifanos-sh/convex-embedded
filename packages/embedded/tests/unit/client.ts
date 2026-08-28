@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
 import { EMBEDDED_STORE_EPOCH } from "../../src/abi";

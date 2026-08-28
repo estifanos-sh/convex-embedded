@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { EmbeddedClient } from "../../src/client";
 import { readDevtoolsBridge } from "../../src/devtools/bridge";

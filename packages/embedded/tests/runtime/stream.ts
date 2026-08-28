@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { defineFunctions } from "../../src/runtime/functions";
 import { createRunner, type Runner } from "../../src/runtime/runner";

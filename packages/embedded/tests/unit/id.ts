@@ -7,7 +7,7 @@
  * tests assert hosted ids as the expected result, and the discriminator they were written to cover
  * never ran. If a matcher and `createId` ever disagree, everything downstream of them is decorative.
  */
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { isLocalIdForTable, isLocalIdShape } from "../../src/runtime/doc";
 import { createId, hostedId, localIdForIndex, localIdForKey } from "../testkit/id";

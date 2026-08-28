@@ -14,7 +14,7 @@ import { mkdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { inject } from "vite-plus/test";
+import { inject } from "vitest";
 
 import { hostedRemoteUrl } from "../../../../config/env.js";
 import { laneTestCounts } from "./lanes.js";

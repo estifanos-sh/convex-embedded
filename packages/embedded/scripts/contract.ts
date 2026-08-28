@@ -4,7 +4,9 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import type * as TypeScript from "typescript";
+// TypeScript 7's root entry is a version stub around the Go binary; the classic compiler types
+// live in the 6.x alias this script also loads at runtime.
+import type * as TypeScript from "typescript6";
 
 type TypeScriptApi = typeof TypeScript;
 type JsonObject = Record<string, unknown>;
@@ -558,12 +560,13 @@ function readTypeScript(): TypeScriptApi {
   const packages = readdirSync(store)
     .filter((entry) => entry.startsWith("typescript@"))
     .sort();
-  // Vite+ currently compiles this repository with TypeScript 6. Keep the semantic printer on
-  // that same compiler until TypeScript 7's compiler API is part of our supported toolchain.
-  const packageDir =
-    packages.filter((entry) => entry.startsWith("typescript@6.")).at(-1) ?? packages.at(-1);
+  // The repository compiles with TypeScript 7, whose public surface is the Go rewrite's
+  // `unstable/*` API and exposes no createProgram/createPrinter. The declaration closure therefore
+  // stays on TypeScript 6, kept installed as the `typescript6` alias for exactly this reason.
+  // Falling back to the newest available would print against an API that does not exist.
+  const packageDir = packages.filter((entry) => entry.startsWith("typescript@6.")).at(-1);
   if (!packageDir)
-    throw new Error("TypeScript is required to derive contract surfaces; run vp install");
+    throw new Error("TypeScript 6 is required to derive contract surfaces; run vp install");
   return createRequire(resolve(store, packageDir, "node_modules/typescript/package.json"))(
     "typescript",
   ) as TypeScriptApi;

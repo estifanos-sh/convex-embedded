@@ -1,5 +1,5 @@
 import { convexToJson, jsonToConvex, v } from "convex/values";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { normalizeCopy, reviveDoc } from "../../src/runtime/codec";
 import {

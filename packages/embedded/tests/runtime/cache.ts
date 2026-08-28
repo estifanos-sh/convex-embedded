@@ -2,7 +2,7 @@ import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "c
 import { convexToJson, v } from "convex/values";
 import type { Value } from "convex/values";
 import { compareValues } from "convex/values";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
 import { isEmbeddedError } from "../../src/lib/error";

@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { LoroDoc } from "loro-crdt";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import type { EmbeddedClient, EmbeddedMutationSettlement, Watch } from "../../src/client";
 import { loroField, openLoroDocument, type LoroFieldCapability } from "../../src/loro";

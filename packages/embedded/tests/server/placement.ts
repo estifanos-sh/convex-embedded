@@ -1,7 +1,7 @@
 import type { ComponentApi } from "../../src/component/_generated/component";
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { defineLocal } from "../../src/local/internal";
 import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/schema";

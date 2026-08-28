@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, test, vi } from "vitest";
 
 import { decodeRequest, decodeResponse, encodeRequest } from "../../src/expo/codec";
 import { installExpoCrypto } from "../../src/expo/cryptography";

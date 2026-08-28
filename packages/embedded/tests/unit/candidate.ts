@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { openCandidate, type CandidateSurface } from "../../src/candidate";
 import type { StoreSetupCandidate } from "../../src/migrations";

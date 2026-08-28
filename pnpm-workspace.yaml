@@ -9,11 +9,13 @@ catalogMode: prefer
 
 catalog:
   "@types/node": ^25.9.1
-  typescript: ^6
+  typescript: ^7
+  # The contract printer needs the classic compiler API, which TypeScript 7 does not ship.
+  typescript6: npm:typescript@^6
   "@typescript/native-preview": latest
-  vite: npm:@voidzero-dev/vite-plus-core@0.1.24
-  vitest: npm:@voidzero-dev/vite-plus-test@0.1.24
-  vite-plus: 0.1.24
+  vite: npm:@voidzero-dev/vite-plus-core@0.3.0
+  vitest: 4.1.11
+  vite-plus: 0.3.0
   playwright: ^1.56.0
   ws: ^8.21.0
   "@types/ws": ^8.18.1
@@ -55,13 +57,10 @@ overrides:
   prosemirror-model: 1.25.9
   vite: "catalog:"
   vitest: "catalog:"
-  # Pin the vite-plus toolchain to 0.1.24. core/meta 0.2.1 is published but the matching
-  # vite-plus-test 0.2.x is not yet, so `@latest` re-resolution pulls a broken core@0.2.1 /
-  # test@0.1.24 skew that breaks `vp test` (the runner can't find vitest's bin). Remove once
-  # @voidzero-dev/vite-plus-test@0.2.x ships.
-  "@voidzero-dev/vite-plus-core": "0.1.24"
-  "@voidzero-dev/vite-plus-test": "0.1.24"
-  "@voidzero-dev/vite-plus": "0.1.24"
+  # The core/test skew that forced a 0.1.24 pin is gone: vite-plus 0.3.0 dropped
+  # @voidzero-dev/vite-plus-test for upstream vitest, which it pins to 4.1.11, so there is no
+  # second package left to fall out of step. Overriding core here again would re-pin the whole
+  # toolchain behind the catalog and reintroduce exactly that skew.
 peerDependencyRules:
   allowAny:
     - vite

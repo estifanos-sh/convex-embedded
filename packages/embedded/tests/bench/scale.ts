@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
 import { makeFunctionReference } from "convex/server";
-import { expect, test } from "vite-plus/test";
+import { expect, test } from "vitest";
 
 import { benchDefaults } from "../../../../config/bench.js";
 import {

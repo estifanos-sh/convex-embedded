@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { expect, test } from "vite-plus/test";
+import { expect, test } from "vitest";
 
 import { generateEmbedded, renderEmbeddedGenerated } from "../../src/bundler";
 import { toEmbeddedGeneratedSchema } from "../../src/bundler/generated";

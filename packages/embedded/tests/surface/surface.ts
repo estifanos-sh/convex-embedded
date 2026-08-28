@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test } from "vitest";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const packageJson = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
@@ -566,7 +566,13 @@ if (Object.keys(local).length !== 0) throw new Error("public local runtime expor
 
     execFileSync(
       process.execPath,
-      [require.resolve("typescript/bin/tsc"), "--project", "tsconfig.json"],
+      // TypeScript 7 keeps `bin.tsc` but no longer exports "./bin/tsc", so resolve the
+      // package root and join rather than asking the resolver for a subpath that is not exported.
+      [
+        resolve(dirname(require.resolve("typescript/package.json")), "bin/tsc"),
+        "--project",
+        "tsconfig.json",
+      ],
       {
         cwd: consumer,
         stdio: "pipe",

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 const packageRoot = resolve(import.meta.dirname, "../../..");
 const repoRoot = resolve(packageRoot, "../..");

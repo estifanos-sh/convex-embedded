@@ -1,4 +1,4 @@
-import { expect, test } from "vite-plus/test";
+import { expect, test } from "vitest";
 import { commands } from "vitest/browser";
 
 import type { EmbeddedWorker } from "../../src/browser/protocol";

@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { embeddedFieldMeta } from "../../src/meta";
 import { e } from "../../src/values";

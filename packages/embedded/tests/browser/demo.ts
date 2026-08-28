@@ -21,7 +21,7 @@ import {
   expect,
   onTestFailed,
   test,
-} from "vite-plus/test";
+} from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright";
 
 import {

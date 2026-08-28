@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import type { EmbeddedClient } from "../../src/client";
 import { defineLocal } from "../../src/local/internal";

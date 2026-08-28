@@ -13,7 +13,7 @@ import {
 } from "convex/server";
 import { compareValues, convexToJson, ConvexError, v } from "convex/values";
 import type { Value } from "convex/values";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import type {
   EmbeddedDataEvent,

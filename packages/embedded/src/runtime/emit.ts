@@ -31,21 +31,17 @@ function commitRowChanges(commit: CommitResult, batch: WriteBatch): StorageRowCh
 
 function batchRowChanges(batch: WriteBatch): StorageRowChange[] {
   return [
-    ...batch.docWrites.map(
-      (docWrite): StorageRowChange => ({
-        id: docWrite.id,
-        op: "write",
-        row: { _creationTime: docWrite.creationTime, _id: docWrite.id, ...docWrite.data },
-        table: docWrite.table,
-      }),
-    ),
-    ...batch.deletes.map(
-      (deleted): StorageRowChange => ({
-        id: deleted.id,
-        op: "delete",
-        table: deleted.table,
-      }),
-    ),
+    ...batch.docWrites.map((docWrite): StorageRowChange => ({
+      id: docWrite.id,
+      op: "write",
+      row: { _creationTime: docWrite.creationTime, _id: docWrite.id, ...docWrite.data },
+      table: docWrite.table,
+    })),
+    ...batch.deletes.map((deleted): StorageRowChange => ({
+      id: deleted.id,
+      op: "delete",
+      table: deleted.table,
+    })),
   ];
 }
 

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, test, vi } from "vitest";
 
 import { generateEmbedded } from "../../src/bundler";
 import { toVirtualSourceId, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
