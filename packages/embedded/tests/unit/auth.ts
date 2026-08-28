@@ -1,6 +1,6 @@
 import type { UserIdentity } from "convex/server";
 import { makeFunctionReference } from "convex/server";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { createEmbeddedAuthState, EmbeddedClient } from "../../src/client";
 import {

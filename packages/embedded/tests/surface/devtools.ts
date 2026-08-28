@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { EMBEDDED_DEVTOOLS_SINK_PATH } from "../../src/devtools/sink";
 import { embeddedDevtools } from "../../src/devtools/vite";

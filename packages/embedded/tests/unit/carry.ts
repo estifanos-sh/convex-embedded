@@ -12,7 +12,7 @@
  * was discarded, with no throw, no status, and no `discarded` handover.
  */
 import { LoroDoc } from "loro-crdt";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import {
   carrySessionEdits,

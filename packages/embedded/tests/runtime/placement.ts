@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { describe, expect, expectTypeOf, test } from "vite-plus/test";
+import { describe, expect, expectTypeOf, test } from "vitest";
 
 import type { LocalBuilders } from "../../src/local";
 import { defineLocal, isLocalFunction } from "../../src/local/internal";

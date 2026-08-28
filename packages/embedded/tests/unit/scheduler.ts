@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { isEmbeddedError } from "../../src/lib/error";
 import { createSchedulerService } from "../../src/runtime/scheduler";

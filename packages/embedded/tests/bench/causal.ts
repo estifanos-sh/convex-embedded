@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { test } from "vite-plus/test";
+import { test } from "vitest";
 
 import { causalBench } from "../../../../config/bench.js";
 import { hostedRemoteUrl } from "../../../../config/env.js";

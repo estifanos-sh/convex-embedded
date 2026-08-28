@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { afterAll, describe, expect, test } from "vite-plus/test";
+import { afterAll, describe, expect, test } from "vitest";
 
 import { laneTestCounts } from "../testkit/lanes";
 

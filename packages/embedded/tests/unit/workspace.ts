@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, test, vi } from "vitest";
 
 import { applyQueuedMutationPolicy, validateStoreSetup } from "../../src/migrations";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";

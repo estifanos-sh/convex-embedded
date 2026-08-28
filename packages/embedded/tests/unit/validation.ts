@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { normalizeCopy } from "../../src/runtime/codec";
 import { validateJson, validateValue } from "../../src/runtime/validate";

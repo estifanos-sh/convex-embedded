@@ -1,4 +1,4 @@
-import { expect, test } from "vite-plus/test";
+import { expect, test } from "vitest";
 import { commands } from "vitest/browser";
 
 declare const __CONVEX_EMBEDDED_BROWSER_BENCH_REMOTE__: boolean;

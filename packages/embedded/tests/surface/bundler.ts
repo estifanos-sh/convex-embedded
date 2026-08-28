@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import fc from "fast-check";
 import { build } from "vite";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 import { v } from "convex/values";
 
 import { createEmbeddedBundle, generateEmbedded, toModuleId } from "../../src/bundler";

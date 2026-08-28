@@ -3,7 +3,7 @@ import { makeFunctionReference, type FunctionArgs, type FunctionReturnType } fro
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { api } from "../fixture/convex/_generated/api";
 import * as documents from "../../../../convex/documents";

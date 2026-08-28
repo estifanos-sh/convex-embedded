@@ -13,7 +13,7 @@ import {
 } from "loro-prosemirror";
 import { Schema } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import type { EmbeddedClient } from "../../src/client";
 import { loroField, type LoroDocumentStatus, type LoroFieldCapability } from "../../src/loro";

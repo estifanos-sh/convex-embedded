@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { ConvexEmbeddedClient } from "../../src/browser/client";
 import { EmbeddedClient } from "../../src/client";

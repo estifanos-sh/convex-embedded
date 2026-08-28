@@ -1,6 +1,6 @@
 import { convexToJson, v } from "convex/values";
 import type { Value } from "convex/values";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import type { ResultEntry, RuntimeStorageReader, StoredDoc } from "../../../src/storage/types";
 import {

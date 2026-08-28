@@ -9,7 +9,7 @@
  * Chromium makes this deterministic in CI; it does not model WebKit's process kill threshold, so a
  * passing gate complements rather than replaces physical iPhone/iPad validation.
  */
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import memoryBudget from "../bench/memory.json";
 import {

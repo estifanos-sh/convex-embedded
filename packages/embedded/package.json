@@ -251,6 +251,7 @@
     "prosemirror-state": "catalog:",
     "react-native": "catalog:",
     "typescript": "catalog:",
+    "typescript6": "catalog:",
     "vite": "catalog:",
     "vite-plugin-solid": "catalog:",
     "vite-plus": "catalog:",

@@ -1,7 +1,7 @@
 import { defineTable } from "convex/server";
 import type { GenericId } from "convex/values";
 import { v } from "convex/values";
-import { describe, expect, expectTypeOf, test } from "vite-plus/test";
+import { describe, expect, expectTypeOf, test } from "vitest";
 
 import {
   analyzeEmbeddedSchema,

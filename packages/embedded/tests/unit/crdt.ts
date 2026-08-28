@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vite-plus/test";
+import { describe, expect, test, vi } from "vitest";
 
 vi.mock("../../src/component/crdt/scalar.wasm", () => ({ default: {} }));
 vi.mock("../../src/component/crdt/verify.wasm", () => ({ default: {} }));

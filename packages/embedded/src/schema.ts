@@ -107,28 +107,32 @@ type TablePlacementType<Table> =
       : "remote"
     : never;
 type ServerFields<Fields extends EmbeddedFields> = {
-  [Field in keyof Fields as IsCollaborative<Fields[Field]> extends true
-    ? never
-    : ValidatorPlacement<Fields[Field]> extends "local"
+  [
+    Field in keyof Fields as IsCollaborative<Fields[Field]> extends true
       ? never
-      : Field]: Fields[Field];
+      : ValidatorPlacement<Fields[Field]> extends "local"
+        ? never
+        : Field
+  ]: Fields[Field];
 };
 type WireFields<Fields extends EmbeddedFields> = {
-  [Field in keyof Fields as IsCollaborative<Fields[Field]> extends true
-    ? never
-    : ValidatorPlacement<Fields[Field]> extends "replicated"
-      ? Field
-      : never]: Fields[Field];
+  [
+    Field in keyof Fields as IsCollaborative<Fields[Field]> extends true
+      ? never
+      : ValidatorPlacement<Fields[Field]> extends "replicated"
+        ? Field
+        : never
+  ]: Fields[Field];
 };
 type ReplicatedFields<Fields extends EmbeddedFields> = {
-  [Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "replicated"
-    ? Field
-    : never]: Fields[Field];
+  [
+    Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "replicated" ? Field : never
+  ]: Fields[Field];
 };
 type DeviceValidatorFields<Fields extends EmbeddedFields> = {
-  [Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "remote"
-    ? never
-    : Field]: ValidatorPlacement<Fields[Field]> extends "local"
+  [
+    Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "remote" ? never : Field
+  ]: ValidatorPlacement<Fields[Field]> extends "local"
     ? Fields[Field] extends Validator<any, any, any>
       ? VOptional<Fields[Field]>
       : never
@@ -150,29 +154,33 @@ type HasRemoteFieldPath<Fields extends EmbeddedFields, Paths> = true extends (
   ? true
   : false;
 type DeviceIndexes<Indexes, Fields extends EmbeddedFields> = {
-  [Name in keyof Indexes as HasRemoteFieldPath<Fields, Indexes[Name]> extends true
-    ? never
-    : Name]: Indexes[Name];
+  [
+    Name in keyof Indexes as HasRemoteFieldPath<Fields, Indexes[Name]> extends true ? never : Name
+  ]: Indexes[Name];
 };
 type DeviceSearchIndexes<Indexes, Fields extends EmbeddedFields> = {
-  [Name in keyof Indexes as Indexes[Name] extends {
-    searchField: infer SearchField;
-    filterFields: infer FilterFields;
-  }
-    ? HasRemoteFieldPath<Fields, SearchField | FilterFields> extends true
-      ? never
+  [
+    Name in keyof Indexes as Indexes[Name] extends {
+      searchField: infer SearchField;
+      filterFields: infer FilterFields;
+    }
+      ? HasRemoteFieldPath<Fields, SearchField | FilterFields> extends true
+        ? never
+        : Name
       : Name
-    : Name]: Indexes[Name];
+  ]: Indexes[Name];
 };
 type DeviceVectorIndexes<Indexes, Fields extends EmbeddedFields> = {
-  [Name in keyof Indexes as Indexes[Name] extends {
-    vectorField: infer VectorField;
-    filterFields: infer FilterFields;
-  }
-    ? HasRemoteFieldPath<Fields, VectorField | FilterFields> extends true
-      ? never
+  [
+    Name in keyof Indexes as Indexes[Name] extends {
+      vectorField: infer VectorField;
+      filterFields: infer FilterFields;
+    }
+      ? HasRemoteFieldPath<Fields, VectorField | FilterFields> extends true
+        ? never
+        : Name
       : Name
-    : Name]: Indexes[Name];
+  ]: Indexes[Name];
 };
 type ProjectTable<
   Table,
@@ -192,21 +200,23 @@ type ProjectTable<
       >
     : never;
 type HostedTables<Tables extends GenericSchema> = {
-  [Name in keyof Tables as TablePlacementType<Tables[Name]> extends "local"
-    ? never
-    : Name]: TablePlacementType<Tables[Name]> extends "replicated"
+  [
+    Name in keyof Tables as TablePlacementType<Tables[Name]> extends "local" ? never : Name
+  ]: TablePlacementType<Tables[Name]> extends "replicated"
     ? ProjectTable<Tables[Name], ServerFields<TableFields<Tables[Name]>>>
     : Tables[Name];
 };
 type ReplicatedTables<Tables extends GenericSchema> = {
-  [Name in keyof Tables as TablePlacementType<Tables[Name]> extends "replicated"
-    ? Name
-    : never]: ProjectTable<Tables[Name], ReplicatedFields<TableFields<Tables[Name]>>, true>;
+  [
+    Name in keyof Tables as TablePlacementType<Tables[Name]> extends "replicated" ? Name : never
+  ]: ProjectTable<Tables[Name], ReplicatedFields<TableFields<Tables[Name]>>, true>;
 };
 type DeviceTables<Tables extends GenericSchema> = {
-  [Name in keyof Tables as TablePlacementType<Tables[Name]> extends "local" | "replicated"
-    ? Name
-    : never]: TablePlacementType<Tables[Name]> extends "local"
+  [
+    Name in keyof Tables as TablePlacementType<Tables[Name]> extends "local" | "replicated"
+      ? Name
+      : never
+  ]: TablePlacementType<Tables[Name]> extends "local"
     ? Tables[Name]
     : ProjectTable<Tables[Name], DeviceValidatorFields<TableFields<Tables[Name]>>, true>;
 };
@@ -225,9 +235,9 @@ export type ReplicatedDataModel<Schema extends EmbeddedSchemaDefinition> =
 export type DeviceDataModel<Schema extends EmbeddedSchemaDefinition> =
   DataModelFromSchemaDefinition<SchemaDefinition<DeviceTables<SourceTableTypes<Schema>>, true>>;
 type LocalFieldValues<Fields extends EmbeddedFields> = {
-  [Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "local"
-    ? Field
-    : never]?: Infer<Fields[Field]>;
+  [
+    Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "local" ? Field : never
+  ]?: Infer<Fields[Field]>;
 };
 type DocumentSystemFields<Name extends string> = {
   _creationTime: number;
@@ -243,30 +253,33 @@ type DeviceDocument<
 > = DocumentSystemFields<Name> & ObjectType<ReplicatedFields<Fields>> & LocalFieldValues<Fields>;
 
 export type ServerModel<Schema extends EmbeddedSchemaDefinition> = {
-  [Name in keyof SourceTableTypes<Schema> as TablePlacementType<
-    SourceTableTypes<Schema>[Name]
-  > extends "local"
-    ? never
-    : Name]: TableDocument<
-    Name & string,
-    ServerFields<TableFields<SourceTableTypes<Schema>[Name]>>
-  >;
+  [
+    Name in keyof SourceTableTypes<Schema> as TablePlacementType<
+      SourceTableTypes<Schema>[Name]
+    > extends "local"
+      ? never
+      : Name
+  ]: TableDocument<Name & string, ServerFields<TableFields<SourceTableTypes<Schema>[Name]>>>;
 };
 
 export type WireModel<Schema extends EmbeddedSchemaDefinition> = {
-  [Name in keyof SourceTableTypes<Schema> as TablePlacementType<
-    SourceTableTypes<Schema>[Name]
-  > extends "replicated"
-    ? Name
-    : never]: TableDocument<Name & string, WireFields<TableFields<SourceTableTypes<Schema>[Name]>>>;
+  [
+    Name in keyof SourceTableTypes<Schema> as TablePlacementType<
+      SourceTableTypes<Schema>[Name]
+    > extends "replicated"
+      ? Name
+      : never
+  ]: TableDocument<Name & string, WireFields<TableFields<SourceTableTypes<Schema>[Name]>>>;
 };
 
 export type DeviceModel<Schema extends EmbeddedSchemaDefinition> = {
-  [Name in keyof SourceTableTypes<Schema> as TablePlacementType<
-    SourceTableTypes<Schema>[Name]
-  > extends "local" | "replicated"
-    ? Name
-    : never]: TablePlacementType<SourceTableTypes<Schema>[Name]> extends "local"
+  [
+    Name in keyof SourceTableTypes<Schema> as TablePlacementType<
+      SourceTableTypes<Schema>[Name]
+    > extends "local" | "replicated"
+      ? Name
+      : never
+  ]: TablePlacementType<SourceTableTypes<Schema>[Name]> extends "local"
     ? TableDocument<Name & string, TableFields<SourceTableTypes<Schema>[Name]>>
     : DeviceDocument<Name & string, TableFields<SourceTableTypes<Schema>[Name]>>;
 };

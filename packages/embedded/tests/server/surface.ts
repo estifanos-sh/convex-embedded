@@ -2635,7 +2635,10 @@ describe("v5 server surface", () => {
         },
       }),
       patch: async (table: string, id: string, partial: Record<string, unknown>) => {
-        Object.assign(tables[table].find((row) => row._id === id)!, partial);
+        Object.assign(
+          tables[table].find((row) => row._id === id)!,
+          partial,
+        );
       },
     };
     const restore = (revId: string) =>

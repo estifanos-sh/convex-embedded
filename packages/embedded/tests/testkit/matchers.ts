@@ -10,7 +10,7 @@
  *
  * @internal
  */
-import { expect } from "vite-plus/test";
+import { expect } from "vitest";
 
 import { isLocalIdForTable, isLocalIdShape, tableFromId } from "../../src/runtime/doc";
 import { isHostedIdShape } from "./id";

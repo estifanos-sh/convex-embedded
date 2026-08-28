@@ -1,5 +1,5 @@
 import { makeFunctionReference } from "convex/server";
-import { afterEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, describe, expect, test } from "vitest";
 import { commands } from "vitest/browser";
 
 import { createEmbeddedDevtoolsSource } from "@estifanos-sh/convex-embedded/devtools";

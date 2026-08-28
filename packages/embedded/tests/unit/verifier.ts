@@ -1,5 +1,5 @@
 import { LoroDoc } from "loro-crdt";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { instantiateVerify } from "../../src/component/crdt/verify";
 import { bytesHash } from "../../src/lib/hash";

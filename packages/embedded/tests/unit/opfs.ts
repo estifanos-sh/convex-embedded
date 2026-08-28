@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { OpfsDirectory, registerTursoFiles } from "../../src/browser/opfs";
 import { isUnavailableOpfsError } from "../../src/browser/runtime";

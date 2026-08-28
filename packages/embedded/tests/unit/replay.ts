@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test } from "vitest";
 
 import { replayConsume, replayTokenHash, replayWrite } from "../../src/component/protocol";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
