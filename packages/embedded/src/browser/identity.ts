@@ -87,15 +87,34 @@ export function assertSameRuntimeIdentity(
   throw new RuntimeIdentityMismatchError(mismatches);
 }
 
-const runtimeIdentityFields = [
+/**
+ * Checks that a client was built from the bundle that also built this runtime.
+ *
+ * A candidate setup belongs to one `open()` call rather than to the bundle, so a runtime identity
+ * derived from the loaded module graph can never carry one. Only two page identities are
+ * comparable in full; see {@link assertSameRuntimeIdentity}.
+ *
+ * @internal
+ */
+export function assertSameBundleIdentity(actual: RuntimeIdentity, expected: RuntimeIdentity): void {
+  const mismatches = bundleIdentityFields.filter((key) => actual[key] !== expected[key]);
+  if (!mismatches.length) return;
+  throw new RuntimeIdentityMismatchError(mismatches);
+}
+
+const bundleIdentityFields = [
   "moduleGraphHash",
   "packageVersion",
   "contractId",
   "schemaHash",
-  "setupGraphHash",
-  "setupReference",
   "storeFormatVersion",
   "storageBindingId",
+] as const satisfies ReadonlyArray<keyof RuntimeIdentity>;
+
+const runtimeIdentityFields = [
+  ...bundleIdentityFields,
+  "setupGraphHash",
+  "setupReference",
 ] as const satisfies ReadonlyArray<keyof RuntimeIdentity>;
 
 /** An existing storage owner was opened by a different app deployment. @internal */

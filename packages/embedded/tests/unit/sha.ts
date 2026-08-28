@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import { sha256Text } from "../../src/sha";
+import { sha256Text } from "../../src/lib/sha";
 
 describe("synchronous SHA-256", () => {
   test.each([

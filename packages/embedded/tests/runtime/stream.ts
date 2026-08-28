@@ -10,7 +10,7 @@ import { defineFunctions } from "../../src/runtime/functions";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { toStoreSchema } from "../../src/schema";
 import { NativeStore } from "../../src/node/native";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 
 const appSchema = defineSchema({

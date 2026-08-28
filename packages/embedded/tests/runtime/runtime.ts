@@ -46,11 +46,11 @@ import {
   pendingCommitTsRead,
 } from "../../src/runtime/pending";
 import { defineFunctions } from "../../src/runtime/functions";
-import { seedEntropy, withEntropy } from "../../src/entropy";
+import { seedEntropy, withEntropy } from "../../src/lib/entropy";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { toRuntimeStoreSchema, toStoreSchema } from "../../src/schema";
 import { NativeStore } from "../../src/node/native";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/values";
 import { base as textBase } from "../../src/text/base";

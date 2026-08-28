@@ -1,7 +1,7 @@
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { getTimerTime } from "../../../src/time.js";
+import { getTimerTime } from "../../../src/lib/time.js";
 import { revisionVolumeId } from "../../../scripts/volume.js";
 import { installMetalDevicePage, observePageFailures } from "../../browser/harness/page.js";
 import { sleep } from "./env.js";

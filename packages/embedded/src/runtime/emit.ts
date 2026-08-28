@@ -12,7 +12,7 @@ import type {
   StorageRowChange,
   WriteBatch,
 } from "../storage/types";
-import { getTimerTime } from "../time";
+import { getTimerTime } from "../lib/time";
 import { normalizeCopy } from "./codec";
 
 function commitRowChanges(commit: CommitResult, batch: WriteBatch): StorageRowChange[] {

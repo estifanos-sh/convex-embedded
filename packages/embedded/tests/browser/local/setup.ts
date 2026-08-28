@@ -2,7 +2,7 @@ import { v } from "convex/values";
 
 import { local } from "../convex/embedded.generated";
 
-const ensureVersion = local.internalMutation({
+export const ensureVersion = local.internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {

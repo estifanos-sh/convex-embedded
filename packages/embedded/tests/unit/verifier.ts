@@ -2,7 +2,7 @@ import { LoroDoc } from "loro-crdt";
 import { describe, expect, test } from "vite-plus/test";
 
 import { instantiateVerify } from "../../src/component/crdt/verify";
-import { bytesHash } from "../../src/hash";
+import { bytesHash } from "../../src/lib/hash";
 
 interface VerifyExports {
   memory: WebAssembly.Memory;

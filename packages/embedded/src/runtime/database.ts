@@ -14,7 +14,7 @@ import type {
   DocWrite,
   WriteBatch,
 } from "../storage/types";
-import { hashDocument } from "../hash";
+import { hashDocument } from "../lib/hash";
 import { cloneTree, equals } from "./codec";
 import {
   assertFiniteDelta,

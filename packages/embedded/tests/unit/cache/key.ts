@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import { canonicalJson, hashValue, resultCacheKey } from "../../../src/hash";
+import { canonicalJson, hashValue, resultCacheKey } from "../../../src/lib/hash";
 
 describe("retained-result cache key", () => {
   test("is the sha-256 hex of the canonical ResultKey (Cut 7 §1)", async () => {

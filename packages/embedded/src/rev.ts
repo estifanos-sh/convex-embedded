@@ -1,7 +1,7 @@
 import type { DiagnosticEvent, EmbeddedConflictEvent } from "./events";
 import type { Runner } from "./runtime/runner";
 import type { RemotePending, RemoteReroot, RemoteTick } from "./storage/types";
-import { getTimerTime } from "./time";
+import { getTimerTime } from "./lib/time";
 
 /** A permanent authoritative result failure blocks convergence until that result changes. */
 export const REMOTE_PULL_DIAGNOSTIC_ERROR =

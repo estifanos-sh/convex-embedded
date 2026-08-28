@@ -52,13 +52,15 @@ export function renderEmbeddedBundle(bundle: EmbeddedBundleResult): string {
   const localEntries = Object.entries(bundle.localModules)
     .map(
       ([moduleId, module]) =>
-        `  ${objectKey(moduleId)}: () => import(${JSON.stringify(
-          toVirtualSourceId(module.file),
-        )}),`,
+        `  ${objectKey(moduleId)}: () => embeddedLocalModule(${JSON.stringify(
+          moduleId,
+        )}, () => import(${JSON.stringify(toVirtualSourceId(module.file))})),`,
     )
     .join("\n");
 
-  return `const embeddedSchemaBase = ${JSON.stringify(bundle.embeddedSchema)};
+  return `${renderLocalRegistryHeader(bundle)}const embeddedSchemaBase = ${JSON.stringify(
+    bundle.embeddedSchema,
+  )};
 export const embeddedSchema = embeddedSchemaBase;
 export const embeddedManifest = ${JSON.stringify(bundle.manifest)};
 export const embeddedArtifact = ${JSON.stringify(bundle.artifact)};
@@ -67,6 +69,35 @@ ${moduleEntries}
 };
 export const localModules = {
 ${localEntries}
+};
+`;
+}
+
+/**
+ * Names the registry's registrations for the artifact they were built from.
+ *
+ * Both setup admission checks — the page's, before it creates a worker, and the worker's, before it
+ * runs the candidate — resolve the reference through this registry and compare the loaded export
+ * against the reference and execution hash the application's own import carries. A source export
+ * left unnamed carries neither, so a registry that only imports would reject every setup, including
+ * the one this very build produced. The runner's own registration pass keeps working unchanged: it
+ * re-stamps the same names without a hash, which is a no-op here.
+ */
+function renderLocalRegistryHeader(bundle: EmbeddedBundleResult): string {
+  if (Object.keys(bundle.localModules).length === 0) return "";
+  return `import { stampLocal } from "@estifanos-sh/convex-embedded/internal/local";
+
+const embeddedLocalModules = new Map();
+const embeddedLocalModule = (moduleId, load) => {
+  let loaded = embeddedLocalModules.get(moduleId);
+  if (loaded === undefined) {
+    loaded = load().then((source) => {
+      stampLocal(moduleId, ${JSON.stringify(bundle.moduleGraphHash)}, source);
+      return source;
+    });
+    embeddedLocalModules.set(moduleId, loaded);
+  }
+  return loaded;
 };
 `;
 }

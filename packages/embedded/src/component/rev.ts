@@ -20,7 +20,7 @@ import { readyCheckpointRead } from "./crdt/field";
 import { crdtKindValidator, deleteResult, deleteResultValidator, revisionKey } from "./model";
 import schema from "./schema";
 import { read as readTime } from "./time";
-import { bytesHash, hashValue } from "../hash";
+import { bytesHash, hashValue } from "../lib/hash";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type QueryCtx = GenericQueryCtx<DataModel>;

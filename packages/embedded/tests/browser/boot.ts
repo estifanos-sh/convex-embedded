@@ -19,7 +19,7 @@ import type { EmbeddedRuntimeEvent } from "../../src/events";
 import { OpfsDirectory, registerTursoFiles } from "../../src/browser/opfs";
 import { initRuntime, openStoreInstance, type WorkerState } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 
 import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
 import wasmUrl from "../../dist/wasm/index.wasm?url";

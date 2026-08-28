@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 
 let counter = 0;
 

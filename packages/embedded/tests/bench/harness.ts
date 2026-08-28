@@ -34,7 +34,7 @@ import { loadNativeModule, type NativeModule } from "../../src/node/artifact";
 import { NativeStore } from "../../src/node/native";
 import { encode } from "../../src/runtime/codec";
 import { defineFunctions } from "../../src/runtime/functions";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import {
   defineEmbeddedSchema,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import { withEntropy } from "../../src/entropy";
+import { withEntropy } from "../../src/lib/entropy";
 
 describe("local-capable entropy guard", () => {
   test("shimmed sync entropy stays reproducible and deterministic", async () => {

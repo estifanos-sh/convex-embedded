@@ -17,8 +17,8 @@ import type {
   EmbeddedRuntimeEvent,
   EmbeddedRuntimePhase,
 } from "../events";
-import { EMBEDDED_ERROR_CODES, EmbeddedClientRetiredError, errorMessage } from "../error";
-import { randomId } from "../id/random";
+import { EMBEDDED_ERROR_CODES, EmbeddedClientRetiredError, errorMessage } from "../lib/error";
+import { randomId } from "../lib/random";
 import { createRunner, type Runner } from "../runtime/runner";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import {
@@ -37,7 +37,7 @@ import type {
   RemoteTransportHost,
   StoreSchema,
 } from "../storage/types";
-import { getElapsedTime, getTimerTime } from "../time";
+import { getElapsedTime, getTimerTime } from "../lib/time";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../protocol";
 import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "../retirement";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";

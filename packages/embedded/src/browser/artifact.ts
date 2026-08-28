@@ -17,7 +17,7 @@ import {
 import { OpfsDirectory, opfsImports } from "./opfs";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { CURRENT_WIRE_CONTRACT_ID } from "../protocol";
-import { EmbeddedError } from "../error";
+import { EmbeddedError } from "../lib/error";
 
 type BrowserWorker = {
   addEventListener(type: "message", callback: (event: unknown) => void): void;

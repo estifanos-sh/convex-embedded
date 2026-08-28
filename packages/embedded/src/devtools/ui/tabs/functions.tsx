@@ -7,7 +7,7 @@ import type {
   EmbeddedDevtoolsRunFunctionInput,
   EmbeddedDevtoolsSource,
 } from "../../core/types";
-import { getTimerTime } from "../../../time";
+import { getTimerTime } from "../../../lib/time";
 import { badge, time } from "../dom";
 import { json, parseObject } from "../json";
 import { jsonEditor, type JsonEditor } from "../json/editor";

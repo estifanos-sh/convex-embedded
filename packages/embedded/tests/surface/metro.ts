@@ -117,12 +117,15 @@ describe("embedded Metro adapter", () => {
       );
 
       expect(registry).toContain(
-        `"local/sync/drafts": () => import("${toVirtualSourceId(drafts)}")`,
+        `"local/sync/drafts": () => embeddedLocalModule("local/sync/drafts", () => import("${toVirtualSourceId(
+          drafts,
+        )}"))`,
       );
       expect(registry).toContain(
-        `"local/prefs": () => import("${toVirtualSourceId(path.join(deviceDir, "prefs.ts"))}")`,
+        `"local/prefs": () => embeddedLocalModule("local/prefs", () => import("${toVirtualSourceId(
+          path.join(deviceDir, "prefs.ts"),
+        )}"))`,
       );
-      expect(registry).not.toContain("stampLocal");
 
       const fallback = vi.fn((_context, moduleName: string) => ({ moduleName, source: "default" }));
       const context = { resolveRequest: fallback };

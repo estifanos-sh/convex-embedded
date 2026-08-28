@@ -8,11 +8,11 @@ import { describe, expect, test } from "vite-plus/test";
 import { api } from "../fixture/convex/_generated/api";
 import * as documents from "../../../../convex/documents";
 import schema from "../../../../convex/schema";
-import { hashDocument, hashValue } from "../../src/hash";
+import { hashDocument, hashValue } from "../../src/lib/hash";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { readDevtoolsBridge } from "../../src/devtools/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { fixtureRemoteUrl } from "../testkit/remote";
 import { read as readTime } from "../testkit/time";
 

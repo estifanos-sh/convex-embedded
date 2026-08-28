@@ -1,4 +1,4 @@
-import { getTimerTime } from "../../../src/time.js";
+import { getTimerTime } from "../../../src/lib/time.js";
 import { installBrowserScalePage } from "../../browser/harness/page.js";
 import { summarizeBenchSamples } from "./metal.js";
 import { browserSeedPath } from "./paths.js";

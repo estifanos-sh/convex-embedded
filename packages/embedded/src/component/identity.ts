@@ -1,4 +1,4 @@
-import { hashValue } from "../hash";
+import { hashValue } from "../lib/hash";
 
 export type IdentitySelector = { tokenIdentifier: string } | { identityKey: string };
 

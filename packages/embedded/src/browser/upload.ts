@@ -7,7 +7,7 @@
  */
 import { EmbeddedClient } from "../client";
 import { EMBEDDED_UPLOAD_PATH } from "../upload";
-import { errorMessage } from "../error";
+import { errorMessage } from "../lib/error";
 
 export { EMBEDDED_UPLOAD_PATH };
 

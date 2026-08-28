@@ -1,6 +1,6 @@
 import { convexToJson, type Value } from "convex/values";
 import type { DiagnosticEvent } from "../../events";
-import { getTimerTime } from "../../time";
+import { getTimerTime } from "../../lib/time";
 import { rejectMutationsForRebuild, StoreRecovery, type RecoveryHost } from "../recovery";
 import { assertSameRuntimeIdentity, RuntimeIdentityMismatchError } from "../identity";
 import {

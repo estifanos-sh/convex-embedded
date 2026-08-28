@@ -31,9 +31,9 @@ import type {
   EmbeddedMutationTiming,
   EmbeddedSpanEvent,
 } from "../events";
-import { getElapsedTime, getTimerTime } from "../time";
-import { withEntropy } from "../entropy";
-import { canonicalJson, hashValue, resultCacheKey } from "../hash";
+import { getElapsedTime, getTimerTime } from "../lib/time";
+import { withEntropy } from "../lib/entropy";
+import { canonicalJson, hashValue, resultCacheKey } from "../lib/hash";
 import {
   pointerPart,
   validatorIdReferences,
@@ -41,7 +41,7 @@ import {
   type ValidatorIdReference,
   type ValidatorIdValue,
 } from "../id/path";
-import { EmbeddedUnsupportedError, errorMessage } from "../error";
+import { EmbeddedUnsupportedError, errorMessage } from "../lib/error";
 import { isLocalFunction, stampLocal } from "../local/internal";
 import { normalizeMutationResult } from "../result";
 import { embeddedComponentModules } from "../component/local";

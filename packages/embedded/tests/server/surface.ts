@@ -11,13 +11,13 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 
 import { defineEmbedded } from "../../src/server";
 import { restore as revisionRestore } from "../../src/component/rev";
-import { bytesHash, hashDocument, hashValue } from "../../src/hash";
+import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
 import { pull as componentPull } from "../../src/component/protocol";
 import { retire as componentRetire } from "../../src/component/remote/client";
 import { completeQueryRows } from "../../src/server/query";
 import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";
 import { WIRE_SURFACE } from "../../src/contract/generated";
-import { seedEntropy } from "../../src/entropy";
+import { seedEntropy } from "../../src/lib/entropy";
 import {
   assertIntentField,
   validateCountAdd,

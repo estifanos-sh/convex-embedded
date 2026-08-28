@@ -37,7 +37,7 @@ import {
   type EmbeddedFieldPlacement,
   type EmbeddedValidator,
 } from "./meta";
-import { sha256Text } from "./sha";
+import { sha256Text } from "./lib/sha";
 import type { StoreSchema } from "./storage/types";
 
 const EMBEDDED_TABLE = Symbol.for("convex-embedded:table");

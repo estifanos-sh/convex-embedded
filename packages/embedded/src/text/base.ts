@@ -1,5 +1,5 @@
 /** Corruption-safe text-write helpers used by the text-field convergence loop. */
-import { hashValue } from "../hash";
+import { hashValue } from "../lib/hash";
 
 /**
  * Minimal splice turning `before` into `after`: a code-point prefix/suffix diff reported in the

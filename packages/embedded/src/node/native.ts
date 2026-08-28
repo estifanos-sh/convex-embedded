@@ -1,5 +1,5 @@
 import { StoreAdapter, type StoreBinding } from "../storage/binding";
-import { normalizeStorageError } from "../error";
+import { normalizeStorageError } from "../lib/error";
 
 /**
  * Options for opening the native embedded store adapter.

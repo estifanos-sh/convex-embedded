@@ -50,7 +50,7 @@ import {
 } from "./harness/demo.js";
 import { demoLaneContext } from "../testkit/demo.js";
 import { read as readWallTime } from "../testkit/time.js";
-import { getTimerTime } from "../../src/time.js";
+import { getTimerTime } from "../../src/lib/time.js";
 
 const lane = demoLaneContext();
 const deployment = requireDemoDeployment();

@@ -12,7 +12,7 @@ import {
   type EmbeddedErrorCode,
   EMBEDDED_SETTLEMENT_CODES,
   type EmbeddedSettlementCode,
-} from "../../src/error";
+} from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
 
 const CONTRACT_CODES: EmbeddedErrorCode[] = [

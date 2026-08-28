@@ -10,7 +10,7 @@ import { api } from "../../../../../convex/_generated/api";
 import type { Id } from "../../../../../convex/_generated/dataModel";
 import schema from "../../../../../convex/schema";
 import { readDevtoolsBridge } from "../../../src/devtools/bridge";
-import { getTimerTime } from "../../../src/time.js";
+import { getTimerTime } from "../../../src/lib/time.js";
 import { ConvexEmbeddedClient } from "../../../src/node/client";
 import type { EmbeddedMutationSettlement } from "../../../src/node/client";
 import { sleep } from "./env.js";

@@ -1,4 +1,4 @@
-import { getTimerTime } from "../../../src/time.js";
+import { getTimerTime } from "../../../src/lib/time.js";
 import type {
   BenchStats,
   BrowserStartupBenchOptions,

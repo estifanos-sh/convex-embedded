@@ -16,7 +16,7 @@ import { makeFunctionReference } from "convex/server";
 import type { WasmSource } from "../../src/browser/artifact";
 import { initRuntime } from "../../src/browser/runtime";
 import { StoreRecovery, type RecoveryHost } from "../../src/browser/recovery";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 
 import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
 import wasmUrl from "../../dist/wasm/index.wasm?url";

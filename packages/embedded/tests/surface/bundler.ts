@@ -860,7 +860,9 @@ export default defineComponent("defaultChild");
     });
 
     expect(source).toContain('"admin/users": () => import(');
-    expect(source).toContain('"local/admin/drafts": () => import(');
+    expect(source).toContain(
+      '"local/admin/drafts": () => embeddedLocalModule("local/admin/drafts", () => import(',
+    );
   });
 });
 
@@ -974,13 +976,19 @@ describe("embedded local modules", () => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(localDir, "sync/drafts.ts", localFunctions(2));
 
-      const source = renderEmbeddedBundle(await createFixtureBundle(root, localDir));
+      const bundle = await createFixtureBundle(root, localDir);
+      const source = renderEmbeddedBundle(bundle);
 
       expect(source).toContain(`messages: () => import("${VIRTUAL_SOURCE_MODULE_PREFIX}`);
       expect(source).toContain(
-        `  "local/sync/drafts": () => import(${JSON.stringify(
+        `  "local/sync/drafts": () => embeddedLocalModule("local/sync/drafts", () => import(${JSON.stringify(
           toVirtualSourceId(path.join(localDir, "sync/drafts.ts")),
-        )}),`,
+        )})),`,
+      );
+      // Setup admission compares a candidate against what this registry loads, so the registry has
+      // to name its registrations for the same artifact the application import was named for.
+      expect(source).toContain(
+        `stampLocal(moduleId, ${JSON.stringify(bundle.moduleGraphHash)}, source);`,
       );
     });
   });

@@ -19,7 +19,7 @@ import {
   type RuntimeStorageReader,
   type TableDef,
 } from "../storage/types";
-import { hashDocument, hashValue } from "../hash";
+import { hashDocument, hashValue } from "../lib/hash";
 import type { ReadAuthority } from "./cache";
 import { compare as compareConvex, equals as equalsConvex, freezeNormalizedTree } from "./codec";
 import type { Doc } from "./model";

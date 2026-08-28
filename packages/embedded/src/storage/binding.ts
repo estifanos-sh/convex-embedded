@@ -1,5 +1,5 @@
 import { cloneTree, encode, freezeNormalizedTreeWithEstimate, reviveDoc } from "../runtime/codec";
-import { normalizeStorageError } from "../error";
+import { normalizeStorageError } from "../lib/error";
 import {
   assertNoPendingCommitTs,
   hasPendingCommitTs,

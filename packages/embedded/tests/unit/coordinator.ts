@@ -8,7 +8,7 @@ import {
 } from "../../src/browser/identity";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { EMBEDDED_STORE_EPOCH } from "../../src/abi";
-import { getTimerTime } from "../../src/time";
+import { getTimerTime } from "../../src/lib/time";
 import { EmbeddedClient } from "../../src/client";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/protocol";

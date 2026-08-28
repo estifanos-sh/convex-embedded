@@ -21,7 +21,7 @@ import { chromium } from "playwright";
 import type { Browser, BrowserContext, Page } from "playwright";
 
 import { hostedRemoteUrl } from "../../bench/harness/paths.js";
-import { getTimerTime } from "../../../src/time.js";
+import { getTimerTime } from "../../../src/lib/time.js";
 
 const repoRootUrl = new URL("../../../../../", import.meta.url);
 const demoDistDir = fileURLToPath(new URL("demos/browser/vite/dist/", repoRootUrl));
