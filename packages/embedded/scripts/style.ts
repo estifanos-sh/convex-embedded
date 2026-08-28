@@ -46,6 +46,31 @@ const rawTimeAllowedFiles = new Set([
   "packages/embedded/tests/fixture/convex/time.ts",
   "packages/embedded/tests/testkit/time.ts",
 ]);
+/**
+ * The one module allowed to reach a platform timer; everything else schedules through it.
+ */
+const schedulerSeamFile = "packages/embedded/src/lib/time.ts";
+
+/**
+ * Files that still arm platform timers directly. This is a ratchet, not an exemption list: a file
+ * missing from it fails, and an entry that no longer needs to be here fails too, so the set can
+ * only shrink. Until it is empty a simulated clock cannot drive these paths, which is what keeps
+ * an interleaving test honest rather than merely green.
+ */
+const rawSchedulerFiles = new Set([
+  "packages/embedded/src/browser/client.ts",
+  "packages/embedded/src/browser/coordinator.ts",
+  "packages/embedded/src/browser/coordinator/leader.ts",
+  "packages/embedded/src/browser/opfs.ts",
+  "packages/embedded/src/browser/proxy.ts",
+  "packages/embedded/src/browser/recovery.ts",
+  "packages/embedded/src/browser/runtime.ts",
+  "packages/embedded/src/client.ts",
+  "packages/embedded/src/devtools/core/source.ts",
+  "packages/embedded/src/devtools/sink.ts",
+  "packages/embedded/src/runtime/scheduler.ts",
+]);
+
 const nativePlatformSymbols = new Set(["sync_url"]);
 const lawDocument = resolve(repoDir, "AGENTS.md");
 const lawRegistry = "packages/embedded/tests/testkit/laws.ts";
@@ -104,6 +129,7 @@ for (const crateRoot of ["crates/storage/src", "crates/remote/src", "crates/node
   }
 }
 auditRawTimeCalls();
+auditRawScheduling();
 auditVersionedNames();
 auditDeprecatedTerms();
 auditLaws();
@@ -193,6 +219,31 @@ function auditRawTimeCalls(): void {
         });
       }
     }
+  }
+}
+
+function auditRawScheduling(): void {
+  const pattern = new RegExp(`\\b(?:${"set"}Timeout|${"set"}Interval)\\s*\\(`);
+  const seen = new Set<string>();
+  for (const file of walk(resolve(packageDir, "src"), isAuditedSource)) {
+    if (statSync(file).isDirectory()) continue;
+    const rel = relative(repoDir, file);
+    if (isGeneratedPath(rel) || rel === schedulerSeamFile) continue;
+    if (!pattern.test(readFileSync(file, "utf8"))) continue;
+    seen.add(rel);
+    if (rawSchedulerFiles.has(rel)) continue;
+    violations.push({
+      file: rel,
+      message: "platform timers are banned; defer through getScheduler() so a test can drive time",
+    });
+  }
+  for (const rel of rawSchedulerFiles) {
+    if (seen.has(rel)) continue;
+    violations.push({
+      file: rel,
+      message:
+        "no longer arms a platform timer; drop it from rawSchedulerFiles so the ratchet holds",
+    });
   }
 }
 

@@ -11,6 +11,7 @@
  * @packageDocumentation
  */
 import { isSpliceRangeError, isStaleTextBaseError } from "../crdt/intent";
+import { getScheduler } from "../lib/time";
 import { base, diff } from "./base";
 
 /** Inputs {@link createTextField} needs to persist one text field on the caller's behalf. */
@@ -70,31 +71,33 @@ export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWrite
   let pendingAdopt: string | null = null;
   let errored = false;
   let lastError: Error | undefined;
-  let trailingTimer: ReturnType<typeof setTimeout> | undefined;
-  let maxTimer: ReturnType<typeof setTimeout> | undefined;
+  let cancelTrailing: (() => void) | undefined;
+  let cancelMax: (() => void) | undefined;
   let closed = false;
   const waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
 
   function clearTimers(): void {
-    if (trailingTimer !== undefined) clearTimeout(trailingTimer);
-    if (maxTimer !== undefined) clearTimeout(maxTimer);
-    trailingTimer = undefined;
-    maxTimer = undefined;
+    cancelTrailing?.();
+    cancelMax?.();
+    cancelTrailing = undefined;
+    cancelMax = undefined;
   }
 
   function schedule(): void {
     if (closed) return;
-    if (trailingTimer !== undefined) clearTimeout(trailingTimer);
-    trailingTimer = setTimeout(flush, delayMs);
-    if (maxTimer === undefined) maxTimer = setTimeout(flush, maxLatencyMs);
+    cancelTrailing?.();
+    cancelTrailing = getScheduler().wait(delayMs, flush);
+    // The ceiling is armed once per coalescing window: re-arming it on every keystroke would
+    // let an unbroken typing run defer the write indefinitely.
+    cancelMax ??= getScheduler().wait(maxLatencyMs, flush);
   }
 
   function converged(): boolean {
     return (
       !errored &&
       inFlight === null &&
-      trailingTimer === undefined &&
-      maxTimer === undefined &&
+      cancelTrailing === undefined &&
+      cancelMax === undefined &&
       !flushAfterFlight &&
       baseline === desired
     );
@@ -249,8 +252,8 @@ export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWrite
     get isSettling(): boolean {
       return (
         inFlight !== null ||
-        trailingTimer !== undefined ||
-        maxTimer !== undefined ||
+        cancelTrailing !== undefined ||
+        cancelMax !== undefined ||
         flushAfterFlight
       );
     },
