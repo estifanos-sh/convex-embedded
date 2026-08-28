@@ -12,7 +12,10 @@ export default defineConfig({
   },
   lint: {
     ignorePatterns: [".agents/**", ".claude/**", "**/convex/_generated/**", "vendor/**"],
+    // Repository rules that need the parsed program rather than a text scan; see the plugin.
+    jsPlugins: ["./packages/embedded/lint/embedded.js"],
     options: { typeAware: true, typeCheck: true },
+    rules: { "embedded/no-platform-timer": "error" },
   },
   staged: {
     "*": "vp check --fix",
