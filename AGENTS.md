@@ -319,13 +319,17 @@ exactly three translation seams, and each one is total for the values it carries
   row's retained base carries, and every `v.id` position the function's `returns`
   validator declares. An id with no local twin is the same storage-invariant
   fault an unmapped address is, because a pull ships every row its query read;
-  it raises `EMBEDDED_DESYNC` and the local compute answers instead. A retained
+  the tick reports it as `EMBEDDED_DESYNC` and the local compute answers instead. A retained
   entry itself keeps hosted ids: it is device-independent and outlives any one
   replica's id map, so translation belongs at the read, never in the stored entry. <!-- law:id-seam-reads -->
 - Arguments: a hosted id is admissible at a `v.id` position for either function
   kind, and admission substitutes its local twin when the row is disclosed. A
-  query admits an undisclosed one verbatim and runs foreign; a mutation is
-  refused at admission, so it never runs against a row it cannot read. <!-- law:id-seam-arguments -->
+  query admits an undisclosed one verbatim and runs foreign, unless its `returns`
+  validator declares a `v.id`: an undisclosed id cannot be translated at the read
+  seam and publishing it back is the widening `law:id-no-widening` forbids, so the
+  query is refused at admission rather than after it has run. A mutation is
+  refused at admission whatever it returns, so it never runs against a row it
+  cannot read. <!-- law:id-seam-arguments -->
 - Mutation results: the `returns` validator names the id positions a replay
   compares, so a result's ids cross as hosted and come back as local. <!-- law:id-seam-results -->
 

@@ -576,15 +576,13 @@ describe("the read seam", () => {
     expect(updates.length + errors.length).toBe(1);
   });
 
-  // The read seam's storage-invariant fault is grounded in "a pull ships every row its query read".
-  // An undisclosed hosted id the argument seam admits verbatim was never shipped by a pull, so no
-  // page commit can mint its twin, and the two seams have to agree about the same subscription.
-  // `test.fails` because they do not: the argument seam admits the id verbatim as
-  // `law:id-seam-arguments` requires, and the `returns` validator then refuses the value that seam
-  // just admitted — `return value.echoed must be an id for table messages` — so the application is
-  // answered with an error and no value. The wait is bounded and cannot throw, and the sibling
-  // above holds that an evaluation arrives at all, so the assertion is the only failure here.
-  test.fails("law:id-seam-reads — a query the argument seam admitted verbatim still answers the application", async () => {
+  // `law:id-seam-arguments` requires a query whose `returns` declares a `v.id` to be refused at
+  // admission when the argument is an undisclosed hosted id, because the read seam cannot translate
+  // one and publishing it back is the widening `law:id-no-widening` forbids. `test.fails` because
+  // the refusal lands after the handler has already run, as a `returns` rejection naming the value
+  // the argument seam just admitted. The wait is bounded and cannot throw, and the sibling above
+  // holds that an evaluation arrives at all, so the assertion is the only failure here.
+  test.fails("law:id-seam-arguments — an undisclosed hosted id at a v.id argument is refused before the query runs", async () => {
     const store = new SeamStore();
     const r = runner(store);
     const updates: unknown[] = [];
@@ -599,7 +597,7 @@ describe("the read seam", () => {
     while (updates.length === 0 && errors.length === 0 && getTimerTime() - started < 1_000)
       await new Promise((resolve) => setTimeout(resolve, 5));
     off();
-    expect(updates).toHaveLength(1);
+    expect(errors.length === 1 && !String(errors[0]).includes("return value")).toBe(true);
   });
 });
 
