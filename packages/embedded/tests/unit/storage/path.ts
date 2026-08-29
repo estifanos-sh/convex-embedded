@@ -1,10 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import {
-  compileStorageIdPaths,
-  diffStorageIds,
-  readStorageIds,
-} from "../../../src/storage/id/path";
+import { compileStorageIdPaths, diffStorageIds, readStorageIds } from "../../../src/storage/id";
 
 describe("storage-id-path id extraction", () => {
   test("reads a single field ref", () => {

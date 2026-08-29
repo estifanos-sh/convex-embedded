@@ -1,8 +1,8 @@
 import type { ValidatorJSON } from "convex/values";
 
-import { validateJson } from "./runtime/validate";
-import { errorMessage, normalizeStorageError } from "./lib/error";
-import type { RuntimeStorage, StoreSchema, StoredDoc, TableDef } from "./storage/types";
+import { validateJson } from "../runtime/validate";
+import { errorMessage, normalizeStorageError } from "../lib/error";
+import type { RuntimeStorage, StoreSchema, StoredDoc, TableDef } from "./types";
 
 interface MigrationBinding {
   migrationBegin(schema: StoreSchema): Promise<string> | string;

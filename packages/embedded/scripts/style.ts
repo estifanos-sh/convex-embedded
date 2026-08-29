@@ -158,23 +158,12 @@ function auditRustPublicSymbols(file: string): void {
 }
 
 function auditRawTimeCalls(): void {
+  // TypeScript is covered by the `embedded/no-raw-time` oxlint rule, which sees member expressions
+  // instead of guessing at text. Rust has no such linter here, so its one banned form stays.
   const banned = [
-    { name: `${"Date"}.now`, pattern: new RegExp(`\\b${"Date"}\\.now\\s*\\(`) },
-    {
-      name: `${"performance"}.timeOrigin`,
-      pattern: new RegExp(`\\b${"performance"}\\.timeOrigin\\b`),
-    },
     { name: `${"SystemTime"}::now`, pattern: new RegExp(`\\b${"SystemTime"}::now\\s*\\(`) },
   ];
   const roots = [
-    resolve(packageDir, "src"),
-    resolve(packageDir, "tests"),
-    resolve(packageDir, "scripts"),
-    resolve(packageDir, "vite.config.ts"),
-    resolve(repoDir, "convex"),
-    resolve(repoDir, "demos/browser/vite/src"),
-    resolve(repoDir, "demos/browser/vite/vite.config.ts"),
-    resolve(repoDir, "vite.config.ts"),
     resolve(repoDir, "crates/storage/src"),
     resolve(repoDir, "crates/remote/src"),
     resolve(repoDir, "crates/node/src"),
@@ -189,7 +178,7 @@ function auditRawTimeCalls(): void {
         if (!rule.pattern.test(source)) continue;
         violations.push({
           file: rel,
-          message: `direct ${rule.name} reads are banned; absolute time is the storage HLC, elapsed time is getTimerTime()`,
+          message: `direct ${rule.name} reads are banned; absolute time is the storage HLC`,
         });
       }
     }

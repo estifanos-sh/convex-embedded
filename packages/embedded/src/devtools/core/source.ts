@@ -1,5 +1,5 @@
-import type { EmbeddedClient } from "../../client";
-import type { DiagnosticEvent } from "../../events";
+import type { EmbeddedClient } from "../../runtime/client";
+import type { DiagnosticEvent } from "../../runtime/events";
 import { readDevtoolsBridge, type DevtoolsBridge } from "../bridge";
 import type {
   RunnerDevtoolsRequest,

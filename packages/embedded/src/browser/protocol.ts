@@ -3,7 +3,7 @@ import { ConvexError } from "convex/values";
 import { decodeError, encodeError } from "../runtime/codec";
 import { EmbeddedError, isEmbeddedError, type EmbeddedErrorCode } from "../lib/error";
 import type { RunnerDevtoolsRequest, RunMutationTiming } from "../runtime/runner";
-import type { DiagnosticEvent } from "../events";
+import type { DiagnosticEvent } from "../runtime/events";
 import type { RemoteMutationSettlement } from "../storage/types";
 
 /**

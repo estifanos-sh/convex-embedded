@@ -6,8 +6,8 @@
  *
  * @internal
  */
-import type { EmbeddedClient } from "../client";
-import type { DiagnosticEventListener } from "../events";
+import type { EmbeddedClient } from "../runtime/client";
+import type { DiagnosticEventListener } from "../runtime/events";
 import { readDevtoolsBridge } from "./bridge";
 
 /** Subscribe to diagnostics from a test-owned browser harness. @internal */

@@ -5,8 +5,8 @@
  *
  * @packageDocumentation
  */
-import { EmbeddedClient } from "../client";
-import { EMBEDDED_UPLOAD_PATH } from "../upload";
+import { EmbeddedClient } from "../runtime/client";
+import { EMBEDDED_UPLOAD_PATH } from "../runtime/upload";
 import { errorMessage } from "../lib/error";
 
 export { EMBEDDED_UPLOAD_PATH };

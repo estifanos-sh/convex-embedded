@@ -1,6 +1,6 @@
 import type { UserIdentity } from "convex/server";
 
-import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "../events";
+import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "../runtime/events";
 import type { FunctionReference } from "../runtime/functions";
 import type {
   Runner,

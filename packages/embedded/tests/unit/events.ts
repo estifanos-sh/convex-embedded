@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import type { DiagnosticEvent } from "../../src/events";
+import type { DiagnosticEvent } from "../../src/runtime/events";
 
 describe("internal diagnostic events", () => {
   test("retain rich data only for private consumers", () => {

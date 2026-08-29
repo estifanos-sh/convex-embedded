@@ -14,7 +14,7 @@ import {
   type LocalSetupAction,
   type ConvexModules,
   type EmbeddedAuthState,
-} from "../client";
+} from "../runtime/client";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import type { ConvexEmbeddedSchema } from "../schema/define";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
@@ -47,7 +47,7 @@ export type {
   EmbeddedReplicationConnectionState,
   EmbeddedRetainedRevision,
   Watch,
-} from "../client";
+} from "../runtime/client";
 export type { ConvexEmbeddedSchema } from "../schema/define";
 
 /**

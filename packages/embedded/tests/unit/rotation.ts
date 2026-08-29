@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
-import { startRemoteLoop } from "../../src/client";
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
+import { startRemoteLoop } from "../../src/runtime/client";
+import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
 

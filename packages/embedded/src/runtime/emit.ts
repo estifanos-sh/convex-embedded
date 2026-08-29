@@ -3,7 +3,7 @@ import type {
   EmbeddedDataEvent,
   EmbeddedSchedulerEvent,
   EmbeddedStorageEvent,
-} from "../events";
+} from "./events";
 import type {
   CommitResult,
   FileMetadata,

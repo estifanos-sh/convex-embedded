@@ -3,8 +3,8 @@ import { ConvexError } from "convex/values";
 import { LoroDoc } from "loro-crdt";
 import { describe, expect, test } from "vitest";
 
-import type { EmbeddedClient, EmbeddedMutationSettlement, Watch } from "../../src/client";
-import { loroField, openLoroDocument, type LoroFieldCapability } from "../../src/loro";
+import type { EmbeddedClient, EmbeddedMutationSettlement, Watch } from "../../src/runtime/client";
+import { loroField, openLoroDocument, type LoroFieldCapability } from "../../src/crdt/loro";
 
 const capabilityRef = makeFunctionReference<
   "query",

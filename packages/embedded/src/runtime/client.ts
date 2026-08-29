@@ -21,7 +21,7 @@ import type {
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher, type QueryJournal } from "convex/browser";
 import type { LoroDoc } from "loro-crdt";
-import { freezeNormalizedTree, normalizeObject } from "./runtime/codec";
+import { freezeNormalizedTree, normalizeObject } from "./codec";
 import {
   createRunner,
   LOCAL_UNCONFIGURED_ERROR,
@@ -33,18 +33,18 @@ import {
   type RuntimeFunctionManifest,
   type RunMutationTiming,
   type StopOnUpdate,
-} from "./runtime/runner";
+} from "./runner";
 import type {
   LocalFunctionArgs,
   LocalFunctionReturns,
   LocalAction,
   LocalMutation,
   LocalQuery,
-} from "./local";
-import { isLocalFunction, localGraphHash, localReferenceName } from "./local/internal";
+} from "../local";
+import { isLocalFunction, localGraphHash, localReferenceName } from "../local/internal";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
-import { toRuntimeStoreSchema, type ConvexEmbeddedSchema } from "./schema/define";
-import { openCandidate } from "./candidate";
+import { toRuntimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
+import { openCandidate } from "../storage/candidate";
 import type {
   RemoteStartOptions,
   RemoteMutationSettlement,
@@ -52,8 +52,8 @@ import type {
   RemoteTick,
   StorageBackend,
   StoreSchema,
-} from "./storage/types";
-import { getElapsedTime, getTimerTime } from "./lib/time";
+} from "../storage/types";
+import { getElapsedTime, getTimerTime } from "../lib/time";
 import {
   EmbeddedClientRetiredError,
   EmbeddedClosedError,
@@ -64,10 +64,10 @@ import {
   EmbeddedHostedWriteIndeterminateError,
   EmbeddedOfflineError,
   errorMessage,
-} from "./lib/error";
-import { randomId } from "./lib/random";
+} from "../lib/error";
+import { randomId } from "../lib/random";
 import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "./retirement";
-import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "./contract/wire";
+import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type {
   DiagnosticEvent,
   EmbeddedOperationEvent,
@@ -82,16 +82,16 @@ import {
   type DevtoolsOperation,
   type DevtoolsRunFunctionInput,
   type DevtoolsUpload,
-} from "./devtools/bridge";
-import { openLoroDocument, type LoroDocumentHandle, type LoroDocumentOptions } from "./loro";
+} from "../devtools/bridge";
+import { openLoroDocument, type LoroDocumentHandle, type LoroDocumentOptions } from "../crdt/loro";
 
-export type { ConvexEmbeddedSchema } from "./schema/define";
+export type { ConvexEmbeddedSchema } from "../schema/define";
 export type {
   LoroDocumentHandle,
   LoroDocumentOptions,
   LoroDocumentStatus,
   LoroFieldCapability,
-} from "./loro";
+} from "../crdt/loro";
 export type { AuthTokenFetcher } from "convex/browser";
 
 /**

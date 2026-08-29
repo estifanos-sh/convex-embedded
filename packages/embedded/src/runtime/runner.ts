@@ -30,7 +30,7 @@ import type {
   EmbeddedRemoteEvent,
   EmbeddedMutationTiming,
   EmbeddedSpanEvent,
-} from "../events";
+} from "./events";
 import { getElapsedTime, getTimerTime } from "../lib/time";
 import { withEntropy } from "../lib/entropy";
 import { canonicalJson, hashValue, resultCacheKey } from "../lib/hash";
@@ -101,7 +101,7 @@ import {
   type StorageReaderService,
   type StorageWriterService,
   type UploadUrl,
-} from "./storage/service";
+} from "./file";
 import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 

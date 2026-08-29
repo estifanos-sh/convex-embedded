@@ -15,7 +15,10 @@ export default defineConfig({
     // Repository rules that need the parsed program rather than a text scan; see the plugin.
     jsPlugins: ["./packages/embedded/lint/embedded.js"],
     options: { typeAware: true, typeCheck: true },
-    rules: { "embedded/no-platform-timer": "error" },
+    rules: {
+      "embedded/no-platform-timer": "error",
+      "embedded/no-raw-time": "error",
+    },
   },
   staged: {
     "*": "vp check --fix",

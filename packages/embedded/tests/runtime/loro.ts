@@ -15,8 +15,8 @@ import { Schema } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 import { describe, expect, test } from "vitest";
 
-import type { EmbeddedClient } from "../../src/client";
-import { loroField, type LoroDocumentStatus, type LoroFieldCapability } from "../../src/loro";
+import type { EmbeddedClient } from "../../src/runtime/client";
+import { loroField, type LoroDocumentStatus, type LoroFieldCapability } from "../../src/crdt/loro";
 import { createConvexEmbeddedClientForTest } from "../../src/node/client";
 import { defineFunctions } from "../../src/runtime/functions";
 import {

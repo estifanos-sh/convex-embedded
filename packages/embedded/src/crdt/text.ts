@@ -10,9 +10,9 @@
  *
  * @packageDocumentation
  */
-import { isSpliceRangeError, isStaleTextBaseError } from "../crdt/intent";
+import { isSpliceRangeError, isStaleTextBaseError } from "./intent";
 import { getScheduler } from "../lib/time";
-import { base, diff } from "./base";
+import { base, diff } from "./diff";
 
 /** Inputs {@link createTextField} needs to persist one text field on the caller's behalf. */
 export interface TextFieldOptions<R> {

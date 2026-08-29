@@ -2,7 +2,7 @@ import type { UserIdentity } from "convex/server";
 import { makeFunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
 
-import { createEmbeddedAuthState, EmbeddedClient } from "../../src/client";
+import { createEmbeddedAuthState, EmbeddedClient } from "../../src/runtime/client";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,

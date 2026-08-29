@@ -6,8 +6,8 @@
  * @packageDocumentation
  */
 import { readDevtoolsBridge } from "./bridge";
-import type { EmbeddedClient } from "../client";
-import type { DiagnosticEvent } from "../events";
+import type { EmbeddedClient } from "../runtime/client";
+import type { DiagnosticEvent } from "../runtime/events";
 
 /** Dev-server path that collects forwarded diagnostic events. @public */
 export const EMBEDDED_DEVTOOLS_SINK_PATH = "/__embedded/devtools";

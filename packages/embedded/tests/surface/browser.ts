@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { ConvexEmbeddedClient } from "../../src/browser/client";
-import { EmbeddedClient } from "../../src/client";
+import { EmbeddedClient } from "../../src/runtime/client";
 
 describe("v5 browser surface", () => {
   test("exports the platform client without legacy write surfaces", () => {

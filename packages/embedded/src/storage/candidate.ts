@@ -1,7 +1,7 @@
 import type { StoreSetupCandidate } from "./migrations";
-import type { RunnerMode } from "./runtime/mode";
-import type { StorageBackend, StoreSchema } from "./storage/types";
-import { setupWorkspaceSchema } from "./storage/workspace";
+import type { RunnerMode } from "../runtime/mode";
+import type { StorageBackend, StoreSchema } from "./types";
+import { setupWorkspaceSchema } from "./workspace";
 
 /** Private candidate controls implemented by every production storage adapter. */
 export interface CandidateSurface {

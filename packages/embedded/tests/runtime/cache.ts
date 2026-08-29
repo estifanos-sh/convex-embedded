@@ -4,7 +4,7 @@ import type { Value } from "convex/values";
 import { compareValues } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
+import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import { isEmbeddedError } from "../../src/lib/error";
 import type {
   CountSpec,
@@ -21,7 +21,7 @@ import type {
   WriteBatch,
 } from "../../src/storage/types";
 import { defineFunctions } from "../../src/runtime/functions";
-import { consumeRemoteTick } from "../../src/rev";
+import { consumeRemoteTick } from "../../src/runtime/rev";
 import { createReader, toSchema } from "../../src/runtime/database";
 import type { ReadAuthority } from "../../src/runtime/cache";
 import type { ReadTracker } from "../../src/runtime/query";

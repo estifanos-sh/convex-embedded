@@ -1,4 +1,4 @@
-import baseline from "../../../config/epoch.json" with { type: "json" };
+import baseline from "../../../../config/epoch.json" with { type: "json" };
 
 /**
  * The only durable-layout admission baseline. It is intentionally separate from computed wire,

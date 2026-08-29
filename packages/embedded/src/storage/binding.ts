@@ -10,8 +10,8 @@ import {
   finalizeStoreSetup,
   prepareStoreSetup,
   validateStoreSetup,
-} from "../migrations";
-import { remoteTickTables } from "../rev";
+} from "./migrations";
+import { remoteTickTables } from "../runtime/rev";
 import { isPendingCommitTsColumn } from "./types";
 import type {
   BlobSurface,
