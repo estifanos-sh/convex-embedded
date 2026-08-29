@@ -62,7 +62,7 @@ import {
   type BodyHandle,
   type CommitWindow,
 } from "./lib/body";
-import { client, subscribeBrowserDebug } from "./lib/client";
+import { client } from "./lib/client";
 import { readQuery, type QueryState } from "./lib/query";
 
 const createDocumentMutation = api.documents.write;
@@ -870,7 +870,6 @@ export function App(): ReactElement {
 
   return (
     <div className="demoShell">
-      <DebugOverlay connection={connection} />
       <main className="demoMain">
         <div className="documentsLayout" data-mobile-pane={mobilePane}>
           <aside className="panel documentsSidebar">
@@ -1335,56 +1334,6 @@ function useConnectionState(): EmbeddedConnectionState {
   const [state, setState] = useState<EmbeddedConnectionState>(() => client.connectionState());
   useEffect(() => client.subscribeToConnectionState(setState), []);
   return state;
-}
-
-const debugEnabled =
-  typeof window !== "undefined" && new URLSearchParams(window.location.search).has("debug");
-
-function DebugOverlay(props: { connection: EmbeddedConnectionState }): ReactElement | null {
-  const [lines, setLines] = useState<string[]>(() =>
-    (globalThis.__CONVEX_EMBEDDED_DEBUG_EVENTS__ ?? []).slice(-20).map(debugLine),
-  );
-  useEffect(() => {
-    if (!debugEnabled) return;
-    const unsubscribeBrowser = subscribeBrowserDebug((event) => {
-      setLines((prior) => [...prior.slice(-19), debugLine(event)]);
-    });
-    return unsubscribeBrowser;
-  }, []);
-  if (!debugEnabled) return null;
-  const { connection } = props;
-  return (
-    <div
-      style={{
-        position: "fixed",
-        bottom: 0,
-        left: 0,
-        right: 0,
-        zIndex: 9999,
-        maxHeight: "45vh",
-        overflowY: "auto",
-        background: "rgba(0,0,0,0.88)",
-        color: "#7fdc7f",
-        font: "10px/1.35 monospace",
-        padding: "6px 8px",
-        whiteSpace: "pre-wrap",
-        wordBreak: "break-all",
-      }}
-    >
-      <div style={{ color: "#fff" }}>
-        {`local=${connection.local.status} remote=${connection.replication.status} localError=${connection.local.status === "failed" ? connection.local.error.message : "-"} remoteError=${connection.replication.status === "error" || connection.replication.status === "blocked" ? connection.replication.error.message : "-"} ua=${navigator.userAgent.slice(0, 80)}`}
-      </div>
-      {lines.map((line, index) => (
-        <div key={index}>{line}</div>
-      ))}
-    </div>
-  );
-}
-
-function debugLine(event: { detail?: unknown; phase: string; source: string }): string {
-  const stamp = new Date().toISOString().slice(11, 23);
-  const detail = event.detail === undefined ? "" : ` ${JSON.stringify(event.detail).slice(0, 180)}`;
-  return `${stamp} [${event.source}] ${event.phase}${detail}`;
 }
 
 function UploadStatus(props: {
