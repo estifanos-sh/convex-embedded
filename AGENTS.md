@@ -278,7 +278,10 @@ records. <!-- law:envelope-expiry -->
 
 - Public facades take `ctx` followed by one object argument. Component functions
   define one flat argument object. Do not add positional domain arguments or
-  `input` / `opts` envelopes. <!-- law:facade-arguments -->
+  `input` / `opts` envelopes. A function whose argument is a discriminated union
+  is the one exception, because a Convex `args` record spells argument names as
+  its keys and so cannot carry a top-level union; that union takes the name
+  `request` and no other. <!-- law:facade-arguments -->
 - Use `id` for a primary entity identity, `ids` for batch identity, and
   `<entity>Id` for a foreign identity. Revision operations whose authorization
   and idempotency require the document identity use the complete

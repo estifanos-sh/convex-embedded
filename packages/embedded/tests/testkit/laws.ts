@@ -284,34 +284,35 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing counts a public facade's parameters or refuses an `input` / `opts` envelope; both are the shape a static check could hold.",
+      "`tests/surface/shape.ts` reads the published declarations and holds that every component function's argument list is one object. The discriminated-union carve-out is refused: `protocol.commit` and the `pull` / `push` endpoints each name their union `request`, and a fourth spelling would fail. One violation is pinned rather than refused: the five CRDT field writers on the public mutation ctx take positional `(table, id, field, ...)`. Nothing checks a facade of the `(ctx, args)` form, of which the published surface has none today, and the `input` / `opts` spellings are unrefused because no argument uses them.",
   },
   {
     id: "id-argument-names",
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing checks that a revision operation takes the whole `{ table, rowId, revId }` tuple or that a destructive CRDT transition carries an expected epoch; the epoch requirement is honoured today only because `crdt.remove` happens to declare it.",
+      "`tests/surface/shape.ts` holds that `rev.get`, `rev.remove`, and `rev.restore` take the whole `{ table, rowId, revId }` tuple, that the component CRDT field operations take `{ table, rowId, field }`, and that `crdt.remove` declares `expectedEpoch`. One violation is pinned rather than refused: the `ctx.db` CRDT field writers name the row identity `id`. Nothing checks `id` / `ids` / `<entity>Id` on the client surface, and the storage and protocol namespaces `law:storage-nouns` keeps out of the entity vocabulary are deliberately outside the check.",
   },
   {
     id: "list-filters",
     class: "unchecked",
     checks: [],
-    reason: "Nothing inspects a `list` argument validator for `where`, `orderBy`, and `order`.",
+    reason:
+      "`tests/surface/shape.ts` holds that every `list` in the public `crdt` and `rev` namespaces declares exactly `paginationOpts` and an optional `where`, and that no argument anywhere in the component surface spells an ordering `sort`, `sortBy`, `sortOrder`, `direction`, `ascending`, `descending`, `asc`, or `desc`. Nothing yet declares `orderBy`, so the positive half of the sorting rule is unexercised, and a `list` reached other than through the component surface is uninspected.",
   },
   {
     id: "pagination-shape",
     class: "unchecked",
     checks: [],
     reason:
-      "The shape is repeated by hand in each paginating validator; nothing compares those declarations against one another or against this law.",
+      "`tests/surface/shape.ts` compares every paginating component declaration against the law: the five reads that declare `paginationOpts` return exactly `{ page, isDone, continueCursor }`. Two violations are pinned rather than refused: `protocol.causalRead` and `protocol.checkpointRead` resume from a bare `cursor` and return `continueCursor` and `isDone` beside `effects`, `chunks`, and `checkpoint`. A batched removal returning `{ deleted, isDone }` is read as outside the law, because a delete has no page to return; that reading is unchecked.",
   },
   {
     id: "get-list-shape",
     class: "unchecked",
     checks: [],
     reason:
-      "Vague as written: `a naturally bounded list` names no bound, so no check can decide whether a given `list` was entitled to return an array. Sharpen the prose before writing a check.",
+      "`tests/surface/shape.ts` holds the two crisp halves: every `get` in the public `crdt` and `rev` namespaces returns the entity or `null`, and every `list` there paginates. `a naturally bounded list` still names no bound, so no check can decide whether a given `list` was entitled to return an array instead; none does today, so the clause is never reached. Sharpen the prose before a check can cover it.",
   },
   {
     id: "maintenance-composability",
@@ -397,14 +398,14 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "The two unions are declared in `src/client.ts` and nothing pins their members, so a status can be added to either lifecycle without a failure. A third closed code set already drifted this way: `EmbeddedConnectionErrorCode` carries `EMBEDDED_REPLICATION` and `EMBEDDED_RUNTIME`, which are in neither `EMBEDDED_ERROR_CODES` nor this document.",
+      "`tests/runtime/connect.ts` restates both member lists from the law and keys an exhaustive `Record` off each declared union, so a status added to or removed from either lifecycle fails to typecheck and a drifting restatement fails the lane; it also sweeps every `EmbeddedRemoteStatus` through the connection mapper and holds that none is published outside the replication union, and that a replication transition leaves `local` untouched. The membership half is enforced by the compiler rather than by the lane, so a status added to a union and to the restated list in one change still passes, and the `local` lifecycle is exercised only at `idle`, `failed`, and `closed`. A third closed code set already drifted this way: `EmbeddedConnectionErrorCode` carries `EMBEDDED_REPLICATION` and `EMBEDDED_RUNTIME`, which are in neither `EMBEDDED_ERROR_CODES` nor this document.",
   },
   {
     id: "blocked-vs-error",
     class: "unchecked",
     checks: [],
     reason:
-      "One instance is pinned — `a desync pull diagnostic surfaces its own code as a replication error, not blocked` — but the law itself is unrefused: nothing prevents another local fault from being reported as `error` or another replication fault as `blocked`. The prose is also unsettled for the case that matters most, a local runtime that dies after replication came online.",
+      "Two instances are pinned — `a desync pull diagnostic surfaces its own code as a replication error, not blocked`, and the deferred platform path in `tests/runtime/connect.ts`, where a store whose owner lease cannot be taken with a deployment configured reports `local: failed` and `replication: blocked` under one `EMBEDDED_STORAGE` code and is never reported as `error`, while a transport fault with a usable runtime reports `error`. The law itself is still unrefused: nothing prevents another local fault from being reported as `error` or another replication fault as `blocked`, and the prebuilt-runtime path is a live counterexample carried as a `test.fails` — a rejected runner acquisition with a configured remote leaves `replication` at `starting` for a runtime that will never open. The prose is also unsettled for the case that matters most, a local runtime that dies after replication came online.",
   },
   {
     id: "devtools-tabs",
@@ -433,14 +434,14 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing enumerates the closed code sets or refuses a new one. `EmbeddedConnectionErrorCode` (`src/client.ts`) is a third such set that no law names, and two of its members are absent from `EMBEDDED_ERROR_CODES`.",
+      "Nothing enumerates the closed code sets or refuses a new one. `EmbeddedConnectionErrorCode` (`src/client.ts`) is a third such set that no law names, and two of its members are absent from `EMBEDDED_ERROR_CODES`. Two violations are now documented as `test.fails` pins in `tests/runtime/connect.ts` and refused by nothing: a replication fault reaches the application under `EMBEDDED_REPLICATION`, a disposition in no registry; and two distinct hosted refusals settling under `EMBEDDED_REJECTED` arrive as one indistinguishable value, because the public settlement union has no `cause` member and drops the one the durable settlement vector carries.",
   },
   {
     id: "cause-shape",
     class: "unchecked",
     checks: [],
     reason:
-      "The bounded half is enforced in production by `CAUSE_MESSAGE_MAX` and `truncate_cause_message`, and the settlement wire shape stays closed to `code`. The naming half — never `reason`, `detail`, `error`, or `info` — is unrefused, and nothing checks that a `cause` is never persisted.",
+      "The bounded half is enforced in production by `CAUSE_MESSAGE_MAX` and `truncate_cause_message`, and the settlement wire shape stays closed to `code`. `tests/runtime/connect.ts` covers the one cause the public surface reports today, the Loro handle's `rebind`: the status carries exactly `state`, `cause`, and `discarded`, the cause carries nothing beyond an optional `code` and a `message`, the `code` is absent for a `ConvexError` that carried none, and a 2138-character refusal reaches a status listener at exactly 512. The `code`-present branch is untested, the naming half is only checked where a cause is actually reported rather than refused wherever one could be named `reason`, `detail`, `error`, or `info`, nothing checks that a `cause` is never persisted, and the settlement channel reports no cause at all to compare against (see `law:error-code-closed`).",
   },
   {
     id: "lane-error",
