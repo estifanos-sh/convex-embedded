@@ -22,9 +22,9 @@
     "packages/embedded/src/node.ts",
     "packages/embedded/src/tables.ts",
     "packages/embedded/src/server/define.ts",
-    "packages/embedded/src/unplugin.ts",
-    "packages/embedded/src/values.ts",
-    "packages/embedded/src/vite.ts",
+    "packages/embedded/src/bundler/unplugin.ts",
+    "packages/embedded/src/schema/values.ts",
+    "packages/embedded/src/bundler/vite.ts",
     "packages/embedded/tests/unit/**/*.ts",
     "packages/embedded/tests/storage/**/*.ts",
     "packages/embedded/tests/runtime/**/*.ts",
@@ -98,7 +98,7 @@
         "patterns": [
           "packages/embedded/src/schema/**",
           "packages/embedded/src/schema.ts",
-          "packages/embedded/src/values.ts"
+          "packages/embedded/src/schema/values.ts"
         ]
       },
       {
@@ -146,9 +146,9 @@
         "patterns": [
           "packages/embedded/src/bundler/**",
           "packages/embedded/src/bundler.ts",
-          "packages/embedded/src/vite.ts",
-          "packages/embedded/src/metro.ts",
-          "packages/embedded/src/unplugin.ts"
+          "packages/embedded/src/bundler/vite.ts",
+          "packages/embedded/src/bundler/metro.ts",
+          "packages/embedded/src/bundler/unplugin.ts"
         ]
       },
       {

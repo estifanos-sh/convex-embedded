@@ -24,7 +24,7 @@ import {
   validateSetField,
   validateTextSplice,
 } from "../../src/crdt/intent";
-import { e } from "../../src/values";
+import { e } from "../../src/schema/values";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 
 const schema = defineEmbeddedSchema({

@@ -15,7 +15,7 @@ import {
   defineEmbeddedSchema,
   replicatedTable,
 } from "../../src/schema/define";
-import { convexEmbeddedUnplugin } from "../../src/unplugin";
+import { convexEmbeddedUnplugin } from "../../src/bundler/unplugin";
 import {
   fromVirtualSourceId,
   renderEmbeddedBundle,
@@ -24,7 +24,7 @@ import {
   VIRTUAL_MODULE_ID,
   VIRTUAL_SOURCE_MODULE_PREFIX,
 } from "../../src/bundler/virtual";
-import { convexEmbedded } from "../../src/vite";
+import { convexEmbedded } from "../../src/bundler/vite";
 
 const convexServerPath = fileURLToPath(import.meta.resolve("convex/server"));
 const convexValuesPath = fileURLToPath(import.meta.resolve("convex/values"));

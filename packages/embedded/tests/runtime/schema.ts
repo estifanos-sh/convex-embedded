@@ -9,7 +9,7 @@ import {
   toRuntimeStoreSchema,
   toStoreSchema,
 } from "../../src/schema/define";
-import { e } from "../../src/values";
+import { e } from "../../src/schema/values";
 
 describe("Convex schema storage conversion", () => {
   test("preserves Convex index fields while aliasing storage columns", () => {

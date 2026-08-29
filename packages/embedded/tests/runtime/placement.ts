@@ -18,7 +18,7 @@ import {
 } from "../../src/schema/define";
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
-import { e } from "../../src/values";
+import { e } from "../../src/schema/values";
 import { nativeModule } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 

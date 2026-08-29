@@ -4,4 +4,4 @@
  * @packageDocumentation
  */
 export { defineEmbedded, type DefineEmbeddedOptions, type DefinedEmbedded } from "./server/define";
-export { loroField } from "./crdt/capability";
+export { loroField, type LoroFieldCapability } from "./crdt/capability";

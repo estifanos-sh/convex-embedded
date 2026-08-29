@@ -1,7 +1,7 @@
 import { playwright } from "vite-plus/test/browser/providers/playwright";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
-import { convexEmbedded } from "../src/vite.js";
+import { convexEmbedded } from "../src/bundler/vite.js";
 import {
   browserConvexDir,
   browserDistPath,
