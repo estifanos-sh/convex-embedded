@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -69,6 +69,18 @@ const oversizeAllowance = new Map([
 /** Above this, a module owes an entry in {@link oversizeAllowance}. */
 const oversizeThreshold = 1500;
 
+/**
+ * Export keys owned by the mounted Convex component rather than by the package's own source tree.
+ *
+ * Convex consumes these at fixed paths, so they are deliberately not root modules.
+ */
+const componentOwnedExports = new Set([
+  "./convex.config",
+  "./convex.config.js",
+  "./_generated/component.js",
+  "./package.json",
+]);
+
 const nativePlatformSymbols = new Set(["sync_url"]);
 const lawDocument = resolve(repoDir, "AGENTS.md");
 const lawRegistry = "packages/embedded/tests/testkit/laws.ts";
@@ -128,6 +140,9 @@ for (const crateRoot of ["crates/storage/src", "crates/remote/src", "crates/node
 }
 auditRawTimeCalls();
 auditOversize();
+auditEntrypointBijection();
+auditNoIndex();
+auditFacePair();
 auditVersionedNames();
 auditDeprecatedTerms();
 auditLaws();
@@ -245,6 +260,94 @@ function auditOversize(): void {
     if (seen.has(rel)) continue;
     violations.push({ file: rel, message: "no longer exists; drop it from oversizeAllowance" });
   }
+}
+
+/**
+ * A `.ts` file at the root of `src/` is a published entrypoint and nothing else, and every
+ * published entrypoint has one.
+ *
+ * @remarks
+ * Without the bijection, `ls src/*.ts` stops being a complete listing of the package's public API,
+ * and a file can sit at the root looking like a face while being implementation — which is how
+ * `src/schema.ts` came to be 1,176 lines of internals while `src/tables.ts` was the real
+ * `./schema` entrypoint, a trap nothing in the tree revealed.
+ */
+function auditEntrypointBijection(): void {
+  const manifest = JSON.parse(readFileSync(resolve(packageDir, "package.json"), "utf8")) as {
+    exports: Record<string, unknown>;
+  };
+  const declared = new Set<string>();
+  for (const key of Object.keys(manifest.exports)) {
+    if (componentOwnedExports.has(key)) continue;
+    const stem = key.replace(/^\.\//, "");
+    declared.add(stem);
+    if (!existsSync(resolve(packageDir, "src", `${stem}.ts`))) {
+      violations.push({
+        file: `packages/embedded/src/${stem}.ts`,
+        message: `is missing, but package.json exports "${key}"`,
+      });
+    }
+  }
+  for (const entry of readdirSync(resolve(packageDir, "src"))) {
+    if (!entry.endsWith(".ts") || entry.endsWith(".d.ts")) continue;
+    const stem = entry.slice(0, -3);
+    if (declared.has(stem)) continue;
+    violations.push({
+      file: `packages/embedded/src/${entry}`,
+      message:
+        "sits at the src root but is not a package entrypoint; move it into the zone it belongs to",
+    });
+  }
+}
+
+/**
+ * `index.ts` is the `x.ts`-versus-`x/` ambiguity in another spelling, and with the bijection above
+ * it has no remaining role: a directory's public face is the root module named for it.
+ */
+function auditNoIndex(): void {
+  for (const file of walk(resolve(packageDir, "src"), isAuditedSource)) {
+    if (statSync(file).isDirectory()) continue;
+    const rel = relative(repoDir, file);
+    if (isGeneratedPath(rel)) continue;
+    if (/(?:^|\/)index\.[^/]+$/.test(rel)) {
+      violations.push({
+        file: rel,
+        message: "is an index file; name the module for what it holds",
+      });
+    }
+  }
+}
+
+/**
+ * A directory beside a same-named module means one thing — the file is the visible face, the
+ * directory its private implementation — and only in two places: the src root, where the face is a
+ * published entrypoint, and `component/`, whose layout mirrors dist paths Convex consumes.
+ * Anywhere else the pair is ambiguous rather than meaningful.
+ */
+function auditFacePair(): void {
+  const walkDirectories = (dir: string): void => {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    const files = new Set(
+      entries
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
+        .map((entry) => entry.name.slice(0, -3)),
+    );
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const child = resolve(dir, entry.name);
+      const rel = relative(repoDir, child);
+      const atRoot = dir === resolve(packageDir, "src");
+      const inComponent = rel.startsWith("packages/embedded/src/component/");
+      if (files.has(entry.name) && !atRoot && !inComponent) {
+        violations.push({
+          file: rel,
+          message: `sits beside ${entry.name}.ts outside the root and component/, where the pairing has no agreed meaning`,
+        });
+      }
+      if (!isGeneratedPath(rel)) walkDirectories(child);
+    }
+  };
+  walkDirectories(resolve(packageDir, "src"));
 }
 
 function auditVersionedNames(): void {

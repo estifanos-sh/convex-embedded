@@ -33,7 +33,7 @@ export interface LintRule {
  */
 const RAW_SCHEDULER_FILES = new Set([
   "packages/embedded/src/browser/client.ts",
-  "packages/embedded/src/browser/coordinator.ts",
+  "packages/embedded/src/browser/coordinator/runtime.ts",
   "packages/embedded/src/browser/coordinator/leader.ts",
   "packages/embedded/src/browser/opfs.ts",
   "packages/embedded/src/browser/proxy.ts",

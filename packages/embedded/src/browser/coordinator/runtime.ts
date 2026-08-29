@@ -1,6 +1,6 @@
-import { randomId } from "../lib/random";
-import { getTimerTime } from "../lib/time";
-import { assertSameBundleIdentity, createRuntimeIdentity, runtimeScope } from "./identity";
+import { randomId } from "../../lib/random";
+import { getTimerTime } from "../../lib/time";
+import { assertSameBundleIdentity, createRuntimeIdentity, runtimeScope } from "../identity";
 import {
   serializeError,
   WorkerCommand,
@@ -8,16 +8,16 @@ import {
   type WorkerCommandCode,
   type WorkerRequest,
   type WorkerResponse,
-} from "./protocol";
+} from "../protocol";
 import {
   assertRuntimeCapabilities,
   requiredLockManager,
   type CoordinatorEnv,
   workerGlobal,
-} from "./coordinator/env";
-import { RequestOutbox } from "./coordinator/outbox";
-import { LeaderRuntime, type LeaderClient, type RemoteFollower } from "./coordinator/leader";
-import { Mailbox } from "./coordinator/mailbox";
+} from "./env";
+import { RequestOutbox } from "./outbox";
+import { LeaderRuntime, type LeaderClient, type RemoteFollower } from "./leader";
+import { Mailbox } from "./mailbox";
 import {
   controlChannelName,
   compareFence,
@@ -34,7 +34,7 @@ import {
   type ControlMessage,
   type InitRequest,
   type PeerMessage,
-} from "./coordinator/protocol";
+} from "./protocol";
 import {
   DEFAULT_COORDINATOR_TIMEOUTS,
   clientId,
@@ -42,7 +42,7 @@ import {
   localClientKey,
   type CoordinatorTimeouts,
   type Deferred,
-} from "./coordinator/state";
+} from "./state";
 
 export interface CoordinatorRuntime {
   start(): Promise<void>;
@@ -798,7 +798,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
         scope: this.state.address.scope,
       });
       leader.addLocalClient(this.state.resources.localClient);
-      const { closeWorkerRemoteSocket, ensureWorkerRemoteStarted } = await import("./runtime");
+      const { closeWorkerRemoteSocket, ensureWorkerRemoteStarted } = await import("../runtime");
       leader.enableRecovery({
         closeRemoteSocket: () => {
           if (this.init.remote !== undefined) closeWorkerRemoteSocket(runtime);
@@ -845,7 +845,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
   }
 
   /** Release a physical runtime that failed before a LeaderRuntime could take responsibility. */
-  private async closeUnownedRuntime(runtime: import("./runtime").WorkerState): Promise<void> {
+  private async closeUnownedRuntime(runtime: import("../runtime").WorkerState): Promise<void> {
     runtime.closed = true;
     runtime.remoteStop?.();
     runtime.remoteStop = undefined;
@@ -861,7 +861,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
   }
 
   /** Allocate and validate one durable store term without widening the public storage surface. */
-  private async writeLeaderFence(runtime: import("./runtime").WorkerState): Promise<string> {
+  private async writeLeaderFence(runtime: import("../runtime").WorkerState): Promise<string> {
     const allocator = (
       runtime.store as unknown as {
         leader?: { fence?: { write?: () => Promise<string> } };
@@ -1203,7 +1203,7 @@ function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {
     openRuntime:
       overrides.openRuntime ??
       ((request, post) =>
-        import("./runtime").then(({ initFromMessage }) =>
+        import("../runtime").then(({ initFromMessage }) =>
           initFromMessage(request, post, { events: false, remote: false }),
         )),
     postLocal: overrides.postLocal ?? ((response) => workerGlobal().postMessage?.(response)),

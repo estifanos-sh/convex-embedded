@@ -19,7 +19,7 @@ const main = defineConfig({
   define: { __EMBEDDED_PACKAGE_VERSION__: JSON.stringify(version) },
   plugins: [solid()],
   entry: {
-    bundler: "src/bundler/bundle.ts",
+    bundler: "src/bundler.ts",
     "browser-embedded": "src/browser/embedded.ts",
     browser: "src/browser.ts",
     "component/crdt": "src/component/crdt.ts",
@@ -43,7 +43,7 @@ const main = defineConfig({
     local: "src/local.ts",
     node: "src/node.ts",
     schema: "src/schema.ts",
-    server: "src/server/define.ts",
+    server: "src/server.ts",
     text: "src/text.ts",
     unplugin: "src/unplugin.ts",
     values: "src/values.ts",
