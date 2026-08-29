@@ -352,7 +352,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "`EMBEDDED_DESYNC` is raised for an address with no local twin, but the `returns`-validator half of the seam runs through `validatorIdReferences`, which skips `record` — so a hosted id under a record is published to the application instead of being translated or refused.",
+      "`EMBEDDED_DESYNC` is raised for an address with no local twin, but the `returns`-validator half of the seam runs through `validatorIdReferences`, which skips `record` — so a hosted id under a record is published to the application instead of being translated or refused. A second residue survives the projected-row fix: `localizeIds` (`src/runtime/cache.ts`) also collects `v.id` positions whose value came from an argument rather than from a row the query read. Those never pass through page commit, so no pull can mint their twin, yet a missing twin is reported as a storage-invariant fault — `src/runtime/runner.ts` emits a read-path `EMBEDDED_DESYNC` naming no table, on first evaluation.",
   },
   {
     id: "id-seam-arguments",
