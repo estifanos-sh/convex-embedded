@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { benchDefaults } from "../../../config/bench.ts";
@@ -11,6 +11,8 @@ const repoRoot = resolve(packageDir, "../..");
 const args = process.argv.slice(2);
 const env = benchEnv(args);
 const testConfig = ["--config", "vite/tests.ts"];
+/** The node lane loads only its own project so measuring native storage needs no browser toolchain. */
+const nodeConfig = ["--config", "vite/bench.ts"];
 
 if (args.includes("--browser-scale-matrix")) {
   runBrowserScaleMatrix(env, args.includes("--manual"));
@@ -210,7 +212,7 @@ if (args.includes("--scale")) {
     [
       "test",
       "run",
-      ...testConfig,
+      ...nodeConfig,
       "--project",
       "bench",
       "--disableConsoleIntercept",
@@ -230,24 +232,247 @@ if (usesNativeLayers(args)) {
   run("cargo", ["build", "-p", "node", "--release", "--locked"], repoRoot);
 }
 
-const result = spawnSync(
-  "vp",
-  [
-    "test",
-    "run",
-    ...testConfig,
-    "--project",
-    "bench",
-    "--disableConsoleIntercept",
-    "tests/bench/runtime.ts",
-  ],
-  {
-    cwd: packageDir,
-    env,
-    stdio: "inherit",
-  },
-);
-process.exit(result.status ?? 1);
+process.exit(runNodeBench(env));
+
+interface BenchmarkEntry {
+  hz: number;
+  meanMs: number;
+  moeMs: number;
+  rme: number;
+  samples: number;
+}
+
+interface BenchmarkJsonReport {
+  files: Array<{
+    groups: Array<{
+      benchmarks: Array<{
+        hz: number;
+        mean: number;
+        moe: number;
+        name: string;
+        rme: number;
+        sampleCount: number;
+      }>;
+      fullName: string;
+    }>;
+  }>;
+}
+
+interface BenchBaseline {
+  maxRmePercent?: number;
+  source: string;
+  summaries: Array<{ gate?: boolean; hz: number; layer: string; meanMs: number; name: string }>;
+  tolerancePercent?: number;
+  version: 1 | 2;
+}
+
+interface BenchComparison {
+  baselineHz: number;
+  ceilingRatio: number;
+  currentHz: number;
+  key: string;
+  ratio: number;
+  rme: number;
+  status: "fail" | "inconclusive" | "pass";
+}
+
+function runNodeBench(env: NodeJS.ProcessEnv): number {
+  const trials = Math.max(1, Number(env.EMBEDDED_BENCH_TRIALS ?? "1"));
+  const out = env.EMBEDDED_BENCH_OUT;
+  const scratch = resolve(packageDir, "tests/bench/.out", `trials-${timestamp()}`);
+  mkdirSync(scratch, { recursive: true });
+  try {
+    const reports: string[] = [];
+    for (let trial = 0; trial < trials; trial += 1) {
+      const json = out
+        ? resolve(packageDir, trialOutPath(out, trial, trials))
+        : join(scratch, `trial-${trial}.json`);
+      const status = spawnSync(
+        "vp",
+        [
+          "test",
+          "bench",
+          ...nodeConfig,
+          "--project",
+          "bench",
+          "--disableConsoleIntercept",
+          "--outputJson",
+          json,
+        ],
+        { cwd: packageDir, env, stdio: "inherit" },
+      ).status;
+      if (status !== 0) return status ?? 1;
+      reports.push(json);
+    }
+
+    const coldEnv = { ...env };
+    if (out) coldEnv.EMBEDDED_BENCH_OUT = out.replace(/(\.json)?$/, ".cold.json");
+    const cold = spawnSync(
+      "vp",
+      [
+        "test",
+        "run",
+        ...nodeConfig,
+        "--project",
+        "bench",
+        "--disableConsoleIntercept",
+        "tests/bench/runtime.ts",
+      ],
+      { cwd: packageDir, env: coldEnv, stdio: "inherit" },
+    ).status;
+    if (cold !== 0) return cold ?? 1;
+
+    if (!env.EMBEDDED_BENCH_COMPARE) return 0;
+    return gateAgainstBaseline(reports, resolve(packageDir, env.EMBEDDED_BENCH_COMPARE), env);
+  } finally {
+    rmSync(scratch, { force: true, recursive: true });
+  }
+}
+
+function trialOutPath(out: string, trial: number, trials: number): string {
+  if (trials === 1) return out;
+  return out.replace(/(\.json)?$/, `.trial${trial}.json`);
+}
+
+/**
+ * A shortfall is only a regression when it survives the run's own sampling error. The gate compares
+ * the baseline floor against both the measured throughput and the fastest end of its 95% confidence
+ * interval (`mean - moe`), so a delta the margin of error already covers is reported as
+ * inconclusive rather than as a proven regression.
+ */
+function gateAgainstBaseline(
+  reports: readonly string[],
+  baselinePath: string,
+  env: NodeJS.ProcessEnv,
+): number {
+  const baseline = readComparisonBaseline(baselinePath);
+  const measured = mergeTrials(reports);
+  const tolerance =
+    readEnvNumber(env, "EMBEDDED_BENCH_COMPARE_TOLERANCE_PERCENT") ??
+    baseline.tolerancePercent ??
+    0;
+  const maxRme =
+    readEnvNumber(env, "EMBEDDED_BENCH_MAX_RME_PERCENT") ?? baseline.maxRmePercent ?? 0;
+  const floor = 1 - tolerance / 100;
+
+  const comparisons: BenchComparison[] = [];
+  for (const summary of baseline.summaries) {
+    if (summary.gate === false) continue;
+    const key = `${summary.layer}:${summary.name}`;
+    const entry = measured.get(key);
+    if (!entry) continue;
+    const ratio = entry.hz / summary.hz;
+    const ceilingHz =
+      entry.meanMs > entry.moeMs ? 1_000 / (entry.meanMs - entry.moeMs) : Number.POSITIVE_INFINITY;
+    const ceilingRatio = ceilingHz / summary.hz;
+    comparisons.push({
+      baselineHz: summary.hz,
+      ceilingRatio,
+      currentHz: entry.hz,
+      key,
+      ratio,
+      rme: entry.rme,
+      status:
+        ratio >= floor
+          ? "pass"
+          : ceilingRatio >= floor || (maxRme > 0 && entry.rme > maxRme)
+            ? "inconclusive"
+            : "fail",
+    });
+  }
+
+  printComparisons(comparisons, baseline, tolerance, maxRme, reports.length);
+  const failures = comparisons.filter((comparison) => comparison.status === "fail");
+  if (!failures.length) return 0;
+  for (const failure of failures) {
+    console.error(
+      `Benchmark regression: ${failure.key} reached ${failure.ratio.toFixed(2)}x of ${baseline.source} and the whole ±${failure.rme.toFixed(2)}% confidence interval stays below the floor.`,
+    );
+  }
+  return 1;
+}
+
+function printComparisons(
+  comparisons: readonly BenchComparison[],
+  baseline: BenchBaseline,
+  tolerance: number,
+  maxRme: number,
+  trials: number,
+): void {
+  console.log("");
+  console.log(
+    `[comparison] baseline=${baseline.source} tolerance=${tolerance}% maxRme=${maxRme || "off"} trials=${trials}`,
+  );
+  console.log(
+    `${"scenario".padEnd(46)} ${"current hz".padStart(12)} ${"baseline hz".padStart(12)} ${"ratio".padStart(8)} ${"ci ratio".padStart(9)} ${"rme".padStart(8)} ${"gate".padStart(13)}`,
+  );
+  for (const comparison of comparisons) {
+    console.log(
+      `${comparison.key.padEnd(46)} ${comparison.currentHz.toFixed(0).padStart(12)} ${comparison.baselineHz.toFixed(0).padStart(12)} ${`${comparison.ratio.toFixed(2)}x`.padStart(8)} ${`${comparison.ceilingRatio.toFixed(2)}x`.padStart(9)} ${`±${comparison.rme.toFixed(2)}%`.padStart(8)} ${comparison.status.padStart(13)}`,
+    );
+  }
+}
+
+function mergeTrials(reports: readonly string[]): Map<string, BenchmarkEntry> {
+  const collected = new Map<string, BenchmarkEntry[]>();
+  for (const path of reports) {
+    const report = JSON.parse(readFileSync(path, "utf8")) as BenchmarkJsonReport;
+    for (const file of report.files) {
+      for (const group of file.groups) {
+        const layer = group.fullName.split(" > ").at(-1) ?? group.fullName;
+        for (const benchmark of group.benchmarks) {
+          const key = `${layer}:${benchmark.name}`;
+          const entries = collected.get(key) ?? [];
+          entries.push({
+            hz: benchmark.hz,
+            meanMs: benchmark.mean,
+            moeMs: benchmark.moe,
+            rme: benchmark.rme,
+            samples: benchmark.sampleCount,
+          });
+          collected.set(key, entries);
+        }
+      }
+    }
+  }
+
+  const merged = new Map<string, BenchmarkEntry>();
+  for (const [key, entries] of collected) {
+    merged.set(key, {
+      hz: median(entries.map((entry) => entry.hz)),
+      meanMs: median(entries.map((entry) => entry.meanMs)),
+      moeMs: median(entries.map((entry) => entry.moeMs)),
+      rme: median(entries.map((entry) => entry.rme)),
+      samples: entries.reduce((total, entry) => total + entry.samples, 0),
+    });
+  }
+  return merged;
+}
+
+function readComparisonBaseline(path: string): BenchBaseline {
+  const value = JSON.parse(readFileSync(path, "utf8")) as BenchBaseline;
+  if ((value.version !== 1 && value.version !== 2) || !Array.isArray(value.summaries)) {
+    throw new Error(`${path} is not a benchmark baseline file`);
+  }
+  return value;
+}
+
+function readEnvNumber(env: NodeJS.ProcessEnv, name: string): number | undefined {
+  const raw = env[name];
+  if (raw === undefined) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error(`${name} must be a non-negative number`);
+  }
+  return parsed;
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((left, right) => left - right);
+  const right = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[right] ?? 0;
+  return ((sorted[right - 1] ?? 0) + (sorted[right] ?? 0)) / 2;
+}
 
 function runNodeScaleMatrix(env: NodeJS.ProcessEnv, manual: boolean): void {
   const cases = manual

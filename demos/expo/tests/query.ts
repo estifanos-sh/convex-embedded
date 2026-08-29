@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { FunctionReference, FunctionReturnType } from "convex/server";
-import type { Id } from "../../../convex/_generated/dataModel.d";
+import type { Id } from "../../../convex/_generated/dataModel";
 import * as React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 
-import { api } from "../../../convex/_generated/api.d";
+import { api } from "../../../convex/_generated/api";
 import {
   type EmbeddedQueryClient,
   type EmbeddedQueryWatch,

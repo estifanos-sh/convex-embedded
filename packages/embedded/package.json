@@ -240,6 +240,7 @@
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "@vitest/browser-playwright": "catalog:",
     "binaryen": "catalog:",
     "convex": "catalog:",
     "emnapi": "catalog:",

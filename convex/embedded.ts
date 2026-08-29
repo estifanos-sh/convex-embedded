@@ -1,6 +1,6 @@
 import { defineEmbedded } from "@estifanos-sh/convex-embedded/server";
 
-import { components } from "./_generated/api.d";
+import { components } from "./_generated/api";
 import { embeddedManifest } from "./embedded.generated";
 import schema from "./schema";
 

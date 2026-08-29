@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { components } from "./_generated/api.d";
+import { components } from "./_generated/api";
 import { remote } from "./embedded";
 import { read as readTime } from "./time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../../src/contract/wire";

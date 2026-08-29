@@ -18,6 +18,9 @@ catalog:
   vite: npm:@voidzero-dev/vite-plus-core@0.3.0
   vitest: 4.1.11
   vite-plus: 0.3.0
+  # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the browser
+  # lane fails at config load without it.
+  "@vitest/browser-playwright": 4.1.11
   playwright: ^1.56.0
   ws: ^8.21.0
   "@types/ws": ^8.18.1

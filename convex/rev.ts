@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from "convex/server";
 import { type Infer, v } from "convex/values";
 
-import { components } from "./_generated/api.d";
+import { components } from "./_generated/api";
 import { remote } from "./embedded";
 
 export const revValidator = v.object({

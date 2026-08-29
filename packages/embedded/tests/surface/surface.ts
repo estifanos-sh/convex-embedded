@@ -37,7 +37,6 @@ type EntrypointClass =
 
 interface EntrypointContract {
   class: EntrypointClass;
-  exports?: readonly string[];
   signatures?: readonly string[];
 }
 
@@ -45,28 +44,6 @@ interface EntrypointContract {
 const ENTRYPOINTS = {
   bundler: {
     class: "version-coupled tooling",
-    exports: [
-      "AppArtifactModule",
-      "AppArtifactV1",
-      "EMBEDDED_GENERATED_FORMAT_VERSION",
-      "EmbeddedBundleInput",
-      "EmbeddedBundleResult",
-      "EmbeddedFunctionKind",
-      "EmbeddedFunctionManifest",
-      "EmbeddedFunctionManifestEntry",
-      "EmbeddedFunctionVisibility",
-      "EmbeddedGeneratedIdentity",
-      "EmbeddedGeneratedSchema",
-      "FunctionPlacement",
-      "GenerateEmbeddedResult",
-      "LocalExportDescriptor",
-      "LocalSetupDescriptor",
-      "createEmbeddedBundle",
-      "generateEmbedded",
-      "readLocalExportNames",
-      "renderEmbeddedGenerated",
-      "toModuleId",
-    ],
     signatures: [
       "declare const EMBEDDED_GENERATED_FORMAT_VERSION = 4;",
       "declare function generateEmbedded(input: EmbeddedBundleInput): Promise<GenerateEmbeddedResult>;",
@@ -75,30 +52,6 @@ const ENTRYPOINTS = {
   },
   browser: {
     class: "stable app API",
-    exports: [
-      "AuthTokenFetcher",
-      "ConvexEmbeddedClient",
-      "ConvexEmbeddedClientOptions",
-      "ConvexEmbeddedSchema",
-      "ConvexEmbeddedUploadFetch",
-      "ConvexEmbeddedUploadFetchOptions",
-      "EMBEDDED_ERROR_CODES",
-      "EMBEDDED_SETTLEMENT_CODES",
-      "EMBEDDED_UPLOAD_PATH",
-      "EmbeddedConnectionError",
-      "EmbeddedConnectionErrorCode",
-      "EmbeddedConnectionState",
-      "EmbeddedError",
-      "EmbeddedErrorCode",
-      "EmbeddedLocalConnectionState",
-      "EmbeddedMutationSettlement",
-      "EmbeddedReplicationConnectionState",
-      "EmbeddedRetainedRevision",
-      "EmbeddedSettlementCode",
-      "Watch",
-      "createConvexEmbeddedUploadFetch",
-      "isEmbeddedError",
-    ],
     signatures: [
       "declare class ConvexEmbeddedClient extends EmbeddedClient {",
       "declare function createConvexEmbeddedUploadFetch(client: EmbeddedClient, options?: ConvexEmbeddedUploadFetchOptions): ConvexEmbeddedUploadFetch;",
@@ -106,116 +59,36 @@ const ENTRYPOINTS = {
   },
   devtools: {
     class: "experimental devtools",
-    exports: [
-      "EMBEDDED_DEVTOOLS_SINK_PATH",
-      "EmbeddedDevtoolsSinkOptions",
-      "EmbeddedDevtoolsSource",
-      "MountEmbeddedDevtoolsOptions",
-      "MountedEmbeddedDevtools",
-      "StartedEmbeddedDevtoolsSink",
-      "createEmbeddedDevtoolsSource",
-      "mountEmbeddedDevtools",
-      "startEmbeddedDevtoolsSink",
-    ],
     signatures: [
       "declare function mountEmbeddedDevtools(client: EmbeddedClient, options?: MountEmbeddedDevtoolsOptions): MountedEmbeddedDevtools;",
     ],
   },
   "devtools/vite": {
     class: "experimental devtools",
-    exports: [
-      "EmbeddedDevtoolsSinkFileOptions",
-      "EmbeddedDevtoolsVitePlugin",
-      "EmbeddedDevtoolsVitePlugins",
-      "embeddedDevtools",
-    ],
     signatures: [
       "declare function embeddedDevtools(config?: EmbeddedDevtoolsSinkFileOptions & TanStackDevtoolsViteConfig): EmbeddedDevtoolsVitePlugins;",
     ],
   },
   node: {
     class: "stable app API",
-    exports: [
-      "AuthTokenFetcher",
-      "ConvexEmbeddedClient",
-      "ConvexEmbeddedClientOptions",
-      "ConvexEmbeddedSchema",
-      "ConvexEmbeddedUploadFetch",
-      "ConvexEmbeddedUploadFetchOptions",
-      "ConvexLocalModules",
-      "ConvexModules",
-      "EMBEDDED_ERROR_CODES",
-      "EMBEDDED_SETTLEMENT_CODES",
-      "EMBEDDED_UPLOAD_PATH",
-      "EmbeddedConnectionError",
-      "EmbeddedConnectionErrorCode",
-      "EmbeddedConnectionState",
-      "EmbeddedError",
-      "EmbeddedErrorCode",
-      "EmbeddedLocalConnectionState",
-      "EmbeddedMutationSettlement",
-      "EmbeddedReplicationConnectionState",
-      "EmbeddedRetainedRevision",
-      "EmbeddedSettlementCode",
-      "Watch",
-      "createConvexEmbeddedUploadFetch",
-      "isEmbeddedError",
-    ],
     signatures: ["declare class ConvexEmbeddedClient extends EmbeddedClient {"],
   },
   expo: {
     class: "stable app API",
-    exports: [
-      "AuthTokenFetcher",
-      "ConvexEmbeddedClient",
-      "ConvexEmbeddedClientOptions",
-      "ConvexEmbeddedSchema",
-      "EMBEDDED_ERROR_CODES",
-      "EMBEDDED_SETTLEMENT_CODES",
-      "EmbeddedConnectionError",
-      "EmbeddedConnectionErrorCode",
-      "EmbeddedConnectionState",
-      "EmbeddedError",
-      "EmbeddedErrorCode",
-      "EmbeddedLocalConnectionState",
-      "EmbeddedMutationSettlement",
-      "EmbeddedReplicationConnectionState",
-      "EmbeddedRetainedRevision",
-      "EmbeddedSettlementCode",
-      "Watch",
-      "isEmbeddedError",
-    ],
     signatures: ["declare class ConvexEmbeddedClient extends EmbeddedClient {"],
   },
   metro: {
     class: "version-coupled tooling",
-    exports: ["ConvexEmbeddedMetroOptions", "withConvexEmbedded"],
     signatures: [
       "declare function withConvexEmbedded<Config extends object>(config: Config, options: ConvexEmbeddedMetroOptions): Promise<Config>;",
     ],
   },
   values: {
     class: "stable app API",
-    exports: ["EmbeddedValue", "e"],
     signatures: ["declare const e: Readonly<{"],
   },
   schema: {
     class: "stable app API",
-    exports: [
-      "DeviceDataModel",
-      "DeviceModel",
-      "EmbeddedSchemaDefinition",
-      "EmbeddedTableDefinition",
-      "EmbeddedTableValidator",
-      "LocalTableDefinition",
-      "ReplicatedDataModel",
-      "ServerDataModel",
-      "ServerModel",
-      "WireModel",
-      "defineEmbeddedSchema",
-      "localTable",
-      "replicatedTable",
-    ],
     signatures: [
       "declare function defineEmbeddedSchema<Tables extends GenericSchema>(tables: Tables, options?: DefineSchemaOptions<true>): EmbeddedSchemaDefinition<Tables>;",
       "declare function localTable<DocumentSchema extends EmbeddedFields>(documentSchema: DocumentSchema): LocalTableDefinition",
@@ -223,49 +96,24 @@ const ENTRYPOINTS = {
   },
   "convex.config": {
     class: "version-coupled tooling",
-    exports: ["default"],
     signatures: ['declare const _default: import("convex/server").ComponentDefinition<any, {}>;'],
   },
   "convex.config.js": {
     class: "version-coupled tooling",
-    exports: ["default"],
     signatures: ['declare const _default: import("convex/server").ComponentDefinition<any, {}>;'],
   },
   "_generated/component.js": {
     class: "generated-only",
-    exports: ["ComponentApi"],
     signatures: ["type ComponentApi<Name extends string | undefined = string | undefined> = {"],
   },
   server: {
     class: "stable app API",
-    exports: [
-      "DefineEmbeddedOptions",
-      "DefinedEmbedded",
-      "LoroFieldCapability",
-      "defineEmbedded",
-      "loroField",
-    ],
     signatures: [
       "declare function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(options: DefineEmbeddedOptions<Schema>): DefinedEmbedded<Schema>;",
     ],
   },
   local: {
     class: "stable app API",
-    exports: [
-      "LocalAction",
-      "LocalActionBuilder",
-      "LocalActionCtx",
-      "LocalBuilders",
-      "LocalFunction",
-      "LocalFunctionArgs",
-      "LocalFunctionReturns",
-      "LocalMutation",
-      "LocalMutationBuilder",
-      "LocalMutationCtx",
-      "LocalQuery",
-      "LocalQueryBuilder",
-      "LocalQueryCtx",
-    ],
     signatures: [
       'readonly placement: "local";',
       "type LocalBuilders<DataModel extends GenericDataModel> = {",
@@ -274,7 +122,6 @@ const ENTRYPOINTS = {
   },
   "internal/local": {
     class: "generated-only",
-    exports: ["createLocalFacade", "defineLocal", "stampLocal"],
     signatures: [
       "declare function defineLocal<Schema extends EmbeddedSchemaDefinition>(schema: Schema): LocalBuilders<DeviceDataModel<Schema>>;",
       "declare function stampLocal(moduleId: string, exports: Record<string, unknown>): void;",
@@ -283,25 +130,16 @@ const ENTRYPOINTS = {
   },
   text: {
     class: "stable app API",
-    exports: ["TextFieldOptions", "TextFieldWriter", "createTextField"],
     signatures: [
       "declare function createTextField<R>(options: TextFieldOptions<R>): TextFieldWriter;",
     ],
   },
   unplugin: {
     class: "version-coupled tooling",
-    exports: [
-      "ConvexEmbeddedPluginOptions",
-      "ConvexEmbeddedUnplugin",
-      "convexEmbedded",
-      "convexEmbeddedUnplugin",
-      "default",
-    ],
     signatures: ["declare const convexEmbeddedUnplugin: ConvexEmbeddedUnplugin;"],
   },
   vite: {
     class: "version-coupled tooling",
-    exports: ["ConvexEmbeddedPluginOptions", "convexEmbedded", "default"],
     signatures: [
       "declare function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[];",
     ],
@@ -387,7 +225,22 @@ function normalize(source: string): string {
   return source.replace(/\s+/g, " ").trim();
 }
 
+function renderSurface(): string {
+  const sections = [...ENTRIES]
+    .sort((left, right) => (left.name < right.name ? -1 : 1))
+    .map((entry) => {
+      const contract: EntrypointContract = ENTRYPOINTS[entry.name as keyof typeof ENTRYPOINTS];
+      const names = exportedNames(readFileSync(join(packageRoot, entry.dts), "utf8"));
+      return `## ${entry.name} \u2014 ${contract.class}\n\n${names.join("\n")}\n`;
+    });
+  return `# ${packageJson.name} declaration surface\n
+Every name each published entrypoint declaration exports. Generated by this lane; accept an
+intended change with \`vp test run packages/embedded/tests/surface/surface.ts -u\`.\n
+${sections.join("\n")}`;
+}
+
 const ENTRIES = typedExportEntries();
+const SURFACE_SNAPSHOT = join(dirname(fileURLToPath(import.meta.url)), "snapshots/exports.md");
 const require = createRequire(import.meta.url);
 
 describe("package entrypoint contract", () => {
@@ -406,15 +259,23 @@ describe("package entrypoint contract", () => {
     );
   });
 
+  test("every typed entrypoint exports its exact declaration surface", async () => {
+    // An absent file snapshot is written and passed on the spot, which would retire this
+    // assertion without any run going red; a surface change must fail until `-u` accepts it.
+    if (!existsSync(SURFACE_SNAPSHOT)) {
+      throw new Error(`missing declaration-surface snapshot at ${SURFACE_SNAPSHOT}`);
+    }
+    await expect(renderSurface()).toMatchFileSnapshot(SURFACE_SNAPSHOT);
+  });
+
   for (const entry of ENTRIES) {
     const contract: EntrypointContract = ENTRYPOINTS[entry.name as keyof typeof ENTRYPOINTS];
-    if (contract.exports === undefined) continue;
+    const signatures = contract.signatures;
+    if (signatures === undefined) continue;
 
-    test(`${contract.class}: ${entry.name} exports its exact declaration surface`, () => {
-      const declaration = readFileSync(join(packageRoot, entry.dts), "utf8");
-      expect(exportedNames(declaration)).toEqual(contract.exports);
+    test(`${contract.class}: ${entry.name} declares its pinned signatures`, () => {
       const closure = normalize(declarationClosure(entry));
-      for (const signature of contract.signatures ?? []) {
+      for (const signature of signatures) {
         expect(closure).toContain(normalize(signature));
       }
     });

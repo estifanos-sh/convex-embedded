@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
-import { api } from "../fixture/convex/_generated/api.d";
+import { api } from "../fixture/convex/_generated/api";
 import * as documents from "../../../../convex/documents";
 import schema from "../../../../convex/schema";
 import { hashDocument, hashValue } from "../../src/lib/hash";

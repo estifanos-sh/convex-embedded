@@ -1,7 +1,7 @@
 import { Migrations } from "@convex-dev/migrations";
 import { v } from "convex/values";
 
-import { components, internal } from "./_generated/api.d";
+import { components, internal } from "./_generated/api";
 import { remote } from "./embedded";
 import schema from "./schema";
 

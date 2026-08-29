@@ -8,7 +8,7 @@
  * @example
  * ```ts
  * import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
- * import { api } from "../convex/_generated/api.d";
+ * import { api } from "../convex/_generated/api";
  * import schema from "../convex/schema";
  *
  * const client = new ConvexEmbeddedClient({
