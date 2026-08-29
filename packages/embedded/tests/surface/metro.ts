@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { generateEmbedded } from "../../src/bundler/bundle";
 import { toVirtualSourceId, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
-import { withConvexEmbedded } from "../../src/metro";
+import { withConvexEmbedded } from "../../src/bundler/metro";
 import { analyzeEmbeddedSchema, defineEmbeddedSchema } from "../../src/schema/define";
 
 const fixtureSchema = defineEmbeddedSchema({});

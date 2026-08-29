@@ -2,7 +2,7 @@ import { playwright } from "vite-plus/test/browser/providers/playwright";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
 import { metalBench } from "../../../config/bench.js";
-import { convexEmbedded } from "../src/vite.js";
+import { convexEmbedded } from "../src/bundler/vite.js";
 import { metalCommands } from "../tests/bench/harness/commands.js";
 import {
   browserDistPath,

@@ -9,7 +9,7 @@ import {
   defineEmbeddedSchema,
   replicatedTable,
 } from "../../src/schema/define";
-import { e } from "../../src/values";
+import { e } from "../../src/schema/values";
 
 test("generated contract exports schema-bound local builders without carrying the device schema", () => {
   const schema = defineEmbeddedSchema({

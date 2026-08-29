@@ -15,7 +15,7 @@ import {
   type ServerModel,
   type WireModel,
 } from "../../src/schema/define";
-import { e } from "../../src/values";
+import { e } from "../../src/schema/values";
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({

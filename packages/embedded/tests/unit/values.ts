@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
 import { embeddedFieldMeta } from "../../src/schema/meta";
-import { e } from "../../src/values";
+import { e } from "../../src/schema/values";
 
 function json(value: unknown) {
   return (value as { json: unknown }).json;

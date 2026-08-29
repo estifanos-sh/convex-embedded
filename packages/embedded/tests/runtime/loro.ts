@@ -24,7 +24,7 @@ import {
   replicatedTable,
   type ReplicatedDataModel,
 } from "../../src/schema/define";
-import { e } from "../../src/values";
+import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 

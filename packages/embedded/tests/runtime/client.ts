@@ -27,7 +27,7 @@ import {
   toRuntimeStoreSchema,
 } from "../../src/schema/define";
 import { hashValue } from "../../src/lib/hash";
-import { e } from "../../src/values";
+import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 

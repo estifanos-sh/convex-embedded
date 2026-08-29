@@ -52,7 +52,7 @@ import { toRuntimeStoreSchema, toStoreSchema } from "../../src/schema/define";
 import { NativeStore } from "../../src/node/native";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
-import { e } from "../../src/values";
+import { e } from "../../src/schema/values";
 import { base as textBase } from "../../src/crdt/diff";
 import { createTextField } from "../../src/crdt/text";
 import { nativeModule } from "../testkit/native";
