@@ -2,7 +2,7 @@ import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "c
 import { convexToJson, v } from "convex/values";
 import type { Value } from "convex/values";
 import { compareValues } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import { isEmbeddedError } from "../../src/lib/error";
@@ -378,11 +378,12 @@ async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
 }
 
 async function waitFor(check: () => boolean, message: string): Promise<void> {
-  const started = getTimerTime();
-  while (!check()) {
-    if (getTimerTime() - started > 1_000) throw new Error(message);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await vi.waitFor(
+    () => {
+      if (!check()) throw new Error(message);
+    },
+    { timeout: 1_000 },
+  );
 }
 
 function runner(store: CacheStore, events?: EmbeddedEvent[]): Runner {

@@ -4,13 +4,12 @@ import { join } from "node:path";
 
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { defineFunctions } from "../../src/runtime/functions";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { toStoreSchema } from "../../src/schema/define";
 import { NativeStore } from "../../src/node/native";
-import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 
 const appSchema = defineSchema({
@@ -273,9 +272,10 @@ function tmp(name: string): string {
 }
 
 async function waitUntil(done: () => boolean): Promise<void> {
-  const started = getTimerTime();
-  while (!done()) {
-    if (getTimerTime() - started > 2_000) throw new Error("timed out waiting for condition");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await vi.waitFor(
+    () => {
+      if (!done()) throw new Error("timed out waiting for condition");
+    },
+    { timeout: 2_000 },
+  );
 }

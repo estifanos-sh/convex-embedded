@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { startRemoteLoop } from "../../src/runtime/client";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
@@ -60,16 +60,16 @@ describe("node remote loop status", () => {
     } as unknown as RemoteSurface;
 
     const stop = startRemoteLoop(remote, idleRunner, noopIdentity, (event) => events.push(event));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.waitFor(() => {
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          status: "idle",
+          tick: expect.objectContaining({ pending: emptyPending }),
+          type: "remote",
+        }),
+      );
+    });
     stop();
-
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        status: "idle",
-        tick: expect.objectContaining({ pending: emptyPending }),
-        type: "remote",
-      }),
-    );
   });
 });
 
@@ -99,12 +99,13 @@ describe("node remote loop client retirement", () => {
         retired = false;
       },
     );
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await vi.waitFor(() => {
+      expect(rotations).toBe(1);
+      expect(pulls).toBeGreaterThanOrEqual(2);
+    });
     stop();
 
-    expect(rotations).toBe(1);
     expect(clientId).toBe("client_1");
-    expect(pulls).toBeGreaterThanOrEqual(2);
     expect(events).toContainEqual(
       expect.objectContaining({
         error: expect.stringContaining("retired"),
@@ -132,7 +133,15 @@ describe("node remote loop client retirement", () => {
         rotations += 1;
       },
     );
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    const retirementsSeen = (): number =>
+      events.filter(
+        (event) =>
+          event.type === "remote" &&
+          event.status === "error" &&
+          typeof event.error === "string" &&
+          event.error.includes("retired"),
+      ).length;
+    await vi.waitFor(() => expect(retirementsSeen()).toBe(4));
     stop();
 
     expect(rotations).toBe(3);

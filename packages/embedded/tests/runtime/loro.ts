@@ -13,7 +13,7 @@ import {
 } from "loro-prosemirror";
 import { Schema } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import type { EmbeddedClient } from "../../src/runtime/client";
 import { loroField, type LoroDocumentStatus, type LoroFieldCapability } from "../../src/crdt/loro";
@@ -25,7 +25,6 @@ import {
   type ReplicatedDataModel,
 } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
-import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 
 const bodyProjection = v.record(v.string(), v.any());
@@ -764,11 +763,12 @@ async function waitFor(
   condition: () => boolean | Promise<boolean>,
   timeoutMs = 5_000,
 ): Promise<void> {
-  const deadline = getTimerTime() + timeoutMs;
-  while (!(await condition())) {
-    if (getTimerTime() > deadline) {
-      throw new Error("Timed out waiting for a Loro handle condition.");
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await vi.waitFor(
+    async () => {
+      if (!(await condition())) {
+        throw new Error("Timed out waiting for a Loro handle condition.");
+      }
+    },
+    { timeout: timeoutMs },
+  );
 }
