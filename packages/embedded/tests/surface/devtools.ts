@@ -128,9 +128,9 @@ describe("embedded devtools sink", () => {
   test("writes to a default path outside node_modules when none is given", async () => {
     await withRoot(async (root) => {
       const request = mountSink(root, undefined);
-      expect(
-        request("POST", JSON.stringify({ events: [{ type: "remote" }], session: "aa" })),
-      ).toBe(204);
+      expect(request("POST", JSON.stringify({ events: [{ type: "remote" }], session: "aa" }))).toBe(
+        204,
+      );
 
       // A dependency reinstall deletes node_modules without asking, and this log is evidence of a
       // session that cannot be re-run.
