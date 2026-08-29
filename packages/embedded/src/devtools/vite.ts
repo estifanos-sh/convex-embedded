@@ -33,7 +33,7 @@ const SINK_MAX_BYTES = 64 * 1024 * 1024;
 
 /** Options for the devtools event log. @public */
 export interface EmbeddedDevtoolsSinkFileOptions {
-  /** Log path, absolute or relative to the Vite root. Defaults to a path under `node_modules`. */
+  /** Log path, absolute or relative to the Vite root. Defaults to `.convex-embedded/devtools.jsonl`. */
   file?: string;
 }
 

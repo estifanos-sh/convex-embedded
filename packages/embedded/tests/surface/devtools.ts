@@ -12,7 +12,7 @@ type Handler = (
   res: { end: (body?: string) => void; statusCode: number },
 ) => void;
 
-function mountSink(root: string, file: string): (method: string, body?: string) => number {
+function mountSink(root: string, file?: string): (method: string, body?: string) => number {
   const plugins = embeddedDevtools({ file });
   const sink = (Array.isArray(plugins) ? plugins : [plugins]).find(
     (plugin) => plugin.name === "convex-embedded:devtools-sink",
@@ -122,6 +122,24 @@ describe("embedded devtools sink", () => {
       // The prior run stays readable exactly once, so a restart can still be compared against.
       const kept = await readFile(path.join(root, "devtools.prev.jsonl"), "utf8");
       expect(kept).toContain('"session":"old"');
+    });
+  });
+
+  test("writes to a default path outside node_modules when none is given", async () => {
+    await withRoot(async (root) => {
+      const request = mountSink(root, undefined);
+      expect(
+        request("POST", JSON.stringify({ events: [{ type: "remote" }], session: "aa" })),
+      ).toBe(204);
+
+      // A dependency reinstall deletes node_modules without asking, and this log is evidence of a
+      // session that cannot be re-run.
+      const written = await readFile(path.join(root, ".convex-embedded/devtools.jsonl"), "utf8");
+      expect(JSON.parse(written.trimEnd())).toEqual({
+        event: { type: "remote" },
+        seq: 1,
+        session: "aa",
+      });
     });
   });
 
