@@ -52,6 +52,9 @@ const installation = "components/embedded/protocol:pull";
 const componentCausalReadReference = {
   [Symbol.for("toReferencePath")]: "components/embedded/protocol:causalRead",
 };
+const componentCheckpointReadReference = {
+  [Symbol.for("toReferencePath")]: "components/embedded/protocol:checkpointRead",
+};
 const componentMaterializeReference = {
   [Symbol.for("toReferencePath")]: "components/embedded/protocol:materialize",
 };
@@ -63,6 +66,7 @@ const component = {
   protocol: {
     pull: componentPullReference,
     causalRead: componentCausalReadReference,
+    checkpointRead: componentCheckpointReadReference,
     materialize: componentMaterializeReference,
   },
 } as unknown as ComponentApi<"embedded">;
@@ -358,6 +362,117 @@ describe("v5 server surface", () => {
       ),
     ).rejects.toThrow("Embedded causal row is no longer authorized by the app query.");
     expect(causalReads).toBe(0);
+  });
+
+  test("reports a causal read of an undeclared CRDT field as stale without reading effects", async () => {
+    const embedded = defineEmbedded({ component, schema });
+    const handler = (
+      embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+    )._handler;
+    let causalReads = 0;
+
+    await expect(
+      handler(
+        {
+          runQuery: async (reference: Record<PropertyKey, unknown>) => {
+            if (reference === component.protocol.causalRead) {
+              causalReads += 1;
+              return { effects: [], continueCursor: null, isDone: true };
+            }
+            if (getFunctionName(reference as never) === "documents:read") {
+              return {
+                embeddedResult: "eligible",
+                installation,
+                result: null,
+                rows: [
+                  {
+                    table: "documents",
+                    rowId: "documents:1",
+                    fields: {},
+                    crdtFields: ["body"],
+                  },
+                ],
+              };
+            }
+            throw new Error("Unexpected query.");
+          },
+        },
+        {
+          request: {
+            kind: "causal",
+            functionName: "documents:read",
+            args: {},
+            runtime: {
+              schemaHash: "schema",
+              moduleGraphHash: "modules",
+              contractId: CURRENT_WIRE_CONTRACT_ID,
+            },
+            table: "documents",
+            rowId: "documents:1",
+            field: "title",
+            epoch: 2,
+            cursor: null,
+          },
+        },
+      ),
+    ).resolves.toEqual({ kind: "stale" });
+    expect(causalReads).toBe(0);
+  });
+
+  test("reports a checkpoint read of an undeclared CRDT field as stale without reading effects", async () => {
+    const embedded = defineEmbedded({ component, schema });
+    const handler = (
+      embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+    )._handler;
+    let checkpointReads = 0;
+
+    await expect(
+      handler(
+        {
+          runQuery: async (reference: Record<PropertyKey, unknown>) => {
+            if (reference === component.protocol.checkpointRead) {
+              checkpointReads += 1;
+              return { effects: [], continueCursor: null, isDone: true };
+            }
+            if (getFunctionName(reference as never) === "documents:read") {
+              return {
+                embeddedResult: "eligible",
+                installation,
+                result: null,
+                rows: [
+                  {
+                    table: "documents",
+                    rowId: "documents:1",
+                    fields: {},
+                    crdtFields: ["body"],
+                  },
+                ],
+              };
+            }
+            throw new Error("Unexpected query.");
+          },
+        },
+        {
+          request: {
+            kind: "checkpoint",
+            functionName: "documents:read",
+            args: {},
+            runtime: {
+              schemaHash: "schema",
+              moduleGraphHash: "modules",
+              contractId: CURRENT_WIRE_CONTRACT_ID,
+            },
+            table: "documents",
+            rowId: "documents:1",
+            field: "title",
+            checkpointId: "checkpoint-1",
+            epoch: 2,
+            cursor: null,
+          },
+        },
+      ),
+    ).resolves.toEqual({ kind: "stale" });
+    expect(checkpointReads).toBe(0);
   });
 
   test("mints an upload URL only for an authenticated exact-current request", async () => {

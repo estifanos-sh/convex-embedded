@@ -88,6 +88,7 @@ import {
   assertReplicatedTarget,
   buildQueryBuilder,
   completeQueryRows,
+  disclosedCrdtRow,
   invokeQueryCapture,
   isEmbeddedComponentReference,
   projectComponentQueryResult,
@@ -1263,9 +1264,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         args.args,
       );
       if (args.kind === "checkpoint") {
-        if (!rows.some((row) => row.table === args.table && row.rowId === args.rowId)) {
-          throw new Error("Embedded checkpoint row is no longer authorized by the app query.");
-        }
+        if (!disclosedCrdtRow(rows, args, "checkpoint")) return { kind: "stale" as const };
         return await ctx.runQuery((component.protocol as any).checkpointRead, {
           table: args.table,
           rowId: args.rowId,
@@ -1276,9 +1275,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         });
       }
       if (args.kind === "causal") {
-        if (!rows.some((row) => row.table === args.table && row.rowId === args.rowId)) {
-          throw new Error("Embedded causal row is no longer authorized by the app query.");
-        }
+        if (!disclosedCrdtRow(rows, args, "causal")) return { kind: "stale" as const };
         return await ctx.runQuery((component.protocol as any).causalRead, {
           table: args.table,
           rowId: args.rowId,

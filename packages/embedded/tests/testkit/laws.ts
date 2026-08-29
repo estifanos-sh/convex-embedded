@@ -261,7 +261,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Enforced by the absence of a refusal, which nothing can pin. Its only test, `a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant`, is in `crates/storage/tests/crdt_repository.rs`, which neither `vp run ready` nor CI runs — CI runs only the `migration` and `stress` Rust targets.",
+      "Covered at the pull seam only. `disclosedCrdtRow` refuses a follow-up checkpoint or causal read of a field the schema no longer declares, pinned by the surface lane's `reports a causal read of an undeclared CRDT field as stale without reading effects` and its checkpoint sibling; before that gate a dropped field stayed readable as raw effect bytes, so dormancy held on the device and not on the wire. The storage half is still unpinned: its only test, `a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant`, is in `crates/storage/tests/crdt_repository.rs`, which neither `vp run ready` nor CI runs — CI runs only the `migration` and `stress` Rust targets.",
   },
   {
     id: "copy-idempotence",
