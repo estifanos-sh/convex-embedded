@@ -29,7 +29,9 @@ import { ResolverFactory } from "oxc-resolver";
 const repoDir = resolve(import.meta.dirname, "../../..");
 const SOURCE_ROOTS = ["packages/embedded", "convex", "demos", "config"];
 const SKIP = new Set(["node_modules", "dist", "target", ".claude", ".git", ".jj"]);
-const EXTENSIONS = [".ts", ".tsx", ".d.ts", ".js", ".jsx", ".json"];
+// `.d.ts` is absent on purpose: its stem ends in ".d", which writes back as a specifier
+// naming the declaration rather than the runtime module.
+const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".json"];
 
 function walk(dir: string, out: string[] = []): string[] {
   let entries;

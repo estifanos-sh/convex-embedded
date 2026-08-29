@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
-import { components } from "./_generated/api.d";
+import { components } from "./_generated/api";
 import { remote } from "./embedded";
 
 const removeResultValidator = v.object({ deleted: v.number(), isDone: v.boolean() });

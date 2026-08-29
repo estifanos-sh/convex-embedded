@@ -1,5 +1,5 @@
 import { makeFunctionReference } from "convex/server";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { commands } from "vitest/browser";
 
 import { createEmbeddedDevtoolsSource } from "@estifanos-sh/convex-embedded/devtools";
@@ -1641,18 +1641,7 @@ async function waitForWithin(
   assertion: () => void | Promise<void>,
   timeoutMs: number,
 ): Promise<void> {
-  const deadline = getTimerTime() + timeoutMs;
-  let lastError: unknown;
-  while (getTimerTime() < deadline) {
-    try {
-      await assertion();
-      return;
-    } catch (error) {
-      lastError = error;
-      await delay(25);
-    }
-  }
-  throw lastError;
+  await vi.waitFor(assertion, { interval: 25, timeout: timeoutMs });
 }
 
 async function expectPrefixedDocuments(
