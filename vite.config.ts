@@ -18,6 +18,7 @@ export default defineConfig({
     rules: {
       "embedded/no-platform-timer": "error",
       "embedded/no-raw-time": "error",
+      "embedded/root-terminal": "error",
     },
   },
   staged: {

@@ -1,6 +1,6 @@
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
-import type { LocalBuilders } from "../local";
+import type { LocalBuilders } from "./types";
 import {
   hasEmbeddedSchemaMeta,
   type ConvexEmbeddedSchema,

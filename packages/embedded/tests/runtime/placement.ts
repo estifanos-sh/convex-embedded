@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
-import type { LocalBuilders } from "../../src/local";
+import type { LocalBuilders } from "../../src/local/types";
 import { defineLocal, isLocalFunction } from "../../src/local/internal";
 import { NativeStore } from "../../src/node/native";
 import { createWriter, toSchema } from "../../src/runtime/database";

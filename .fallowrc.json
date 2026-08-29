@@ -38,15 +38,9 @@
     "packages/embedded/lint/embedded.js",
     "packages/embedded/scripts/move.ts"
   ],
-  "dynamicallyLoaded": [
-    "packages/embedded/src/browser/worker.ts"
-  ],
+  "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
   "workspaces": {
-    "patterns": [
-      "packages/*",
-      "demos/*",
-      "demos/browser/*"
-    ]
+    "patterns": ["packages/*", "demos/*", "demos/browser/*"]
   },
   "ignoreExportsUsedInFile": true,
   "ignoreDependencies": [
@@ -63,12 +57,7 @@
       "package": "@voidzero-dev/vite-plus"
     }
   ],
-  "ignorePatterns": [
-    "vendor/**",
-    "dist/**",
-    "**/_generated/**",
-    "tests/bench/.out/**"
-  ],
+  "ignorePatterns": ["vendor/**", "dist/**", "**/_generated/**", "tests/bench/.out/**"],
   "ignoreUnresolvedImports": [
     "**/wasm/index.wasm",
     "**/thread/browser-worker.mjs",
@@ -97,17 +86,13 @@
       },
       {
         "name": "local-map",
-        "patterns": [
-          "packages/embedded/src/component/local.ts"
-        ]
+        "patterns": ["packages/embedded/src/component/local.ts"]
       }
     ],
     "rules": [
       {
         "from": "local-map",
-        "allow": [
-          "component-public"
-        ]
+        "allow": ["component-public"]
       }
     ]
   }
