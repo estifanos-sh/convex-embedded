@@ -3554,7 +3554,7 @@ async function admitArgs(
 }
 
 /**
- * A remote-scoped mutation argument at a `v.id` position substitutes its local twin when disclosed;
+ * A mutation argument at a `v.id` position substitutes its local twin when disclosed;
  * an undisclosed hosted id is rejected at admission so a local-capable mutation never runs against a
  * row it cannot read, keeping replay symmetry intact.
  */
@@ -3565,13 +3565,17 @@ async function resolveMutationArgs(
   argsAreNormalized: boolean,
   allowPending = false,
 ): Promise<Record<string, unknown>> {
-  if (store.remote === undefined) return validateArgs(fn, args, argsAreNormalized, allowPending);
   const hosted = hostedIdArgs(fn, args);
   if (hosted.length === 0) return validateArgs(fn, args, argsAreNormalized, allowPending);
   const resolved = cloneTree(args) as Record<string, unknown>;
   for (const ref of hosted) {
     const localId = await hostedToLocal(store, ref.table, ref.id);
     if (localId === undefined) {
+      // A runtime that never replicated holds no mapping for any hosted id, so the value is not an
+      // id it knows. A detached driver is not that: its mappings survive, and refusing there would
+      // reject a write the store can service.
+      if (store.remote === undefined)
+        return validateArgs(fn, args, argsAreNormalized, allowPending);
       throw new EmbeddedUnsupportedError(
         `mutation argument at ${ref.path} references a hosted ${ref.table} id that is not disclosed locally`,
       );
