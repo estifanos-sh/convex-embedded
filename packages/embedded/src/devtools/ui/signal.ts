@@ -1,6 +1,6 @@
 import { createSignal, onCleanup } from "solid-js";
 
-import type { EmbeddedDevtoolsSource, EmbeddedDevtoolsView } from "../../core/types";
+import type { EmbeddedDevtoolsSource, EmbeddedDevtoolsView } from "../core/types";
 
 export function createViewSnapshot(source: EmbeddedDevtoolsSource, view: EmbeddedDevtoolsView) {
   const [version, setVersion] = createSignal(0);

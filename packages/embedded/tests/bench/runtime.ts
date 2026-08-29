@@ -36,7 +36,7 @@ import {
   createConvexEmbeddedClientForTest,
   type ConvexEmbeddedClient,
 } from "../../src/node/client";
-import { readDevtoolsBridge } from "../../src/devtools/bridge";
+import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import type {
   BindingCommitOptions,
   BindingCountSpec,

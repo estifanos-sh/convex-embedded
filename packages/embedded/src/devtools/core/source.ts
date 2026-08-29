@@ -1,6 +1,6 @@
 import type { EmbeddedClient } from "../../runtime/client";
 import type { DiagnosticEvent } from "../../runtime/events";
-import { readDevtoolsBridge, type DevtoolsBridge } from "../bridge";
+import { readDevtoolsBridge, type DevtoolsBridge } from "../../runtime/bridge";
 import type {
   RunnerDevtoolsRequest,
   RunnerDevtoolsRows,

@@ -4,7 +4,7 @@ import { withConvexEmbedded } from "@estifanos-sh/convex-embedded/metro";
 import { getDefaultConfig } from "expo/metro-config";
 
 import schema from "../../convex/schema";
-import { embeddedGeneratedPath, embeddedLocalPath, exposeExpoDeployment } from "../../config";
+import { embeddedGeneratedPath, embeddedLocalPath, exposeExpoDeployment } from "../../config/index";
 
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, "../..");

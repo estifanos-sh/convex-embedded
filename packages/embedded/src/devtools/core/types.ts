@@ -3,7 +3,7 @@ import type {
   DevtoolsOperation,
   DevtoolsQuery,
   DevtoolsUpload,
-} from "../bridge";
+} from "../../runtime/bridge";
 import type {
   RunnerDevtoolsFunction,
   RunnerDevtoolsRows,

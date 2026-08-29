@@ -82,7 +82,7 @@ import {
   type DevtoolsOperation,
   type DevtoolsRunFunctionInput,
   type DevtoolsUpload,
-} from "../devtools/bridge";
+} from "./bridge";
 import { openLoroDocument, type LoroDocumentHandle, type LoroDocumentOptions } from "../crdt/loro";
 
 export type { ConvexEmbeddedSchema } from "../schema/define";

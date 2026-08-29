@@ -5,7 +5,7 @@
  *
  * @packageDocumentation
  */
-import { readDevtoolsBridge } from "./bridge";
+import { readDevtoolsBridge } from "../runtime/bridge";
 import type { EmbeddedClient } from "../runtime/client";
 import type { DiagnosticEvent } from "../runtime/events";
 

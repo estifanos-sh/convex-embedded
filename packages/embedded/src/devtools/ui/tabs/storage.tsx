@@ -6,7 +6,7 @@ import type { EmbeddedDevtoolsSource } from "../../core/types";
 import { copyButton, rowId, valuePreview } from "../components";
 import { size } from "../dom";
 import { jsonViewer } from "../json";
-import { createViewSnapshot } from "../view/signal";
+import { createViewSnapshot } from "../signal";
 
 type StorageGroup = "files" | "uploads";
 

@@ -10,7 +10,7 @@ import * as documents from "../../../../../convex/documents";
 import { api } from "../../../../../convex/_generated/api.d";
 import type { Id } from "../../../../../convex/_generated/dataModel.d";
 import schema from "../../../../../convex/schema";
-import { readDevtoolsBridge } from "../../../src/devtools/bridge";
+import { readDevtoolsBridge } from "../../../src/runtime/bridge";
 import { getTimerTime } from "../../../src/lib/time";
 import { ConvexEmbeddedClient } from "../../../src/node/client";
 import type { EmbeddedMutationSettlement } from "../../../src/node/client";

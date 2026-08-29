@@ -12,7 +12,7 @@ import { badge, time } from "../dom";
 import { jsonViewer, parseObject } from "../json";
 import { jsonEditor, type JsonEditor } from "../json";
 import { clamp, handleSplitPointerDown, readSize, writeSize } from "../split";
-import { createViewSnapshot } from "../view/signal";
+import { createViewSnapshot } from "../signal";
 
 interface RunEntry {
   at: number;

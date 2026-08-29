@@ -14,7 +14,7 @@ import { BrowserLifecycleRunner, installPageLifecycle } from "../../src/browser/
 import type { WorkerRunner } from "../../src/browser/proxy";
 import { WorkerEvent, type EmbeddedWorker, type RuntimeIdentity } from "../../src/browser/protocol";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
-import { readDevtoolsBridge } from "../../src/devtools/bridge";
+import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteMutationSettlement, RemoteTick } from "../../src/storage/types";

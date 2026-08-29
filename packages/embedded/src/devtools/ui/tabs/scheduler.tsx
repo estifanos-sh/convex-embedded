@@ -7,7 +7,7 @@ import type { ScheduledJob } from "../../../storage/types";
 import { copyButton } from "../components";
 import { badge, time } from "../dom";
 import { jsonViewer } from "../json";
-import { createViewSnapshot } from "../view/signal";
+import { createViewSnapshot } from "../signal";
 
 export function SchedulerTab(props: { source: EmbeddedDevtoolsSource }) {
   const snapshot = createViewSnapshot(props.source, "scheduler");

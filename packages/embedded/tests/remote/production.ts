@@ -8,7 +8,7 @@ import { describe, expect, test } from "vitest";
 import { api } from "../../../../convex/_generated/api.d";
 import schema from "../../../../convex/schema";
 import { ConvexEmbeddedClient } from "../../src/node/client";
-import { readDevtoolsBridge } from "../../src/devtools/bridge";
+import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";

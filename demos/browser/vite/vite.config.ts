@@ -7,7 +7,11 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { embeddedDevtools } from "@estifanos-sh/convex-embedded/devtools/vite";
 import schema from "../../../convex/schema";
-import { embeddedGeneratedPath, embeddedLocalPath, requireDeploymentUrl } from "../../../config";
+import {
+  embeddedGeneratedPath,
+  embeddedLocalPath,
+  requireDeploymentUrl,
+} from "../../../config/index";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const convexDir = fileURLToPath(new URL("../../../convex", import.meta.url));
