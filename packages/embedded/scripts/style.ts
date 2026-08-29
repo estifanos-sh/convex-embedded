@@ -46,6 +46,29 @@ const rawTimeAllowedFiles = new Set([
   "packages/embedded/tests/fixture/convex/time.ts",
   "packages/embedded/tests/testkit/time.ts",
 ]);
+/**
+ * Modules that already exceed the size a single module should reach, and the length each is held
+ * to.
+ *
+ * @remarks
+ * A line count is a proxy and an honest one only as a ratchet. The real trigger for splitting a
+ * module is two behaviours pinned by different test files living in one file — which is judgement,
+ * and judgement does not gate. So the number cannot bless what is here: an entry may only shrink,
+ * a file that grows past its recorded length fails, and a file absent from the list may not cross
+ * the threshold at all.
+ */
+const oversizeAllowance = new Map([
+  ["packages/embedded/src/runtime/runner.ts", 3629],
+  ["packages/embedded/src/server/define.ts", 3182],
+  ["packages/embedded/src/runtime/client.ts", 2428],
+  ["packages/embedded/src/storage/binding.ts", 2255],
+  ["packages/embedded/src/component/protocol.ts", 2223],
+  ["packages/embedded/src/browser/runtime.ts", 1731],
+]);
+
+/** Above this, a module owes an entry in {@link oversizeAllowance}. */
+const oversizeThreshold = 1500;
+
 const nativePlatformSymbols = new Set(["sync_url"]);
 const lawDocument = resolve(repoDir, "AGENTS.md");
 const lawRegistry = "packages/embedded/tests/testkit/laws.ts";
@@ -104,6 +127,7 @@ for (const crateRoot of ["crates/storage/src", "crates/remote/src", "crates/node
   }
 }
 auditRawTimeCalls();
+auditOversize();
 auditVersionedNames();
 auditDeprecatedTerms();
 auditLaws();
@@ -182,6 +206,44 @@ function auditRawTimeCalls(): void {
         });
       }
     }
+  }
+}
+
+function auditOversize(): void {
+  const seen = new Set<string>();
+  for (const file of walk(resolve(packageDir, "src"), isAuditedSource)) {
+    if (statSync(file).isDirectory()) continue;
+    const rel = relative(repoDir, file);
+    if (isGeneratedPath(rel)) continue;
+    const source = readFileSync(file, "utf8");
+    // Count newlines, not split parts: a trailing newline would otherwise read as an extra line.
+    const lines = source.split("\n").length - (source.endsWith("\n") ? 1 : 0);
+    const allowance = oversizeAllowance.get(rel);
+    if (allowance === undefined) {
+      if (lines > oversizeThreshold) {
+        violations.push({
+          file: rel,
+          message: `${lines} lines exceeds ${oversizeThreshold}; split it, or record it in oversizeAllowance and say why`,
+        });
+      }
+      continue;
+    }
+    seen.add(rel);
+    if (lines > allowance) {
+      violations.push({
+        file: rel,
+        message: `grew to ${lines} lines against an allowance of ${allowance}; the ratchet only shrinks`,
+      });
+    } else if (lines < allowance) {
+      violations.push({
+        file: rel,
+        message: `is down to ${lines} lines; lower its oversizeAllowance from ${allowance} so the ratchet holds`,
+      });
+    }
+  }
+  for (const rel of oversizeAllowance.keys()) {
+    if (seen.has(rel)) continue;
+    violations.push({ file: rel, message: "no longer exists; drop it from oversizeAllowance" });
   }
 }
 

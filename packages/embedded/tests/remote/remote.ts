@@ -10,7 +10,7 @@ import * as documents from "../../../../convex/documents";
 import schema from "../../../../convex/schema";
 import { hashDocument, hashValue } from "../../src/lib/hash";
 import { ConvexEmbeddedClient } from "../../src/node/client";
-import { readDevtoolsBridge } from "../../src/devtools/bridge";
+import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { fixtureRemoteUrl } from "../testkit/remote";

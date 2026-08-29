@@ -1,4 +1,5 @@
 /**
+
  * Browser worker runtime entrypoint for embedded Convex.
  *
  * @remarks
@@ -54,7 +55,6 @@ import {
 import { WasmStore } from "./store";
 import { readUploadToken } from "../runtime/upload";
 import { remoteConfigKey } from "./remote";
-
 declare const self: {
   close?: () => void;
   onmessage: ((event: { data: unknown; ports?: EmbeddedWorker[] }) => void) | null;

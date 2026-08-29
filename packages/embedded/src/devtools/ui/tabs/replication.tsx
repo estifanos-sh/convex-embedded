@@ -11,7 +11,7 @@ import type {
 import { copyButton } from "../components";
 import { badge, time } from "../dom";
 import { jsonViewer } from "../json";
-import { createViewSnapshot } from "../view/signal";
+import { createViewSnapshot } from "../signal";
 
 type Filter = "all" | "ticks" | "errors";
 

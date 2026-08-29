@@ -8,7 +8,7 @@
  */
 import type { EmbeddedClient } from "../runtime/client";
 import type { DiagnosticEventListener } from "../runtime/events";
-import { readDevtoolsBridge } from "./bridge";
+import { readDevtoolsBridge } from "../runtime/bridge";
 
 /** Subscribe to diagnostics from a test-owned browser harness. @internal */
 export function subscribeToDevtoolsDiagnostics(

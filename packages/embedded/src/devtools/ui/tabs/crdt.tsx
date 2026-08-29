@@ -10,7 +10,7 @@ import type {
 import { copyButton } from "../components";
 import { badge, size, time } from "../dom";
 import { jsonViewer } from "../json";
-import { createViewSnapshot } from "../view/signal";
+import { createViewSnapshot } from "../signal";
 
 function key(field: EmbeddedDevtoolsCrdtField): string {
   return `${field.table}|${field.rowId}|${field.field}`;

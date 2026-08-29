@@ -6,7 +6,7 @@ import type { EmbeddedDevtoolsOperation, EmbeddedDevtoolsSource } from "../../co
 import { statusBadge, valuePreview } from "../components";
 import { time } from "../dom";
 import { jsonViewer } from "../json";
-import { createViewSnapshot } from "../view/signal";
+import { createViewSnapshot } from "../signal";
 
 const kinds = ["all", "query", "mutation", "action", "upload"];
 

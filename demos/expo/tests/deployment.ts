@@ -10,7 +10,7 @@ import {
   exposeExpoDeployment,
   requireDeploymentUrl,
   resolveDeploymentUrl,
-} from "../../../config";
+} from "../../../config/index";
 
 void describe("demo deployment configuration", () => {
   void it("keeps the generated Embedded contract outside Convex's generated directory", () => {
