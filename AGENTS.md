@@ -441,7 +441,14 @@ Every lane is one of three tiers, and the tier decides what a green result is al
   causes are confirmed from the lane's own probe: `EMBEDDED_DESYNC` on the read path, reported on
   every watch evaluation where `law:pull-desync-recovery` requires a first violation to be
   recovered and only a repeat on the same page to be reported; and a body that does not materialize
-  for a client that did not author it. The earlier reading — a title draft overwritten mid-keystroke
+  for a client that did not author it. Every probe-recorded failure of the first carries one
+  signature — `unmapped id ... at /1/_id` — and the id is always the document the _preceding_ test
+  created, never the page's own. Index 0 is the page's own row, whose twin its push settlement
+  minted; index 1 is the first foreign row. The projection never matches its captured wire row
+  whole, so no `resultRow` is emitted and every element is inlined into the skeleton with its
+  hosted `_id` — and an inline id is not an address, so it is in none of the disclosure,
+  verification, or retention sets. The recovery `law:pull-desync-recovery` requires runs only on
+  `StorageError::Desync` out of `complete_remote_write`; the read-path throw never reaches it. The earlier reading — a title draft overwritten mid-keystroke
   — remains unproven: the field converges under a concurrent stale arrival in every sequence tested,
   so whatever the lane is failing on there, it is not the field. <!-- law:gate-lanes -->
 - **Durability lanes** are gate lanes that assert a user's characters are still there afterwards
