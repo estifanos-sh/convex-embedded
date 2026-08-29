@@ -19,7 +19,7 @@ import {
   type RuntimeIdentity,
   type WorkerResponse,
 } from "../../src/browser/protocol";
-import { createCoordinatorRuntime } from "../../src/browser/coordinator";
+import { createCoordinatorRuntime } from "../../src/browser/coordinator/runtime";
 import {
   attachFollower,
   LeaderRuntime,

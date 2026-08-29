@@ -210,7 +210,6 @@ function browserSurface(): unknown {
     ]),
     implementation: implementationSources([
       "config/epoch.json",
-      "packages/embedded/src/browser/coordinator.ts",
       "packages/embedded/src/browser/coordinator",
       "packages/embedded/src/browser/identity.ts",
       "packages/embedded/src/browser/protocol.ts",
