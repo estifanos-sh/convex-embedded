@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
+import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import {
   assembleTransitionChunk,
   createRemoteTransport,
@@ -11,7 +11,7 @@ import {
   type WorkerState,
   type RemoteTransportLimits,
 } from "../../src/browser/runtime";
-import { mergeRemoteTicks, remotePendingIsEmpty, remoteTickHasWork } from "../../src/rev";
+import { mergeRemoteTicks, remotePendingIsEmpty, remoteTickHasWork } from "../../src/runtime/rev";
 import type { RemoteTick } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";

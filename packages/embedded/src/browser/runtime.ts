@@ -8,15 +8,15 @@
  *
  * @packageDocumentation
  */
-import type { ConvexModules } from "../client";
-import { openCandidate } from "../candidate";
+import type { ConvexModules } from "../runtime/client";
+import { openCandidate } from "../storage/candidate";
 import type {
   DiagnosticEventListener,
   EmbeddedRemoteEvent,
   EmbeddedRuntimeDegradation,
   EmbeddedRuntimeEvent,
   EmbeddedRuntimePhase,
-} from "../events";
+} from "../runtime/events";
 import { EMBEDDED_ERROR_CODES, EmbeddedClientRetiredError, errorMessage } from "../lib/error";
 import { randomId } from "../lib/random";
 import { createRunner, type Runner } from "../runtime/runner";
@@ -27,7 +27,7 @@ import {
   remotePendingIsEmpty,
   REMOTE_PULL_DIAGNOSTIC_ERROR,
   remoteTickHasWork,
-} from "../rev";
+} from "../runtime/rev";
 import type {
   RemoteStartOptions,
   RemoteScope,
@@ -39,7 +39,7 @@ import type {
 } from "../storage/types";
 import { getElapsedTime, getTimerTime } from "../lib/time";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "../retirement";
+import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "../runtime/retirement";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
 import { type StoreRecovery } from "./recovery";
 import { OpfsDirectory, registerTursoFiles } from "./opfs";
@@ -52,7 +52,7 @@ import {
   type WorkerResponse,
 } from "./protocol";
 import { WasmStore } from "./store";
-import { readUploadToken } from "../upload";
+import { readUploadToken } from "../runtime/upload";
 import { remoteConfigKey } from "./remote";
 
 declare const self: {

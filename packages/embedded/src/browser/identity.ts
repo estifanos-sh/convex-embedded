@@ -1,7 +1,7 @@
 import type { RuntimeIdentity } from "./protocol";
 import { browserStorageId } from "./storage";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
-import { EMBEDDED_STORE_EPOCH } from "../abi";
+import { EMBEDDED_STORE_EPOCH } from "../storage/abi";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 
 /**

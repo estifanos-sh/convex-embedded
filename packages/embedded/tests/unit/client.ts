@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
-import { EMBEDDED_STORE_EPOCH } from "../../src/abi";
-import { EmbeddedClient } from "../../src/client";
+import { EMBEDDED_STORE_EPOCH } from "../../src/storage/abi";
+import { EmbeddedClient } from "../../src/runtime/client";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import {
   ConvexEmbeddedClient,
@@ -13,7 +13,7 @@ import {
 import { BrowserLifecycleRunner, installPageLifecycle } from "../../src/browser/lifecycle";
 import type { WorkerRunner } from "../../src/browser/proxy";
 import { WorkerEvent, type EmbeddedWorker, type RuntimeIdentity } from "../../src/browser/protocol";
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
+import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import { readDevtoolsBridge } from "../../src/devtools/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";

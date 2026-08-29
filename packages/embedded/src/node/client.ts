@@ -13,7 +13,7 @@ import {
   type ConvexLocalModules,
   type ConvexModules,
   validateLoadedSetupIdentity,
-} from "../client";
+} from "../runtime/client";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import type { ConvexEmbeddedSchema } from "../schema/define";
@@ -32,7 +32,7 @@ export type {
   EmbeddedReplicationConnectionState,
   EmbeddedRetainedRevision,
   Watch,
-} from "../client";
+} from "../runtime/client";
 export type { ConvexEmbeddedSchema } from "../schema/define";
 
 /**

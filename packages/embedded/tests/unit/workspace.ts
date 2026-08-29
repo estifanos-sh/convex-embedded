@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { applyQueuedMutationPolicy, validateStoreSetup } from "../../src/migrations";
+import { applyQueuedMutationPolicy, validateStoreSetup } from "../../src/storage/migrations";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";
 import type { RuntimeStorage, StoreSchema } from "../../src/storage/types";
 

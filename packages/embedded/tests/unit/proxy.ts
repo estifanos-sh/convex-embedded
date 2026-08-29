@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
+import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import { WorkerRunner } from "../../src/browser/proxy";
 import { WorkerEvent, type EmbeddedWorker } from "../../src/browser/protocol";
 

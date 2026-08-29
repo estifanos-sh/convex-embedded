@@ -15,7 +15,7 @@
 import { makeFunctionReference } from "convex/server";
 
 import type { WasmSource } from "../../src/browser/artifact";
-import type { EmbeddedRuntimeEvent } from "../../src/events";
+import type { EmbeddedRuntimeEvent } from "../../src/runtime/events";
 import { OpfsDirectory, registerTursoFiles } from "../../src/browser/opfs";
 import { initRuntime, openStoreInstance, type WorkerState } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";

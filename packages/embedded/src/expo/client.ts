@@ -6,7 +6,11 @@
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { createEmbeddedAuthState, EmbeddedClient, validateLoadedSetupIdentity } from "../client";
+import {
+  createEmbeddedAuthState,
+  EmbeddedClient,
+  validateLoadedSetupIdentity,
+} from "../runtime/client";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import { openExpoStore } from "./store";
 
@@ -20,7 +24,7 @@ export type {
   EmbeddedReplicationConnectionState,
   EmbeddedRetainedRevision,
   Watch,
-} from "../client";
+} from "../runtime/client";
 export type { ConvexEmbeddedSchema } from "../schema/define";
 
 const DEFAULT_PATH = "convex-embedded.sqlite3";

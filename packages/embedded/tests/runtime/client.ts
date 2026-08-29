@@ -6,7 +6,7 @@ import { type DataModelFromSchemaDefinition, makeFunctionReference } from "conve
 import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { EmbeddedClient } from "../../src/client";
+import { EmbeddedClient } from "../../src/runtime/client";
 import { readDevtoolsBridge } from "../../src/devtools/bridge";
 import { createConvexEmbeddedClientForTest } from "../../src/node/client";
 import type { LedgerReader } from "../../src/runtime/ledger";

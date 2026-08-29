@@ -14,8 +14,8 @@ import type {
   DiagnosticEventListener,
   EmbeddedRemoteEvent,
   EmbeddedRuntimeEvent,
-} from "../events";
-import type { ConvexEmbeddedRemoteOptions } from "../client";
+} from "../runtime/events";
+import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
 import { getTimerTime } from "../lib/time";
 import { randomId } from "../lib/random";

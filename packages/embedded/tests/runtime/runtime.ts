@@ -21,7 +21,7 @@ import type {
   EmbeddedSchedulerEvent,
   EmbeddedStorageEvent,
   EmbeddedDataWrite,
-} from "../../src/events";
+} from "../../src/runtime/events";
 import type {
   CommitOptions,
   CountSpec,
@@ -53,8 +53,8 @@ import { NativeStore } from "../../src/node/native";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/values";
-import { base as textBase } from "../../src/text/base";
-import { createTextField } from "../../src/text/field";
+import { base as textBase } from "../../src/crdt/diff";
+import { createTextField } from "../../src/crdt/text";
 import { nativeModule } from "../testkit/native";
 
 const appSchema = defineSchema({

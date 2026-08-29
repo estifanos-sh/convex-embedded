@@ -7,6 +7,7 @@
  * counted prose as one. The rules below see the parsed program, so an alias, a computed member
  * access, and a bare reference are all the same thing, and a comment is not a reference at all.
  */
+import { fileURLToPath } from "node:url";
 
 /**
  * Files that still arm a platform timer directly.
@@ -23,7 +24,7 @@ const RAW_SCHEDULER_FILES = new Set([
   "packages/embedded/src/browser/proxy.ts",
   "packages/embedded/src/browser/recovery.ts",
   "packages/embedded/src/browser/runtime.ts",
-  "packages/embedded/src/client.ts",
+  "packages/embedded/src/runtime/client.ts",
   "packages/embedded/src/devtools/core/source.ts",
   "packages/embedded/src/devtools/sink.ts",
   "packages/embedded/src/runtime/scheduler.ts",
@@ -34,10 +35,14 @@ const SEAM = "packages/embedded/src/lib/time.ts";
 
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 
+// This plugin lives at <repo>/packages/embedded/lint/, so the root is three levels up. Deriving it
+// rather than pattern-matching the path keeps files outside packages/embedded (convex/, demos/)
+// resolvable against the same allowlists.
+const repoDir = fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$/, "");
+
 function repoRelative(filename) {
-  return filename.replaceAll("\\", "/").split("/packages/embedded/").length > 1
-    ? `packages/embedded/${filename.replaceAll("\\", "/").split("/packages/embedded/").pop()}`
-    : filename.replaceAll("\\", "/");
+  const path = filename.replaceAll("\\", "/");
+  return path.startsWith(`${repoDir}/`) ? path.slice(repoDir.length + 1) : path;
 }
 
 /** A `typeof setTimeout` position declares a type and cannot arm anything. */
@@ -83,7 +88,46 @@ const noPlatformTimer = {
   },
 };
 
+/**
+ * Modules allowed to read a wall clock or a raw time origin.
+ *
+ * Each is a sanctioned time source or the shim that replaces one: `lib/entropy.ts` reassigns
+ * `Date.now` for a deterministic mutation replay, which is the opposite of an unguarded read.
+ */
+const RAW_TIME_FILES = new Set([
+  "convex/time.ts",
+  "packages/embedded/src/component/time.ts",
+  "packages/embedded/src/lib/entropy.ts",
+  "packages/embedded/tests/fixture/convex/time.ts",
+  "packages/embedded/tests/testkit/time.ts",
+]);
+
+const noRawTime = {
+  create(context) {
+    const file = repoRelative(context.filename ?? context.getFilename?.() ?? "");
+    if (RAW_TIME_FILES.has(file) || file.includes("/_generated/")) return {};
+    return {
+      MemberExpression(node) {
+        const object = node.object?.name;
+        const property = node.property?.name ?? node.property?.value;
+        const banned =
+          (object === "Date" && property === "now") ||
+          (object === "performance" && property === "timeOrigin");
+        if (!banned) return;
+        context.report({
+          message: `direct ${object}.${property} reads are banned; absolute time is the storage HLC, elapsed time is getTimerTime()`,
+          node,
+        });
+      },
+    };
+  },
+  meta: {
+    docs: { description: "Read time through the sanctioned clock rather than the wall clock." },
+    type: "problem",
+  },
+};
+
 export default {
   meta: { name: "embedded" },
-  rules: { "no-platform-timer": noPlatformTimer },
+  rules: { "no-platform-timer": noPlatformTimer, "no-raw-time": noRawTime },
 };

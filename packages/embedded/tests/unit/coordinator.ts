@@ -7,10 +7,10 @@ import {
   setEmbeddedIdentity,
 } from "../../src/browser/identity";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
-import { EMBEDDED_STORE_EPOCH } from "../../src/abi";
+import { EMBEDDED_STORE_EPOCH } from "../../src/storage/abi";
 import { getTimerTime } from "../../src/lib/time";
-import { EmbeddedClient } from "../../src/client";
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/events";
+import { EmbeddedClient } from "../../src/runtime/client";
+import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";
 import {

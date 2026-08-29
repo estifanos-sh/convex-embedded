@@ -8,8 +8,8 @@
  *
  * @packageDocumentation
  */
-export { createTextField } from "./text/field";
-export type { TextFieldOptions, TextFieldWriter } from "./text/field";
+export { createTextField } from "./crdt/text";
+export type { TextFieldOptions, TextFieldWriter } from "./crdt/text";
 
 /**
  * Minimal splice turning `before` into `after`: a code-point prefix/suffix diff reported in the

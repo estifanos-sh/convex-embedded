@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import type { EmbeddedClient } from "../../src/client";
+import type { EmbeddedClient } from "../../src/runtime/client";
 import { defineLocal } from "../../src/local/internal";
 import { defineEmbeddedSchema } from "../../src/schema/define";
 

@@ -1,5 +1,9 @@
-import type { EmbeddedClient } from "../client";
-import type { DiagnosticEvent, DiagnosticEventListener, EmbeddedOperationKind } from "../events";
+import type { EmbeddedClient } from "../runtime/client";
+import type {
+  DiagnosticEvent,
+  DiagnosticEventListener,
+  EmbeddedOperationKind,
+} from "../runtime/events";
 import type { RunMutationTiming, RunnerDevtoolsRequest } from "../runtime/runner";
 
 /** Client activity retained exclusively for the optional devtools package. @internal */

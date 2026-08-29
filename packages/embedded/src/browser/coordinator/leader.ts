@@ -1,5 +1,5 @@
 import { convexToJson, type Value } from "convex/values";
-import type { DiagnosticEvent } from "../../events";
+import type { DiagnosticEvent } from "../../runtime/events";
 import { getTimerTime } from "../../lib/time";
 import { rejectMutationsForRebuild, StoreRecovery, type RecoveryHost } from "../recovery";
 import { assertSameRuntimeIdentity, RuntimeIdentityMismatchError } from "../identity";

@@ -3,11 +3,11 @@ import { getFunctionName, type FunctionReference } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
 import type { LoroDoc } from "loro-crdt";
 
-import type { EmbeddedClient, Watch } from "./client";
-import { EmbeddedError } from "./lib/error";
-import type { LoroFieldCapability } from "./loro/capability";
+import type { EmbeddedClient, Watch } from "../runtime/client";
+import { EmbeddedError } from "../lib/error";
+import type { LoroFieldCapability } from "./capability";
 
-export { loroField, type LoroFieldCapability } from "./loro/capability";
+export { loroField, type LoroFieldCapability } from "./capability";
 
 /**
  * Why a handle rewound to durable state and replaced its document.

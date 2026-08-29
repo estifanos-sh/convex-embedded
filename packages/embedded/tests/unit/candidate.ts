@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
-import { openCandidate, type CandidateSurface } from "../../src/candidate";
-import type { StoreSetupCandidate } from "../../src/migrations";
+import { openCandidate, type CandidateSurface } from "../../src/storage/candidate";
+import type { StoreSetupCandidate } from "../../src/storage/migrations";
 import type { StorageBackend, StoreSchema } from "../../src/storage/types";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";
 

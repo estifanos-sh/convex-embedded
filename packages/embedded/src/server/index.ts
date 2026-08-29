@@ -99,9 +99,9 @@ import {
   diffStorageIds,
   readStorageIds,
   type CompiledStorageIdPaths,
-} from "../storage/id/path";
+} from "../storage/id";
 
-export { loroField, type LoroFieldCapability } from "../loro/capability";
+export { loroField, type LoroFieldCapability } from "../crdt/capability";
 
 const MAX_TRACKED_ROWS = 1_024;
 const MAX_TRACKED_RANGES = 1_024;

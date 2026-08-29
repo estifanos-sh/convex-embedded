@@ -42,7 +42,9 @@ function walk(dir: string, out: string[] = []): string[] {
     if (SKIP.has(entry.name)) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) walk(path, out);
-    else if (/\.(?:ts|tsx)$/.test(entry.name)) out.push(path);
+    // JSON participates as a resolution target: a specifier naming one must still be rewritten
+    // when the importer moves, even though the file itself is never edited.
+    else if (/\.(?:ts|tsx|json)$/.test(entry.name)) out.push(path);
   }
   return out;
 }
@@ -98,6 +100,7 @@ const touched: string[] = [];
 
 for (const root of SOURCE_ROOTS) {
   for (const file of walk(resolve(repoDir, root))) {
+    if (!/\.(?:ts|tsx)$/.test(file)) continue;
     // Where this file lived when its specifiers were written.
     let origin = file;
     for (const [from, to] of moves) if (to === file) origin = from;
@@ -132,6 +135,7 @@ const resolver = new ResolverFactory({ extensions: [".ts", ".tsx", ".js", ".jsx"
 const dangling: string[] = [];
 for (const root of SOURCE_ROOTS) {
   for (const file of walk(resolve(repoDir, root))) {
+    if (!/\.(?:ts|tsx)$/.test(file)) continue;
     const source = readFileSync(file, "utf8");
     for (const [specifier] of source.matchAll(specifierPattern)) {
       const probe = specifier.replace(/\.js$/, "");

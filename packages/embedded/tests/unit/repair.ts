@@ -15,8 +15,8 @@ import { makeFunctionReference } from "convex/server";
 import { LoroDoc } from "loro-crdt";
 import { describe, expect, test } from "vitest";
 
-import type { EmbeddedClient, EmbeddedMutationSettlement, Watch } from "../../src/client";
-import { loroField, openLoroDocument, type LoroFieldCapability } from "../../src/loro";
+import type { EmbeddedClient, EmbeddedMutationSettlement, Watch } from "../../src/runtime/client";
+import { loroField, openLoroDocument, type LoroFieldCapability } from "../../src/crdt/loro";
 
 type Projection = { body?: string };
 

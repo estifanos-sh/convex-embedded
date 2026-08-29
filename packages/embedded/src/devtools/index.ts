@@ -6,7 +6,7 @@
  * @packageDocumentation
  */
 import { TanStackDevtoolsCore } from "@tanstack/devtools";
-import type { EmbeddedClient } from "../client";
+import type { EmbeddedClient } from "../runtime/client";
 import { createEmbeddedDevtoolsSource } from "./core/source";
 import { startEmbeddedDevtoolsSink } from "./sink";
 import type { MountEmbeddedDevtoolsOptions, MountedEmbeddedDevtools } from "./types";

@@ -8,7 +8,7 @@ import type {
   DiagnosticEvent as EmbeddedEvent,
   EmbeddedOperationEvent,
   EmbeddedRemoteEvent,
-} from "../../src/events";
+} from "../../src/runtime/events";
 import { subscribeToDevtoolsDiagnostics } from "../../dist/devtools/testing.mjs";
 import { defineLocal, localReferenceName } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";

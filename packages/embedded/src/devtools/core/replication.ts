@@ -13,7 +13,7 @@ import type {
   EmbeddedConflictEvent,
   EmbeddedRemoteEvent,
   EmbeddedRemoteStatus,
-} from "../../events";
+} from "../../runtime/events";
 
 /** Per-tick counters carried by a remote event. @public */
 export type EmbeddedDevtoolsReplicationTick = NonNullable<EmbeddedRemoteEvent["tick"]>;
