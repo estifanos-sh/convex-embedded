@@ -1,3 +1,4 @@
+import { shuffledSequence } from "./sequence.js";
 import { crdtWasm } from "./wasm.js";
 
 export const storageProject = {
@@ -7,6 +8,7 @@ export const storageProject = {
     fileParallelism: false,
     include: ["tests/storage/**/*.ts"],
     name: "storage",
+    sequence: shuffledSequence,
     setupFiles: ["tests/testkit/matchers.ts"],
     testTimeout: 15_000,
   },
