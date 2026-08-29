@@ -108,7 +108,8 @@ for (const root of SOURCE_ROOTS) {
     const source = readFileSync(file, "utf8");
     let changed = false;
     const out = source.replace(specifierPattern, (specifier) => {
-      const suffix = /\.(?:js|ts)$/.exec(specifier)?.[0] ?? "";
+      // `.json` must survive: unlike a module specifier, it is not resolvable without its extension.
+      const suffix = /\.(?:js|ts|json)$/.exec(specifier)?.[0] ?? "";
       const stem = suffix ? specifier.slice(0, -suffix.length) : specifier;
       const oldTarget = fileForStem(normalize(join(dirname(origin), stem)), before);
       if (oldTarget === undefined) return specifier;

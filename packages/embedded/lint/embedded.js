@@ -7,6 +7,8 @@
  * counted prose as one. The rules below see the parsed program, so an alias, a computed member
  * access, and a bare reference are all the same thing, and a comment is not a reference at all.
  */
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -43,6 +45,14 @@ const repoDir = fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$
 function repoRelative(filename) {
   const path = filename.replaceAll("\\", "/");
   return path.startsWith(`${repoDir}/`) ? path.slice(repoDir.length + 1) : path;
+}
+
+// The per-file staleness check only fires for files the linter visits, so an entry naming a file
+// that was moved or deleted would never be reported. Fail loudly at load instead.
+for (const entry of [...RAW_SCHEDULER_FILES, SEAM]) {
+  if (!existsSync(resolve(repoDir, entry))) {
+    throw new Error(`lint registry names a file that does not exist: ${entry}`);
+  }
 }
 
 /** A `typeof setTimeout` position declares a type and cannot arm anything. */
@@ -127,7 +137,58 @@ const noRawTime = {
   },
 };
 
+const SRC = "packages/embedded/src";
+
+/**
+ * A root `.ts` file under `src/` is a published entrypoint, not a shared module.
+ *
+ * @remarks
+ * Keeping them terminal is what makes them trustworthy as pure faces: if nothing inside the
+ * package can import one, whatever accretes there serves consumers only, and the surface lane
+ * pins it. Once an internal module imports a barrel, the barrel is load-bearing and the boundary
+ * it was meant to describe stops being real.
+ */
+const rootTerminal = {
+  create(context) {
+    const file = repoRelative(context.filename ?? context.getFilename?.() ?? "");
+    // Only modules *inside* a subdirectory of src/ are constrained; root files may import freely.
+    if (!file.startsWith(`${SRC}/`) || file.split("/").length <= 4) return {};
+
+    const check = (node, specifier) => {
+      if (typeof specifier !== "string" || !specifier.startsWith(".")) return;
+      const target = repoRelative(resolve(repoDir, dirname(file), specifier));
+      if (!target.startsWith(`${SRC}/`)) return;
+      const rest = target.slice(SRC.length + 1);
+      if (rest.includes("/")) return;
+      context.report({
+        message: `${rest} is a package entrypoint, not a shared module; import the implementation it re-exports instead`,
+        node,
+      });
+    };
+
+    return {
+      ImportDeclaration(node) {
+        check(node, node.source?.value);
+      },
+      ExportNamedDeclaration(node) {
+        if (node.source) check(node, node.source.value);
+      },
+      ExportAllDeclaration(node) {
+        check(node, node.source?.value);
+      },
+    };
+  },
+  meta: {
+    docs: { description: "Package entrypoints are exits, never shared modules." },
+    type: "problem",
+  },
+};
+
 export default {
   meta: { name: "embedded" },
-  rules: { "no-platform-timer": noPlatformTimer, "no-raw-time": noRawTime },
+  rules: {
+    "no-platform-timer": noPlatformTimer,
+    "no-raw-time": noRawTime,
+    "root-terminal": rootTerminal,
+  },
 };

@@ -40,7 +40,7 @@ import type {
   LocalAction,
   LocalMutation,
   LocalQuery,
-} from "../local";
+} from "../local/types";
 import { isLocalFunction, localGraphHash, localReferenceName } from "../local/internal";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
 import { toRuntimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
