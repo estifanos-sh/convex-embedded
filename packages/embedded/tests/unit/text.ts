@@ -342,3 +342,104 @@ describe("createTextField", () => {
     field.close();
   });
 });
+
+describe("text field convergence under a concurrent arrival", () => {
+  /** A store whose first write is held open so an arrival can land while that write is in flight. */
+  function heldStore(initial: string) {
+    const store = {
+      value: initial,
+      splices: [] as Splice[],
+      release: undefined as (() => void) | undefined,
+      read: (): string => store.value,
+      write: async (splice: Splice, providedBase: string): Promise<string> => {
+        if (providedBase !== (await base(store.value))) {
+          throw new StaleTextBaseError("stale base");
+        }
+        store.splices.push(splice);
+        store.value = applySplice(store.value, splice);
+        if (store.splices.length === 1) {
+          await new Promise<void>((resolve) => {
+            store.release = resolve;
+          });
+        }
+        return store.value;
+      },
+    };
+    return store;
+  }
+
+  async function untilInFlight(store: { release?: () => void }): Promise<void> {
+    while (store.release === undefined) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  test("keeps typed characters when a stale value arrives mid-write", async () => {
+    const store = heldStore("Untitled");
+    const field = createTextField<string>({
+      read: store.read,
+      write: store.write,
+      extract: (result) => result,
+      delayMs: 1,
+      maxLatencyMs: 4,
+    });
+
+    field.queue("I wish I was happy");
+    field.flush();
+    await untilInFlight(store);
+
+    // The demo re-emits the whole row on every body push, carrying a title that predates the
+    // write now in flight.
+    field.adopt("Untitled");
+    store.release?.();
+    await field.settle();
+
+    expect(store.value).toBe("I wish I was happy");
+    expect(field.isDirty).toBe(false);
+    field.close();
+  });
+
+  test("does not resurrect a superseded value after the write that replaced it settles", async () => {
+    const store = heldStore("Untitled");
+    const field = createTextField<string>({
+      read: store.read,
+      write: store.write,
+      extract: (result) => result,
+      delayMs: 1,
+      maxLatencyMs: 4,
+    });
+
+    field.queue("Untitled!");
+    field.flush();
+    await untilInFlight(store);
+    field.adopt("Untitled");
+    store.release?.();
+    await field.settle();
+
+    expect(store.value).toBe("Untitled!");
+    field.close();
+  });
+  test("keeps typed characters when a stale value arrives just after a write settles", async () => {
+    const store = heldStore("Untitled");
+    const field = createTextField<string>({
+      read: store.read,
+      write: store.write,
+      extract: (result) => result,
+      delayMs: 1,
+      maxLatencyMs: 4,
+    });
+
+    field.queue("I wish I was happy");
+    field.flush();
+    await untilInFlight(store);
+    store.release?.();
+    await field.settle();
+
+    // A body push re-emits the row once per typing pause, and the title it carries was read
+    // before the write above landed.
+    field.adopt("Untitled");
+    field.flush();
+    await field.settle();
+
+    expect(store.value).toBe("I wish I was happy");
+    field.close();
+  });
+});
