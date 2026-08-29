@@ -1,3 +1,4 @@
+import { shuffledSequence } from "./sequence.js";
 import { crdtWasm } from "./wasm.js";
 
 export const surfaceProject = {
@@ -6,5 +7,6 @@ export const surfaceProject = {
     environment: "node",
     include: ["tests/surface/**/*.ts"],
     name: "surface",
+    sequence: shuffledSequence,
   },
 };

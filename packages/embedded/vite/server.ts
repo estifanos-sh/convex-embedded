@@ -1,3 +1,4 @@
+import { shuffledSequence } from "./sequence.js";
 import { crdtWasm } from "./wasm.js";
 
 export const serverProject = {
@@ -6,6 +7,7 @@ export const serverProject = {
     environment: "node",
     include: ["tests/server/**/*.ts"],
     name: "server",
+    sequence: shuffledSequence,
     setupFiles: ["tests/testkit/matchers.ts"],
   },
 };
