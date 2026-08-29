@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import plugin, { type LintNode } from "../../lint/embedded.js";
+import plugin, { type LintNode } from "../../lint/embedded";
 
 /**
  * A broken plugin is worse than a missing one: oxlint reports "Failed to load JS plugin", carries

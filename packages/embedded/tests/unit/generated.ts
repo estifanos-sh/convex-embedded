@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { expect, test } from "vitest";
 
-import { generateEmbedded, renderEmbeddedGenerated } from "../../src/bundler";
+import { generateEmbedded, renderEmbeddedGenerated } from "../../src/bundler/bundle";
 import { toEmbeddedGeneratedSchema } from "../../src/bundler/generated";
 import { createLocalFacade, localGraphHash, localReferenceName } from "../../src/local/internal";
 import {

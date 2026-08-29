@@ -9,8 +9,8 @@ import type {
 } from "../../core/types";
 import { copyButton, rowId, valuePreview } from "../components";
 import { button, el, empty, setStatus } from "../dom";
-import { json, parseObject, stringify } from "../json";
-import { jsonEditor, type JsonEditor } from "../json/editor";
+import { jsonViewer, parseObject, stringify } from "../json";
+import { jsonEditor, type JsonEditor } from "../json";
 import { clamp, readSize, splitHandle, writeSize } from "../split";
 
 const PAGE_SIZE = 50;
@@ -312,7 +312,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       ),
       state.editing && editable
         ? editor(row, status)
-        : el("div", { className: "ce-section" }, json(row)),
+        : el("div", { className: "ce-section" }, jsonViewer(row)),
       status,
     );
     applyDataGrid();

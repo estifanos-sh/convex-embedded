@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { EmbeddedDevtoolsOperation, EmbeddedDevtoolsSource } from "../../core/types";
 import { statusBadge, valuePreview } from "../components";
 import { time } from "../dom";
-import { json } from "../json";
+import { jsonViewer } from "../json";
 import { createViewSnapshot } from "../view/signal";
 
 const kinds = ["all", "query", "mutation", "action", "upload"];
@@ -187,12 +187,12 @@ function OperationDetail(props: { operation: EmbeddedDevtoolsOperation }) {
       </Show>
       <div class="ce-section">
         <h3>Arguments</h3>
-        {json(operation().args)}
+        {jsonViewer(operation().args)}
       </div>
       <Show when={operation().result !== undefined}>
         <div class="ce-section">
           <h3>Result</h3>
-          {json(operation().result)}
+          {jsonViewer(operation().result)}
         </div>
       </Show>
     </div>

@@ -1,9 +1,9 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "entry": [
-    "packages/embedded/src/bundler/index.ts",
+    "packages/embedded/src/bundler/bundle.ts",
     "packages/embedded/src/browser/embedded.ts",
-    "packages/embedded/src/browser/index.ts",
+    "packages/embedded/src/browser.ts",
     "packages/embedded/src/component/crdt.ts",
     "packages/embedded/src/component/crdt/field.ts",
     "packages/embedded/src/component/convex.config.ts",
@@ -14,14 +14,14 @@
     "packages/embedded/src/component/remote/client.ts",
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/schema.ts",
-    "packages/embedded/src/devtools/index.ts",
+    "packages/embedded/src/devtools.ts",
     "packages/embedded/src/devtools/testing.ts",
     "packages/embedded/src/devtools/vite.ts",
     "packages/embedded/src/runtime/client.ts",
     "packages/embedded/src/storage/binding.ts",
-    "packages/embedded/src/node/index.ts",
+    "packages/embedded/src/node.ts",
     "packages/embedded/src/tables.ts",
-    "packages/embedded/src/server/index.ts",
+    "packages/embedded/src/server/define.ts",
     "packages/embedded/src/unplugin.ts",
     "packages/embedded/src/values.ts",
     "packages/embedded/src/vite.ts",
@@ -35,8 +35,9 @@
     "packages/embedded/tests/bench/**/*.ts",
     "packages/embedded/tests/metal/**/*.ts",
     "packages/embedded/tests/fixture/convex/**/*.ts",
-    "packages/embedded/lint/embedded.js",
-    "packages/embedded/scripts/move.ts"
+    "packages/embedded/lint/embedded.ts",
+    "packages/embedded/scripts/move.ts",
+    "packages/embedded/src/expo.ts"
   ],
   "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
   "workspaces": {

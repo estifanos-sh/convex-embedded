@@ -8,7 +8,7 @@
  * @example
  * ```ts
  * import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
- * import { api } from "../convex/_generated/api";
+ * import { api } from "../convex/_generated/api.d";
  * import schema from "../convex/schema";
  *
  * const client = new ConvexEmbeddedClient({
@@ -22,20 +22,20 @@
  *
  * @packageDocumentation
  */
-export { ConvexEmbeddedClient } from "./client";
+export { ConvexEmbeddedClient } from "./node/client";
 export {
   EMBEDDED_ERROR_CODES,
   EMBEDDED_SETTLEMENT_CODES,
   EmbeddedError,
   isEmbeddedError,
-} from "../lib/error";
-export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "../lib/error";
+} from "./lib/error";
+export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
 export {
   EMBEDDED_UPLOAD_PATH,
   createConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetchOptions,
-} from "../browser/upload";
+} from "./browser/upload";
 export type {
   AuthTokenFetcher,
   ConvexEmbeddedClientOptions,
@@ -50,4 +50,4 @@ export type {
   EmbeddedReplicationConnectionState,
   EmbeddedRetainedRevision,
   Watch,
-} from "./client";
+} from "./node/client";

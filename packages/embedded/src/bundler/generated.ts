@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { withEmbeddedComponentTables, type EmbeddedSchemaAnalysis } from "../schema/define";
 import type { StoreSchema } from "../storage/types";
-import type { EmbeddedBundleResult } from "./index";
+import type { EmbeddedBundleResult } from "./bundle";
 
 export const EMBEDDED_GENERATED_FORMAT_VERSION = 4;
 

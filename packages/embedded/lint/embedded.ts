@@ -11,6 +11,19 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/** An AST node as a visitor sees it; only the fields a given rule reads are ever present. */
+export type LintNode = Record<string, unknown>;
+
+export interface LintRuleContext {
+  filename: string;
+  report(report: { message: string; node?: unknown }): void;
+}
+
+export interface LintRule {
+  create(context: LintRuleContext): Record<string, (node: LintNode) => void>;
+  meta: { docs: { description: string }; type: string };
+}
+
 /**
  * Files that still arm a platform timer directly.
  *
@@ -42,7 +55,7 @@ const TIMERS = new Set(["setTimeout", "setInterval"]);
 // resolvable against the same allowlists.
 const repoDir = fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$/, "");
 
-function repoRelative(filename) {
+function repoRelative(filename: string): string {
   const path = filename.replaceAll("\\", "/");
   return path.startsWith(`${repoDir}/`) ? path.slice(repoDir.length + 1) : path;
 }
@@ -55,29 +68,43 @@ for (const entry of [...RAW_SCHEDULER_FILES, SEAM]) {
   }
 }
 
+/** Reads a string field from a node, or `undefined` when the node does not carry one. */
+function text(node: LintNode | undefined, field: string): string | undefined {
+  const value = node?.[field];
+  return typeof value === "string" ? value : undefined;
+}
+
+/** Reads a nested node, so `node.source.value` narrows in one step rather than three. */
+function child(node: LintNode | undefined, field: string): LintNode | undefined {
+  const value = node?.[field];
+  return typeof value === "object" && value !== null ? (value as LintNode) : undefined;
+}
+
 /** A `typeof setTimeout` position declares a type and cannot arm anything. */
-function inTypePosition(node) {
-  for (let parent = node.parent; parent; parent = parent.parent) {
-    if (parent.type === "TSTypeQuery" || parent.type === "TSTypeReference") return true;
-    if (parent.type === "CallExpression" || parent.type === "VariableDeclarator") return false;
+function inTypePosition(node: LintNode): boolean {
+  for (let parent = child(node, "parent"); parent; parent = child(parent, "parent")) {
+    const type = text(parent, "type");
+    if (type === "TSTypeQuery" || type === "TSTypeReference") return true;
+    if (type === "CallExpression" || type === "VariableDeclarator") return false;
   }
   return false;
 }
 
-const noPlatformTimer = {
-  create(context) {
-    const file = repoRelative(context.filename ?? context.getFilename?.() ?? "");
+const noPlatformTimer: LintRule = {
+  create(context): Record<string, (node: LintNode) => void> {
+    const file = repoRelative(context.filename);
     if (!file.startsWith("packages/embedded/src/") || file === SEAM) return {};
     const registered = RAW_SCHEDULER_FILES.has(file);
     let armed = false;
 
     return {
       Identifier(node) {
-        if (!TIMERS.has(node.name) || inTypePosition(node)) return;
+        const name = text(node, "name");
+        if (name === undefined || !TIMERS.has(name) || inTypePosition(node)) return;
         armed = true;
         if (registered) return;
         context.report({
-          message: `${node.name} is banned; defer through getScheduler() so a test can drive time`,
+          message: `${name} is banned; defer through getScheduler() so a test can drive time`,
           node,
         });
       },
@@ -112,14 +139,15 @@ const RAW_TIME_FILES = new Set([
   "packages/embedded/tests/testkit/time.ts",
 ]);
 
-const noRawTime = {
-  create(context) {
-    const file = repoRelative(context.filename ?? context.getFilename?.() ?? "");
+const noRawTime: LintRule = {
+  create(context): Record<string, (node: LintNode) => void> {
+    const file = repoRelative(context.filename);
     if (RAW_TIME_FILES.has(file) || file.includes("/_generated/")) return {};
     return {
       MemberExpression(node) {
-        const object = node.object?.name;
-        const property = node.property?.name ?? node.property?.value;
+        const object = text(child(node, "object"), "name");
+        const property =
+          text(child(node, "property"), "name") ?? text(child(node, "property"), "value");
         const banned =
           (object === "Date" && property === "now") ||
           (object === "performance" && property === "timeOrigin");
@@ -148,14 +176,14 @@ const SRC = "packages/embedded/src";
  * pins it. Once an internal module imports a barrel, the barrel is load-bearing and the boundary
  * it was meant to describe stops being real.
  */
-const rootTerminal = {
-  create(context) {
-    const file = repoRelative(context.filename ?? context.getFilename?.() ?? "");
+const rootTerminal: LintRule = {
+  create(context): Record<string, (node: LintNode) => void> {
+    const file = repoRelative(context.filename);
     // Only modules *inside* a subdirectory of src/ are constrained; root files may import freely.
     if (!file.startsWith(`${SRC}/`) || file.split("/").length <= 4) return {};
 
-    const check = (node, specifier) => {
-      if (typeof specifier !== "string" || !specifier.startsWith(".")) return;
+    const check = (node: LintNode, specifier: string | undefined) => {
+      if (specifier === undefined || !specifier.startsWith(".")) return;
       const target = repoRelative(resolve(repoDir, dirname(file), specifier));
       if (!target.startsWith(`${SRC}/`)) return;
       const rest = target.slice(SRC.length + 1);
@@ -168,13 +196,13 @@ const rootTerminal = {
 
     return {
       ImportDeclaration(node) {
-        check(node, node.source?.value);
+        check(node, text(child(node, "source"), "value"));
       },
       ExportNamedDeclaration(node) {
-        if (node.source) check(node, node.source.value);
+        check(node, text(child(node, "source"), "value"));
       },
       ExportAllDeclaration(node) {
-        check(node, node.source?.value);
+        check(node, text(child(node, "source"), "value"));
       },
     };
   },
@@ -184,7 +212,7 @@ const rootTerminal = {
   },
 };
 
-export default {
+const plugin: { meta: { name: string }; rules: Record<string, LintRule> } = {
   meta: { name: "embedded" },
   rules: {
     "no-platform-timer": noPlatformTimer,
@@ -192,3 +220,5 @@ export default {
     "root-terminal": rootTerminal,
   },
 };
+
+export default plugin;

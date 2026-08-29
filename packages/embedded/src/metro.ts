@@ -21,7 +21,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { generateEmbedded, type EmbeddedBundleInput } from "./bundler";
+import { generateEmbedded, type EmbeddedBundleInput } from "./bundler/bundle";
 import {
   fromVirtualSourceId,
   renderEmbeddedBundle,

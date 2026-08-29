@@ -9,7 +9,7 @@ import { v } from "convex/values";
 import { createHash } from "node:crypto";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
-import { defineEmbedded } from "../../src/server";
+import { defineEmbedded } from "../../src/server/define";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
 import { pull as componentPull } from "../../src/component/protocol";
