@@ -50,9 +50,7 @@ const SEAM = "packages/embedded/src/lib/time.ts";
 
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 
-// This plugin lives at <repo>/packages/embedded/lint/, so the root is three levels up. Deriving it
-// rather than pattern-matching the path keeps files outside packages/embedded (convex/, demos/)
-// resolvable against the same allowlists.
+// Derived rather than pattern-matched so convex/ and demos/ resolve against the same allowlists.
 const repoDir = fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$/, "");
 
 function repoRelative(filename: string): string {
@@ -179,7 +177,6 @@ const SRC = "packages/embedded/src";
 const rootTerminal: LintRule = {
   create(context): Record<string, (node: LintNode) => void> {
     const file = repoRelative(context.filename);
-    // Only modules *inside* a subdirectory of src/ are constrained; root files may import freely.
     if (!file.startsWith(`${SRC}/`) || file.split("/").length <= 4) return {};
 
     const check = (node: LintNode, specifier: string | undefined) => {

@@ -42,8 +42,7 @@ function walk(dir: string, out: string[] = []): string[] {
     if (SKIP.has(entry.name)) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) walk(path, out);
-    // JSON participates as a resolution target: a specifier naming one must still be rewritten
-    // when the importer moves, even though the file itself is never edited.
+    // A resolution target, never edited.
     else if (/\.(?:ts|tsx|json)$/.test(entry.name)) out.push(path);
   }
   return out;
@@ -78,7 +77,6 @@ if (pairs.length === 0 || pairs.length % 2 !== 0) {
   throw new Error("move.ts needs an even number of <from> <to> arguments");
 }
 
-// Absolute old path -> absolute new path, for every file being moved.
 const moves = new Map<string, string>();
 for (let index = 0; index < pairs.length; index += 2) {
   const from = resolve(repoDir, pairs[index]!);
@@ -98,8 +96,7 @@ for (const [from, to] of moves) {
   renameSync(from, to);
 }
 
-// Three forms carry a specifier: `from "x"`, `import("x")`, and a bare side-effect `import "x"`.
-// Missing the third leaves a moved module importing a sibling that is no longer beside it.
+// `from "x"`, `import("x")`, and the bare side-effect `import "x"`.
 const specifierPattern =
   /(?<=\bfrom\s*["'])(\.[^"']*)(?=["'])|(?<=\bimport\s*\(\s*["'])(\.[^"']*)(?=["'])|(?<=\bimport\s+["'])(\.[^"']*)(?=["'])/g;
 let rewritten = 0;
@@ -108,7 +105,6 @@ const touched: string[] = [];
 for (const root of SOURCE_ROOTS) {
   for (const file of walk(resolve(repoDir, root))) {
     if (!/\.(?:ts|tsx)$/.test(file)) continue;
-    // Where this file lived when its specifiers were written.
     let origin = file;
     for (const [from, to] of moves) if (to === file) origin = from;
 

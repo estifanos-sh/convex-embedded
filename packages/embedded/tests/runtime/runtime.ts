@@ -13,7 +13,7 @@ import {
 } from "convex/server";
 import { compareValues, convexToJson, ConvexError, v } from "convex/values";
 import type { Value } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import type {
   EmbeddedDataEvent,
@@ -799,11 +799,12 @@ async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
 }
 
 async function waitFor(check: () => boolean | Promise<boolean>, message: string): Promise<void> {
-  const started = getTimerTime();
-  while (!(await check())) {
-    if (getTimerTime() - started > 1_000) throw new Error(message);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await vi.waitFor(
+    async () => {
+      if (!(await check())) throw new Error(message);
+    },
+    { timeout: 1_000 },
+  );
 }
 
 class FakeStorage implements RuntimeStorage {

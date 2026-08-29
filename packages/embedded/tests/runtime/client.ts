@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
@@ -1137,11 +1137,12 @@ function recoverableRemote(firstError: unknown): {
 }
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const deadline = getTimerTime() + timeoutMs;
-  while (!predicate()) {
-    if (getTimerTime() >= deadline) throw new Error("waitUntil condition was not met in time");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await vi.waitFor(
+    () => {
+      if (!predicate()) throw new Error("waitUntil condition was not met in time");
+    },
+    { timeout: timeoutMs },
+  );
 }
 
 function emptyTick(): RemoteTick {
