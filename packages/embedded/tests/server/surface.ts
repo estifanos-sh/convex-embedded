@@ -541,12 +541,13 @@ describe("v5 server surface", () => {
     }
   });
 
-  test("discloses only complete returned documents that the handler read", async () => {
+  test("discloses every row the handler read, minus its remote fields", async () => {
     const embedded = defineEmbedded({ component, schema });
     const document = {
       _id: "documents:1",
       _creationTime: 1,
       owner: "owner-1",
+      secret: "deployment-only-1",
       title: "Visible",
       body: "body",
     };
@@ -554,6 +555,7 @@ describe("v5 server surface", () => {
       _id: "documents:2",
       _creationTime: 2,
       owner: "owner-1",
+      secret: "deployment-only-2",
       title: "Private",
       body: "secret",
     };
@@ -604,10 +606,44 @@ describe("v5 server surface", () => {
       },
     );
 
-    expect(result).toMatchObject({
-      embeddedResult: "eligible",
-      rows: [{ table: "documents", rowId: document._id, fields: document, crdtFields: ["body"] }],
-    });
+    expect(result).toMatchObject({ embeddedResult: "eligible" });
+    const disclosed = (
+      result as {
+        rows: Array<{
+          table: string;
+          rowId: string;
+          fields: Record<string, unknown>;
+          crdtFields: string[];
+        }>;
+      }
+    ).rows;
+    expect(disclosed).toEqual([
+      {
+        table: "documents",
+        rowId: document._id,
+        fields: {
+          _id: document._id,
+          _creationTime: document._creationTime,
+          owner: document.owner,
+          title: document.title,
+          body: document.body,
+        },
+        crdtFields: ["body"],
+      },
+      {
+        table: "documents",
+        rowId: authorization._id,
+        fields: {
+          _id: authorization._id,
+          _creationTime: authorization._creationTime,
+          owner: authorization.owner,
+          title: authorization.title,
+          body: authorization.body,
+        },
+        crdtFields: ["body"],
+      },
+    ]);
+    for (const row of disclosed) expect(row.fields).not.toHaveProperty("secret");
   });
 
   test("completes results without returned documents outside the component", async () => {
@@ -710,7 +746,99 @@ describe("v5 server surface", () => {
       },
     );
 
-    expect(result).toMatchObject({ embeddedResult: "eligible", rows: [] });
+    expect(result).toMatchObject({
+      embeddedResult: "eligible",
+      rows: [
+        {
+          table: "documents",
+          rowId: document._id,
+          fields: {
+            _id: document._id,
+            _creationTime: document._creationTime,
+            owner: document.owner,
+            title: "Private",
+            body: document.body,
+          },
+          crdtFields: ["body"],
+        },
+      ],
+    });
+  });
+
+  test("discloses every row a projecting query read as a page member", async () => {
+    const embedded = defineEmbedded({ component, schema });
+    const document = {
+      _id: "documents:1",
+      _creationTime: 1,
+      owner: "owner-1",
+      title: "Visible",
+      body: "body",
+    };
+    const query = embedded.replicated.query({
+      args: {},
+      returns: v.any(),
+      handler: async (ctx) => {
+        const value = await ctx.db.get("documents", document._id as never);
+        return { id: value!._id, headline: (value as unknown as { title: string }).title };
+      },
+    });
+    const result = (await (
+      query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+    )._handler(
+      {
+        db: {
+          get: async () => document,
+          normalizeId: () => null,
+        },
+        meta: {
+          getFunctionMetadata: async () => ({
+            name: "documents:read",
+            componentPath: "",
+            type: "query" as const,
+            visibility: "public" as const,
+          }),
+        },
+        runQuery: async (reference: unknown, args: unknown) => {
+          if (reference === component.protocol.materialize) {
+            return materializeOverlays(() => document, args);
+          }
+          if (reference === component.protocol.pull) {
+            return await (
+              componentPull as unknown as {
+                _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
+              }
+            )._handler(
+              { db: { query: () => ({ withIndex: () => ({ unique: async () => null }) }) } },
+              args,
+            );
+          }
+          return "components/embedded";
+        },
+      } as never,
+      {
+        embeddedTransport: {
+          kind: "live",
+          component: "",
+          runtime: {
+            moduleGraphHash: "modules",
+            contractId: CURRENT_WIRE_CONTRACT_ID,
+            schemaHash: "schema",
+          },
+          stack: [],
+          topLevel: true,
+        },
+      },
+    )) as {
+      members: Array<{ table: string; rowId: string }>;
+      changes: Array<{ op: string; table: string; rowId: string }>;
+      result: unknown;
+      resultRows: unknown[];
+    };
+
+    expect(result.members).toEqual([{ table: "documents", rowId: document._id }]);
+    expect(result.changes).toMatchObject([{ op: "put", table: "documents", rowId: document._id }]);
+    expect(result.result).toEqual({ id: document._id, headline: document.title });
+    expect(result.resultRows).toEqual([]);
   });
 
   test("reads CRDT metadata through one exact field index lookup", async () => {

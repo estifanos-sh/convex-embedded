@@ -305,7 +305,7 @@ export function buildQueryBuilder(
           },
         } as GenericQueryCtx<any>;
         const result = await definition.handler(appCtx, authoredArgs);
-        const rows = capture.returned(result);
+        const rows = capture.read();
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
         }
@@ -559,31 +559,11 @@ class QueryCapture {
     this.assertBound();
   }
 
-  returned(result: unknown): QueryRow[] {
-    const returned = new Map<string, QueryRow>();
-    const visit = (value: unknown): void => {
-      if (Array.isArray(value)) {
-        for (const child of value) visit(child);
-        return;
-      }
-      if (typeof value !== "object" || value === null) return;
-      const record = value as Record<string, unknown>;
-      if (typeof record._id === "string" && typeof record._creationTime === "number") {
-        for (const table of this.tableNames) {
-          const tracked = this.rows.get(memberKey(table, record._id));
-          if (tracked !== undefined && canonicalJson(record) === canonicalJson(tracked.fields)) {
-            returned.set(memberKey(table, record._id), tracked);
-            break;
-          }
-        }
-      }
-      for (const child of Object.values(record)) visit(child);
-    };
-    visit(result);
-    if (returned.size > MAX_CAPTURED_ROWS) {
-      throw new Error(`Embedded query returned more than ${MAX_CAPTURED_ROWS} documents.`);
-    }
-    return [...returned.values()];
+  // Every row the handler read, not the subset the result echoes byte-for-byte. A projecting query
+  // inlines a row's hosted `_id` into the retained skeleton, and only page membership brings that
+  // id under the page-commit invariant that mints its local twin (AGENTS.md law:id-seam-reads).
+  read(): QueryRow[] {
+    return [...this.rows.values()];
   }
 
   private table(table: string, reader: object): object {
