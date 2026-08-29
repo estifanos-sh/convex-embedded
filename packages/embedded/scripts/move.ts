@@ -134,15 +134,26 @@ for (const root of SOURCE_ROOTS) {
 
 // fallow names entry points by path. A stale one silently stops being an entry, and everything it
 // reaches reads as dead code — which is a confusing way to learn that a file moved.
-const fallowPath = resolve(repoDir, ".fallowrc.json");
-const fallowBefore = readFileSync(fallowPath, "utf8");
-let fallowAfter = fallowBefore;
-for (const [from, to] of moves) {
-  fallowAfter = fallowAfter.replaceAll(relative(repoDir, from), relative(repoDir, to));
-}
-if (fallowAfter !== fallowBefore) {
-  writeFileSync(fallowPath, fallowAfter);
-  console.info("updated .fallowrc.json entry paths");
+// Config that names a path by string does not follow a rename. A stale fallow entry silently
+// stops being an entry; a stale tsconfig alias resolves to nothing and the bundler reports an
+// unresolvable import from a file that never changed.
+for (const [label, configPath, prefix] of [
+  ["entry paths", resolve(repoDir, ".fallowrc.json"), repoDir],
+  [
+    "path aliases",
+    resolve(repoDir, "packages/embedded/tsconfig.json"),
+    resolve(repoDir, "packages/embedded"),
+  ],
+] as const) {
+  const before = readFileSync(configPath, "utf8");
+  let after = before;
+  for (const [from, to] of moves) {
+    after = after.replaceAll(relative(prefix, from), relative(prefix, to));
+  }
+  if (after !== before) {
+    writeFileSync(configPath, after);
+    console.info(`updated ${configPath.slice(repoDir.length + 1)} ${label}`);
+  }
 }
 
 console.info(
