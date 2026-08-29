@@ -10,7 +10,7 @@ import type {
 } from "../../core/types";
 import { copyButton } from "../components";
 import { badge, time } from "../dom";
-import { json } from "../json";
+import { jsonViewer } from "../json";
 import { createViewSnapshot } from "../view/signal";
 
 type Filter = "all" | "ticks" | "errors";
@@ -256,7 +256,7 @@ function EventDetail(props: { event: EmbeddedDevtoolsReplicationEvent }) {
       <Show when={props.event.tick?.pullError}>
         {(error) => <div class="ce-section ce-error">{error()}</div>}
       </Show>
-      <div class="ce-section">{json(props.event)}</div>
+      <div class="ce-section">{jsonViewer(props.event)}</div>
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { EmbeddedDevtoolsSource } from "../../core/types";
 import { copyButton, rowId, valuePreview } from "../components";
 import { size } from "../dom";
-import { json } from "../json";
+import { jsonViewer } from "../json";
 import { createViewSnapshot } from "../view/signal";
 
 type StorageGroup = "files" | "uploads";
@@ -140,7 +140,7 @@ function StorageDetail(props: { group: StorageGroup; row: Record<string, unknown
         <code>{rowId(props.row)}</code>
         <div>{copyButton("Copy ID", rowId(props.row))}</div>
       </div>
-      <div class="ce-section">{json(props.row)}</div>
+      <div class="ce-section">{jsonViewer(props.row)}</div>
     </div>
   );
 }

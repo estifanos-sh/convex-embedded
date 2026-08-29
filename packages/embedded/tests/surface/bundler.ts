@@ -8,7 +8,7 @@ import { build } from "vite";
 import { describe, expect, test } from "vitest";
 import { v } from "convex/values";
 
-import { createEmbeddedBundle, generateEmbedded, toModuleId } from "../../src/bundler";
+import { createEmbeddedBundle, generateEmbedded, toModuleId } from "../../src/bundler/bundle";
 import { toEmbeddedGeneratedSchema } from "../../src/bundler/generated";
 import {
   analyzeEmbeddedSchema,
@@ -28,7 +28,7 @@ import { convexEmbedded } from "../../src/vite";
 
 const convexServerPath = fileURLToPath(import.meta.resolve("convex/server"));
 const convexValuesPath = fileURLToPath(import.meta.resolve("convex/values"));
-const embeddedServerPath = fileURLToPath(new URL("../../src/server/index.ts", import.meta.url));
+const embeddedServerPath = fileURLToPath(new URL("../../src/server/define.ts", import.meta.url));
 const fixtureSchema = defineEmbeddedSchema({});
 const fixtureAnalysis = analyzeEmbeddedSchema(fixtureSchema);
 

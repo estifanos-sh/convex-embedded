@@ -9,8 +9,8 @@ import type {
 } from "../../core/types";
 import { getTimerTime } from "../../../lib/time";
 import { badge, time } from "../dom";
-import { json, parseObject } from "../json";
-import { jsonEditor, type JsonEditor } from "../json/editor";
+import { jsonViewer, parseObject } from "../json";
+import { jsonEditor, type JsonEditor } from "../json";
 import { clamp, handleSplitPointerDown, readSize, writeSize } from "../split";
 import { createViewSnapshot } from "../view/signal";
 
@@ -364,7 +364,7 @@ function FunctionResult(props: { entry: RunEntry | undefined }) {
             </div>
             <Show
               when={entry().error}
-              fallback={<div class="ce-section">{json(entry().result)}</div>}
+              fallback={<div class="ce-section">{jsonViewer(entry().result)}</div>}
             >
               {(error) => (
                 <div class="ce-section">
@@ -374,7 +374,7 @@ function FunctionResult(props: { entry: RunEntry | undefined }) {
             </Show>
             <div class="ce-section">
               <h3>Arguments</h3>
-              {json(entry().input.args)}
+              {jsonViewer(entry().input.args)}
             </div>
           </section>
         </div>

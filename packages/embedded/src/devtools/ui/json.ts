@@ -3,7 +3,7 @@
 import { json as jsonLanguage, jsonParseLinter } from "@codemirror/lang-json";
 import { linter, lintGutter } from "@codemirror/lint";
 import { basicSetup, EditorView } from "codemirror";
-import { button, el } from "../dom";
+import { button, el } from "./dom";
 
 export interface JsonEditor {
   element: HTMLElement;
@@ -125,6 +125,7 @@ const jsonEditorTheme = EditorView.theme(
   { dark: true },
 );
 
+/** Renders a read-only tree; {@link jsonEditor} is the editable counterpart. */
 export function jsonViewer(value: unknown): HTMLElement {
   const text = stringify(value);
   const ids = extractIds(value);

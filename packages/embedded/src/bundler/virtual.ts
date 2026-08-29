@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import type { EmbeddedBundleResult } from "./index";
+import type { EmbeddedBundleResult } from "./bundle";
 
 export const VIRTUAL_MODULE_ID = "virtual:convex-embedded";
 export const VIRTUAL_IDENTITY_MODULE_ID = "virtual:convex-embedded/identity";

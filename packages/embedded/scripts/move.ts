@@ -54,6 +54,11 @@ function fileForStem(stem: string, known: Set<string>): string | undefined {
   for (const extension of EXTENSIONS) {
     if (known.has(stem + extension)) return stem + extension;
   }
+  // A specifier naming a directory resolves through its index, so moving that index is a move of
+  // the thing the specifier names even though the two spellings share no path.
+  for (const extension of EXTENSIONS) {
+    if (known.has(`${stem}/index${extension}`)) return `${stem}/index${extension}`;
+  }
   return known.has(stem) ? stem : undefined;
 }
 
@@ -93,8 +98,10 @@ for (const [from, to] of moves) {
   renameSync(from, to);
 }
 
+// Three forms carry a specifier: `from "x"`, `import("x")`, and a bare side-effect `import "x"`.
+// Missing the third leaves a moved module importing a sibling that is no longer beside it.
 const specifierPattern =
-  /(?<=\bfrom\s*["'])(\.[^"']*)(?=["'])|(?<=\bimport\s*\(\s*["'])(\.[^"']*)(?=["'])/g;
+  /(?<=\bfrom\s*["'])(\.[^"']*)(?=["'])|(?<=\bimport\s*\(\s*["'])(\.[^"']*)(?=["'])|(?<=\bimport\s+["'])(\.[^"']*)(?=["'])/g;
 let rewritten = 0;
 const touched: string[] = [];
 
@@ -125,6 +132,19 @@ for (const root of SOURCE_ROOTS) {
       touched.push(relative(repoDir, file));
     }
   }
+}
+
+// fallow names entry points by path. A stale one silently stops being an entry, and everything it
+// reaches reads as dead code — which is a confusing way to learn that a file moved.
+const fallowPath = resolve(repoDir, ".fallowrc.json");
+const fallowBefore = readFileSync(fallowPath, "utf8");
+let fallowAfter = fallowBefore;
+for (const [from, to] of moves) {
+  fallowAfter = fallowAfter.replaceAll(relative(repoDir, from), relative(repoDir, to));
+}
+if (fallowAfter !== fallowBefore) {
+  writeFileSync(fallowPath, fallowAfter);
+  console.info("updated .fallowrc.json entry paths");
 }
 
 console.info(

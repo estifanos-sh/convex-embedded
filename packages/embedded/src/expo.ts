@@ -3,16 +3,16 @@
  *
  * @packageDocumentation
  */
-import "./crypto";
+import "./expo/crypto";
 
-export { ConvexEmbeddedClient } from "./client";
+export { ConvexEmbeddedClient } from "./expo/client";
 export {
   EMBEDDED_ERROR_CODES,
   EMBEDDED_SETTLEMENT_CODES,
   EmbeddedError,
   isEmbeddedError,
-} from "../lib/error";
-export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "../lib/error";
+} from "./lib/error";
+export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
 export type {
   AuthTokenFetcher,
   ConvexEmbeddedClientOptions,
@@ -25,4 +25,4 @@ export type {
   EmbeddedReplicationConnectionState,
   EmbeddedRetainedRevision,
   Watch,
-} from "./client";
+} from "./expo/client";

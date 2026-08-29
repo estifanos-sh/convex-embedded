@@ -6,23 +6,23 @@
  * @packageDocumentation
  */
 import { TanStackDevtoolsCore } from "@tanstack/devtools";
-import type { EmbeddedClient } from "../runtime/client";
-import { createEmbeddedDevtoolsSource } from "./core/source";
-import { startEmbeddedDevtoolsSink } from "./sink";
-import type { MountEmbeddedDevtoolsOptions, MountedEmbeddedDevtools } from "./types";
+import type { EmbeddedClient } from "./runtime/client";
+import { createEmbeddedDevtoolsSource } from "./devtools/core/source";
+import { startEmbeddedDevtoolsSink } from "./devtools/sink";
+import type { MountEmbeddedDevtoolsOptions, MountedEmbeddedDevtools } from "./devtools/types";
 
-export { createEmbeddedDevtoolsSource } from "./core/source";
+export { createEmbeddedDevtoolsSource } from "./devtools/core/source";
 export {
   EMBEDDED_DEVTOOLS_SINK_PATH,
   startEmbeddedDevtoolsSink,
   type EmbeddedDevtoolsSinkOptions,
   type StartedEmbeddedDevtoolsSink,
-} from "./sink";
+} from "./devtools/sink";
 export type {
   EmbeddedDevtoolsSource,
   MountEmbeddedDevtoolsOptions,
   MountedEmbeddedDevtools,
-} from "./types";
+} from "./devtools/types";
 
 /**
  * Mounts the embedded devtools panel for an embedded client.
@@ -62,7 +62,7 @@ export function mountEmbeddedDevtools(
         render: (el: HTMLElement) => {
           destroyPanel();
           const token = renderToken;
-          void import("./ui/app").then(({ mountEmbeddedDevtoolsApp }) => {
+          void import("./devtools/ui/app").then(({ mountEmbeddedDevtoolsApp }) => {
             if (token !== renderToken) return;
             destroyApp = mountEmbeddedDevtoolsApp(el, source);
           });

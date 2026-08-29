@@ -19,26 +19,26 @@
  */
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 import { localModules } from "virtual:convex-embedded";
-import { setEmbeddedIdentity } from "./identity";
-import { setBrowserLocalModules } from "./client";
+import { setEmbeddedIdentity } from "./browser/identity";
+import { setBrowserLocalModules } from "./browser/client";
 
 setEmbeddedIdentity(embeddedIdentity);
 setBrowserLocalModules(localModules);
 
-export { ConvexEmbeddedClient } from "./client";
+export { ConvexEmbeddedClient } from "./browser/client";
 export {
   EMBEDDED_ERROR_CODES,
   EMBEDDED_SETTLEMENT_CODES,
   EmbeddedError,
   isEmbeddedError,
-} from "../lib/error";
-export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "../lib/error";
+} from "./lib/error";
+export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
 export {
   EMBEDDED_UPLOAD_PATH,
   createConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetchOptions,
-} from "./upload";
+} from "./browser/upload";
 export type {
   AuthTokenFetcher,
   ConvexEmbeddedClientOptions,
@@ -51,4 +51,4 @@ export type {
   EmbeddedReplicationConnectionState,
   EmbeddedRetainedRevision,
   Watch,
-} from "./client";
+} from "./browser/client";

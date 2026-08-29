@@ -6,7 +6,7 @@ import type { EmbeddedDevtoolsSource } from "../../core/types";
 import type { ScheduledJob } from "../../../storage/types";
 import { copyButton } from "../components";
 import { badge, time } from "../dom";
-import { json } from "../json";
+import { jsonViewer } from "../json";
 import { createViewSnapshot } from "../view/signal";
 
 export function SchedulerTab(props: { source: EmbeddedDevtoolsSource }) {
@@ -132,7 +132,7 @@ function SchedulerDetail(props: { job: ScheduledJob }) {
         {badge(props.job.state, tone(props.job.state))}
         <div>{copyButton("Copy Job ID", props.job.jobId)}</div>
       </div>
-      <div class="ce-section">{json({ ...props.job, args: parseArgs(props.job.args) })}</div>
+      <div class="ce-section">{jsonViewer({ ...props.job, args: parseArgs(props.job.args) })}</div>
     </div>
   );
 }

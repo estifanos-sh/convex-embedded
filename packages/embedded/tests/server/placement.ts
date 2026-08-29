@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 
 import { defineLocal } from "../../src/local/internal";
 import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/schema/define";
-import { defineEmbedded } from "../../src/server";
+import { defineEmbedded } from "../../src/server/define";
 import { e } from "../../src/values";
 
 const schema = defineEmbeddedSchema({

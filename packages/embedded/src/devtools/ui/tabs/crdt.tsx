@@ -9,7 +9,7 @@ import type {
 } from "../../core/types";
 import { copyButton } from "../components";
 import { badge, size, time } from "../dom";
-import { json } from "../json";
+import { jsonViewer } from "../json";
 import { createViewSnapshot } from "../view/signal";
 
 function key(field: EmbeddedDevtoolsCrdtField): string {
@@ -215,7 +215,7 @@ function CrdtDetail(props: { field: EmbeddedDevtoolsCrdtField; unavailable: read
           <For each={props.unavailable}>{(note) => <li>{note}</li>}</For>
         </ul>
       </div>
-      <div class="ce-section">{json(props.field)}</div>
+      <div class="ce-section">{jsonViewer(props.field)}</div>
     </div>
   );
 }

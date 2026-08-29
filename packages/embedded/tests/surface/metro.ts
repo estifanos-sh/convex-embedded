@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { describe, expect, test, vi } from "vitest";
 
-import { generateEmbedded } from "../../src/bundler";
+import { generateEmbedded } from "../../src/bundler/bundle";
 import { toVirtualSourceId, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
 import { withConvexEmbedded } from "../../src/metro";
 import { analyzeEmbeddedSchema, defineEmbeddedSchema } from "../../src/schema/define";

@@ -5,7 +5,7 @@ import { render } from "solid-js/web";
 
 import type { EmbeddedDevtoolsSource, EmbeddedDevtoolsView } from "../core/types";
 import { styleText } from "./dom";
-import { tabs } from "./tabs";
+import { tabs } from "./tabs/list";
 
 /**
  * Mounts the embedded devtools application inside the TanStack panel.
