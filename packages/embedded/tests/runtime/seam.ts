@@ -1,0 +1,720 @@
+/**
+ * The id-seam cluster of `AGENTS.md`, written from the specification rather than from the code.
+ *
+ * @remarks
+ * Every assertion here is derived from the law text alone. Where a test fails, the failure is the
+ * deliverable: it is the comparison between the specification and the implementation that the law
+ * registry says nothing has been performing.
+ *
+ * @internal
+ */
+import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
+import { compareValues, convexToJson, v } from "convex/values";
+import type { Value } from "convex/values";
+import { describe, expect, test, vi } from "vitest";
+
+import type {
+  CountSpec,
+  DocPage,
+  IdMapping,
+  KeyPage,
+  ReadSpec,
+  RemoteScope,
+  RemoteSurface,
+  RemoteTick,
+  ResultEntry,
+  RuntimeStorage,
+  RuntimeStorageReader,
+  StoredDoc,
+  WriteBatch,
+} from "../../src/storage/types";
+import { decodeSkeleton, reconstruct } from "../../src/runtime/cache";
+import { defineFunctions } from "../../src/runtime/functions";
+import { consumeRemoteTick } from "../../src/runtime/rev";
+import { createRunner, type Runner } from "../../src/runtime/runner";
+import { normalizeMutationResult } from "../../src/contract/result";
+import { toRuntimeStoreSchema } from "../../src/schema/define";
+import { validatorIdReferences } from "../../src/schema/id";
+import { getTimerTime } from "../../src/lib/time";
+import { hostedId, isHostedIdShape, localIdForKey } from "../testkit/id";
+
+const appSchema = defineSchema({
+  messages: defineTable({
+    channel: v.string(),
+    title: v.string(),
+  }).index("by_channel", ["channel"]),
+});
+type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;
+const storeSchema = toRuntimeStoreSchema(appSchema);
+const { mutation, query } = defineFunctions<DataModel>().replicated;
+
+const probe: { ids?: unknown; row?: unknown; ran: number } = { ran: 0 };
+
+function resetProbe(): void {
+  probe.ids = undefined;
+  probe.row = undefined;
+  probe.ran = 0;
+}
+
+const functions = {
+  // A projected list beside a whole-table `count()`: the count is never covered by one watch's
+  // member set, so the evaluation is foreign and the read path serves the retained entry. The
+  // projection means the server matches no row whole, so each row's `_id` reaches the application
+  // only through the read seam's projection branch.
+  feed: query({
+    args: { channel: v.string() },
+    handler: async (ctx, { channel }) => {
+      const rows = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", channel))
+        .collect();
+      return {
+        rows: rows.map((row) => ({ _id: row._id, title: row.title })),
+        total: await ctx.db.query("messages").count(),
+      };
+    },
+  }),
+  point: query({
+    args: { id: v.id("messages") },
+    handler: async (ctx, { id }) => ctx.db.get("messages", id),
+  }),
+  // The `returns` validator declares an id position whose value comes from the argument, never from
+  // a row the query read.
+  echo: query({
+    args: { id: v.id("messages") },
+    returns: v.object({ echoed: v.id("messages") }),
+    handler: (_ctx, { id }) => Promise.resolve({ echoed: id }),
+  }),
+  touch: mutation({
+    args: { id: v.id("messages") },
+    handler: (_ctx, { id }) => {
+      probe.ran += 1;
+      probe.ids = [id];
+      return Promise.resolve(id);
+    },
+  }),
+  touchRecord: mutation({
+    args: { ids: v.record(v.string(), v.id("messages")) },
+    handler: (_ctx, { ids }) => {
+      probe.ran += 1;
+      probe.ids = Object.values(ids);
+      return Promise.resolve(null);
+    },
+  }),
+  writeBack: mutation({
+    args: { id: v.id("messages") },
+    handler: async (ctx, { id }) => {
+      probe.ran += 1;
+      probe.row = await ctx.db.get("messages", id);
+      return null;
+    },
+  }),
+};
+
+/**
+ * A seedable remote-capable store: docs, retained bases, id mappings and retained results go in
+ * directly, and the published remote scope is captured so a test can read the key the runtime
+ * formed for a watch.
+ */
+class SeamStore implements RuntimeStorage {
+  private time = 1;
+  readonly docs = new Map<string, StoredDoc>();
+  readonly bases = new Map<string, StoredDoc>();
+  readonly ids = new Map<string, IdMapping>();
+  readonly results = new Map<string, ResultEntry>();
+  scope: RemoteScope | undefined;
+
+  seedDoc(doc: StoredDoc): void {
+    this.docs.set(doc._id, doc);
+  }
+
+  seedMapping(localId: string, convexId: string): void {
+    this.ids.set(`messages\0${localId}`, {
+      table: "messages",
+      localId,
+      mapping: "mapped",
+      convexId,
+      createdTime: 1,
+      updatedTime: 1,
+    });
+  }
+
+  readonly capabilities = { hasExactBounds: false };
+
+  readonly doc = {
+    read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
+      Promise.resolve(this.docs.get(id)),
+    version: {
+      read: (_table: string, _id: string): Promise<number | undefined> => Promise.resolve(1),
+    },
+    crdt: {
+      manifest: { read: () => Promise.resolve(undefined) },
+      checkpoint: { read: () => Promise.resolve(undefined) },
+      effect: {
+        read: () => Promise.resolve(undefined),
+        page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
+      },
+      materialize: { read: () => Promise.resolve([]) },
+      value: { read: () => Promise.resolve(undefined) },
+    },
+    page: {
+      read: (spec: ReadSpec): Promise<DocPage> =>
+        Promise.resolve({ cursor: null, docs: this.rows(spec) }),
+    },
+    count: { read: (_spec: CountSpec): Promise<number | null> => Promise.resolve(null) },
+    base: {
+      read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
+        Promise.resolve(this.bases.get(id)),
+    },
+  };
+
+  readonly key = {
+    page: {
+      read: (spec: ReadSpec): Promise<KeyPage> => {
+        const rows = this.rows(spec);
+        return Promise.resolve({
+          cursor: null,
+          ids: rows.map((row) => row._id),
+          creationTimes: rows.map((row) => row._creationTime),
+        });
+      },
+    },
+  };
+
+  readonly clock = { read: (): number => this.time++ };
+
+  readonly id = {
+    write: (mapping: IdMapping): Promise<void> => {
+      this.ids.set(`${mapping.table}\0${mapping.localId}`, { ...mapping });
+      return Promise.resolve();
+    },
+    read: (table: string, localId: string): Promise<IdMapping | undefined> =>
+      Promise.resolve(this.ids.get(`${table}\0${localId}`)),
+    page: {
+      read: (table: string): Promise<IdMapping[]> =>
+        Promise.resolve([...this.ids.values()].filter((mapping) => mapping.table === table)),
+    },
+    delete: (table: string, localId: string): Promise<void> => {
+      this.ids.delete(`${table}\0${localId}`);
+      return Promise.resolve();
+    },
+  };
+
+  readonly result = {
+    read: (key: string): Promise<ResultEntry | undefined> => Promise.resolve(this.results.get(key)),
+    write: (entry: ResultEntry): Promise<boolean> => {
+      this.results.set(entry.key, entry);
+      return Promise.resolve(true);
+    },
+    delete: (key: string): Promise<void> => {
+      this.results.delete(key);
+      return Promise.resolve();
+    },
+  };
+
+  get remote(): RemoteSurface | undefined {
+    return {
+      scope: {
+        write: (scope: RemoteScope): Promise<void> => {
+          this.scope = scope;
+          return Promise.resolve();
+        },
+      },
+    } as unknown as RemoteSurface;
+  }
+
+  commit(_batch: WriteBatch): Promise<never> {
+    return Promise.reject(new Error("SeamStore does not commit; seed directly"));
+  }
+
+  private rows(spec: ReadSpec): StoredDoc[] {
+    const index = spec.index
+      ? storeSchema.tables
+          .find((table) => table.name === spec.table)
+          ?.indexes.find((entry) => entry.name === spec.index)
+      : undefined;
+    const fields = [...(index?.fields ?? [])];
+    for (const field of ["_creationTime", "_id"]) if (!fields.includes(field)) fields.push(field);
+    const dir = spec.order === "desc" ? -1 : 1;
+    const at = (doc: StoredDoc, field: string): unknown =>
+      field.split(".").reduce<unknown>((cur, seg) => (cur as Record<string, unknown>)?.[seg], doc);
+    return [...this.docs.values()]
+      .filter((doc) => doc._id.startsWith(`${spec.table}|`))
+      .sort((a, b) => {
+        for (const field of fields) {
+          const c = compareValues(at(a, field) as Value, at(b, field) as Value);
+          if (c !== 0) return dir * c;
+        }
+        return 0;
+      });
+  }
+}
+
+function reader(
+  present: Map<string, StoredDoc>,
+  bases: Map<string, StoredDoc>,
+  mappings: ReadonlyArray<{ localId: string; convexId: string }>,
+): RuntimeStorageReader {
+  return {
+    doc: {
+      read: (_table: string, id: string) => Promise.resolve(present.get(id)),
+      version: { read: () => Promise.resolve(1) },
+      crdt: {
+        read: () => Promise.resolve(undefined),
+        snapshot: { read: () => Promise.resolve([]) },
+      },
+      page: { read: () => Promise.resolve({ cursor: null, docs: [] }) },
+      count: { read: () => Promise.resolve(null) },
+      base: { read: (_table: string, id: string) => Promise.resolve(bases.get(id)) },
+    },
+    key: { page: { read: () => Promise.resolve({ cursor: null, ids: [], creationTimes: [] }) } },
+    id: {
+      write: () => Promise.resolve(),
+      read: () => Promise.resolve(undefined),
+      page: {
+        read: () =>
+          Promise.resolve(
+            mappings.map((mapping) => ({
+              table: "messages",
+              localId: mapping.localId,
+              mapping: "mapped" as const,
+              convexId: mapping.convexId,
+              createdTime: 1,
+              updatedTime: 1,
+            })),
+          ),
+      },
+      delete: () => Promise.resolve(),
+    },
+  } as unknown as RuntimeStorageReader;
+}
+
+function encode(value: unknown): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(convexToJson(value as Value)));
+}
+
+function entryOf(
+  skeleton: unknown,
+  rows: ReadonlyArray<{ path: string; table: string; rowId: string }> = [],
+  key = "seam",
+): ResultEntry {
+  return {
+    key,
+    function: "seam:test",
+    args: "{}",
+    schemaHash: "local",
+    moduleHash: "local",
+    skeleton: encode(skeleton),
+    paths: new TextEncoder().encode(JSON.stringify(rows)),
+    skeletonHash: "h",
+    clock: 1,
+  };
+}
+
+function tick(changedTables: string[], changedResults: string[]): RemoteTick {
+  return {
+    changedResults,
+    changedTables,
+    pullAttempted: 1,
+    pullDiagnostics: 0,
+    pullChangesApplied: 0,
+    pullSnapshots: 0,
+    pushAccepted: 0,
+    pushAttempted: 0,
+    pushConflicts: 0,
+    pushRebases: 0,
+    pushed: 0,
+    pushFailed: 0,
+    received: 0,
+    reconnected: false,
+    retainedRevisions: [],
+    settlements: [],
+    rowsApplied: changedTables.length,
+    sent: 0,
+    receiptsPushed: 0,
+    storeJobs: 0,
+  };
+}
+
+function runner(store: SeamStore): Runner {
+  return createRunner({ seam: functions }, store, storeSchema, { remote: true });
+}
+
+async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
+  const started = getTimerTime();
+  while (updates.length <= seen) {
+    if (getTimerTime() - started > 1_000)
+      throw new Error(`timed out waiting for update ${seen + 1}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return updates[seen] as T;
+}
+
+async function publishedKey(store: SeamStore): Promise<string> {
+  await vi.waitFor(
+    () => {
+      if (store.scope === undefined) throw new Error("scope not published");
+    },
+    { timeout: 1_000 },
+  );
+  return store.scope!.subscriptions[0]!.resultCacheKey;
+}
+
+/** Every string anywhere in `value`, so a published result can be searched for wire currency. */
+function strings(value: unknown, found: string[] = []): string[] {
+  if (typeof value === "string") found.push(value);
+  else if (Array.isArray(value)) for (const item of value) strings(item, found);
+  else if (value !== null && typeof value === "object")
+    for (const item of Object.values(value)) strings(item, found);
+  return found;
+}
+
+const localId = localIdForKey;
+const message = (id: string, title: string): StoredDoc =>
+  ({ _id: id, _creationTime: 1, channel: "live", title }) as StoredDoc;
+
+describe("id currency across the replication boundary", () => {
+  test("law:id-currency — a replicated read publishes no id in the hosted grammar", async () => {
+    const spliced = localId("messages", "cur-spliced");
+    const projected = localId("messages", "cur-projected");
+    const pinned = localId("messages", "cur-pinned");
+    const [hostedSpliced, hostedProjected, hostedPinned] = [hostedId(), hostedId(), hostedId()];
+    const store = reader(new Map([[spliced, message(spliced, "spliced")]]), new Map(), [
+      { localId: spliced, convexId: hostedSpliced },
+      { localId: projected, convexId: hostedProjected },
+      { localId: pinned, convexId: hostedPinned },
+    ]);
+
+    const value = await reconstruct(
+      entryOf(
+        {
+          latest: null,
+          rows: [{ _id: hostedProjected, title: "projection" }],
+          pinned: hostedPinned,
+        },
+        [{ path: "/latest", table: "messages", rowId: hostedSpliced }],
+      ),
+      store,
+      {
+        tables: ["messages"],
+        returns: v.object({
+          latest: v.any(),
+          rows: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
+          pinned: v.id("messages"),
+        }),
+      },
+    );
+
+    expect(strings(value).filter(isHostedIdShape)).toEqual([]);
+  });
+
+  test("law:id-currency — a local id resolves at a v.id argument with no id mapping present", async () => {
+    const store = new SeamStore();
+    const id = localId("messages", "cur-resolve");
+    store.seedDoc(message(id, "resolved"));
+    const r = runner(store);
+
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+    const off = r.onUpdate(
+      "seam:point",
+      { id },
+      (value) => updates.push(value),
+      (error) => errors.push(error),
+    );
+    expect((await nextUpdate(updates, 0)) as StoredDoc).toMatchObject({ _id: id });
+    expect(errors).toEqual([]);
+    off();
+
+    // Wire currency at the same position needs the lookup no mapping here can serve.
+    const hostedUpdates: unknown[] = [];
+    const hostedOff = r.onUpdate("seam:point", { id: hostedId() }, (value) =>
+      hostedUpdates.push(value),
+    );
+    expect(await nextUpdate(hostedUpdates, 0)).toBeNull();
+    hostedOff();
+  });
+});
+
+describe("the three translation seams", () => {
+  // `test.fails` because `validatorIdReferences` (`src/schema/id.ts`) walks `id`, `object`,
+  // `array`, and `union` and has no `record` branch. The pin is on the difference between the two
+  // walks, so it inverts in both directions: adding the branch turns this red, and an object walk
+  // that broke the same way would make the two equal and turn it red as well.
+  test.fails("law:id-seams — a v.id under a v.record is a seam position exactly as one under a v.object", () => {
+    const hosted = hostedId();
+    expect(validatorIdReferences(v.record(v.string(), v.id("messages")), { ref: hosted })).toEqual(
+      validatorIdReferences(v.object({ ref: v.id("messages") }), { ref: hosted }),
+    );
+  });
+});
+
+describe("the read seam", () => {
+  test("law:id-seam-reads — a spliced address publishes the referenced row's local id", async () => {
+    const id = localId("messages", "read-splice");
+    const hosted = hostedId();
+    const store = reader(new Map([[id, message(id, "present")]]), new Map(), [
+      { localId: id, convexId: hosted },
+    ]);
+    const value = (await reconstruct(
+      entryOf({ latest: null }, [{ path: "/latest", table: "messages", rowId: hosted }]),
+      store,
+      { tables: ["messages"] },
+    )) as { latest: StoredDoc };
+    expect(value.latest._id).toBeLocalId("messages");
+    expect(value.latest._id).toBe(id);
+  });
+
+  test("law:id-seam-reads — a projection the server could not match whole publishes a local _id", async () => {
+    const id = localId("messages", "read-projection");
+    const hosted = hostedId();
+    const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
+    const rows = (await reconstruct(entryOf([{ _id: hosted, title: "server" }]), store, {
+      tables: ["messages"],
+    })) as Array<{ _id: string }>;
+    expect(rows[0]!._id).toBeLocalId("messages");
+    expect(rows[0]!._id).toBe(id);
+  });
+
+  test("law:id-seam-reads — a dirty-deleted row's retained base publishes a local _id", async () => {
+    const id = localId("messages", "read-base");
+    const hosted = hostedId();
+    // The retained base is device-independent, so its body carries the hosted `_id`.
+    const store = reader(new Map(), new Map([[id, message(hosted, "base")]]), [
+      { localId: id, convexId: hosted },
+    ]);
+    const value = (await reconstruct(
+      entryOf({ latest: null }, [{ path: "/latest", table: "messages", rowId: hosted }]),
+      store,
+      { tables: ["messages"] },
+    )) as { latest: StoredDoc };
+    expect(value.latest._id).toBeLocalId("messages");
+    expect(value.latest._id).toBe(id);
+  });
+
+  test("law:id-seam-reads — a v.id position the returns validator declares is published local", async () => {
+    const id = localId("messages", "read-declared");
+    const hosted = hostedId();
+    const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
+    expect(
+      await reconstruct(entryOf({ pinned: hosted }), store, {
+        tables: ["messages"],
+        returns: v.object({ pinned: v.id("messages") }),
+      }),
+    ).toEqual({ pinned: id });
+  });
+
+  // `test.fails` for the missing `record` branch in `validatorIdReferences`: the `returns`-validator
+  // half of the read seam finds no id position under a record, so the hosted id is published to the
+  // application untranslated. The sibling `v.object` case above passes, so the only difference this
+  // one assertion can report is the record walk.
+  test.fails("law:id-seam-reads — a v.id position under a v.record is published local", async () => {
+    const id = localId("messages", "read-record");
+    const hosted = hostedId();
+    const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
+    expect(
+      await reconstruct(entryOf({ pinned: hosted }), store, {
+        tables: ["messages"],
+        returns: v.record(v.string(), v.id("messages")),
+      }),
+    ).toEqual({ pinned: id });
+  });
+
+  test("law:id-seam-reads — an address with no local twin leaves the local compute to answer", async () => {
+    const store = new SeamStore();
+    const r = runner(store);
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+    const off = r.onUpdate(
+      "seam:feed",
+      { channel: "live" },
+      (value) => updates.push(value),
+      (error) => errors.push(error),
+    );
+    expect(await nextUpdate(updates, 0)).toEqual({ rows: [], total: 0 });
+    const key = await publishedKey(store);
+
+    const id = localId("messages", "read-fallback");
+    store.seedDoc(message(id, "local"));
+    await store.result.write(
+      entryOf({ rows: [], total: 9 }, [{ path: "", table: "messages", rowId: hostedId() }], key),
+    );
+    consumeRemoteTick(tick(["messages"], [key]), r, () => undefined);
+
+    expect(await nextUpdate(updates, 1)).toEqual({ rows: [{ _id: id, title: "local" }], total: 1 });
+    expect(errors).toEqual([]);
+    off();
+  });
+
+  test("law:id-seam-reads — translating a read leaves the retained entry's hosted ids in place", async () => {
+    const id = localId("messages", "read-entry");
+    const hosted = hostedId();
+    const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
+    const entry = entryOf([{ _id: hosted, title: "server" }]);
+    await reconstruct(entry, store, { tables: ["messages"] });
+    expect(strings(decodeSkeleton(entry.skeleton))).toContain(hosted);
+  });
+
+  test("a query whose v.id argument is an undisclosed hosted id reaches a first evaluation", async () => {
+    const store = new SeamStore();
+    const r = runner(store);
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+    const off = r.onUpdate(
+      "seam:echo",
+      { id: hostedId() },
+      (value) => updates.push(value),
+      (error) => errors.push(error),
+    );
+    await vi.waitFor(
+      () => {
+        if (updates.length === 0 && errors.length === 0) throw new Error("no first evaluation");
+      },
+      { timeout: 1_000 },
+    );
+    off();
+    expect(updates.length + errors.length).toBe(1);
+  });
+
+  // The read seam's storage-invariant fault is grounded in "a pull ships every row its query read".
+  // An undisclosed hosted id the argument seam admits verbatim was never shipped by a pull, so no
+  // page commit can mint its twin, and the two seams have to agree about the same subscription.
+  // `test.fails` because they do not: the argument seam admits the id verbatim as
+  // `law:id-seam-arguments` requires, and the `returns` validator then refuses the value that seam
+  // just admitted — `return value.echoed must be an id for table messages` — so the application is
+  // answered with an error and no value. The wait is bounded and cannot throw, and the sibling
+  // above holds that an evaluation arrives at all, so the assertion is the only failure here.
+  test.fails("law:id-seam-reads — a query the argument seam admitted verbatim still answers the application", async () => {
+    const store = new SeamStore();
+    const r = runner(store);
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+    const off = r.onUpdate(
+      "seam:echo",
+      { id: hostedId() },
+      (value) => updates.push(value),
+      (error) => errors.push(error),
+    );
+    const started = getTimerTime();
+    while (updates.length === 0 && errors.length === 0 && getTimerTime() - started < 1_000)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    off();
+    expect(updates).toHaveLength(1);
+  });
+});
+
+describe("the argument seam", () => {
+  test("law:id-seam-arguments — a disclosed hosted id at a v.id argument is substituted before a mutation runs", async () => {
+    const store = new SeamStore();
+    const id = localId("messages", "arg-object");
+    const hosted = hostedId();
+    store.seedDoc(message(id, "mapped"));
+    store.seedMapping(id, hosted);
+    const r = runner(store);
+    resetProbe();
+    await r.runMutation("seam:touch", { id: hosted }).catch(() => undefined);
+    expect(probe.ids).toEqual([id]);
+  });
+
+  // `test.fails` for the same missing `record` branch, inherited by the admission walk: the
+  // disclosed twin is never substituted, so the mutation is refused instead of running against the
+  // local row. The `v.object` sibling above passes on identical seeding, so this one assertion
+  // isolates the record position.
+  test.fails("law:id-seam-arguments — a disclosed hosted id under a v.record is substituted before a mutation runs", async () => {
+    const store = new SeamStore();
+    const id = localId("messages", "arg-record");
+    const hosted = hostedId();
+    store.seedDoc(message(id, "mapped"));
+    store.seedMapping(id, hosted);
+    const r = runner(store);
+    resetProbe();
+    await r.runMutation("seam:touchRecord", { ids: { a: hosted } }).catch(() => undefined);
+    expect(probe.ids).toEqual([id]);
+  });
+
+  test("law:id-seam-arguments — an undisclosed hosted id under a v.record is refused at mutation admission", async () => {
+    const store = new SeamStore();
+    const r = runner(store);
+    resetProbe();
+    await r.runMutation("seam:touchRecord", { ids: { a: hostedId() } }).catch(() => undefined);
+    expect(probe.ran).toBe(0);
+  });
+});
+
+describe("the result seam", () => {
+  // `test.fails` for the missing `record` branch: the replay's id positions come from the same
+  // walk, so the record form normalizes the hosted id as an opaque string and never comes back as
+  // local. The pin is the difference between the two walks and so inverts in both directions.
+  test.fails("law:id-seam-results — a result id under a v.record is compared exactly as one under a v.object", () => {
+    const hosted = hostedId();
+    const value = { ref: hosted };
+    const asObject = normalizeMutationResult(
+      value,
+      "mutation-1",
+      [],
+      [],
+      [],
+      validatorIdReferences(v.object({ ref: v.id("messages") }), value),
+    );
+    const asRecord = normalizeMutationResult(
+      value,
+      "mutation-1",
+      [],
+      [],
+      [],
+      validatorIdReferences(v.record(v.string(), v.id("messages")), value),
+    );
+    expect(asRecord).toEqual(asObject);
+  });
+});
+
+describe("no widening at the seams", () => {
+  test("law:id-no-widening — an id a replicated read published can be written back at a v.id argument", async () => {
+    const store = new SeamStore();
+    const id = localId("messages", "widen-roundtrip");
+    const hosted = hostedId();
+    store.seedDoc(message(id, "row"));
+    store.seedMapping(id, hosted);
+    const r = runner(store);
+
+    const updates: unknown[] = [];
+    const off = r.onUpdate("seam:feed", { channel: "live" }, (value) => updates.push(value));
+    await nextUpdate(updates, 0);
+    const key = await publishedKey(store);
+    await store.result.write(
+      entryOf({ rows: [{ _id: hosted, title: "server" }], total: 1 }, [], key),
+    );
+    consumeRemoteTick(tick([], [key]), r, () => undefined);
+    const served = (await nextUpdate(updates, 1)) as { rows: Array<{ _id: string }> };
+    off();
+
+    resetProbe();
+    await r.runMutation("seam:writeBack", { id: served.rows[0]!._id }).catch(() => undefined);
+    expect(probe.ran).toBe(1);
+    expect(probe.row).toMatchObject({ _id: id, title: "row" });
+  });
+
+  // Refusing the read is a permitted resolution; publishing the hosted id is not. A refusal yields
+  // no value, so the surviving assertion is that nothing the application receives is wire currency.
+  test("law:id-no-widening — an unmapped id at a declared v.id is not published hosted", async () => {
+    const store = reader(new Map(), new Map(), []);
+    const value = await reconstruct(entryOf({ pinned: hostedId() }), store, {
+      tables: ["messages"],
+      returns: v.object({ pinned: v.id("messages") }),
+    }).catch(() => undefined);
+    expect(strings(value).filter(isHostedIdShape)).toEqual([]);
+  });
+
+  // `test.fails` for the missing `record` branch: with no id position found there is nothing to
+  // refuse and nothing to translate, so the hosted id is published verbatim — the one resolution
+  // this law names as forbidden. The `v.object` sibling above passes, so the walk is the only
+  // difference this assertion can report.
+  test.fails("law:id-no-widening — an unmapped id under a v.record is not published hosted", async () => {
+    const store = reader(new Map(), new Map(), []);
+    const value = await reconstruct(entryOf({ pinned: hostedId() }), store, {
+      tables: ["messages"],
+      returns: v.record(v.string(), v.id("messages")),
+    }).catch(() => undefined);
+    expect(strings(value).filter(isHostedIdShape)).toEqual([]);
+  });
+});

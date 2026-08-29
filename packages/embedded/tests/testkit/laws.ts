@@ -338,49 +338,49 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "The local id grammar has one production home, `isLocalIdShape`, but `src/devtools/ui/json/editor.ts` re-inlines the `table|<32 hex>` regex instead of importing it, so the grammar already has two definitions that can drift.",
+      "Covered in part by `tests/runtime/seam.ts`: a replicated read publishes no id in the hosted grammar across a spliced address, a projected `_id`, and a declared `v.id`, and a local id resolves at a `v.id` argument with no mapping present. Those positions are all `v.object` and `v.array`; one position over, the missing `record` branch named under `id-seams` makes the same statement false, so the covered cases are not the law. The symmetric half is unexercised — nothing checks that a `remote.*` function never hands the application a local id. The grammar also still has two definitions that can drift: `isLocalIdShape` is the production home, but `src/devtools/ui/json/editor.ts` re-inlines the `table|<32 hex>` regex instead of importing it.",
   },
   {
     id: "id-seams",
     class: "unchecked",
     checks: [],
     reason:
-      "The totality claim is false today. `validatorIdReferences` (`src/schema/id.ts`) walks `id`, `object`, `array`, and `union` but not `record`, so a `v.id` under a `v.record` is invisible to all three seams at once. The demo's projection validator is `v.record(v.string(), v.any())`.",
+      "The totality claim is false today. `validatorIdReferences` (`src/schema/id.ts`) walks `id`, `object`, `array`, and `union` but not `record`, so a `v.id` under a `v.record` is invisible to all three seams at once. The demo's projection validator is `v.record(v.string(), v.any())`. `tests/runtime/seam.ts` now documents that rather than refusing it: `law:id-seams — a v.id under a v.record is a seam position exactly as one under a v.object` is a `test.fails` pin, and a pin records a violation the way an entry here does — it cannot prevent one. Nothing enumerates the validator combinators against the three seams either, so the next container added drifts exactly as `record` did.",
   },
   {
     id: "id-seam-reads",
     class: "unchecked",
     checks: [],
     reason:
-      "`EMBEDDED_DESYNC` is raised for an address with no local twin, but the `returns`-validator half of the seam runs through `validatorIdReferences`, which skips `record` — so a hosted id under a record is published to the application instead of being translated or refused. A second residue survives the projected-row fix: `localizeIds` (`src/runtime/cache.ts`) also collects `v.id` positions whose value came from an argument rather than from a row the query read. Those never pass through page commit, so no pull can mint their twin, yet a missing twin is reported as a storage-invariant fault — `src/runtime/runner.ts` emits a read-path `EMBEDDED_DESYNC` naming no table, on first evaluation.",
+      "Covered in part by `tests/runtime/seam.ts`: a spliced address, the `_id` of a projection the server could not match whole, a dirty-deleted row's retained base, and a `v.id` position a `returns` validator declares each publish the referenced row's local twin; a retained entry keeps its hosted ids after a read has translated them; and an address with no local twin leaves the local compute to answer. Three holes remain, two of them `test.fails` pins, which document a violation and refuse none. First, the `returns`-validator half of the seam runs through `validatorIdReferences`, which skips `record` — so a hosted id under a record is published to the application instead of being translated or refused. Second, a residue survives the projected-row fix: `localizeIds` (`src/runtime/cache.ts`) also collects `v.id` positions whose value came from an argument rather than from a row the query read. Those never pass through page commit, so no pull can mint their twin, yet a missing twin is reported as a storage-invariant fault — `src/runtime/runner.ts` emits a read-path `EMBEDDED_DESYNC` naming no table, on first evaluation — and the application is answered with an error and no value at a position `law:id-seam-arguments` says the argument seam may admit verbatim. Third, the `EMBEDDED_DESYNC` clause is asserted at no altitude: `reconstruct` throws a plain `Error` carrying no code and the classification happens above it, so what a test at the read can hold is that the local compute answers, not that this code named the fault.",
   },
   {
     id: "id-seam-arguments",
     class: "unchecked",
     checks: [],
     reason:
-      "Admission substitutes the local twin through `validatorIdValues`, which inherits the missing `record` branch, so a hosted id under a record is neither substituted nor refused at a mutation.",
+      "Admission substitutes the local twin through `validatorIdValues`, which inherits the missing `record` branch, so a hosted id under a record is neither substituted nor refused at a mutation; `tests/runtime/seam.ts` pins that as a `test.fails`, which documents the violation and refuses none. The `v.object` half is covered there: a disclosed hosted id at a `v.id` mutation argument is substituted before the handler runs. One test passes for a mechanism the law does not name — `an undisclosed hosted id under a v.record is refused at mutation admission` holds because plain `v.id` type validation rejects a hosted string, not because disclosure admission refused it. The law states an observable rather than a mechanism, so the test is legitimate, but the observable is being held by something other than the seam. Nothing covers an undisclosed hosted id at a `v.object`-position `v.id` mutation argument, and the query clause's `runs foreign` half is unheld: a query so admitted is answered with an error instead, the contradiction recorded under `id-seam-reads`.",
   },
   {
     id: "id-seam-results",
     class: "unchecked",
     checks: [],
     reason:
-      "The replay's id positions come from the same `returns`-validator walk, so a result id under a record crosses as hosted and never comes back as local.",
+      "The replay's id positions come from the same `returns`-validator walk, so a result id under a record crosses as hosted and never comes back as local. `tests/runtime/seam.ts` pins that as a `test.fails` comparing the record walk against the `v.object` one, which documents the violation and refuses none. The law's own claim is exercised nowhere: no test drives a mutation result out as hosted and back as local through a replay, so the `v.object` path serves only as that comparison's base and is itself unchecked.",
   },
   {
     id: "id-no-widening",
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing detects a widened `v.id()`, a published hosted id, or a dropped row offered as a resolution.",
+      "One of the three prohibitions is covered in part by `tests/runtime/seam.ts`: an id a replicated read published can be written back at a `v.id` argument, and an unmapped id at a declared `v.id` reaches the application in no hosted form. Under a `v.record` it does, because the walk finds no id position there and so has nothing to translate or refuse — pinned as a `test.fails`, which documents the violation and refuses none. The other two are unrefused: nothing detects a widened `v.id()`, which is the one of the three a static audit could hold, and nothing detects a dropped row offered as a resolution.",
   },
   {
     id: "pull-acceptance",
     class: "unchecked",
     checks: [],
     reason:
-      "Enforced on the row lane only, by `pull_change_is_settled`, which reads the store. The CRDT lane still derives acceptance from the last wire message: `accepted_crdt` (`crates/remote/src/driver.rs`) consults `last_result` without a store read, so the starvation shape this law exists to prevent is open there.",
+      "Enforced on the row path only, by `pull_change_is_settled`, which reads the store. The CRDT path still derives acceptance from the last wire message: `accepted_crdt` (`crates/remote/src/driver.rs`) consults `last_result` without a store read, so the starvation shape this law exists to prevent is open there. No gate lane can reach either decision. Both are made upstream of `consumeRemoteTick`, which is where the `runtime` lane enters a tick — by the time a tick is consumable the accept/skip verdict has already been taken — and the enforcement site is Rust, reachable only from `metal` and `remote`, both of which need a live deployment and neither of which is in `ready` or CI.",
   },
   {
     id: "pull-commit",
