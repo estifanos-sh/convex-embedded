@@ -58,8 +58,7 @@ const rawTimeAllowedFiles = new Set([
  * the threshold at all.
  */
 const oversizeAllowance = new Map([
-  // 3629 -> 3633: id substitution keys on disclosure rather than the remote handle.
-  ["packages/embedded/src/runtime/runner.ts", 3633],
+  ["packages/embedded/src/runtime/runner.ts", 3629],
   ["packages/embedded/src/server/define.ts", 3182],
   ["packages/embedded/src/runtime/client.ts", 2428],
   ["packages/embedded/src/storage/binding.ts", 2255],

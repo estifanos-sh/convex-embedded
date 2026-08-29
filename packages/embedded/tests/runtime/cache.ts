@@ -135,16 +135,7 @@ class CacheStore implements RuntimeStorage {
   scope: RemoteScope | undefined;
   resultReads = 0;
 
-  /**
-   * Whether the remote handle is currently attached. Production detaches and reattaches it while
-   * the client stays configured for replication, so a boolean fixed at construction models a state
-   * the runtime never actually has.
-   */
-  withRemote: boolean;
-
-  constructor(withRemote = true) {
-    this.withRemote = withRemote;
-  }
+  constructor(private readonly withRemote = true) {}
 
   // The retained base mirrors production's `server_row`: keyed by the LOCAL id but carrying the
   // HOSTED `_id` in its body (`crates/remote/src/codec.rs` inserts the hosted id, and there is no
@@ -1242,21 +1233,6 @@ describe("hosted ids in typed v.id arguments", () => {
       execution: "local",
       placement: "replicated",
     });
-  });
-
-  test("a disclosed hosted id survives a mutation raised while the remote handle is detached", async () => {
-    const store = new CacheStore();
-    const r = runner(store);
-    const local = localId("messages", "fb");
-    store.seedDoc(message(local, "hostedFb"), "hostedFb");
-    mutationProbe.id = undefined;
-
-    // Replication stays configured; only the handle is momentarily absent, which is the state a
-    // client is in between a runtime restart and the driver reattaching.
-    store.withRemote = false;
-    await r.runMutation("cache:touch", { id: "hostedFb" }).catch(() => undefined);
-
-    expect(mutationProbe.id).toBe(local);
   });
 
   test("a local-only runtime still rejects a hosted id at route validation", async () => {

@@ -437,13 +437,13 @@ Every lane is one of three tiers, and the tier decides what a green result is al
 
 - **Gate lanes** run on every change and must be green: `unit`, `runtime`, `storage`, `server`,
   `surface`, `browser`, `webkit`, and `demo`. `vp run ready` and CI run all of them. `demo` is
-  currently red on six of its seven tests, and those are open product bugs, not lane bugs. The
-  title-clobber reading of them was wrong: every `documents:write` was refused at admission because
-  a disclosed hosted id was only substituted while a driver happened to be attached, so no keystroke
-  landed and the diff base never advanced. With that fixed the writes settle `applied`, and what
-  remains is `EMBEDDED_DESYNC` on the read path, reported on a first violation where
-  `law:pull-desync-recovery` requires recovery. A body that does not materialize for a client that
-  did not author it is still open. <!-- law:gate-lanes -->
+  currently red on six of its seven tests, and those are open product bugs, not lane bugs. Two
+  causes are confirmed from the lane's own probe: `EMBEDDED_DESYNC` on the read path, reported on
+  every watch evaluation where `law:pull-desync-recovery` requires a first violation to be
+  recovered and only a repeat on the same page to be reported; and a body that does not materialize
+  for a client that did not author it. The earlier reading — a title draft overwritten mid-keystroke
+  — remains unproven: the field converges under a concurrent stale arrival in every sequence tested,
+  so whatever the lane is failing on there, it is not the field. <!-- law:gate-lanes -->
 - **Durability lanes** are gate lanes that assert a user's characters are still there afterwards
   rather than that a pixel appeared. `demo` is the only one today. They must never be given
   `retry`: a liveness flake retried into green is a masked data-loss bug, which is the exact class
