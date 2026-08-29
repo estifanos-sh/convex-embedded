@@ -167,7 +167,9 @@ describe("retained-result reconstruction", () => {
         store,
         scope,
       ),
-    ).rejects.toThrow(/storage invariant/);
+    ).rejects.toThrow(
+      `retained result references absent non-dirty-deleted row messages/${localId("3")}: storage invariant`,
+    );
   });
 
   test("an entry with no resultRows returns its skeleton verbatim", async () => {
@@ -205,6 +207,8 @@ describe("retained-result reconstruction", () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
       reconstruct(entry([{ _id: hosted6, title: "server" }]), store, scope),
-    ).rejects.toThrow(/storage invariant/);
+    ).rejects.toThrow(
+      `retained result references unmapped id unknown/${hosted6} at /0/_id: storage invariant`,
+    );
   });
 });

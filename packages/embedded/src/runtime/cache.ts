@@ -114,7 +114,13 @@ async function localizeIds(
 ): Promise<unknown> {
   const paths = new Set<string>();
   collectIdPaths(root, "", paths);
-  for (const reference of validatorIdReferences(scope.returns, root)) paths.add(reference.path);
+  // The `returns` validator is the only thing that names a table for an inline id: `_id` positions
+  // the skeleton carries are bare strings, and a hosted id encodes no table.
+  const declared = new Map<string, string>();
+  for (const reference of validatorIdReferences(scope.returns, root)) {
+    paths.add(reference.path);
+    declared.set(reference.path, reference.table);
+  }
   const hosted: Array<{ path: string; id: string }> = [];
   for (const path of paths) {
     const id = readPointer(root, path);
@@ -133,8 +139,12 @@ async function localizeIds(
   for (const position of hosted) {
     const localId = localById.get(position.id);
     if (localId === undefined) {
+      // `law:desync-disposition` requires the failure to name the table and the row id it rejected.
+      // `unknown` is the same spelling `validatorIdReferences` already uses for a position whose
+      // table the declaration does not carry.
+      const table = declared.get(position.path) ?? "unknown";
       throw new Error(
-        `retained result references unmapped id ${position.id} at ${position.path || "/"}: storage invariant`,
+        `retained result references unmapped id ${table}/${position.id} at ${position.path || "/"}: storage invariant`,
       );
     }
     value = splicePointer(value, position.path, localId);

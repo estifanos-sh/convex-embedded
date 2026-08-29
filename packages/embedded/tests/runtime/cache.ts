@@ -28,7 +28,7 @@ import type { ReadTracker } from "../../src/runtime/query";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { NativeStore } from "../../src/node/native";
 import { toRuntimeStoreSchema } from "../../src/schema/define";
-import { localIdForKey } from "../testkit/id";
+import { hostedId, localIdForKey } from "../testkit/id";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
@@ -74,9 +74,12 @@ const functions = {
     },
   }),
   // A partial list omits `body`: complete-document matching encodes nothing, so the entry references
-  // no rows and a body edit produces no list re-emit (§5 benchmark invariant).
+  // no rows and a body edit produces no list re-emit (§5 benchmark invariant). The `returns` shape
+  // mirrors the demo's `documents:read`, whose declared `v.id` is the only thing that names a table
+  // for an `_id` the skeleton carries inline.
   list: query({
     args: { channel: v.string() },
+    returns: v.array(v.object({ _id: v.id("messages"), channel: v.string(), title: v.string() })),
     handler: async (ctx, { channel }) => {
       const rows = await ctx.db
         .query("messages")
@@ -393,6 +396,58 @@ function runner(store: CacheStore, events?: EmbeddedEvent[]): Runner {
   });
 }
 
+/**
+ * The demo's page, reproduced. `documents:read` projects each row, so `matchResult` matches none of
+ * them whole: `resultRows` is empty and every element sits inline in the skeleton under its HOSTED
+ * `_id`. One id is the page's own push settlement, which minted that twin; the other names a row
+ * this replica never localized, and an inline id is in none of the disclosure, verification, or
+ * retention sets that would have guaranteed one. Each call builds its own store and stops its own
+ * watch, so the tests that share it stay independent under a shuffled lane.
+ */
+async function inlineIdProbe(): Promise<{
+  desyncs: string[];
+  foreign: string;
+  mine: string;
+  updates: unknown[];
+}> {
+  const store = new CacheStore();
+  const events: EmbeddedEvent[] = [];
+  const r = runner(store, events);
+  const [own, foreign] = [hostedId(), hostedId()];
+  const mine = localId("messages", "own");
+  store.seedDoc({ _id: mine, _creationTime: 1, channel: "live", title: "mine" } as StoredDoc, own);
+
+  const updates: unknown[] = [];
+  const off = r.onUpdate("cache:list", { channel: "live" }, (value) => updates.push(value));
+  await nextUpdate(updates, 0);
+  await waitFor(() => store.scope !== undefined, "scope not published");
+  const key = store.scope!.subscriptions[0]!.resultCacheKey;
+  await store.result.write(
+    makeEntry(key, [
+      { _id: own, channel: "live", title: "mine" },
+      { _id: foreign, channel: "live", title: "theirs" },
+    ]),
+  );
+
+  // The demo sees three to six evaluations of one page, so a single re-serve would not distinguish
+  // "reported once" from "reported every time".
+  for (let evaluation = 0; evaluation < 4; evaluation += 1) {
+    pullResultSkeleton(r, [key]);
+    r.invalidate(["messages"], "remote");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  off();
+
+  return {
+    desyncs: events.flatMap((e) =>
+      e.type === "remote" && String(e.error).includes("EMBEDDED_DESYNC") ? [String(e.error)] : [],
+    ),
+    foreign,
+    mine,
+    updates,
+  };
+}
+
 describe("retained-result cache read path", () => {
   test("no-drift: the published scope key is the key the read path cache-serves", async () => {
     const store = new CacheStore();
@@ -667,11 +722,33 @@ describe("retained-result cache read path", () => {
     // The local compute stands rather than the entry's wire ids reaching the application, and the
     // unresolvable disclosure is reported on the stream that owns it.
     await waitFor(
-      () => events.some((e) => e.type === "remote" && /EMBEDDED_DESYNC/.test(String(e.error))),
+      () =>
+        events.some(
+          (e) =>
+            e.type === "remote" &&
+            e.error ===
+              "EMBEDDED_DESYNC: retained result references unmapped id messages/hostedGone at /0/_id: storage invariant",
+        ),
       "expected a desync report",
     );
     expect(updates).toEqual([[]]);
     off();
+  });
+
+  test("a projected page names the table, the id, and the position it could not resolve", async () => {
+    const probe = await inlineIdProbe();
+    expect(probe.desyncs[0]).toBe(
+      `EMBEDDED_DESYNC: retained result references unmapped id messages/${probe.foreign} at /1/_id: storage invariant`,
+    );
+    expect(probe.updates).toEqual([[{ _id: probe.mine, channel: "live", title: "mine" }]]);
+  });
+
+  // `test.fails` because the product does not do this yet, and the demo lane is red on it. The
+  // inversion is exact: this test holds one assertion, so the day the read path recovers a first
+  // violation it starts failing and must be converted rather than quietly re-passing.
+  test.fails("law:pull-desync-recovery — a first violation is recovered and only a repeat is reported", async () => {
+    const probe = await inlineIdProbe();
+    expect(probe.desyncs.length).toBe(1);
   });
 
   test("a member-based entry never displaces the local compute of a non-foreign evaluation", async () => {
@@ -1020,6 +1097,53 @@ describe("retained-result cache read path", () => {
     expect(read!.clock).toBe(3);
     await store.result!.delete("native-key");
     expect(await store.result!.read("native-key")).toBeUndefined();
+    await store.close();
+  });
+
+  // The witness that an entry can outlive the id map it was written against: `__embedded_results`
+  // carries an `IDENTITY` column, and the id mappings a projection resolves through are read
+  // identity-scoped. An entry readable from an identity that holds none of those mappings is a
+  // replica whose inline ids resolve through nothing.
+  // `test.fails` because `READ_RESULT` filters on `KEY` alone while `READ_RESULT_PATHS`,
+  // `READ_RESULT_STALE`, and `READ_ID_MAPPINGS` are identity-scoped; the last assertion is the only
+  // one that can fail, so scoping the read starts failing this test rather than silently passing it.
+  test.fails("a retained entry is scoped to the identity that wrote it, as its id mappings are", async () => {
+    const store = await NativeStore.openWith(
+      nativeModule().Store,
+      temporaryPath("rt_cache_identity"),
+    );
+    await store.setup(storeSchema);
+    const [own, foreign] = [hostedId(), hostedId()];
+    for (const [index, convexId] of [own, foreign].entries()) {
+      await store.id.write({
+        table: "messages",
+        localId: localId("messages", `partition${index}`),
+        mapping: "mapped",
+        convexId,
+        createdTime: 1,
+        updatedTime: 1,
+      });
+    }
+    const key = "identity-scoped-key";
+    await store.result!.write({
+      key,
+      function: "cache:list",
+      args: '{"channel":"live"}',
+      schemaHash: "local",
+      moduleHash: "local",
+      skeleton: encodeSkeleton([
+        { _id: own, channel: "live", title: "mine" },
+        { _id: foreign, channel: "live", title: "theirs" },
+      ]),
+      paths: encodePaths([]),
+      skeletonHash: "hash-identity",
+      clock: 1,
+    });
+    expect(await store.result!.read(key)).toBeDefined();
+
+    await store.identity.write("other-identity");
+    expect(await store.id.page.read("messages")).toEqual([]);
+    expect(await store.result!.read(key)).toBeUndefined();
     await store.close();
   });
 

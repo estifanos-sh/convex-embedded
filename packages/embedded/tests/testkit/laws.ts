@@ -345,7 +345,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "The totality claim is false today. `validatorIdReferences` (`src/id/path.ts`) walks `id`, `object`, `array`, and `union` but not `record`, so a `v.id` under a `v.record` is invisible to all three seams at once. The demo's projection validator is `v.record(v.string(), v.any())`.",
+      "The totality claim is false today. `validatorIdReferences` (`src/schema/id.ts`) walks `id`, `object`, `array`, and `union` but not `record`, so a `v.id` under a `v.record` is invisible to all three seams at once. The demo's projection validator is `v.record(v.string(), v.any())`.",
   },
   {
     id: "id-seam-reads",
