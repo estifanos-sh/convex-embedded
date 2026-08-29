@@ -781,3 +781,23 @@ function assertRuntimeVersion(runtime: { contractId: string }): void {
 function memberKey(table: string, rowId: string): string {
   return `${table}\u0000${rowId}`;
 }
+
+/**
+ * The row a follow-up CRDT read may address, or `undefined` when the field is not one the live
+ * manifest would have advertised.
+ *
+ * @remarks
+ * `crdtRead` builds the manifest from this same declared set, so a follow-up read that outruns it
+ * is addressing state the schema no longer declares — dormant state, per `law:dropped-field-dormant`
+ * — which the row gate alone cannot see. Absent field, not absent row: the caller is told `stale`
+ * rather than refused, so a schema narrow landing mid-page resolves as version skew.
+ */
+export function disclosedCrdtRow(
+  rows: QueryRow[],
+  args: { table: string; rowId: string; field: string },
+  kind: string,
+): QueryRow | undefined {
+  const row = rows.find((member) => member.table === args.table && member.rowId === args.rowId);
+  if (!row) throw new Error(`Embedded ${kind} row is no longer authorized by the app query.`);
+  return row.crdtFields.includes(args.field) ? row : undefined;
+}
