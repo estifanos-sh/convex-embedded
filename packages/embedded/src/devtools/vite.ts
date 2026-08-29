@@ -17,8 +17,16 @@ export interface EmbeddedDevtoolsVitePlugin {
 
 export type EmbeddedDevtoolsVitePlugins = EmbeddedDevtoolsVitePlugin | EmbeddedDevtoolsVitePlugin[];
 
-/** Default log path, under `node_modules` so no consuming repo needs a new ignore rule. */
-const DEFAULT_SINK_FILE = "node_modules/.convex-embedded/devtools.jsonl";
+/**
+ * Default log path.
+ *
+ * @remarks
+ * Deliberately outside `node_modules`. A diagnostic log is evidence of a session that cannot be
+ * re-run, and `node_modules` is the one directory routine dependency work deletes without asking —
+ * a lockfile regeneration during this project destroyed sixteen captured sessions that had
+ * reproduced three open defects.
+ */
+const DEFAULT_SINK_FILE = ".convex-embedded/devtools.jsonl";
 
 /** Truncation threshold. A pinned lane can emit for hours; the log must not fill the disk. */
 const SINK_MAX_BYTES = 64 * 1024 * 1024;
