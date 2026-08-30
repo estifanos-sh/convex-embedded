@@ -450,6 +450,14 @@ a `cause` alongside it. <!-- law:error-code-closed -->
   type (`… must be a string; received a number`). A failure on a stored row also
   names the table, the row id, and the candidate generation the row was
   hydrated into. <!-- law:validation-message -->
+- Every code the application can receive is registered in `EMBEDDED_ERROR_CODES`
+  with the disposition it names, and a code it can receive but cannot find there
+  is not closed. The two connection lifecycles each end in a residual
+  disposition, and those are what make the set closed rather than open-ended: a
+  local fault no narrower code names is `EMBEDDED_RUNTIME`, and a replication
+  fault no narrower code names is `EMBEDDED_REPLICATION`. A narrower registered
+  code always wins where the failure carries one, and neither residual is
+  widened to explain itself — the reason travels in the message.
 - `EMBEDDED_DESYNC` is the closed disposition for a replica that cannot resolve
   what the deployment disclosed to it. It is a code, never a status: it reaches
   the application as `pullError` on the tick and therefore as

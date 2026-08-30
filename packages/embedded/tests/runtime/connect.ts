@@ -472,10 +472,7 @@ describe("an error code is a closed disposition", () => {
     }
   });
 
-  // A closed disposition is closed against a registry, or it is a diagnosis wearing a code's
-  // clothes. The sibling above holds that the failure arrives carrying a code at all, so the one
-  // assertion here is whether that code is a registered embedded error code.
-  test.fails("law:error-code-closed — a replication failure's code is a registered closed disposition", async () => {
+  test("law:error-code-closed — a replication failure's code is a registered closed disposition", async () => {
     const { client, emit } = await replicatingClient();
     emit(remoteEvent("error"));
     const state = client.connectionState();

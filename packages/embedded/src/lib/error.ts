@@ -6,9 +6,9 @@ export function errorMessage(error: unknown): string {
  * Stable public error codes and their meanings.
  *
  * @remarks
- * Every application-visible embedded failure that is thrown as an {@link EmbeddedError} carries
- * one of these codes. Terminal replication outcomes use
- * {@link EMBEDDED_SETTLEMENT_CODES} instead; they are delivered through
+ * Every application-visible embedded failure carries one of these codes, whether it is thrown as an
+ * {@link EmbeddedError} or reported on a `connectionState()` lifecycle. Terminal replication
+ * outcomes use {@link EMBEDDED_SETTLEMENT_CODES} instead; they are delivered through
  * `subscribeToMutationSettlements()` rather than thrown.
  *
  * @public
@@ -23,6 +23,8 @@ export const EMBEDDED_ERROR_CODES = {
     "client incarnation was retired; rotate ID, retain pending work, and establish fresh pull state",
   EMBEDDED_PROTOCOL_MISMATCH: "client and deployment wire contracts differ",
   EMBEDDED_STORAGE: "local durable storage could not open or commit",
+  EMBEDDED_RUNTIME: "the device-local runtime could not start, or has since failed",
+  EMBEDDED_REPLICATION: "replication failed while the device-local runtime stayed usable",
   EMBEDDED_PRE_BASELINE_STORE:
     "the existing store predates the supported migration baseline and was preserved",
   EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
