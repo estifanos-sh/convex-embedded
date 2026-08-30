@@ -392,12 +392,7 @@ describe("best-effort devtools forwarding", () => {
     }
   });
 
-  // `test.fails` because the sink's flush serializes the diagnostic batch with `JSON.stringify`
-  // and neither guards it nor disarms itself when it throws. A row holding a `v.int64()` value —
-  // an ordinary Convex type — reaches the flush inside a `data` event, so the timer raises
-  // `TypeError: Do not know how to serialize a BigInt` into the host and does it again on every
-  // later batch. Telemetry the law calls best-effort becomes an uncaught error in the application.
-  test.fails("law:devtools-sink — forwarding raises nothing into the application", async () => {
+  test("law:devtools-sink — forwarding raises nothing into the application", async () => {
     const installed = globalThis.fetch;
     globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
     let raised: string[] = [];
