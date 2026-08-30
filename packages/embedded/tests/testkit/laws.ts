@@ -64,7 +64,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing verifies that a public operation's verb comes from the approved set. The style audit bans a subset of the disallowed spellings on exported symbols (find/lookup/collect/put/upsert/update/modify/persist/make), so `insert`, `add`, `save`, `set`, `fetch`, `scan`, `all`, and `getAll` are unrefused, and no check knows which exports are public entity operations.",
+      "Covered in part by `tests/surface/vocab.ts`, which reads the published component declarations and compares the two public entity namespaces against the verb table: `crdt` and `rev` each read one entity as `get` and many as `list`, and neither names a create with a retired synonym. The rest is a `test.fails` pin — `law:entity-verbs — a public entity operation uses an approved or registered verb` names `rev.checkpointWrite`, `rev.createReplay`, and `rev.retain`, whose verbs are in neither the table nor the domain-verb registry — and a pin documents a violation the way an entry here does; it refuses none. Three holes remain. The style audit still bans only a subset of the disallowed spellings on exported symbols (find/lookup/collect/put/upsert/update/modify/persist/make), so `insert`, `add`, `save`, `set`, `fetch`, `scan`, `all`, and `getAll` are unrefused outside those two namespaces. No check knows which exports are public entity operations, so the scope is taken from `law:storage-nouns` and the client class and `DefinedEmbedded` — whose members are Convex-native function kinds — go unexamined. And the `update` row's requirement that the payload argument be named `patch` is unexercised, because the published surface declares no public `update`.",
   },
   {
     id: "public-delete",
@@ -103,7 +103,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Same gap as `entity-verbs` in the other direction: the style audit bans a subset of absorbed spellings on exported TS symbols and public Rust items, but nothing verifies a storage method's verb comes from the approved set, and `store`, `stage`, `import`, `drop`, `prune`, `truncate`, `serialize`, and `deserialize` are unrefused.",
+      "Covered in part by `tests/surface/vocab.ts`, which walks every method the published declarations reach through `RuntimeStorage` and `StorageBackend` — the TypeScript half of the boundary — and holds that none uses a spelling the table absorbs and that the wire transfer is spelled `push`/`pull`. `law:storage-verbs — every storage method is spelled with an approved verb` is a `test.fails` pin over seven: `remote.start` where `law:bare-verbs` names the root verb `open`, `remote.identity` where the same value is read as `identity.read` one level up, `commitOneDocWrite`, and the four `*DebugRead` roots that carry the flattened binding form. A pin documents a violation and refuses none. The Rust stores and the napi/wasm bindings are not read at all, so their spellings are compared neither against the table nor against their TS twins, and the style audit still bans only a subset of absorbed spellings on exported TS symbols and public Rust items, leaving `store`, `stage`, `import`, `drop`, `prune`, `truncate`, `serialize`, and `deserialize` unrefused there.",
   },
   {
     id: "bare-verbs",
@@ -130,7 +130,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "The definition is prose, but the prohibition is concrete and unrefused: nothing bans `history`, `branch`, or `ref` from a public namespace or identity field.",
+      "The prohibition is now checked and holds. `tests/surface/vocab.ts` reads the published component and `ctx.db` namespaces and every identity field `ComponentApi` declares: no namespace is named `history`, `branch`, or `ref`, no identity field is `historyId`, `branchId`, `refId`, or `revisionId`, and `revId` is the spelling in use. What is not covered is the sentence's edge. It constrains public namespaces and identity fields and permits the full word `revision` in internal type names and prose, and says nothing about a public type name or a public data field — both of which carry the full word on the published surface: `EmbeddedRetainedRevision` is exported from the browser entrypoint, and `SettlementBase.revisions` and the push argument `revisionCheckpoints` are public shapes. `law:lexicon-authority` governs return fields, which makes those violations under one reading and not under the other; the check takes the narrow reading and refuses neither. Namespaces outside the component surface and `ctx.db` — the client class, `local` — are not scanned.",
   },
   { id: "noun-doc", class: "prose", checks: [], reason: "A noun definition and its rationale." },
   {
@@ -138,7 +138,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "The handle's nouns are only pinned where they reach the published declaration surface. Nothing checks that `e.loro`, `loroField`, `ctx.db.loro.apply`, and `client.loro` keep these spellings together, and nothing refuses a new `crdt.*` name for handle state.",
+      "`tests/surface/vocab.ts` now checks the four spellings together on the published declarations — `e.loro` on the exported `e`, `loroField(table, rowId, field, projection)`, `ctx.db.loro.apply` on the public mutation ctx, and `client.loro` returning a `LoroDocumentHandle` — plus that the handle declares `doc` and `value`, that its status union declares `dirty`, `rebind`, and `error`, and that nothing the handle, its options, its status, its rewind cause, or the capability publishes is named `crdt*`. All of that holds. Not covered: every behavioural clause, above all that Embedded never constructs the `LoroDoc` and that the handle and an editor binding share one Loro runtime instance. Nor is the reverse direction of the `crdt`/`loro` split stated or checked — the published internal `Runner` reads durable field state through `loro.read`, where `crdt` is the maintenance namespace for stored field state. `loroField`'s positional arguments are `law:facade-arguments`'s, and that `ctx.db.loro.apply` names the row `id` rather than `rowId` is pinned by `law:id-argument-names`.",
   },
   {
     id: "loro-reoffer",
@@ -170,14 +170,14 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing counts the operations behind a public namespace or refuses a plural or a namespace minted for one method.",
+      "Covered in part by `tests/surface/vocab.ts`, which reads the component namespaces and the `ctx.db` CRDT field namespaces off the published declarations: every segment is one lowercase word that is not a plural, and no operation nests past `noun.noun.verb`. Two `test.fails` pins carry the rest, and a pin refuses nothing. `a public operation's leaf is one verb` names eight compound leaves — `protocol.causalRead`, `protocol.checkpointRead`, `protocol.replayConsume`, `protocol.replayWrite`, `protocol.settlementRead`, `protocol.witnessRead`, `rev.checkpointWrite`, `rev.createReplay` — which is the flattened form `law:ffi-flattening` keeps out of a public operation. `no public namespace exists for one method` names `ctx.db.count`, `ctx.db.loro`, and `ctx.db.text`; `ctx.db.loro.apply` is the spelling `law:noun-loro` mandates, so for that namespace the two laws disagree, and the rest of the document refutes neither reading of `ctx.db.<kind>` — an organizational namespace minted for one method, or a registered field-kind noun carrying its own operation. Not covered: `DefinedEmbedded`'s `replicated`/`remote` builder namespaces, left out as Convex-native function kinds; `LocalMutationCtx`'s `db`, which repeats the same four CRDT namespaces; whether a nested namespace is a true sub-resource, which `remote.client` is assumed to be; and the singular-noun rule itself, enforced only as the spelling proxy 'one lowercase word not ending in s'.",
   },
   {
     id: "maintenance-vocabulary",
     class: "unchecked",
     checks: [],
     reason:
-      "Only the `crdt` namespace is pinned, by `exposes no compaction entry point to applications`. Nothing pins the `rev` namespace to exactly create/get/list/restore/remove, so a new public maintenance operation would be registered nowhere.",
+      "`tests/surface/vocab.ts` now compares the canonical eight against the published component declarations. `every canonical maintenance operation is published` holds, and `crdt` matches exactly — it was already pinned by `exposes no compaction entry point to applications`. `the maintenance namespaces publish nothing else` is a `test.fails` pin: `rev` also publishes `rev.checkpointWrite`, `rev.createReplay`, and `rev.retain`, three public maintenance operations registered nowhere, one of them naming the checkpoint `law:blocking-revisions` keeps a private implementation detail. A pin documents a violation and refuses none. Not covered: an operation placed under some namespace other than `crdt`/`rev` that is a maintenance operation in fact, which nothing detects; the argument and return shapes, which are `law:id-argument-names`'s and `law:list-filters`'s.",
   },
   {
     id: "crdt-remove-epoch",
@@ -200,28 +200,28 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing refuses a `blocker` namespace or a public read of a checkpoint or payload; the prohibition is honoured only by review.",
+      "Nothing refuses a `blocker` namespace or a public read of a checkpoint or payload; the prohibition is honoured only by review. The checkpoint half is now known to be violated, though still refused by nothing: the published component declarations carry `rev.checkpointWrite`, a public mutation in the maintenance namespace whose name and argument are the checkpoint `law:domain-verb-registry` says a representation term does not become a public operation for, and `protocol.checkpointRead` beside it. `law:maintenance-vocabulary`'s `test.fails` pin names the same operation, and a pin refuses nothing. The `blocker` half is unreachable from any gate lane: enumerating a blocking revision through `rev.list` needs the hosted component, which no gate lane can drive without a deployment.",
   },
   {
     id: "no-removal-policy",
     class: "unchecked",
     checks: [],
     reason:
-      "The no-silent-archival law. Nothing refuses a threshold-, timer-, or count-triggered removal, and nothing bans `ctx.scheduler` from the component's maintenance modules — the ban is exactly the shape a static check could hold and does not.",
+      "The no-silent-archival law. Covered on the device by `tests/runtime/keep.ts`: a local-only client that authors 65 operations and 64 KiB into one CRDT field, then closes and reopens the store, still holds every one of those causal effects and every character of the authored text, so no write count, byte threshold, or open-time sweep removed application data there. Three things remain unrefused. Nothing bans `ctx.scheduler` from the component's maintenance modules — the ban is exactly the shape a static check could hold and does not. Nothing exercises a timer: the device check is write- and open-driven, and a sweep on a long clock would pass it. And the hosted half is untouched, because `crdt.remove`, `rev.remove`, and `rev.restore` live in the component and no gate lane can call them.",
   },
   {
     id: "compaction-internal",
     class: "unchecked",
     checks: [],
     reason:
-      "`compact-not-public` pins the absence of an entry point, but the bound on what the fold may touch is unrefused: nothing checks that the fold reads only what the push already read, writes only that field's checkpoint, and cannot run outside an application-called mutation.",
+      "`compact-not-public` pins the absence of an entry point, and `tests/runtime/keep.ts` now holds the precondition: a runtime with no deployment writes no CRDT checkpoint at all after a load that authors 65 effects, so nothing folds where there is no push to fold in. The bound on what the fold may touch once a push does run is still unrefused — nothing checks that it reads only what the push already read, writes only that field's checkpoint, and cannot run outside an application-called mutation. Reaching that needs the component push, which no gate lane can drive.",
   },
   {
     id: "fold-single-removal",
     class: "unchecked",
     checks: [],
     reason:
-      "Vague as written, and the code and the prose disagree. `checkpointRemove` refuses outright when a retained revision references the checkpoint, but when only the blob is shared it still deletes the checkpoint row and merely spares the blob — so `skip that removal` means two different things on the two branches. Sharpen the prose before writing a check.",
+      "Vague as written, and the code and the prose disagree. `checkpointRemove` refuses outright when a retained revision references the checkpoint, but when only the blob is shared it still deletes the checkpoint row and merely spares the blob — so `skip that removal` means two different things on the two branches. Sharpen the prose before writing a check. Still unchecked after the `keep.ts` pass: the removal is a step of the hosted push fold, and a device that never pushes never reaches it, so no gate lane can observe either branch.",
   },
   {
     id: "checkpoint-identity",
@@ -246,7 +246,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "`SEED_PEER` seeding exists in `crates/storage/src/crdt/field.rs` and the server refuses a non-seed peer at a first touch, but nothing compares two devices' seeded bytes for the byte-identical claim, and nothing checks that migration carries the plain value through.",
+      "`SEED_PEER` seeding exists in `crates/storage/src/crdt/field.rs` and the server refuses a non-seed peer at a first touch. The byte-identical claim is now checked and holds: `tests/runtime/keep.ts` has two devices write the same plain value into a declared `e.text()` field and compares the seed effect the store keeps, which agrees byte for byte across devices. Migration does not carry the plain value through, and that is pinned red rather than refused. `law:seeded-conversion — migration carries the row's stored plain value through the conversion` is a `test.fails`: promoting `v.string()` to `e.text()` changes the table's CRDT field set, and the candidate migration drops every row of a replicated table whose CRDT field set changed, so the row and the plain value that was to be its seed are both gone once the upgraded client opens. The store opens without an error. Adding or removing a plain column on the same table preserves the rows, so the CRDT field set is the difference. Not covered at all: the sentence about a row rebuilt from an after-image, which needs the hosted revision path.",
   },
   {
     id: "kind-change-refused",
@@ -261,7 +261,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Covered at the pull seam only. `disclosedCrdtRow` refuses a follow-up checkpoint or causal read of a field the schema no longer declares, pinned by the surface lane's `reports a causal read of an undeclared CRDT field as stale without reading effects` and its checkpoint sibling; before that gate a dropped field stayed readable as raw effect bytes, so dormancy held on the device and not on the wire. The storage half is still unpinned: its only test, `a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant`, is in `crates/storage/tests/crdt_repository.rs`, which neither `vp run ready` nor CI runs — CI runs only the `migration` and `stress` Rust targets.",
+      "Covered at the pull seam by `disclosedCrdtRow`, which refuses a follow-up checkpoint or causal read of a field the schema no longer declares, pinned by the surface lane's `reports a causal read of an undeclared CRDT field as stale without reading effects` and its checkpoint sibling; before that gate a dropped field stayed readable as raw effect bytes, so dormancy held on the device and not on the wire. The storage half now runs in a gate lane, in `tests/runtime/keep.ts`, and it splits. The store does open under a schema that drops or demotes the field, and the field's causal effects survive that generation byte for byte, so the state is retained as the law requires. The reclaim the law promises is not: two `test.fails` pins, one per disposition the law names, hold that a later release declaring the same field and kind again reads back the authored text, and it reads back nothing, because the candidate migration drops every row of a replicated table whose CRDT field set changed and the retained state has no row left to attach to. The store opens without an error, so the loss is silent. The Rust-side test, `a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant` in `crates/storage/tests/crdt_repository.rs`, asserts only the manifest and effects and so passes over exactly this; neither `vp run ready` nor CI runs it, because CI runs only the `migration` and `stress` Rust targets.",
   },
   {
     id: "copy-idempotence",
@@ -277,7 +277,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing refuses an expiry path that reaches a canonical document, applied CRDT, revision, or file record, and nothing checks that a replay envelope holds a reference rather than a second copy of causal bytes.",
+      "Nothing refuses an expiry path that reaches a canonical document, applied CRDT, revision, or file record, and nothing checks that a replay envelope holds a reference rather than a second copy of causal bytes. It is also unreachable from any TypeScript gate lane: the store's envelope surface (`remote_push_envelope_write` / `_read`) is not exposed on the napi binding, so a lane can only reach expiry through a live push, and the one Rust test file for it, `crates/storage/tests/envelope.rs`, is in neither of the `migration` and `stress` targets CI runs. A durability law with no runnable checker on either side.",
   },
   {
     id: "facade-arguments",
@@ -319,14 +319,14 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Vague as written: `independently revalidate advisory reads` and `directly composable with crons/Workpool/CLI/retries` name no observable either a test or a static check could hold. Sharpen the prose before writing a check.",
+      "Vague as written: `independently revalidate advisory reads` and `directly composable with crons/Workpool/CLI/retries` name no observable either a test or a static check could hold. Sharpen the prose before writing a check. The one clause that is sharp, that the commands are idempotent, is checkable — a second `rev.remove` or `crdt.remove` of the same target must settle rather than raise — but only against the component, which no gate lane can call without a deployment.",
   },
   {
     id: "no-automatic-maintenance",
     class: "unchecked",
     checks: [],
     reason:
-      "The same prohibition as `no-removal-policy`, restated as an argument-shape rule and equally unrefused.",
+      "The same prohibition as `no-removal-policy`, restated as an argument-shape rule. The `never schedules anything` half is covered on the device by `tests/runtime/keep.ts`: after a load of 65 authored operations and a reopen, the store's durable schedule holds no job, so the runtime queued nothing the application did not ask for. Unrefused: the same static ban on `ctx.scheduler` in the component's maintenance modules that `no-removal-policy` names, and threshold-triggered maintenance on the hosted side, which no gate lane can reach.",
   },
   {
     id: "no-parallel-status",
