@@ -116,7 +116,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing compares a TS storage method name against its napi/wasm and Rust spellings, so a seam can drift silently; nothing detects a public operation that inherited its name from the storage primitive it calls.",
+      "Covered in part by `tests/surface/tools.ts`, which compares all three spellings the law names as they ship: the TypeScript storage methods reachable through `RuntimeStorage` and `StorageBackend` on the published declarations, the method names the loaded native artifact's `Store` class exports, and the `pub fn` items in `crates/node/src/lib.rs`. Every one of the binding's 79 methods is in the flattened camelCase form and has its snake_case twin in the Rust source. A `test.fails` pin, `every storage method flattens to its binding spelling`, carries the TS-to-binding direction, and a pin refuses nothing: seven published storage methods have no binding method spelled as their flattening — the six `doc.crdt.*` reads, whose twins drop the `doc` segment (`doc.crdt.checkpoint.read` against `crdtCheckpointRead`), and `doc.device.read`, which the binding spells `localFieldsRead` and shares no word with. Not covered: the law's second sentence, that a public operation's name is not mechanically inherited from the storage method it calls — no published artifact records which primitive a component function calls, so mechanical inheritance is undecidable from the surface; the eight compound public leaves are pinned as the flattened binding form in `tests/surface/vocab.ts` under `law:namespace-grammar`. The four `*DebugRead` roots and `commitOneDocWrite` pinned under `law:storage-verbs` are not a second violation of this law: each has an exact binding twin, so the correspondence is mechanical, and what they carry is the binding's flattened spelling on the TypeScript side where the law's example gives a dotted `rev.read`. Also not covered: the wasm binding, an emnapi build of the same napi declarations that is therefore not enumerated on its own, and the Rust items outside `crates/node/src/lib.rs`, so the store crates' own `rev::read` layer is compared with nothing.",
   },
   {
     id: "convex-native-vocabulary",
@@ -412,14 +412,14 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "The tab identifiers are declared in `src/devtools/core/types.ts` and repeated in `src/devtools/ui/tabs/index.ts`; nothing compares the two lists, and nothing checks that the `crdt` tab issues no network round trip.",
+      "Covered in part by `tests/surface/tools.ts`. The published `EmbeddedDevtoolsView` union is exactly the seven documented identifiers and `EmbeddedDevtoolsSnapshot` carries a section named for each, so a tab added to or dropped from the published surface fails the lane. The round-trip half is exercised behaviourally against a client with no deployment configured: with `fetch` and `WebSocket` replaced by sentinels that throw, `refresh` and both `getSnapshot` calls complete, the `crdt` tab still reports the edited field's device-local state, and the `crdt` tab's `unavailable` names both `detached` and server-side `compaction` rather than fetching them. Not covered: the tab list the panel's own UI holds, which is still compared with nothing — the surface lane runs in Node and mounting the panel needs a DOM, so `src/devtools/core/types.ts` and `src/devtools/ui/tabs/index.ts` can still drift apart; and `replication` renders the `type: \"remote\"` diagnostic stream, which a deployment-free client never emits, so only the tab's ability to render without a network is shown, not what it renders.",
   },
   {
     id: "devtools-sink",
     class: "unchecked",
     checks: [],
     reason:
-      "`never fails a client operation` is the load-bearing half and nothing exercises it: the surface lane checks that the collector rejects a malformed batch, not that a client survives an absent or failing collector.",
+      "Covered in part by `tests/surface/tools.ts`, which starts the sink on a real client and drives ordinary mutations through it. A collector that rejects every batch is attempted exactly once and then dropped — measured against an answering collector that receives more than one batch over the same spacing, so a single attempt is a disabled sink rather than one batch's worth of events — and all five mutations still settle. A `test.fails` pin, `forwarding raises nothing into the application`, carries the rest, and a pin refuses nothing: the flush serializes the batch with `JSON.stringify` and neither guards it nor disarms itself when it throws, so a row holding a `v.int64()` value — an ordinary Convex type, carried verbatim inside a `data` event — makes the batch timer raise `TypeError: Do not know how to serialize a BigInt` into the host, once per batch, forever. No event is ever delivered and the sink is never disabled. The same unguarded flush turns any synchronous failure into the same uncaught error; a `fetch` that throws rather than rejecting was confirmed to do so. The client operation itself does settle in every case tested, so the law's literal `never fails a client operation` is unrefuted; what is refuted is that the forwarding is best-effort. Not covered: the browser path, where the uncaught error reaches `window.onerror` — the lane is Node, so that consequence is inferred rather than observed; the `sink` option on `mountEmbeddedDevtools`, including `sink: false`; and a collector that hangs instead of refusing.",
   },
   {
     id: "devtools-log-shape",
@@ -448,7 +448,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing checks that `pullError` and `pushError` carry only the tick's first failure, or that the value is one `code: message` line.",
+      "Two halves are checked in `tests/unit/gate.ts`. The published `RemoteTick` declaration carries exactly two lane failure summaries, named `pullError` and `pushError` and both optional strings, so a third lane failure or a rename fails; and `RemoteTick::merge` (`crates/remote/src/tick.rs`) keeps the first value each lane saw rather than accumulating it the way every counter beside it does. The `code: message` rendering is unchecked: it is produced in Rust, and no lane can observe a tick failure without a live deployment. The two `pull_error` producers in `crates/remote/src/driver.rs` disagree — one renders the code ahead of the message, one a bare `RemoteError` display that has no code to render — which the law permits only under the reading that a cause carrying no code renders as its message alone, the reading `law:cause-shape` forces by making `code` optional.",
   },
   {
     id: "validation-message",
@@ -483,21 +483,21 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "The membership list lives here and the `ready` script lists the lanes separately; nothing compares them, so a lane can leave the gate without an edit to this document.",
+      "`tests/unit/gate.ts` reads the membership list out of this document and compares it against what actually runs, resolving `vp run ready` through the root `package.json`, the root `vite.config.ts` project list, and the `--project` flags in `scripts/browser.ts` and `scripts/demo.ts`. `ready` runs all eight. CI does not: a `test.fails` pin reports `webkit`, which no workflow names at all. `browser` escapes that pin only because the gated `Package` workflow runs three of its files under `-t` filters; the `CI` workflow itself has no browser job, so under the stricter reading that a filtered file run is not the lane, CI is missing both. A pin documents the violation and refuses none. Nothing checks the tier's own claim that a gate lane is green, and nothing requires a lane added to `ready` to be added here.",
   },
   {
     id: "durability-lanes",
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing refuses a `retry` on the demo lane's project definition, which is the one configuration this law exists to prevent.",
+      "`tests/unit/gate.ts` refuses a `retry` on the demo lane: `vite/demo.ts` is imported and its project definition checked for the key, and `vite/tests.ts`, the root `vite.config.ts`, `scripts/demo.ts`, and the CI workflow are checked for a `retry` setting or a `--retry` flag that would reach it. It also holds that the durability lane is a gate lane. The scope is the five places a retry can reach `demo` today, so one configured elsewhere — a new workflow, a runner default, a second lane promoted to this tier — is unrefused, and nothing checks the tier's substantive claim that the lane asserts a user's characters survived.",
   },
   {
     id: "quarantined-lanes",
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing checks that a lane excluded from `ready` and CI has an entry here explaining why, so a lane can be quarantined and then forgotten.",
+      "`tests/unit/gate.ts` holds both clauses for the lane this document names: `remote` is run by neither `ready` nor any workflow, and its `law:remote-quarantine` entry says what is wrong with it. The forgetting this reason predicted is now a `test.fails` pin reporting `metal`, a lane `vite/tests.ts` defines over `tests/metal/*.ts` that no tier claims — not gate, since neither `ready` nor CI runs it, and not quarantined, since nothing names it. The three `tests/bench/**` lanes are outside every tier as well and are excluded by the checker as benchmarks rather than tests. A pin refuses nothing, and nothing checks that a quarantined lane is in fact runnable and red.",
   },
   {
     id: "lane-counts",
@@ -515,14 +515,14 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "The safety check exists in the lane's `globalSetup`, but the law is that it must not be weakened, and nothing holds that: the check guards the lane and nothing guards the check.",
+      "`tests/unit/gate.ts` now guards the guard. `tests/testkit/remote.ts` is run against a scripted loopback deployment and must refuse one that cannot answer `contract:read`, one that answers a different sentinel, and one that answers a different contract version, while admitting the exact fixture sentinel and asking for `contract:read` by name. Two structural halves come with it: the remote project's `globalSetup` still names that module, and with no process override the lane never resolves to the URL the repository root `.env.local` carries. Unrefused: an escape hatch the checker does not set, such as an env-var bypass or a swallowed rejection; and the drift between the guard's expected sentinel and the one `tests/fixture/convex/contract.ts` returns, which nothing compares.",
   },
   {
     id: "remote-lane-setup",
     class: "unchecked",
     checks: [],
     reason:
-      "A runbook for a quarantined lane. Nothing verifies the build-before-deploy ordering or that the root `.env.local` was left alone.",
+      "A runbook for a quarantined lane. `tests/unit/gate.ts` covers step 3 and the premise of step 1: `resolveDeploymentUrl` prefers a passed environment over the root `.env.local`, `fixtureRemoteUrl` honours a `VITE_CONVEX_URL` passed in the child environment, no module under `tests/` or `scripts/` writes an `.env.local` at all, and the fixture's `convex.config.ts` mounts the component through the package export that resolves into `dist/component`, which is why the build must precede the deploy. The ordering itself is a human step and stays untestable — nothing can observe that `build:ts` ran before the deploy. Step 2 is uncovered: checking that `fixtureAdminKey` reads the fixture directory's own `.env.local` would mean writing that file, which is the lane's safety.",
   },
   {
     id: "remote-quarantine",
@@ -535,14 +535,14 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "The transport tests do run against a real socket, but the law is that a fake and the thing it replaces must be run against the same file, and nothing enforces that pairing — a new fake can be introduced with no counterpart run at all.",
+      "`tests/unit/gate.ts` demonstrates the divergence this law is written from and pins a live instance of it. A real `WebSocket` opened against the scripted loopback server refuses `close(1009)` with `InvalidAccessError`, while a stand-in whose `close` takes no argument accepts it — the shape that certified a reserved close code as correct. The `test.fails` pin reports `tests/unit/recovery.ts`, which installs its own `FakeWebSocket` over `globalThis.WebSocket` for the transport connect tests and runs them against nothing else. The check is one interface wide: it knows about socket stand-ins installed into the global scope and nothing else, so a fake store, clock, or fetch is unrefused. It also cannot tell a stand-in that genuinely passes the same file from one that does not — it only asks whether the real thing is exercised in the same module. `defineConformance` is the shape this law describes and has exactly one factory today, the real native store.",
   },
   {
     id: "fixture-ids",
     class: "unchecked",
     checks: [],
     reason:
-      "`tests/testkit/id.ts` checks each id it mints against the production grammar, but nothing enforces that it is the only place tests mint ids, which is the half that failed before.",
+      "`tests/testkit/id.ts` checks each id it mints against the production grammar, and `tests/unit/gate.ts` now pins the half that failed before: five authored modules write a local id out as a string literal instead of minting one — `tests/runtime/placement.ts`, `tests/runtime/runtime.ts`, `tests/server/surface.ts`, `tests/unit/carry.ts`, and `tests/unit/result.ts`. Each is well formed today, which is why nothing noticed. The matcher half is checked only as far as the import, that `tests/testkit/matchers.ts` reads its local-id discriminator from the product's own grammar module. Unrefused: a hand-written hosted id (the scan looks for the local grammar, and no test carries a hosted literal today), an id assembled from parts rather than written whole, and a fixture minted through `createId` imported straight from `src`.",
   },
   {
     id: "real-over-fake",
