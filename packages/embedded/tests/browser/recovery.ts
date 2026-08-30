@@ -34,7 +34,7 @@ declare const Worker: new (
 
 const createDocument = makeFunctionReference<
   "mutation",
-  { body: string; slug: string; title: string; updatedAt: number },
+  { slug: string; title: string; updatedAt: number },
   { _id: string }
 >("documents:write");
 
@@ -177,13 +177,11 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
 }
 
 function seedFields(index: number): {
-  body: string;
   slug: string;
   title: string;
   updatedAt: number;
 } {
   return {
-    body: JSON.stringify([{ content: `recover-${index}`, type: "paragraph" }]),
     slug: `recover-${index}`,
     title: `recover-${index}`,
     updatedAt: index,

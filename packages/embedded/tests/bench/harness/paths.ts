@@ -53,10 +53,10 @@ export const hostedDeployment = convexDeployment();
 export const listRootDocuments = makeFunctionReference<
   "query",
   { limit?: number; prefix?: string },
-  Array<{ body: string; title: string }>
+  Array<{ slug: string; title: string }>
 >("documents:read");
 export const createRootDocument = makeFunctionReference<
   "mutation",
-  { body: string; slug: string; title: string },
+  { slug: string; title: string },
   { _id: string }
 >("documents:write");
