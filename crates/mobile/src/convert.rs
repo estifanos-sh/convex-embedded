@@ -71,6 +71,7 @@ fn crdt_field(value: model::CrdtField) -> BridgeResult<CrdtFieldDef> {
     Ok(CrdtFieldDef {
         field: value.field,
         kind,
+        optional: value.optional.unwrap_or(false),
     })
 }
 

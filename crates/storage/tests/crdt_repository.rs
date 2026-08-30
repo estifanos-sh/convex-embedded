@@ -60,6 +60,7 @@ fn document_store(path: &std::path::Path, kind: CrdtFieldKind) -> EmbeddedStore 
                 crdt_fields: vec![CrdtFieldDef {
                     field: "body".to_owned(),
                     kind,
+                    optional: false,
                 }],
                 local_fields: Vec::new(),
                 indexes: Vec::new(),
@@ -688,6 +689,7 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
             crdt_fields: vec![CrdtFieldDef {
                 field: "body".to_owned(),
                 kind: CrdtFieldKind::Text,
+                optional: false,
             }],
             local_fields: Vec::new(),
             indexes: Vec::new(),
@@ -1433,6 +1435,7 @@ fn document_target(hash: char, kind: CrdtFieldKind) -> StoreSchema {
             crdt_fields: vec![CrdtFieldDef {
                 field: "body".to_owned(),
                 kind,
+                optional: false,
             }],
             local_fields: Vec::new(),
             indexes: Vec::new(),
@@ -1586,6 +1589,7 @@ fn a_plain_field_that_becomes_a_crdt_field_migrates_without_refusing_the_copy() 
     target.tables[0].crdt_fields.push(CrdtFieldDef {
         field: "title".to_owned(),
         kind: CrdtFieldKind::Text,
+        optional: false,
     });
     let candidate = store.migration_begin(&target).expect("copy candidate");
     let generation = candidate.candidate_generation;
@@ -1654,6 +1658,7 @@ fn a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant(
     target.tables[0].crdt_fields = vec![CrdtFieldDef {
         field: "note".to_owned(),
         kind: CrdtFieldKind::Loro,
+        optional: false,
     }];
     let candidate = store.migration_begin(&target).expect("copy candidate");
     let generation = candidate.candidate_generation;
@@ -1761,8 +1766,8 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_crdt_field() {
         .expect("seeded row is present");
     let value = serde_json::from_str::<serde_json::Value>(&row).expect("decode seeded row");
     assert_eq!(value["title"], "draft", "a plain column must survive the seed");
-    assert!(
-        value.get("body").is_none(),
+    assert_eq!(
+        value["body"], "",
         "the CRDT field kept a plain value from the cold pull seed: {row}"
     );
 }

@@ -157,6 +157,11 @@ pub struct LocalFieldDef {
 pub struct CrdtFieldDef {
     pub field: String,
     pub kind: CrdtFieldKind,
+    /// Whether the schema declares the field `v.optional(…)`. Only a required field materializes
+    /// its kind's empty value when no causal state exists; an optional one stays absent so an
+    /// application can still tell "never initialized" from "initialized and empty".
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

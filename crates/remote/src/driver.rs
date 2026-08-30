@@ -40,6 +40,9 @@ const MAX_CHECKPOINT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CHECKPOINT_CHUNK_BYTES: usize = 196_608;
 const MAX_CHECKPOINT_CHUNKS: usize = 43;
 const MAX_CHECKPOINT_PAYLOADS: usize = 512;
+/// How many CRDT history pulls a single page may hold open at once. Serially a page costs one
+/// hosted round trip per field, so a fresh replica's first pull could not finish inside any tick.
+const MAX_CONCURRENT_HISTORY_REQUESTS: usize = 8;
 #[cfg(not(target_arch = "wasm32"))]
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 
@@ -155,6 +158,11 @@ pub struct RemoteDriver<
     connected: bool,
     last_close_reason: String,
     pull_subscriptions: Vec<PullSubscription>,
+    /// The CRDT history pulls the prefetch window currently holds open. Driver-owned rather than
+    /// local to the window so a close or a scope clear can retire a window whose page was abandoned.
+    prefetch_inflight: BTreeMap<convex::base_client::SubscriberId, CrdtRequestKey>,
+    #[cfg(test)]
+    prefetch_window_trace: Vec<(usize, usize)>,
     scope_tick: RemoteTick,
     table_names: Option<Vec<String>>,
     receipt_queue_empty: bool,
@@ -219,6 +227,35 @@ struct PendingRemoteWrite {
 
 struct PreparedCrdt {
     change: Option<storage::RemoteCrdtChange>,
+}
+
+/// What the durable manifest read decided for one CRDT field, before any round trip.
+enum CrdtPlan {
+    Converged,
+    Fetch(CrdtFetch),
+}
+
+/// One field's in-progress history transfer: the manifest it is installing, the continuation cursor
+/// its next request carries, and everything assembled so far.
+struct CrdtFetch {
+    accepted_matches_latest: bool,
+    checkpoint: Option<pull::PullCheckpoint>,
+    cursor: Option<String>,
+    bytes: Vec<u8>,
+    chunk_count: usize,
+    ordinal: usize,
+    effects: Vec<storage::RemoteCrdtEffect>,
+}
+
+/// The arguments that distinguish one CRDT history request from another within a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CrdtRequestKey {
+    table: String,
+    row_id: String,
+    field: String,
+    epoch: i64,
+    checkpoint_id: Option<String>,
+    cursor: Option<String>,
 }
 
 enum RemoteWrite {
@@ -365,6 +402,9 @@ where
             connected: false,
             last_close_reason: "InitialConnect".to_owned(),
             pull_subscriptions: Vec::new(),
+            prefetch_inflight: BTreeMap::new(),
+            #[cfg(test)]
+            prefetch_window_trace: Vec::new(),
             scope_tick: RemoteTick::default(),
             table_names: None,
             receipt_queue_empty: false,
@@ -1500,6 +1540,7 @@ where
     }
 
     fn pull_subscriptions_clear(&mut self) {
+        self.retire_prefetch_window();
         for subscription in self.pull_subscriptions.drain(..) {
             self.base.unsubscribe(subscription.subscriber_id);
         }
@@ -2752,32 +2793,28 @@ where
                 return Err(function_result_error(protocol::EMBEDDED_PULL, &result));
             };
             let page = pull::decode(value)?;
-            let mut prepared_crdt = Vec::with_capacity(page.crdt.len());
-            for crdt in &page.crdt {
-                match self.prepare_crdt(descriptor, crdt).await {
-                    Ok(prepared) => prepared_crdt.push(prepared),
-                    Err(RemoteError::StaleCheckpoint) => {
-                        stale_restarts += 1;
-                        if stale_restarts > 4 {
-                            return Err(RemoteError::Protocol(
-                                "checkpoint manifest kept changing during bounded restart"
-                                    .to_owned(),
-                            ));
-                        }
-                        let refreshed = self
-                            .refresh_stale_pull_result(subscription, descriptor, &result)
-                            .await?;
-                        if refreshed == result {
-                            return Err(RemoteError::Protocol(
-                                "live pull returned the same stale checkpoint manifest".to_owned(),
-                            ));
-                        }
-                        result = refreshed;
-                        continue 'manifest;
+            let prepared_crdt = match self.prepare_page_crdt(descriptor, &page.crdt).await {
+                Ok(prepared) => prepared,
+                Err(RemoteError::StaleCheckpoint) => {
+                    stale_restarts += 1;
+                    if stale_restarts > 4 {
+                        return Err(RemoteError::Protocol(
+                            "checkpoint manifest kept changing during bounded restart".to_owned(),
+                        ));
                     }
-                    Err(error) => return Err(error),
+                    let refreshed = self
+                        .refresh_stale_pull_result(subscription, descriptor, &result)
+                        .await?;
+                    if refreshed == result {
+                        return Err(RemoteError::Protocol(
+                            "live pull returned the same stale checkpoint manifest".to_owned(),
+                        ));
+                    }
+                    result = refreshed;
+                    continue 'manifest;
                 }
-            }
+                Err(error) => return Err(error),
+            };
             let latest = self
                 .pull_subscriptions
                 .iter()
@@ -3158,11 +3195,45 @@ where
         }
     }
 
-    async fn prepare_crdt(
+    /// Fetch the CRDT history a page needs, keeping at most
+    /// [`MAX_CONCURRENT_HISTORY_REQUESTS`] hosted requests outstanding.
+    async fn prepare_page_crdt(
         &mut self,
         descriptor: &RemoteSubscription,
-        crdt: &pull::PullCrdt,
-    ) -> RemoteResult<PreparedCrdt> {
+        crdts: &[pull::PullCrdt],
+    ) -> RemoteResult<Vec<PreparedCrdt>> {
+        let mut prepared = (0..crdts.len()).map(|_| None).collect::<Vec<_>>();
+        let mut fetches = BTreeMap::new();
+        for (index, crdt) in crdts.iter().enumerate() {
+            match self.plan_crdt(crdt)? {
+                CrdtPlan::Converged => prepared[index] = Some(PreparedCrdt { change: None }),
+                CrdtPlan::Fetch(fetch) => {
+                    fetches.insert(index, fetch);
+                }
+            }
+        }
+        if !fetches.is_empty() {
+            let driven = self
+                .drive_crdt_window(descriptor, crdts, &mut fetches, &mut prepared)
+                .await;
+            self.retire_prefetch_window();
+            let flushed = self.flush_outbound().await;
+            driven?;
+            flushed?;
+        }
+        prepared
+            .into_iter()
+            .map(|entry| {
+                entry.ok_or_else(|| {
+                    RemoteError::Protocol("CRDT prefetch left a field unresolved".to_owned())
+                })
+            })
+            .collect()
+    }
+
+    /// The durable manifest read that settles convergence. It performs no I/O, so a field the local
+    /// manifest has already accepted costs no hosted round trip.
+    fn plan_crdt(&self, crdt: &pull::PullCrdt) -> RemoteResult<CrdtPlan> {
         let local = self
             .store
             .id_local_read(&crdt.table, &crdt.id)?
@@ -3179,7 +3250,7 @@ where
                 ));
             }
             if local.epoch > crdt.epoch {
-                return Ok(PreparedCrdt { change: None });
+                return Ok(CrdtPlan::Converged);
             }
         }
         let install_checkpoint = crdt.checkpoint.as_ref().filter(|checkpoint| {
@@ -3200,7 +3271,14 @@ where
                 local.epoch == crdt.epoch && local.accepted_cursor == crdt.latest_cursor
             })
         {
-            return Ok(PreparedCrdt { change: None });
+            return Ok(CrdtPlan::Converged);
+        }
+        if let Some(checkpoint) = install_checkpoint {
+            if checkpoint.bytes > MAX_CHECKPOINT_BYTES {
+                return Err(RemoteError::Protocol(
+                    "checkpoint exceeds the hosted compaction maximum".to_owned(),
+                ));
+            }
         }
         let start = if install_checkpoint.is_some()
             || local
@@ -3213,59 +3291,117 @@ where
                 .as_ref()
                 .and_then(|local| local.accepted_cursor.as_deref())
         };
-        let (checkpoint, effects) = match install_checkpoint {
-            Some(checkpoint) => {
-                self.crdt_checkpoint_history(descriptor, crdt, checkpoint)
-                    .await?
-            }
-            None => (
-                None,
-                self.crdt_causal_history(descriptor, crdt, start).await?,
-            ),
-        };
-        if checkpoint.is_none()
-            && effects.is_empty()
-            && local
+        Ok(CrdtPlan::Fetch(CrdtFetch {
+            accepted_matches_latest: local
                 .as_ref()
-                .is_some_and(|local| local.accepted_cursor == crdt.latest_cursor)
-        {
-            return Ok(PreparedCrdt { change: None });
-        }
-        Ok(PreparedCrdt {
-            change: Some(storage::RemoteCrdtChange {
-                table: crdt.table.clone(),
-                document_id: crdt.id.clone(),
-                field: crdt.field.clone(),
-                kind: crdt.kind,
-                epoch: crdt.epoch,
-                checkpoint,
-                effects,
-                accepted_cursor: crdt.latest_cursor.clone(),
-            }),
-        })
+                .is_some_and(|local| local.accepted_cursor == crdt.latest_cursor),
+            bytes: install_checkpoint
+                .map_or_else(Vec::new, |checkpoint| Vec::with_capacity(checkpoint.bytes)),
+            checkpoint: install_checkpoint.cloned(),
+            cursor: start.map(str::to_owned),
+            chunk_count: 0,
+            ordinal: 0,
+            effects: Vec::new(),
+        }))
     }
 
-    async fn crdt_checkpoint_history(
+    async fn drive_crdt_window(
         &mut self,
         descriptor: &RemoteSubscription,
-        crdt: &pull::PullCrdt,
-        checkpoint: &pull::PullCheckpoint,
-    ) -> RemoteResult<(
-        Option<storage::RemoteCrdtCheckpoint>,
-        Vec<storage::RemoteCrdtEffect>,
-    )> {
-        if checkpoint.bytes > MAX_CHECKPOINT_BYTES {
-            return Err(RemoteError::Protocol(
-                "checkpoint exceeds the hosted compaction maximum".to_owned(),
-            ));
-        }
-        let mut bytes = Vec::with_capacity(checkpoint.bytes);
-        let mut effects = Vec::new();
-        let mut cursor = None;
-        let mut ordinal = 0usize;
-        let mut chunk_count = 0usize;
+        crdts: &[pull::PullCrdt],
+        fetches: &mut BTreeMap<usize, CrdtFetch>,
+        prepared: &mut [Option<PreparedCrdt>],
+    ) -> RemoteResult<()> {
+        let mut queue = fetches.keys().copied().collect::<VecDeque<_>>();
+        let mut window = BTreeMap::new();
         loop {
-            let args = pull::checkpoint_args(
+            self.ensure_connected().await?;
+            let mut deferred = Vec::new();
+            while window.len() < MAX_CONCURRENT_HISTORY_REQUESTS {
+                let Some(index) = queue.pop_front() else {
+                    break;
+                };
+                let fetch = fetches.get(&index).ok_or_else(|| {
+                    RemoteError::Protocol("CRDT prefetch scheduled a settled field".to_owned())
+                })?;
+                let key = crdt_request_key(&crdts[index], fetch);
+                // The window is the only guard against two identical requests being outstanding at
+                // once. `base.subscribe` folds identical arguments onto one query id, so a shared
+                // result would be harvested and unsubscribed under two subscriber ids.
+                if self.prefetch_inflight.values().any(|held| held == &key) {
+                    deferred.push(index);
+                    continue;
+                }
+                let args = self.crdt_history_args(descriptor, &crdts[index], fetch)?;
+                let subscriber_id = self
+                    .base
+                    .subscribe(protocol::pull_function()?.into_udf_path(), args);
+                self.prefetch_inflight.insert(subscriber_id, key);
+                let deadline = self.deadline_after(self.config.timing.operation_timeout);
+                window.insert(subscriber_id, (index, deadline));
+            }
+            for index in deferred.into_iter().rev() {
+                queue.push_front(index);
+            }
+            self.flush_outbound().await?;
+            #[cfg(test)]
+            self.prefetch_window_trace.push((window.len(), queue.len()));
+            if window.is_empty() {
+                return Ok(());
+            }
+            let ready = window
+                .keys()
+                .copied()
+                .filter(|subscriber_id| self.base.latest_results().get(subscriber_id).is_some())
+                .collect::<Vec<_>>();
+            if ready.is_empty() {
+                let deadline = window
+                    .values()
+                    .map(|(_, deadline)| *deadline)
+                    .min()
+                    .expect("a non-empty window holds at least one deadline");
+                self.ensure_before(deadline, "query")?;
+                self.receive_once_before(deadline, "query").await?;
+                continue;
+            }
+            for subscriber_id in ready {
+                let Some(result) = self.base.latest_results().get(&subscriber_id).cloned() else {
+                    continue;
+                };
+                let (index, _) = window
+                    .remove(&subscriber_id)
+                    .expect("harvested ids come from the window");
+                self.prefetch_inflight.remove(&subscriber_id);
+                self.base.unsubscribe(subscriber_id);
+                let fetch = fetches.get_mut(&index).ok_or_else(|| {
+                    RemoteError::Protocol("CRDT prefetch harvested a settled field".to_owned())
+                })?;
+                if apply_crdt_history_page(fetch, result)? {
+                    let fetch = fetches
+                        .remove(&index)
+                        .expect("the settled fetch was just borrowed");
+                    prepared[index] = Some(prepared_crdt(&crdts[index], fetch));
+                } else {
+                    queue.push_front(index);
+                }
+            }
+        }
+    }
+
+    fn retire_prefetch_window(&mut self) {
+        for subscriber_id in std::mem::take(&mut self.prefetch_inflight).into_keys() {
+            self.base.unsubscribe(subscriber_id);
+        }
+    }
+
+    fn crdt_history_args(
+        &self,
+        descriptor: &RemoteSubscription,
+        crdt: &pull::PullCrdt,
+        fetch: &CrdtFetch,
+    ) -> RemoteResult<ConvexArgs> {
+        match &fetch.checkpoint {
+            Some(checkpoint) => pull::checkpoint_args(
                 &self.config.runtime,
                 &descriptor.pull_fn,
                 &descriptor.pull_args,
@@ -3274,64 +3410,9 @@ where
                 &crdt.field,
                 &checkpoint.id,
                 crdt.epoch,
-                cursor.as_deref(),
-            )?;
-            let result = self.query(protocol::pull_function()?, args).await?;
-            let FunctionResult::Value(value) = result else {
-                return Err(function_result_error(protocol::EMBEDDED_PULL, &result));
-            };
-            let pull::CheckpointResult::Page(page) = pull::decode_checkpoint_page(value)? else {
-                return Err(RemoteError::StaleCheckpoint);
-            };
-            if page.checkpoint != *checkpoint {
-                return Err(RemoteError::Protocol(
-                    "checkpoint changed during immutable transfer".to_owned(),
-                ));
-            }
-            append_checkpoint_chunks(page.chunks, &mut bytes, &mut ordinal, &mut chunk_count)?;
-            append_causal_effects(page.effects, &mut effects)?;
-            if page.is_done {
-                if page.continue_cursor.is_some() {
-                    return Err(RemoteError::Protocol(
-                        "completed checkpoint pull returned a continuation cursor".to_owned(),
-                    ));
-                }
-                break;
-            }
-            let next_cursor = page.continue_cursor;
-            if next_cursor.is_none() || next_cursor == cursor {
-                return Err(RemoteError::Protocol(
-                    "incomplete checkpoint pull omitted or repeated its continuation cursor"
-                        .to_owned(),
-                ));
-            }
-            cursor = next_cursor;
-        }
-        if bytes.len() != checkpoint.bytes || sha256_hex(&bytes) != checkpoint.hash {
-            return Err(RemoteError::Protocol(
-                "assembled checkpoint does not match its manifest".to_owned(),
-            ));
-        }
-        Ok((
-            Some(storage::RemoteCrdtCheckpoint {
-                bytes,
-                hash: checkpoint.hash.clone(),
-                through_cursor: checkpoint.through_cursor.clone(),
-            }),
-            effects,
-        ))
-    }
-
-    async fn crdt_causal_history(
-        &mut self,
-        descriptor: &RemoteSubscription,
-        crdt: &pull::PullCrdt,
-        start: Option<&str>,
-    ) -> RemoteResult<Vec<storage::RemoteCrdtEffect>> {
-        let mut cursor = start.map(str::to_owned);
-        let mut effects = Vec::new();
-        loop {
-            let args = pull::causal_args(
+                fetch.cursor.as_deref(),
+            ),
+            None => pull::causal_args(
                 &self.config.runtime,
                 &descriptor.pull_fn,
                 &descriptor.pull_args,
@@ -3339,35 +3420,8 @@ where
                 &crdt.id,
                 &crdt.field,
                 crdt.epoch,
-                cursor.as_deref(),
-            )?;
-            let result = self.query(protocol::pull_function()?, args).await?;
-            let FunctionResult::Value(value) = result else {
-                return Err(function_result_error(protocol::EMBEDDED_PULL, &result));
-            };
-            let pull::CausalResult::Page(page) = pull::decode_causal_page(value)? else {
-                return Err(RemoteError::StaleCheckpoint);
-            };
-            append_causal_effects(page.effects, &mut effects)?;
-            if page.is_done {
-                if page.continue_cursor.is_some() {
-                    return Err(RemoteError::Protocol(
-                        "completed causal pull returned a continuation cursor".to_owned(),
-                    ));
-                }
-                return Ok(effects);
-            }
-            let Some(next) = page.continue_cursor else {
-                return Err(RemoteError::Protocol(
-                    "incomplete causal pull omitted a continuation cursor".to_owned(),
-                ));
-            };
-            if cursor.as_deref() == Some(next.as_str()) {
-                return Err(RemoteError::Protocol(
-                    "causal pull repeated its continuation cursor".to_owned(),
-                ));
-            }
-            cursor = Some(next);
+                fetch.cursor.as_deref(),
+            ),
         }
     }
 
@@ -3804,6 +3858,123 @@ fn sha256_hex(bytes: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(bytes);
     codec::hex(&hash.finalize())
+}
+
+fn crdt_request_key(crdt: &pull::PullCrdt, fetch: &CrdtFetch) -> CrdtRequestKey {
+    CrdtRequestKey {
+        table: crdt.table.clone(),
+        row_id: crdt.id.clone(),
+        field: crdt.field.clone(),
+        epoch: crdt.epoch,
+        checkpoint_id: fetch
+            .checkpoint
+            .as_ref()
+            .map(|checkpoint| checkpoint.id.clone()),
+        cursor: fetch.cursor.clone(),
+    }
+}
+
+/// Fold one history page into its fetch, reporting whether the field's transfer is complete.
+fn apply_crdt_history_page(fetch: &mut CrdtFetch, result: FunctionResult) -> RemoteResult<bool> {
+    let FunctionResult::Value(value) = result else {
+        return Err(function_result_error(protocol::EMBEDDED_PULL, &result));
+    };
+    let CrdtFetch {
+        checkpoint,
+        cursor,
+        bytes,
+        chunk_count,
+        ordinal,
+        effects,
+        ..
+    } = fetch;
+    let Some(checkpoint) = checkpoint.as_ref() else {
+        let pull::CausalResult::Page(page) = pull::decode_causal_page(value)? else {
+            return Err(RemoteError::StaleCheckpoint);
+        };
+        append_causal_effects(page.effects, effects)?;
+        if page.is_done {
+            if page.continue_cursor.is_some() {
+                return Err(RemoteError::Protocol(
+                    "completed causal pull returned a continuation cursor".to_owned(),
+                ));
+            }
+            return Ok(true);
+        }
+        let Some(next) = page.continue_cursor else {
+            return Err(RemoteError::Protocol(
+                "incomplete causal pull omitted a continuation cursor".to_owned(),
+            ));
+        };
+        if cursor.as_deref() == Some(next.as_str()) {
+            return Err(RemoteError::Protocol(
+                "causal pull repeated its continuation cursor".to_owned(),
+            ));
+        }
+        *cursor = Some(next);
+        return Ok(false);
+    };
+    let pull::CheckpointResult::Page(page) = pull::decode_checkpoint_page(value)? else {
+        return Err(RemoteError::StaleCheckpoint);
+    };
+    if page.checkpoint != *checkpoint {
+        return Err(RemoteError::Protocol(
+            "checkpoint changed during immutable transfer".to_owned(),
+        ));
+    }
+    append_checkpoint_chunks(page.chunks, bytes, ordinal, chunk_count)?;
+    append_causal_effects(page.effects, effects)?;
+    if page.is_done {
+        if page.continue_cursor.is_some() {
+            return Err(RemoteError::Protocol(
+                "completed checkpoint pull returned a continuation cursor".to_owned(),
+            ));
+        }
+        if bytes.len() != checkpoint.bytes || sha256_hex(bytes) != checkpoint.hash {
+            return Err(RemoteError::Protocol(
+                "assembled checkpoint does not match its manifest".to_owned(),
+            ));
+        }
+        return Ok(true);
+    }
+    let next_cursor = page.continue_cursor;
+    if next_cursor.is_none() || next_cursor == *cursor {
+        return Err(RemoteError::Protocol(
+            "incomplete checkpoint pull omitted or repeated its continuation cursor".to_owned(),
+        ));
+    }
+    *cursor = next_cursor;
+    Ok(false)
+}
+
+fn prepared_crdt(crdt: &pull::PullCrdt, fetch: CrdtFetch) -> PreparedCrdt {
+    let CrdtFetch {
+        accepted_matches_latest,
+        checkpoint,
+        bytes,
+        effects,
+        ..
+    } = fetch;
+    let checkpoint = checkpoint.map(|checkpoint| storage::RemoteCrdtCheckpoint {
+        bytes,
+        hash: checkpoint.hash,
+        through_cursor: checkpoint.through_cursor,
+    });
+    if checkpoint.is_none() && effects.is_empty() && accepted_matches_latest {
+        return PreparedCrdt { change: None };
+    }
+    PreparedCrdt {
+        change: Some(storage::RemoteCrdtChange {
+            table: crdt.table.clone(),
+            document_id: crdt.id.clone(),
+            field: crdt.field.clone(),
+            kind: crdt.kind,
+            epoch: crdt.epoch,
+            checkpoint,
+            effects,
+            accepted_cursor: crdt.latest_cursor.clone(),
+        }),
+    }
 }
 
 fn append_checkpoint_chunks(
@@ -6795,6 +6966,7 @@ mod tests {
                 crdt_fields: vec![storage::CrdtFieldDef {
                     field: "body".to_owned(),
                     kind: storage::CrdtFieldKind::Text,
+                    optional: false,
                 }],
                 indexes: Vec::new(),
             }],
@@ -8047,6 +8219,221 @@ mod tests {
         assert_eq!(
             staged.crdt_changes, 0,
             "a converged field stages no CRDT change",
+        );
+    }
+
+    /// A live manifest naming `fields` distinct rows, each with one unconverged `body` field, so
+    /// every one of them needs its own hosted causal history request.
+    fn documents_many_crdt_result(fields: usize) -> Value {
+        Value::try_from(serde_json::json!({
+            "members": (0..fields)
+                .map(|index| serde_json::json!({
+                    "table": "documents",
+                    "rowId": format!("srv{index}"),
+                }))
+                .collect::<Vec<_>>(),
+            "changes": [],
+            "crdt": (0..fields)
+                .map(|index| serde_json::json!({
+                    "table": "documents",
+                    "rowId": format!("srv{index}"),
+                    "field": "body",
+                    "kind": "text",
+                    "epoch": 0,
+                    "latestCursor": format!("cursor-{index}"),
+                }))
+                .collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    fn causal_page(continue_cursor: Option<&str>, is_done: bool) -> Value {
+        Value::try_from(serde_json::json!({
+            "effects": [],
+            "continueCursor": continue_cursor,
+            "isDone": is_done,
+        }))
+        .unwrap()
+    }
+
+    fn prefetch_driver(
+        name: &str,
+        query_results: VecDeque<Value>,
+    ) -> (
+        RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock>,
+        Arc<Mutex<TransportTrace>>,
+    ) {
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            query_results,
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            documents_crdt_store(name),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        (driver, trace)
+    }
+
+    fn prefetch_descriptor() -> RemoteSubscription {
+        RemoteSubscription {
+            pull_fn: "documents:read".to_owned(),
+            pull_args: serde_json::json!({}),
+            result_cache_key: None,
+            cursor: None,
+        }
+    }
+
+    /// Every `QuerySetModification` the driver put on the wire, by kind.
+    fn query_set_modifications(trace: &Arc<Mutex<TransportTrace>>) -> (usize, usize) {
+        let mut added = 0;
+        let mut removed = 0;
+        for message in &trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+        {
+            let ClientMessage::ModifyQuerySet { modifications, .. } = message else {
+                continue;
+            };
+            for modification in modifications {
+                match modification {
+                    QuerySetModification::Add(_) => added += 1,
+                    QuerySetModification::Remove { .. } => removed += 1,
+                }
+            }
+        }
+        (added, removed)
+    }
+
+    /// A page's CRDT history was fetched one field at a time, so a fresh replica's first pull cost
+    /// one hosted round trip per field in series — 40 fields at the observed ~0.78s each is longer
+    /// than every budget in play, and no tick ever arrived. The window keeps at most
+    /// `MAX_CONCURRENT_HISTORY_REQUESTS` requests outstanding and refills as each one lands, so the
+    /// same page costs that many waves instead. The cap is the load contract the hosted deployment
+    /// is owed, and it must hold across a field that pages more than once and across the abort a
+    /// failing field forces.
+    #[tokio::test]
+    async fn eight_concurrent_history_requests_stay_capped() {
+        // `wait_for_query_result_with_tick` loops to its deadline when no result is queued, so a
+        // starved request fails this test by a 30s hang rather than by assertion. The schedule is
+        // exact: eight requests open, then one refill per landed page, continuations first.
+        let mut query_results = (0..41).map(|_| causal_page(None, true)).collect::<Vec<_>>();
+        query_results[3] = causal_page(Some("continue-3"), false);
+        query_results[21] = Value::try_from(serde_json::json!({
+            "effects": [],
+            "continueCursor": null,
+            "isDone": "not a boolean",
+        }))
+        .unwrap();
+        let (mut driver, trace) = prefetch_driver(
+            "remote-prefetch-window-cap.db",
+            VecDeque::from(query_results),
+        );
+
+        let Err(error) = driver
+            .prepare_pull_result(
+                FunctionResult::Value(documents_many_crdt_result(40)),
+                "documents:read:{}",
+                &prefetch_descriptor(),
+            )
+            .await
+        else {
+            panic!("the malformed history page must abort the page");
+        };
+        assert!(
+            matches!(error, RemoteError::Protocol(_)),
+            "the failing field's decode error propagates: {error}",
+        );
+
+        assert!(
+            !driver.prefetch_window_trace.is_empty(),
+            "the window ran at least one refill round",
+        );
+        for (window, queued) in &driver.prefetch_window_trace {
+            assert!(
+                *window <= super::MAX_CONCURRENT_HISTORY_REQUESTS,
+                "the window never exceeds its cap: {window} outstanding",
+            );
+            assert_eq!(
+                *window,
+                (window + queued).min(super::MAX_CONCURRENT_HISTORY_REQUESTS),
+                "the window refills to the cap while any field is still queued",
+            );
+        }
+        assert_eq!(
+            driver
+                .prefetch_window_trace
+                .iter()
+                .map(|(window, _)| *window)
+                .max(),
+            Some(super::MAX_CONCURRENT_HISTORY_REQUESTS),
+            "the window reached its cap rather than merely staying under it",
+        );
+        let (added, removed) = query_set_modifications(&trace);
+        assert_eq!(
+            added, 29,
+            "eight requests opened the page and one refilled behind each of the 21 pages that \
+             landed before the failing one was harvested",
+        );
+        assert_eq!(
+            added, removed,
+            "the 22 harvested requests and the 7 the abort retired balance the window to zero",
+        );
+        assert!(
+            driver.prefetch_inflight.is_empty(),
+            "the abort retired the whole window",
+        );
+    }
+
+    /// The window is driver-owned so that every exit path retires it. A field that fails mid-window
+    /// leaves seven hosted subscriptions open; leaking them would keep the deployment computing
+    /// results nothing will ever read, and would leave the driver's next page counting against a
+    /// window it cannot see.
+    #[tokio::test]
+    async fn a_prefetch_error_unsubscribes_every_outstanding_request() {
+        let mut query_results = (0..8).map(|_| causal_page(None, true)).collect::<Vec<_>>();
+        query_results[2] = Value::try_from(serde_json::json!({
+            "effects": [],
+            "continueCursor": null,
+            "isDone": "not a boolean",
+        }))
+        .unwrap();
+        let (mut driver, trace) = prefetch_driver(
+            "remote-prefetch-error-drains.db",
+            VecDeque::from(query_results),
+        );
+
+        let Err(error) = driver
+            .prepare_pull_result(
+                FunctionResult::Value(documents_many_crdt_result(8)),
+                "documents:read:{}",
+                &prefetch_descriptor(),
+            )
+            .await
+        else {
+            panic!("the third field's malformed page must abort the page");
+        };
+        assert!(
+            matches!(error, RemoteError::Protocol(_)),
+            "the failure propagates once, as itself: {error}",
+        );
+
+        let (added, removed) = query_set_modifications(&trace);
+        assert_eq!(added, 8, "the whole page opened one request per field");
+        assert_eq!(
+            removed, 8,
+            "five outstanding requests were retired alongside the three that landed",
+        );
+        assert!(
+            driver.prefetch_inflight.is_empty(),
+            "no subscriber id outlives the aborted window",
         );
     }
 

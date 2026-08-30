@@ -75,7 +75,7 @@ export interface IndexDef {
  *
  * @internal
  */
-export type CrdtFieldDef = EmbeddedCrdtMeta & { field: string };
+export type CrdtFieldDef = EmbeddedCrdtMeta & { field: string; optional?: true };
 
 /**
  * Storage table definition.

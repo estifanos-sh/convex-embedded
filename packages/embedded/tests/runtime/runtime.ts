@@ -2072,6 +2072,50 @@ describe("runtime", () => {
     await store.close();
   });
 
+  test("reads a required CRDT field with no causal state as empty and takes its first edit", async () => {
+    const crdtSchema = defineSchema({
+      docs: defineTable({ title: v.string(), body: e.text() }),
+    });
+    type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
+    const { mutation: crdtMutation, query: crdtQuery } =
+      defineFunctions<CrdtDataModel>().replicated;
+    const docs = {
+      splice: crdtMutation({
+        args: { id: v.id("docs"), index: v.number(), delete: v.number(), insert: v.string() },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            index: args.index,
+            delete: args.delete,
+            insert: args.insert,
+          }),
+      }),
+      list: crdtQuery({
+        args: {},
+        handler: (ctx) => ctx.db.query("docs").collect(),
+      }),
+    };
+    const crdtStoreSchema = toStoreSchema(crdtSchema);
+    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_crdt_required.db"));
+    await store.setup(crdtStoreSchema);
+    const r = createRunner({ docs }, store, crdtStoreSchema);
+
+    // A pull page, not an insert: a staged write is validated against the table's own document
+    // validator, so only the remote path can land a row whose required CRDT field is absent.
+    const id = "docs|0123456789abcdef0123456789abcdef";
+    await store.commit(
+      {
+        docWrites: [{ table: "docs", id, data: { title: "remote" }, cols: [], creationTime: 100 }],
+        deletes: [],
+      },
+      { changes: "include", source: "remote" },
+    );
+
+    expect(await r.runQuery("docs:list", {})).toMatchObject([{ body: "" }]);
+    await r.runMutation("docs:splice", { id, index: 0, delete: 0, insert: "first" });
+    expect(await r.runQuery("docs:list", {})).toMatchObject([{ body: "first" }]);
+    await store.close();
+  });
+
   test("initializes a new optional CRDT field through an ordinary migration mutation", async () => {
     const conversionSchema = defineSchema({
       docs: defineTable({

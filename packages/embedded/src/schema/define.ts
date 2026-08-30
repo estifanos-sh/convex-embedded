@@ -38,6 +38,7 @@ import {
   type EmbeddedValidator,
 } from "./meta";
 import { sha256Text } from "../lib/sha";
+import { validateJson } from "../runtime/validate";
 import type { StoreSchema } from "../storage/types";
 
 const EMBEDDED_TABLE = Symbol.for("convex-embedded:table");
@@ -1057,7 +1058,9 @@ function crdtFieldsForValidator(
   if (validator === undefined) return [];
   const meta = embeddedFieldMeta(validator);
   if (meta?.placement === "replicated" && prefix) {
-    return [{ field: prefix, ...meta.crdt }];
+    if (meta.crdt.kind === "loro") assertEmptyDocument(prefix, meta.crdt.projection);
+    const optional = (validator as { isOptional?: unknown }).isOptional === "optional";
+    return [{ field: prefix, ...meta.crdt, ...(optional ? { optional: true as const } : {}) }];
   }
   if ((validator as { kind?: unknown }).kind !== "object") return [];
   const fields = (validator as { fields?: Record<string, GenericValidator> }).fields;
@@ -1065,6 +1068,21 @@ function crdtFieldsForValidator(
   return Object.entries(fields).flatMap(([field, child]) =>
     crdtFieldsForValidator(child, prefix ? `${prefix}.${field}` : field),
   );
+}
+
+/**
+ * A structural document holds no containers until the application authors one, so `{}` is the value
+ * every `e.doc` field materializes before its first edit. A projection that rejects `{}` therefore
+ * declares a field no reader can ever return; refuse it here rather than at the first read.
+ */
+function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
+  try {
+    validateJson({}, projection, field);
+  } catch (error) {
+    throw new Error(
+      `Collaborative document field ${field} declares a projection an empty document does not satisfy: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 function userIndex(

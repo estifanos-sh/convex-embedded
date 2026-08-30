@@ -11975,6 +11975,13 @@ impl EmbeddedStore {
             let Some(value) =
                 self.crdt_repository_value_unlocked(&table.name, id, &field.field, field.kind)?
             else {
+                // A required field with no causal state reads as its kind's empty value. A value
+                // already at the path is the retained plain seed `law:seeded-conversion` leaves
+                // behind, and overwriting it would lose the value the first local edit seeds from.
+                if !field.optional && map_json_path(&row, &field.field).is_none() {
+                    let empty = crate::crdt::crdt_doc_value(&LoroDoc::new(), field.kind)?;
+                    set_json_path(&mut row, &field.field, empty);
+                }
                 continue;
             };
             set_json_path(&mut row, &field.field, value);
@@ -12051,6 +12058,17 @@ fn read_json_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a se
         current = current.as_object()?.get(segment)?;
     }
     Some(current)
+}
+
+/// [`read_json_path`] rooted at a row's field map rather than at a whole JSON value.
+fn map_json_path<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    path: &str,
+) -> Option<&'a serde_json::Value> {
+    match path.split_once('.') {
+        None => object.get(path),
+        Some((head, rest)) => read_json_path(object.get(head)?, rest),
+    }
 }
 
 fn remove_json_path(object: &mut serde_json::Map<String, serde_json::Value>, path: &str) {

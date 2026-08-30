@@ -5,6 +5,7 @@ import type {
   GenericQueryCtx,
   QueryBuilder,
   RegisteredQuery,
+  SchemaDefinition,
 } from "convex/server";
 import { getFunctionName, makeFunctionReference } from "convex/server";
 import {
@@ -24,7 +25,13 @@ import {
   isWireContractId,
 } from "../contract/wire";
 import { pointerPart } from "../schema/id";
-import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
+import {
+  embeddedSourceTables,
+  projectWireDoc,
+  type EmbeddedSchemaPlacements,
+} from "../schema/define";
+import { withEmptyCrdtValues } from "../crdt/intent";
+import { embeddedFieldMeta, type EmbeddedCrdtKind } from "../schema/meta";
 
 const TRANSPORT_FIELD = "embeddedTransport";
 const MAX_CAPTURED_ROWS = 1_024;
@@ -161,6 +168,7 @@ export function buildQueryBuilder(
   component: EmbeddedComponent,
   tableNames: string[],
   crdtFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
+  requiredCrdtFields: ReadonlyMap<string, ReadonlyMap<string, EmbeddedCrdtKind>>,
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
 ) {
@@ -190,6 +198,7 @@ export function buildQueryBuilder(
             ctx.db,
             tableNames,
             crdtFields,
+            requiredCrdtFields,
             placements,
             materializer(ctx, component),
           );
@@ -250,6 +259,7 @@ export function buildQueryBuilder(
           ctx.db,
           tableNames,
           crdtFields,
+          requiredCrdtFields,
           placements,
           materializer(ctx, component),
         );
@@ -517,6 +527,7 @@ class QueryCapture {
     private readonly db: GenericDatabaseReader<any>,
     private readonly tableNames: string[],
     private readonly crdtFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
+    private readonly requiredCrdtFields: ReadonlyMap<string, ReadonlyMap<string, EmbeddedCrdtKind>>,
     private readonly placements: EmbeddedSchemaPlacements,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
@@ -650,7 +661,10 @@ class QueryCapture {
       if (typeof row !== "object" || row === null) return row;
       const record = row as Record<string, unknown>;
       if (typeof record._id !== "string" || typeof record._creationTime !== "number") return row;
-      const materialized = { ...record, ...byId.get(record._id) };
+      const materialized = {
+        ...record,
+        ...withEmptyCrdtValues(this.requiredCrdtFields.get(table), byId.get(record._id) ?? {}),
+      };
       this.rows.set(memberKey(table, record._id), {
         table,
         rowId: record._id,
@@ -800,4 +814,45 @@ export function disclosedCrdtRow(
   const row = rows.find((member) => member.table === args.table && member.rowId === args.rowId);
   if (!row) throw new Error(`Embedded ${kind} row is no longer authorized by the app query.`);
   return row.crdtFields.includes(args.field) ? row : undefined;
+}
+
+/**
+ * The collaborative fields the schema declares, or only those it declares required.
+ *
+ * @remarks
+ * A required field's absence from a row is never a meaningful state, so a reader materializes the
+ * kind's empty value for it. An optional one stays absent, which is what a migration mutation
+ * branches on to detect a field it has not converted yet.
+ */
+export function schemaCrdtFields(
+  schema: SchemaDefinition<any, boolean>,
+  requiredOnly = false,
+): Map<string, Map<string, EmbeddedCrdtKind>> {
+  const result = new Map<string, Map<string, EmbeddedCrdtKind>>();
+  const tables = embeddedSourceTables(schema) as Record<string, { validator?: unknown }>;
+  for (const [table, definition] of Object.entries(tables)) {
+    const fields = new Map<string, EmbeddedCrdtKind>();
+    collectCrdtFields(definition.validator, "", fields, requiredOnly);
+    if (fields.size > 0) result.set(table, fields);
+  }
+  return result;
+}
+
+function collectCrdtFields(
+  validator: unknown,
+  prefix: string,
+  fields: Map<string, EmbeddedCrdtKind>,
+  requiredOnly: boolean,
+): void {
+  const meta = embeddedFieldMeta(validator);
+  if (meta?.placement === "replicated" && prefix !== "") {
+    const optional = (validator as { isOptional?: unknown }).isOptional === "optional";
+    if (!requiredOnly || !optional) fields.set(prefix, meta.crdt.kind);
+    return;
+  }
+  const object = validator as { kind?: unknown; fields?: Record<string, unknown> };
+  if (object?.kind !== "object") return;
+  for (const [field, child] of Object.entries(object.fields ?? {})) {
+    collectCrdtFields(child, prefix === "" ? field : `${prefix}.${field}`, fields, requiredOnly);
+  }
 }

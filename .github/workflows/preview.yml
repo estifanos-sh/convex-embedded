@@ -141,6 +141,7 @@ jobs:
           vp check
           vp run style
           vp run clippy
+          vp run rust
 
       - name: Audit
         # This is deliberately a changed-code gate. The repository-wide cleanup is tracked by

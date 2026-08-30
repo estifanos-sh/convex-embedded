@@ -144,7 +144,7 @@ const listDocuments = makeFunctionReference<
   Array<{ _id: string; body?: string; title: string }>
 >("documents:list");
 
-type Row = { _id: string; body?: string; title: string };
+type Row = { _id: string; body?: string; note?: unknown; title: string };
 type ClientOptions = Parameters<typeof createConvexEmbeddedClientForTest>[0];
 type Client = ReturnType<typeof createConvexEmbeddedClientForTest>;
 function openStore(path: string): Promise<StoreBinding> {
@@ -287,26 +287,14 @@ describe("a CRDT field the target schema no longer declares", () => {
 });
 
 describe("a CRDT field a live table did not declare before", () => {
-  test("law:validation-message — a new required CRDT field is refused by name, and the active generation is preserved", async () => {
-    const path = temporaryPath("keep_added_refused");
+  test("law:doc-field — a new required CRDT field opens and every existing row reads the empty document", async () => {
+    const path = temporaryPath("keep_added_required");
     try {
       const id = await authored(path);
-      const upgraded = client(path, addedSchema, addedModules);
-      let failure: Error | undefined;
-      try {
-        failure = await upgraded.open().then(
-          () => undefined,
-          (error: unknown) => error as Error,
-        );
-      } finally {
-        await upgraded.close();
-      }
-      expect(failure?.message).toMatch(/Candidate migration generation \d+ rejected documents row/);
-      expect(failure?.message).toContain(JSON.stringify(id));
-      expect(failure?.message).toContain("documents.note is required but absent");
-
-      const preserved = await opened(path, textSchema, textModules, rows);
-      expect(preserved.find((row) => row._id === id)?.body).toBe("history!");
+      const upgraded = await opened(path, addedSchema, addedModules, rows);
+      const row = upgraded.find((entry) => entry._id === id);
+      expect(row?.body).toBe("history!");
+      expect(row?.note).toEqual({});
     } finally {
       rmSync(path, { force: true });
     }
