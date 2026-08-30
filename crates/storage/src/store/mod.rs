@@ -321,6 +321,9 @@ pub struct EmbeddedStore {
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
     hydrated_field_cache: Mutex<crate::crdt::HydratedFieldCache<LoroDoc>>,
+    /// Set only while a candidate materialization page is being written, and read only by
+    /// [`Self::candidate_seed_keep_unlocked`].
+    candidate_seed_source: Mutex<Option<Arc<StoreSchema>>>,
 }
 
 struct MutableKey(Mutex<String>);
@@ -450,6 +453,7 @@ impl EmbeddedStore {
                 128,
                 8 * 1024 * 1024,
             )),
+            candidate_seed_source: Mutex::new(None),
         })
     }
 
@@ -3298,17 +3302,80 @@ impl EmbeddedStore {
             .expect("non-empty materialization page");
         let encoded = serde_json::to_vec(&origin_cursor_json(&next))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.transaction_unlocked(|| {
+        *lock(&self.candidate_seed_source) = self.candidate_source_schema_unlocked(generation)?;
+        let written = self.transaction_unlocked(|| {
             for record in &page {
                 self.materialize_checked_origin_record_unlocked(record)?;
             }
             self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY, b"running")?;
             self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY, &encoded)
-        })?;
+        });
+        *lock(&self.candidate_seed_source) = None;
+        written?;
         Ok(MigrationStep {
             done: false,
             records: page.len(),
         })
+    }
+
+    /// The schema the generation this candidate was created from publishes, read while the
+    /// candidate generation is bound.
+    fn candidate_source_schema_unlocked(
+        &self,
+        generation: i64,
+    ) -> Result<Option<Arc<StoreSchema>>, StorageError> {
+        let Some(source) = self.bootstrap_i64_read_unlocked(sql::CANDIDATE_SOURCE_KEY)? else {
+            return Ok(None);
+        };
+        if source == generation {
+            return Ok(None);
+        }
+        self.driver.generation_write(source);
+        let schema = self.stored_schema_manifest_unlocked();
+        self.driver.generation_write(generation);
+        Ok(schema?.map(Arc::new))
+    }
+
+    /// The CRDT field paths this materialization must leave in the durable row instead of stripping.
+    ///
+    /// A field the target declares CRDT, the source generation declared plain, and the candidate
+    /// repository holds no causal state for is a seeded conversion in progress: the envelope's
+    /// after-image carries the plain value and nothing else does. Leaving it lands the row in the
+    /// state a row predating the change already occupies, which `crdt_forked_field_unlocked` reads
+    /// as the seed for the first local edit. Stripping it instead loses the value outright.
+    fn candidate_seed_keep_unlocked(
+        &self,
+        table: &TableDef,
+        row_id: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        if table.placement != TablePlacement::Replicated || table.crdt_fields.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(source) = lock(&self.candidate_seed_source).clone() else {
+            return Ok(Vec::new());
+        };
+        let Some(source_table) = source.tables.iter().find(|def| def.name == table.name) else {
+            return Ok(Vec::new());
+        };
+        let mut keep = Vec::new();
+        for field in &table.crdt_fields {
+            let declared_plain = !source_table
+                .crdt_fields
+                .iter()
+                .any(|def| def.field == field.field)
+                && !source_table
+                    .local_fields
+                    .iter()
+                    .any(|def| def.field == field.field);
+            if declared_plain
+                && self
+                    .crdt_manifest_read_unlocked(&table.name, row_id, &field.field)?
+                    .is_none()
+            {
+                keep.push(field.field.clone());
+            }
+        }
+        Ok(keep)
     }
 
     fn origin_page_read_unlocked(
@@ -5941,7 +6008,8 @@ impl EmbeddedStore {
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
-        let data = durable_doc_data(&table.def, &doc_write.data)?;
+        let keep = self.candidate_seed_keep_unlocked(&table.def, &doc_write.id)?;
+        let data = durable_doc_data(&table.def, &doc_write.data, &keep)?;
         if data_only {
             self.driver.execute(
                 &table.update_data_sql,
@@ -5993,7 +6061,7 @@ impl EmbeddedStore {
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
-        let data = durable_doc_data(&table.def, data)?;
+        let data = durable_doc_data(&table.def, data, &[])?;
         if data_only {
             self.driver.execute(
                 &table.update_data_sql,
@@ -9128,7 +9196,7 @@ impl EmbeddedStore {
                     // state, so it must be stripped here exactly as `doc_write_unlocked` does;
                     // leaving it behind lets a read surface a value the field's Loro doc does not
                     // contain. `durable_doc_data` validates the row on the way through.
-                    let data = durable_doc_data(&table.def, &doc.data)?;
+                    let data = durable_doc_data(&table.def, &doc.data, &[])?;
                     params.extend([
                         text_value(doc.id.clone()),
                         text_value(identity_key.clone()),
@@ -11861,7 +11929,7 @@ impl EmbeddedStore {
                 let Some(row) = self.materialized_doc_row_unlocked(&head.row)? else {
                     return Ok(());
                 };
-                Some(durable_doc_data(&table_def, &row)?)
+                Some(durable_doc_data(&table_def, &row, &[])?)
             }
             RowChangeOp::Delete => None,
         };
@@ -11948,7 +12016,11 @@ impl EmbeddedStore {
 
 /// Remove CRDT values from a document before it crosses a durable ordinary-row boundary.
 /// Materialized values are intentionally reconstructed only by `materialize_crdt_row_unlocked`.
-fn durable_doc_data(table: &TableDef, data: &str) -> Result<String, StorageError> {
+///
+/// `keep` names the field paths this one write must leave in place: the plain seed of a field the
+/// target generation newly declares CRDT, on a row whose causal state does not exist yet. Only
+/// candidate materialization supplies it, through [`EmbeddedStore::candidate_seed_keep_unlocked`].
+fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<String, StorageError> {
     validate_replicated_doc_data(table, data)?;
     if table.crdt_fields.is_empty() {
         return Ok(data.to_owned());
@@ -11960,6 +12032,9 @@ fn durable_doc_data(table: &TableDef, data: &str) -> Result<String, StorageError
             got: error.to_string(),
         })?;
     for field in &table.crdt_fields {
+        if keep.iter().any(|kept| kept == &field.field) {
+            continue;
+        }
         remove_json_path(&mut fields, &field.field);
     }
     serde_json::to_string(&fields).map_err(|error| StorageError::Decode {
