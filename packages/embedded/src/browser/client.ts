@@ -43,6 +43,7 @@ export type {
   EmbeddedConnectionErrorCode,
   EmbeddedConnectionState,
   EmbeddedLocalConnectionState,
+  EmbeddedMutationCause,
   EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
   EmbeddedRetainedRevision,

@@ -24,6 +24,7 @@ EmbeddedConnectionState
 EmbeddedError
 EmbeddedErrorCode
 EmbeddedLocalConnectionState
+EmbeddedMutationCause
 EmbeddedMutationSettlement
 EmbeddedReplicationConnectionState
 EmbeddedRetainedRevision
@@ -96,6 +97,7 @@ EmbeddedConnectionState
 EmbeddedError
 EmbeddedErrorCode
 EmbeddedLocalConnectionState
+EmbeddedMutationCause
 EmbeddedMutationSettlement
 EmbeddedReplicationConnectionState
 EmbeddedRetainedRevision
@@ -149,6 +151,7 @@ EmbeddedConnectionState
 EmbeddedError
 EmbeddedErrorCode
 EmbeddedLocalConnectionState
+EmbeddedMutationCause
 EmbeddedMutationSettlement
 EmbeddedReplicationConnectionState
 EmbeddedRetainedRevision

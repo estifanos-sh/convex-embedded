@@ -466,6 +466,28 @@ function authoredFiles(root: string): string[] {
 
 const testFiles = authoredFiles(join(packageDir, "tests"));
 
+/**
+ * Every socket a module puts into the global scope for a test to open through.
+ *
+ * @remarks
+ * Two assignments carry no stand-in and must not read as one. Restoring the value the module saved
+ * out of the slot is the cleanup half of an installation, not a second one; and a class whose
+ * constructor throws refuses every socket rather than admitting one the real thing would refuse,
+ * which is the opposite of the permissiveness this law is written against.
+ */
+function installedSocketStandIns(source: string): string[] {
+  const saved = new Set(
+    [
+      ...source.matchAll(
+        /\b(?:const|let|var) (\w+) = (?:globalThis|scope|self|window)\.WebSocket\b/g,
+      ),
+    ].map((match) => match[1]!),
+  );
+  return [...source.matchAll(/\bWebSocket = (class\b[\s\S]{0,200}|\w+)/g)]
+    .map((match) => match[1]!)
+    .filter((installed) => !saved.has(installed) && !/\bthrow\b/.test(installed));
+}
+
 describe("a fake stands in only where it is run against the real thing", () => {
   test("law:fake-parity — a permissive stand-in admits what the real socket refuses", async () => {
     // The divergence this law was written from, still live: a real socket refuses a reserved close
@@ -491,20 +513,13 @@ describe("a fake stands in only where it is run against the real thing", () => {
     }).not.toThrow();
   });
 
-  // `test.fails` because `tests/unit/recovery.ts` installs its own `FakeWebSocket` over
-  // `globalThis.WebSocket` for the transport connect tests and never runs those tests against the
-  // real socket the scripted loopback server serves. Its `close(): void {}` accepts every reserved
-  // code, which is the exact stand-in this law names — the file it passes is a file the real socket
-  // was never asked to pass.
-  test.fails("law:fake-parity — a module that installs a socket stand-in also runs the real socket", () => {
+  test("law:fake-parity — a module that installs a socket stand-in also runs the real socket", () => {
     expect(
       testFiles
         .filter((file) => !file.endsWith(join("testkit", "socket.ts")))
         .filter((file) => {
           const source = readFileSync(file, "utf8");
-          return (
-            /\bWebSocket\s*=\s*(?!original\b)\w/.test(source) && !source.includes("testkit/socket")
-          );
+          return installedSocketStandIns(source).length > 0 && !source.includes("testkit/socket");
         })
         .map((file) => file.slice(packageDir.length + 1)),
     ).toEqual([]);
