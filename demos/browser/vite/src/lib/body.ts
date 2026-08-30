@@ -37,7 +37,7 @@ export interface CommitWindow {
 }
 
 export function openBodyDocument(id: Id<"documents">) {
-  return client.loro({
+  return client.doc({
     apply: api.documents.bodyApply,
     args: { id },
     capability: api.documents.body,

@@ -85,7 +85,7 @@ type StoredDoc = Record<string, unknown>;
 
 type CrdtFieldWire = {
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   hash: string;
 };
 

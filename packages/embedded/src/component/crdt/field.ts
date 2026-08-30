@@ -5,7 +5,7 @@ import type {
 } from "convex/server";
 import { v } from "convex/values";
 
-import { crdtKindValidator, deleteResult } from "../model";
+import { deleteResult, publicCrdtKind, publicCrdtKindValidator } from "../model";
 import schema from "../schema";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
@@ -24,7 +24,7 @@ export const crdtValueValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
-  kind: crdtKindValidator,
+  kind: publicCrdtKindValidator,
   epoch: v.number(),
   detached: v.boolean(),
   compaction: v.optional(compactionValidator),
@@ -43,7 +43,7 @@ export async function crdtValue(ctx: QueryCtx, field: Field) {
     table: field.table,
     rowId: field.rowId,
     field: field.field,
-    kind: field.kind,
+    kind: publicCrdtKind(field.kind),
     epoch: field.epoch,
     detached: field.detached,
     compaction:

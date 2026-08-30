@@ -94,7 +94,7 @@ export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseRea
       delta: number,
     ): Promise<void>;
   };
-  loro: {
+  doc: {
     /**
      * Import one opaque update emitted by the application-owned LoroDoc. The projection is
      * recomputed from the field's own causal state, so the update is the whole write.
@@ -529,7 +529,7 @@ export function createWriter<DM extends GenericDataModel>(
         crdtOps.push({ table, id, field, kind: "count.add", delta });
       },
     },
-    loro: {
+    doc: {
       async apply(
         table: TableNamesInDataModel<DM>,
         id: Id<TableNamesInDataModel<DM>>,
@@ -1010,7 +1010,7 @@ function assertCrdtInitialValues(def: TableDef, value: Record<string, unknown>):
         Object.keys(initial).length !== 0)
     ) {
       throw new Error(
-        `insert: ${def.name}.${meta.field} initial Loro projection must be an empty object; initialize causal structure through ctx.db.loro.apply`,
+        `insert: ${def.name}.${meta.field} initial Loro projection must be an empty object; initialize causal structure through ctx.db.doc.apply`,
       );
     }
   }

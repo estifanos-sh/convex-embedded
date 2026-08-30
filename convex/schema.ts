@@ -9,7 +9,7 @@ import { e } from "@estifanos-sh/convex-embedded/values";
 
 // A structural Loro document's top-level containers belong to whichever editor binding opens it,
 // so the projection stays an open record instead of a shape the schema would have to guess.
-// `e.loro` annotates the validator it is handed, so each field needs its own instance.
+// `e.doc` annotates the validator it is handed, so each field needs its own instance.
 const bodyProjection = () => v.record(v.string(), v.any());
 
 const schema = defineEmbeddedSchema({
@@ -57,7 +57,7 @@ const schema = defineEmbeddedSchema({
     .index("by_token", ["token"]),
   documents: replicatedTable({
     expanded: e.local(v.boolean()),
-    body: e.loro(bodyProjection()),
+    body: e.doc(bodyProjection()),
     slug: v.string(),
     title: e.text(),
     updatedAt: v.number(),
@@ -66,7 +66,7 @@ const schema = defineEmbeddedSchema({
     .index("by_updatedAt", ["updatedAt"]),
   issues: replicatedTable({
     expanded: e.local(v.boolean()),
-    body: e.loro(bodyProjection()),
+    body: e.doc(bodyProjection()),
     title: e.text(),
   }),
   pins: localTable({

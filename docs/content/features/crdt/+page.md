@@ -5,7 +5,7 @@ description: Model simple collaborative text or application-owned Loro documents
 
 # CRDT fields
 
-`e.text()`, `e.count()`, `e.set()`, and `e.loro()` are logical collaborative
+`e.text()`, `e.count()`, `e.set()`, and `e.doc()` are logical collaborative
 values. Their only durable CRDT representation is immutable causal checkpoints
 and effects; values materialized for a read are transient. CRDT fields cannot
 be indexed.
@@ -49,7 +49,7 @@ materialization scale with selected blocks rather than with an entire page.
 
 ## Structural Loro documents
 
-Use `e.loro(...)` when an editor binding needs a real `loro-crdt` `LoroDoc`,
+Use `e.doc(...)` when an editor binding needs a real `loro-crdt` `LoroDoc`,
 for example `loro-prosemirror`. Its validator describes the logical value made
 available to application code; it is not durable CRDT projection storage.
 
@@ -59,7 +59,7 @@ creates the roots `doc` and `data`, so the shape stays an open record rather tha
 one the schema guesses:
 
 ```ts
-body: e.loro(v.record(v.string(), v.any()));
+body: e.doc(v.record(v.string(), v.any()));
 ```
 
 The application defines both authorization boundaries. The query returns only a
@@ -67,7 +67,7 @@ capability for an authorized field, and the mutation authorizes the submitted
 update again. The component never grants arbitrary field access.
 
 ```ts
-import { loroField } from "@estifanos-sh/convex-embedded/server";
+import { docField } from "@estifanos-sh/convex-embedded/server";
 
 export const body = replicated.query({
   args: { id: v.id("documents") },
@@ -75,7 +75,7 @@ export const body = replicated.query({
     const document = await ctx.db.get("documents", id);
     if (!document) throw new Error("NOT_FOUND");
     await requireCanEdit(ctx, id);
-    return loroField("documents", id, "body", document.body);
+    return docField("documents", id, "body", document.body);
   },
 });
 ```
@@ -90,7 +90,7 @@ editor's Loro runtime.
 ```ts
 import { LoroDoc } from "loro-crdt";
 
-const body = await client.loro({
+const body = await client.doc({
   capability: api.documents.body,
   apply: api.documents.bodyApply,
   args: { id },
@@ -107,7 +107,7 @@ reaches the binding without a cast at the call site. For `loro-prosemirror`:
 ```ts
 import type { LoroDocType } from "loro-prosemirror";
 
-const body = await client.loro({
+const body = await client.doc({
   capability: api.documents.body,
   apply: api.documents.bodyApply,
   args: { id },

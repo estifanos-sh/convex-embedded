@@ -83,15 +83,10 @@ import {
   type DevtoolsRunFunctionInput,
   type DevtoolsUpload,
 } from "./bridge";
-import { openLoroDocument, type LoroDocumentHandle, type LoroDocumentOptions } from "../crdt/loro";
+import { openDocument, type DocHandle, type DocOptions } from "../crdt/doc";
 
 export type { ConvexEmbeddedSchema } from "../schema/define";
-export type {
-  LoroDocumentHandle,
-  LoroDocumentOptions,
-  LoroDocumentStatus,
-  LoroFieldCapability,
-} from "../crdt/loro";
+export type { DocHandle, DocOptions, DocStatus, DocFieldCapability } from "../crdt/doc";
 export type { AuthTokenFetcher } from "convex/browser";
 
 /**
@@ -631,16 +626,16 @@ export class EmbeddedClient {
   }
 
   /** Open an application-authorized structural Loro field as a durable real LoroDoc. */
-  loro<
+  doc<
     Args extends Record<string, Value>,
     Projection extends Value,
     MutationResult,
     Doc extends LoroDoc = LoroDoc,
   >(
-    options: LoroDocumentOptions<Args, Projection, MutationResult, Doc>,
-  ): Promise<LoroDocumentHandle<Projection, Doc>> {
+    options: DocOptions<Args, Projection, MutationResult, Doc>,
+  ): Promise<DocHandle<Projection, Doc>> {
     this.ensureOpen();
-    return openLoroDocument(this, options, async (table, rowId, field) => {
+    return openDocument(this, options, async (table, rowId, field) => {
       this.ensureOpen();
       const { runner } = await this.state;
       this.ensureOpen();

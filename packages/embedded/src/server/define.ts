@@ -102,7 +102,7 @@ import {
   type CompiledStorageIdPaths,
 } from "../storage/id";
 
-export { loroField, type LoroFieldCapability } from "../crdt/capability";
+export { docField, type DocFieldCapability } from "../crdt/capability";
 
 const MAX_TRACKED_ROWS = 1_024;
 const MAX_TRACKED_RANGES = 1_024;
@@ -243,7 +243,7 @@ type Settlement = SettlementInput & {
 type WireSettlement = Settlement;
 
 type CrdtIntentWriter = {
-  loro: {
+  doc: {
     apply(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
   };
   text: {
@@ -2229,7 +2229,7 @@ function hostedIntentCtx<DataModel extends GenericDataModel>(
   };
   const db = Object.assign(projectedDb, {
     count: { add: reject },
-    loro: { apply: reject },
+    doc: { apply: reject },
     set: { add: reject, delete: reject },
     text: { splice: reject },
   }) as GenericDatabaseWriter<DataModel> & CrdtIntentWriter;
@@ -2510,7 +2510,7 @@ class EffectCursor {
           );
         },
       },
-      loro: {
+      doc: {
         apply: async (
           table: string,
           id: string,

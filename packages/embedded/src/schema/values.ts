@@ -32,7 +32,7 @@ function count(): EmbeddedValue<Validator<number>, "replicated", true> {
 }
 
 /** A structural Loro document whose materialized value is validated by `projection`. */
-function loro<T extends Validator<any, "required", any>>(
+function doc<T extends Validator<any, "required", any>>(
   projection: T,
 ): EmbeddedValue<T, "replicated", true> {
   const json = (projection as unknown as { json: ValidatorJSON }).json;
@@ -70,8 +70,8 @@ function local<T extends Validator<any, any, any>>(member: T): EmbeddedValue<T, 
 export const e: Readonly<{
   count: typeof count;
   local: typeof local;
-  loro: typeof loro;
+  doc: typeof doc;
   remote: typeof remote;
   set: typeof set;
   text: typeof text;
-}> = Object.freeze({ count, local, loro, remote, set, text });
+}> = Object.freeze({ count, doc, local, remote, set, text });

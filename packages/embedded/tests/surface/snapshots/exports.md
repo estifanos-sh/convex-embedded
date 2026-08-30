@@ -177,9 +177,9 @@ replicatedTable
 
 DefineEmbeddedOptions
 DefinedEmbedded
-LoroFieldCapability
+DocFieldCapability
 defineEmbedded
-loroField
+docField
 
 ## text — stable app API
 

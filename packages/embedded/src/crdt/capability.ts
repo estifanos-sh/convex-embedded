@@ -10,7 +10,7 @@ declare const projectionWitness: unique symbol;
  * is how an open handle learns that some other writer advanced the durable field. `empty` reports
  * the first-touch case the handle must refuse to overwrite.
  */
-export interface LoroFieldCapability<Projection = unknown> {
+export interface DocFieldCapability<Projection = unknown> {
   /** Opaque marker of the field's materialized projection; equal values mean an unchanged field. */
   readonly digest: string;
   /** True only while the field still holds its first-touch empty projection. */
@@ -23,12 +23,12 @@ export interface LoroFieldCapability<Projection = unknown> {
 }
 
 /** Construct a capability inside an app-authored query after its authorization checks pass. */
-export function loroField<Projection>(
+export function docField<Projection>(
   table: string,
   rowId: string,
   field: string,
   projection: Projection,
-): LoroFieldCapability<Projection> {
+): DocFieldCapability<Projection> {
   if (table.length === 0 || rowId.length === 0 || field.length === 0) {
     throw new Error("Loro field capability address segments must not be empty.");
   }

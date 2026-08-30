@@ -166,7 +166,7 @@ function componentSurface(): Surface {
 
 /**
  * The CRDT field namespaces the public replicated mutation builder hands an application on
- * `ctx.db`. `law:noun-loro` names `ctx.db.loro.apply` as public API, so these are public operations
+ * `ctx.db`. `law:doc-field` names `ctx.db.doc.apply` as public API, so these are public operations
  * on a CRDT field rather than the Convex primitives `law:convex-native-vocabulary` exempts.
  */
 function crdtWriterSurface(): Surface {
@@ -317,7 +317,7 @@ describe("the published vocabulary was read", () => {
     );
     expect(COMPONENT.operations.length).toBeGreaterThanOrEqual(25);
     expect(CRDT_WRITERS.namespaces).toEqual([
-      "ctx.db.loro",
+      "ctx.db.doc",
       "ctx.db.text",
       "ctx.db.count",
       "ctx.db.set",
@@ -419,8 +419,8 @@ describe("public namespace grammar", () => {
   });
 
   // `test.fails` because `ctx.db.count` and `ctx.db.text` each publish exactly one method under a
-  // noun this document registers nowhere. `ctx.db.loro` is exempt: `law:noun-loro` registers the
-  // noun and mandates `ctx.db.loro.apply` by name, and the prohibition here is aimed at namespaces
+  // noun this document registers nowhere. `ctx.db.doc` is exempt: `law:doc-field` registers the
+  // noun and mandates `ctx.db.doc.apply` by name, and the prohibition here is aimed at namespaces
   // that only file organization justifies. `ctx.db.set` reaches the two operations it asks for.
   test.fails("law:namespace-grammar — no public namespace exists for one method", () => {
     const direct = (namespace: string): number =>
@@ -474,17 +474,17 @@ describe("the revision noun", () => {
   });
 });
 
-describe("the loro noun", () => {
-  test("law:noun-loro — the four named spellings are published together", () => {
+describe("the doc noun", () => {
+  test("law:doc-field — the four named spellings are published together", () => {
     const values = constant(valuesClosure, "e");
     const constructors = ts.isTypeReferenceNode(values)
       ? (values.typeArguments?.[0] ?? values)
       : values;
     expect(ts.isTypeLiteralNode(constructors) ? everyMemberName(constructors) : []).toContain(
-      "loro",
+      "doc",
     );
 
-    const capability = declaration(serverClosure, "loroField");
+    const capability = declaration(serverClosure, "docField");
     expect(ts.isFunctionDeclaration(capability)).toBe(true);
     expect(
       ts.isFunctionDeclaration(capability)
@@ -492,23 +492,23 @@ describe("the loro noun", () => {
         : [],
     ).toEqual(["table", "rowId", "field", "projection"]);
 
-    expect(CRDT_WRITERS.operations).toContain("ctx.db.loro.apply");
+    expect(CRDT_WRITERS.operations).toContain("ctx.db.doc.apply");
 
     const client = declaration(browserClosure, "EmbeddedClient");
     const open = ts.isClassDeclaration(client)
-      ? client.members.filter(ts.isMethodDeclaration).find((method) => text(method.name) === "loro")
+      ? client.members.filter(ts.isMethodDeclaration).find((method) => text(method.name) === "doc")
       : undefined;
     expect(open).toBeDefined();
-    expect(text(open!.type!)).toContain("LoroDocumentHandle");
+    expect(text(open!.type!)).toContain("DocHandle");
   });
 
-  test("law:noun-loro — the handle's nouns are doc and value and its statuses name the three", () => {
-    const handle = memberList(browserClosure, "LoroDocumentHandle");
+  test("law:doc-field — the handle's nouns are doc and value and its statuses name the three", () => {
+    const handle = memberList(browserClosure, "DocHandle");
     expect(handle?.map((member) => text(member.name!))).toEqual(
       expect.arrayContaining(["doc", "value"]),
     );
 
-    const states = members(alias(browserClosure, "LoroDocumentStatus")).flatMap((member) => {
+    const states = members(alias(browserClosure, "DocStatus")).flatMap((member) => {
       const state = property(member, "state")?.type;
       if (state === undefined || !ts.isLiteralTypeNode(state)) return [];
       return ts.isStringLiteral(state.literal) ? [state.literal.text] : [];
@@ -516,16 +516,11 @@ describe("the loro noun", () => {
     expect(states).toEqual(expect.arrayContaining(["dirty", "rebind", "error"]));
   });
 
-  test("law:noun-loro — nothing the handle publishes is named crdt", () => {
-    const cluster = [
-      "LoroDocumentHandle",
-      "LoroDocumentOptions",
-      "LoroDocumentStatus",
-      "LoroRewindCause",
-    ];
+  test("law:doc-field — nothing the handle publishes is named crdt", () => {
+    const cluster = ["DocHandle", "DocOptions", "DocStatus", "DocRewindCause"];
     const named = [
       ...cluster.flatMap((name) => everyMemberName(declaration(browserClosure, name))),
-      ...everyMemberName(declaration(serverClosure, "LoroFieldCapability")),
+      ...everyMemberName(declaration(serverClosure, "DocFieldCapability")),
     ];
     expect(named.filter((name) => name.toLowerCase().startsWith("crdt"))).toEqual([]);
   });

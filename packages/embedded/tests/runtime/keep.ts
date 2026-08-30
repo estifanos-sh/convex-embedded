@@ -36,7 +36,7 @@ const textSchema = defineEmbeddedSchema({
 });
 /** `body` dropped outright, and the new kind declared under a new name — the supported route. */
 const droppedSchema = defineEmbeddedSchema({
-  documents: replicatedTable({ note: e.loro(v.any()), title: v.string() }).index("by_title", [
+  documents: replicatedTable({ note: e.doc(v.any()), title: v.string() }).index("by_title", [
     "title",
   ]),
 });

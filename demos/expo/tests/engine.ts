@@ -152,7 +152,7 @@ void describe("collaborative title against the embedded engine", () => {
     const capability = await engine.bodyCapability(created._id);
     assert.equal(capability.field, "body");
     assert.equal(capability.rowId, created._id);
-    // A first-touch `e.loro()` field is empty until an application-owned LoroDoc authors into it,
+    // A first-touch `e.doc()` field is empty until an application-owned LoroDoc authors into it,
     // which this demo cannot do: `client.loro` needs a real `loro-crdt` document, and Hermes has
     // no WebAssembly.
     assert.equal(capability.empty, true);

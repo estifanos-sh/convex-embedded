@@ -16,14 +16,14 @@ import { LoroDoc } from "loro-crdt";
 import { describe, expect, test } from "vitest";
 
 import type { EmbeddedClient, EmbeddedMutationSettlement, Watch } from "../../src/runtime/client";
-import { loroField, openLoroDocument, type LoroFieldCapability } from "../../src/crdt/loro";
+import { docField, openDocument, type DocFieldCapability } from "../../src/crdt/doc";
 
 type Projection = { body?: string };
 
 const capabilityRef = makeFunctionReference<
   "query",
   { id: string },
-  LoroFieldCapability<Projection>
+  DocFieldCapability<Projection>
 >("documents:body");
 const applyRef = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
   "documents:bodyApply",
@@ -37,13 +37,13 @@ describe("Loro repair", () => {
     let openGate: (() => void) | undefined;
     let gate: Promise<void> | undefined;
     const client = stubClient({
-      capability: () => loroField("documents", "documents:1", "body", durable.toJSON()),
+      capability: () => docField("documents", "documents:1", "body", durable.toJSON()),
       apply: (update) => {
         if (blocked) throw new Error("ConvexEmbeddedClient browser runtime is suspended.");
         durable.import(new Uint8Array(update));
       },
     });
-    const handle = await openLoroDocument(client.client, options(), async () => {
+    const handle = await openDocument(client.client, options(), async () => {
       reads += 1;
       // Hold the repair inside its first pass so `close` overtakes it, which is the ordering the
       // editor produces: teardown runs while the repair a keystroke's failure enqueued is still
@@ -83,13 +83,13 @@ describe("Loro repair", () => {
     const unreachable = (): Error =>
       new Error("ConvexEmbeddedClient browser runtime is suspended.");
     const client = stubClient({
-      capability: () => loroField("documents", "documents:1", "body", durable.toJSON()),
+      capability: () => docField("documents", "documents:1", "body", durable.toJSON()),
       apply: (update) => {
         if (mode === "unreachable") throw unreachable();
         durable.import(new Uint8Array(update));
       },
     });
-    const handle = await openLoroDocument(client.client, options(), async () => {
+    const handle = await openDocument(client.client, options(), async () => {
       if (mode === "unreachable") throw unreachable();
       // A field the local store cannot answer for yet — a runtime still starting, a generation
       // mid-swap. The watch handler tolerates it; the repair behind it throws.
@@ -127,16 +127,16 @@ describe("Loro repair", () => {
     ]);
     const authoredFor = new Map<string, string>();
     const client = stubClient({
-      capability: (id) => loroField("documents", id, "body", rows.get(id)!.toJSON()),
+      capability: (id) => docField("documents", id, "body", rows.get(id)!.toJSON()),
       apply: (update, id) => {
         rows.get(id)!.import(new Uint8Array(update));
       },
       onAuthored: (mutationId, id) => authoredFor.set(id, mutationId),
     });
-    const refused = await openLoroDocument(client.client, options("documents:1"), async () =>
+    const refused = await openDocument(client.client, options("documents:1"), async () =>
       snapshotOf(rows.get("documents:1")!),
     );
-    const bystander = await openLoroDocument(client.client, options("documents:2"), async () =>
+    const bystander = await openDocument(client.client, options("documents:2"), async () =>
       snapshotOf(rows.get("documents:2")!),
     );
     const bystanderStatuses: string[] = [];
@@ -186,7 +186,7 @@ function snapshotOf(doc: LoroDoc): ArrayBuffer {
 }
 
 interface StubOptions {
-  capability: (id: string) => LoroFieldCapability<Projection>;
+  capability: (id: string) => DocFieldCapability<Projection>;
   apply: (update: ArrayBuffer, id: string) => void;
   onAuthored?: (mutationId: string, id: string) => void;
 }
@@ -231,7 +231,7 @@ function stubClient(stub: StubOptions): {
           watchListeners.add(listener);
           return () => watchListeners.delete(listener);
         },
-      }) satisfies Watch<LoroFieldCapability<Projection>>,
+      }) satisfies Watch<DocFieldCapability<Projection>>,
     subscribeToMutationSettlements: (
       listener: (settlement: EmbeddedMutationSettlement) => void,
     ) => {

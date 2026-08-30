@@ -5,9 +5,9 @@ import type { LoroDoc } from "loro-crdt";
 
 import type { EmbeddedClient, Watch } from "../runtime/client";
 import { EmbeddedError } from "../lib/error";
-import type { LoroFieldCapability } from "./capability";
+import type { DocFieldCapability } from "./capability";
 
-export { loroField, type LoroFieldCapability } from "./capability";
+export { docField, type DocFieldCapability } from "./capability";
 
 /**
  * Why a handle rewound to durable state and replaced its document.
@@ -15,13 +15,13 @@ export { loroField, type LoroFieldCapability } from "./capability";
  * @remarks
  * `code` is the code the refusal carried when it had one; `message` is that refusal's text.
  */
-export interface LoroRewindCause {
+export interface DocRewindCause {
   readonly code?: string;
   readonly message: string;
 }
 
 /** Live local-durability state for a structural document handle. */
-export type LoroDocumentStatus<Doc extends LoroDoc = LoroDoc> =
+export type DocStatus<Doc extends LoroDoc = LoroDoc> =
   | { readonly state: "ready" }
   | { readonly state: "dirty" }
   /**
@@ -34,27 +34,27 @@ export type LoroDocumentStatus<Doc extends LoroDoc = LoroDoc> =
    */
   | {
       readonly state: "rebind";
-      readonly cause: LoroRewindCause;
+      readonly cause: DocRewindCause;
       readonly discarded: Doc;
     }
   | { readonly state: "error"; readonly error: Error }
   | { readonly state: "closed" };
 
 /** Options for opening one application-authorized structural field. */
-export interface LoroDocumentOptions<
+export interface DocOptions<
   Args extends Record<string, Value>,
   Projection extends Value,
   MutationResult,
   Doc extends LoroDoc = LoroDoc,
 > {
-  /** Query that authorizes access and returns `loroField(...)`; its digest keeps the watch live. */
-  capability: FunctionReference<"query", "public", Args, LoroFieldCapability<Projection>>;
+  /** Query that authorizes access and returns `docField(...)`; its digest keeps the watch live. */
+  capability: FunctionReference<"query", "public", Args, DocFieldCapability<Projection>>;
   /** Mutation that authorizes the write and forwards the authored update. */
   apply: FunctionReference<"mutation", "public", Args & { update: ArrayBuffer }, MutationResult>;
   args: Args;
   /**
    * Construct documents from the same Loro runtime instance used by the editor binding. Its
-   * return type flows to {@link LoroDocumentHandle.doc}, so a binding-specific container shape
+   * return type flows to {@link DocHandle.doc}, so a binding-specific container shape
    * such as `loro-prosemirror`'s `LoroDocType` reaches the binding without a cast.
    *
    * @remarks
@@ -63,13 +63,13 @@ export interface LoroDocumentOptions<
    * sessions sharing a peer mint conflicting operations under one `(peer, counter)` and diverge
    * replicas permanently. `create` is called again for each rewind, so bindings that capture a
    * peer id — `CursorAwareness`, `UndoManager` — must re-attach from
-   * {@link LoroDocumentHandle.onDocument}.
+   * {@link DocHandle.onDocument}.
    */
   create: () => Doc;
 }
 
 /** A real application-owned LoroDoc plus explicit local durability fences. */
-export interface LoroDocumentHandle<Projection, Doc extends LoroDoc = LoroDoc> {
+export interface DocHandle<Projection, Doc extends LoroDoc = LoroDoc> {
   /** Real `loro-crdt` document accepted by official Loro bindings. */
   readonly doc: Doc;
   /** Latest deep materialized projection. */
@@ -82,27 +82,27 @@ export interface LoroDocumentHandle<Projection, Doc extends LoroDoc = LoroDoc> {
    */
   flush(): Promise<void>;
   /** Observe live dirty/rebind/error/closed transitions. */
-  onStatus(listener: (status: LoroDocumentStatus<Doc>) => void): () => void;
+  onStatus(listener: (status: DocStatus<Doc>) => void): () => void;
   /** Observe document identity replacement after an authoritative rejection rewinds local state. */
   onDocument(listener: (doc: Doc) => void): () => void;
   /** Flush pending updates, detach the authorization watch, and close this handle. */
   close(): Promise<void>;
 }
 
-export async function openLoroDocument<
+export async function openDocument<
   Args extends Record<string, Value>,
   Projection extends Value,
   MutationResult,
   Doc extends LoroDoc = LoroDoc,
 >(
   client: EmbeddedClient,
-  options: LoroDocumentOptions<Args, Projection, MutationResult, Doc>,
+  options: DocOptions<Args, Projection, MutationResult, Doc>,
   snapshotRead: (table: string, rowId: string, field: string) => Promise<ArrayBuffer | undefined>,
-): Promise<LoroDocumentHandle<Projection, Doc>> {
+): Promise<DocHandle<Projection, Doc>> {
   const capability = (await client.query(
     options.capability as FunctionReference<"query">,
     options.args,
-  )) as LoroFieldCapability<Projection>;
+  )) as DocFieldCapability<Projection>;
   assertCapability(capability);
   let doc = options.create();
   const initial = await snapshotRead(capability.table, capability.rowId, capability.field);
@@ -110,19 +110,19 @@ export async function openLoroDocument<
   else assertEmptyCapability(capability);
 
   let closed = false;
-  let status: LoroDocumentStatus<Doc> = { state: "ready" };
+  let status: DocStatus<Doc> = { state: "ready" };
   let queue = Promise.resolve();
   let unreportedWriteFailure: unknown;
   let pendingWrites = 0;
   let writeEpoch = 0;
-  let repairAfterWriteFailure: (cause: LoroRewindCause) => void = () => undefined;
+  let repairAfterWriteFailure: (cause: DocRewindCause) => void = () => undefined;
   let retryUnrepaired: () => void = () => undefined;
   /** Replication mutation ids this handle's own writes were allocated, pending their settlement. */
   const authoredMutations = new Set<string>();
-  const listeners = new Set<(status: LoroDocumentStatus<Doc>) => void>();
+  const listeners = new Set<(status: DocStatus<Doc>) => void>();
   const documentListeners = new Set<(doc: Doc) => void>();
 
-  const publish = (next: LoroDocumentStatus<Doc>) => {
+  const publish = (next: DocStatus<Doc>) => {
     status = next;
     for (const listener of listeners) listener(status);
   };
@@ -170,13 +170,13 @@ export async function openLoroDocument<
   };
 
   let unsubscribeUpdates = subscribeDocumentUpdates(doc, write);
-  const watch: Watch<LoroFieldCapability<Projection>> = client.watchQuery(
+  const watch: Watch<DocFieldCapability<Projection>> = client.watchQuery(
     options.capability as FunctionReference<"query">,
     options.args,
-  ) as Watch<LoroFieldCapability<Projection>>;
+  ) as Watch<DocFieldCapability<Projection>>;
   let refreshTail = Promise.resolve();
-  let unrepaired: LoroRewindCause | undefined;
-  const rewindTo = (replacement: Doc, cause: LoroRewindCause) => {
+  let unrepaired: DocRewindCause | undefined;
+  const rewindTo = (replacement: Doc, cause: DocRewindCause) => {
     // Hand over the retiring session before dropping it: it holds the only copy of the operations
     // the replacement lacks, and a listener that wants to show or re-author them has no other way
     // to reach them once this returns.
@@ -199,7 +199,7 @@ export async function openLoroDocument<
    * an authoritative settlement, which has already refused these operations downstream of this
    * device.
    */
-  const repairFromDurableSnapshot = async (cause: LoroRewindCause, retire: boolean) => {
+  const repairFromDurableSnapshot = async (cause: DocRewindCause, retire: boolean) => {
     // A settlement may race edits made immediately after the rejected edit. Wait until the local
     // durability queue is momentarily stable, then verify no new edit landed while reading.
     while (!closed) {
@@ -262,7 +262,7 @@ export async function openLoroDocument<
       return;
     }
   };
-  const enqueueRepair = (cause: LoroRewindCause, retire: boolean) => {
+  const enqueueRepair = (cause: DocRewindCause, retire: boolean) => {
     refreshTail = refreshTail
       .then(async () => await repairFromDurableSnapshot(cause, retire))
       .catch((reason: unknown) => {
@@ -427,7 +427,7 @@ function isRefusal(error: unknown): boolean {
   return error instanceof ConvexError;
 }
 
-function rewindCause(error: Error): LoroRewindCause {
+function rewindCause(error: Error): DocRewindCause {
   const code =
     error instanceof EmbeddedError
       ? error.code
@@ -469,23 +469,23 @@ function retainedRevisionSuffix(
   return ` The row state they replaced was retained as ${names}.`;
 }
 
-function assertCapability(value: unknown): asserts value is LoroFieldCapability<unknown> {
+function assertCapability(value: unknown): asserts value is DocFieldCapability<unknown> {
   if (
     typeof value !== "object" ||
     value === null ||
-    typeof (value as LoroFieldCapability<unknown>).table !== "string" ||
-    typeof (value as LoroFieldCapability<unknown>).rowId !== "string" ||
-    typeof (value as LoroFieldCapability<unknown>).field !== "string" ||
-    typeof (value as LoroFieldCapability<unknown>).digest !== "string" ||
-    typeof (value as LoroFieldCapability<unknown>).empty !== "boolean"
+    typeof (value as DocFieldCapability<unknown>).table !== "string" ||
+    typeof (value as DocFieldCapability<unknown>).rowId !== "string" ||
+    typeof (value as DocFieldCapability<unknown>).field !== "string" ||
+    typeof (value as DocFieldCapability<unknown>).digest !== "string" ||
+    typeof (value as DocFieldCapability<unknown>).empty !== "boolean"
   ) {
     throw new Error("Authorized Loro query did not return a Loro field capability.");
   }
 }
 
 function assertSameCapability(
-  initial: LoroFieldCapability<unknown>,
-  next: LoroFieldCapability<unknown>,
+  initial: DocFieldCapability<unknown>,
+  next: DocFieldCapability<unknown>,
 ): void {
   assertCapability(next);
   if (
@@ -499,7 +499,7 @@ function assertSameCapability(
   }
 }
 
-function assertEmptyCapability(capability: LoroFieldCapability<unknown>): void {
+function assertEmptyCapability(capability: DocFieldCapability<unknown>): void {
   if (!capability.empty) {
     throw new Error(
       "A first-touch e.loro field must have an empty-object projection; initialize structure through the LoroDoc so its causal history is durable.",

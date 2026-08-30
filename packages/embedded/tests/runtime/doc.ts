@@ -16,7 +16,7 @@ import { EditorState } from "prosemirror-state";
 import { describe, expect, test, vi } from "vitest";
 
 import type { EmbeddedClient } from "../../src/runtime/client";
-import { loroField, type LoroDocumentStatus, type LoroFieldCapability } from "../../src/crdt/loro";
+import { docField, type DocStatus, type DocFieldCapability } from "../../src/crdt/doc";
 import { createConvexEmbeddedClientForTest } from "../../src/node/client";
 import { defineFunctions } from "../../src/runtime/functions";
 import {
@@ -31,11 +31,11 @@ const bodyProjection = v.record(v.string(), v.any());
 const narrowProjection = v.object({ pm: v.optional(v.any()) });
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
-    body: e.loro(bodyProjection),
+    body: e.doc(bodyProjection),
     title: v.string(),
   }).index("by_title", ["title"]),
   notes: replicatedTable({
-    body: e.loro(narrowProjection),
+    body: e.doc(narrowProjection),
     title: v.string(),
   }),
 });
@@ -55,14 +55,14 @@ const documents = {
     handler: async (ctx, args) => {
       const row = await ctx.db.get("documents", args.id);
       if (row === null) throw new Error("Document not found.");
-      return loroField("documents", args.id, "body", row.body);
+      return docField("documents", args.id, "body", row.body);
     },
   }),
   bodyApply: mutation({
     args: { id: v.id("documents"), update: v.bytes() },
     returns: v.null(),
     handler: async (ctx, args) => {
-      await ctx.db.loro.apply("documents", args.id, "body", { update: args.update });
+      await ctx.db.doc.apply("documents", args.id, "body", { update: args.update });
       // Read-your-writes: the projection this reads is derived from the field's own causal state,
       // not carried by the caller, so authorization sees exactly what the write will make durable.
       const row = await ctx.db.get("documents", args.id);
@@ -90,14 +90,14 @@ const documents = {
     handler: async (ctx, args) => {
       const row = await ctx.db.get("notes", args.id);
       if (row === null) throw new Error("Note not found.");
-      return loroField("notes", args.id, "body", row.body);
+      return docField("notes", args.id, "body", row.body);
     },
   }),
   noteBodyApply: mutation({
     args: { id: v.id("notes"), update: v.bytes() },
     returns: v.null(),
     handler: async (ctx, args) => {
-      await ctx.db.loro.apply("notes", args.id, "body", { update: args.update });
+      await ctx.db.doc.apply("notes", args.id, "body", { update: args.update });
       return null;
     },
   }),
@@ -120,7 +120,7 @@ const documents = {
         flakyApplyFailures -= 1;
         throw new Error("ConvexEmbeddedClient worker was terminated during page teardown.");
       }
-      await ctx.db.loro.apply("documents", args.id, "body", { update: args.update });
+      await ctx.db.doc.apply("documents", args.id, "body", { update: args.update });
       return null;
     },
   }),
@@ -129,7 +129,7 @@ const documents = {
 let flakyApplyFailures = 0;
 
 const create = makeFunctionReference<"mutation", { title: string }, string>("documents:create");
-const capability = makeFunctionReference<"query", { id: string }, LoroFieldCapability<Projection>>(
+const capability = makeFunctionReference<"query", { id: string }, DocFieldCapability<Projection>>(
   "documents:body",
 );
 const apply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
@@ -145,7 +145,7 @@ const createNote = makeFunctionReference<"mutation", { title: string }, string>(
 const noteCapability = makeFunctionReference<
   "query",
   { id: string },
-  LoroFieldCapability<Infer<typeof narrowProjection>>
+  DocFieldCapability<Infer<typeof narrowProjection>>
 >("documents:noteBody");
 const noteApply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
   "documents:noteBodyApply",
@@ -197,7 +197,7 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("durable");
     try {
       const id = await device.client.mutation(create, { title: "first" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -221,7 +221,7 @@ describe("structural Loro documents against the local runtime", () => {
       expect(await reopened.query(get, { id })).toMatchObject({
         body: { body: "hello", meta: { kind: "note" } },
       });
-      const second = await reopened.loro({
+      const second = await reopened.doc({
         apply,
         args: { id },
         capability,
@@ -244,7 +244,7 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("fence");
     try {
       const id = await device.client.mutation(create, { title: "fence" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -266,7 +266,7 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("status");
     try {
       const id = await device.client.mutation(create, { title: "status" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -290,13 +290,13 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("watch");
     try {
       const id = await device.client.mutation(create, { title: "watch" });
-      const reader = await device.client.loro({
+      const reader = await device.client.doc({
         apply,
         args: { id },
         capability,
         create: () => new LoroDoc(),
       });
-      const writer = await device.client.loro({
+      const writer = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -318,7 +318,7 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("reject");
     try {
       const id = await device.client.mutation(create, { title: "reject" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -363,7 +363,7 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("first-touch-reject");
     try {
       const id = await device.client.mutation(create, { title: "first touch" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -399,7 +399,7 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("vanished");
     try {
       const id = await device.client.mutation(create, { title: "vanished" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -409,7 +409,7 @@ describe("structural Loro documents against the local runtime", () => {
       handle.doc.commit();
       await handle.flush();
 
-      const statuses: LoroDocumentStatus[] = [];
+      const statuses: DocStatus[] = [];
       const stopStatus = handle.onStatus((status) => statuses.push(status));
       const documents: LoroDoc[] = [];
       const stopDocuments = handle.onDocument((next) => documents.push(next));
@@ -442,7 +442,7 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("prosemirror");
     try {
       const id = await device.client.mutation(create, { title: "prosemirror" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -460,7 +460,7 @@ describe("structural Loro documents against the local runtime", () => {
       await handle.close();
 
       const reopened = await device.reopen();
-      const rebound = await reopened.loro({
+      const rebound = await reopened.doc({
         apply,
         args: { id },
         capability,
@@ -479,7 +479,7 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("narrow-projection");
     try {
       const id = await device.client.mutation(createNote, { title: "narrow" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply: noteApply,
         args: { id },
         capability: noteCapability,
@@ -498,13 +498,13 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("two-sessions");
     try {
       const id = await device.client.mutation(create, { title: "shared" });
-      const a = await device.client.loro({
+      const a = await device.client.doc({
         apply,
         args: { id },
         capability,
         create: () => new LoroDoc(),
       });
-      const b = await device.client.loro({
+      const b = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -564,7 +564,7 @@ describe("structural Loro documents against the local runtime", () => {
           };
         },
       }) as EmbeddedClient;
-      const handle = await observed.loro({
+      const handle = await observed.doc({
         apply,
         args: { id },
         capability,
@@ -587,7 +587,7 @@ describe("structural Loro documents against the local runtime", () => {
     flakyApplyFailures = 0;
     try {
       const id = await device.client.mutation(create, { title: "transient" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply: flakyApply,
         args: { id },
         capability,
@@ -638,7 +638,7 @@ describe("structural Loro documents against the local runtime", () => {
     flakyApplyFailures = 0;
     try {
       const id = await device.client.mutation(create, { title: "double transient" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply: flakyApply,
         args: { id },
         capability,
@@ -695,7 +695,7 @@ describe("structural Loro documents against the local runtime", () => {
     const device = await openDevice("discarded");
     try {
       const id = await device.client.mutation(create, { title: "discarded" });
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply,
         args: { id },
         capability,
@@ -705,7 +705,7 @@ describe("structural Loro documents against the local runtime", () => {
       handle.doc.commit();
       await handle.flush();
 
-      const statuses: LoroDocumentStatus[] = [];
+      const statuses: DocStatus[] = [];
       const stopStatus = handle.onStatus((status) => statuses.push(status));
       const refused = handle.doc;
       handle.doc.getText("body").insert(4, "!");
@@ -737,7 +737,7 @@ describe("structural Loro documents against the local runtime", () => {
       expect(Object.keys(first).sort()).toEqual(["digest", "empty", "field", "rowId", "table"]);
       expect(first.empty).toBe(true);
 
-      const handle = await device.client.loro({
+      const handle = await device.client.doc({
         apply,
         args: { id },
         capability,
