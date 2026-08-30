@@ -17,7 +17,14 @@ import { paginator } from "convex-helpers/server/pagination";
 
 import { inlineBlobInsert } from "./blob";
 import { readyCheckpointRead } from "./crdt/field";
-import { crdtKindValidator, deleteResult, deleteResultValidator, revisionKey } from "./model";
+import {
+  crdtKindValidator,
+  deleteResult,
+  deleteResultValidator,
+  publicCrdtKind,
+  publicCrdtKindValidator,
+  revisionKey,
+} from "./model";
 import schema from "./schema";
 import { read as readTime } from "./time";
 import { bytesHash, hashValue } from "../lib/hash";
@@ -58,7 +65,7 @@ const revisionValidator = v.object({
   createdAt: v.number(),
   deleted: v.boolean(),
   value: v.optional(v.any()),
-  crdt: v.array(v.object({ field: v.string(), kind: crdtKindValidator, hash: v.string() })),
+  crdt: v.array(v.object({ field: v.string(), kind: publicCrdtKindValidator, hash: v.string() })),
 });
 
 export const create = mutation({
@@ -612,7 +619,7 @@ async function value(ctx: QueryCtx, row: any) {
     crdt: await Promise.all(
       crdt.map(async (link) => ({
         field: link.field,
-        kind: link.kind,
+        kind: publicCrdtKind(link.kind),
         hash: link.blobId
           ? await blobHash(ctx, link.blobId)
           : await checkpointHash(ctx, link.checkpointId),
