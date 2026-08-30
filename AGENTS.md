@@ -265,9 +265,18 @@ Three schema transitions therefore have three distinct, registered outcomes:
   reinterpret the history, and it does not silently start the field over: both
   would destroy collaborative state the application never asked it to destroy.
   The supported route is to declare the new kind under a new field name and carry
-  the value across in `setup`; the old field is then removed by the ordinary
-  `crdt.remove` path once the application has detached it. A kind change on a
+  the value across in an ordinary replicated mutation once the store is open — not
+  in `setup`, which `law:setup-device-only` forbids a replicated write; the old
+  field is then removed by the ordinary `crdt.remove` path once the application has
+  detached it. A kind change on a
   field that holds no state is free and is never refused. <!-- law:kind-change-refused -->
+- A `setup` action writes device-placement rows and nothing else. It is a local
+  function, so the placement rule refuses it a replicated mutation, and that refusal
+  carries the migration's durability rather than merely tidying the call graph: a
+  replicated row written during setup would carry no origin that survives
+  `finalizePrepare`, so the very migration that created it would drop it. A device
+  row is written with its own origin unconditionally and survives every later
+  generation, which is what makes the candidate reset safe. <!-- law:setup-device-only -->
 - A CRDT field the target schema no longer declares — dropped, or demoted to a
   plain field — keeps its state dormant in the generation rather than making the
   store impossible to open, the same disposition an incompatible originated local
