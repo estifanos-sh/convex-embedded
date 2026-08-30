@@ -860,7 +860,7 @@ tenant policy in application code while Convex owns retries and scheduling.
 ## CRDT fields
 
 Declare collaborative fields with the values entrypoint. `e.text()`, `e.count()`, `e.set()`, and
-`e.loro()` are logical values backed solely by immutable causal checkpoints and effects. Loro runs
+`e.doc()` are logical values backed solely by immutable causal checkpoints and effects. Loro runs
 in the local Rust/WASM runtime; materialized values are transient read results, not a second
 durable projection. CRDT fields cannot be indexed.
 
@@ -902,17 +902,17 @@ export const insertText = replicated.mutation({
 });
 ```
 
-Use `e.loro(...)` when a binding needs a real structural `LoroDoc` rather than scalar text
-semantics. Keep `e.text()` and `ctx.db.text.splice()` for simple collaborative strings. `e.loro`'s
+Use `e.doc(...)` when a binding needs a real structural `LoroDoc` rather than scalar text
+semantics. Keep `e.text()` and `ctx.db.text.splice()` for simple collaborative strings. `e.doc`'s
 validator describes the logical value returned to application code; it is never a durable CRDT
 projection.
 
 ```ts
 // convex/schema.ts
-body: e.loro(v.object({ pm: v.optional(v.any()) }));
+body: e.doc(v.object({ pm: v.optional(v.any()) }));
 
 // convex/documents.ts
-import { loroField } from "@estifanos-sh/convex-embedded/server";
+import { docField } from "@estifanos-sh/convex-embedded/server";
 
 export const body = replicated.query({
   args: { id: v.id("documents") },
@@ -920,7 +920,7 @@ export const body = replicated.query({
     const document = await ctx.db.get("documents", id);
     if (!document) throw new Error("NOT_FOUND");
     await requireCanEdit(ctx, document);
-    return loroField("documents", id, "body", document.body);
+    return docField("documents", id, "body", document.body);
   },
 });
 ```
@@ -931,7 +931,7 @@ opaque update to the CRDT writer.
 ```ts
 import { LoroDoc } from "loro-crdt";
 
-const body = await client.loro({
+const body = await client.doc({
   capability: api.documents.body,
   apply: api.documents.bodyApply,
   args: { id },

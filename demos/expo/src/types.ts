@@ -6,7 +6,7 @@ export type TextSplice = {
 
 /**
  * What `documents:read` returns for one open document. `body` is absent by design: it is an
- * `e.loro()` structural field reachable only through `documents:body` / `documents:bodyApply`.
+ * `e.doc()` structural field reachable only through `documents:body` / `documents:bodyApply`.
  */
 export type DocumentSnapshot = {
   id: string;

@@ -356,7 +356,9 @@ describe("v5 embedded client", () => {
   test("does not expose document or revision side channels", async () => {
     const client = await createClient("surface");
     try {
-      expect("doc" in client).toBe(false);
+      // `doc` opens one declared collaborative field, so it is a function rather than the
+      // document-reading namespace this guards against; `rev` and `sync` stay absent entirely.
+      expect(typeof (client as unknown as { doc: unknown }).doc).toBe("function");
       expect("rev" in client).toBe(false);
       expect("sync" in client).toBe(false);
     } finally {

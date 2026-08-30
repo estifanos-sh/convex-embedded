@@ -25,7 +25,7 @@ import type {
   EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
 } from "../../src/runtime/client";
-import { loroField, type LoroDocumentStatus, type LoroFieldCapability } from "../../src/crdt/loro";
+import { docField, type DocStatus, type DocFieldCapability } from "../../src/crdt/doc";
 import type { DiagnosticEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteMutationSettlement, RemoteTick } from "../../src/storage/types";
@@ -230,7 +230,7 @@ async function publishedRejections(): Promise<EmbeddedMutationSettlement[]> {
 const bodyProjection = v.record(v.string(), v.any());
 const loroSchema = defineEmbeddedSchema({
   drafts: replicatedTable({
-    body: e.loro(bodyProjection),
+    body: e.doc(bodyProjection),
     title: v.string(),
   }),
 });
@@ -251,17 +251,17 @@ const drafts = {
     handler: async (ctx, args) => {
       const row = await ctx.db.get("drafts", args.id);
       if (row === null) throw new Error("Draft not found.");
-      return loroField("drafts", args.id, "body", row.body);
+      return docField("drafts", args.id, "body", row.body);
     },
   }),
   bodyApply: loro.mutation({
     args: { id: v.id("drafts"), update: v.bytes() },
     returns: v.null(),
     handler: async (ctx, args) => {
-      await ctx.db.loro.apply("drafts", args.id, "body", { update: args.update });
+      await ctx.db.doc.apply("drafts", args.id, "body", { update: args.update });
       const row = await ctx.db.get("drafts", args.id);
       const body = row?.body.body;
-      // A refusal the application raises deliberately is the one thing `law:loro-verdict` treats as
+      // A refusal the application raises deliberately is the one thing `law:doc-verdict` treats as
       // a verdict on the operations, so it is what reaches the handle as a `cause`.
       if (typeof body === "string" && body.includes("!")) throw new ConvexError(REFUSAL);
       return null;
@@ -273,14 +273,14 @@ const createDraft = makeFunctionReference<"mutation", { title: string }, string>
 const draftBody = makeFunctionReference<
   "query",
   { id: string },
-  LoroFieldCapability<Infer<typeof bodyProjection>>
+  DocFieldCapability<Infer<typeof bodyProjection>>
 >("drafts:body");
 const draftApply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
   "drafts:bodyApply",
 );
 
 interface Refusal {
-  readonly statuses: LoroDocumentStatus[];
+  readonly statuses: DocStatus[];
   close(): Promise<void>;
 }
 
@@ -296,7 +296,7 @@ async function refuseAnEdit(name: string): Promise<Refusal> {
   );
   await client.open();
   const id = await client.mutation(createDraft, { title: name });
-  const handle = await client.loro({
+  const handle = await client.doc({
     apply: draftApply,
     args: { id },
     capability: draftBody,
@@ -306,7 +306,7 @@ async function refuseAnEdit(name: string): Promise<Refusal> {
   handle.doc.commit();
   await handle.flush();
 
-  const statuses: LoroDocumentStatus[] = [];
+  const statuses: DocStatus[] = [];
   const stop = handle.onStatus((status) => statuses.push(status));
   handle.doc.getText("body").insert(4, "!");
   handle.doc.commit();
@@ -324,7 +324,7 @@ async function refuseAnEdit(name: string): Promise<Refusal> {
 }
 
 /** A bounded poll for the refusal; the caller asserts what arrived rather than that it arrived. */
-async function settled(statuses: readonly LoroDocumentStatus[]): Promise<void> {
+async function settled(statuses: readonly DocStatus[]): Promise<void> {
   const started = getTimerTime();
   while (
     !statuses.some((status) => status.state === "rebind") &&
@@ -334,7 +334,7 @@ async function settled(statuses: readonly LoroDocumentStatus[]): Promise<void> {
   }
 }
 
-function rebindOf(statuses: readonly LoroDocumentStatus[]): LoroDocumentStatus | undefined {
+function rebindOf(statuses: readonly DocStatus[]): DocStatus | undefined {
   return statuses.find((status) => status.state === "rebind");
 }
 

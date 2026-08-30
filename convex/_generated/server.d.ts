@@ -19,7 +19,7 @@ import {
   GenericDatabaseReader,
   GenericDatabaseWriter,
 } from "convex/server";
-import type { DataModel } from "./dataModel.d.js";
+import type { DataModel } from "./dataModel.js";
 
 /**
  * Typesafe environment variables.

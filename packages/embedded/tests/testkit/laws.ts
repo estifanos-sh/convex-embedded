@@ -134,14 +134,14 @@ export const laws: readonly Law[] = [
   },
   { id: "noun-doc", class: "prose", checks: [], reason: "A noun definition and its rationale." },
   {
-    id: "noun-loro",
+    id: "doc-field",
     class: "unchecked",
     checks: [],
     reason:
-      "`tests/surface/vocab.ts` now checks the four spellings together on the published declarations — `e.loro` on the exported `e`, `loroField(table, rowId, field, projection)`, `ctx.db.loro.apply` on the public mutation ctx, and `client.loro` returning a `LoroDocumentHandle` — plus that the handle declares `doc` and `value`, that its status union declares `dirty`, `rebind`, and `error`, and that nothing the handle, its options, its status, its rewind cause, or the capability publishes is named `crdt*`. All of that holds. Not covered: every behavioural clause, above all that Embedded never constructs the `LoroDoc` and that the handle and an editor binding share one Loro runtime instance. Nor is the reverse direction of the `crdt`/`loro` split stated or checked — the published internal `Runner` reads durable field state through `loro.read`, where `crdt` is the maintenance namespace for stored field state. `loroField`'s positional arguments are `law:facade-arguments`'s, and that `ctx.db.loro.apply` names the row `id` rather than `rowId` is pinned by `law:id-argument-names`.",
+      "`tests/surface/vocab.ts` now checks the four spellings together on the published declarations — `e.doc` on the exported `e`, `docField(table, rowId, field, projection)`, `ctx.db.doc.apply` on the public mutation ctx, and `client.loro` returning a `DocHandle` — plus that the handle declares `doc` and `value`, that its status union declares `dirty`, `rebind`, and `error`, and that nothing the handle, its options, its status, its rewind cause, or the capability publishes is named `crdt*`. All of that holds. Not covered: every behavioural clause, above all that Embedded never constructs the `LoroDoc` and that the handle and an editor binding share one Loro runtime instance. Nor is the reverse direction of the `crdt`/`loro` split stated or checked — the published internal `Runner` reads durable field state through `loro.read`, where `crdt` is the maintenance namespace for stored field state. `docField`'s positional arguments are `law:facade-arguments`'s, and that `ctx.db.doc.apply` names the row `id` rather than `rowId` is pinned by `law:id-argument-names`.",
   },
   {
-    id: "loro-reoffer",
+    id: "doc-reoffer",
     class: "oracle",
     checks: [
       "re-offers text typed while the runtime was unreachable once it is readable again",
@@ -150,7 +150,7 @@ export const laws: readonly Law[] = [
     ],
   },
   {
-    id: "loro-verdict",
+    id: "doc-verdict",
     class: "oracle",
     checks: [
       "keeps authored text when a write fails without the store refusing it",
@@ -159,7 +159,7 @@ export const laws: readonly Law[] = [
     ],
   },
   {
-    id: "loro-discarded",
+    id: "doc-discarded",
     class: "oracle",
     checks: ["hands the retiring session to status listeners before a refusal replaces it"],
   },
@@ -170,7 +170,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Covered in part by `tests/surface/vocab.ts`, which reads the component namespaces and the `ctx.db` CRDT field namespaces off the published declarations: every segment is one lowercase word that is not a plural, and no operation nests past `noun.noun.verb`. Two `test.fails` pins carry the rest, and a pin refuses nothing. `a public operation's leaf is one verb` names eight compound leaves — `protocol.causalRead`, `protocol.checkpointRead`, `protocol.replayConsume`, `protocol.replayWrite`, `protocol.settlementRead`, `protocol.witnessRead`, `rev.checkpointWrite`, `rev.createReplay` — which is the flattened form `law:ffi-flattening` keeps out of a public operation. `no public namespace exists for one method` names `ctx.db.count`, `ctx.db.loro`, and `ctx.db.text`; `ctx.db.loro.apply` is the spelling `law:noun-loro` mandates, so for that namespace the two laws disagree, and the rest of the document refutes neither reading of `ctx.db.<kind>` — an organizational namespace minted for one method, or a registered field-kind noun carrying its own operation. Not covered: `DefinedEmbedded`'s `replicated`/`remote` builder namespaces, left out as Convex-native function kinds; `LocalMutationCtx`'s `db`, which repeats the same four CRDT namespaces; whether a nested namespace is a true sub-resource, which `remote.client` is assumed to be; and the singular-noun rule itself, enforced only as the spelling proxy 'one lowercase word not ending in s'.",
+      "Covered in part by `tests/surface/vocab.ts`, which reads the component namespaces and the `ctx.db` CRDT field namespaces off the published declarations: every segment is one lowercase word that is not a plural, and no operation nests past `noun.noun.verb`. Two `test.fails` pins carry the rest, and a pin refuses nothing. `a public operation's leaf is one verb` names eight compound leaves — `protocol.causalRead`, `protocol.checkpointRead`, `protocol.replayConsume`, `protocol.replayWrite`, `protocol.settlementRead`, `protocol.witnessRead`, `rev.checkpointWrite`, `rev.createReplay` — which is the flattened form `law:ffi-flattening` keeps out of a public operation. `no public namespace exists for one method` names `ctx.db.count` and `ctx.db.text`, nouns this document registers nowhere; `ctx.db.doc` is exempt because `law:doc-field` registers the noun and mandates `ctx.db.doc.apply` by name, and `ctx.db.set` reaches the two operations the law asks for. Not covered: `DefinedEmbedded`'s `replicated`/`remote` builder namespaces, left out as Convex-native function kinds; `LocalMutationCtx`'s `db`, which repeats the same four CRDT namespaces; whether a nested namespace is a true sub-resource, which `remote.client` is assumed to be; and the singular-noun rule itself, enforced only as the spelling proxy 'one lowercase word not ending in s'.",
   },
   {
     id: "maintenance-vocabulary",

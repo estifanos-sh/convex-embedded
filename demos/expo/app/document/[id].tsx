@@ -368,9 +368,9 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
 );
 
 const bodyUnavailableCopy =
-  "documents.body is an e.loro() structural document. Reading or editing it needs a real " +
+  "documents.body is an e.doc() structural document. Reading or editing it needs a real " +
   "loro-crdt LoroDoc in the process that owns the embedded client, and this app's JavaScript " +
-  "engine has no WebAssembly, so client.loro(...) cannot open it here. The title above is this " +
+  "engine has no WebAssembly, so client.doc(...) cannot open it here. The title above is this " +
   "row's collaborative e.text() field and its edits are durable.";
 
 function DocumentHeader({

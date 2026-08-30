@@ -148,7 +148,7 @@ function endpointArguments(): Array<{ path: string; args: ts.TypeNode }> {
 
 /**
  * The CRDT field writers the public replicated mutation builder hands an application on `ctx.db`.
- * `law:noun-loro` names `ctx.db.loro.apply` as public API, so these are public operations on a
+ * `law:doc-field` names `ctx.db.doc.apply` as public API, so these are public operations on a
  * CRDT field rather than Convex primitives `law:convex-native-vocabulary` exempts.
  */
 function crdtFieldWriters(): Array<{ path: string; parameters: ts.ParameterDeclaration[] }> {
@@ -213,7 +213,7 @@ describe("the published surface was read", () => {
       expect.arrayContaining(["buildPull", "buildPush", "buildUpload"]),
     );
     expect(CRDT_WRITERS.map((writer) => writer.path)).toEqual([
-      "ctx.db.loro.apply",
+      "ctx.db.doc.apply",
       "ctx.db.text.splice",
       "ctx.db.count.add",
       "ctx.db.set.add",

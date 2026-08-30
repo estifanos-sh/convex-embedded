@@ -1,10 +1,10 @@
-import { loroField } from "@estifanos-sh/convex-embedded/server";
+import { docField } from "@estifanos-sh/convex-embedded/server";
 import { type GenericId, v } from "convex/values";
 
 import { replicated } from "./embedded";
 import { read as readTime } from "./time";
 
-/** Matches `e.loro(...)` in the schema: the editor binding owns the top-level container names. */
+/** Matches `e.doc(...)` in the schema: the editor binding owns the top-level container names. */
 export const bodyProjectionValidator = v.record(v.string(), v.any());
 
 export const documentValidator = v.object({
@@ -193,7 +193,7 @@ export const body = replicated.query({
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
-    return loroField("documents", args.id, "body", document.body);
+    return docField("documents", args.id, "body", document.body);
   },
 });
 
@@ -212,7 +212,7 @@ export const bodyApply = replicated.mutation({
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
-    await ctx.db.loro.apply("documents", args.id, "body", { update: args.update });
+    await ctx.db.doc.apply("documents", args.id, "body", { update: args.update });
     return null;
   },
 });

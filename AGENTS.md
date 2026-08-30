@@ -116,17 +116,31 @@ the Embedded lexicon. <!-- law:convex-native-vocabulary -->
 - `rev`: a retained, restorable after-image of one Convex document. Public
   namespaces and identity fields use `rev` / `revId`, never `history`, `branch`,
   or `ref`. Internal type names and prose may use the full word `revision`. <!-- law:noun-rev -->
-- `doc`: a Convex document. Do not use `doc` as a namespace for CRDT maintenance
-  metadata; `doc.get` would misleadingly imply that it returns the document. <!-- law:noun-doc -->
-- `loro`: a CRDT field whose value is a whole structural Loro document rather
-  than one scalar. `e.loro(projection)` declares it, `loroField(...)` mints the
-  authorization capability an app query returns, `ctx.db.loro.apply` durably
-  imports one authored update, and `client.loro(...)` opens a
-  `LoroDocumentHandle`. The handle's nouns are `doc` (the caller's own
-  `loro-crdt` document — Embedded never constructs one, so an editor binding and
-  the handle share a single Loro runtime instance), `value` (the materialized
-  projection), and the `dirty` / `rebind` / `error` statuses. Do not name any of
-  this `crdt.*`; `crdt` stays the maintenance namespace for stored field state. <!-- law:noun-loro -->
+- `doc`: two senses, and the namespace root decides which is meant rather than the
+  spelling. At the storage boundary a `doc` is a Convex document: `RuntimeStorage.doc`
+  reads and writes rows, and `DocSurface`, `DocPage`, and `DocWrite` are that
+  boundary's types, reachable only through a store binding and named as an export by
+  no entrypoint. In application vocabulary a `doc` is a CRDT field whose value is a
+  whole structural document rather than one scalar, the fourth field kind beside
+  `text`, `count`, and `set`. Neither sense reaches the other's objects: no
+  application `ctx` or client publishes the storage surface, and no store binding
+  publishes a field kind. Do not put CRDT maintenance metadata under either one;
+  `doc.get` would misleadingly imply that it returns the document, and `crdt` stays
+  the maintenance namespace for stored field state. <!-- law:noun-doc -->
+- `e.doc(projection)` declares a structural document field, `docField(...)` mints
+  the authorization capability an app query returns, `ctx.db.doc.apply` durably
+  imports one authored update, and `client.doc(...)` opens a `DocHandle`. The
+  handle's nouns are `doc` (the caller's own `loro-crdt` document), `value` (the
+  materialized projection), and the `dirty` / `rebind` / `error` statuses. That one
+  property is the only place a public type names the CRDT implementation, and it is
+  forced: Embedded never constructs the document, so the handle and an editor binding
+  are one runtime instance and no wrapper can stand in for it without destroying the
+  property the field exists for. Everything else an application reads or writes is
+  implementation-neutral, including the `kind` that `crdt.get` and `crdt.list`
+  report. The durable token stays `"loro"` — it is a column of four component tables,
+  a local SQLite value, and a push-wire discriminator, so it is data rather than
+  vocabulary, and it is translated at the read instead of migrated. Do not name any
+  of this `crdt.*`. <!-- law:doc-field -->
 
   A rejected write is not a verdict on what it carried. A terminated worker, a
   suspended runtime, and an indeterminate mutation all reject a write the store
@@ -134,7 +148,7 @@ the Embedded lexicon. <!-- law:convex-native-vocabulary -->
   state is missing and offers them once more through the same authorized
   mutation. That re-offer names the operations under the `(peer, counter)`
   identities they were authored with — it is a retry of those operations, never
-  a re-authoring of them, which is the one divergence a CRDT cannot heal. <!-- law:loro-reoffer -->
+  a re-authoring of them, which is the one divergence a CRDT cannot heal. <!-- law:doc-reoffer -->
 
   The re-offer's own outcome is then classified, not assumed. Exactly two things
   are a verdict on the operations: a terminal mutation settlement, and a
@@ -150,14 +164,14 @@ the Embedded lexicon. <!-- law:convex-native-vocabulary -->
   when the field is next writable — an unclassifiable failure must never destroy
   authored text, because preserving it is recoverable and discarding it is not.
   An authoritative settlement skips the re-offer: it has already refused those
-  operations downstream of this device. <!-- law:loro-verdict -->
+  operations downstream of this device. <!-- law:doc-verdict -->
 
   `rebind` carries `discarded`, the retiring session, alongside its `cause`.
   Discarding authored text is a reportable outcome, not a silent one: the
   retiring session holds the only copy of the operations the replacement lacks,
   and it is handed to status listeners before it is dropped so a refusal can be
   shown, exported, or re-authored. A handle must never destroy authored text
-  without the application seeing it first. <!-- law:loro-discarded -->
+  without the application seeing it first. <!-- law:doc-discarded -->
 
 - `storage`: the implementation boundary for bytes and durable records. Do not
   place revision or CRDT lifecycle operations under a public `storage` namespace. <!-- law:noun-storage -->

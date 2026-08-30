@@ -4,12 +4,12 @@ import { LoroDoc } from "loro-crdt";
 import { describe, expect, test } from "vitest";
 
 import type { EmbeddedClient, EmbeddedMutationSettlement, Watch } from "../../src/runtime/client";
-import { loroField, openLoroDocument, type LoroFieldCapability } from "../../src/crdt/loro";
+import { docField, openDocument, type DocFieldCapability } from "../../src/crdt/doc";
 
 const capabilityRef = makeFunctionReference<
   "query",
   { id: string },
-  LoroFieldCapability<{ body?: string }>
+  DocFieldCapability<{ body?: string }>
 >("documents:body");
 const applyRef = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
   "documents:bodyApply",
@@ -21,7 +21,7 @@ describe("Loro document handle", () => {
     let persistNext = true;
     let watchListener: (() => void) | undefined;
     let settlementListener: ((settlement: EmbeddedMutationSettlement) => void) | undefined;
-    const capability = () => loroField("documents", "documents:1", "body", durable.toJSON());
+    const capability = () => docField("documents", "documents:1", "body", durable.toJSON());
     const client = {
       query: async () => capability(),
       ...authoring(async (_ref: unknown, args: { update: ArrayBuffer }) => {
@@ -38,7 +38,7 @@ describe("Loro document handle", () => {
               watchListener = undefined;
             };
           },
-        }) satisfies Watch<LoroFieldCapability<{ body?: string }>>,
+        }) satisfies Watch<DocFieldCapability<{ body?: string }>>,
       subscribeToMutationSettlements: (
         listener: (settlement: EmbeddedMutationSettlement) => void,
       ) => {
@@ -49,7 +49,7 @@ describe("Loro document handle", () => {
       },
     } as unknown as EmbeddedClient;
 
-    const handle = await openLoroDocument(
+    const handle = await openDocument(
       client,
       {
         apply: applyRef,
@@ -105,7 +105,7 @@ describe("Loro document handle", () => {
     const durable = new LoroDoc();
     let snapshotExists = true;
     let settlementListener: ((settlement: EmbeddedMutationSettlement) => void) | undefined;
-    const capability = () => loroField("documents", "documents:1", "body", durable.toJSON());
+    const capability = () => docField("documents", "documents:1", "body", durable.toJSON());
     const client = {
       query: async () => capability(),
       ...authoring(async (_ref: unknown, args: { update: ArrayBuffer }) => {
@@ -117,7 +117,7 @@ describe("Loro document handle", () => {
           localQueryLogs: () => undefined,
           localQueryResult: () => capability(),
           onUpdate: () => () => undefined,
-        }) satisfies Watch<LoroFieldCapability<{ body?: string }>>,
+        }) satisfies Watch<DocFieldCapability<{ body?: string }>>,
       subscribeToMutationSettlements: (
         listener: (settlement: EmbeddedMutationSettlement) => void,
       ) => {
@@ -128,7 +128,7 @@ describe("Loro document handle", () => {
       },
     } as unknown as EmbeddedClient;
 
-    const handle = await openLoroDocument(
+    const handle = await openDocument(
       client,
       {
         apply: applyRef,
@@ -171,7 +171,7 @@ describe("Loro document handle", () => {
     const durable = new LoroDoc();
     let reachable = true;
     let watchListener: (() => void) | undefined;
-    const capability = () => loroField("documents", "documents:1", "body", durable.toJSON());
+    const capability = () => docField("documents", "documents:1", "body", durable.toJSON());
     const suspended = () => new Error("ConvexEmbeddedClient browser runtime is suspended.");
     const client = {
       query: async () => capability(),
@@ -190,11 +190,11 @@ describe("Loro document handle", () => {
               watchListener = undefined;
             };
           },
-        }) satisfies Watch<LoroFieldCapability<{ body?: string }>>,
+        }) satisfies Watch<DocFieldCapability<{ body?: string }>>,
       subscribeToMutationSettlements: () => () => undefined,
     } as unknown as EmbeddedClient;
 
-    const handle = await openLoroDocument(
+    const handle = await openDocument(
       client,
       {
         apply: applyRef,
@@ -238,7 +238,7 @@ describe("Loro document handle", () => {
   test("rewinds only for a re-offer the store answered, never for one it failed to deliver", async () => {
     const durable = new LoroDoc();
     let refuse: Error | undefined;
-    const capability = () => loroField("documents", "documents:1", "body", durable.toJSON());
+    const capability = () => docField("documents", "documents:1", "body", durable.toJSON());
     const client = {
       query: async () => capability(),
       ...authoring(async (_ref: unknown, args: { update: ArrayBuffer }) => {
@@ -251,11 +251,11 @@ describe("Loro document handle", () => {
           localQueryLogs: () => undefined,
           localQueryResult: () => capability(),
           onUpdate: () => () => undefined,
-        }) satisfies Watch<LoroFieldCapability<{ body?: string }>>,
+        }) satisfies Watch<DocFieldCapability<{ body?: string }>>,
       subscribeToMutationSettlements: () => () => undefined,
     } as unknown as EmbeddedClient;
 
-    const handle = await openLoroDocument(
+    const handle = await openDocument(
       client,
       {
         apply: applyRef,
@@ -305,10 +305,10 @@ describe("Loro document handle", () => {
 
   test("refuses to infer causal structure from a nonempty first-touch projection", async () => {
     const client = {
-      query: async () => loroField("documents", "documents:1", "body", { body: "plain" }),
+      query: async () => docField("documents", "documents:1", "body", { body: "plain" }),
     } as unknown as EmbeddedClient;
     await expect(
-      openLoroDocument(
+      openDocument(
         client,
         {
           apply: applyRef,

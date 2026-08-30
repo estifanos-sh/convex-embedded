@@ -33,7 +33,7 @@ const schema = defineEmbeddedSchema({
 describe("embedded schema placement", () => {
   test("carries structural Loro projection metadata into the storage contract", () => {
     const structural = defineEmbeddedSchema({
-      docs: replicatedTable({ body: e.loro(v.object({ blocks: v.array(v.any()) })) }),
+      docs: replicatedTable({ body: e.doc(v.object({ blocks: v.array(v.any()) })) }),
     });
     expect(analyzeEmbeddedSchema(structural).storeSchema.tables[0]?.crdtFields).toEqual([
       {

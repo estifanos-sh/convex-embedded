@@ -7,6 +7,26 @@ export const crdtKindValidator = v.union(
   v.literal("set"),
 );
 
+/**
+ * The kind an application reads, where `doc` is what `crdtKindValidator` stores as `loro`.
+ *
+ * @remarks
+ * The stored token is durable data — it is a column of four component tables, a local SQLite
+ * value, and a push-wire discriminator — so it cannot be renamed without migrating every
+ * deployment and every device. The vendor is translated away at the read instead.
+ */
+export const publicCrdtKindValidator = v.union(
+  v.literal("text"),
+  v.literal("count"),
+  v.literal("doc"),
+  v.literal("set"),
+);
+
+/** Translates one stored kind into the vocabulary an application reads. */
+export function publicCrdtKind(kind: "text" | "count" | "loro" | "set") {
+  return kind === "loro" ? ("doc" as const) : kind;
+}
+
 export const deleteResultValidator = v.object({ deleted: v.number(), isDone: v.boolean() });
 
 export function deleteResult(deleted: number, isDone: boolean) {

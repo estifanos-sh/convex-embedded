@@ -294,7 +294,7 @@ export interface RunnerDevtoolsCrdtField {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   epoch: number;
   version: number;
   acceptedCursor?: string;
@@ -2546,7 +2546,7 @@ export function createRunner(
             table: table.name,
             rowId,
             field: declaration.field,
-            kind: manifest.kind,
+            kind: manifest.kind === "loro" ? ("doc" as const) : manifest.kind,
             epoch: manifest.epoch,
             version: manifest.version,
             ...(manifest.acceptedCursor === undefined
