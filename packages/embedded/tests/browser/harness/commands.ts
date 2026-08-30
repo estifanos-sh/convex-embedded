@@ -808,30 +808,26 @@ export const browserCommands = {
   embeddedRemoteDocumentMatches: async (
     _commandContext: unknown,
     url: string,
-    text: string,
-    body: string,
+    slug: string,
+    title: string,
   ) => {
     const client = new ConvexHttpClient(url);
-    const rows = await client.query(listRootDocuments, { prefix: text });
-    return rows.some((row) => row.title === text && row.body === body);
+    const rows = await client.query(listRootDocuments, { prefix: slug });
+    return rows.some((row) => row.slug === slug && row.title === title);
   },
-  embeddedRemoteDocumentExists: async (_commandContext: unknown, url: string, text: string) => {
+  embeddedRemoteDocumentExists: async (_commandContext: unknown, url: string, slug: string) => {
     const client = new ConvexHttpClient(url);
-    const rows = await client.query(listRootDocuments, { prefix: text });
-    return rows.some((row) => row.title === text);
+    const rows = await client.query(listRootDocuments, { prefix: slug });
+    return rows.some((row) => row.slug === slug);
   },
   embeddedRemoteDocumentCreate: async (
     _commandContext: unknown,
     url: string,
-    text: string,
-    body: string,
+    slug: string,
+    title: string,
   ) => {
     const client = new ConvexHttpClient(url);
-    return await client.mutation(createRootDocument, {
-      body,
-      slug: text,
-      title: text,
-    });
+    return await client.mutation(createRootDocument, { slug, title });
   },
   embeddedMultiPageStress: async (commandContext: unknown, channel: string) => {
     const context = commandContext as PlaywrightCommandContext;

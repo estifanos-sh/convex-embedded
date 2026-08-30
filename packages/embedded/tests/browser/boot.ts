@@ -36,7 +36,7 @@ declare const Worker: new (
 
 const createDocument = makeFunctionReference<
   "mutation",
-  { body: string; slug: string; title: string; updatedAt: number },
+  { slug: string; title: string; updatedAt: number },
   { _id: string }
 >("documents:write");
 
@@ -424,19 +424,16 @@ async function writeSeedRow(state: WorkerState, index: number): Promise<void> {
 }
 
 function seedFields(index: number): {
-  body: string;
   slug: string;
   title: string;
   updatedAt: number;
 } {
+  // `title` is the table's only CRDT text field, so the filler that makes the seeded store
+  // multi-megabyte has to ride there; `body` is a Loro document and takes no string.
   const filler = "x".repeat(512);
   return {
-    body: JSON.stringify([
-      { content: `seed-${index}`, props: { level: 1 }, type: "heading" },
-      { content: `${filler}-${index}`, type: "paragraph" },
-    ]),
     slug: `seed-${index}`,
-    title: `seed-${index}`,
+    title: `seed-${index}-${filler}`,
     updatedAt: index,
   };
 }

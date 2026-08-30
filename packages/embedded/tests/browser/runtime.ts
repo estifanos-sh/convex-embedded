@@ -31,10 +31,10 @@ declare const __CONVEX_EMBEDDED_BROWSER_BENCH_WARMUPS__: number;
 
 const createDocument = makeFunctionReference<
   "mutation",
-  { body?: string; slug?: string; title?: string; updatedAt?: number },
+  { slug?: string; title?: string; updatedAt?: number },
   DocumentRow
 >("documents:write");
-const writeDocumentBody = makeFunctionReference<
+const spliceDocumentTitle = makeFunctionReference<
   "mutation",
   { id: string; splices: { delete: number; index: number; insert: string }[] },
   DocumentRow
@@ -58,7 +58,6 @@ const hostedEcho = makeFunctionReference<"action", { value: string }, string>("h
 interface DocumentRow {
   _creationTime: number;
   _id: string;
-  body: string;
   slug: string;
   title: string;
   updatedAt: number;
@@ -67,10 +66,10 @@ interface DocumentRow {
 interface DocumentClient extends RuntimeClient {
   mutation(
     name: typeof createDocument,
-    args: { body?: string; slug?: string; title?: string; updatedAt?: number },
+    args: { slug?: string; title?: string; updatedAt?: number },
   ): Promise<DocumentRow>;
   mutation(
-    name: typeof writeDocumentBody,
+    name: typeof spliceDocumentTitle,
     args: { id: string; splices: { delete: number; index: number; insert: string }[] },
   ): Promise<DocumentRow>;
   mutation(name: typeof removeDocument, args: { id: string }): Promise<null>;
@@ -123,7 +122,7 @@ interface OrphanClient {
 interface LocalInsightsClient extends RuntimeClient {
   mutation(
     name: typeof createDocument,
-    args: { body?: string; slug?: string; title?: string; updatedAt?: number },
+    args: { slug?: string; title?: string; updatedAt?: number },
   ): Promise<DocumentRow>;
   query(name: typeof documentCount, args: Record<string, never>): Promise<number>;
   query(name: typeof documentTitles, args: Record<string, never>): Promise<string[]>;
@@ -774,7 +773,6 @@ describe("browser runtime", () => {
     });
     await withTimeout(
       convex.mutation(createDocument, {
-        body: "direct",
         slug: `local-direct-${getTimerTime()}`,
         title: "direct",
       }),
@@ -875,17 +873,18 @@ describe("browser runtime", () => {
     });
 
     const created = await convex.mutation(createDocument, {
-      ...documentFields(text),
-      body: "a🙂b",
+      slug: text,
+      title: "a🙂b",
+      updatedAt: readTime(),
     });
-    const edited = await convex.mutation(writeDocumentBody, {
+    const edited = await convex.mutation(spliceDocumentTitle, {
       id: created._id,
       splices: [{ index: 3, delete: 1, insert: "c" }],
     });
-    expect(edited.body).toBe("a🙂c");
+    expect(edited.title).toBe("a🙂c");
     await waitForWithin(async () => {
       const rows = await convex.query(listDocuments, {});
-      expect(rows.some((row) => row.title === text)).toBe(true);
+      expect(rows.some((row) => row.slug === text)).toBe(true);
     }, 5_000);
     try {
       await waitForWithin(() => {
@@ -948,12 +947,12 @@ describe("browser runtime", () => {
       let remote = await convex.query(listDocuments, {});
       await waitForWithin(async () => {
         remote = await convex.query(listDocuments, {});
-        expect(remote.some((row) => row.title === text && row.body === "abc")).toBe(true);
+        expect(remote.some((row) => row.slug === text && row.title === "abc")).toBe(true);
       }, 15_000);
-      const document = remote.find((row) => row.title === text);
+      const document = remote.find((row) => row.slug === text);
       if (!document) throw new Error("Hosted document was not available to the browser replica.");
 
-      await convex.mutation(writeDocumentBody, {
+      await convex.mutation(spliceDocumentTitle, {
         id: document._id,
         splices: [{ delete: 0, index: 1, insert: "X" }],
       });
@@ -1003,50 +1002,49 @@ describe("browser runtime", () => {
       return watch.onUpdate(() => undefined);
     });
     const read = async (client: DocumentClient) =>
-      (await client.query(listDocuments, { limit: 40 })).find((row) => row.title === runId);
-    const waitForBody = async (client: DocumentClient, body: string) => {
-      await waitForWithin(async () => expect((await read(client))?.body).toBe(body), 15_000);
+      (await client.query(listDocuments, { limit: 40 })).find((row) => row.slug === runId);
+    const waitForTitle = async (client: DocumentClient, title: string) => {
+      await waitForWithin(async () => expect((await read(client))?.title).toBe(title), 15_000);
     };
 
     try {
       const created = await first.mutation(createDocument, {
-        body: "abc",
         slug: runId,
-        title: runId,
+        title: "abc",
         updatedAt: readTime(),
       });
       firstId = created._id;
-      await waitForBody(second, "abc");
+      await waitForTitle(second, "abc");
       secondId = (await read(second))!._id;
       watches.push(
         first.watchQuery(getDocument, { id: created._id }).onUpdate(() => undefined),
         second.watchQuery(getDocument, { id: secondId }).onUpdate(() => undefined),
       );
 
-      await first.mutation(writeDocumentBody, {
+      await first.mutation(spliceDocumentTitle, {
         id: created._id,
         splices: [{ index: 3, delete: 0, insert: "A" }],
       });
-      await waitForBody(second, "abcA");
+      await waitForTitle(second, "abcA");
 
-      await second.mutation(writeDocumentBody, {
+      await second.mutation(spliceDocumentTitle, {
         id: secondId,
         splices: [{ index: 4, delete: 0, insert: "B" }],
       });
-      await Promise.all([waitForBody(first, "abcAB"), waitForBody(second, "abcAB")]);
+      await Promise.all([waitForTitle(first, "abcAB"), waitForTitle(second, "abcAB")]);
       expect((await read(first))?._id).toBe(created._id);
-      let burstBody = "abcAB";
+      let burstTitle = "abcAB";
       for (let index = 0; index < 8; index += 1) {
-        await first.mutation(writeDocumentBody, {
+        await first.mutation(spliceDocumentTitle, {
           id: created._id,
-          splices: [{ index: burstBody.length, delete: 0, insert: String(index) }],
+          splices: [{ index: burstTitle.length, delete: 0, insert: String(index) }],
         });
-        burstBody += String(index);
+        burstTitle += String(index);
       }
-      await Promise.all([waitForBody(first, burstBody), waitForBody(second, burstBody)]);
+      await Promise.all([waitForTitle(first, burstTitle), waitForTitle(second, burstTitle)]);
       await waitForWithin(async () => {
         await expect(
-          browserCommands().embeddedRemoteDocumentMatches(remoteUrl, runId, burstBody),
+          browserCommands().embeddedRemoteDocumentMatches(remoteUrl, runId, burstTitle),
         ).resolves.toBe(true);
       }, 15_000);
       const accepted = (events: EmbeddedRemoteEvent[]) =>
@@ -1076,7 +1074,7 @@ describe("browser runtime", () => {
         return watch.onUpdate(() => undefined);
       });
       watches.push(...reopenedWatches);
-      await Promise.all([waitForBody(first, burstBody), waitForBody(second, burstBody)]);
+      await Promise.all([waitForTitle(first, burstTitle), waitForTitle(second, burstTitle)]);
 
       const reopened = await read(first);
       if (!reopened) throw new Error("Reopened CRDT document was not readable before deletion.");
@@ -1132,17 +1130,16 @@ describe("browser runtime", () => {
       client.watchQuery(listDocuments, { limit: 40 }).onUpdate(() => undefined),
     );
     const read = async (client: DocumentClient) =>
-      (await client.query(listDocuments, { limit: 40 })).find((row) => row.title === runId);
+      (await client.query(listDocuments, { limit: 40 })).find((row) => row.slug === runId);
 
     try {
       const created = await first.mutation(createDocument, {
-        body: "delete-me",
         slug: runId,
-        title: runId,
+        title: "delete-me",
         updatedAt: readTime(),
       });
       await waitForWithin(async () => {
-        await expect(read(second)).resolves.toMatchObject({ body: "delete-me" });
+        await expect(read(second)).resolves.toMatchObject({ title: "delete-me" });
         await expect(
           browserCommands().embeddedRemoteDocumentExists(remoteUrl, runId),
         ).resolves.toBe(true);
@@ -1669,7 +1666,6 @@ async function writeDocument(
 }
 
 function documentFields(title: string): {
-  body: string;
   slug: string;
   title: string;
   updatedAt: number;
@@ -1681,10 +1677,6 @@ function documentFields(title: string): {
     .replace(/^-|-$/g, "")
     .slice(0, 48);
   return {
-    body: JSON.stringify([
-      { content: title, props: { level: 1 }, type: "heading" },
-      { content: title, type: "paragraph" },
-    ]),
     slug: `${slugBase || "document"}-${now.toString(36)}`,
     title,
     updatedAt: now,
@@ -1833,9 +1825,9 @@ function browserCommands(): {
   }>;
   embeddedMultiPage(channel: string): Promise<void>;
   embeddedMultiPageStress(channel: string): Promise<void>;
-  embeddedRemoteDocumentCreate(url: string, text: string, body: string): Promise<{ _id: string }>;
-  embeddedRemoteDocumentExists(url: string, text: string): Promise<boolean>;
-  embeddedRemoteDocumentMatches(url: string, text: string, body: string): Promise<boolean>;
+  embeddedRemoteDocumentCreate(url: string, slug: string, title: string): Promise<{ _id: string }>;
+  embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
+  embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
   embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
 } {
   return commands as unknown as {
@@ -1849,9 +1841,13 @@ function browserCommands(): {
     }>;
     embeddedMultiPage(channel: string): Promise<void>;
     embeddedMultiPageStress(channel: string): Promise<void>;
-    embeddedRemoteDocumentCreate(url: string, text: string, body: string): Promise<{ _id: string }>;
-    embeddedRemoteDocumentExists(url: string, text: string): Promise<boolean>;
-    embeddedRemoteDocumentMatches(url: string, text: string, body: string): Promise<boolean>;
+    embeddedRemoteDocumentCreate(
+      url: string,
+      slug: string,
+      title: string,
+    ): Promise<{ _id: string }>;
+    embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
+    embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
     embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
   };
 }

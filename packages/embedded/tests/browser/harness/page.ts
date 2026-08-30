@@ -73,12 +73,14 @@ export async function installEmbeddedPage(
       let observedData = false;
       const formatError = (error: unknown) =>
         error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-      const writeDocument = async (body: string) => {
-        const title = `${channel}:${body}`;
-        const row = (await client.mutation("documents:write", {})) as { _id: string };
+      const writeDocument = async (text: string) => {
+        const title = `${channel}:${text}`;
+        const row = (await client.mutation("documents:write", {
+          slug: title,
+          title,
+        })) as { _id: string };
         await client.mutation("documents:write", {
           id: row._id,
-          title,
           updatedAt: Math.trunc(performance.now()),
         });
       };
@@ -275,11 +277,6 @@ export async function installMetalDevicePage(
       const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const formatError = (error: unknown) =>
         error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-      const bodyFor = (title: string) =>
-        JSON.stringify([
-          { type: "heading", props: { level: 1 }, content: title },
-          { type: "paragraph", content: `${title} body` },
-        ]);
       const startWatch = () => {
         stopWatch?.();
         stopWatch = undefined;
@@ -560,7 +557,6 @@ export async function installMetalDevicePage(
         close,
         create: async (title) => {
           const doc = (await currentClient().mutation("documents:write", {
-            body: bodyFor(title),
             slug: title,
             title,
           })) as MetalDocument;

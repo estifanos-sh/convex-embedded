@@ -38,7 +38,7 @@ const listDocuments = makeFunctionReference<
 >("documents:read");
 const createDocument = makeFunctionReference<
   "mutation",
-  { body?: string; slug?: string; title?: string; updatedAt?: number },
+  { slug?: string; title?: string; updatedAt?: number },
   { _id: string }
 >("documents:write");
 const removeDocument = makeFunctionReference<"mutation", { id: string }, null>("documents:del");
@@ -113,7 +113,6 @@ describe("webkit runtime smoke", () => {
     const hosted = new ConvexHttpClient(url);
     const marker = `webkit-pull-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const created = await hosted.mutation(createDocument, {
-      body: marker,
       slug: marker,
       title: marker,
       updatedAt: readTime(),
