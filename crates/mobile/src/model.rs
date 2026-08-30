@@ -63,6 +63,8 @@ pub(crate) struct Column {
 pub(crate) struct CrdtField {
     pub field: String,
     pub kind: String,
+    #[serde(default)]
+    pub optional: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]

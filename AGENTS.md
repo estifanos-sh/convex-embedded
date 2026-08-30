@@ -140,7 +140,14 @@ the Embedded lexicon. <!-- law:convex-native-vocabulary -->
   report. The durable token stays `"loro"` — it is a column of four component tables,
   a local SQLite value, and a push-wire discriminator, so it is data rather than
   vocabulary, and it is translated at the read instead of migrated. Do not name any
-  of this `crdt.*`. <!-- law:doc-field -->
+  of this `crdt.*`. A declared CRDT field holding no causal state reads as its
+  kind's empty value — `""`, `0`, `[]`, `{}` — not as an absent field, because the
+  empty value is what the field holds rather than a stand-in for what it does not.
+  That applies only where the schema declares the field required: under
+  `v.optional(e.…)` an unwritten field stays absent, so an application that needs to
+  tell never-written from empty says so by declaring it optional. A projection an
+  empty document cannot satisfy is refused where it is declared, since every
+  unwritten row of that table would otherwise be unreadable. <!-- law:doc-field -->
 
   A rejected write is not a verdict on what it carried. A terminated worker, a
   suspended runtime, and an indeterminate mutation all reject a write the store

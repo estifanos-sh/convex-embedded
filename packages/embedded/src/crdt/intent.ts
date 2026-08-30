@@ -59,6 +59,43 @@ export function assertFiniteDelta(table: string, field: string, delta: number): 
   }
 }
 
+/**
+ * The value a field of each kind materializes while it holds no causal state. Every side derives
+ * this from its own schema and none of them ships it over the wire, so it must agree with the
+ * Rust `crdt_doc_value` of a fresh `LoroDoc`, which `tests/unit/verifier.ts` pins.
+ */
+export function emptyCrdtValue(kind: EmbeddedCrdtKind): unknown {
+  switch (kind) {
+    case "text":
+      return "";
+    case "count":
+      return 0;
+    case "set":
+      return [];
+    case "loro":
+      return {};
+  }
+}
+
+/**
+ * Fill in the empty value of every required collaborative field the materializer returned nothing
+ * for. `values` carries only fields that hold causal state, and a required field that holds none
+ * still has a value the application declared it always has.
+ */
+export function withEmptyCrdtValues(
+  required: ReadonlyMap<string, EmbeddedCrdtKind> | undefined,
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  if (required === undefined || required.size === 0) return values;
+  let filled = values;
+  for (const [field, kind] of required) {
+    if (filled[field] !== undefined) continue;
+    if (filled === values) filled = { ...values };
+    filled[field] = emptyCrdtValue(kind);
+  }
+  return filled;
+}
+
 export type CountAddDecision = { consume: false } | { consume: true; next: number };
 
 export function validateCountAdd(

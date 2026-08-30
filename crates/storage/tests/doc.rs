@@ -774,3 +774,126 @@ fn wal_write_truncates_and_preserves_data() {
         .unwrap();
     assert!(page.text.contains("row 49"));
 }
+
+fn crdt_note_schema(hash: char, optional: bool, kind: CrdtFieldKind) -> StoreSchema {
+    StoreSchema {
+        hash: hash.to_string().repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "notes".into(),
+            placement: TablePlacement::Replicated,
+            local_fields: vec![],
+            columns: vec![],
+            crdt_fields: vec![CrdtFieldDef {
+                field: "body".into(),
+                kind,
+                optional,
+            }],
+            indexes: vec![],
+        }],
+    }
+}
+
+fn plain_note_schema(hash: char) -> StoreSchema {
+    let mut schema = crdt_note_schema(hash, false, CrdtFieldKind::Text);
+    schema.tables[0].crdt_fields.clear();
+    schema
+}
+
+fn note_write(store: &EmbeddedStore, data: &str) -> WriteBatch {
+    doc_writes(vec![DocWrite {
+        table: "notes".into(),
+        id: "n1".into(),
+        data: data.into(),
+        cols: vec![],
+        creation_time: store.clock_read().unwrap(),
+    }])
+}
+
+#[test]
+fn a_required_crdt_field_without_causal_state_materializes_its_empty_value() {
+    for (kind, empty) in [
+        (CrdtFieldKind::Text, serde_json::json!("")),
+        (CrdtFieldKind::Count, serde_json::json!(0)),
+        (CrdtFieldKind::Set, serde_json::json!([])),
+        (CrdtFieldKind::Loro, serde_json::json!({})),
+    ] {
+        let store = EmbeddedStore::open(tmp_path("rs_crdt_empty.db").to_str().unwrap()).unwrap();
+        store.setup(&crdt_note_schema('1', false, kind)).unwrap();
+        commit(&store, note_write(&store, r#"{"title":"draft"}"#));
+
+        let row = read_doc(&store, "notes", "n1").expect("row");
+        assert_eq!(row["body"], empty, "{kind:?} empty value");
+    }
+}
+
+#[test]
+fn an_optional_crdt_field_without_causal_state_stays_absent() {
+    let store = EmbeddedStore::open(tmp_path("rs_crdt_optional.db").to_str().unwrap()).unwrap();
+    store
+        .setup(&crdt_note_schema('1', true, CrdtFieldKind::Text))
+        .unwrap();
+    commit(&store, note_write(&store, r#"{"title":"draft"}"#));
+
+    let row = read_doc(&store, "notes", "n1").expect("row");
+    assert!(row.get("body").is_none(), "optional field materialized");
+}
+
+/// `law:seeded-conversion` leaves the plain value of a newly collaborative field in the durable row
+/// so the first local edit can seed from it. Materialization must not replace it with the empty
+/// value, which would lose the value outright.
+#[test]
+fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
+    let path = tmp_path("rs_crdt_seed_kept.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    store.setup(&plain_note_schema('1')).unwrap();
+    store
+        .commit(
+            WriteBatch::default(),
+            &CommitOptions {
+                source: CommitSource::Local,
+                mutation: CommitMutation::Terminal {
+                    call: MutationCall {
+                        args: "{}".to_owned(),
+                        mutation_id: "mutation:seed".to_owned(),
+                        name: "notes:create".to_owned(),
+                    },
+                    result: "null".to_owned(),
+                    fresh: true,
+                },
+                push: Some(CommitPush {
+                    mutation_id: "mutation:seed".to_owned(),
+                    json: serde_json::json!({
+                        "mutationId": "mutation:seed",
+                        "mutationTime": 80,
+                        "afterImages": [{
+                            "content": "value",
+                            "table": "notes",
+                            "rowId": "n1",
+                            "value": { "title": "draft", "body": "seed" },
+                        }],
+                        "crdt": [],
+                        "localInserts": ["n1"],
+                        "localSchedules": [],
+                    })
+                    .to_string(),
+                    now_ms: 80,
+                    after_images_commit_ts: false,
+                }),
+                changes: CommitChanges::Include,
+                commit_ts: false,
+                mutation_result_commit_ts: false,
+            },
+        )
+        .unwrap();
+
+    let target = crdt_note_schema('2', false, CrdtFieldKind::Text);
+    let candidate = store.migration_begin(&target).unwrap();
+    complete_empty_queue_policy(&store, candidate.candidate_generation);
+    store
+        .migration_commit(&target, candidate.candidate_generation)
+        .unwrap();
+
+    let row = read_doc(&store, "notes", "n1").expect("row survives the conversion");
+    assert_eq!(row["body"], "seed");
+}

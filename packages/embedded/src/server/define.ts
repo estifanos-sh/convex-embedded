@@ -17,7 +17,6 @@ import type {
   RegisteredQuery,
   ReturnValueForOptionalValidator,
   Scheduler,
-  SchemaDefinition,
 } from "convex/server";
 import {
   actionGeneric,
@@ -37,7 +36,6 @@ import type {
   VObject,
 } from "convex/values";
 
-import { embeddedFieldMeta } from "../schema/meta";
 import {
   assertFiniteDelta,
   assertIntentField,
@@ -47,6 +45,7 @@ import {
   validateCountAdd,
   validateSetField,
   validateTextSplice,
+  withEmptyCrdtValues,
 } from "../crdt/intent";
 import { bytesHash, canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
@@ -73,7 +72,6 @@ import {
 import {
   analyzeEmbeddedSchema,
   embeddedSchemaMeta,
-  embeddedSourceTables,
   fieldPlacements,
   projectWireDoc,
   type ConvexEmbeddedSchema,
@@ -89,6 +87,7 @@ import {
   buildQueryBuilder,
   completeQueryRows,
   disclosedCrdtRow,
+  schemaCrdtFields,
   invokeQueryCapture,
   isEmbeddedComponentReference,
   projectComponentQueryResult,
@@ -370,6 +369,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
   const placements = embeddedSchemaMeta(options.schema as ConvexEmbeddedSchema);
   const tableNames = placements.replicatedTables;
   const crdtFields = schemaCrdtFields(options.schema);
+  const requiredCrdtFields = schemaCrdtFields(options.schema, true);
   const analysis = analyzeEmbeddedSchema(options.schema as ConvexEmbeddedSchema);
   const storageIdPaths = new Map(
     Object.entries(analysis.storageIdPaths).map(([table, paths]) => [
@@ -385,6 +385,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         options.component,
         tableNames,
         crdtFields,
+        requiredCrdtFields,
         placements,
         options.manifest,
       ) as EmbeddedQueryBuilder<Replicated, "public">,
@@ -393,6 +394,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         options.component,
         tableNames,
         crdtFields,
+        requiredCrdtFields,
         storageIdPaths,
         placements,
         options.manifest,
@@ -402,6 +404,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         options.component,
         tableNames,
         crdtFields,
+        requiredCrdtFields,
         placements,
         options.manifest,
       ) as EmbeddedQueryBuilder<Replicated, "internal">,
@@ -410,6 +413,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         options.component,
         tableNames,
         crdtFields,
+        requiredCrdtFields,
         storageIdPaths,
         placements,
         options.manifest,
@@ -458,6 +462,7 @@ function buildMutationBuilder(
   component: EmbeddedComponent,
   tableNames: string[],
   crdtFields: Map<string, Map<string, CrdtKind>>,
+  requiredCrdtFields: Map<string, Map<string, CrdtKind>>,
   storageIdPaths: Map<string, CompiledStorageIdPaths>,
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
@@ -479,6 +484,7 @@ function buildMutationBuilder(
           ctx.db,
           tableNames,
           crdtFields,
+          requiredCrdtFields,
           storageIdPaths,
           placements,
           async (rows) =>
@@ -1662,6 +1668,7 @@ class WriteCapture {
     private readonly real: GenericDatabaseWriter<any>,
     private readonly tableNames: string[],
     private readonly crdtFields: Map<string, Map<string, CrdtKind>>,
+    private readonly requiredCrdtFields: Map<string, Map<string, CrdtKind>>,
     private readonly storageIdPaths: Map<string, CompiledStorageIdPaths>,
     private readonly placements: EmbeddedSchemaPlacements,
     private readonly hydrate: (
@@ -2041,7 +2048,7 @@ class WriteCapture {
     const memo = this.materialized.get(key);
     if (memo !== undefined) return memo;
     const [hydrated] = await this.hydrate([{ table, rowId: id, fields }]);
-    const values = hydrated?.values ?? {};
+    const values = withEmptyCrdtValues(this.requiredCrdtFields.get(table), hydrated?.values ?? {});
     this.materialized.set(key, values);
     return values;
   }
@@ -2937,36 +2944,6 @@ function normalizeRuntime(runtime: {
     message: "Embedded wire contract is not supported.",
     received: runtime.contractId,
   });
-}
-
-function schemaCrdtFields(
-  schema: SchemaDefinition<any, boolean>,
-): Map<string, Map<string, CrdtKind>> {
-  const result = new Map<string, Map<string, CrdtKind>>();
-  const tables = embeddedSourceTables(schema) as Record<string, { validator?: unknown }>;
-  for (const [table, definition] of Object.entries(tables)) {
-    const fields = new Map<string, CrdtKind>();
-    collectCrdtFields(definition.validator, "", fields);
-    if (fields.size > 0) result.set(table, fields);
-  }
-  return result;
-}
-
-function collectCrdtFields(
-  validator: unknown,
-  prefix: string,
-  fields: Map<string, CrdtKind>,
-): void {
-  const meta = embeddedFieldMeta(validator);
-  if (meta?.placement === "replicated" && prefix !== "") {
-    fields.set(prefix, meta.crdt.kind);
-    return;
-  }
-  const object = validator as { kind?: unknown; fields?: Record<string, unknown> };
-  if (object?.kind !== "object") return;
-  for (const [field, child] of Object.entries(object.fields ?? {})) {
-    collectCrdtFields(child, prefix === "" ? field : `${prefix}.${field}`, fields);
-  }
 }
 
 function replayFailure(

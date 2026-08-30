@@ -1148,6 +1148,7 @@ mod tests {
                     crdt_fields: vec![storage::CrdtFieldDef {
                         field: "body".to_owned(),
                         kind: storage::CrdtFieldKind::Loro,
+                        optional: false,
                     }],
                     local_fields: vec![],
                     indexes: vec![],

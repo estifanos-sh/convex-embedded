@@ -107,6 +107,7 @@ pub struct JsLocalField {
 pub struct JsCrdtField {
     pub field: String,
     pub kind: String,
+    pub optional: Option<bool>,
 }
 
 #[napi(object)]
@@ -3890,6 +3891,7 @@ fn to_crdt_field(field: JsCrdtField) -> napi::Result<CrdtFieldDef> {
     Ok(CrdtFieldDef {
         field: field.field,
         kind,
+        optional: field.optional.unwrap_or(false),
     })
 }
 

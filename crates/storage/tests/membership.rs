@@ -195,6 +195,7 @@ fn crdt_schema() -> StoreSchema {
             crdt_fields: vec![CrdtFieldDef {
                 field: "body".into(),
                 kind: CrdtFieldKind::Text,
+                optional: false,
             }],
             indexes: vec![IndexDef {
                 name: "by_status".into(),

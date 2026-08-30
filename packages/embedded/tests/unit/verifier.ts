@@ -1,7 +1,11 @@
 import { LoroDoc } from "loro-crdt";
 import { describe, expect, test } from "vitest";
 
+import { instantiateLoro } from "../../src/component/crdt/loro";
+import { instantiateScalar } from "../../src/component/crdt/scalar";
 import { instantiateVerify } from "../../src/component/crdt/verify";
+import { emptyCrdtValue } from "../../src/crdt/intent";
+import type { EmbeddedCrdtKind } from "../../src/schema/meta";
 import { bytesHash } from "../../src/lib/hash";
 
 interface VerifyExports {
@@ -142,5 +146,50 @@ describe("structural Loro effect verification against the real verifier artifact
     expect(verify.verify(await loroIntent(doc.peerIdStr, dependent), dependent)).toBe(0);
     verify.import(stranded);
     expect(verify.verify(await loroIntent(doc.peerIdStr, dependent), dependent)).toBe(1);
+  });
+});
+
+interface MaterializeExports {
+  memory: WebAssembly.Memory;
+  input_alloc(len: number): number;
+  input_free(pointer: number, len: number): void;
+  verify_reset(): void;
+  materialize_json(pointer: number, len: number): number;
+  output_pointer(): number;
+  output_len(): number;
+}
+
+/** One kind's value on a verifier holding no imported base, read straight out of the artifact. */
+function materialized(instance: WebAssembly.Instance, kind: EmbeddedCrdtKind): unknown {
+  const exports = instance.exports as unknown as MaterializeExports;
+  exports.verify_reset();
+  const bytes = new TextEncoder().encode(kind);
+  const pointer = exports.input_alloc(bytes.byteLength);
+  if (pointer === 0) throw new Error("CRDT verifier refused an allocation.");
+  new Uint8Array(exports.memory.buffer, pointer, bytes.byteLength).set(bytes);
+  try {
+    if (exports.materialize_json(pointer, bytes.byteLength) !== 0) {
+      throw new Error("CRDT verifier refused a materialization.");
+    }
+    return JSON.parse(
+      new TextDecoder().decode(
+        new Uint8Array(exports.memory.buffer, exports.output_pointer(), exports.output_len()),
+      ),
+    );
+  } finally {
+    exports.input_free(pointer, bytes.byteLength);
+  }
+}
+
+describe("the empty value of a collaborative field", () => {
+  // Nothing carries this value across the boundary: each side synthesizes it from its own schema.
+  // The two only stay interchangeable while this holds.
+  test("agrees with the artifact that materializes a field holding no causal state", () => {
+    const scalar = instantiateScalar();
+    const loro = instantiateLoro();
+    for (const kind of ["text", "count", "set"] as const) {
+      expect(materialized(scalar, kind)).toEqual(emptyCrdtValue(kind));
+    }
+    expect(materialized(loro, "loro")).toEqual(emptyCrdtValue("loro"));
   });
 });
