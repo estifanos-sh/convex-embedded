@@ -43,6 +43,12 @@ import type {
 } from "../local/types";
 import { isLocalFunction, localGraphHash, localReferenceName } from "../local/internal";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
+import { toEmbeddedMutationSettlement, type EmbeddedMutationSettlement } from "./settlement";
+export type {
+  EmbeddedMutationCause,
+  EmbeddedMutationSettlement,
+  EmbeddedRetainedRevision,
+} from "./settlement";
 import { toRuntimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
 import { openCandidate } from "../storage/candidate";
 import type {
@@ -350,43 +356,6 @@ export interface EmbeddedConnectionError {
   readonly code: EmbeddedConnectionErrorCode;
   readonly message: string;
 }
-
-/** A revision retained while applying an authoritative mutation settlement. @public */
-export interface EmbeddedRetainedRevision {
-  readonly id: string;
-  readonly revId: string;
-  readonly table: string;
-}
-
-/**
- * A terminal durable settlement for one replicated mutation.
- *
- * @remarks
- * This is a live-only channel: subscribing never replays prior settlements.
- * A rebase is an internal retry step and is intentionally absent from this union.
- *
- * @public
- */
-export type EmbeddedMutationSettlement =
-  | {
-      readonly outcome: "applied";
-      readonly mutationId: string;
-      readonly functionName: string;
-    }
-  | {
-      readonly outcome: "conflict";
-      readonly code: "EMBEDDED_CONFLICT";
-      readonly mutationId: string;
-      readonly functionName: string;
-      readonly retainedRevisions: readonly EmbeddedRetainedRevision[];
-    }
-  | {
-      readonly outcome: "rejected";
-      readonly code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
-      readonly mutationId: string;
-      readonly functionName: string;
-      readonly retainedRevisions: readonly EmbeddedRetainedRevision[];
-    };
 
 interface StateCell<T> {
   read(): T;
@@ -2294,46 +2263,6 @@ function debugSize(value: unknown): number {
     return JSON.stringify(value).length;
   } catch {
     return String(value).length;
-  }
-}
-
-function toEmbeddedMutationSettlement(
-  settlement: RemoteMutationSettlement,
-): EmbeddedMutationSettlement {
-  const retainedRevisions = Object.freeze(
-    settlement.retainedRevisions.map((revision) =>
-      Object.freeze({
-        id: revision.id,
-        revId: revision.revId,
-        table: revision.table,
-      }),
-    ),
-  );
-  switch (settlement.outcome) {
-    case "applied":
-      return Object.freeze({
-        functionName: settlement.functionName,
-        mutationId: settlement.mutationId,
-        outcome: "applied",
-      });
-    case "conflict":
-      return Object.freeze({
-        code: settlement.code,
-        functionName: settlement.functionName,
-        mutationId: settlement.mutationId,
-        outcome: "conflict",
-        retainedRevisions,
-      });
-    case "rejected":
-      return Object.freeze({
-        code: settlement.code,
-        functionName: settlement.functionName,
-        mutationId: settlement.mutationId,
-        outcome: "rejected",
-        retainedRevisions,
-      });
-    default:
-      return assertNever(settlement);
   }
 }
 

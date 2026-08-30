@@ -444,25 +444,17 @@ describe("blocked and error name different faults", () => {
 });
 
 describe("an error code is a closed disposition", () => {
-  test("law:error-code-closed — distinct rejections reach the application under one closed code", async () => {
+  test("law:error-code-closed — distinct rejections reach the application under one closed code, each carrying its own cause", async () => {
     const published = await publishedRejections();
-    expect(published.map((settlement) => (settlement as { code?: string }).code)).toEqual([
-      "EMBEDDED_REJECTED",
-      "EMBEDDED_REJECTED",
-    ]);
-  });
-
-  // `law:error-code-closed` requires that when several distinct conditions settle under one code
-  // the code is not widened and the failure carries a `cause` alongside it. The sibling above holds
-  // that both rejections arrive under `EMBEDDED_REJECTED`, so the one assertion here is whether the
-  // condition that produced each one survives to the application. The durable settlement vector
-  // carries `cause`; the public settlement union has no such member, so the two distinct refusals
-  // reach the app as the same value.
-  test.fails("law:error-code-closed — a rejection settling under a shared code carries its own cause", async () => {
-    const published = await publishedRejections();
-    expect(published.map((settlement) => (settlement as { cause?: unknown }).cause)).toEqual([
-      { message: "the draft is over the plan's word budget" },
-      { message: "the draft names a reviewer who has left" },
+    expect(
+      published.map((settlement) =>
+        settlement.outcome === "rejected"
+          ? { cause: settlement.cause, code: settlement.code }
+          : settlement.outcome,
+      ),
+    ).toEqual([
+      { cause: { message: "the draft is over the plan's word budget" }, code: "EMBEDDED_REJECTED" },
+      { cause: { message: "the draft names a reviewer who has left" }, code: "EMBEDDED_REJECTED" },
     ]);
   });
 

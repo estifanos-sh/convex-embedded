@@ -60,7 +60,7 @@ const rawTimeAllowedFiles = new Set([
 const oversizeAllowance = new Map([
   ["packages/embedded/src/runtime/runner.ts", 3629],
   ["packages/embedded/src/server/define.ts", 3179],
-  ["packages/embedded/src/runtime/client.ts", 2423],
+  ["packages/embedded/src/runtime/client.ts", 2352],
   ["packages/embedded/src/storage/binding.ts", 2255],
   ["packages/embedded/src/component/protocol.ts", 2223],
   ["packages/embedded/src/browser/runtime.ts", 1731],

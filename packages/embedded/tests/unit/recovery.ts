@@ -22,6 +22,7 @@ import {
   handleWorkerRemoteAuthResult,
   type WorkerState,
 } from "../../src/browser/runtime";
+import { withScriptedSocketServer } from "../testkit/socket";
 
 /** Controllable clock + interval registry driven by hand, matching the outbox test style. */
 class FakeTimer implements RecoveryTimer {
@@ -362,6 +363,14 @@ describe("StoreRecovery", () => {
 });
 
 describe("remote transport connect lifecycle", () => {
+  /**
+   * A socket stuck in CONNECTING, kept only so the same bodies also run without a listening server.
+   *
+   * @remarks
+   * law:fake-parity — every test in this suite runs against this stand-in *and* against a real
+   * `WebSocket` opened at the scripted loopback server, so the stand-in can never be the more
+   * permissive of the two.
+   */
   class FakeWebSocket {
     static readonly OPEN = 1;
     onclose: ((event: unknown) => void) | null = null;
@@ -372,48 +381,59 @@ describe("remote transport connect lifecycle", () => {
     close(): void {}
   }
 
-  test("close during a pending connect settles the connect promise", async () => {
+  async function overFakeSocket(exercise: (url: string) => Promise<void>): Promise<void> {
     const scope = globalThis as { WebSocket?: unknown };
     const original = scope.WebSocket;
     scope.WebSocket = FakeWebSocket;
     try {
-      const transport = createRemoteTransport(
-        30_000,
-        () => undefined,
-        () => undefined,
-        async () => ({ storageId: "" }),
-      );
-      const connecting = transport.connect({ url: "wss://example.convex.cloud" });
-      await transport.close();
-      await expect(connecting).rejects.toThrow(/closed during connect/);
-      await expect(transport.receive({ timeoutMs: 0 })).resolves.toMatchObject({
-        kind: "closed",
-      });
+      await exercise("wss://example.convex.cloud");
     } finally {
       scope.WebSocket = original;
     }
-  });
+  }
 
-  test("a superseding connect settles the previous pending connect", async () => {
-    const scope = globalThis as { WebSocket?: unknown };
-    const original = scope.WebSocket;
-    scope.WebSocket = FakeWebSocket;
-    try {
-      const transport = createRemoteTransport(
-        30_000,
-        () => undefined,
-        () => undefined,
-        async () => ({ storageId: "" }),
-      );
-      const first = transport.connect({ url: "wss://example.convex.cloud" });
-      const second = transport.connect({ url: "wss://example.convex.cloud" });
-      await expect(first).rejects.toThrow(/superseded/);
-      second.catch(() => undefined);
-      await transport.close();
-      await expect(second).rejects.toThrow(/closed during connect/);
-    } finally {
-      scope.WebSocket = original;
-    }
+  async function overRealSocket(exercise: (url: string) => Promise<void>): Promise<void> {
+    await withScriptedSocketServer(async (server) => {
+      await exercise(server.url);
+    });
+  }
+
+  function connectTransport() {
+    return createRemoteTransport(
+      30_000,
+      () => undefined,
+      () => undefined,
+      async () => ({ storageId: "" }),
+    );
+  }
+
+  describe.each([
+    { name: "a stand-in socket", over: overFakeSocket },
+    { name: "a real socket", over: overRealSocket },
+  ])("over $name", ({ over }) => {
+    test("close during a pending connect settles the connect promise", async () => {
+      await over(async (url) => {
+        const transport = connectTransport();
+        const connecting = transport.connect({ url });
+        await transport.close();
+        await expect(connecting).rejects.toThrow(/closed during connect/);
+        await expect(transport.receive({ timeoutMs: 0 })).resolves.toMatchObject({
+          kind: "closed",
+        });
+      });
+    });
+
+    test("a superseding connect settles the previous pending connect", async () => {
+      await over(async (url) => {
+        const transport = connectTransport();
+        const first = transport.connect({ url });
+        const second = transport.connect({ url });
+        await expect(first).rejects.toThrow(/superseded/);
+        second.catch(() => undefined);
+        await transport.close();
+        await expect(second).rejects.toThrow(/closed during connect/);
+      });
+    });
   });
 });
 
