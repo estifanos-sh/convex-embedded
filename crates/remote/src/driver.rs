@@ -2746,7 +2746,6 @@ where
         subscription: &str,
         descriptor: &RemoteSubscription,
     ) -> RemoteResult<(pull::PullPage, Vec<PreparedCrdt>, FunctionResult)> {
-        let accepted_crdt = self.accepted_crdt(subscription)?;
         let mut stale_restarts = 0usize;
         'manifest: loop {
             let FunctionResult::Value(value) = result.clone() else {
@@ -2755,33 +2754,28 @@ where
             let page = pull::decode(value)?;
             let mut prepared_crdt = Vec::with_capacity(page.crdt.len());
             for crdt in &page.crdt {
-                if accepted_crdt.contains(crdt) {
-                    prepared_crdt.push(PreparedCrdt { change: None });
-                } else {
-                    match self.prepare_crdt(descriptor, crdt).await {
-                        Ok(prepared) => prepared_crdt.push(prepared),
-                        Err(RemoteError::StaleCheckpoint) => {
-                            stale_restarts += 1;
-                            if stale_restarts > 4 {
-                                return Err(RemoteError::Protocol(
-                                    "checkpoint manifest kept changing during bounded restart"
-                                        .to_owned(),
-                                ));
-                            }
-                            let refreshed = self
-                                .refresh_stale_pull_result(subscription, descriptor, &result)
-                                .await?;
-                            if refreshed == result {
-                                return Err(RemoteError::Protocol(
-                                    "live pull returned the same stale checkpoint manifest"
-                                        .to_owned(),
-                                ));
-                            }
-                            result = refreshed;
-                            continue 'manifest;
+                match self.prepare_crdt(descriptor, crdt).await {
+                    Ok(prepared) => prepared_crdt.push(prepared),
+                    Err(RemoteError::StaleCheckpoint) => {
+                        stale_restarts += 1;
+                        if stale_restarts > 4 {
+                            return Err(RemoteError::Protocol(
+                                "checkpoint manifest kept changing during bounded restart"
+                                    .to_owned(),
+                            ));
                         }
-                        Err(error) => return Err(error),
+                        let refreshed = self
+                            .refresh_stale_pull_result(subscription, descriptor, &result)
+                            .await?;
+                        if refreshed == result {
+                            return Err(RemoteError::Protocol(
+                                "live pull returned the same stale checkpoint manifest".to_owned(),
+                            ));
+                        }
+                        result = refreshed;
+                        continue 'manifest;
                     }
+                    Err(error) => return Err(error),
                 }
             }
             let latest = self
@@ -2819,21 +2813,6 @@ where
             &descriptor.pull_args,
         )?;
         self.query(protocol::pull_function()?, args).await
-    }
-
-    fn accepted_crdt(&self, subscription: &str) -> RemoteResult<Vec<pull::PullCrdt>> {
-        let Some(result) = self
-            .pull_subscriptions
-            .iter()
-            .find(|active| active.key == subscription)
-            .and_then(|active| active.last_result.as_ref())
-        else {
-            return Ok(Vec::new());
-        };
-        let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(protocol::EMBEDDED_PULL, result));
-        };
-        Ok(pull::decode(value.clone())?.crdt)
     }
 
     fn prepare_remote_write(
@@ -3212,6 +3191,17 @@ where
                     })
             })
         });
+        // Acceptance must never be derived from `last_result`: Convex delivers subscription
+        // *transitions*, so a fresh driver holds none and would re-pull the causal history of every
+        // already converged field. The manifest read above is the durable statement the law wants,
+        // and it settles convergence before any round trip.
+        if install_checkpoint.is_none()
+            && local.as_ref().is_some_and(|local| {
+                local.epoch == crdt.epoch && local.accepted_cursor == crdt.latest_cursor
+            })
+        {
+            return Ok(PreparedCrdt { change: None });
+        }
         let start = if install_checkpoint.is_some()
             || local
                 .as_ref()
@@ -7915,6 +7905,148 @@ mod tests {
             pull_queries_issued(&trace),
             attempted,
             "a held manifest puts no further pull query on the wire",
+        );
+    }
+
+    /// A live manifest naming the exact epoch and cursor the store has already accepted.
+    fn documents_converged_result(server_id: &str, cursor: &str) -> Value {
+        Value::try_from(serde_json::json!({
+                "members": [{ "table": "documents", "rowId": server_id }],
+                "changes": [],
+                "crdt": [{
+                    "table": "documents",
+                    "rowId": server_id,
+                    "field": "body",
+                    "kind": "text",
+                    "epoch": 0,
+                    "latestCursor": cursor,
+                }],
+        }))
+        .unwrap()
+    }
+
+    /// A store holding `srv1` with its `body` field accepted through `cursor-1` at epoch 0 — the
+    /// warm, fully converged shape a reload opens onto.
+    fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
+        let store = documents_crdt_store(name);
+        store
+            .remote_page_write(&documents_page_write("srv1"))
+            .unwrap();
+        let mint = documents_crdt_store(&format!("{name}-mint"));
+        let payload = mint
+            .crdt_field_intent_write(
+                "documents",
+                "seed",
+                "body",
+                storage::CrdtFieldKind::Text,
+                &storage::CrdtOperation::TextSplice {
+                    index: 0,
+                    delete: 0,
+                    insert: "hi".to_owned(),
+                },
+                1,
+            )
+            .unwrap();
+        store
+            .remote_page_write(&documents_crdt_effect_pull(
+                "srv1",
+                vec![remote_effect("remote:initial", "cursor-1", payload)],
+            ))
+            .unwrap();
+        store
+    }
+
+    /// `law:pull-acceptance` for the CRDT lane. A fresh driver has no `last_result` — the reload
+    /// shape — so acceptance derived from the last wire message is empty there and every already
+    /// converged field re-pulled its causal history to rediscover what the local manifest already
+    /// said. On a warm store that is the whole reconnect cost: one serial hosted round trip per
+    /// field, none of which can change anything. The local manifest read must settle it instead.
+    #[tokio::test]
+    async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
+        let store = converged_documents_store("remote-converged-crdt-fresh-driver.db");
+        let local_id = store.id_local_read("documents", "srv1").unwrap().unwrap();
+        let manifest = store
+            .crdt_manifest_read("documents", &local_id, "body")
+            .unwrap()
+            .expect("the seeded field has a durable manifest");
+        assert_eq!(manifest.epoch, 0);
+        assert_eq!(manifest.accepted_cursor, Some("cursor-1".to_owned()));
+
+        // A query with no queued result loops to `wait_for_query_result_with_tick`'s deadline, so a
+        // regression here would show up as a 30s hang rather than as this test's count assertion.
+        // Every follow-up the driver could ask for is queued to keep the failure an assertion.
+        let empty_causal_page = Value::try_from(serde_json::json!({
+            "effects": [],
+            "continueCursor": null,
+            "isDone": true,
+        }))
+        .unwrap();
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            query_results: VecDeque::from([
+                empty_causal_page.clone(),
+                empty_causal_page.clone(),
+                empty_causal_page.clone(),
+                empty_causal_page,
+            ]),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let descriptor = RemoteSubscription {
+            pull_fn: "documents:read".to_owned(),
+            pull_args: serde_json::json!({}),
+            result_cache_key: None,
+            cursor: None,
+        };
+        let key = super::remote_subscription_key(&descriptor).unwrap();
+        let subscriber_id = driver.base.subscribe(
+            crate::protocol::pull_function().unwrap().into_udf_path(),
+            crate::pull::args(
+                &driver.config.runtime,
+                &descriptor.pull_fn,
+                &descriptor.pull_args,
+            )
+            .unwrap(),
+        );
+        driver.scope.subscriptions.push(descriptor.clone());
+        driver.pull_subscriptions.push(PullSubscription {
+            last_result: None,
+            last_failed_result: None,
+            key: key.clone(),
+            subscriber_id,
+            cursor: None,
+        });
+
+        let tick = driver
+            .enqueue_pull_result(
+                FunctionResult::Value(documents_converged_result("srv1", "cursor-1")),
+                &key,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(tick.pull_diagnostics, 0);
+        assert_eq!(
+            pull_queries_issued(&trace),
+            0,
+            "a field the durable manifest already accepted costs no hosted round trip",
+        );
+        let staged = driver
+            .remote_write_pending
+            .get(&key)
+            .expect("the converged page still stages its membership");
+        assert_eq!(
+            staged.crdt_changes, 0,
+            "a converged field stages no CRDT change",
         );
     }
 
