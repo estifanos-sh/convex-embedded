@@ -257,6 +257,14 @@ export const laws: readonly Law[] = [
     ],
   },
   {
+    id: "setup-device-only",
+    class: "prod",
+    checks: [
+      "law:setup-device-only — a setup action cannot write a replicated row",
+      "cannot call replicated function",
+    ],
+  },
+  {
     id: "dropped-field-dormant",
     class: "unchecked",
     checks: [],

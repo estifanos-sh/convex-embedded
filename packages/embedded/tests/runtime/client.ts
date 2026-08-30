@@ -115,8 +115,25 @@ const setup = device.internalAction({
     return null;
   },
 });
+const replicatedFromSetup = device.internalAction({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    await ctx.runMutation(
+      makeFunctionReference("messages:send") as never,
+      {
+        body: "seeded",
+        channel: "general",
+      } as never,
+    );
+    return null;
+  },
+});
+const replicatedSetupModule = { readCompact: prefs.readCompact, setup: replicatedFromSetup };
+
 const setupModule = { ensureCompact, readCompact: prefs.readCompact, setup };
 stampLocal("local/setup", "setup-graph-v1", setupModule);
+stampLocal("local/setup", "setup-graph-replicated", replicatedSetupModule);
 
 const currentSetup = device.internalAction({
   args: {},
@@ -588,6 +605,32 @@ describe("v5 embedded client", () => {
       await reopened.close();
     } finally {
       await original.close();
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("law:setup-device-only — a setup action cannot write a replicated row", async () => {
+    const path = join(
+      tmpdir(),
+      `convex-embedded-v5-setup-placement-${crypto.randomUUID()}.sqlite3`,
+    );
+    const client = createConvexEmbeddedClientForTest(
+      {
+        schema,
+        modules: { messages: modules },
+        local: { setup: async () => replicatedSetupModule },
+        path,
+      },
+      nativeModule(),
+    );
+    try {
+      // A replicated row written here would carry no origin surviving `finalizePrepare`, so the
+      // migration that created it would drop it; the refusal is what keeps that unreachable.
+      await expect(client.open(replicatedFromSetup)).rejects.toThrow(
+        "Embedded local functions cannot call replicated function",
+      );
+    } finally {
+      await client.close();
       rmSync(path, { force: true });
     }
   });
