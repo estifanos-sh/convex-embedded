@@ -61,19 +61,27 @@ export function startEmbeddedDevtoolsSink(
     if (stopped || unavailable || queue.length === 0) return;
     const batch = queue;
     queue = [];
-    void fetch(endpoint, {
-      body: JSON.stringify({ events: batch, session }),
-      headers: { "content-type": "application/json" },
-      keepalive: true,
-      method: "POST",
-    }).then(
-      (response) => {
-        if (!response.ok) unavailable = true;
-      },
-      () => {
-        unavailable = true;
-      },
-    );
+    // Serializing and dispatching both raise synchronously, and neither is reachable by the
+    // rejection handler below: a row holding an ordinary `v.int64()` throws out of
+    // `JSON.stringify` on every batch, and a diagnostic stream that reports a fault by raising
+    // one into the application has stopped being a diagnostic.
+    try {
+      void fetch(endpoint, {
+        body: JSON.stringify({ events: batch, session }),
+        headers: { "content-type": "application/json" },
+        keepalive: true,
+        method: "POST",
+      }).then(
+        (response) => {
+          if (!response.ok) unavailable = true;
+        },
+        () => {
+          unavailable = true;
+        },
+      );
+    } catch {
+      unavailable = true;
+    }
   };
 
   const unsubscribe = readDevtoolsBridge(client).subscribe((event: DiagnosticEvent) => {
