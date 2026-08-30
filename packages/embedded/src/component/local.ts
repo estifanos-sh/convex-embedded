@@ -19,7 +19,6 @@ export const embeddedComponentModules: ModuleMap = {
   },
   rev: async () => {
     const {
-      checkpointWrite,
       create,
       createLocal,
       createReplay,
@@ -32,7 +31,6 @@ export const embeddedComponentModules: ModuleMap = {
       restore,
     } = await import("./rev");
     return {
-      checkpointWrite,
       create,
       createLocal,
       createReplay,

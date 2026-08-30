@@ -494,7 +494,8 @@ Every lane is one of three tiers, and the tier decides what a green result is al
   `retry`: a liveness flake retried into green is a masked data-loss bug, which is the exact class
   these lanes exist to catch. <!-- law:durability-lanes -->
 - **Quarantined lanes** are runnable and red — kept red on purpose rather than deleted, because the
-  failures are findings. `remote` is quarantined today (see below). A quarantined lane is not in
+  failures are findings. `remote` is quarantined today; `metal` is quarantined today as well. Each
+  carries its own entry below. A quarantined lane is not in
   `ready` or CI, and it stays quarantined only while an entry here names what is wrong with it. <!-- law:quarantined-lanes -->
 
 A lane that can silently execute fewer tests than it holds proves nothing, so the counts live in
@@ -521,6 +522,33 @@ the user's data. Satisfying it means genuinely deploying `packages/embedded/test
 The lane is quarantined because it has drifted from the product while it was unrunnable: 25 of its
 36 failures are one root cause, a hosted `documents:write` that the server now refuses because
 `documents.body` became a collaborative field, so the tests cannot seed a row. <!-- law:remote-quarantine -->
+
+### The `metal` lane
+
+`packages/embedded/tests/metal/` drives five real browser devices against the workspace deployment
+— the same `VITE_CONVEX_URL` the demo reads, not the `remote` lane's isolated fixture. Its one
+correctness test covers what no gate lane covers: a late-joining device importing the history it
+missed, two devices editing offline and converging on reconnect, and a `rev.create` snapshot
+restored across devices. `demo` reaches the same deployment but drives two clients and no
+revisions. The lane's other two files are the `bench:metal:*` benchmarks, which `scripts/bench.ts`
+drives through `--project metal` and which skip unless their environment opts in.
+
+The lane is quarantined because it drifted from the product while nothing ran it, and it now fails
+on its first call: `vp run test:metal` reports `unknown embedded function: documents:read` after
+2.9s. `tests/metal/convex/` re-exports the root modules with `export * from`, and
+`readCanonicalRegistrations` reads each module's own text for a `<placement>.<builder>`
+registration, so it finds none and writes `embeddedManifest = {}` without complaint —
+`tests/metal/convex/embedded.generated.ts` carries an empty manifest where the browser lane's
+carries a populated one. That is the same `export *` the bundler refuses for a device-only module,
+accepted in silence for a function module.
+
+Four further drifts sit behind that first failure, none of them yet observed running: `rev` is not
+re-exported into the metal directory at all, so `rev:create` and `rev:restore` name nothing;
+`documents:revision`, which the snapshot preview calls, exists nowhere; `documents:write` with
+`{ id, title }`, which every title edit in the harness sends, is now refused because an existing
+title changes through splices; and `splices` now edits `title` rather than `body`, while
+`documents:read` returns a summary carrying no `body` for the harness's `MetalDocument.body` to
+read. <!-- law:metal-quarantine -->
 
 ## Fakes
 

@@ -584,10 +584,7 @@ export class EmbeddedClient {
           this.setLocalConnection({ persistence: this.persistence, status: "ready" });
         },
         (error) => {
-          this.setLocalConnection({
-            error: toConnectionError(error, "EMBEDDED_RUNTIME"),
-            status: "failed",
-          });
+          this.failLocalStart(error);
         },
       );
       void this.state.catch(() => undefined);
@@ -663,13 +660,7 @@ export class EmbeddedClient {
         this.setLocalConnection({ persistence: this.persistence, status: "ready" });
       },
       (error) => {
-        this.setLocalConnection({
-          error: toConnectionError(error, "EMBEDDED_RUNTIME"),
-          status: "failed",
-        });
-        this.blockReplication(
-          toConnectionError(error, "EMBEDDED_RUNTIME", "Embedded runtime failed to start"),
-        );
+        this.failLocalStart(error);
       },
     );
     void this.state.catch(() => undefined);
@@ -1527,6 +1518,15 @@ export class EmbeddedClient {
     if (this.closed && next.status !== "closed") return;
     this.replicationConnection = next;
     this.connection.write(connectionState(this.localConnection, this.replicationConnection));
+  }
+
+  /** A runtime that never opened fails the local lifecycle and blocks a configured remote. */
+  private failLocalStart(cause: unknown): void {
+    const error = toConnectionError(cause, "EMBEDDED_RUNTIME");
+    this.setLocalConnection({ error, status: "failed" });
+    this.blockReplication(
+      toConnectionError(cause, "EMBEDDED_RUNTIME", "Embedded runtime failed to start"),
+    );
   }
 
   /**

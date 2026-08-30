@@ -16,7 +16,7 @@ import {
   createNativeRuntimeBenchHarness,
   type RuntimeBenchHarness,
   runtimeBenchRevs,
-} from "./harness";
+} from "./harness/fixture";
 import { nodeBenchOptions, type NodeBenchOptions } from "./harness/node";
 import {
   trialAggregate,

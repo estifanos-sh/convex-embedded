@@ -28,6 +28,7 @@ import type {
   CrdtEffectPage,
   CrdtEffectPageRead,
   CrdtManifest,
+  CrdtSurface,
   DirtyHeadDebug,
   DocPage,
   DocSurface,
@@ -39,6 +40,7 @@ import type {
   KeyPage,
   KeySurface,
   LedgerSurface,
+  LocalSurface,
   MutationCall,
   MutationRecord,
   MutationSurface,
@@ -860,131 +862,10 @@ export class StoreAdapter implements StorageBackend {
       const doc = text ? parseDoc(text) : undefined;
       return this.readCache.writeDoc(key, doc);
     },
-    device: {
-      read: async (table, id) => {
-        if (!this.inner.localFieldsRead) return {};
-        const fields = JSON.parse(await this.inner.localFieldsRead(table, id)) as Record<
-          string,
-          unknown
-        >;
-        reviveDoc(fields);
-        assertNoPendingCommitTs(fields, "persisted device fields");
-        return fields;
-      },
-    },
     version: {
       read: async (table, id) => {
         const seq = await this.inner.docVersionRead(table, id);
         return seq === null || seq === undefined ? undefined : Number(seq);
-      },
-    },
-    crdt: {
-      manifest: {
-        read: async (table, rowId, field): Promise<CrdtManifest | undefined> => {
-          const manifest = await this.inner.crdtManifestRead({ table, rowId, field });
-          if (manifest === null || manifest === undefined) return undefined;
-          const checkpoint =
-            manifest.checkpoint ??
-            (manifest.checkpointHash === undefined
-              ? null
-              : {
-                  hash: manifest.checkpointHash,
-                  throughCursor: manifest.checkpointThroughCursor ?? null,
-                });
-          return {
-            table: manifest.table,
-            rowId: manifest.rowId,
-            field: manifest.field,
-            kind: manifest.kind,
-            epoch: safeInteger(manifest.epoch, "CRDT manifest epoch"),
-            version: safeInteger(manifest.version, "CRDT manifest version"),
-            frontier: manifest.frontier,
-            acceptedFrontier: manifest.acceptedFrontier,
-            ...(manifest.acceptedCursor === null
-              ? {}
-              : { acceptedCursor: manifest.acceptedCursor }),
-            ...(checkpoint === null
-              ? {}
-              : {
-                  checkpoint: {
-                    hash: checkpoint.hash,
-                    ...(checkpoint.throughCursor === null
-                      ? {}
-                      : { throughCursor: checkpoint.throughCursor }),
-                  },
-                }),
-          };
-        },
-      },
-      checkpoint: {
-        read: async (table, rowId, field, epoch): Promise<CrdtCheckpoint | undefined> => {
-          const checkpoint = await this.inner.crdtCheckpointRead({ table, rowId, field, epoch });
-          if (checkpoint === null || checkpoint === undefined) return undefined;
-          return {
-            table: checkpoint.table,
-            rowId: checkpoint.rowId,
-            field: checkpoint.field,
-            kind: checkpoint.kind,
-            epoch: safeInteger(checkpoint.epoch, "CRDT checkpoint epoch"),
-            hash: checkpoint.hash,
-            ...(checkpoint.throughCursor === null
-              ? {}
-              : { throughCursor: checkpoint.throughCursor }),
-            createdTime: safeInteger(checkpoint.createdTime, "CRDT checkpoint created time"),
-            bytes: checkpoint.bytes,
-          };
-        },
-      },
-      effect: {
-        read: async (table, rowId, field, effectId): Promise<CrdtEffect | undefined> => {
-          const effect = await this.inner.crdtEffectRead({ table, rowId, field, effectId });
-          return effect === null || effect === undefined
-            ? undefined
-            : fromBindingCrdtEffect(effect);
-        },
-        page: {
-          read: async (request: CrdtEffectPageRead): Promise<CrdtEffectPage> => {
-            const page = await this.inner.crdtEffectPageRead({
-              ...request,
-              cursor: request.cursor,
-            });
-            return {
-              entries: page.entries.map(fromBindingCrdtEffect),
-              ...(page.cursor === null
-                ? {}
-                : {
-                    cursor: {
-                      createdTime: safeInteger(page.cursor.createdTime, "CRDT effect cursor time"),
-                      effectId: page.cursor.effectId,
-                      cursor: page.cursor.cursor,
-                    },
-                  }),
-              isDone: page.isDone,
-            };
-          },
-        },
-      },
-      materialize: {
-        read: async (table, rowId, ops) =>
-          (await this.inner.crdtMaterializeRead(table, rowId, ops?.map(toBindingCrdtOp))).map(
-            (value) => ({
-              field: value.field,
-              kind: value.kind,
-              bytes: new Uint8Array(value.bytes).buffer,
-              hash: value.hash,
-            }),
-          ),
-      },
-      value: {
-        read: async (table, rowId, field, ops) => {
-          const json = await this.inner.crdtValueRead(
-            table,
-            rowId,
-            field,
-            ops?.map(toBindingCrdtOp),
-          );
-          return json === null || json === undefined ? undefined : (JSON.parse(json) as unknown);
-        },
       },
     },
     page: {
@@ -1022,6 +903,120 @@ export class StoreAdapter implements StorageBackend {
       read: async (table, id) => {
         const text = await this.inner.docBaseRead?.(table, id);
         return text ? parseDoc(text) : undefined;
+      },
+    },
+  };
+
+  readonly crdt: CrdtSurface = {
+    manifest: {
+      read: async (table, rowId, field): Promise<CrdtManifest | undefined> => {
+        const manifest = await this.inner.crdtManifestRead({ table, rowId, field });
+        if (manifest === null || manifest === undefined) return undefined;
+        const checkpoint =
+          manifest.checkpoint ??
+          (manifest.checkpointHash === undefined
+            ? null
+            : {
+                hash: manifest.checkpointHash,
+                throughCursor: manifest.checkpointThroughCursor ?? null,
+              });
+        return {
+          table: manifest.table,
+          rowId: manifest.rowId,
+          field: manifest.field,
+          kind: manifest.kind,
+          epoch: safeInteger(manifest.epoch, "CRDT manifest epoch"),
+          version: safeInteger(manifest.version, "CRDT manifest version"),
+          frontier: manifest.frontier,
+          acceptedFrontier: manifest.acceptedFrontier,
+          ...(manifest.acceptedCursor === null ? {} : { acceptedCursor: manifest.acceptedCursor }),
+          ...(checkpoint === null
+            ? {}
+            : {
+                checkpoint: {
+                  hash: checkpoint.hash,
+                  ...(checkpoint.throughCursor === null
+                    ? {}
+                    : { throughCursor: checkpoint.throughCursor }),
+                },
+              }),
+        };
+      },
+    },
+    checkpoint: {
+      read: async (table, rowId, field, epoch): Promise<CrdtCheckpoint | undefined> => {
+        const checkpoint = await this.inner.crdtCheckpointRead({ table, rowId, field, epoch });
+        if (checkpoint === null || checkpoint === undefined) return undefined;
+        return {
+          table: checkpoint.table,
+          rowId: checkpoint.rowId,
+          field: checkpoint.field,
+          kind: checkpoint.kind,
+          epoch: safeInteger(checkpoint.epoch, "CRDT checkpoint epoch"),
+          hash: checkpoint.hash,
+          ...(checkpoint.throughCursor === null ? {} : { throughCursor: checkpoint.throughCursor }),
+          createdTime: safeInteger(checkpoint.createdTime, "CRDT checkpoint created time"),
+          bytes: checkpoint.bytes,
+        };
+      },
+    },
+    effect: {
+      read: async (table, rowId, field, effectId): Promise<CrdtEffect | undefined> => {
+        const effect = await this.inner.crdtEffectRead({ table, rowId, field, effectId });
+        return effect === null || effect === undefined ? undefined : fromBindingCrdtEffect(effect);
+      },
+      page: {
+        read: async (request: CrdtEffectPageRead): Promise<CrdtEffectPage> => {
+          const page = await this.inner.crdtEffectPageRead({
+            ...request,
+            cursor: request.cursor,
+          });
+          return {
+            entries: page.entries.map(fromBindingCrdtEffect),
+            ...(page.cursor === null
+              ? {}
+              : {
+                  cursor: {
+                    createdTime: safeInteger(page.cursor.createdTime, "CRDT effect cursor time"),
+                    effectId: page.cursor.effectId,
+                    cursor: page.cursor.cursor,
+                  },
+                }),
+            isDone: page.isDone,
+          };
+        },
+      },
+    },
+    materialize: {
+      read: async (table, rowId, ops) =>
+        (await this.inner.crdtMaterializeRead(table, rowId, ops?.map(toBindingCrdtOp))).map(
+          (value) => ({
+            field: value.field,
+            kind: value.kind,
+            bytes: new Uint8Array(value.bytes).buffer,
+            hash: value.hash,
+          }),
+        ),
+    },
+    value: {
+      read: async (table, rowId, field, ops) => {
+        const json = await this.inner.crdtValueRead(table, rowId, field, ops?.map(toBindingCrdtOp));
+        return json === null || json === undefined ? undefined : (JSON.parse(json) as unknown);
+      },
+    },
+  };
+
+  readonly local: LocalSurface = {
+    fields: {
+      read: async (table, id) => {
+        if (!this.inner.localFieldsRead) return {};
+        const fields = JSON.parse(await this.inner.localFieldsRead(table, id)) as Record<
+          string,
+          unknown
+        >;
+        reviveDoc(fields);
+        assertNoPendingCommitTs(fields, "persisted device fields");
+        return fields;
       },
     },
   };

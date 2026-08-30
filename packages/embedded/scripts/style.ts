@@ -58,10 +58,10 @@ const rawTimeAllowedFiles = new Set([
  * the threshold at all.
  */
 const oversizeAllowance = new Map([
-  ["packages/embedded/src/runtime/runner.ts", 3629],
-  ["packages/embedded/src/server/define.ts", 3179],
+  ["packages/embedded/src/runtime/runner.ts", 3625],
+  ["packages/embedded/src/server/define.ts", 3173],
   ["packages/embedded/src/runtime/client.ts", 2352],
-  ["packages/embedded/src/storage/binding.ts", 2255],
+  ["packages/embedded/src/storage/binding.ts", 2250],
   ["packages/embedded/src/component/protocol.ts", 2223],
   ["packages/embedded/src/browser/runtime.ts", 1731],
 ]);
@@ -325,6 +325,7 @@ function auditNoIndex(): void {
  * Anywhere else the pair is ambiguous rather than meaningful.
  */
 function auditFacePair(): void {
+  const srcRoot = resolve(packageDir, "src");
   const walkDirectories = (dir: string): void => {
     const entries = readdirSync(dir, { withFileTypes: true });
     const files = new Set(
@@ -336,7 +337,7 @@ function auditFacePair(): void {
       if (!entry.isDirectory()) continue;
       const child = resolve(dir, entry.name);
       const rel = relative(repoDir, child);
-      const atRoot = dir === resolve(packageDir, "src");
+      const atRoot = dir === srcRoot;
       const inComponent = rel.startsWith("packages/embedded/src/component/");
       if (files.has(entry.name) && !atRoot && !inComponent) {
         violations.push({
@@ -347,7 +348,8 @@ function auditFacePair(): void {
       if (!isGeneratedPath(rel)) walkDirectories(child);
     }
   };
-  walkDirectories(resolve(packageDir, "src"));
+  walkDirectories(srcRoot);
+  walkDirectories(resolve(packageDir, "tests"));
 }
 
 function auditVersionedNames(): void {

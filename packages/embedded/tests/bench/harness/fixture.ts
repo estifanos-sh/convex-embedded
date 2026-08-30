@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { compareValues, v } from "convex/values";
-import { localIdForIndex } from "../testkit/id";
+import { localIdForIndex } from "../../testkit/id";
 import type { Value } from "convex/values";
 import { type DataModelFromSchemaDefinition } from "convex/server";
 
@@ -13,7 +13,7 @@ import type {
   BindingWriteBatch,
   StoreBinding,
   ReadCacheStats,
-} from "../../src/storage/binding";
+} from "../../../src/storage/binding";
 import type {
   CommitOptions,
   CommitResult,
@@ -29,19 +29,19 @@ import type {
   StoredDoc,
   DocWrite,
   WriteBatch,
-} from "../../src/storage/types";
-import { loadNativeModule, type NativeModule } from "../../src/node/artifact";
-import { NativeStore } from "../../src/node/native";
-import { encode } from "../../src/runtime/codec";
-import { defineFunctions } from "../../src/runtime/functions";
-import { getTimerTime } from "../../src/lib/time";
-import { createRunner, type Runner } from "../../src/runtime/runner";
+} from "../../../src/storage/types";
+import { loadNativeModule, type NativeModule } from "../../../src/node/artifact";
+import { NativeStore } from "../../../src/node/native";
+import { encode } from "../../../src/runtime/codec";
+import { defineFunctions } from "../../../src/runtime/functions";
+import { getTimerTime } from "../../../src/lib/time";
+import { createRunner, type Runner } from "../../../src/runtime/runner";
 import {
   defineEmbeddedSchema,
   replicatedTable,
   toRuntimeStoreSchema,
   toStoreSchema,
-} from "../../src/schema/define";
+} from "../../../src/schema/define";
 
 export const benchSchema = defineEmbeddedSchema({
   messages: replicatedTable({
@@ -343,16 +343,6 @@ export class BenchStorage implements RuntimeStorage {
       read: (_table: string, _id: string): Promise<number | undefined> =>
         Promise.resolve(undefined),
     },
-    crdt: {
-      manifest: { read: () => Promise.resolve(undefined) },
-      checkpoint: { read: () => Promise.resolve(undefined) },
-      effect: {
-        read: () => Promise.resolve(undefined),
-        page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
-      },
-      materialize: { read: () => Promise.resolve([]) },
-      value: { read: () => Promise.resolve(undefined) },
-    },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> => {
         const page = this.page(spec);
@@ -363,6 +353,17 @@ export class BenchStorage implements RuntimeStorage {
       read: (spec: CountSpec): Promise<number | null> =>
         Promise.resolve(this.matchingRows({ ...spec, order: "asc" }).length),
     },
+  };
+
+  readonly crdt = {
+    manifest: { read: () => Promise.resolve(undefined) },
+    checkpoint: { read: () => Promise.resolve(undefined) },
+    effect: {
+      read: () => Promise.resolve(undefined),
+      page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
+    },
+    materialize: { read: () => Promise.resolve([]) },
+    value: { read: () => Promise.resolve(undefined) },
   };
 
   readonly key = {

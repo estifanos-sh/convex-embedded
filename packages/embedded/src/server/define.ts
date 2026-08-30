@@ -762,7 +762,6 @@ type RevisionExpectation = {
 class RevisionCapture {
   private readonly expectations: RevisionExpectation[] = [];
   private readonly createReplay: Parameters<RevisionRunMutation>[0];
-  private readonly checkpointWrite: Parameters<RevisionRunMutation>[0];
   private readonly checkpoints = new Map<number, RevisionCheckpoint>();
   private nextCheckpointOrdinal = 0;
   private nextOrdinal = 0;
@@ -790,9 +789,6 @@ class RevisionCapture {
     this.createReplay = (
       component.rev as unknown as Record<string, Parameters<RevisionRunMutation>[0]>
     ).createReplay;
-    this.checkpointWrite = (
-      component.rev as unknown as Record<string, Parameters<RevisionRunMutation>[0]>
-    ).checkpointWrite;
     this.retain = (
       component.rev as unknown as Record<string, Parameters<RevisionRunMutation>[0]>
     ).retain;
@@ -830,7 +826,7 @@ class RevisionCapture {
           }
         : undefined;
       this.nextOrdinal += 1;
-      const captureId = await this.stage("create", requested);
+      const captureId = this.captured("create", requested);
       const result = await this.invoked(replay ? this.createReplay : ref, {
         ...revisionArgs(args, requested),
         ...(replay ? { replay } : {}),
@@ -840,7 +836,7 @@ class RevisionCapture {
     }
     if (operation === "retain") {
       const requested = this.project(revisionExpectation(args));
-      const captureId = await this.stage("retain", requested);
+      const captureId = this.captured("retain", requested);
       return this.projectResult(
         await this.invoked(ref, {
           ...revisionArgs(args, requested),
@@ -864,7 +860,7 @@ class RevisionCapture {
     if (selected === null) throw new Error("Revision not found.");
     const target = revisionExpectation(selected as Record<string, unknown>);
     if (!sameRevisionValue(displaced, target)) {
-      const captureId = await this.stage("retain", displaced);
+      const captureId = this.captured("retain", displaced);
       await this.invoked(this.retain, {
         ...displaced,
         origin: "displaced",
@@ -931,10 +927,15 @@ class RevisionCapture {
       : this.project({ table, rowId, deleted: false, value: withoutSystemFields(current) });
   }
 
-  private async stage(
+  /**
+   * The capture `protocol.replayWrite` already staged for this checkpoint, once the envelope's
+   * record of it agrees with the call the mutation actually made. The bytes are the component's
+   * from the moment the push landed, so naming the capture is the whole of the driver's part.
+   */
+  private captured(
     operation: RevisionCheckpoint["operation"],
     revision: RevisionExpectation,
-  ): Promise<string | undefined> {
+  ): string | undefined {
     if (!this.replay) return undefined;
     const ordinal = this.nextCheckpointOrdinal;
     this.nextCheckpointOrdinal += 1;
@@ -963,14 +964,7 @@ class RevisionCapture {
       }
       fields.add(snapshot.field);
     }
-    const captureId = `${this.replay.replayId}:${ordinal}`;
-    await this.invoked(this.checkpointWrite, {
-      captureId,
-      table: revision.table,
-      rowId: revision.rowId,
-      snapshots: checkpoint.snapshots,
-    });
-    return captureId;
+    return `${this.replay.replayId}:${ordinal}`;
   }
 }
 

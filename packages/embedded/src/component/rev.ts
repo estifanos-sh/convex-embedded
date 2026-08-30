@@ -132,46 +132,6 @@ export const retainLocal = internalMutation({
   handler: (ctx, args) => insert(ctx, args),
 });
 
-export const checkpointWrite = mutation({
-  args: {
-    captureId: v.string(),
-    table: v.string(),
-    rowId: v.string(),
-    snapshots: v.array(snapshot),
-  },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    for (const value of args.snapshots) {
-      await assertSnapshot(value);
-      const blobId = await inlineBlob(ctx, value.bytes, value.hash);
-      const prior = await ctx.db
-        .query("revisionStaging")
-        .withIndex("by_captureid", (q) => q.eq("captureId", args.captureId))
-        .take(MAX_CRDT_FIELDS + 1);
-      const duplicate = prior.find((entry) => entry.field === value.field);
-      if (
-        duplicate &&
-        (duplicate.table !== args.table ||
-          duplicate.rowId !== args.rowId ||
-          duplicate.kind !== value.kind ||
-          duplicate.blobId !== blobId)
-      )
-        throw new Error("Revision capture field changed.");
-      if (!duplicate)
-        await ctx.db.insert("revisionStaging", {
-          captureId: args.captureId,
-          table: args.table,
-          rowId: args.rowId,
-          field: value.field,
-          kind: value.kind,
-          blobId,
-          createdAt: readTime(),
-        });
-    }
-    return null;
-  },
-});
-
 export const restoreRead = internalQuery({
   args: { table: v.string(), rowId: v.string(), revId: v.string() },
   returns: v.array(snapshot),

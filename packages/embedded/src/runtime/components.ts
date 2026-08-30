@@ -41,39 +41,42 @@ export function namespaceStore(
       version: {
         read: (table, id) => store.doc.version.read(physicalTable(instancePath, table), id),
       },
-      crdt: {
-        manifest: {
-          read: (table, rowId, field) =>
-            store.doc.crdt.manifest.read(physicalTable(instancePath, table), rowId, field),
-        },
-        checkpoint: {
-          read: (table, rowId, field, epoch) =>
-            store.doc.crdt.checkpoint.read(physicalTable(instancePath, table), rowId, field, epoch),
-        },
-        effect: {
-          read: (table, rowId, field, effectId) =>
-            store.doc.crdt.effect.read(physicalTable(instancePath, table), rowId, field, effectId),
-          page: {
-            read: (request) =>
-              store.doc.crdt.effect.page.read({
-                ...request,
-                table: physicalTable(instancePath, request.table),
-              }),
-          },
-        },
-        materialize: {
-          read: (table, rowId, ops) =>
-            store.doc.crdt.materialize.read(physicalTable(instancePath, table), rowId, ops),
-        },
-        value: {
-          read: (table, rowId, field, ops) =>
-            store.doc.crdt.value.read(physicalTable(instancePath, table), rowId, field, ops),
-        },
-      },
       page: {
         read: (spec) => store.doc.page.read(mapScan(spec)),
       },
     },
+    crdt: {
+      manifest: {
+        read: (table, rowId, field) =>
+          store.crdt.manifest.read(physicalTable(instancePath, table), rowId, field),
+      },
+      checkpoint: {
+        read: (table, rowId, field, epoch) =>
+          store.crdt.checkpoint.read(physicalTable(instancePath, table), rowId, field, epoch),
+      },
+      effect: {
+        read: (table, rowId, field, effectId) =>
+          store.crdt.effect.read(physicalTable(instancePath, table), rowId, field, effectId),
+        page: {
+          read: (request) =>
+            store.crdt.effect.page.read({
+              ...request,
+              table: physicalTable(instancePath, request.table),
+            }),
+        },
+      },
+      materialize: {
+        read: (table, rowId, ops) =>
+          store.crdt.materialize.read(physicalTable(instancePath, table), rowId, ops),
+      },
+      value: {
+        read: (table, rowId, field, ops) =>
+          store.crdt.value.read(physicalTable(instancePath, table), rowId, field, ops),
+      },
+    },
+    // Dropped rather than forwarded: the parent's overlay would be addressed with this instance's
+    // logical table names, which are not the physical ones its rows are stored under.
+    local: undefined,
     key: {
       page: {
         read: (spec) => store.key.page.read(mapScan(spec)),

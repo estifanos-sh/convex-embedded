@@ -595,7 +595,6 @@ export interface CountSpec {
 export interface DocSurface {
   /** Read one document by id. */
   read(table: string, id: string): Promise<StoredDoc | undefined>;
-  device?: { read(table: string, id: string): Promise<Record<string, unknown>> };
   /**
    * Read one row's adoption version (the point-read counterpart of the page
    * `versions` sidecar): the remote `seq` the row was last adopted at, or
@@ -603,41 +602,6 @@ export interface DocSurface {
    * point base-version.
    */
   version: { read(table: string, id: string): Promise<number | undefined> };
-  crdt: {
-    manifest: {
-      read(table: string, rowId: string, field: string): Promise<CrdtManifest | undefined>;
-    };
-    checkpoint: {
-      read(
-        table: string,
-        rowId: string,
-        field: string,
-        epoch: number,
-      ): Promise<CrdtCheckpoint | undefined>;
-    };
-    effect: {
-      read(
-        table: string,
-        rowId: string,
-        field: string,
-        effectId: string,
-      ): Promise<CrdtEffect | undefined>;
-      page: {
-        read(request: CrdtEffectPageRead): Promise<CrdtEffectPage>;
-      };
-    };
-    materialize: {
-      read(table: string, rowId: string, ops?: CrdtOp[]): Promise<CrdtRevisionSnapshot[]>;
-    };
-    /**
-     * Materialize one CRDT field's projection, applying `ops` to a fork so a mutation reads the
-     * value its own staged-but-uncommitted CRDT writes will produce. `undefined` when the field
-     * has neither durable state nor a pending operation.
-     */
-    value: {
-      read(table: string, rowId: string, field: string, ops?: CrdtOp[]): Promise<unknown>;
-    };
-  };
   /** One page of documents. */
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };
@@ -717,6 +681,59 @@ export interface CrdtEffectPage {
   entries: CrdtEffect[];
   cursor?: CrdtEffectCursor;
   isDone: boolean;
+}
+
+/**
+ * Stored CRDT field state for one row: the manifest, the retained checkpoint, the effect log, and
+ * the two materializations. It never reaches an application; `law:noun-doc` keeps this maintenance
+ * metadata out of the `doc` namespace, which reads and writes Convex rows.
+ *
+ * @internal
+ */
+export interface CrdtSurface {
+  manifest: {
+    read(table: string, rowId: string, field: string): Promise<CrdtManifest | undefined>;
+  };
+  checkpoint: {
+    read(
+      table: string,
+      rowId: string,
+      field: string,
+      epoch: number,
+    ): Promise<CrdtCheckpoint | undefined>;
+  };
+  effect: {
+    read(
+      table: string,
+      rowId: string,
+      field: string,
+      effectId: string,
+    ): Promise<CrdtEffect | undefined>;
+    page: {
+      read(request: CrdtEffectPageRead): Promise<CrdtEffectPage>;
+    };
+  };
+  materialize: {
+    read(table: string, rowId: string, ops?: CrdtOp[]): Promise<CrdtRevisionSnapshot[]>;
+  };
+  /**
+   * Materialize one CRDT field's projection, applying `ops` to a fork so a mutation reads the
+   * value its own staged-but-uncommitted CRDT writes will produce. `undefined` when the field
+   * has neither durable state nor a pending operation.
+   */
+  value: {
+    read(table: string, rowId: string, field: string, ops?: CrdtOp[]): Promise<unknown>;
+  };
+}
+
+/**
+ * The device-only field overlay one replicated row carries. The base document is never merged in:
+ * replicated execution must not observe device state, so only a device view splices it.
+ *
+ * @internal
+ */
+export interface LocalSurface {
+  fields: { read(table: string, id: string): Promise<Record<string, unknown>> };
 }
 
 /**
@@ -1150,6 +1167,8 @@ export interface RuntimeStorage {
     write(identityKey: string): Promise<void>;
   };
   readonly doc: DocSurface;
+  readonly crdt: CrdtSurface;
+  readonly local?: LocalSurface;
   readonly key: KeySurface;
   readonly clock: ClockSurface;
   readonly id: IdSurface;
@@ -1167,7 +1186,7 @@ export interface RuntimeStorage {
  */
 export type RuntimeStorageReader = Pick<
   RuntimeStorage,
-  "capabilities" | "doc" | "key" | "id" | "result" | "remote"
+  "capabilities" | "doc" | "crdt" | "local" | "key" | "id" | "result" | "remote"
 >;
 
 /**

@@ -147,16 +147,6 @@ class SeamStore implements RuntimeStorage {
     version: {
       read: (_table: string, _id: string): Promise<number | undefined> => Promise.resolve(1),
     },
-    crdt: {
-      manifest: { read: () => Promise.resolve(undefined) },
-      checkpoint: { read: () => Promise.resolve(undefined) },
-      effect: {
-        read: () => Promise.resolve(undefined),
-        page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
-      },
-      materialize: { read: () => Promise.resolve([]) },
-      value: { read: () => Promise.resolve(undefined) },
-    },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> =>
         Promise.resolve({ cursor: null, docs: this.rows(spec) }),
@@ -166,6 +156,17 @@ class SeamStore implements RuntimeStorage {
       read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
         Promise.resolve(this.bases.get(id)),
     },
+  };
+
+  readonly crdt = {
+    manifest: { read: () => Promise.resolve(undefined) },
+    checkpoint: { read: () => Promise.resolve(undefined) },
+    effect: {
+      read: () => Promise.resolve(undefined),
+      page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
+    },
+    materialize: { read: () => Promise.resolve([]) },
+    value: { read: () => Promise.resolve(undefined) },
   };
 
   readonly key = {
@@ -259,13 +260,19 @@ function reader(
     doc: {
       read: (_table: string, id: string) => Promise.resolve(present.get(id)),
       version: { read: () => Promise.resolve(1) },
-      crdt: {
-        read: () => Promise.resolve(undefined),
-        snapshot: { read: () => Promise.resolve([]) },
-      },
       page: { read: () => Promise.resolve({ cursor: null, docs: [] }) },
       count: { read: () => Promise.resolve(null) },
       base: { read: (_table: string, id: string) => Promise.resolve(bases.get(id)) },
+    },
+    crdt: {
+      manifest: { read: () => Promise.resolve(undefined) },
+      checkpoint: { read: () => Promise.resolve(undefined) },
+      effect: {
+        read: () => Promise.resolve(undefined),
+        page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
+      },
+      materialize: { read: () => Promise.resolve([]) },
+      value: { read: () => Promise.resolve(undefined) },
     },
     key: { page: { read: () => Promise.resolve({ cursor: null, ids: [], creationTimes: [] }) } },
     id: {
