@@ -25,7 +25,7 @@ import { createConvexEmbeddedClientForTest } from "../../src/node/client";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { defineFunctions } from "../../src/runtime/functions";
 import type { StoreBinding } from "../../src/storage/binding";
-import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { defineEmbeddedSchema, replicatedTable, toStoreSchema } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { nativeModule } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
@@ -34,11 +34,25 @@ import { temporaryPath } from "../testkit/runtime";
 const textSchema = defineEmbeddedSchema({
   documents: replicatedTable({ body: e.text(), title: v.string() }).index("by_title", ["title"]),
 });
-/** `body` dropped outright, and the new kind declared under a new name — the supported route. */
+/** `body` dropped outright and nothing put in its place: the field set changes and nothing else. */
 const droppedSchema = defineEmbeddedSchema({
-  documents: replicatedTable({ note: e.doc(v.any()), title: v.string() }).index("by_title", [
-    "title",
-  ]),
+  documents: replicatedTable({ title: v.string() }).index("by_title", ["title"]),
+});
+/** A new required CRDT field declared on a table whose rows predate it. */
+const addedSchema = defineEmbeddedSchema({
+  documents: replicatedTable({
+    body: e.text(),
+    note: e.doc(v.any()),
+    title: v.string(),
+  }).index("by_title", ["title"]),
+});
+/** The remedy the refusal names: the same new field, declared optional. */
+const optionalAddedSchema = defineEmbeddedSchema({
+  documents: replicatedTable({
+    body: e.text(),
+    note: v.optional(e.doc(v.any())),
+    title: v.string(),
+  }).index("by_title", ["title"]),
 });
 /** `body` demoted from a CRDT field to a plain one, the law's other dropped disposition. */
 const demotedSchema = defineEmbeddedSchema({
@@ -77,6 +91,22 @@ const textModules = {
 type DroppedModel = DataModelFromSchemaDefinition<typeof droppedSchema>;
 const droppedModules = {
   list: defineFunctions<DroppedModel>().replicated.query({
+    args: {},
+    handler: (ctx) => ctx.db.query("documents").collect(),
+  }),
+};
+
+type AddedModel = DataModelFromSchemaDefinition<typeof addedSchema>;
+const addedModules = {
+  list: defineFunctions<AddedModel>().replicated.query({
+    args: {},
+    handler: (ctx) => ctx.db.query("documents").collect(),
+  }),
+};
+
+type OptionalAddedModel = DataModelFromSchemaDefinition<typeof optionalAddedSchema>;
+const optionalAddedModules = {
+  list: defineFunctions<OptionalAddedModel>().replicated.query({
     args: {},
     handler: (ctx) => ctx.db.query("documents").collect(),
   }),
@@ -229,12 +259,7 @@ describe("a CRDT field the target schema no longer declares", () => {
     }
   });
 
-  // `test.fails` because the candidate migration drops every row of a replicated table whose CRDT
-  // field set changed: the causal state survives dormant (the sibling above holds that), but the
-  // row that would carry it forward does not, so there is nothing left for a later release to
-  // reclaim the field on. Adding or removing a plain column on the same table preserves the rows,
-  // so the CRDT field set is the only difference this assertion can report.
-  test.fails("law:dropped-field-dormant — a later release that declares the same field and kind again reclaims it", async () => {
+  test("law:dropped-field-dormant — a later release that declares the same field and kind again reclaims it", async () => {
     const path = temporaryPath("keep_dropped_reclaims");
     try {
       const id = await authored(path);
@@ -248,7 +273,7 @@ describe("a CRDT field the target schema no longer declares", () => {
 
   // The law names demotion to a plain field as the same disposition as an outright drop, so it gets
   // its own pin: fixing one route must not leave the other silently red.
-  test.fails("law:dropped-field-dormant — a field demoted to a plain field is reclaimed when it is declared again", async () => {
+  test("law:dropped-field-dormant — a field demoted to a plain field is reclaimed when it is declared again", async () => {
     const path = temporaryPath("keep_demoted_reclaims");
     try {
       const id = await authored(path);
@@ -261,12 +286,51 @@ describe("a CRDT field the target schema no longer declares", () => {
   });
 });
 
+describe("a CRDT field a live table did not declare before", () => {
+  test("law:validation-message — a new required CRDT field is refused by name, and the active generation is preserved", async () => {
+    const path = temporaryPath("keep_added_refused");
+    try {
+      const id = await authored(path);
+      const upgraded = client(path, addedSchema, addedModules);
+      let failure: Error | undefined;
+      try {
+        failure = await upgraded.open().then(
+          () => undefined,
+          (error: unknown) => error as Error,
+        );
+      } finally {
+        await upgraded.close();
+      }
+      expect(failure?.message).toMatch(/Candidate migration generation \d+ rejected documents row/);
+      expect(failure?.message).toContain(JSON.stringify(id));
+      expect(failure?.message).toContain("documents.note is required but absent");
+
+      const preserved = await opened(path, textSchema, textModules, rows);
+      expect(preserved.find((row) => row._id === id)?.body).toBe("history!");
+    } finally {
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("law:validation-message — declaring the same new field optional opens, keeps every row, and keeps the field collaborative", async () => {
+    const path = temporaryPath("keep_added_optional");
+    try {
+      const id = await authored(path);
+      const kept = await opened(path, optionalAddedSchema, optionalAddedModules, rows);
+      expect(kept.find((row) => row._id === id)?.body).toBe("history!");
+
+      const documents = toStoreSchema(optionalAddedSchema).tables.find(
+        (table) => table.name === "documents",
+      );
+      expect(documents?.crdtFields?.map((field) => field.field)).toContain("note");
+    } finally {
+      rmSync(path, { force: true });
+    }
+  });
+});
+
 describe("a plain field that becomes a CRDT field", () => {
-  // `test.fails` for the same root cause read from the other direction: promoting a plain column to
-  // a CRDT field also changes the table's CRDT field set, so the migration drops the row and takes
-  // the plain value the conversion was supposed to carry with it. The law calls that value the seed
-  // for the first local edit, so losing the row loses the seed.
-  test.fails("law:seeded-conversion — migration carries the row's stored plain value through the conversion", async () => {
+  test("law:seeded-conversion — migration carries the row's stored plain value through the conversion", async () => {
     const path = temporaryPath("keep_seed_carried");
     try {
       await opened(path, plainSchema, plainModules, (open) =>

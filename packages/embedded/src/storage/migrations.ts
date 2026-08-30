@@ -255,31 +255,15 @@ function isQueuedEnvelopeCompatible(
       return false;
     }
   }
+  // Membership is deliberately not re-checked here. `candidate_crdt_kind_assert` runs during the
+  // repository copy, before this policy, and is the one place a real kind change is refused; a
+  // field the target stops declaring is dormant, not incompatible, so quarantining the envelope
+  // that carries the row would destroy the row the dormant state is waiting for.
   for (const effect of arrayObjects(envelope.crdt)) {
-    const table = replicated(effect.table);
-    if (
-      table === undefined ||
-      typeof effect.field !== "string" ||
-      typeof effect.kind !== "string" ||
-      !table.crdtFields?.some((field) => field.field === effect.field && field.kind === effect.kind)
-    ) {
-      return false;
-    }
+    if (replicated(effect.table) === undefined) return false;
   }
   for (const checkpoint of arrayObjects(envelope.revisionCheckpoints)) {
-    const table = replicated(checkpoint.table);
-    if (table === undefined) return false;
-    for (const snapshot of arrayObjects(checkpoint.snapshots)) {
-      if (
-        typeof snapshot.field !== "string" ||
-        typeof snapshot.kind !== "string" ||
-        !table.crdtFields?.some(
-          (field) => field.field === snapshot.field && field.kind === snapshot.kind,
-        )
-      ) {
-        return false;
-      }
-    }
+    if (replicated(checkpoint.table) === undefined) return false;
   }
   for (const insert of arrayObjects(envelope.inserts)) {
     if (replicated(insert.table) === undefined) return false;
@@ -292,23 +276,24 @@ function isQueuedEnvelopeCompatible(
 
 /**
  * A queued after-image carries the row's wire projection, so the collaborative and device-only
- * fields the document validator declares are absent by construction. Validate the queued value
- * against the same projection rather than the whole document, or every queued collaborative write
- * reads as incompatible with a schema it in fact still fits.
+ * fields the document validator declares are absent by construction. Relax those paths to optional
+ * rather than removing them: absent stays fine, and a value the projection still carries — the
+ * plain seed of a field the target now declares CRDT — is checked against the target's own
+ * validator instead of being rejected as an undeclared field.
  */
 function wireDocumentValidator(table: TableDef): ValidatorJSON {
   const document = table.document as ValidatorJSON;
-  const omitted = [
+  const relaxed = [
     ...(table.crdtFields ?? []).map(({ field }) => field),
     ...(table.localFields ?? []).map(({ field }) => field),
   ];
-  if (omitted.length === 0 || document.type !== "object") return document;
+  if (relaxed.length === 0 || document.type !== "object") return document;
   let projected: ValidatorJSON = document;
-  for (const field of omitted) projected = omitValidatorPath(projected, field.split("."));
+  for (const field of relaxed) projected = optionalValidatorPath(projected, field.split("."));
   return projected;
 }
 
-function omitValidatorPath(
+function optionalValidatorPath(
   validator: ValidatorJSON,
   [head, ...tail]: readonly string[],
 ): ValidatorJSON {
@@ -316,12 +301,11 @@ function omitValidatorPath(
     return validator;
   }
   const fields = { ...validator.value };
-  if (tail.length === 0) {
-    delete fields[head];
-  } else {
-    const child = fields[head]!;
-    fields[head] = { ...child, fieldType: omitValidatorPath(child.fieldType, tail) };
-  }
+  const child = fields[head]!;
+  fields[head] =
+    tail.length === 0
+      ? { ...child, optional: true }
+      : { ...child, fieldType: optionalValidatorPath(child.fieldType, tail) };
   return { ...validator, value: fields };
 }
 
@@ -435,7 +419,7 @@ function validateTargetDoc(
     try {
       validateJson(data, table.document, table.name);
     } catch (error) {
-      throw targetDocError(table.name, doc._id, generation, errorMessage(error), error);
+      throw targetDocError(table, doc._id, generation, errorMessage(error), error);
     }
   }
   if (localFields === undefined) return;
@@ -446,7 +430,7 @@ function validateTargetDoc(
     const validator = validators.get(field);
     if (validator === undefined) {
       throw targetDocError(
-        table.name,
+        table,
         doc._id,
         generation,
         `${table.name}.${field} is not a declared local field`,
@@ -455,7 +439,7 @@ function validateTargetDoc(
     try {
       validateJson(value, validator, `${table.name}.${field}`);
     } catch (error) {
-      throw targetDocError(table.name, doc._id, generation, errorMessage(error), error);
+      throw targetDocError(table, doc._id, generation, errorMessage(error), error);
     }
   }
 }
@@ -464,9 +448,13 @@ function validateTargetDoc(
  * A schema validation failure on a hydrated row names the row and, when one exists, the candidate
  * generation it came from. The validator alone reports only a field path and an expected type,
  * which is the same text whether one row is wrong or the whole candidate was hydrated empty.
+ *
+ * The remedy it offers has to be one the application can actually take. A replicated row is never
+ * written by `setup` — `law:setup-device-only` refuses that action a replicated mutation — so
+ * pointing at the setup action would send the reader to code that cannot be the cause.
  */
 function targetDocError(
-  table: string,
+  table: TableDef,
   id: string,
   generation: bigint | number | undefined,
   detail: string,
@@ -475,7 +463,28 @@ function targetDocError(
   const scope =
     generation === undefined ? "The target schema" : `Candidate migration generation ${generation}`;
   return new Error(
-    `${scope} rejected ${table} row ${JSON.stringify(id)}: ${detail}. Fix the setup action or migration that writes ${table} so every hydrated row satisfies the target schema; the active generation was preserved.`,
+    `${scope} rejected ${table.name} row ${JSON.stringify(id)}: ${detail}. ${targetDocRemedy(table, detail)}; the active generation was preserved.`,
     cause === undefined ? undefined : { cause },
   );
+}
+
+function targetDocRemedy(table: TableDef, detail: string): string {
+  const crdt =
+    table.placement === "replicated"
+      ? table.crdtFields?.find((field) => detailNamesField(detail, `${table.name}.${field.field}`))
+      : undefined;
+  if (crdt !== undefined) {
+    return `${table.name}.${crdt.field} is declared a collaborative ${crdt.kind} field by the target schema, and rows written before that declaration carry no value the candidate can hydrate into it. Declare it optional so those rows stay valid, or declare it as a plain field in this release and promote it to a collaborative field in a later release, once every row carries a value`;
+  }
+  if (table.placement === "replicated") {
+    return `Fix the mutation or migration that writes ${table.name} so every hydrated row satisfies the target schema`;
+  }
+  return `Fix the setup action that writes ${table.name} so every hydrated row satisfies the target schema`;
+}
+
+/** `documents.note` must not match a failure reported for `documents.noteBody`. */
+function detailNamesField(detail: string, path: string): boolean {
+  if (!detail.startsWith(path)) return false;
+  const next = detail.charAt(path.length);
+  return next === "" || next === " " || next === ".";
 }
