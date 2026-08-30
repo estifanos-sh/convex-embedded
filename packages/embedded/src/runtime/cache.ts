@@ -103,9 +103,10 @@ export async function reconstruct(
  * Resolves every hosted id the row splice left in the value. Two positions carry one: a projection
  * the server could not match whole keeps its own `_id` and any `v.id` field the `returns` validator
  * declares, and a dirty-deleted row's retained base carries the HOSTED `_id` by construction
- * (`crates/remote/src/codec.rs`). An id with no local twin is the same storage-invariant fault an
- * unmapped row is — the entry can only address rows the pull shipped — so it raises rather than
- * reaching the application as wire currency.
+ * (`crates/remote/src/codec.rs`). An id with no local twin raises rather than reaching the
+ * application as wire currency. A pull ships every row its query read, so a row-derived inline id is
+ * expected to resolve; a `v.id` position the `returns` validator declares is not, since its id may
+ * have come from an argument rather than a row.
  */
 async function localizeIds(
   root: unknown,
@@ -269,6 +270,41 @@ export interface Disclosure {
   deletedMembers: Set<string>;
   unmapped: number;
   covered: boolean;
+}
+
+/**
+ * The per-watch memory the retained-result read path keeps across evaluations: `coveredMemo` is the
+ * clause-C memo {@link readDisclosure} classifies, and `unresolved` names the entry whose
+ * reconstruction threw and whether that throw has been reported.
+ *
+ * @internal
+ */
+export interface ReadMemo {
+  coveredMemo: string | undefined;
+  unresolved?: { key: string; skeletonHash: string; reported: boolean };
+}
+
+/**
+ * `law:pull-desync-recovery` for the read path: does this reconstruction failure get reported?
+ *
+ * @remarks
+ * A first violation is recovered rather than reported. The read path holds no in-memory pull
+ * acceptance to drop, so what it drops is the clause-C memo, which forces the next evaluation to
+ * re-derive against the store. Only a repeat on the same `(key, skeletonHash)` page is the failure
+ * state, and it is reported once; a reconstruction that succeeds clears the memo.
+ *
+ * @internal
+ */
+export function recordDesync(memo: ReadMemo, entry: ResultEntry): boolean {
+  const seen = memo.unresolved;
+  if (seen !== undefined && seen.key === entry.key && seen.skeletonHash === entry.skeletonHash) {
+    if (seen.reported) return false;
+    seen.reported = true;
+    return true;
+  }
+  memo.unresolved = { key: entry.key, skeletonHash: entry.skeletonHash, reported: false };
+  memo.coveredMemo = undefined;
+  return false;
 }
 
 /** Reads an entry's {@link Disclosure} against local id state. @internal */

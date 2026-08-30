@@ -427,12 +427,7 @@ describe("the storage FFI seam", () => {
     expect(absent).toEqual([]);
   });
 
-  // `test.fails` because seven TypeScript storage methods have no binding method spelled as their
-  // flattening. Six are the `doc.crdt.*` reads, whose binding twins drop the `doc` segment
-  // (`doc.crdt.checkpoint.read` against `crdtCheckpointRead`); the seventh is `doc.device.read`,
-  // which the binding spells `localFieldsRead` and shares no word with. The seam is spelled twice,
-  // which is the drift the mechanical flattening exists to prevent.
-  test.fails("law:ffi-flattening — every storage method flattens to its binding spelling", () => {
+  test("law:ffi-flattening — every storage method flattens to its binding spelling", () => {
     const drifted = STORAGE_METHODS.filter((path) => !BINDING_METHODS.includes(flatten(path)));
     expect(drifted).toEqual([]);
   });

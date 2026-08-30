@@ -355,10 +355,14 @@ describe("public entity verbs", () => {
     expect(violations).toEqual([]);
   });
 
-  // `test.fails` because `rev` publishes three operations whose verbs are in neither the entity
-  // table nor the domain-verb registry: `checkpointWrite` (a representation term
-  // `law:domain-verb-registry` refuses as a public operation, spelled with the banned `write`),
-  // `createReplay`, and `retain`.
+  // `test.fails` because `rev` publishes two operations whose verbs are in neither the entity table
+  // nor the domain-verb registry: `createReplay` and `retain`. Both are driver-plane: only
+  // `src/server/define.ts` and `src/runtime/runner.ts` call them, no application, test, demo, or
+  // doc does, and the documented `rev` surface is exactly the canonical five. Neither can become
+  // `internalMutation`, because a component's internal functions are absent from its `ComponentApi`
+  // — `rev.createLocal`, `rev.retainLocal`, and `rev.restoreRead` are — and the hosted driver
+  // substitutes both for the app's own reference from the app's address space. The violation is
+  // placement, not visibility.
   test.fails("law:entity-verbs — a public entity operation uses an approved or registered verb", () => {
     const approved = [...ENTITY_VERBS, ...REGISTERED_DOMAIN_VERBS];
     const unapproved = ENTITY_OPERATIONS.filter((path) => !approved.includes(last(path)));
@@ -380,10 +384,12 @@ describe("storage-shaped verbs", () => {
   });
 
   // `test.fails` because seven published storage methods are spelled with something that is neither
-  // a table verb nor a bare root verb: `remote.start` where the root verb is `open`, `remote.identity`
-  // where the same value is read through `identity.read` one level up, `commitOneDocWrite`, and the
-  // four `*DebugRead` roots, which carry the flattened form `law:ffi-flattening` reserves for the
-  // binding layer.
+  // a table verb nor a bare root verb: `remote.start` where the root verb is `open`,
+  // `remote.identity`, `commitOneDocWrite`, and the four `*DebugRead` roots, which carry the
+  // flattened form `law:ffi-flattening` reserves for the binding layer. `remote.identity` is a
+  // missing verb, not a second spelling of `identity.read`: it refreshes auth, queries the
+  // deployment for the identity and wire contract it accepts, and writes that answer into the
+  // store, which is what the local `identity.read` then returns.
   test.fails("law:storage-verbs — every storage method is spelled with an approved verb", () => {
     const approved = [...STORAGE_VERBS, ...BARE_STORAGE_VERBS];
     const unapproved = STORAGE_METHODS.filter((path) => {
@@ -408,11 +414,11 @@ describe("public namespace grammar", () => {
     expect(deep).toEqual([]);
   });
 
-  // `test.fails` because eight component functions spell their leaf as a verb-plus-noun compound —
+  // `test.fails` because seven component functions spell their leaf as a verb-plus-noun compound —
   // `protocol.causalRead`, `protocol.checkpointRead`, `protocol.replayConsume`,
-  // `protocol.replayWrite`, `protocol.settlementRead`, `protocol.witnessRead`,
-  // `rev.checkpointWrite`, and `rev.createReplay` — which is the flattened binding form
-  // `law:ffi-flattening` keeps out of a public operation, not `noun.[noun.]verb`.
+  // `protocol.replayWrite`, `protocol.settlementRead`, `protocol.witnessRead`, and
+  // `rev.createReplay` — which is the flattened binding form `law:ffi-flattening` keeps out of a
+  // public operation, not `noun.[noun.]verb`.
   test.fails("law:namespace-grammar — a public operation's leaf is one verb", () => {
     const compound = PUBLIC_OPERATIONS.filter((path) => !/^[a-z]+$/.test(last(path)));
     expect(compound).toEqual([]);
@@ -441,9 +447,11 @@ describe("public maintenance vocabulary", () => {
     expect(absent).toEqual([]);
   });
 
-  // `test.fails` because the `rev` namespace publishes `rev.checkpointWrite`, `rev.createReplay`,
-  // and `rev.retain` beyond the canonical eight, so three public maintenance operations are
-  // registered nowhere.
+  // `test.fails` because the `rev` namespace publishes `rev.createReplay` and `rev.retain` beyond
+  // the canonical eight, so two public maintenance operations are registered nowhere. Each carries
+  // a driver-plane argument no application authors — a replay envelope, a settlement `origin` — and
+  // the lexicon registers no namespace for a component operation that Convex must publish because
+  // the driver calls it from the app's address space, yet which is not application vocabulary.
   test.fails("law:maintenance-vocabulary — the maintenance namespaces publish nothing else", () => {
     const unregistered = ENTITY_OPERATIONS.filter((path) => !MAINTENANCE_VOCABULARY.includes(path));
     expect(unregistered).toEqual([]);

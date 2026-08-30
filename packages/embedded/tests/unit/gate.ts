@@ -170,7 +170,7 @@ describe("the lane inventory these checks read", () => {
       "webkit",
       "demo",
     ]);
-    expect(quarantinedLanes).toEqual(["remote"]);
+    expect(quarantinedLanes).toEqual(["remote", "metal"]);
     expect(definedLanes).toEqual(expect.arrayContaining([...gateLanes, ...quarantinedLanes]));
     expect(readyLanes).toEqual(expect.arrayContaining(["unit", "demo"]));
     expect(ciLanes).toEqual(expect.arrayContaining(["unit", "demo"]));
@@ -223,12 +223,7 @@ describe("quarantined lanes", () => {
     ).toEqual(quarantinedLanes.map(() => true));
   });
 
-  // `test.fails` because `metal` is a lane in no tier: `vite/tests.ts` defines it over
-  // `tests/metal/*.ts`, neither `ready` nor any workflow runs it, and no quarantine entry names it.
-  // `law:lane-tiers` admits three tiers and a lane outside `ready` and CI cannot be a gate lane, so
-  // the only remaining tier is quarantined — which this law says holds only while an entry explains
-  // the lane. The three `tests/bench/**` lanes are excluded above as benchmarks rather than tests.
-  test.fails("law:quarantined-lanes — a lane `ready` and CI do not run is a named quarantine", () => {
+  test("law:quarantined-lanes — a lane `ready` and CI do not run is a named quarantine", () => {
     expect(
       definedLanes.filter(
         (lane) =>

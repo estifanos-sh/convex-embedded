@@ -429,12 +429,7 @@ describe("blocked and error name different faults", () => {
     }
   });
 
-  // The deferred platform path above reaches `blocked`; the prebuilt-runtime path a platform
-  // adapter uses when it hands the client an already-building runner does not. Replication is left
-  // at `starting` for a runtime that will never open, so the fault the law says must be reported as
-  // `blocked` is reported as work still in progress. The sibling above holds that the local half of
-  // this same construction does report `failed`, so the one assertion here is the replication half.
-  test.fails("law:blocked-vs-error — a configured remote whose prebuilt runtime never opened is blocked", async () => {
+  test("law:blocked-vs-error — a configured remote whose prebuilt runtime never opened is blocked", async () => {
     const client = unopenableClient("local durable storage could not open");
     await client.open().catch(() => undefined);
     const state = client.connectionState();

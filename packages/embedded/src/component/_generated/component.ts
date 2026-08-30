@@ -1114,23 +1114,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
     };
   };
   rev: {
-    checkpointWrite: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        captureId: string;
-        rowId: string;
-        snapshots: Array<{
-          bytes: ArrayBuffer;
-          field: string;
-          hash: string;
-          kind: "text" | "count" | "loro" | "set";
-        }>;
-        table: string;
-      },
-      null,
-      Name
-    >;
     create: FunctionReference<
       "mutation",
       "internal",

@@ -80,7 +80,6 @@ import {
   remove as revisionRemove,
   restore as revisionRestore,
   restoreRead as revisionRestoreRead,
-  checkpointWrite,
 } from "../../src/component/rev";
 import schema from "../../src/component/schema";
 import { embeddedComponentModules } from "../../src/component/local";
@@ -365,32 +364,22 @@ describe("CRDT maintenance", () => {
   test("revision capture stores a revision-only blob reference without touching live CRDT tables", async () => {
     const store = database({});
     const bytes = new Uint8Array([1, 2, 3]).buffer;
-    await handler(checkpointWrite)(
+    await handler(revisionCreateReplay)(
       { db: store.db },
       {
-        captureId: "replay:1:0",
         table: "documents",
         rowId: "documents:1",
-        snapshots: [
-          {
-            field: "body",
-            kind: "text",
-            bytes,
-            hash: await crypto.subtle
-              .digest("SHA-256", bytes)
-              .then((digest) =>
-                Array.from(new Uint8Array(digest), (byte) =>
-                  byte.toString(16).padStart(2, "0"),
-                ).join(""),
-              ),
-          },
-        ],
+        value: { title: "draft" },
+        deleted: false,
+        replay: { mutationId: "mutation:1", ordinal: 0, createdAt: 1 },
+        snapshots: [{ field: "body", kind: "text", bytes, hash: await bytesHash(bytes) }],
       },
     );
     expect(store.inserted.map(({ table }) => table)).toEqual([
+      "revisions",
       "blobs",
       "blobChunks",
-      "revisionStaging",
+      "revisionCrdt",
     ]);
   });
 
@@ -1138,23 +1127,25 @@ describe("CRDT maintenance", () => {
       blobs: [{ _id: "blob:1", hash, bytes: 3, chunks: 2, state: "ready" }],
     });
     const capture = {
-      captureId: "replay:1:0",
       table: "documents",
       rowId: "documents:1",
+      value: { title: "draft" },
+      deleted: false,
+      replay: { mutationId: "mutation:1", ordinal: 0, createdAt: 1 },
       snapshots: [{ field: "body", kind: "loro", bytes, hash }],
     };
 
     await expect(
       handler(remove)(state.ctx, { ...args, expectedEpoch: 1, numItems: 1 }),
     ).resolves.toEqual({ deleted: 1, isDone: false });
-    await handler(checkpointWrite)(state.ctx, capture);
-    expect(state.store.table("revisionStaging")[0].blobId).not.toBe("blob:1");
+    await handler(revisionCreateReplay)(state.ctx, capture);
+    expect(state.store.table("revisionCrdt")[0].blobId).not.toBe("blob:1");
 
     const staging = context({
       field: null,
       blobs: [{ _id: "blob:9", hash, bytes: 3, chunks: 1, state: "staging" }],
     });
-    await expect(handler(checkpointWrite)(staging.ctx, capture)).rejects.toThrow(
+    await expect(handler(revisionCreateReplay)(staging.ctx, capture)).rejects.toThrow(
       "Revision blob is unavailable.",
     );
   });

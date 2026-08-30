@@ -65,6 +65,7 @@ import {
   outputAgrees,
   readDisclosure,
   reconstruct,
+  recordDesync,
   type CrdtFieldsByTable,
   type ReadAuthority,
 } from "./cache";
@@ -1086,7 +1087,7 @@ export function createRunner(
       const table = String(revision.table);
       const rowId = String(revision.rowId);
       const batch = root.toBatch().rootBatch;
-      return await store.doc.crdt.materialize.read(table, rowId, batch.crdtOps ?? []);
+      return await store.crdt.materialize.read(table, rowId, batch.crdtOps ?? []);
     };
     if (componentRevision === "create" && options.revisionReplay) {
       await validateRevisionCreate(root.writer(rootScope).db, args);
@@ -1907,18 +1908,16 @@ export function createRunner(
     try {
       const resolved = resolveFunctionAddress(watcher.ref, rootScope);
       const watched = await resolveFunction(resolved.scope, resolved.name);
-      return {
-        value: await reconstruct(entry, store, {
-          tables: replicatedTables,
-          returns: watched.returns ?? watched.returnsJson,
-        }),
-        cache: true,
-      };
+      const reconstructed = await reconstruct(entry, store, {
+        tables: replicatedTables,
+        returns: watched.returns ?? watched.returnsJson,
+      });
+      watcher.unresolved = undefined;
+      return { value: reconstructed, cache: true };
     } catch (error) {
-      // The page-commit invariant is what keeps a retained entry's addresses resolvable, so a throw
-      // here means replication already produced a replica that cannot read what it was told it has.
-      // That is a replication fault, not this query's: report it on the stream that owns it and
-      // answer with the local compute rather than failing every watch that touches the row.
+      // A replica that cannot read what it was told it has is replication's fault, not this query's,
+      // and the local compute answers either way; `recordDesync` decides what is said about it.
+      if (!recordDesync(watcher, entry)) return { value, cache: false };
       emit({
         at: getTimerTime(),
         attempt: 0,
@@ -2098,7 +2097,7 @@ export function createRunner(
     },
     loro: {
       read: async (table, id, field) => {
-        const snapshot = (await store.doc.crdt.materialize.read(table, id)).find(
+        const snapshot = (await store.crdt.materialize.read(table, id)).find(
           (candidate) => candidate.field === field && candidate.kind === "loro",
         );
         return snapshot?.bytes;
@@ -2525,13 +2524,9 @@ export function createRunner(
       for (const mapping of await service.id.page.read(table.name)) {
         const rowId = mapping.localId;
         for (const declaration of declared) {
-          const manifest = await service.doc.crdt.manifest.read(
-            table.name,
-            rowId,
-            declaration.field,
-          );
+          const manifest = await service.crdt.manifest.read(table.name, rowId, declaration.field);
           if (!manifest) continue;
-          const checkpoint = await service.doc.crdt.checkpoint
+          const checkpoint = await service.crdt.checkpoint
             .read(table.name, rowId, declaration.field, manifest.epoch)
             .catch(() => undefined);
           const counts = await crdtEffectCounts(
@@ -2592,7 +2587,7 @@ async function crdtEffectCounts(
 > {
   let page: CrdtEffectPage;
   try {
-    page = await service.doc.crdt.effect.page.read({
+    page = await service.crdt.effect.page.read({
       epoch,
       field,
       limit: DEVTOOLS_CRDT_EFFECT_PAGE,
@@ -2695,6 +2690,7 @@ interface Watcher {
    * the last entry was a projection or genuinely empty.
    */
   coveredMemo: string | undefined;
+  unresolved?: { key: string; skeletonHash: string; reported: boolean };
   readDocIds: Set<string>;
 }
 

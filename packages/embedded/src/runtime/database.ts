@@ -261,7 +261,7 @@ async function crdtReadWitnesses(
   if (document === undefined) return [];
   return await Promise.all(
     (def.crdtFields ?? []).map(async ({ field }) => {
-      const manifest = await store.doc.crdt.manifest.read(def.name, String(document._id), field);
+      const manifest = await store.crdt.manifest.read(def.name, String(document._id), field);
       return {
         field,
         epoch: manifest?.epoch ?? 0,
@@ -313,7 +313,7 @@ export function createReader<DM extends GenericDataModel>(
         if (!stored) return null;
         const fields =
           view === "device" && def.placement === "replicated"
-            ? await store.doc.device?.read(table, localId)
+            ? await store.local?.fields.read(table, localId)
             : undefined;
         return { ...stored, ...fields } as unknown as Doc<DM, T>;
       };
@@ -484,7 +484,7 @@ export function createWriter<DM extends GenericDataModel>(
     if (!stored) return null;
     const fields =
       view === "device" && def.placement === "replicated"
-        ? await store.doc.device?.read(table, id)
+        ? await store.local?.fields.read(table, id)
         : undefined;
     return { ...stored, ...fields };
   };
@@ -554,7 +554,7 @@ export function createWriter<DM extends GenericDataModel>(
         } as const;
         // The projection is derived, never carried: the store folds this update into the field's
         // own causal state so the value staged here is the value the durable field will hold.
-        const projection = await store.doc.crdt.value.read(table, id, field, [...crdtOps, op]);
+        const projection = await store.crdt.value.read(table, id, field, [...crdtOps, op]);
         stage(def, id, dataOf(withValueAtPath(current, field, projection)), current._creationTime, {
           crdtOnly: true,
         });

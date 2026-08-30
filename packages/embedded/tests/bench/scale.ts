@@ -15,7 +15,7 @@ import {
   runtimeBenchRevs,
   seedNativeVolume,
   temporaryStorePath,
-} from "./harness";
+} from "./harness/fixture";
 import {
   createConvexEmbeddedClientForTest,
   type ConvexEmbeddedClient,

@@ -840,16 +840,6 @@ class FakeStorage implements RuntimeStorage {
       read: (_table: string, _id: string): Promise<number | undefined> =>
         Promise.resolve(undefined),
     },
-    crdt: {
-      manifest: { read: () => Promise.resolve(undefined) },
-      checkpoint: { read: () => Promise.resolve(undefined) },
-      effect: {
-        read: () => Promise.resolve(undefined),
-        page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
-      },
-      materialize: { read: () => Promise.resolve([]) },
-      value: { read: () => Promise.resolve(undefined) },
-    },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> =>
         Promise.resolve({ cursor: null, docs: this.rows(spec) }),
@@ -857,6 +847,17 @@ class FakeStorage implements RuntimeStorage {
     count: {
       read: (_spec: CountSpec): Promise<number | null> => Promise.resolve(null),
     },
+  };
+
+  readonly crdt = {
+    manifest: { read: () => Promise.resolve(undefined) },
+    checkpoint: { read: () => Promise.resolve(undefined) },
+    effect: {
+      read: () => Promise.resolve(undefined),
+      page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
+    },
+    materialize: { read: () => Promise.resolve([]) },
+    value: { read: () => Promise.resolve(undefined) },
   };
 
   readonly key = {

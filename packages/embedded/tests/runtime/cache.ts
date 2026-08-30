@@ -191,16 +191,6 @@ class CacheStore implements RuntimeStorage {
     version: {
       read: (_table: string, _id: string): Promise<number | undefined> => Promise.resolve(1),
     },
-    crdt: {
-      manifest: { read: () => Promise.resolve(undefined) },
-      checkpoint: { read: () => Promise.resolve(undefined) },
-      effect: {
-        read: () => Promise.resolve(undefined),
-        page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
-      },
-      materialize: { read: () => Promise.resolve([]) },
-      value: { read: () => Promise.resolve(undefined) },
-    },
     page: {
       read: (spec: ReadSpec): Promise<DocPage> =>
         Promise.resolve({ cursor: null, docs: this.rows(spec) }),
@@ -212,6 +202,17 @@ class CacheStore implements RuntimeStorage {
       read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
         Promise.resolve(this.bases.get(id)),
     },
+  };
+
+  readonly crdt = {
+    manifest: { read: () => Promise.resolve(undefined) },
+    checkpoint: { read: () => Promise.resolve(undefined) },
+    effect: {
+      read: () => Promise.resolve(undefined),
+      page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
+    },
+    materialize: { read: () => Promise.resolve([]) },
+    value: { read: () => Promise.resolve(undefined) },
   };
 
   readonly key = {
@@ -717,7 +718,13 @@ describe("retained-result cache read path", () => {
     await waitFor(() => store.scope !== undefined, "scope not published");
     const key = store.scope!.subscriptions[0]!.resultCacheKey;
     await store.result.write(makeEntry(key, [{ _id: "hostedGone", channel: "live", title: "s" }]));
-    pullResultSkeleton(r, [key]);
+    // `law:pull-desync-recovery` recovers the first violation silently, so the report is what the
+    // repeat on the same page earns.
+    for (let evaluation = 0; evaluation < 2; evaluation += 1) {
+      pullResultSkeleton(r, [key]);
+      r.invalidate(["messages"], "remote");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
 
     // The local compute stands rather than the entry's wire ids reaching the application, and the
     // unresolvable disclosure is reported on the stream that owns it.
@@ -743,12 +750,63 @@ describe("retained-result cache read path", () => {
     expect(probe.updates).toEqual([[{ _id: probe.mine, channel: "live", title: "mine" }]]);
   });
 
-  // `test.fails` because the product does not do this yet, and the demo lane is red on it. The
-  // inversion is exact: this test holds one assertion, so the day the read path recovers a first
-  // violation it starts failing and must be converted rather than quietly re-passing.
-  test.fails("law:pull-desync-recovery — a first violation is recovered and only a repeat is reported", async () => {
+  test("law:pull-desync-recovery — a first violation is recovered and only a repeat is reported", async () => {
     const probe = await inlineIdProbe();
     expect(probe.desyncs.length).toBe(1);
+  });
+
+  test("a fresh violation is recovered again once a resolvable entry has intervened", async () => {
+    const store = new CacheStore();
+    const events: EmbeddedEvent[] = [];
+    const r = runner(store, events);
+    const [own, foreign] = [hostedId(), hostedId()];
+    const mine = localId("messages", "own");
+    store.seedDoc(
+      { _id: mine, _creationTime: 1, channel: "live", title: "mine" } as StoredDoc,
+      own,
+    );
+
+    const updates: unknown[] = [];
+    const off = r.onUpdate("cache:list", { channel: "live" }, (value) => updates.push(value));
+    await nextUpdate(updates, 0);
+    await waitFor(() => store.scope !== undefined, "scope not published");
+    const key = store.scope!.subscriptions[0]!.resultCacheKey;
+
+    const desyncs = (): string[] =>
+      events.flatMap((e) =>
+        e.type === "remote" && String(e.error).includes("EMBEDDED_DESYNC") ? [String(e.error)] : [],
+      );
+    const evaluate = async (entry: ResultEntry, times: number): Promise<void> => {
+      await store.result.write(entry);
+      for (let evaluation = 0; evaluation < times; evaluation += 1) {
+        pullResultSkeleton(r, [key]);
+        r.invalidate(["messages"], "remote");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    };
+    const unresolvable = (skeletonHash: string): ResultEntry => ({
+      ...makeEntry(key, [
+        { _id: own, channel: "live", title: "mine" },
+        { _id: foreign, channel: "live", title: "theirs" },
+      ]),
+      skeletonHash,
+    });
+
+    await evaluate(unresolvable("hash-a"), 3);
+    expect(desyncs().length).toBe(1);
+
+    await evaluate(
+      {
+        ...makeEntry(key, [{ _id: own, channel: "live", title: "server" }]),
+        skeletonHash: "hash-b",
+      },
+      2,
+    );
+    expect(desyncs().length).toBe(1);
+
+    await evaluate(unresolvable("hash-c"), 3);
+    expect(desyncs().length).toBe(2);
+    off();
   });
 
   test("a member-based entry never displaces the local compute of a non-foreign evaluation", async () => {

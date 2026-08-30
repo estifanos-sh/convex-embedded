@@ -20,7 +20,7 @@ import {
   runtimeBenchRevs,
   runtimeBenchStoreSchema,
   temporaryStorePath,
-} from "./harness";
+} from "./harness/fixture";
 import { benchScenario, type BenchCase } from "./harness/cases";
 import { nodeBenchOptions } from "./harness/node";
 import {

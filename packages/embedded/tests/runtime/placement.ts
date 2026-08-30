@@ -516,12 +516,12 @@ function fakeStore(): RuntimeStorageWriter {
     capabilities: { hasExactBounds: true },
     clock: { read: () => 10 },
     commit: async () => ({ changedTables: [], changes: [], commitSeq: 1 }),
+    local: { fields: { read: async () => ({ expanded: true }) } },
     doc: {
       read: async (table: string, rowId: string) =>
         table === "documents" && rowId === id
           ? { _id: id, _creationTime: 1, title: "wire" }
           : undefined,
-      device: { read: async () => ({ expanded: true }) },
       version: { read: async () => 1 },
       crdt: {
         read: async () => 0,
