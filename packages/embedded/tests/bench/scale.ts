@@ -16,10 +16,7 @@ import {
   seedNativeVolume,
   temporaryStorePath,
 } from "./harness/fixture";
-import {
-  createConvexEmbeddedClientForTest,
-  type ConvexEmbeddedClient,
-} from "../../src/node/client";
+import { ConvexEmbeddedClient } from "../../src/node/client";
 import { getTimerTime } from "../../src/lib/time";
 
 interface ScaleOptions {
@@ -186,14 +183,12 @@ test.skipIf(process.env.EMBEDDED_BENCH_SCALE !== "1")(
 );
 
 function createClient(path: string): ConvexEmbeddedClient {
-  return createConvexEmbeddedClientForTest(
-    {
-      modules: { messages: benchModules },
-      path,
-      schema: benchSchema,
-    },
-    nativeModule(),
-  );
+  return new ConvexEmbeddedClient({
+    modules: { messages: benchModules },
+    native: nativeModule(),
+    path,
+    schema: benchSchema,
+  });
 }
 
 function scaleTimeoutMs(): number {

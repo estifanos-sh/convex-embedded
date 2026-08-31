@@ -2,7 +2,6 @@ import { describe, expect, test } from "vitest";
 
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import {
-  assembleTransitionChunk,
   createRemoteTransport,
   rotateRetiredClient,
   startWorkerRemoteLoop,
@@ -47,20 +46,10 @@ const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
   ...overrides,
 });
 
-const chunkFrame = (
-  chunk: string,
-  partNumber: number,
-  totalParts: number,
-  transitionId: string,
-): string =>
-  JSON.stringify({ chunk, partNumber, totalParts, transitionId, type: "TransitionChunk" });
-
 function transportLimits(overrides: Partial<RemoteTransportLimits> = {}): RemoteTransportLimits {
   return {
     inboxBytes: 1_024,
     inboxCount: 8,
-    messageBytes: 1_024,
-    totalParts: 8,
     ...overrides,
   };
 }
@@ -92,69 +81,6 @@ function createTestTransport(limits: RemoteTransportLimits) {
   );
   return Object.assign(transport, { disconnected });
 }
-
-describe("transition chunk reassembly", () => {
-  test("passes a whole server message straight through", () => {
-    const raw = '{"type":"Transition","modifications":[]}';
-    const step = assembleTransitionChunk(undefined, raw);
-    expect(step.message).toBe(raw);
-    expect(step.buffer).toBeUndefined();
-  });
-
-  test("joins ordered chunks into the full transition the actor expects", () => {
-    const full = '{"type":"Transition","modifications":[{"queryId":1}]}';
-    const parts = [full.slice(0, 15), full.slice(15, 34), full.slice(34)];
-    const step0 = assembleTransitionChunk(undefined, chunkFrame(parts[0], 0, 3, "t1"));
-    expect(step0.message).toBeUndefined();
-    const step1 = assembleTransitionChunk(step0.buffer, chunkFrame(parts[1], 1, 3, "t1"));
-    expect(step1.message).toBeUndefined();
-    const step2 = assembleTransitionChunk(step1.buffer, chunkFrame(parts[2], 2, 3, "t1"));
-    expect(step2.message).toBe(full);
-    expect(step2.buffer).toBeUndefined();
-  });
-
-  test("rejects a chunk that arrives out of order", () => {
-    const step0 = assembleTransitionChunk(undefined, chunkFrame("a", 0, 2, "t1"));
-    expect(() => assembleTransitionChunk(step0.buffer, chunkFrame("c", 2, 2, "t1"))).toThrow();
-  });
-
-  test("clears an incomplete chunk sequence when a whole message arrives", () => {
-    const step0 = assembleTransitionChunk(undefined, chunkFrame("a", 0, 2, "t1"));
-    const raw = '{"type":"Ping","note":"TransitionChunk"}';
-    const step1 = assembleTransitionChunk(step0.buffer, raw);
-    expect(step1).toEqual({ buffer: undefined, message: raw });
-  });
-
-  test("rejects chunks that do not assemble to a Transition", () => {
-    expect(() =>
-      assembleTransitionChunk(undefined, chunkFrame('{"type":"Ping"}', 0, 1, "t1")),
-    ).toThrow(/expected Transition/);
-  });
-
-  test("rejects excessive chunk counts before retaining parts", () => {
-    const limits = transportLimits({ messageBytes: 1_024, totalParts: 2 });
-    expect(() => assembleTransitionChunk(undefined, chunkFrame("a", 0, 3, "t1"), limits)).toThrow(
-      /input limit/,
-    );
-  });
-
-  test("rejects a chunk sequence whose assembled bytes exceed the message ceiling", () => {
-    const limits = transportLimits({ messageBytes: 180, totalParts: 4 });
-    const step0 = assembleTransitionChunk(
-      undefined,
-      chunkFrame("a".repeat(70), 0, 4, "t1"),
-      limits,
-    );
-    const step1 = assembleTransitionChunk(
-      step0.buffer,
-      chunkFrame("b".repeat(70), 1, 4, "t1"),
-      limits,
-    );
-    expect(() =>
-      assembleTransitionChunk(step1.buffer, chunkFrame("c".repeat(70), 2, 4, "t1"), limits),
-    ).toThrow(/input limit/);
-  });
-});
 
 describe("remote transport over a real websocket", () => {
   test("closes on an inbox-byte burst before retaining the overflowing message", async () => {
@@ -224,36 +150,6 @@ describe("remote transport over a real websocket", () => {
         message,
       });
       expect(connection.closes).toEqual([]);
-      await transport.close();
-    });
-  });
-
-  test("drops a partial chunk buffer after overflow before reconnecting", async () => {
-    await withScriptedSocketServer(async (server) => {
-      const limits = transportLimits({ messageBytes: 180, totalParts: 4 });
-      const transport = createTestTransport(limits);
-      await transport.connect({ url: server.url });
-      const connection = await server.connection(0);
-
-      connection.send(chunkFrame("a".repeat(70), 0, 4, "old"));
-      connection.send(chunkFrame("b".repeat(70), 1, 4, "old"));
-      connection.send(chunkFrame("c".repeat(70), 2, 4, "old"));
-
-      await transport.disconnected;
-      await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
-        kind: "closed",
-        reason: "websocket transport input limit exceeded",
-      });
-      expect(await connection.closed()).toEqual({ code: 4009, reason: "invalid server message" });
-
-      await transport.connect({ url: server.url });
-      const replacement = await server.connection(1);
-      const message = '{"type":"Transition","modifications":[]}';
-      replacement.send(message);
-      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
-        kind: "message",
-        message,
-      });
       await transport.close();
     });
   });

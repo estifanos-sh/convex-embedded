@@ -15,8 +15,7 @@ import {
   WASI,
 } from "@napi-rs/wasm-runtime";
 import { OpfsDirectory, opfsImports } from "./opfs";
-import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
-import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+import { validateStorageArtifact, type StorageArtifactModule } from "../storage/artifact";
 import { EmbeddedError } from "../lib/error";
 
 type BrowserWorker = {
@@ -72,23 +71,6 @@ interface WasmInstance {
 }
 
 /**
- * Loaded napi-rs WASM module shape expected by the browser adapter.
- *
- * @internal
- */
-export interface WasmModule {
-  /** Exact storage binding contract exported by the Rust/WASM module. */
-  bindingContractId(): string;
-  /** Hosted wire contract exported by the Rust/WASM module. */
-  contractId(): string;
-  /** Store constructor exported by the Rust/WASM module. */
-  Store: {
-    /** Opens an embedded store for the given browser storage path. */
-    open(name: string, selectorKey?: string, defaultIdentityKey?: string): unknown;
-  };
-}
-
-/**
  * Browser WASM artifact source.
  *
  * @remarks
@@ -98,9 +80,9 @@ export interface WasmModule {
  * @internal
  */
 export type WasmSource =
-  | WasmModule
-  | Promise<WasmModule>
-  | (() => WasmModule | Promise<WasmModule>)
+  | StorageArtifactModule
+  | Promise<StorageArtifactModule>
+  | (() => StorageArtifactModule | Promise<StorageArtifactModule>)
   | {
       /** Raw WASM bytes to instantiate instead of fetching the packaged artifact. */
       bytes?: ArrayBuffer | Uint8Array;
@@ -160,10 +142,10 @@ export class EmbeddedInsufficientMemoryError extends EmbeddedError {
 export async function loadWasmModule(
   source: WasmSource | undefined,
   loadOptions: LoadWasmOptions = {},
-): Promise<WasmModule> {
+): Promise<StorageArtifactModule> {
   if (isExplicitModuleSource(source)) {
     const module = typeof source === "function" ? await source() : await source;
-    return validateWasmModule(module);
+    return validateStorageArtifact(module, "browser WASM artifact");
   }
   const options = isLoadOptions(source) ? source : {};
   loadOptions.debug?.("worker:wasm:instantiate:start");
@@ -176,7 +158,7 @@ export async function loadWasmModule(
     loadOptions.registry,
   );
   loadOptions.debug?.("worker:wasm:instantiate:done");
-  return validateWasmModule(napiModule.exports);
+  return validateStorageArtifact(napiModule.exports, "browser WASM artifact");
 }
 
 /** Headroom on top of the artifact's declared memory minimum: thread stacks and early heap. */
@@ -230,6 +212,12 @@ async function instantiateStorageModule(
       asyncWorkPoolSize: 4,
       context,
       onCreateWorker: trackedWorker,
+      // Without this emnapi takes its `!_reuseWorker` branch: every thread spawn allocates a
+      // worker, instantiates the whole storage artifact into it, and terminates it when the
+      // thread exits, so a remote turn pays a full module instantiation per async work item.
+      // Size 0 keeps the pool lazy — nothing is preallocated and `shouldPreloadWorkers` stays
+      // false, so instantiation still resolves without waiting on a pool.
+      reuseWorker: true,
       wasi,
       beforeInit({ instance }: { instance: WasmInstance }) {
         debug?.("worker:wasm:before-init:start");
@@ -440,35 +428,12 @@ function threadEventMessage(event: unknown): string {
   return "embedded storage worker thread crashed";
 }
 
-function validateWasmModule(value: unknown): WasmModule {
-  const module = value as Partial<WasmModule>;
-  if (typeof module.bindingContractId !== "function") {
-    throw new Error("browser WASM artifact did not export bindingContractId");
-  }
-  const bindingContractId = module.bindingContractId();
-  if (bindingContractId !== CURRENT_STORAGE_BINDING_CONTRACT_ID) {
-    throw new Error(
-      `browser WASM artifact binding contract mismatch: expected ${CURRENT_STORAGE_BINDING_CONTRACT_ID}, got ${bindingContractId}`,
-    );
-  }
-  if (typeof module.contractId !== "function") {
-    throw new Error("browser WASM artifact did not export contractId");
-  }
-  const wireContractId = module.contractId();
-  if (wireContractId !== CURRENT_WIRE_CONTRACT_ID) {
-    throw new Error(
-      `browser WASM artifact wire contract mismatch: expected ${CURRENT_WIRE_CONTRACT_ID}, got ${wireContractId}`,
-    );
-  }
-  if (typeof module.Store?.open !== "function") {
-    throw new Error("browser WASM artifact did not export Store.open");
-  }
-  return module as WasmModule;
-}
-
 function isExplicitModuleSource(
   source: WasmSource | undefined,
-): source is WasmModule | Promise<WasmModule> | (() => WasmModule | Promise<WasmModule>) {
+): source is
+  | StorageArtifactModule
+  | Promise<StorageArtifactModule>
+  | (() => StorageArtifactModule | Promise<StorageArtifactModule>) {
   return (
     typeof source === "function" ||
     Boolean(

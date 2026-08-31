@@ -8196,8 +8196,7 @@ impl EmbeddedStore {
         let peer_id = self.crdt_fork_peer_unlocked()?;
         let mut values = Vec::with_capacity(definition.crdt_fields.len());
         for field in &definition.crdt_fields {
-            let Some(doc) =
-                self.crdt_forked_field_unlocked(table, row_id, field, ops, peer_id)?
+            let Some(doc) = self.crdt_forked_field_unlocked(table, row_id, field, ops, peer_id)?
             else {
                 continue;
             };

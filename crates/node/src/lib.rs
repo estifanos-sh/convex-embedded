@@ -42,7 +42,7 @@ use remote::RemoteStore;
 use remote::{
     transport::{ConnectRequest, TransportEvent},
     upload::{RemoteUploadFuture, RemoteUploadReceipt, RemoteUploadRequest, RemoteUploader},
-    RemoteClock, RemoteResult, RemoteTransport,
+    RemoteClock, RemoteResult, RemoteTransport, TransitionChunkDecoder,
 };
 use remote::{
     DeploymentUrl, RemoteAuth, RemoteConfig, RemoteCursor, RemoteError, RemoteScope,
@@ -3196,6 +3196,7 @@ impl RemoteStore for WasmRemoteStore {
 struct NapiBrowserTransport {
     close: ThreadsafeFunction<(), ErrorStrategy::Fatal>,
     connect: ThreadsafeFunction<JsRemoteConnect, ErrorStrategy::Fatal>,
+    decoder: TransitionChunkDecoder,
     receive: ThreadsafeFunction<JsRemoteReceive, ErrorStrategy::Fatal>,
     send: ThreadsafeFunction<JsRemoteSend, ErrorStrategy::Fatal>,
 }
@@ -3211,6 +3212,7 @@ impl NapiBrowserTransport {
         Self {
             close,
             connect,
+            decoder: TransitionChunkDecoder::new(),
             receive,
             send,
         }
@@ -3253,6 +3255,7 @@ impl RemoteTransport for NapiBrowserTransport {
             promise
                 .await
                 .map_err(|e| RemoteError::Transport(e.to_string()))?;
+            self.decoder.reset();
             let connect = convex_sync_types::ClientMessage::Connect {
                 session_id: request.session_id,
                 connection_count: request.connection_count,
@@ -3287,11 +3290,10 @@ impl RemoteTransport for NapiBrowserTransport {
                             "transport message event is missing message".to_owned(),
                         )
                     })?;
-                    let json: serde_json::Value = serde_json::from_str(&text)
-                        .map_err(|e| RemoteError::Protocol(e.to_string()))?;
-                    json.try_into()
-                        .map(TransportEvent::ServerMessage)
-                        .map_err(|e: anyhow::Error| RemoteError::Protocol(e.to_string()))
+                    Ok(self
+                        .decoder
+                        .accept(&text)?
+                        .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage))
                 }
                 "timeout" => Ok(TransportEvent::Timeout),
                 "closed" => Ok(TransportEvent::Closed(
@@ -3309,6 +3311,7 @@ impl RemoteTransport for NapiBrowserTransport {
 
     fn close(&mut self) -> Self::Close<'_> {
         async move {
+            self.decoder.reset();
             let promise: Promise<()> = self
                 .close
                 .call_async(())

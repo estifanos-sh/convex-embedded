@@ -470,6 +470,83 @@ fn seed_dirty_row(store: &EmbeddedStore) -> (String, CommitResult) {
     (local_id, edit)
 }
 
+/// `materialize_dirty_heads` probes the dirty-head set with an unlimited identity-scoped `SELECT 1`
+/// that its caller breaks out of after the first row, then — inside the transaction that follows —
+/// reads each head's row back through the `INDEXED BY ix__issues__by_id` point read `read_doc`
+/// pins. Several heads make the probe's neighbour run repeatedly with different bindings, so a
+/// probe that disturbed the statement after it would materialize the wrong row or fail the STRICT
+/// write outright. Guards the `LIMIT`-free shape of `DIRTY_HEADS_HAS`.
+#[test]
+fn a_dirty_head_probe_leaves_the_pinned_doc_read_that_follows_it_bound_correctly() {
+    let store =
+        EmbeddedStore::open(tmp_path("envelope_dirty_head_probe.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let server_ids = [
+        SERVER_ID,
+        "j575pnjjhzf95ze91djp5v26b188xrec",
+        "j575pnjjhzf95ze91djp5v26b188xred",
+    ];
+    store
+        .remote_page_write(&pull(
+            server_ids
+                .iter()
+                .map(|id| pull_projection(id, "seed", 1.0))
+                .collect(),
+            Some("c:1:1"),
+            1,
+        ))
+        .unwrap();
+
+    let local_ids: Vec<String> = parse_docs(
+        &store
+            .doc_page_read(&ReadSpec {
+                table: "issues".into(),
+                ..ReadSpec::default()
+            })
+            .unwrap(),
+    )
+    .iter()
+    .map(|doc| doc["_id"].as_str().unwrap().to_owned())
+    .collect();
+    assert_eq!(local_ids.len(), server_ids.len());
+
+    for (n, local_id) in local_ids.iter().enumerate() {
+        commit(
+            &store,
+            doc_writes(vec![issue(
+                &store,
+                local_id,
+                &format!("dirty-{n}"),
+                "dirty",
+            )]),
+        );
+    }
+    assert_eq!(
+        store.dirty_heads_debug_read().unwrap().len(),
+        local_ids.len()
+    );
+
+    for (n, local_id) in local_ids.iter().enumerate() {
+        let revs = store
+            .rev_read(&RowKey {
+                table: "issues".into(),
+                document_id: local_id.clone(),
+            })
+            .unwrap();
+        let main = revs
+            .iter()
+            .find(|rev| rev.key.rev_id == "main")
+            .unwrap_or_else(|| panic!("{local_id} materialized a main rev"));
+        let projected = rev_doc_read(main, local_id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{local_id} projects a document"));
+        assert!(
+            projected.contains(&format!("dirty-{n}")),
+            "{local_id} materialized {projected}",
+        );
+    }
+}
+
 fn archived_revs(store: &EmbeddedStore, local_id: &str) -> usize {
     store
         .rev_read(&RowKey {

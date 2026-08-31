@@ -7,6 +7,9 @@ import {
   writeFileSync,
 } from "node:fs";
 
+import { fileURLToPath } from "node:url";
+
+import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
 import solid from "vite-plugin-solid";
 import { defineConfig } from "vite-plus/pack";
 
@@ -22,6 +25,7 @@ const main = defineConfig({
     bundler: "src/bundler.ts",
     "browser-embedded": "src/browser/embedded.ts",
     browser: "src/browser.ts",
+    bun: "src/bun.ts",
     "component/crdt": "src/component/crdt.ts",
     "component/crdt/field": "src/component/crdt/field.ts",
     "component/convex.config": "src/component/convex.config.ts",
@@ -59,6 +63,9 @@ const main = defineConfig({
     "dist/*.d.mts",
     "dist/*.d.ts",
     "dist/*.map",
+    "dist/bun/*.mjs",
+    "dist/bun/*.d.mts",
+    "dist/bun/*.map",
     "dist/component/*.mjs",
     "dist/component/*.js",
     "dist/component/*.d.mts",
@@ -182,8 +189,46 @@ const main = defineConfig({
       "solid-js/web",
       "solid-js/store",
       /\.wasm$/,
+      // The Bun addon entry names its `.node` artifact with a literal specifier so that
+      // `bun build --compile` can embed it. Resolving it here would inline a 21 MB binary.
+      /\.node$/,
     ],
   },
+});
+
+/**
+ * The Bun addon entry builds alone, and its emitted JavaScript is replaced by transpiling the
+ * source.
+ *
+ * Rolldown answers the literal `require` calls `src/bun/addon.ts` exists for by hoisting a
+ * `createRequire` shim into the build's shared runtime chunk, and `main`'s runtime chunk is
+ * imported by `dist/browser-embedded.mjs` — so bundling this entry there puts a bare `node:module`
+ * import into the graph the browser worker loads. Building it apart keeps that shim out of every
+ * other bundle, the same reason `thread` below builds apart under `platform: "browser"`.
+ *
+ * The bundled JavaScript is unusable either way: the shim resolves at runtime, and a runtime
+ * resolution is exactly what `bun build --compile` cannot embed. Transpiling carries the literal
+ * `require` calls through to the published file. The declaration tsdown produced is correct and is
+ * left alone.
+ */
+const bunAddon = defineConfig({
+  clean: false,
+  dts: true,
+  entry: { "bun/native": "src/bun/addon.ts" },
+  format: "esm",
+  hooks: {
+    "build:done": () => {
+      const addonSource = new URL("./src/bun/addon.ts", import.meta.url);
+      writeFileSync(
+        new URL("./dist/bun/native.mjs", import.meta.url),
+        transpileModule(readFileSync(addonSource, "utf8"), {
+          compilerOptions: { module: ModuleKind.ESNext, target: ScriptTarget.ESNext },
+          fileName: fileURLToPath(addonSource),
+        }).outputText,
+      );
+    },
+  },
+  deps: { neverBundle: [/\.node$/] },
 });
 
 const metro = defineConfig({
@@ -227,4 +272,4 @@ const thread = defineConfig({
   outExtensions: () => ({ js: ".mjs" }),
 });
 
-export default defineConfig([main, config, metro, thread]);
+export default defineConfig([main, bunAddon, config, metro, thread]);

@@ -789,30 +789,14 @@ export async function transferRemoteUpload(
   return { storageId };
 }
 
-export interface TransitionChunkBuffer {
-  bytes: number;
-  transitionId: string;
-  totalParts: number;
-  parts: string[];
-}
-
-interface TransitionChunkStep {
-  buffer: TransitionChunkBuffer | undefined;
-  message: string | undefined;
-}
-
 export interface RemoteTransportLimits {
   inboxBytes: number;
   inboxCount: number;
-  messageBytes: number;
-  totalParts: number;
 }
 
 export const REMOTE_TRANSPORT_LIMITS: RemoteTransportLimits = {
   inboxBytes: 32 * 1024 * 1024,
   inboxCount: 128,
-  messageBytes: 16 * 1024 * 1024,
-  totalParts: 256,
 };
 
 const REMOTE_TRANSPORT_INPUT_ERROR = "websocket transport input limit exceeded";
@@ -832,60 +816,6 @@ function utf8Bytes(value: string): number {
   return bytes;
 }
 
-/** Chunked `Transition` frames must be joined before the actor; the sync client rejects raw chunks. */
-export function assembleTransitionChunk(
-  buffer: TransitionChunkBuffer | undefined,
-  raw: string,
-  limits: RemoteTransportLimits = REMOTE_TRANSPORT_LIMITS,
-): TransitionChunkStep {
-  const rawBytes = utf8Bytes(raw);
-  if (rawBytes > limits.messageBytes) throw new Error(REMOTE_TRANSPORT_INPUT_ERROR);
-  const chunk = JSON.parse(raw) as {
-    type?: string;
-    chunk?: string;
-    partNumber?: number;
-    totalParts?: number;
-    transitionId?: string;
-  };
-  if (chunk.type !== "TransitionChunk") return { buffer: undefined, message: raw };
-  if (
-    typeof chunk.chunk !== "string" ||
-    typeof chunk.transitionId !== "string" ||
-    typeof chunk.totalParts !== "number" ||
-    typeof chunk.partNumber !== "number" ||
-    !Number.isSafeInteger(chunk.totalParts) ||
-    !Number.isSafeInteger(chunk.partNumber) ||
-    chunk.partNumber < 0 ||
-    chunk.totalParts <= 0 ||
-    chunk.partNumber >= chunk.totalParts ||
-    chunk.partNumber !== (buffer?.parts.length ?? 0) ||
-    (buffer &&
-      (buffer.transitionId !== chunk.transitionId || buffer.totalParts !== chunk.totalParts))
-  ) {
-    throw new Error("websocket received an invalid TransitionChunk");
-  }
-  if (chunk.totalParts > limits.totalParts) throw new Error(REMOTE_TRANSPORT_INPUT_ERROR);
-  const next: TransitionChunkBuffer = buffer ?? {
-    bytes: 0,
-    parts: [],
-    totalParts: chunk.totalParts,
-    transitionId: chunk.transitionId,
-  };
-  const chunkBytes = utf8Bytes(chunk.chunk);
-  if (next.bytes + chunkBytes > limits.messageBytes) {
-    throw new Error(REMOTE_TRANSPORT_INPUT_ERROR);
-  }
-  next.bytes += chunkBytes;
-  next.parts.push(chunk.chunk);
-  if (next.parts.length < next.totalParts) return { buffer: next, message: undefined };
-  const message = next.parts.join("");
-  const assembled = JSON.parse(message) as { type?: string };
-  if (assembled.type !== "Transition") {
-    throw new Error(`expected Transition after assembling chunks, got ${assembled.type}`);
-  }
-  return { buffer: undefined, message };
-}
-
 export function createRemoteTransport(
   connectTimeoutMs: number,
   debug: (phase: string, detail?: unknown) => void,
@@ -903,7 +833,6 @@ export function createRemoteTransport(
     [];
   let inboxBytes = 0;
   const waiters: Array<() => void> = [];
-  let chunkBuffer: TransitionChunkBuffer | undefined;
 
   const inboxClear = () => {
     inbox.splice(0);
@@ -918,7 +847,6 @@ export function createRemoteTransport(
 
   const failInput = (reason: string) => {
     debug("worker:remote:transport:protocol-error", { reason });
-    chunkBuffer = undefined;
     inboxClear();
     inbox.push({ kind: "closed", reason });
     generation += 1;
@@ -961,25 +889,10 @@ export function createRemoteTransport(
     // actor turn and must not manufacture a redundant follow-up pull.
     return inboxRead();
   };
-  const acceptServerMessage = (raw: string): boolean => {
-    let assembled: TransitionChunkStep;
-    try {
-      assembled = assembleTransitionChunk(chunkBuffer, raw, limits);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      failInput(reason);
-      return false;
-    }
-    chunkBuffer = assembled.buffer;
-    if (assembled.message === undefined) return false;
-    return inboxWrite(assembled.message);
-  };
-
   return {
     close: async () => {
       debug("worker:remote:transport:close");
       generation += 1;
-      chunkBuffer = undefined;
       inboxClear();
       const rejectPending = pendingConnectReject;
       pendingConnectReject = undefined;
@@ -1014,7 +927,6 @@ export function createRemoteTransport(
         }
         rejectPrevious?.(new Error("websocket connect superseded"));
         inboxClear();
-        chunkBuffer = undefined;
         const current = new WebSocket(url);
         let settled = false;
         const isCurrent = () => socket === current && generation === socketGeneration;
@@ -1050,7 +962,6 @@ export function createRemoteTransport(
         current.onerror = () => {
           if (!isCurrent()) return;
           onConnectionChange(false);
-          chunkBuffer = undefined;
           debug("worker:remote:transport:error");
           if (!settled) {
             rejectOnce(new Error("websocket error"));
@@ -1062,7 +973,6 @@ export function createRemoteTransport(
         current.onclose = (event) => {
           if (!isCurrent()) return;
           onConnectionChange(false);
-          chunkBuffer = undefined;
           debug("worker:remote:transport:closed", {
             code: event.code,
             reason: event.reason,
@@ -1081,7 +991,7 @@ export function createRemoteTransport(
           if (typeof event.data === "string") {
             debug("worker:remote:transport:message", { bytes: event.data.length });
             onTransportActivity();
-            if (acceptServerMessage(event.data)) wake();
+            if (inboxWrite(event.data)) wake();
           }
         };
       }),

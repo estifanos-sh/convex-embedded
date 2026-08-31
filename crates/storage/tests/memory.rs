@@ -278,15 +278,13 @@ fn fresh_insert_turns_a_declared_crdt_value_into_one_causal_effect() {
         read_doc(&store, "issues", "initial").unwrap()["body"],
         "authored"
     );
-    assert!(
-        !serde_json::from_str::<serde_json::Value>(
-            &store.doc_data_read("issues", "initial").unwrap().unwrap()
-        )
-        .unwrap()
-        .as_object()
-        .unwrap()
-        .contains_key("body")
-    );
+    assert!(!serde_json::from_str::<serde_json::Value>(
+        &store.doc_data_read("issues", "initial").unwrap().unwrap()
+    )
+    .unwrap()
+    .as_object()
+    .unwrap()
+    .contains_key("body"));
 }
 
 #[test]

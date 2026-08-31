@@ -11,6 +11,7 @@ import type {
   BindingColValue,
   BindingTaggedValue,
   BindingWriteBatch,
+  StoreAdapter,
   StoreBinding,
   ReadCacheStats,
 } from "../../../src/storage/binding";
@@ -30,8 +31,8 @@ import type {
   DocWrite,
   WriteBatch,
 } from "../../../src/storage/types";
-import { loadNativeModule, type NativeModule } from "../../../src/node/artifact";
-import { NativeStore } from "../../../src/node/native";
+import { loadNativeModule } from "../../../src/node/artifact";
+import { openArtifactStore, type StorageArtifactModule } from "../../../src/storage/artifact";
 import { encode } from "../../../src/runtime/codec";
 import { defineFunctions } from "../../../src/runtime/functions";
 import { getTimerTime } from "../../../src/lib/time";
@@ -161,7 +162,7 @@ export interface NativeVolumeSeed {
 
 export const runtimeBenchStoreSchema = toStoreSchema(benchSchema);
 const runtimeBenchClientStoreSchema = toRuntimeStoreSchema(benchSchema);
-let native: NativeModule | undefined;
+let native: StorageArtifactModule | undefined;
 let nativePathCounter = 0;
 
 export async function createRuntimeBenchHarness(
@@ -175,7 +176,7 @@ export async function createNativeRuntimeBenchHarness(
   options: RuntimeBenchHarnessOptions = {},
 ): Promise<RuntimeBenchHarness> {
   const path = temporaryStorePath();
-  const store = await NativeStore.openWith(nativeModule().Store, path);
+  const store = await openArtifactStore(nativeModule().Store, path);
   await store.setup(runtimeBenchStoreSchema);
   const harness = await seedHarness(store, options);
   return {
@@ -191,7 +192,7 @@ export async function createNativeRuntimeBenchHarness(
 }
 
 export async function seedNativeVolume(options: NativeVolumeSeed): Promise<void> {
-  const store = await NativeStore.openWith(nativeModule().Store, options.path);
+  const store = await openArtifactStore(nativeModule().Store, options.path);
   try {
     await store.setup(runtimeBenchClientStoreSchema);
     const batchSize = options.batchSize ?? 10_000;
@@ -222,7 +223,7 @@ export interface AdapterBenchHarness {
   close(): Promise<void>;
   ids: string[];
   readCacheStats?: () => ReadCacheStats;
-  store: NativeStore;
+  store: StoreAdapter;
 }
 
 export interface BindingBenchHarness {
@@ -236,7 +237,7 @@ export async function createAdapterBenchHarness(
   options: RuntimeBenchHarnessOptions = {},
 ): Promise<AdapterBenchHarness> {
   const path = temporaryStorePath();
-  const store = await NativeStore.openWith(nativeModule().Store, path);
+  const store = await openArtifactStore(nativeModule().Store, path);
   await store.setup(runtimeBenchStoreSchema);
   const channel = options.channel ?? "general";
   const ids = await seedAdapter(store, channel, options.seedRows ?? 1_000);
@@ -587,7 +588,7 @@ export function bindingEq(value: string | number): { kind: "eq"; value: BindingT
   return { kind: "eq", value: bindingValue(value) };
 }
 
-async function seedAdapter(store: NativeStore, channel: string, rows: number): Promise<string[]> {
+async function seedAdapter(store: StoreAdapter, channel: string, rows: number): Promise<string[]> {
   const ids = Array.from({ length: rows }, (_, index) => benchId(index));
   for (let start = 0; start < ids.length; start += 500) {
     const slice = ids.slice(start, start + 500);
@@ -666,7 +667,7 @@ function matchesBounds(
   return true;
 }
 
-export function nativeModule(): NativeModule {
+export function nativeModule(): StorageArtifactModule {
   if (native) return native;
   native = loadNativeModule();
   return native;

@@ -4,7 +4,6 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "vitest";
 
-import { NativeStore } from "../../src/node/native";
 import { commitTsPlaceholder } from "../../src/runtime/pending";
 import {
   PENDING_COMMIT_TS,
@@ -14,13 +13,14 @@ import {
   type StoreSchema,
 } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
+import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
 import { defineConformance } from "../testkit/conformance";
-import { nativeModule } from "../testkit/native";
+import { nativeModule, openNativeStore } from "../testkit/native";
 
 defineConformance({
   name: "node-native",
   async open(path: string, identityKey = ""): Promise<StorageBackend> {
-    return NativeStore.openWith(nativeModule().Store, path, { identityKey });
+    return openNativeStore(nativeModule().Store, path, { identityKey });
   },
 });
 
@@ -80,8 +80,8 @@ function tmp(name: string): string {
   return p;
 }
 
-async function open(path: string): Promise<NativeStore> {
-  return NativeStore.openWith(nativeModule().Store, path);
+async function open(path: string): Promise<StoreAdapter> {
+  return openNativeStore(nativeModule().Store, path);
 }
 
 function issue(id: string, title: string, status: string): DocWrite {
@@ -94,9 +94,14 @@ function issue(id: string, title: string, status: string): DocWrite {
   };
 }
 
+/** Drives the adapter over a partial binding: each test supplies only the methods it exercises. */
+function wrapBinding(inner: unknown): StoreAdapter {
+  return new StoreAdapter(inner as StoreBinding);
+}
+
 describe("native storage details", () => {
   test("rejects an impossible upload lease from a native adapter", async () => {
-    const store = NativeStore.wrap({
+    const store = wrapBinding({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
@@ -119,7 +124,7 @@ describe("native storage details", () => {
   });
 
   test("rejects an impossible scheduled lease from a native adapter", async () => {
-    const store = NativeStore.wrap({
+    const store = wrapBinding({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
@@ -145,7 +150,7 @@ describe("native storage details", () => {
   });
 
   test("rejects an impossible mapped ID from a native adapter", async () => {
-    const store = NativeStore.wrap({
+    const store = wrapBinding({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
@@ -165,7 +170,7 @@ describe("native storage details", () => {
     );
   });
 
-  test("NativeStore satisfies the backend contract", async () => {
+  test("the native store adapter satisfies the backend contract", async () => {
     const store = await open(tmp("native_backend_contract.db"));
     const backend: StorageBackend = store;
     expect(backend).toBe(store);
@@ -174,7 +179,7 @@ describe("native storage details", () => {
 
   test("one-docWrite uses generic commit when the binding has no fast path", async () => {
     const genericCommits: Array<{ batch: unknown; options: unknown }> = [];
-    const store = NativeStore.wrap({
+    const store = wrapBinding({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,

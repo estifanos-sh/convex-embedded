@@ -30,7 +30,7 @@ import type { DiagnosticEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteMutationSettlement, RemoteTick } from "../../src/storage/types";
 import { EMBEDDED_ERROR_CODES } from "../../src/lib/error";
-import { createConvexEmbeddedClientForTest } from "../../src/node/client";
+import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineFunctions } from "../../src/runtime/functions";
 import {
   defineEmbeddedSchema,
@@ -154,10 +154,13 @@ async function blockedOpen(name: string): Promise<EmbeddedConnectionState> {
     `convex-embedded-blocked-${name}-${crypto.randomUUID()}`,
     "db.sqlite3",
   );
-  const client = createConvexEmbeddedClientForTest(
-    { modules: {}, path, schema: faultSchema, url: "http://deployment.invalid" },
-    nativeModule(),
-  );
+  const client = new ConvexEmbeddedClient({
+    modules: {},
+    path,
+    schema: faultSchema,
+    url: "http://deployment.invalid",
+    native: nativeModule(),
+  });
   await client.open().catch(() => undefined);
   const state = client.connectionState();
   await client.close().catch(() => undefined);
@@ -290,10 +293,12 @@ interface Refusal {
  */
 async function refuseAnEdit(name: string): Promise<Refusal> {
   const path = join(tmpdir(), `convex-embedded-cause-${name}-${crypto.randomUUID()}.sqlite3`);
-  const client = createConvexEmbeddedClientForTest(
-    { modules: { drafts }, path, schema: loroSchema },
-    nativeModule(),
-  );
+  const client = new ConvexEmbeddedClient({
+    modules: { drafts },
+    path,
+    schema: loroSchema,
+    native: nativeModule(),
+  });
   await client.open();
   const id = await client.mutation(createDraft, { title: name });
   const handle = await client.doc({

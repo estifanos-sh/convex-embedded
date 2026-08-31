@@ -57,6 +57,14 @@ const ENTRYPOINTS = {
       "declare function createConvexEmbeddedUploadFetch(client: EmbeddedClient, options?: ConvexEmbeddedUploadFetchOptions): ConvexEmbeddedUploadFetch;",
     ],
   },
+  bun: {
+    class: "stable app API",
+    signatures: ["declare class ConvexEmbeddedClient extends EmbeddedClient {"],
+  },
+  "bun/native": {
+    class: "stable app API",
+    signatures: ["declare const native: unknown;"],
+  },
   devtools: {
     class: "experimental devtools",
     signatures: [

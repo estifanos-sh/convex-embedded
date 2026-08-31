@@ -205,8 +205,7 @@ if (args.includes("--scale-stress")) {
 
 if (args.includes("--scale")) {
   env.EMBEDDED_BENCH_SCALE = "1";
-  env.CONVEX_EMBEDDED_DEV_NATIVE ??= "1";
-  run("cargo", ["build", "-p", "node", "--release", "--locked"], repoRoot);
+  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
   const result = spawnSync(
     "vp",
     [
@@ -228,8 +227,7 @@ if (args.includes("--scale")) {
 }
 
 if (usesNativeLayers(args)) {
-  env.CONVEX_EMBEDDED_DEV_NATIVE ??= "1";
-  run("cargo", ["build", "-p", "node", "--release", "--locked"], repoRoot);
+  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
 }
 
 process.exit(runNodeBench(env));
@@ -481,22 +479,19 @@ function runNodeScaleMatrix(env: NodeJS.ProcessEnv, manual: boolean): void {
         { clients: 50, durationMs: 5_000, revs: 1_000_000, timeoutMs: 300_000 },
       ]
     : quickScaleCases(2_000, 300_000);
-  env.CONVEX_EMBEDDED_DEV_NATIVE ??= "1";
-  run("cargo", ["build", "-p", "node", "--release", "--locked"], repoRoot);
+  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
   for (const entry of cases) {
     runScaleCase(env, entry, "scale");
   }
 }
 
 function runNodeScaleGoalMatrix(env: NodeJS.ProcessEnv): void {
-  env.CONVEX_EMBEDDED_DEV_NATIVE ??= "1";
-  run("cargo", ["build", "-p", "node", "--release", "--locked"], repoRoot);
+  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
   runAdaptiveScaleCases(env, goalScaleCases(5_000, 300_000), "scale");
 }
 
 function runNodeScaleStressMatrix(env: NodeJS.ProcessEnv, manual: boolean): void {
-  env.CONVEX_EMBEDDED_DEV_NATIVE ??= "1";
-  run("cargo", ["build", "-p", "node", "--release", "--locked"], repoRoot);
+  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
   for (const entry of stressScaleCases(2_000, 300_000, manual)) {
     runScaleCase(env, entry, "scale");
   }

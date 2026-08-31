@@ -18,7 +18,8 @@ import {
 import { localGraphHash, localReferenceName } from "../local/internal";
 import type { ConvexEmbeddedSchema } from "../schema/define";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { loadWasmModule, type WasmModule, type WasmSource } from "./artifact";
+import type { StorageArtifactModule } from "../storage/artifact";
+import { loadWasmModule, type WasmSource } from "./artifact";
 import { createRuntimeIdentity } from "./identity";
 import { storageOwnerLockName } from "./coordinator/protocol";
 import { requestStoragePersistence } from "./opfs";
@@ -89,7 +90,7 @@ interface CachedBrowserRuntime {
   ownership: BrowserStorageOwnership;
 }
 
-const wasmOverrides = new WeakMap<InternalConvexEmbeddedClientOptions, WasmModule>();
+const wasmOverrides = new WeakMap<InternalConvexEmbeddedClientOptions, StorageArtifactModule>();
 const localRuntimeCache = new Map<string, CachedBrowserRuntime>();
 const LOCAL_RUNTIME_IDLE_CLOSE_MS = 1_000;
 /** OPFS reclaim uses a shared 5s sub-budget, leaving the rest for WASM and store setup. */
@@ -520,7 +521,7 @@ class InternalConvexEmbeddedClient extends EmbeddedClient {
  */
 export function createConvexEmbeddedClientForTest(
   options: InternalConvexEmbeddedClientOptions,
-  wasm: WasmModule,
+  wasm: StorageArtifactModule,
 ): EmbeddedClient {
   wasmOverrides.set(options, wasm);
   return new InternalConvexEmbeddedClient(options);

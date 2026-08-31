@@ -573,7 +573,10 @@ fn carried_cursor_cannot_publish_with_different_retained_result_content() {
             .as_deref(),
         Some("cursor:guard")
     );
-    assert_eq!(store.result_read("result:guard").unwrap(), Some(owned(&result, &[])));
+    assert_eq!(
+        store.result_read("result:guard").unwrap(),
+        Some(owned(&result, &[]))
+    );
 }
 
 #[test]
@@ -672,7 +675,10 @@ fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
             .as_deref(),
         Some("cursor:projection-guard")
     );
-    assert_eq!(store.result_read(&result.key).unwrap(), Some(owned(&result, &[])));
+    assert_eq!(
+        store.result_read(&result.key).unwrap(),
+        Some(owned(&result, &[]))
+    );
     assert!(read_doc(&store, "issues", local_id).is_some());
 }
 
@@ -714,7 +720,10 @@ fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependenci
     let target = schema('1');
     let candidate = store.migration_begin(&target).unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
-    assert_eq!(store.result_read(&result.key).unwrap(), Some(owned(&result, &[])));
+    assert_eq!(
+        store.result_read(&result.key).unwrap(),
+        Some(owned(&result, &[]))
+    );
     assert_eq!(
         store
             .remote_cursor_read("issues:cursorless-result")
