@@ -5,7 +5,7 @@ import type { LoroDoc } from "loro-crdt";
 
 import type { EmbeddedClient, Watch } from "../runtime/client";
 import { EmbeddedError } from "../lib/error";
-import type { DocFieldCapability } from "./capability";
+import { isDocFieldCapability, type DocFieldCapability } from "./capability";
 
 export { docField, type DocFieldCapability } from "./capability";
 
@@ -470,15 +470,7 @@ function retainedRevisionSuffix(
 }
 
 function assertCapability(value: unknown): asserts value is DocFieldCapability<unknown> {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    typeof (value as DocFieldCapability<unknown>).table !== "string" ||
-    typeof (value as DocFieldCapability<unknown>).rowId !== "string" ||
-    typeof (value as DocFieldCapability<unknown>).field !== "string" ||
-    typeof (value as DocFieldCapability<unknown>).digest !== "string" ||
-    typeof (value as DocFieldCapability<unknown>).empty !== "boolean"
-  ) {
+  if (!isDocFieldCapability(value)) {
     throw new Error("Authorized Loro query did not return a Loro field capability.");
   }
 }

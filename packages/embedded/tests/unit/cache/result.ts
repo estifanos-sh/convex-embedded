@@ -206,9 +206,20 @@ describe("retained-result reconstruction", () => {
   test("a projected id with no local twin is a storage-invariant fault", async () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
-      reconstruct(entry([{ _id: hosted6, title: "server" }]), store, scope),
+      reconstruct(entry([{ _id: hosted6, _creationTime: 1, title: "server" }]), store, scope),
     ).rejects.toThrow(
       `retained result references unmapped id unknown/${hosted6} at /0/_id: storage invariant`,
     );
+  });
+
+  // Same refusal, different claim. Without `_creationTime` the server never weighed the subtree as a
+  // row, so the value may be an id-shaped string the handler authored: no row was disclosed under
+  // it, nothing owes it a twin, and a desync would name a loss that never happened. The entry is
+  // refused all the same — an untranslated hosted id must not reach the application.
+  test("an id the seam cannot attribute to a row is refused rather than published", async () => {
+    const store = reader(new Map(), new Map(), []);
+    await expect(
+      reconstruct(entry([{ _id: hosted6, title: "server" }]), store, scope),
+    ).rejects.toThrow(`retained result carries an id no disclosure names, ${hosted6} at /0/_id`);
   });
 });

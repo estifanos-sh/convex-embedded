@@ -60,11 +60,12 @@ import { assertNoPendingCommitTs, hasPendingCommitTs, pendingCommitTsRead } from
 import { pageCursorBoundary } from "./query";
 import {
   createReadAuthority,
+  gateDesyncReport,
   hasLocalOptimism,
   outputAgrees,
   readDisclosure,
   reconstruct,
-  recordDesync,
+  UnattributableIdError,
   type CrdtFieldsByTable,
   type ReadAuthority,
 } from "./cache";
@@ -1893,14 +1894,8 @@ export function createRunner(
     watcher.coveredMemo =
       disclosure.members.size > 0 && disclosure.covered ? entry.skeletonHash : undefined;
     const outputIds = collectVisibleDocIds(value);
-    let defer: boolean;
-    if (foreign) {
-      defer = true;
-    } else if (disclosure.covered) {
-      defer = !(await outputAgrees(disclosure, outputIds, store, crdtFieldsByTable));
-    } else {
-      defer = !(await hasLocalOptimism(disclosure, outputIds, store, crdtFieldsByTable));
-    }
+    const stands = disclosure.covered ? outputAgrees : hasLocalOptimism;
+    const defer = foreign || !(await stands(disclosure, outputIds, store, crdtFieldsByTable));
     if (!defer) return { value, cache: false };
     cacheCounters.cacheEntries.add(entry.key);
     cacheCounters.cacheServes += 1;
@@ -1914,9 +1909,12 @@ export function createRunner(
       watcher.unresolved = undefined;
       return { value: reconstructed, cache: true };
     } catch (error) {
-      // A replica that cannot read what it was told it has is replication's fault, not this query's,
-      // and the local compute answers either way; `recordDesync` decides what is said about it.
-      if (!recordDesync(watcher, entry)) return { value, cache: false };
+      // An id nothing declared to be a document was never disclosed, so refusing it loses nothing
+      // the deployment gave this replica and claims no desync. A replica that cannot read what it
+      // WAS told it has is replication's fault, not this query's, and the local compute answers
+      // either way; `gateDesyncReport` gates that report, recovering nothing.
+      if (error instanceof UnattributableIdError) return { value, cache: false };
+      if (!gateDesyncReport(watcher, entry)) return { value, cache: false };
       emit({
         at: getTimerTime(),
         attempt: 0,

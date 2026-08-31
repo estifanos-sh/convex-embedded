@@ -483,19 +483,60 @@ Every lane is one of three tiers, and the tier decides what a green result is al
 - **Gate lanes** run on every change and must be green: `unit`, `runtime`, `storage`, `server`,
   `surface`, `browser`, `webkit`, and `demo`. `vp run ready` and CI run all of them. `demo` is
   currently red on six of its seven tests, and those are open product bugs, not lane bugs. Two
-  causes are confirmed from the lane's own probe: `EMBEDDED_DESYNC` on the read path, reported on
-  every watch evaluation where `law:pull-desync-recovery` requires a first violation to be
-  recovered and only a repeat on the same page to be reported; and a body that does not materialize
-  for a client that did not author it. Every probe-recorded failure of the first carries one
-  signature — `unmapped id ... at /1/_id` — and the id is always the document the _preceding_ test
-  created, never the page's own. Index 0 is the page's own row, whose twin its push settlement
-  minted; index 1 is the first foreign row. The projection never matches its captured wire row
-  whole, so no `resultRow` is emitted and every element is inlined into the skeleton with its
-  hosted `_id` — and an inline id is not an address, so it is in none of the disclosure,
-  verification, or retention sets. The recovery `law:pull-desync-recovery` requires runs only on
-  `StorageError::Desync` out of `complete_remote_write`; the read-path throw never reaches it. The earlier reading — a title draft overwritten mid-keystroke
-  — remains unproven: the field converges under a concurrent stale arrival in every sequence tested,
-  so whatever the lane is failing on there, it is not the field. <!-- law:gate-lanes -->
+  symptoms are recorded: `EMBEDDED_DESYNC` raised out of the retained-result read path, and a body
+  that does not materialize for a client that did not author it. **The cause of the first is not
+  established.** What follows is the evidence and the refutations, and it is deliberately short of a
+  diagnosis; do not read a cause into it.
+
+  Everything below about the lane's own behaviour comes from one artifact,
+  `packages/embedded/tests/browser/.out/demo.jsonl`, and **that artifact is stale**: it is dated
+  before the current `src/runtime/cache.ts` and `src/schema/id.ts`, and its recorded strings carry
+  no `table/` segment, which is the pre-rewrite message format. Re-run the lane and regenerate it
+  before citing any string from it; a quotation from that file is not a statement about the code as
+  it stands.
+
+  What the artifact does show: every recorded failure carries the one signature
+  `unmapped id ... at /1/_id`, and the id is always the document the _preceding_ test created, never
+  the page's own. Index 0 is the page's own row, whose twin its push settlement minted; index 1 is
+  the first foreign row. It records one error string per probe, so how often the throw repeats
+  within a run is not something that file answers.
+
+  Two readings this entry previously recorded as fact are false, both established by probe against
+  the real code:
+
+  - _"An inline id is not an address, so it is in none of the disclosure, verification, or retention
+    sets."_ False. `QueryCapture.read()` (`packages/embedded/src/server/query.ts`) reports every row
+    the handler read, not the subset the result echoes byte-for-byte, so a projecting query's inline
+    `_id` is a page **member**; and `remote_page_disclosure_verify_unlocked`
+    (`crates/storage/src/store/mod.rs`) verifies members ∪ projections. An inline `_id` for a row the
+    query read is therefore already under the page-commit invariant.
+  - _"The failure is a missing table."_ False. The failing watch is `documents:read`, whose `returns`
+    is `v.array(...)` with `_id: v.id("documents")`; `validatorIdReferences` returns
+    `table: "documents"` for both `/0/_id` and `/1/_id`, so the `unknown/` fallback in
+    `localizeIds` is not what this lane hits. The `v.record(v.string(), v.any())` body projection
+    lives in `documentValidator`, which no watched query returns, so that `v.any()` hole does not
+    touch this case.
+
+  Also ruled out: that the retained entry outlives the id mappings its inline ids need because
+  `READ_RESULT` filters on `KEY` alone while `READ_RESULT_PATHS`, `READ_RESULT_STALE`, and
+  `READ_ID_MAPPINGS` are identity-scoped. The mismatch is real in SQL and is pinned in
+  `tests/runtime/cache.ts`, but it is retention residue rather than a servable read: `resultCacheKey`
+  hashes the identity into the key, and `subscriptionDescriptor` is the single site that computes it
+  for both the published scope and the cache-serve lookup, so a key the read path can form under one
+  identity is never a key an entry was written under another. Filtering on `KEY` alone is already the
+  `(KEY, IDENTITY)` filter for every key the runtime can construct. Independently, the demo
+  authenticates nobody, so its identity never moves off `unauthenticated` for a whole run.
+
+  Also unproven: the earlier reading that a title draft is overwritten mid-keystroke. The field
+  converges under a concurrent stale arrival in every sequence tested, so whatever the lane is
+  failing on there, it is not the field.
+
+  One structural fact is worth carrying, because it is about the machinery rather than the cause:
+  the recovery `law:pull-desync-recovery` names runs only in the driver, on `StorageError::Desync`
+  out of the pull page write. The read-path throw never reaches it, and the read path's own gate
+  recovers nothing — see that law's registry entry. So a demo failure that looks recovered on its
+  first appearance has had nothing repaired. <!-- law:gate-lanes -->
+
 - **Durability lanes** are gate lanes that assert a user's characters are still there afterwards
   rather than that a pixel appeared. `demo` is the only one today. They must never be given
   `retry`: a liveness flake retried into green is a masked data-loss bug, which is the exact class
