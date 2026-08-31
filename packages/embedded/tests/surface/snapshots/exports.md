@@ -46,6 +46,7 @@ EmbeddedFunctionManifestEntry
 EmbeddedFunctionVisibility
 EmbeddedGeneratedIdentity
 EmbeddedGeneratedSchema
+EmbeddedModuleDiagnostic
 FunctionPlacement
 GenerateEmbeddedResult
 LocalExportDescriptor

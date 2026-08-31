@@ -124,6 +124,13 @@ export async function withConvexEmbedded<Config extends object>(
       );
     }),
   ]);
+  for (const diagnostic of bundle.diagnostics) {
+    console.warn(
+      `convex-embedded: ${diagnostic.moduleId} (${diagnostic.file}) exports ${diagnostic.exports.join(
+        ", ",
+      )} but registers no embedded function; the device manifest has no entry for it.`,
+    );
+  }
 
   const sourceFiles = new Set(
     [

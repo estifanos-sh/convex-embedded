@@ -190,6 +190,40 @@ describe("embedded Metro adapter", () => {
     });
   });
 
+  test("prints a diagnostic for a silent Convex module and adds no config key", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await file(convexDir, "embedded.ts", embeddedEntrypoint());
+      await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
+      await file(
+        convexDir,
+        "hosted.ts",
+        `import { action } from "./_generated/server";
+
+export const echo = action({ args: {}, handler: async () => null });
+`,
+      );
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const config = { projectRoot: root, resolver: { sourceExts: ["ts"] } };
+
+      try {
+        const next = await withConvexEmbedded(config, { schema: fixtureSchema });
+
+        expect(warn.mock.calls).toEqual([
+          [
+            `convex-embedded: hosted (${path.join(convexDir, "hosted.ts")}) exports echo but ` +
+              "registers no embedded function; the device manifest has no entry for it.",
+          ],
+        ]);
+        expect(Object.keys(next).sort()).toEqual(["projectRoot", "resolver"]);
+        expect(next.projectRoot).toBe(root);
+        expect(next.resolver.sourceExts).toEqual(["ts"]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
   test("returns the original config without scanning when disabled", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "embedded-metro-disabled-"));
     try {

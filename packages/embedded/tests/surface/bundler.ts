@@ -844,6 +844,7 @@ export default defineComponent("defaultChild");
         schemaHash: "schema",
         setups: [],
       },
+      diagnostics: [],
       embeddedSchema: toEmbeddedGeneratedSchema(fixtureAnalysis),
       generatedPath: "/repo/convex/embedded.generated.ts",
       localModules: {
@@ -1210,6 +1211,162 @@ ${canonical("remote", "action", "run")}`,
       await expect(createFixtureBundle(root)).rejects.toThrow("re-exports from Node-only module");
     });
   });
+
+  test("refuses a barrel whose targets disagree on placement, naming both files", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/read.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(
+        root,
+        "src/write.ts",
+        canonical("remote", "mutation", "write", "../convex/embedded"),
+      );
+      await file(
+        convexDir,
+        "documents.ts",
+        `export * from "../src/read";\nexport * from "../src/write";\n`,
+      );
+
+      const thrown = await createFixtureBundle(root).catch((error: unknown) => error);
+
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe(
+        `Convex module documents in ${path.join(convexDir, "documents.ts")} mixes embedded ` +
+          `function placements: read is replicated from ${path.join(root, "src/read.ts")}, ` +
+          `write is remote from ${path.join(root, "src/write.ts")}`,
+      );
+    });
+  });
+
+  test("keeps a remote barrel in the manifest and its target out of the device graph", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/hosted.ts",
+        canonical("remote", "action", "echo", "../convex/embedded"),
+      );
+      await file(convexDir, "hosted.ts", `export * from "../src/hosted";\n`);
+      await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.manifest.hosted?.echo).toEqual({
+        kind: "action",
+        placement: "remote",
+        visibility: "public",
+      });
+      expect(bundle.modules).toEqual({ messages: path.join(convexDir, "messages.ts") });
+      expect(bundle.sourceFiles).not.toContain(path.join(root, "src/hosted.ts"));
+      expect(bundle.diagnostics).toEqual([]);
+    });
+  });
+
+  test("refuses a device module that imports a remote barrel's target directly", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/hosted.ts",
+        canonical("remote", "action", "echo", "../convex/embedded"),
+      );
+      await file(convexDir, "hosted.ts", `export * from "../src/hosted";\n`);
+      await file(
+        convexDir,
+        "messages.ts",
+        `import "../src/hosted";\n${canonical("replicated", "query", "list")}`,
+      );
+
+      await expect(createFixtureBundle(root)).rejects.toThrow("imports a remote module");
+    });
+  });
+});
+
+describe("embedded module diagnostics", () => {
+  test("names every Convex module that registers nothing", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
+      await file(convexDir, "hosted.ts", bareAction());
+      await file(convexDir, "staticHosting.ts", destructuredRegistrations());
+      await file(convexDir, "migrations.ts", componentBuilders());
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.diagnostics.map((diagnostic) => diagnostic.moduleId)).toEqual([
+        "hosted",
+        "migrations",
+        "staticHosting",
+      ]);
+      expect(bundle.manifest.messages?.list?.kind).toBe("query");
+    });
+  });
+
+  test("reports the module id, the file, and the unknown export names", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(convexDir, "staticHosting.ts", destructuredRegistrations());
+      await file(convexDir, "hosted.ts", bareAction());
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.diagnostics).toEqual([
+        {
+          code: "no-registrations",
+          exports: ["echo"],
+          file: path.join(convexDir, "hosted.ts"),
+          moduleId: "hosted",
+        },
+        {
+          code: "no-registrations",
+          exports: ["gcOldAssets", "generateUploadUrl", "getCurrentDeployment", "listAssets"],
+          file: path.join(convexDir, "staticHosting.ts"),
+          moduleId: "staticHosting",
+        },
+      ]);
+    });
+  });
+
+  test("stays quiet about a helper a retained device module reaches", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(convexDir, "time.ts", "export function read() {\n  return Date.now();\n}\n");
+      await file(
+        convexDir,
+        "schedule.ts",
+        `import { read } from "./time";\n${canonical("replicated", "query", "list")}\nexport const at = read;\n`,
+      );
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.sourceFiles).toContain(path.join(convexDir, "time.ts"));
+      expect(bundle.diagnostics).toEqual([]);
+    });
+  });
+
+  test("keeps diagnostics out of the checked-in generated contract", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(convexDir, "hosted.ts", bareAction());
+
+      const { bundle, source } = await generateEmbedded({ analysis: fixtureAnalysis, root });
+
+      expect(bundle.diagnostics).toHaveLength(1);
+      expect(source).not.toContain("no-registrations");
+      expect(source).not.toContain("diagnostics");
+    });
+  });
 });
 
 describe("embedded local modules", () => {
@@ -1464,6 +1621,33 @@ describe("embedded unplugin adapter", () => {
       expect(source).not.toContain("import.meta.glob");
       expect(source).not.toContain("/@fs/");
       expect(source).not.toContain("file://");
+    });
+  });
+
+  test("warns once for a silent Convex module across two instances sharing one scan", async () => {
+    await withFixture(async ({ convexDir }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
+      await file(convexDir, "hosted.ts", bareAction());
+
+      const options = { convexDir, schema: fixtureSchema };
+      const page = convexEmbeddedUnplugin.rollup(options) as unknown as BundlerPlugin;
+      const worker = convexEmbeddedUnplugin.rollup(options) as unknown as BundlerPlugin;
+      const warnings: string[] = [];
+      const context = {
+        warn(message: string) {
+          warnings.push(message);
+        },
+      };
+
+      await page.load.call(context, `\0${VIRTUAL_MODULE_ID}`);
+      await worker.load.call(context, `\0${VIRTUAL_MODULE_ID}`);
+
+      expect(warnings).toEqual([
+        `convex-embedded: hosted (${path.join(convexDir, "hosted.ts")}) exports echo but ` +
+          "registers no embedded function; the device manifest has no entry for it.",
+      ]);
     });
   });
 
@@ -2158,6 +2342,38 @@ export const { pull, push } = embedded;
 export const { remote, replicated } = embedded;
 `,
   );
+}
+
+function bareAction(): string {
+  return `import { action } from "./_generated/server";
+
+export const echo = action({ args: {}, handler: async () => null });
+`;
+}
+
+function destructuredRegistrations(): string {
+  return `import { exposeDeploymentQuery, exposeUploadApi } from "@convex-dev/static-hosting";
+
+import { components } from "./_generated/api";
+
+export const { generateUploadUrl, gcOldAssets, listAssets } = exposeUploadApi(components.hosting);
+
+export const { getCurrentDeployment } = exposeDeploymentQuery(components.hosting);
+`;
+}
+
+function componentBuilders(): string {
+  return `import { Migrations } from "@convex-dev/migrations";
+
+import { components, internal } from "./_generated/api";
+import { internalMutation } from "./_generated/server";
+import schema from "./schema";
+
+const migrations = new Migrations(components.migrations, { internalMutation, schema });
+
+export const normalizeUpdatedAt = migrations.define({ table: "documents" });
+export const run = migrations.runner(internal.migrations.normalizeUpdatedAt);
+`;
 }
 
 function canonical(

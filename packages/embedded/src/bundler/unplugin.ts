@@ -22,7 +22,11 @@ import path from "node:path";
 
 import { createUnplugin, type UnpluginInstance } from "unplugin";
 
-import { generateEmbedded, type EmbeddedBundleInput } from "./bundle";
+import {
+  generateEmbedded,
+  type EmbeddedBundleInput,
+  type EmbeddedModuleDiagnostic,
+} from "./bundle";
 import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "../schema/define";
 import {
   fromVirtualSourceId,
@@ -79,6 +83,7 @@ const TS_EXTENSIONS = /\.(?:ts|tsx|mts|cts)$/;
 
 /** Everything the plugin hooks read, resolved once per scan of the Convex and device sources. */
 interface EmbeddedGeneration {
+  diagnostics: EmbeddedModuleDiagnostic[];
   files: Set<string>;
   graphHash: string;
   identity: string;
@@ -99,7 +104,12 @@ interface EmbeddedProjectRoots {
  */
 const generations = new WeakMap<
   ConvexEmbeddedPluginOptions,
-  { current?: EmbeddedGeneration; root: string; scan?: Promise<EmbeddedGeneration> }
+  {
+    current?: EmbeddedGeneration;
+    reported: boolean;
+    root: string;
+    scan?: Promise<EmbeddedGeneration>;
+  }
 >();
 
 const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
@@ -110,7 +120,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
   }
   let shared = generations.get(options);
   if (shared === undefined) {
-    shared = { root: process.cwd() };
+    shared = { reported: false, root: process.cwd() };
     generations.set(options, shared);
   }
   const state = shared;
@@ -120,6 +130,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
     if (state.root === value) return;
     state.root = value;
     state.current = undefined;
+    state.reported = false;
     state.scan = undefined;
     roots = undefined;
   };
@@ -147,6 +158,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
       schemaPath: options.schemaPath,
     }).then(({ bundle }) => {
       state.current = {
+        diagnostics: bundle.diagnostics,
         files: new Set(
           [bundle.schemaPath, ...bundle.sourceFiles].map((file) => path.normalize(file)),
         ),
@@ -218,7 +230,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
       return resolveDirectoryProbe(id, projectRoots(), options.schemaPath);
     },
 
-    load(this: { addWatchFile?: (id: string) => void }, id) {
+    load(this: { addWatchFile?: (id: string) => void; warn?: (message: string) => void }, id) {
       if (options.disabled) return null;
       if (
         id !== RESOLVED_VIRTUAL_MODULE_ID &&
@@ -228,12 +240,24 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
         return null;
       }
       const addWatchFile = this.addWatchFile?.bind(this);
+      const warn = typeof this.warn === "function" ? this.warn.bind(this) : undefined;
       return withGeneration((current) => {
         const { convex, local } = projectRoots();
         addWatchFile?.(convex);
         for (const dir of local) addWatchFile?.(dir);
         for (const file of current.files) addWatchFile?.(file);
-        if (id === RESOLVED_VIRTUAL_MODULE_ID) return current.registry;
+        if (id === RESOLVED_VIRTUAL_MODULE_ID) {
+          // One report per scan rather than per plugin instance: the page and the worker load this
+          // module separately and read the same generation.
+          if (!state.reported) {
+            state.reported = true;
+            for (const message of current.diagnostics.map(renderDiagnostic)) {
+              if (warn === undefined) console.warn(message);
+              else warn(message);
+            }
+          }
+          return current.registry;
+        }
         if (id === RESOLVED_VIRTUAL_IDENTITY_MODULE_ID) return current.identity;
         const sourcePath = fromVirtualFacadeId(id.slice(1));
         if (sourcePath === undefined) return null;
@@ -277,6 +301,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
           return;
         }
         state.current = undefined;
+        state.reported = false;
         state.scan = undefined;
         const virtualModule = ctx.server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_MODULE_ID);
         const identityModule = ctx.server.moduleGraph.getModuleById(
@@ -319,6 +344,12 @@ export const convexEmbeddedUnplugin = unplugin as ConvexEmbeddedUnplugin;
  */
 export const convexEmbedded = convexEmbeddedUnplugin;
 export default convexEmbeddedUnplugin;
+
+function renderDiagnostic(diagnostic: EmbeddedModuleDiagnostic): string {
+  return `convex-embedded: ${diagnostic.moduleId} (${diagnostic.file}) exports ${diagnostic.exports.join(
+    ", ",
+  )} but registers no embedded function; the device manifest has no entry for it.`;
+}
 
 function isPluginSource(file: string, dir: string): boolean {
   const resolved = path.resolve(file);

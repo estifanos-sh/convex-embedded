@@ -540,22 +540,19 @@ restored across devices. `demo` reaches the same deployment but drives two clien
 revisions. The lane's other two files are the `bench:metal:*` benchmarks, which `scripts/bench.ts`
 drives through `--project metal` and which skip unless their environment opts in.
 
-The lane is quarantined because it drifted from the product while nothing ran it, and it now fails
-on its first call: `vp run test:metal` reports `unknown embedded function: documents:read` after
-2.9s. `tests/metal/convex/` re-exports the root modules with `export * from`, and
-`readCanonicalRegistrations` reads each module's own text for a `<placement>.<builder>`
-registration, so it finds none and writes `embeddedManifest = {}` without complaint —
-`tests/metal/convex/embedded.generated.ts` carries an empty manifest where the browser lane's
-carries a populated one. That is the same `export *` the bundler refuses for a device-only module,
-accepted in silence for a function module.
+The lane is quarantined because it drifted from the product while nothing ran it. Its first
+failure — `unknown embedded function: documents:read`, from a `tests/metal/convex/` barrel whose
+`export * from` produced `embeddedManifest = {}` — is fixed: the bundler resolves re-exports, and
+`tests/metal/convex/embedded.generated.ts` now carries the five `documents` and two `remote`
+registrations the root modules define.
 
-Four further drifts sit behind that first failure, none of them yet observed running: `rev` is not
-re-exported into the metal directory at all, so `rev:create` and `rev:restore` name nothing;
-`documents:revision`, which the snapshot preview calls, exists nowhere; `documents:write` with
-`{ id, title }`, which every title edit in the harness sends, is now refused because an existing
-title changes through splices; and `splices` now edits `title` rather than `body`, while
-`documents:read` returns a summary carrying no `body` for the harness's `MetalDocument.body` to
-read. <!-- law:metal-quarantine -->
+Four drifts remain, none of them yet observed running, because nothing has driven the lane since
+the manifest was repaired: `rev` is not re-exported into the metal directory at all, so
+`rev:create` and `rev:restore` name nothing; `documents:revision`, which the snapshot preview
+calls, exists nowhere; `documents:write` with `{ id, title }`, which every title edit in the
+harness sends, is now refused because an existing title changes through splices; and `splices` now
+edits `title` rather than `body`, while `documents:read` returns a summary carrying no `body` for
+the harness's `MetalDocument.body` to read. <!-- law:metal-quarantine -->
 
 ## Fakes
 

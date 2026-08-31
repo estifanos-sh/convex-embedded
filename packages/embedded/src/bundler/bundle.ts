@@ -111,6 +111,23 @@ export interface GenerateEmbeddedResult {
 }
 
 /**
+ * A Convex module the scan could name but found no embedded registration in.
+ *
+ * @public
+ */
+export interface EmbeddedModuleDiagnostic {
+  code: "no-registrations";
+
+  /** The module's own exported names, sorted. */
+  exports: string[];
+
+  /** Absolute path to the module source. */
+  file: string;
+
+  moduleId: string;
+}
+
+/**
  * Rendered embedded bundle consumed by bundler adapters.
  *
  * @remarks
@@ -165,6 +182,9 @@ export interface EmbeddedBundleResult {
 
   /** Canonical function registrations included in the device artifact. */
   manifest: EmbeddedFunctionManifest;
+
+  /** Convex modules that contributed nothing to the manifest, sorted by module id. */
+  diagnostics: EmbeddedModuleDiagnostic[];
 }
 
 export type FunctionPlacement = "replicated" | "remote";
@@ -377,6 +397,7 @@ async function createEmbeddedBundleInner(
     resolver,
     sources,
   });
+  const silent: Array<{ file: string; moduleId: string }> = [];
   for (const file of files) {
     const resolved = path.resolve(file);
     if (resolved === schemaPath || resolved === embeddedPath) continue;
@@ -390,8 +411,11 @@ async function createEmbeddedBundleInner(
     if (existing !== undefined) {
       throw new Error(`Duplicate Convex module id "${moduleId}" from "${existing}" and "${file}".`);
     }
-    const registrations = await readModuleRegistrations(moduleGraph, resolved);
-    if (Object.keys(registrations).length === 0) continue;
+    const { origins, registrations } = await readModuleRegistrations(moduleGraph, resolved);
+    if (Object.keys(registrations).length === 0) {
+      silent.push({ file: resolved, moduleId });
+      continue;
+    }
     if (moduleId === "local" || moduleId.startsWith("local/")) {
       throw new Error(
         `Convex module ${moduleId} uses the reserved local/ function namespace; move it outside convex/local`,
@@ -404,10 +428,20 @@ async function createEmbeddedBundleInner(
     }
     const placements = new Set(Object.values(registrations).map((entry) => entry.placement));
     if (placements.size !== 1) {
-      throw new Error(`Convex module ${moduleId} mixes embedded function placements`);
+      const mixed = Object.entries(registrations)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([name, entry]) => `${name} is ${entry.placement} from ${origins.get(name)}`);
+      throw new Error(
+        `Convex module ${moduleId} in ${file} mixes embedded function placements: ${mixed.join(", ")}`,
+      );
     }
     const [placement] = placements;
     placementByFile.set(resolved, placement!);
+    // A re-export target's own text carries no placement the device import graph can read, so the
+    // graph's remote and Node refusals would never fire for a module that imports it directly.
+    for (const origin of origins.values()) {
+      if (origin !== resolved) placementByFile.set(origin, placement!);
+    }
     seen.set(moduleId, file);
     manifest[moduleId] = registrations;
     if (placement !== "remote") modules[moduleId] = file;
@@ -430,6 +464,20 @@ async function createEmbeddedBundleInner(
       visited: sourceFiles,
     });
   }
+
+  // A module a retained device entrypoint reaches is a helper, not a function module that went
+  // quiet, so the reachability answer has to wait for the graph above.
+  const diagnostics: EmbeddedModuleDiagnostic[] = silent
+    .filter((module) => !sourceFiles.has(module.file))
+    .map((module) => ({
+      code: "no-registrations" as const,
+      exports: readLocalExportNames(sources.get(module.file) ?? "").map(([name]) => name),
+      file: module.file,
+      moduleId: module.moduleId,
+    }))
+    .sort((left, right) =>
+      left.moduleId < right.moduleId ? -1 : left.moduleId > right.moduleId ? 1 : 0,
+    );
 
   const schemaSourceHash = hashBytes(
     sources.get(schemaPath) ?? (await readFile(schemaPath, "utf8")),
@@ -500,6 +548,7 @@ async function createEmbeddedBundleInner(
   };
 
   return {
+    diagnostics,
     embeddedSchema: toEmbeddedGeneratedSchema(input.analysis),
     generatedPath,
     localModules,
@@ -1191,6 +1240,12 @@ function resolveModuleNames(graph: ModuleGraph): void {
   }
 }
 
+interface ModuleRegistrations {
+  /** The file each resolved registration is defined in, keyed by the name the module exports. */
+  origins: Map<string, string>;
+  registrations: Record<string, EmbeddedFunctionManifestEntry>;
+}
+
 /**
  * The canonical registrations one Convex module exports, following its re-exports.
  *
@@ -1201,7 +1256,7 @@ function resolveModuleNames(graph: ModuleGraph): void {
 async function readModuleRegistrations(
   graph: ModuleGraph,
   file: string,
-): Promise<Record<string, EmbeddedFunctionManifestEntry>> {
+): Promise<ModuleRegistrations> {
   await ensureModuleNodes(graph, file);
   if (!graph.settled) {
     resolveModuleNames(graph);
@@ -1224,12 +1279,15 @@ async function readModuleRegistrations(
     );
   }
   const registrations: Record<string, EmbeddedFunctionManifestEntry> = { ...node.entries };
+  const origins = new Map(Object.keys(node.entries).map((name) => [name, file]));
   for (const name of names) {
     if (Object.hasOwn(registrations, name)) continue;
-    const entry = view.get(name)!.entry;
-    if (entry !== undefined) registrations[name] = entry;
+    const binding = view.get(name)!;
+    if (binding.entry === undefined) continue;
+    registrations[name] = binding.entry;
+    origins.set(name, [...binding.provenance][0]!.split("\0")[0]!);
   }
-  return registrations;
+  return { origins, registrations };
 }
 
 /**
