@@ -28,11 +28,18 @@ export function decodeSkeleton(bytes: Uint8Array): unknown {
   return fromJson(JSON.parse(new TextDecoder().decode(bytes)) as JSONValue);
 }
 
-/** Decodes the stored `resultRows` bytes (a canonical JSON array of `{path,table,rowId}`). @internal */
+/**
+ * Decodes the stored `resultRows` bytes: `{rows,members}`, or a bare array of `{path,table,rowId}`
+ * from an entry written before the store recorded the membership it also owns. Only the addressed
+ * rows splice; `members` is the store's ownership edge set and names nothing in the skeleton.
+ *
+ * @internal
+ */
 export function decodePaths(bytes: Uint8Array): ResultRow[] {
   const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-  if (!Array.isArray(parsed)) return [];
-  return parsed.map((entry) => {
+  const rows = Array.isArray(parsed) ? parsed : (parsed as { rows?: unknown })?.rows;
+  if (!Array.isArray(rows)) return [];
+  return rows.map((entry) => {
     const row = entry as Record<string, unknown>;
     return { path: String(row.path), table: String(row.table), rowId: String(row.rowId) };
   });

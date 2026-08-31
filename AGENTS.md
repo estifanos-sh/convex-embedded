@@ -129,25 +129,34 @@ the Embedded lexicon. <!-- law:convex-native-vocabulary -->
   the maintenance namespace for stored field state. <!-- law:noun-doc -->
 - `e.doc(projection)` declares a structural document field, `docField(...)` mints
   the authorization capability an app query returns, `ctx.db.doc.apply` durably
-  imports one authored update, and `client.doc(...)` opens a `DocHandle`. The
-  handle's nouns are `doc` (the caller's own `loro-crdt` document), `value` (the
-  materialized projection), and the `dirty` / `rebind` / `error` statuses. That one
-  property is the only place a public type names the CRDT implementation, and it is
-  forced: Embedded never constructs the document, so the handle and an editor binding
-  are one runtime instance and no wrapper can stand in for it without destroying the
-  property the field exists for. Everything else an application reads or writes is
-  implementation-neutral, including the `kind` that `crdt.get` and `crdt.list`
-  report. The durable token stays `"loro"` — it is a column of four component tables,
+  imports one authored update, and `client.doc(...)` opens a `DocHandle`. <!-- law:doc-field -->
+
+  The handle's nouns are `doc` (the caller's own `loro-crdt` document), `value` (the
+  materialized projection), and the `dirty` / `rebind` / `error` statuses. <!-- law:doc-handle-nouns -->
+
+  That one property is the only place a public type names the CRDT implementation,
+  and it is forced: Embedded never constructs the document, so the handle and an
+  editor binding are one runtime instance and no wrapper can stand in for it without
+  destroying the property the field exists for. Everything else an application reads
+  or writes is implementation-neutral, including the `kind` that `crdt.get` and
+  `crdt.list` report. <!-- law:doc-loro-exposure -->
+
+  The durable token stays `"loro"` — it is a column of four component tables,
   a local SQLite value, and a push-wire discriminator, so it is data rather than
-  vocabulary, and it is translated at the read instead of migrated. Do not name any
-  of this `crdt.*`. A declared CRDT field holding no causal state reads as its
-  kind's empty value — `""`, `0`, `[]`, `{}` — not as an absent field, because the
-  empty value is what the field holds rather than a stand-in for what it does not.
+  vocabulary, and it is translated at the read instead of migrated. <!-- law:doc-loro-token -->
+
+  Do not name any of this `crdt.*`. <!-- law:doc-crdt-naming -->
+
+  A declared CRDT field holding no causal state reads as its kind's empty value —
+  `""`, `0`, `[]`, `{}` — not as an absent field, because the empty value is what
+  the field holds rather than a stand-in for what it does not. <!-- law:doc-empty-value -->
+
   That applies only where the schema declares the field required: under
   `v.optional(e.…)` an unwritten field stays absent, so an application that needs to
-  tell never-written from empty says so by declaring it optional. A projection an
-  empty document cannot satisfy is refused where it is declared, since every
-  unwritten row of that table would otherwise be unreadable. <!-- law:doc-field -->
+  tell never-written from empty says so by declaring it optional. <!-- law:doc-optional-absent -->
+
+  A projection an empty document cannot satisfy is refused where it is declared,
+  since every unwritten row of that table would otherwise be unreadable. <!-- law:doc-empty-projection -->
 
   A rejected write is not a verdict on what it carried. A terminated worker, a
   suspended runtime, and an indeterminate mutation all reject a write the store
@@ -219,12 +228,14 @@ Embedded exposes maintenance primitives but never chooses a removal policy for
 application data. It must not remove, garbage-collect, retain, or restore
 application data because of a write count, byte threshold, timer, cron, or
 background heuristic, and it never invokes detached-state removal or revision
-removal automatically. Only an explicit application call may start
-`crdt.remove`, `rev.restore`, or `rev.remove`. An application owns any scheduling
-or cron policy; Embedded schedules nothing, and its maintenance operations must
-not call `ctx.scheduler`. Do not add threshold-triggered maintenance beyond the
-in-push checkpoint fold defined below. True causal garbage collection is not part
-of the public surface. <!-- law:no-removal-policy -->
+removal automatically. <!-- law:no-removal-policy -->
+Only an explicit application call may start `crdt.remove`, `rev.restore`, or
+`rev.remove`. <!-- law:removal-explicit-call -->
+An application owns any scheduling or cron policy; Embedded schedules nothing,
+and its maintenance operations must not call `ctx.scheduler`. <!-- law:maintenance-no-scheduler -->
+Do not add threshold-triggered maintenance beyond the in-push checkpoint fold
+defined below. <!-- law:threshold-maintenance -->
+True causal garbage collection is not part of the public surface. <!-- law:causal-gc-private -->
 
 Compaction is representation, not application data, so it is internal and has no
 public entry point. It is the one operation Embedded starts on its own, and only
@@ -259,7 +270,7 @@ whatever containers the application authored, and neither can be read as the
 other. The hosted field already refuses a pushed effect whose kind differs from
 the one it records; the local store applies the same rule to durable state. <!-- law:kind-immutability -->
 
-Three schema transitions therefore have three distinct, registered outcomes:
+Three schema transitions therefore have three distinct, registered outcomes: <!-- law:schema-transition-outcomes -->
 
 - A plain field that becomes a CRDT field (`v.string()` to `e.text()`) is a
   seeded conversion, not a kind change. The field holds no causal state, so
@@ -270,16 +281,21 @@ Three schema transitions therefore have three distinct, registered outcomes:
   only while the durable row predates the change. <!-- law:seeded-conversion -->
 - A CRDT field whose kind changes while it holds causal state is refused, by the
   candidate copy, before the candidate is published and before anything is
-  discarded. The failure names the table, the row id, both kinds, and the
-  candidate generation, and the active store is preserved. Embedded does not
+  discarded, and the active store is preserved. Embedded does not
   reinterpret the history, and it does not silently start the field over: both
-  would destroy collaborative state the application never asked it to destroy.
+  would destroy collaborative state the application never asked it to destroy. <!-- law:kind-change-refused -->
+
+  The failure names the table, the row id, both kinds, and the
+  candidate generation. <!-- law:kind-change-message -->
+
   The supported route is to declare the new kind under a new field name and carry
   the value across in an ordinary replicated mutation once the store is open — not
   in `setup`, which `law:setup-device-only` forbids a replicated write; the old
   field is then removed by the ordinary `crdt.remove` path once the application has
-  detached it. A kind change on a
-  field that holds no state is free and is never refused. <!-- law:kind-change-refused -->
+  detached it. <!-- law:kind-change-migration -->
+
+  A kind change on a field that holds no state is free and is never refused. <!-- law:kind-change-free -->
+
 - A `setup` action writes device-placement rows and nothing else. It is a local
   function, so the placement rule refuses it a replicated mutation, and that refusal
   carries the migration's durability rather than merely tidying the call graph: a
@@ -464,13 +480,14 @@ a `cause` alongside it. <!-- law:error-code-closed -->
   local fault no narrower code names is `EMBEDDED_RUNTIME`, and a replication
   fault no narrower code names is `EMBEDDED_REPLICATION`. A narrower registered
   code always wins where the failure carries one, and neither residual is
-  widened to explain itself — the reason travels in the message.
+  widened to explain itself — the reason travels in the message. <!-- law:error-code-registry -->
 - `EMBEDDED_DESYNC` is the closed disposition for a replica that cannot resolve
   what the deployment disclosed to it. It is a code, never a status: it reaches
   the application as `pullError` on the tick and therefore as
   `replication: "error"`, and it must not be reported as `blocked`, whose fault
-  is a local runtime that never opened. The failure names the table and the row
-  id the pull page-commit invariant rejected. <!-- law:desync-disposition -->
+  is a local runtime that never opened. <!-- law:desync-disposition -->
+  The failure names the table and the row id the pull page-commit invariant
+  rejected. <!-- law:desync-message -->
 
 Authored file and folder names under package source, tests, and scripts are one
 lowercase word; use folders for broad, meaningful scopes instead of kebab-case,
@@ -481,62 +498,7 @@ camelCase, snake_case, or folder-per-test segmentation. <!-- law:file-naming -->
 Every lane is one of three tiers, and the tier decides what a green result is allowed to mean. <!-- law:lane-tiers -->
 
 - **Gate lanes** run on every change and must be green: `unit`, `runtime`, `storage`, `server`,
-  `surface`, `browser`, `webkit`, and `demo`. `vp run ready` and CI run all of them. `demo` is
-  currently red on six of its seven tests, and those are open product bugs, not lane bugs. Two
-  symptoms are recorded: `EMBEDDED_DESYNC` raised out of the retained-result read path, and a body
-  that does not materialize for a client that did not author it. **The cause of the first is not
-  established.** What follows is the evidence and the refutations, and it is deliberately short of a
-  diagnosis; do not read a cause into it.
-
-  Everything below about the lane's own behaviour comes from one artifact,
-  `packages/embedded/tests/browser/.out/demo.jsonl`, and **that artifact is stale**: it is dated
-  before the current `src/runtime/cache.ts` and `src/schema/id.ts`, and its recorded strings carry
-  no `table/` segment, which is the pre-rewrite message format. Re-run the lane and regenerate it
-  before citing any string from it; a quotation from that file is not a statement about the code as
-  it stands.
-
-  What the artifact does show: every recorded failure carries the one signature
-  `unmapped id ... at /1/_id`, and the id is always the document the _preceding_ test created, never
-  the page's own. Index 0 is the page's own row, whose twin its push settlement minted; index 1 is
-  the first foreign row. It records one error string per probe, so how often the throw repeats
-  within a run is not something that file answers.
-
-  Two readings this entry previously recorded as fact are false, both established by probe against
-  the real code:
-
-  - _"An inline id is not an address, so it is in none of the disclosure, verification, or retention
-    sets."_ False. `QueryCapture.read()` (`packages/embedded/src/server/query.ts`) reports every row
-    the handler read, not the subset the result echoes byte-for-byte, so a projecting query's inline
-    `_id` is a page **member**; and `remote_page_disclosure_verify_unlocked`
-    (`crates/storage/src/store/mod.rs`) verifies members ∪ projections. An inline `_id` for a row the
-    query read is therefore already under the page-commit invariant.
-  - _"The failure is a missing table."_ False. The failing watch is `documents:read`, whose `returns`
-    is `v.array(...)` with `_id: v.id("documents")`; `validatorIdReferences` returns
-    `table: "documents"` for both `/0/_id` and `/1/_id`, so the `unknown/` fallback in
-    `localizeIds` is not what this lane hits. The `v.record(v.string(), v.any())` body projection
-    lives in `documentValidator`, which no watched query returns, so that `v.any()` hole does not
-    touch this case.
-
-  Also ruled out: that the retained entry outlives the id mappings its inline ids need because
-  `READ_RESULT` filters on `KEY` alone while `READ_RESULT_PATHS`, `READ_RESULT_STALE`, and
-  `READ_ID_MAPPINGS` are identity-scoped. The mismatch is real in SQL and is pinned in
-  `tests/runtime/cache.ts`, but it is retention residue rather than a servable read: `resultCacheKey`
-  hashes the identity into the key, and `subscriptionDescriptor` is the single site that computes it
-  for both the published scope and the cache-serve lookup, so a key the read path can form under one
-  identity is never a key an entry was written under another. Filtering on `KEY` alone is already the
-  `(KEY, IDENTITY)` filter for every key the runtime can construct. Independently, the demo
-  authenticates nobody, so its identity never moves off `unauthenticated` for a whole run.
-
-  Also unproven: the earlier reading that a title draft is overwritten mid-keystroke. The field
-  converges under a concurrent stale arrival in every sequence tested, so whatever the lane is
-  failing on there, it is not the field.
-
-  One structural fact is worth carrying, because it is about the machinery rather than the cause:
-  the recovery `law:pull-desync-recovery` names runs only in the driver, on `StorageError::Desync`
-  out of the pull page write. The read-path throw never reaches it, and the read path's own gate
-  recovers nothing — see that law's registry entry. So a demo failure that looks recovered on its
-  first appearance has had nothing repaired. <!-- law:gate-lanes -->
-
+  `surface`, `browser`, `webkit`, and `demo`. `vp run ready` and CI run all of them. <!-- law:gate-lanes -->
 - **Durability lanes** are gate lanes that assert a user's characters are still there afterwards
   rather than that a pixel appeared. `demo` is the only one today. They must never be given
   `retry`: a liveness flake retried into green is a masked data-loss bug, which is the exact class
@@ -560,9 +522,9 @@ the user's data. Satisfying it means genuinely deploying `packages/embedded/test
 
 1. `vp run @estifanos-sh/convex-embedded#build:ts` first — `tests/fixture/convex/convex.config.ts`
    mounts the component from `dist/component`, and a stale `dist` fails in ways that read as a
-   Convex bug.
+   Convex bug. <!-- law:remote-fixture-build -->
 2. Deploy the fixture from `packages/embedded/tests/fixture`, and put its
-   `CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY` in that directory's `.env.local`.
+   `CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY` in that directory's `.env.local`. <!-- law:remote-fixture-key -->
 3. Pass `VITE_CONVEX_URL=<fixture url>` in the child environment. `resolveDeploymentUrl` reads the
    process environment before the root `.env.local`, and the root `.env.local` must not be
    rewritten — the development server depends on it. <!-- law:remote-lane-setup -->
@@ -634,6 +596,85 @@ fixtures, and the scripted socket server — lives in
 
 The per-project vitest definitions sit under `packages/embedded/vite/`, so
 `vite.config.ts` is imports plus one `defineConfig` assembly and nothing else. <!-- law:project-definitions -->
+
+## Anchors
+
+A law's prose runs from the previous HTML comment to its own `law:` anchor, so the anchor is what
+makes a passage a law, and a passage carrying none is not merely unregistered — it is read as part
+of the next law down and so reads as covered. Every paragraph and every list item between the first
+anchor and the last therefore closes with an anchor of its own, and a table or fenced block stands
+as the exhibit of the anchored passage above it. A new normative passage means a new anchor and a
+new registry entry in the same change. <!-- law:anchor-coverage -->
+
+## Findings — recorded observations, not law
+
+Everything above this heading is normative and stays true until someone changes the code it governs.
+Everything below it is an observation: it was true of one probe, on one date, and it can go stale
+without anything failing. Nothing here carries a `law:` anchor or a registry entry, and nothing here
+may be cited as a rule. Every entry states the date it was recorded and the artifact or probe it
+came from; an entry whose evidence is older than the code it describes is a question, not an answer.
+
+This section is last in the file on purpose. A law's prose runs from the previous HTML comment to
+its own anchor, so any passage placed between two anchors is read as part of a law; after the final
+anchor, nothing can scoop this up.
+
+### The `demo` lane's failures — recorded 2026-08-31
+
+`demo` is currently red on six of its seven tests, and those are open product bugs, not lane bugs.
+Two symptoms are recorded: `EMBEDDED_DESYNC` raised out of the retained-result read path, and a body
+that does not materialize for a client that did not author it. **The cause of the first is not
+established.** What follows is the evidence and the refutations, and it is deliberately short of a
+diagnosis; do not read a cause into it.
+
+Everything below about the lane's own behaviour comes from one artifact,
+`packages/embedded/tests/browser/.out/demo.jsonl`, and **that artifact is stale**: it is dated
+2026-08-29, before the current `src/runtime/cache.ts` and `src/schema/id.ts` (both 2026-08-31), and
+its recorded strings carry
+no `table/` segment, which is the pre-rewrite message format. Re-run the lane and regenerate it
+before citing any string from it; a quotation from that file is not a statement about the code as
+it stands.
+
+What the artifact does show: every recorded failure carries the one signature
+`unmapped id ... at /1/_id`, and the id is always the document the _preceding_ test created, never
+the page's own. Index 0 is the page's own row, whose twin its push settlement minted; index 1 is
+the first foreign row. It records one error string per probe, so how often the throw repeats
+within a run is not something that file answers.
+
+Two readings this entry previously recorded as fact are false, both established by probe against
+the real code:
+
+- _"An inline id is not an address, so it is in none of the disclosure, verification, or retention
+  sets."_ False. `QueryCapture.read()` (`packages/embedded/src/server/query.ts`) reports every row
+  the handler read, not the subset the result echoes byte-for-byte, so a projecting query's inline
+  `_id` is a page **member**; and `remote_page_disclosure_verify_unlocked`
+  (`crates/storage/src/store/mod.rs`) verifies members ∪ projections. An inline `_id` for a row the
+  query read is therefore already under the page-commit invariant.
+- _"The failure is a missing table."_ False. The failing watch is `documents:read`, whose `returns`
+  is `v.array(...)` with `_id: v.id("documents")`; `validatorIdReferences` returns
+  `table: "documents"` for both `/0/_id` and `/1/_id`, so the `unknown/` fallback in
+  `localizeIds` is not what this lane hits. The `v.record(v.string(), v.any())` body projection
+  lives in `documentValidator`, which no watched query returns, so that `v.any()` hole does not
+  touch this case.
+
+Also ruled out: that the retained entry outlives the id mappings its inline ids need because
+`READ_RESULT` filters on `KEY` alone while `READ_RESULT_PATHS`, `READ_RESULT_STALE`, and
+`READ_ID_MAPPINGS` are identity-scoped. The mismatch is real in SQL and is pinned in
+`tests/runtime/cache.ts`, but it is retention residue rather than a servable read: `resultCacheKey`
+hashes the identity into the key, and `subscriptionDescriptor` is the single site that computes it
+for both the published scope and the cache-serve lookup, so a key the read path can form under one
+identity is never a key an entry was written under another. Filtering on `KEY` alone is already the
+`(KEY, IDENTITY)` filter for every key the runtime can construct. Independently, the demo
+authenticates nobody, so its identity never moves off `unauthenticated` for a whole run.
+
+Also unproven: the earlier reading that a title draft is overwritten mid-keystroke. The field
+converges under a concurrent stale arrival in every sequence tested, so whatever the lane is
+failing on there, it is not the field.
+
+One structural fact is worth carrying, because it is about the machinery rather than the cause:
+the recovery `law:pull-desync-recovery` names runs only in the driver, on `StorageError::Desync`
+out of the pull page write. The read-path throw never reaches it, and the read path's own gate
+recovers nothing — see that law's registry entry. So a demo failure that looks recovered on its
+first appearance has had nothing repaired.
 
 <!-- convex-ai-start -->
 

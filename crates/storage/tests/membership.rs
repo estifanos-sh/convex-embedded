@@ -551,7 +551,7 @@ fn a_projection_is_deleted_only_after_membership_and_retained_result_edges_exit(
     assert!(rows(&store).is_empty());
     assert_eq!(
         store.result_read("result:point").unwrap().unwrap().paths,
-        b"[]"
+        br#"{"rows":[],"members":[]}"#
     );
 }
 
@@ -1960,4 +1960,89 @@ fn assert_rejected_crdt_base(store: &EmbeddedStore, local_id: &str) {
         .unwrap();
     assert_eq!(effect.status, CrdtEffectStatus::Rejected);
     assert!(store.dirty_heads_debug_read().unwrap().is_empty());
+}
+
+const PROJECTED_SERVER_ID: &str = "m575pnjjhzf95ze91djp5v26b188xred";
+
+/// A retained entry the server could only match one of its two rows whole: index 0 is the row the
+/// handler returned verbatim, index 1 the row it reshaped, which lands inlined in the skeleton and
+/// therefore never appears in `resultRows`.
+fn projected_result(key: &str, whole: &str, projected: &str, revision: usize) -> ResultEntry {
+    let paths = serde_json::to_vec(&serde_json::json!([{
+        "path": "/0",
+        "table": "issues",
+        "rowId": whole,
+    }]))
+    .unwrap();
+    let skeleton = serde_json::to_vec(&serde_json::json!([
+        null,
+        {"_id": projected, "_creationTime": 1, "title": "projected"},
+    ]))
+    .unwrap();
+    ResultEntry {
+        key: key.into(),
+        function: "issues:list".into(),
+        args: "{}".into(),
+        schema_hash: "schema".into(),
+        module_hash: "module".into(),
+        skeleton,
+        paths,
+        skeleton_hash: format!("{key}:{revision}"),
+        clock: revision as f64,
+    }
+}
+
+#[test]
+fn a_projected_row_the_retained_result_inlines_keeps_its_projection() {
+    let store =
+        EmbeddedStore::open(tmp_path("membership_projected_edges.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+
+    let mut page = snapshot(
+        "issues:list:{}",
+        vec![member(SERVER_ID), member(PROJECTED_SERVER_ID)],
+        vec![
+            projection(SERVER_ID, "whole", 1.0, 1),
+            projection(PROJECTED_SERVER_ID, "projected", 1.0, 1),
+        ],
+        "list:1",
+        1,
+    );
+    page.result = Some(Box::new(projected_result(
+        "result:list",
+        SERVER_ID,
+        PROJECTED_SERVER_ID,
+        1,
+    )));
+    store.remote_page_write(&page).unwrap();
+    assert_eq!(rows(&store).len(), 2);
+
+    let narrowing = store
+        .remote_page_write(&snapshot(
+            "issues:list:{}",
+            vec![member(SERVER_ID)],
+            Vec::new(),
+            "list:2",
+            2,
+        ))
+        .unwrap();
+
+    let entry = store.result_read("result:list").unwrap().unwrap();
+    let inlined = String::from_utf8(entry.skeleton).unwrap();
+    assert!(
+        inlined.contains(PROJECTED_SERVER_ID),
+        "the retained entry still carries the projected row's hosted id"
+    );
+    assert!(
+        store
+            .id_local_read("issues", PROJECTED_SERVER_ID)
+            .unwrap()
+            .is_some(),
+        "the hosted id the retained skeleton carries still has a local twin"
+    );
+    assert_eq!(
+        narrowing.projection_deleted, 0,
+        "a row the retained entry inlines is not reclaimable"
+    );
+    assert_eq!(rows(&store).len(), 2);
 }
