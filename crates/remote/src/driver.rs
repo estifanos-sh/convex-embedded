@@ -179,13 +179,13 @@ pub struct RemoteDriver<
     /// page-commit disclosure violation. A second violation on the same page is the failure state,
     /// not another retry.
     desync_reprocessing: BTreeSet<String>,
-    replay_inflight_discarding: bool,
-    replay_inflight_invalidated: bool,
-    replay_waiting_for_remote_write: bool,
+    replay_lane: ReplayLane,
     /// The envelope that already consumed one rebase catch-up. A CRDT read witness reproduces what
     /// the optimistic run read and is never refreshed at push time, so re-dispatching the same
     /// envelope after a second rebase verdict cannot succeed: hosted append cursors only advance.
-    /// The second verdict retires the envelope instead of arming the wait again.
+    /// The second verdict retires the envelope instead of arming the wait again. This outlives the
+    /// wait it armed: an unsatisfiable wait releases the lane while the envelope's one catch-up
+    /// stays spent, so it cannot ride inside [`ReplayLane::RebaseWait`].
     replay_rebase_retried: Option<(String, i64)>,
     scope: RemoteScope,
     scope_pending_removals: BTreeSet<String>,
@@ -195,6 +195,89 @@ pub struct RemoteDriver<
     uploader: U,
     #[cfg(test)]
     actor_trace: Arc<Mutex<Vec<&'static str>>>,
+}
+
+/// What the replay lane is holding: how the hosted push window must be treated, and whether a
+/// rebase verdict has closed the lane until an authoritative page write commits.
+///
+/// Both facts live in one closed enum because their combinations are not a free product. A rebase
+/// wait is only ever armed together with a discard of the window it retained, so a wait with a live
+/// window means the window already drained; and a window is never invalidated under a wait, because
+/// a wait forbids strictly more than an invalidation does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplayLane {
+    /// Nothing retained. Hosted results settle normally and dispatch may extend the window.
+    Ready,
+    /// Every request in the window was prepared against the speculative effects of a rejected
+    /// prefix. Their original receivers stay alive — same-field suffixes return `rebase`, while
+    /// independent suffixes may still settle normally — but no new request joins the window.
+    Invalidated,
+    /// The window's results are no longer adoptable at all. Drop them, tolerate their receivers
+    /// closing, and replay the stable durable order once the window drains. The persisted replay
+    /// IDs make any hosted success return its cached settlement rather than execute twice.
+    Discarding,
+    /// A rebase verdict retained the durable front. The push lane stays closed until an
+    /// authoritative page write commits, or until the wait is proven unsatisfiable.
+    RebaseWait,
+    /// A rebase wait whose already-sent window is still draining.
+    RebaseWaitDiscarding,
+}
+
+impl ReplayLane {
+    fn is_discarding(self) -> bool {
+        matches!(self, Self::Discarding | Self::RebaseWaitDiscarding)
+    }
+
+    fn is_waiting_for_remote_write(self) -> bool {
+        matches!(self, Self::RebaseWait | Self::RebaseWaitDiscarding)
+    }
+
+    #[cfg(test)]
+    fn is_invalidated(self) -> bool {
+        matches!(self, Self::Invalidated)
+    }
+
+    fn discard_window(self) -> Self {
+        match self {
+            Self::Ready | Self::Invalidated | Self::Discarding => Self::Discarding,
+            Self::RebaseWait | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
+        }
+    }
+
+    /// A retained or discarded window already forbids everything an invalidation would, so those
+    /// states absorb it unchanged rather than growing a variant that no read could distinguish.
+    fn invalidate_window(self) -> Self {
+        match self {
+            Self::Ready | Self::Invalidated => Self::Invalidated,
+            Self::Discarding => Self::Discarding,
+            Self::RebaseWait => Self::RebaseWait,
+            Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
+        }
+    }
+
+    fn wait_for_remote_write(self) -> Self {
+        match self {
+            Self::Ready | Self::Invalidated | Self::RebaseWait => Self::RebaseWait,
+            Self::Discarding | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
+        }
+    }
+
+    fn release_remote_write_wait(self) -> Self {
+        match self {
+            Self::Ready | Self::RebaseWait => Self::Ready,
+            Self::Invalidated => Self::Invalidated,
+            Self::Discarding | Self::RebaseWaitDiscarding => Self::Discarding,
+        }
+    }
+
+    /// The hosted window drained. Only the rebase wait outlives it: nothing is left to discard or
+    /// invalidate, but no page write has committed yet.
+    fn settle_window(self) -> Self {
+        match self {
+            Self::Ready | Self::Invalidated | Self::Discarding => Self::Ready,
+            Self::RebaseWait | Self::RebaseWaitDiscarding => Self::RebaseWait,
+        }
+    }
 }
 
 struct InflightRemotePush {
@@ -420,9 +503,7 @@ where
             #[cfg(not(target_arch = "wasm32"))]
             carry: VecDeque::new(),
             desync_reprocessing: BTreeSet::new(),
-            replay_inflight_discarding: false,
-            replay_inflight_invalidated: false,
-            replay_waiting_for_remote_write: false,
+            replay_lane: ReplayLane::Ready,
             replay_rebase_retried: None,
             scope: RemoteScope::default(),
             scope_pending_removals: BTreeSet::new(),
@@ -754,7 +835,7 @@ where
                     return Ok((result, tick));
                 }
                 Err(oneshot::error::TryRecvError::Empty) => {}
-                Err(oneshot::error::TryRecvError::Closed) if self.replay_inflight_discarding => {
+                Err(oneshot::error::TryRecvError::Closed) if self.replay_lane.is_discarding() => {
                     continue;
                 }
                 Err(oneshot::error::TryRecvError::Closed) => {
@@ -1187,14 +1268,13 @@ where
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push("settlement");
-            if self.replay_inflight_discarding {
+            if self.replay_lane.is_discarding() {
                 continue;
             }
             self.remote_result_write(inflight.kind, &result, &mut tick)?;
         }
         if self.inflight_remote_push.is_empty() {
-            self.replay_inflight_discarding = false;
-            self.replay_inflight_invalidated = false;
+            self.replay_lane = self.replay_lane.settle_window();
         }
         Ok(tick)
     }
@@ -1211,7 +1291,7 @@ where
                 self.inflight_remote_push.push_front(inflight);
                 Ok(None)
             }
-            Err(oneshot::error::TryRecvError::Closed) if self.replay_inflight_discarding => {
+            Err(oneshot::error::TryRecvError::Closed) if self.replay_lane.is_discarding() => {
                 Ok(None)
             }
             Err(oneshot::error::TryRecvError::Closed) => Err(RemoteError::Protocol(
@@ -1273,7 +1353,7 @@ where
             // acknowledgements remain durable for retry.
             self.receipt_queue_empty = false;
         }
-        self.replay_inflight_invalidated = true;
+        self.replay_lane = self.replay_lane.invalidate_window();
         Ok(true)
     }
 
@@ -1302,8 +1382,7 @@ where
         // attempt has no hosted aftermath, so an unchanged live subscription emits no new
         // snapshot. A genuinely stale CRDT retry still receives the ordinary `rebase` outcome,
         // whose separate path waits for the authoritative page write.
-        self.replay_inflight_discarding = true;
-        self.replay_inflight_invalidated = false;
+        self.replay_lane = self.replay_lane.discard_window();
         Ok(true)
     }
 
@@ -1321,17 +1400,13 @@ where
             self.store.remote_receipt_delete(acknowledgements)?;
             tick.receipts_pushed += acknowledgements.len();
         }
-        if self.replay_waiting_for_remote_write {
+        if self.replay_lane.is_waiting_for_remote_write() {
             // A rebase leaves the current durable envelope at the queue front. Drain the
             // already-sent suffix before pulling and preparing it again; dropping those receivers
             // would let a late hosted result poison the next attempt.
-            self.replay_inflight_discarding = true;
-            self.replay_inflight_invalidated = false;
+            self.replay_lane = self.replay_lane.discard_window();
         } else if matches!(outcome, PushOutcome::Conflict | PushOutcome::Rejected) {
-            // Every request already in this window was prepared against the speculative effects of
-            // the rejected prefix. Keep their original receivers alive: same-field suffixes return
-            // `rebase`, while independent suffixes may still settle normally.
-            self.replay_inflight_invalidated = true;
+            self.replay_lane = self.replay_lane.invalidate_window();
         }
         Ok(())
     }
@@ -1861,13 +1936,13 @@ where
         // A browser pull may yield to this foreground request immediately after consuming the
         // rebase settlement, before it queues the changed subscription result. Reconcile that
         // deferred result here. Otherwise every later pull can observe only a transport timeout
-        // while `replay_waiting_for_remote_write` permanently rejects the retained envelope.
-        if self.replay_waiting_for_remote_write {
+        // while the rebase wait permanently rejects the retained envelope.
+        if self.replay_lane.is_waiting_for_remote_write() {
             tick.merge(self.queue_changed_subscription_results().await?);
             tick.merge(self.drive_remote_write_with_ingress().await?);
             self.release_unsatisfiable_rebase_wait();
         }
-        if self.replay_waiting_for_remote_write {
+        if self.replay_lane.is_waiting_for_remote_write() {
             self.pending_write(&mut tick)?;
             return Ok(RemoteDocPush {
                 state: RemoteDocPushState::Blocked,
@@ -1885,11 +1960,15 @@ where
 
     async fn dispatch_ready_remote_pushes(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if self.replay_waiting_for_remote_write
-            || self.replay_inflight_discarding
-            || (self.replay_inflight_invalidated && !self.inflight_remote_push.is_empty())
-            || self.push_queue_empty
-        {
+        match self.replay_lane {
+            ReplayLane::Ready => {}
+            ReplayLane::Invalidated if self.inflight_remote_push.is_empty() => {}
+            ReplayLane::Invalidated
+            | ReplayLane::Discarding
+            | ReplayLane::RebaseWait
+            | ReplayLane::RebaseWaitDiscarding => return Ok(tick),
+        }
+        if self.push_queue_empty {
             return Ok(tick);
         }
         let mut queued = self
@@ -1918,8 +1997,7 @@ where
                 // original receivers without adopting their out-of-order results, then replay the
                 // stable durable order. Their persisted replay IDs make any hosted success return
                 // the same cached settlement rather than execute twice.
-                self.replay_inflight_discarding = true;
-                self.replay_inflight_invalidated = false;
+                self.replay_lane = self.replay_lane.discard_window();
                 return Ok(tick);
             }
         }
@@ -2139,7 +2217,7 @@ where
         F: FnMut() -> bool,
     {
         let mut tick = RemoteTick::default();
-        if self.replay_waiting_for_remote_write {
+        if self.replay_lane.is_waiting_for_remote_write() {
             return Ok(tick);
         }
         tick.merge(self.finish_active_remote_write_before_replay().await?);
@@ -2419,7 +2497,7 @@ where
     }
 
     fn wait_for_rebase_remote_write(&mut self) {
-        self.replay_waiting_for_remote_write = true;
+        self.replay_lane = self.replay_lane.wait_for_remote_write();
     }
 
     /// True while some ingress can still complete a page write and release the rebase wait.
@@ -2441,8 +2519,8 @@ where
     /// the durable envelope pinned. Release the wait once no ingress is outstanding: waiting longer
     /// cannot produce the page write, and a bounded retry is strictly better than a stuck lane.
     fn release_unsatisfiable_rebase_wait(&mut self) {
-        if self.replay_waiting_for_remote_write && !self.rebase_wait_has_ingress() {
-            self.replay_waiting_for_remote_write = false;
+        if self.replay_lane.is_waiting_for_remote_write() && !self.rebase_wait_has_ingress() {
+            self.replay_lane = self.replay_lane.release_remote_write_wait();
         }
     }
 
@@ -3167,7 +3245,7 @@ where
         self.commit_remote_result(&active.pending);
         tick.merge(self.remove_retired_subscriptions()?);
         if active.pending.result.is_some() {
-            self.replay_waiting_for_remote_write = false;
+            self.replay_lane = self.replay_lane.release_remote_write_wait();
         }
         Ok(tick)
     }
@@ -4249,7 +4327,7 @@ mod tests {
     use super::{
         ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind,
         PendingRemoteWrite, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
-        RemoteSubscription, RemoteWrite, function_result_error, parse_identity_response,
+        RemoteSubscription, RemoteWrite, ReplayLane, function_result_error, parse_identity_response,
         push_function_error_cause, rejected_target_should_retain, rejected_write_targets,
     };
     use crate::{
@@ -5699,14 +5777,14 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            !driver.replay_waiting_for_remote_write,
+            !driver.replay_lane.is_waiting_for_remote_write(),
             "Convex settles the mutation only after the covering transition"
         );
         driver
             .receive_once_with_timeout(Duration::ZERO)
             .await
             .unwrap();
-        assert!(driver.replay_waiting_for_remote_write);
+        assert!(driver.replay_lane.is_waiting_for_remote_write());
         assert!(
             driver.remote_write_pending.is_empty(),
             "the actor yield happens after ingress but before the changed result is queued"
@@ -5725,7 +5803,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(pushed.tick.push_attempted, 1);
-        assert!(!driver.replay_waiting_for_remote_write);
+        assert!(!driver.replay_lane.is_waiting_for_remote_write());
         assert_eq!(driver.inflight_remote_push.len(), 1);
         let page = store
             .doc_page_read(&storage::ReadSpec {
@@ -5929,13 +6007,13 @@ mod tests {
 
         let changed = driver.dispatch_ready_remote_pushes().await.unwrap();
         assert_eq!(changed.push_attempted, 0);
-        assert!(driver.replay_inflight_discarding);
+        assert!(driver.replay_lane.is_discarding());
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 2);
 
         second_send.send(applied_push_result("second")).unwrap();
         let discarded = driver.remote_settlement_write().unwrap();
         assert!(!discarded.has_observable_progress());
-        assert!(!driver.replay_inflight_discarding);
+        assert!(!driver.replay_lane.is_discarding());
         assert!(driver.inflight_remote_push.is_empty());
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 2);
 
@@ -5984,12 +6062,12 @@ mod tests {
         });
 
         driver.dispatch_ready_remote_pushes().await.unwrap();
-        assert!(driver.replay_inflight_discarding);
+        assert!(driver.replay_lane.is_discarding());
 
         drop(second_send);
         let drained = driver.remote_settlement_write().unwrap();
         assert_eq!(drained, RemoteTick::default());
-        assert!(!driver.replay_inflight_discarding);
+        assert!(!driver.replay_lane.is_discarding());
         assert!(driver.inflight_remote_push.is_empty());
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 2);
 
@@ -6123,6 +6201,35 @@ mod tests {
         assert!(driver.remote_write_pending.contains_key("second"));
     }
 
+    /// The driver only ever invalidates a `Ready` window, only ever discards under a wait through
+    /// the rebase settlement, and only ever releases a wait it armed. Those arms are unreachable
+    /// from the driver, so the closed match is the only thing that states what they mean.
+    #[test]
+    fn a_lane_that_already_forbids_more_absorbs_a_weaker_request() {
+        for lane in [
+            ReplayLane::Discarding,
+            ReplayLane::RebaseWait,
+            ReplayLane::RebaseWaitDiscarding,
+        ] {
+            assert_eq!(lane.invalidate_window(), lane);
+        }
+        assert_eq!(
+            ReplayLane::Invalidated.discard_window(),
+            ReplayLane::Discarding
+        );
+        assert_eq!(
+            ReplayLane::Discarding.wait_for_remote_write(),
+            ReplayLane::RebaseWaitDiscarding
+        );
+        for lane in [ReplayLane::Invalidated, ReplayLane::Discarding] {
+            assert_eq!(
+                lane.release_remote_write_wait(),
+                lane,
+                "releasing a wait that was never armed leaves the window disposition alone"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn rebase_barrier_clears_only_after_a_page_write_completes() {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
@@ -6133,7 +6240,7 @@ mod tests {
             transport,
             SystemRemoteClock::default(),
         );
-        driver.replay_waiting_for_remote_write = true;
+        driver.replay_lane = ReplayLane::RebaseWait;
         driver.stage_remote_write(PendingRemoteWrite {
             crdt_changes: 0,
             pull_changes: 0,
@@ -6145,14 +6252,14 @@ mod tests {
         driver.start_next_remote_write();
         assert!(driver.remote_write_active.is_some());
         assert!(
-            driver.replay_waiting_for_remote_write,
+            driver.replay_lane.is_waiting_for_remote_write(),
             "starting storage work is not proof that the authoritative page committed"
         );
 
         driver.drive_remote_write_with_ingress().await.unwrap();
         assert!(driver.remote_write_active.is_none());
         assert!(
-            !driver.replay_waiting_for_remote_write,
+            !driver.replay_lane.is_waiting_for_remote_write(),
             "a successfully committed page write releases the retained replay"
         );
     }
@@ -6186,7 +6293,7 @@ mod tests {
         });
         edit_send.send(rebase_push_result("edit")).unwrap();
         assert_eq!(driver.remote_settlement_write().unwrap().push_rebases, 1);
-        assert!(driver.replay_waiting_for_remote_write);
+        assert!(driver.replay_lane.is_waiting_for_remote_write());
         assert!(
             driver.remote_write_pending.is_empty() && driver.remote_write_active.is_none(),
             "hosted state stopped moving, so no page write is or can be queued"
@@ -6205,7 +6312,7 @@ mod tests {
             .unwrap();
 
         assert!(
-            !driver.replay_waiting_for_remote_write,
+            !driver.replay_lane.is_waiting_for_remote_write(),
             "an unsatisfiable rebase wait releases instead of pinning the push lane"
         );
         assert_eq!(pushed.tick.push_attempted, 1);
@@ -6244,7 +6351,7 @@ mod tests {
             assert_eq!(tick.push_rebases, 1);
             if attempt == 0 {
                 assert!(tick.settlements.is_empty(), "the first rebase is not terminal");
-                assert!(driver.replay_waiting_for_remote_write);
+                assert!(driver.replay_lane.is_waiting_for_remote_write());
                 driver.release_unsatisfiable_rebase_wait();
             } else {
                 assert_eq!(tick.push_failed, 1);
@@ -6260,7 +6367,7 @@ mod tests {
                 assert!(cause.message().contains("rebased twice"));
                 assert_eq!(tick.push_error.as_deref(), Some(cause.message()));
                 assert!(
-                    !driver.replay_waiting_for_remote_write,
+                    !driver.replay_lane.is_waiting_for_remote_write(),
                     "a repeat rebase never arms the wait again"
                 );
             }
@@ -6708,14 +6815,14 @@ mod tests {
         assert!(tick.settlements.is_empty(), "rebase is not terminal");
 
         assert_eq!(driver.inflight_remote_push.len(), 1);
-        assert!(driver.replay_inflight_discarding);
-        assert!(driver.replay_waiting_for_remote_write);
+        assert!(driver.replay_lane.is_discarding());
+        assert!(driver.replay_lane.is_waiting_for_remote_write());
 
         suffix_send.send(rebase_push_result("suffix")).unwrap();
         let drained = driver.remote_settlement_write().unwrap();
         assert_eq!(drained, RemoteTick::default());
         assert!(driver.inflight_remote_push.is_empty());
-        assert!(!driver.replay_inflight_discarding);
+        assert!(!driver.replay_lane.is_discarding());
 
         let durable = store.remote_push_envelope_read(10).unwrap();
         assert_eq!(durable.len(), 2);
@@ -6780,7 +6887,7 @@ mod tests {
         assert_eq!(settlement.outcome().as_str(), "conflict");
         assert_eq!(settlement.outcome().code(), Some("EMBEDDED_CONFLICT"));
         assert!(settlement.retained_revisions().is_empty());
-        assert!(driver.replay_inflight_invalidated);
+        assert!(driver.replay_lane.is_invalidated());
         assert_eq!(driver.inflight_remote_push.len(), 1);
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
 
@@ -6793,8 +6900,8 @@ mod tests {
         let rebase = driver.remote_settlement_write().unwrap();
         assert_eq!(rebase.push_rebases, 1);
         assert!(rebase.settlements.is_empty(), "rebase is not terminal");
-        assert!(driver.replay_waiting_for_remote_write);
-        assert!(!driver.replay_inflight_invalidated);
+        assert!(driver.replay_lane.is_waiting_for_remote_write());
+        assert!(!driver.replay_lane.is_invalidated());
         assert!(driver.inflight_remote_push.is_empty());
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
     }
@@ -6857,7 +6964,7 @@ mod tests {
             Some("EMBEDDED_REJECTED")
         );
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
-        assert!(driver.replay_inflight_invalidated);
+        assert!(driver.replay_lane.is_invalidated());
 
         independent_send
             .send(applied_push_result("independent"))
@@ -6984,8 +7091,8 @@ mod tests {
         front_send.send(mutation_reuse_result("rejected")).unwrap();
         let rotated = driver.remote_settlement_write().unwrap();
         assert_eq!(rotated, RemoteTick::default());
-        assert!(!driver.replay_waiting_for_remote_write);
-        assert!(driver.replay_inflight_discarding);
+        assert!(!driver.replay_lane.is_waiting_for_remote_write());
+        assert!(driver.replay_lane.is_discarding());
         assert_eq!(driver.inflight_remote_push.len(), 1);
 
         let durable = store.remote_push_envelope_read(10).unwrap();
@@ -6999,7 +7106,7 @@ mod tests {
         suffix_send.send(rebase_push_result("suffix")).unwrap();
         driver.remote_settlement_write().unwrap();
         assert!(driver.inflight_remote_push.is_empty());
-        assert!(!driver.replay_inflight_discarding);
+        assert!(!driver.replay_lane.is_discarding());
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 2);
 
         driver.connected = true;
@@ -7626,7 +7733,7 @@ mod tests {
         let rebase = driver.remote_settlement_write().unwrap();
         assert_eq!(rebase.push_rebases, 1);
         assert!(driver.inflight_remote_push.is_empty());
-        assert!(driver.replay_waiting_for_remote_write);
+        assert!(driver.replay_lane.is_waiting_for_remote_write());
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
 
         driver.stage_remote_write(PendingRemoteWrite {
@@ -7640,7 +7747,7 @@ mod tests {
             )),
         });
         driver.start_next_remote_write();
-        assert!(driver.replay_waiting_for_remote_write);
+        assert!(driver.replay_lane.is_waiting_for_remote_write());
         driver.drive_remote_write_with_ingress().await.unwrap();
         assert_eq!(
             store
@@ -7650,7 +7757,7 @@ mod tests {
             Some("cursor-1".to_owned()),
             "the authoritative pull advances the accepted append cursor"
         );
-        assert!(!driver.replay_waiting_for_remote_write);
+        assert!(!driver.replay_lane.is_waiting_for_remote_write());
         driver.connected = true;
         driver.push_queue_empty = false;
 

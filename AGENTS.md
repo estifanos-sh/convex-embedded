@@ -619,15 +619,21 @@ for a schedule the real thing cannot physically produce, and then run the same f
 
 Generated and scratch paths stay out of source control (see `.gitignore`): build
 outputs live in `dist/` (bundles) and `target/` (Rust), and bench artifacts write
-to `packages/embedded/tests/bench/.out/`, never the package root. Root tool config
-is `.fallowrc.json` (dead-code baseline) and `rust-toolchain.toml`. Test harness
-code — Playwright page installers, bench orchestrators, and option/env readers —
-lives in `packages/embedded/tests/browser/harness/` and
-`packages/embedded/tests/bench/harness/`, while runner-facing setup shared across
-lanes — `globalSetup` modules, `setupFiles`, id fixtures, and the scripted socket
-server — lives in `packages/embedded/tests/testkit/`; the per-project vitest definitions sit
-under `packages/embedded/vite/`, so `vite.config.ts` is imports plus one
-`defineConfig` assembly and nothing else. <!-- law:layout -->
+to `packages/embedded/tests/bench/.out/`, never the package root. <!-- law:scratch-paths -->
+
+Root tool config is `.fallowrc.json` (dead-code baseline) and
+`rust-toolchain.toml`. <!-- law:root-config -->
+
+Test harness code — Playwright page installers, bench orchestrators, and
+option/env readers — lives in `packages/embedded/tests/browser/harness/` and
+`packages/embedded/tests/bench/harness/`. <!-- law:harness-placement -->
+
+Runner-facing setup shared across lanes — `globalSetup` modules, `setupFiles`, id
+fixtures, and the scripted socket server — lives in
+`packages/embedded/tests/testkit/`. <!-- law:testkit-placement -->
+
+The per-project vitest definitions sit under `packages/embedded/vite/`, so
+`vite.config.ts` is imports plus one `defineConfig` assembly and nothing else. <!-- law:project-definitions -->
 
 <!-- convex-ai-start -->
 
