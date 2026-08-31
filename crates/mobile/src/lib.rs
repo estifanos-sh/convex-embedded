@@ -611,16 +611,7 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
         }
         "remotePull" => Response::value(&host.remote_pull()?),
         "remoteIdentity" => Response::value(&host.remote_identity()?),
-        "remoteDocPush" => {
-            let (table, id, first_commit_seq, updated_commit_seq): (String, String, i64, i64) =
-                wire::payload(request)?;
-            Response::value(&host.remote_doc_push(
-                &table,
-                &id,
-                first_commit_seq,
-                updated_commit_seq,
-            )?)
-        }
+        "remoteDocPush" => Response::value(&host.remote_doc_push()?),
         "remoteScopeWrite" => {
             let (scope,): (String,) = wire::payload(request)?;
             host.remote_scope_write(&scope)?;

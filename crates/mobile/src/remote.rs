@@ -257,22 +257,8 @@ impl RemoteHost {
         block_on(self.client.identity())
     }
 
-    pub(crate) fn doc_push(
-        &self,
-        table: &str,
-        id: &str,
-        first_commit_seq: i64,
-        updated_commit_seq: i64,
-    ) -> BridgeResult<serde_json::Value> {
-        block_on(self.client.doc_push(
-            table,
-            id,
-            storage::DirtyHeadToken {
-                first_commit_seq,
-                updated_commit_seq,
-            },
-        ))
-        .map(doc_push_value)
+    pub(crate) fn doc_push(&self) -> BridgeResult<serde_json::Value> {
+        block_on(self.client.doc_push()).map(doc_push_value)
     }
 
     pub(crate) fn scope_write(&self, json: &str) -> BridgeResult<()> {

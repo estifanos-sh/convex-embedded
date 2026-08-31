@@ -61,7 +61,7 @@ const oversizeAllowance = new Map([
   ["packages/embedded/src/runtime/runner.ts", 3542],
   ["packages/embedded/src/server/define.ts", 3150],
   ["packages/embedded/src/runtime/client.ts", 2343],
-  ["packages/embedded/src/storage/binding.ts", 2250],
+  ["packages/embedded/src/storage/binding.ts", 2240],
   ["packages/embedded/src/component/protocol.ts", 2223],
   ["packages/embedded/src/browser/runtime.ts", 1724],
 ]);

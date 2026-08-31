@@ -148,20 +148,10 @@ impl RemoteClient {
         rx.await.map_err(|_| RemoteError::Closed)?
     }
 
-    pub async fn doc_push(
-        &self,
-        table: &str,
-        local_document_id: &str,
-        token: storage::DirtyHeadToken,
-    ) -> RemoteResult<RemoteDocPush> {
+    pub async fn doc_push(&self) -> RemoteResult<RemoteDocPush> {
         let (tx, rx) = oneshot::channel();
         self.commands()?
-            .send(RemoteCommand::DocPush {
-                table: table.to_owned(),
-                local_document_id: local_document_id.to_owned(),
-                token,
-                response: tx,
-            })
+            .send(RemoteCommand::DocPush { response: tx })
             .await?;
         rx.await.map_err(|_| RemoteError::Closed)?
     }

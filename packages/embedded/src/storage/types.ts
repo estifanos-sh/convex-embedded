@@ -946,11 +946,7 @@ export interface RemoteSurface {
   pull?(localProgress: boolean): Promise<RemoteTick>;
   identity?(): Promise<RemoteIdentity>;
   doc?: {
-    push(
-      table: string,
-      id: string,
-      token: { firstCommitSeq: number; updatedCommitSeq: number },
-    ): Promise<RemoteDocPushWire>;
+    push(): Promise<RemoteDocPushWire>;
   };
   scope?: { write(scope: RemoteScope): Promise<void> };
 }
