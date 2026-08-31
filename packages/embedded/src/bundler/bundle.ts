@@ -17,6 +17,18 @@ import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../expo/contract";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
 import {
+  hasUseNodeDirective,
+  IDENTIFIER,
+  indexOfTopLevel,
+  LOCAL_EXPORT_ALIAS,
+  LOCAL_VARIABLE_EXPORT,
+  maskAmbientDeclarations,
+  maskCommentsAndStrings,
+  readLocalExportNames,
+  splitTopLevel,
+  stripJsonComments,
+} from "./lexical";
+import {
   EMBEDDED_GENERATED_FORMAT_VERSION,
   toEmbeddedGeneratedSchema,
   renderEmbeddedGenerated as renderGenerated,
@@ -24,6 +36,7 @@ import {
   type EmbeddedGeneratedSchema,
 } from "./generated";
 
+export { readLocalExportNames } from "./lexical";
 export {
   EMBEDDED_GENERATED_FORMAT_VERSION,
   renderEmbeddedGenerated,
@@ -354,6 +367,16 @@ async function createEmbeddedBundleInner(
     }
   }
 
+  const moduleGraph = createModuleGraph({
+    convexDir,
+    modules: new Set(
+      files
+        .map((file) => path.resolve(file))
+        .filter((file) => file !== schemaPath && file !== embeddedPath),
+    ),
+    resolver,
+    sources,
+  });
   for (const file of files) {
     const resolved = path.resolve(file);
     if (resolved === schemaPath || resolved === embeddedPath) continue;
@@ -367,7 +390,7 @@ async function createEmbeddedBundleInner(
     if (existing !== undefined) {
       throw new Error(`Duplicate Convex module id "${moduleId}" from "${existing}" and "${file}".`);
     }
-    const registrations = readCanonicalRegistrations(moduleId, file, source);
+    const registrations = await readModuleRegistrations(moduleGraph, resolved);
     if (Object.keys(registrations).length === 0) continue;
     if (moduleId === "local" || moduleId.startsWith("local/")) {
       throw new Error(
@@ -492,54 +515,8 @@ async function createEmbeddedBundleInner(
   };
 }
 
-const LOCAL_NAMED_EXPORT = /export\s+(?:async\s+)?(?:function\s*\*?|class)\s+([$A-Z_a-z][$\w]*)/g;
-const LOCAL_VARIABLE_EXPORT = /export\s+(?:const|let|var)\s+/g;
-const LOCAL_EXPORT_LIST = /export\s+(type\s+)?\{([^}]*)\}(\s*from\b)?/g;
 const LOCAL_STAR_EXPORT = /\bexport\s*\*(?:\s+as\s+[$A-Z_a-z][$\w]*)?\s+from\b/;
-const LOCAL_EXPORT_ALIAS = /^([$A-Z_a-z][$\w]*)\s+as\s+([$A-Z_a-z][$\w]*)$/;
 const LOCAL_NAMED_REEXPORT = /export\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2/g;
-const AMBIENT_DECLARATION = /\bdeclare\b/g;
-const IDENTIFIER = /^[$A-Z_a-z][$\w]*$/;
-const RESERVED_BINDINGS = new Set([
-  "await",
-  "break",
-  "case",
-  "catch",
-  "class",
-  "const",
-  "continue",
-  "debugger",
-  "default",
-  "delete",
-  "do",
-  "else",
-  "enum",
-  "export",
-  "extends",
-  "false",
-  "finally",
-  "for",
-  "function",
-  "if",
-  "import",
-  "in",
-  "instanceof",
-  "new",
-  "null",
-  "return",
-  "super",
-  "switch",
-  "this",
-  "throw",
-  "true",
-  "try",
-  "typeof",
-  "var",
-  "void",
-  "while",
-  "with",
-  "yield",
-]);
 
 async function readLocalModules(
   localDirs: string[],
@@ -572,49 +549,6 @@ function assertLocalFacadeExports(moduleId: string, source: string): void {
       `device-only module ${moduleId} uses export *; generated local facades require named re-exports so setup references remain immutable`,
     );
   }
-}
-
-/**
- * Named exports of a device module as `[exported, binding]` pairs, in the order the appended stamp
- * call lists them. Anything that is not an identifier-named local binding is skipped: the worker
- * registry stamps whatever it loads, so a missed name never becomes an error.
- *
- * @internal
- */
-export function readLocalExportNames(source: string): Array<[string, string]> {
-  const code = maskAmbientDeclarations(maskCommentsAndStrings(source));
-  const names = new Map<string, string>();
-  for (const match of code.matchAll(LOCAL_NAMED_EXPORT)) {
-    const name = match[1]!;
-    if (!RESERVED_BINDINGS.has(name)) names.set(name, name);
-  }
-  for (const match of code.matchAll(LOCAL_VARIABLE_EXPORT)) {
-    const declarators = code.slice(match.index + match[0].length);
-    const end = indexOfTopLevel(declarators, ";}");
-    for (const declarator of splitTopLevel(end === -1 ? declarators : declarators.slice(0, end))) {
-      const boundary = indexOfTopLevel(declarator, "=:");
-      const target = (boundary === -1 ? declarator : declarator.slice(0, boundary)).trim();
-      for (const name of readBoundNames(target)) names.set(name, name);
-    }
-  }
-  for (const match of code.matchAll(LOCAL_EXPORT_LIST)) {
-    if (match[1] !== undefined) continue;
-    for (const clause of match[2]!.split(",")) {
-      const trimmed = clause.trim();
-      if (trimmed === "" || /^type\s/.test(trimmed)) continue;
-      const alias = LOCAL_EXPORT_ALIAS.exec(trimmed);
-      const exported = alias?.[2] ?? trimmed;
-      // A named re-export is read from the source module namespace by the generated facade, so
-      // its public name is the only stable binding available at this stage.
-      const binding = match[3] === undefined ? (alias?.[1] ?? trimmed) : exported;
-      if (exported === "default" || !IDENTIFIER.test(exported) || !IDENTIFIER.test(binding)) {
-        continue;
-      }
-      if (RESERVED_BINDINGS.has(binding)) continue;
-      names.set(exported, binding);
-    }
-  }
-  return [...names].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
 /**
@@ -727,73 +661,6 @@ function resolveLocalReexport(
     if (moduleId !== undefined) return moduleId;
   }
   return undefined;
-}
-
-/** Bindings introduced by one declarator target: an identifier or a destructuring pattern. */
-function readBoundNames(target: string): string[] {
-  if (IDENTIFIER.test(target)) return RESERVED_BINDINGS.has(target) ? [] : [target];
-  if (!target.startsWith("{") && !target.startsWith("[")) return [];
-  const names: string[] = [];
-  for (const element of splitTopLevel(target.slice(1, -1))) {
-    let text = element.trim();
-    if (text.startsWith("...")) text = text.slice(3).trim();
-    const initializer = indexOfTopLevel(text, "=");
-    if (initializer !== -1) text = text.slice(0, initializer).trim();
-    const key = indexOfTopLevel(text, ":");
-    if (key !== -1) text = text.slice(key + 1).trim();
-    names.push(...readBoundNames(text));
-  }
-  return names;
-}
-
-function indexOfTopLevel(text: string, characters: string): number {
-  let depth = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index]!;
-    if (depth === 0 && characters.includes(character)) return index;
-    if (character === "(" || character === "[" || character === "{") depth += 1;
-    else if (character === ")" || character === "]" || character === "}") depth -= 1;
-  }
-  return -1;
-}
-
-function splitTopLevel(text: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index]!;
-    if (character === "(" || character === "[" || character === "{") depth += 1;
-    else if (character === ")" || character === "]" || character === "}") depth -= 1;
-    else if (character === "," && depth === 0) {
-      parts.push(text.slice(start, index));
-      start = index + 1;
-    }
-  }
-  parts.push(text.slice(start));
-  return parts;
-}
-
-/** Blanks `declare` blocks and statements, whose bindings never exist at runtime. */
-function maskAmbientDeclarations(code: string): string {
-  let output = code;
-  for (const match of code.matchAll(AMBIENT_DECLARATION)) {
-    let end = match.index;
-    let depth = 0;
-    while (end < code.length) {
-      const character = code[end]!;
-      end += 1;
-      if (character === "{") depth += 1;
-      else if (character === "}") {
-        depth -= 1;
-        if (depth <= 0) break;
-      } else if (character === ";" && depth === 0) break;
-    }
-    output = `${output.slice(0, match.index)}${code
-      .slice(match.index, end)
-      .replaceAll(/[^\n\r]/g, " ")}${output.slice(end)}`;
-  }
-  return output;
 }
 
 const STATIC_IMPORT =
@@ -940,6 +807,33 @@ const LOCAL_BUILDER_REFERENCE =
 const PLACEMENT_IMPORT = /import\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2/g;
 const PLACEMENT_MODULE = /\/embedded(?:\.[cm]?[jt]s)?$/;
 
+/**
+ * The canonical registrations one module's own text declares, with no refusals.
+ *
+ * Both the refusing reader below and the quiet reader used for modules outside the Convex
+ * directory read entries through this function, so they can never disagree about what an entry is.
+ */
+function readCanonicalEntries(source: string): Record<string, EmbeddedFunctionManifestEntry> {
+  const code = maskCommentsAndStrings(source);
+  const imported = readPlacementImports(source, code);
+  const entries: Record<string, EmbeddedFunctionManifestEntry> = {};
+  for (const match of code.matchAll(CANONICAL_REGISTRATION)) {
+    const [, name, placement, builder] = match;
+    if (!name || !placement || !builder || !imported.has(placement)) continue;
+    entries[name] = {
+      kind:
+        builder.endsWith("Query") || builder === "query"
+          ? "query"
+          : builder.endsWith("Action") || builder === "action"
+            ? "action"
+            : "mutation",
+      placement: placement as FunctionPlacement,
+      visibility: builder.startsWith("internal") ? "internal" : "public",
+    };
+  }
+  return entries;
+}
+
 function readCanonicalRegistrations(
   moduleId: string,
   file: string,
@@ -951,26 +845,13 @@ function readCanonicalRegistrations(
       "embedded.local builders were removed; define device-only functions under one of the plugin's configured local roots and import local from the generated Embedded contract",
     );
   }
-  const imported = readPlacementImports(source, code);
-  const entries: Record<string, EmbeddedFunctionManifestEntry> = {};
-  for (const match of code.matchAll(CANONICAL_REGISTRATION)) {
-    const [, name, placement, builder] = match;
-    if (!name || !placement || !builder || !imported.has(placement)) continue;
-    if (placement === "replicated" && (builder === "action" || builder.endsWith("Action"))) {
+  const entries = readCanonicalEntries(source);
+  for (const [name, entry] of Object.entries(entries)) {
+    if (entry.placement === "replicated" && entry.kind === "action") {
       throw new Error(
         `function ${moduleId}:${name} in ${file} cannot register a replicated action; actions are remote`,
       );
     }
-    entries[name] = {
-      kind:
-        builder.endsWith("Query") || builder === "query"
-          ? "query"
-          : builder.endsWith("Action") || builder === "action"
-            ? "action"
-            : "mutation",
-      placement: placement as FunctionPlacement,
-      visibility: builder.startsWith("internal") ? "internal" : "public",
-    };
   }
   const canonicalNames = new Set(Object.keys(entries));
   for (const match of code.matchAll(EMBEDDED_REGISTRATION_LIKE)) {
@@ -1009,174 +890,346 @@ function readPlacementImports(source: string, code: string): Set<string> {
   return placements;
 }
 
-const REGEX_PRECEDING_OPERATORS = "(,=:[!&|?{;+-*%~^>";
-const REGEX_PRECEDING_KEYWORDS = new Set([
-  "await",
-  "case",
-  "delete",
-  "do",
-  "else",
-  "in",
-  "instanceof",
-  "new",
-  "of",
-  "return",
-  "throw",
-  "typeof",
-  "void",
-  "yield",
-]);
+const MODULE_STAR_REEXPORT = /export\s*\*\s*from\s*(["'])([^"']+)\1/g;
+const MODULE_NAMESPACE_REEXPORT =
+  /export\s*\*\s*as\s+([$A-Z_a-z][$\w]*)\s*from\s*(["'])([^"']+)\2/g;
+const MODULE_NAMED_REEXPORT = /export\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2/g;
 
-function maskCommentsAndStrings(source: string): string {
-  let output = "";
-  let state: "code" | "line" | "block" | "string" | "regex" = "code";
-  let quote = "";
-  let previous = "";
-  let word = "";
-  let characterClass = false;
-  for (let index = 0; index < source.length; index += 1) {
-    const character = source[index]!;
-    const next = source[index + 1];
-    if (state === "code") {
-      if (character === "/" && next === "/") {
-        output += "  ";
-        index += 1;
-        state = "line";
-      } else if (character === "/" && next === "*") {
-        output += "  ";
-        index += 1;
-        state = "block";
-      } else if (character === "/" && startsRegexLiteral(previous, word)) {
-        output += " ";
-        characterClass = false;
-        state = "regex";
-      } else if (character === '"' || character === "'" || character === "`") {
-        output += " ";
-        quote = character;
-        state = "string";
-      } else {
-        output += character;
-        if (!/\s/.test(character)) {
-          word = /[$\w]/.test(character) ? `${word}${character}` : "";
-          previous = character;
-        }
-      }
-      continue;
-    }
-    if (state === "line") {
-      output += character === "\n" || character === "\r" ? character : " ";
-      if (character === "\n" || character === "\r") state = "code";
-      continue;
-    }
-    if (state === "block") {
-      if (character === "*" && next === "/") {
-        output += "  ";
-        index += 1;
-        state = "code";
-      } else {
-        output += character === "\n" || character === "\r" ? character : " ";
-      }
-      continue;
-    }
-    if (state === "regex") {
-      output += character === "\n" || character === "\r" ? character : " ";
-      if (character === "\\") {
-        if (next !== undefined) {
-          output += next === "\n" || next === "\r" ? next : " ";
-          index += 1;
-        }
-      } else if (character === "[") {
-        characterClass = true;
-      } else if (character === "]") {
-        characterClass = false;
-      } else if (
-        (character === "/" && !characterClass) ||
-        character === "\n" ||
-        character === "\r"
-      ) {
-        previous = "/";
-        word = "";
-        state = "code";
-      }
-      continue;
-    }
-    if (character === "\\") {
-      output += " ";
-      if (next !== undefined) {
-        output += next === "\n" || next === "\r" ? next : " ";
-        index += 1;
-      }
-    } else if (character === quote) {
-      output += " ";
-      previous = quote;
-      word = "";
-      state = "code";
-    } else {
-      output += character === "\n" || character === "\r" ? character : " ";
-    }
-  }
-  return output;
-}
+type ModuleReexport =
+  | { kind: "named"; names: Array<[source: string, exported: string]>; specifier: string }
+  | { kind: "namespace"; name: string; specifier: string }
+  | { kind: "star"; specifier: string };
 
 /**
- * Whether a `/` opens a regex literal rather than a division, from the last significant token.
- * JSX closes (`</`, `/>`) keep `<` and `}` out of the operand-position set.
+ * The re-export declarations of one module.
+ *
+ * The three type-only spellings — `export type * from`, `export type { A } from`, and a `type`
+ * clause inside a value list — carry no runtime binding and are read as nothing.
  */
-function startsRegexLiteral(previous: string, word: string): boolean {
-  if (word !== "") return REGEX_PRECEDING_KEYWORDS.has(word);
-  return previous === "" || REGEX_PRECEDING_OPERATORS.includes(previous);
+function readModuleReexports(source: string): ModuleReexport[] {
+  const code = maskCommentsAndStrings(source);
+  const reexports: ModuleReexport[] = [];
+  // `maskCommentsAndStrings` blanks the specifier, so the raw source is matched and the match
+  // position confirmed against the masked code.
+  for (const match of source.matchAll(MODULE_STAR_REEXPORT)) {
+    if (!code.startsWith("export", match.index)) continue;
+    reexports.push({ kind: "star", specifier: match[2]! });
+  }
+  for (const match of source.matchAll(MODULE_NAMESPACE_REEXPORT)) {
+    if (!code.startsWith("export", match.index)) continue;
+    const name = match[1]!;
+    if (name === "default" || !IDENTIFIER.test(name)) continue;
+    reexports.push({ kind: "namespace", name, specifier: match[3]! });
+  }
+  for (const match of source.matchAll(MODULE_NAMED_REEXPORT)) {
+    if (!code.startsWith("export", match.index)) continue;
+    const names: Array<[string, string]> = [];
+    for (const clause of match[1]!.split(",")) {
+      const trimmed = clause.trim();
+      if (trimmed === "" || /^type\s/.test(trimmed)) continue;
+      const alias = LOCAL_EXPORT_ALIAS.exec(trimmed);
+      const sourceName = alias?.[1] ?? trimmed;
+      const exported = alias?.[2] ?? trimmed;
+      if (exported === "default" || !IDENTIFIER.test(sourceName) || !IDENTIFIER.test(exported)) {
+        continue;
+      }
+      names.push([sourceName, exported]);
+    }
+    reexports.push({ kind: "named", names, specifier: match[3]! });
+  }
+  return reexports;
 }
 
-function hasUseNodeDirective(source: string): boolean {
-  let offset = skipTrivia(source, 0);
-  while (source[offset] === '"' || source[offset] === "'") {
-    const quote = source[offset];
-    let value = "";
-    let index = offset + 1;
-    while (index < source.length && source[index] !== quote) {
-      if (source[index] === "\\") {
-        index += 1;
-        if (index >= source.length) return false;
-      }
-      value += source[index];
-      index += 1;
+interface ModuleNameBinding {
+  entry?: EmbeddedFunctionManifestEntry;
+  /** `${file}\0${ownName}` for every definition this name resolves to. */
+  provenance: Set<string>;
+}
+
+interface ModuleNameMaps {
+  explicit: Map<string, ModuleNameBinding>;
+  star: Map<string, ModuleNameBinding>;
+}
+
+interface ModuleNode {
+  entries: Record<string, EmbeddedFunctionManifestEntry>;
+  named: Array<{ names: Array<[string, string]>; target?: string }>;
+  namespaces: Array<{ name: string; provenance: string }>;
+  own: Map<string, ModuleNameBinding>;
+  stars: Array<{ target?: string }>;
+}
+
+interface ModuleGraph {
+  convexDir: string;
+  /** Convex module files the refusing reader owns; anything else inside `convexDir` is excluded. */
+  modules: Set<string>;
+  nodes: Map<string, ModuleNode>;
+  resolver: ProjectResolver;
+  settled: boolean;
+  sources: Map<string, string>;
+  states: Map<string, ModuleNameMaps>;
+}
+
+function createModuleGraph(options: {
+  convexDir: string;
+  modules: Set<string>;
+  resolver: ProjectResolver;
+  sources: Map<string, string>;
+}): ModuleGraph {
+  return {
+    convexDir: options.convexDir,
+    modules: options.modules,
+    nodes: new Map(),
+    resolver: options.resolver,
+    settled: true,
+    sources: options.sources,
+    states: new Map(),
+  };
+}
+
+async function resolveReexportTarget(
+  graph: ModuleGraph,
+  file: string,
+  specifier: string,
+): Promise<string | undefined> {
+  // `tests/surface/bundler.ts` fixes that the bundler does not legislate about files outside its
+  // own directory, so an unresolvable re-export there is read as contributing nothing.
+  const inside = isInside(file, graph.convexDir);
+  let target: string | undefined;
+  try {
+    target = await resolveProjectImport(file, specifier, graph.resolver);
+  } catch (error) {
+    if (!inside) return undefined;
+    throw error;
+  }
+  if (target === undefined) {
+    if (!inside) return undefined;
+    throw new Error(
+      `Convex module ${toModuleId(graph.convexDir, file)} in ${file} re-exports from package specifier ${JSON.stringify(
+        specifier,
+      )}; re-export from a relative path or a tsconfig "paths" alias so its registrations can be read`,
+    );
+  }
+  const resolved = path.normalize(target);
+  if (isInside(resolved, graph.convexDir)) {
+    const targetSource = await readProjectSource(resolved, graph.sources);
+    if (hasUseNodeDirective(targetSource)) {
+      throw new Error(
+        `Convex module ${toModuleId(graph.convexDir, file)} in ${file} re-exports from Node-only module ${resolved}; a "use node" module carries no embedded registrations`,
+      );
     }
-    if (source[index] !== quote) return false;
-    index += 1;
-    while (source[index] === " " || source[index] === "\t") index += 1;
-    if (source[index] === ";") index += 1;
-    else if (source[index] !== "\n" && source[index] !== "\r" && index < source.length) {
-      return false;
+  }
+  return resolved;
+}
+
+async function readModuleNode(graph: ModuleGraph, file: string): Promise<ModuleNode> {
+  const node: ModuleNode = { entries: {}, named: [], namespaces: [], own: new Map(), stars: [] };
+  const owned = graph.modules.has(file);
+  if (!owned && isInside(file, graph.convexDir)) return node;
+  const source = await readProjectSource(file, graph.sources);
+  node.entries = owned
+    ? readCanonicalRegistrations(toModuleId(graph.convexDir, file), file, source)
+    : readCanonicalEntries(source);
+  const reexports = readModuleReexports(source);
+  const reexported = new Set(
+    reexports.flatMap((reexport) =>
+      reexport.kind === "named" ? reexport.names.map(([, exported]) => exported) : [],
+    ),
+  );
+  for (const [name] of readLocalExportNames(source)) {
+    if (reexported.has(name)) continue;
+    node.own.set(name, { provenance: new Set([`${file}\0${name}`]) });
+  }
+  for (const [name, entry] of Object.entries(node.entries)) {
+    node.own.set(name, { entry, provenance: new Set([`${file}\0${name}`]) });
+  }
+  for (const reexport of reexports) {
+    if (reexport.kind === "namespace") {
+      // `manifestFunction` splits a reference on its first `:` and never on a dot, so
+      // `module:ns.name` is unspellable: a namespace contributes its own name and nothing under it.
+      node.namespaces.push({ name: reexport.name, provenance: `${file}\0${reexport.name}` });
+      continue;
     }
-    if (value === "use node") return true;
-    offset = skipTrivia(source, index);
+    const target = await resolveReexportTarget(graph, file, reexport.specifier);
+    if (reexport.kind === "star") node.stars.push({ target });
+    else node.named.push({ names: reexport.names, target });
+  }
+  return node;
+}
+
+async function ensureModuleNodes(graph: ModuleGraph, entry: string): Promise<void> {
+  const pending = [entry];
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (graph.nodes.has(file)) continue;
+    const node = await readModuleNode(graph, file);
+    graph.nodes.set(file, node);
+    graph.states.set(file, { explicit: cloneModuleNames(node.own), star: new Map() });
+    graph.settled = false;
+    for (const edge of [...node.named, ...node.stars]) {
+      if (edge.target !== undefined) pending.push(edge.target);
+    }
+  }
+}
+
+function cloneModuleNames(
+  names: ReadonlyMap<string, ModuleNameBinding>,
+): Map<string, ModuleNameBinding> {
+  return new Map(
+    [...names].map(([name, binding]) => [
+      name,
+      { entry: binding.entry, provenance: new Set(binding.provenance) },
+    ]),
+  );
+}
+
+function mergeModuleName(
+  map: Map<string, ModuleNameBinding>,
+  name: string,
+  binding: ModuleNameBinding,
+): void {
+  const existing = map.get(name);
+  if (existing === undefined) {
+    map.set(name, { entry: binding.entry, provenance: new Set(binding.provenance) });
+    return;
+  }
+  existing.entry ??= binding.entry;
+  for (const provenance of binding.provenance) existing.provenance.add(provenance);
+}
+
+function viewModuleNames(state: ModuleNameMaps | undefined): Map<string, ModuleNameBinding> {
+  if (state === undefined) return new Map();
+  const view = new Map(state.star);
+  for (const [name, binding] of state.explicit) view.set(name, binding);
+  return view;
+}
+
+function recomputeModuleNames(graph: ModuleGraph, node: ModuleNode): ModuleNameMaps {
+  const explicit = cloneModuleNames(node.own);
+  for (const edge of node.named) {
+    const view = viewModuleNames(
+      edge.target === undefined ? undefined : graph.states.get(edge.target),
+    );
+    for (const [sourceName, exported] of edge.names) {
+      if (node.own.has(exported)) continue;
+      const binding = view.get(sourceName);
+      if (binding !== undefined) mergeModuleName(explicit, exported, binding);
+    }
+  }
+  for (const namespace of node.namespaces) {
+    mergeModuleName(explicit, namespace.name, { provenance: new Set([namespace.provenance]) });
+  }
+  const star = new Map<string, ModuleNameBinding>();
+  for (const edge of node.stars) {
+    const view = viewModuleNames(
+      edge.target === undefined ? undefined : graph.states.get(edge.target),
+    );
+    for (const [name, binding] of view) {
+      if (explicit.has(name)) continue;
+      mergeModuleName(star, name, binding);
+    }
+  }
+  return { explicit, star };
+}
+
+/** Joins `previous` into `next` and reports whether `next` is strictly larger. */
+function joinModuleNames(
+  previous: Map<string, ModuleNameBinding>,
+  next: Map<string, ModuleNameBinding>,
+): boolean {
+  for (const [name, binding] of previous) mergeModuleName(next, name, binding);
+  if (next.size > previous.size) return true;
+  for (const [name, binding] of next) {
+    const before = previous.get(name);
+    if (before === undefined) return true;
+    if (binding.provenance.size > before.provenance.size) return true;
+    if (before.entry === undefined && binding.entry !== undefined) return true;
   }
   return false;
 }
 
-function skipTrivia(source: string, start: number): number {
-  let offset = start;
-  if (offset === 0 && source.charCodeAt(0) === 0xfeff) offset += 1;
-  if (offset === 0 && source.startsWith("#!")) {
-    offset = source.indexOf("\n");
-    if (offset === -1) return source.length;
+/**
+ * Monotone worklist fixed point over the re-export graph.
+ *
+ * Every write strictly grows a provenance set, and both the name set and the provenance strings are
+ * finite, so the lattice has finite height and the loop terminates. The budget cannot fire; it
+ * exists so totality is checkable without that argument.
+ */
+function resolveModuleNames(graph: ModuleGraph): void {
+  const predecessors = new Map<string, Set<string>>();
+  for (const [file, node] of graph.nodes) {
+    for (const edge of [...node.named, ...node.stars]) {
+      if (edge.target === undefined) continue;
+      const known = predecessors.get(edge.target);
+      if (known === undefined) predecessors.set(edge.target, new Set([file]));
+      else known.add(file);
+    }
   }
-  while (offset < source.length) {
-    if (/\s/.test(source[offset] ?? "")) {
-      offset += 1;
-      continue;
+  const worklist = [...graph.nodes.keys()];
+  const queued = new Set(worklist);
+  let budget = (graph.nodes.size + 1) * graph.nodes.size;
+  while (worklist.length > 0) {
+    if (budget <= 0) {
+      throw new Error(
+        `Convex module re-export resolution did not settle for ${[...queued].sort().join(", ")}`,
+      );
     }
-    if (source.startsWith("//", offset)) {
-      const next = source.indexOf("\n", offset + 2);
-      return next === -1 ? source.length : skipTrivia(source, next + 1);
+    budget -= 1;
+    const file = worklist.shift()!;
+    queued.delete(file);
+    const previous = graph.states.get(file)!;
+    const next = recomputeModuleNames(graph, graph.nodes.get(file)!);
+    const grewExplicit = joinModuleNames(previous.explicit, next.explicit);
+    const grewStar = joinModuleNames(previous.star, next.star);
+    if (!grewExplicit && !grewStar) continue;
+    graph.states.set(file, next);
+    for (const predecessor of predecessors.get(file) ?? []) {
+      if (queued.has(predecessor)) continue;
+      queued.add(predecessor);
+      worklist.push(predecessor);
     }
-    if (source.startsWith("/*", offset)) {
-      const next = source.indexOf("*/", offset + 2);
-      return next === -1 ? source.length : skipTrivia(source, next + 2);
-    }
-    break;
   }
-  return offset;
+}
+
+/**
+ * The canonical registrations one Convex module exports, following its re-exports.
+ *
+ * Convex accepts `export *`, so a barrel resolves rather than silently dropping out of the
+ * manifest. The manifest stays keyed by the barrel's own module id, which is what a call names and
+ * what ESM `export *` satisfies at load time.
+ */
+async function readModuleRegistrations(
+  graph: ModuleGraph,
+  file: string,
+): Promise<Record<string, EmbeddedFunctionManifestEntry>> {
+  await ensureModuleNodes(graph, file);
+  if (!graph.settled) {
+    resolveModuleNames(graph);
+    graph.settled = true;
+  }
+  const node = graph.nodes.get(file)!;
+  const view = viewModuleNames(graph.states.get(file));
+  const moduleId = toModuleId(graph.convexDir, file);
+  const names = [...view.keys()].sort();
+  for (const name of names) {
+    const binding = view.get(name)!;
+    if (binding.provenance.size < 2) continue;
+    const files = [
+      ...new Set([...binding.provenance].map((entry) => entry.split("\0")[0]!)),
+    ].sort();
+    throw new Error(
+      `Convex module ${moduleId} re-exports ${name} from more than one definition: ${files.join(
+        ", ",
+      )}; re-export the one it should name explicitly`,
+    );
+  }
+  const registrations: Record<string, EmbeddedFunctionManifestEntry> = { ...node.entries };
+  for (const name of names) {
+    if (Object.hasOwn(registrations, name)) continue;
+    const entry = view.get(name)!.entry;
+    if (entry !== undefined) registrations[name] = entry;
+  }
+  return registrations;
 }
 
 /**
@@ -1365,43 +1418,6 @@ async function readProjectSource(file: string, sources: Map<string, string>): Pr
   const source = await readFile(file, "utf8");
   sources.set(file, source);
   return source;
-}
-
-function stripJsonComments(source: string): string {
-  let output = "";
-  let quote: '"' | undefined;
-  for (let index = 0; index < source.length; index += 1) {
-    const character = source[index]!;
-    const next = source[index + 1];
-    if (quote !== undefined) {
-      output += character;
-      if (character === "\\") {
-        index += 1;
-        output += source[index] ?? "";
-      } else if (character === quote) {
-        quote = undefined;
-      }
-      continue;
-    }
-    if (character === '"') {
-      quote = character;
-      output += character;
-      continue;
-    }
-    if (character === "/" && next === "/") {
-      index = source.indexOf("\n", index + 2);
-      if (index === -1) break;
-      output += "\n";
-      continue;
-    }
-    if (character === "/" && next === "*") {
-      const end = source.indexOf("*/", index + 2);
-      index = end === -1 ? source.length : end + 1;
-      continue;
-    }
-    output += character;
-  }
-  return output.replace(/,\s*([}\]])/g, "$1");
 }
 
 function hashBytes(bytes: string | Uint8Array): string {

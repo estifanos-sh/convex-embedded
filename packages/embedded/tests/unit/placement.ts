@@ -1,5 +1,5 @@
 import { defineTable } from "convex/server";
-import type { GenericId } from "convex/values";
+import type { GenericId, Validator, ValidatorJSON } from "convex/values";
 import { v } from "convex/values";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
@@ -16,6 +16,7 @@ import {
   type WireModel,
 } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
+import { validateJson } from "../../src/runtime/validate";
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
@@ -46,6 +47,37 @@ describe("embedded schema placement", () => {
         },
       },
     ]);
+  });
+
+  test("law:doc-field — the empty-document guard agrees with the reader that would reject the row", () => {
+    const admits: Validator<any, "required", any>[] = [
+      v.record(v.string(), v.any()),
+      v.any(),
+      v.object({}),
+      v.object({ blocks: v.optional(v.array(v.any())) }),
+    ];
+    const refuses: Validator<any, "required", any>[] = [
+      v.object({ blocks: v.array(v.any()) }),
+      v.object({ nested: v.object({ inner: v.string() }) }),
+    ];
+    const convert = (projection: Validator<any, "required", any>) => () =>
+      analyzeEmbeddedSchema(
+        defineEmbeddedSchema({ docs: replicatedTable({ body: e.doc(projection) }) }),
+      );
+    // The schema zone cannot import the runtime validator, so the guard reimplements its question.
+    // Both readings of every projection must agree or a row passes declaration and fails its read.
+    for (const projection of admits) {
+      expect(convert(projection)).not.toThrow();
+      expect(() =>
+        validateJson({}, (projection as unknown as { json: ValidatorJSON }).json, "body"),
+      ).not.toThrow();
+    }
+    for (const projection of refuses) {
+      expect(convert(projection)).toThrow(/an empty document does not satisfy/);
+      expect(() =>
+        validateJson({}, (projection as unknown as { json: ValidatorJSON }).json, "body"),
+      ).toThrow(/is required but absent/);
+    }
   });
 
   test("exports only server tables and fields to Convex", () => {
