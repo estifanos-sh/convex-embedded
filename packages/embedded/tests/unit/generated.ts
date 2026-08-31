@@ -33,6 +33,7 @@ test("generated contract exports schema-bound local builders without carrying th
       schemaHash: "schema-hash",
       setups: [],
     },
+    diagnostics: [],
     embeddedSchema: toEmbeddedGeneratedSchema(analyzeEmbeddedSchema(schema)),
     generatedPath: "/repo/convex/embedded.generated.ts",
     localModules: {
