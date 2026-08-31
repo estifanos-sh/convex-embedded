@@ -287,7 +287,7 @@ describe("a CRDT field the target schema no longer declares", () => {
 });
 
 describe("a CRDT field a live table did not declare before", () => {
-  test("law:doc-field — a new required CRDT field opens and every existing row reads the empty document", async () => {
+  test("law:doc-empty-value — a new required CRDT field opens and every existing row reads the empty document", async () => {
     const path = temporaryPath("keep_added_required");
     try {
       const id = await authored(path);

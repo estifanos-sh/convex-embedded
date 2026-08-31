@@ -164,8 +164,9 @@ fn candidate_crdt_kind_assert(
     Err(StorageError::IncompatibleStore(format!(
         "{}.{} on row {} holds {} CRDT state and generation {generation} declares it {}; a CRDT \
          field's kind cannot change while the field holds causal history. Declare the new kind \
-         under a new field name and carry the value across in setup, or remove this field's CRDT \
-         state first. The active store was preserved.",
+         under a new field name and carry the value across in an ordinary replicated mutation \
+         once the store is open, or remove this field's CRDT state first. The active store was \
+         preserved.",
         manifest.table,
         manifest.field,
         manifest.row_id,
@@ -7124,11 +7125,16 @@ impl EmbeddedStore {
 
     pub(crate) fn result_write_unlocked(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let stored = self.driver.run_row(
-            sql::read_result_skeleton_hash(),
+            sql::read_result_write_gate(),
             vec![text_value(entry.key.clone())],
-            |row| text_at(row, 0),
+            |row| Ok((text_at(row, 0)?, blob_at(row, 1)?)),
         )?;
-        if stored.as_deref() == Some(entry.skeleton_hash.as_str()) {
+        // The runtime hashes only the skeleton and the addressed rows, so an entry whose ownership
+        // widened without changing either would otherwise keep the blob it was written with.
+        let stored_gate = stored
+            .as_ref()
+            .map(|(hash, paths)| (hash.as_str(), paths.as_slice()));
+        if stored_gate == Some((entry.skeleton_hash.as_str(), entry.paths.as_slice())) {
             // `skeleton_hash` is the runtime's durable no-op key. Preserve the complete stored
             // value in both planes: the incoming entry may carry different bytes or a newer clock
             // even though this write is intentionally skipped.
@@ -10123,8 +10129,18 @@ impl EmbeddedStore {
         self.materialize_dirty_heads_in_tx_unlocked()?;
         let mut projection = self.remote_doc_page_write_unlocked(&pull.projections)?;
 
-        let retained = result_disclosed_rows(pull.result.as_deref())?;
-        let (released, replacing_result_key) = match pull.result.as_deref() {
+        let owning = pull
+            .result
+            .as_deref()
+            .map(|entry| {
+                Ok::<_, StorageError>(ResultEntry {
+                    paths: result_paths_encode(&entry.paths, &pull.members)?,
+                    ..entry.clone()
+                })
+            })
+            .transpose()?;
+        let retained = result_disclosed_rows(owning.as_ref())?;
+        let (released, replacing_result_key) = match owning.as_ref() {
             Some(entry) => {
                 let previous = self
                     .result_read_unlocked(&entry.key)?
@@ -10165,7 +10181,7 @@ impl EmbeddedStore {
             )?;
         }
 
-        let result_changed = match &pull.result {
+        let result_changed = match &owning {
             Some(entry) if self.result_write_unlocked(entry)? => Some(entry.key.clone()),
             _ => None,
         };
@@ -12131,34 +12147,107 @@ fn result_disclosed_rows(
     result_disclosed_rows_from_paths(&entry.paths)
 }
 
+/// Every row a retained entry owns: the rows its skeleton splices back by address, plus the page
+/// membership its skeleton may reference without addressing.
+///
+/// A row the server matched whole is spliced by address and so appears in `rows`. A row the handler
+/// reshaped is inlined into the skeleton instead — its hosted `_id` is carried there and nothing
+/// addresses it — so `rows` alone leaves it unowned and a later membership snapshot reclaims the
+/// projection the entry still names. Membership is the shipped set, so owning it discloses nothing
+/// the page did not already disclose.
 fn result_disclosed_rows_from_paths(paths: &[u8]) -> Result<FxHashSet<RemoteMember>, StorageError> {
-    let paths = serde_json::from_slice::<serde_json::Value>(paths).map_err(|error| {
-        StorageError::Decode {
-            expected: "retained result paths",
-            index: 0,
-            got: error.to_string(),
-        }
-    })?;
-    let serde_json::Value::Array(paths) = paths else {
-        return Err(StorageError::Decode {
-            expected: "retained result paths array",
-            index: 0,
-            got: "non-array".to_owned(),
-        });
-    };
-    let mut rows = FxHashSet::default();
-    for path in paths {
+    let decoded = result_paths_decode(paths)?;
+    let mut owned = FxHashSet::default();
+    for value in decoded.rows.iter().chain(decoded.members.iter()) {
         if let (Some(table), Some(server_document_id)) = (
-            path.get("table").and_then(serde_json::Value::as_str),
-            path.get("rowId").and_then(serde_json::Value::as_str),
+            value.get("table").and_then(serde_json::Value::as_str),
+            value.get("rowId").and_then(serde_json::Value::as_str),
         ) {
-            rows.insert(RemoteMember {
+            owned.insert(RemoteMember {
                 table: table.to_owned(),
                 server_document_id: server_document_id.to_owned(),
             });
         }
     }
-    Ok(rows)
+    Ok(owned)
+}
+
+/// The two encodings of a retained entry's `paths` blob.
+struct ResultPaths {
+    rows: Vec<serde_json::Value>,
+    members: Vec<serde_json::Value>,
+}
+
+/// Field order is declared rather than left to `serde_json`, whose object ordering follows a cargo
+/// feature that the durable bytes — compared against the stored blob and hashed into a carried
+/// cursor — must not depend on.
+#[derive(serde::Serialize)]
+struct ResultPathsWrite<'a> {
+    rows: &'a [serde_json::Value],
+    members: Vec<ResultPathsMember<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct ResultPathsMember<'a> {
+    table: &'a str,
+    #[serde(rename = "rowId")]
+    server_document_id: &'a str,
+}
+
+/// A bare array is an entry written before ownership covered projected rows: it recorded only the
+/// rows the server matched whole, and that stays its complete owned set until the next pull page
+/// rewrites it. [`EmbeddedStore::result_write_unlocked`] compares the stored blob as well as the
+/// skeleton hash, so that rewrite happens on the next page even when the skeleton is unchanged.
+fn result_paths_decode(paths: &[u8]) -> Result<ResultPaths, StorageError> {
+    let decode = |got: String| StorageError::Decode {
+        expected: "retained result paths",
+        index: 0,
+        got,
+    };
+    let value = serde_json::from_slice::<serde_json::Value>(paths)
+        .map_err(|error| decode(error.to_string()))?;
+    match value {
+        serde_json::Value::Array(rows) => Ok(ResultPaths {
+            rows,
+            members: Vec::new(),
+        }),
+        serde_json::Value::Object(mut fields) => {
+            let mut array = |name: &str| match fields.remove(name) {
+                Some(serde_json::Value::Array(values)) => Ok(values),
+                None => Ok(Vec::new()),
+                Some(_) => Err(decode(format!("non-array {name}"))),
+            };
+            let rows = array("rows")?;
+            let members = array("members")?;
+            Ok(ResultPaths { rows, members })
+        }
+        _ => Err(decode("non-array".to_owned())),
+    }
+}
+
+/// Re-encode a retained entry's `paths` blob so it owns `members` alongside the rows it addresses.
+fn result_paths_encode(paths: &[u8], members: &[RemoteMember]) -> Result<Vec<u8>, StorageError> {
+    let rows = result_paths_decode(paths)?.rows;
+    let mut members = members.to_vec();
+    members.sort_by(|left, right| {
+        (&left.table, &left.server_document_id).cmp(&(&right.table, &right.server_document_id))
+    });
+    let members = members
+        .iter()
+        .map(|member| ResultPathsMember {
+            table: &member.table,
+            server_document_id: &member.server_document_id,
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_vec(&ResultPathsWrite {
+        rows: &rows,
+        members,
+    })
+    .map_err(|error| StorageError::Decode {
+        expected: "retained result paths",
+        index: 0,
+        got: error.to_string(),
+    })
 }
 
 impl EmbeddedStore {

@@ -1688,8 +1688,13 @@ static READ_RESULT: LazyLock<String> = LazyLock::new(|| {
         [eq(KEY)],
     )
 });
-static READ_RESULT_SKELETON_HASH: LazyLock<String> =
-    LazyLock::new(|| select_where(RESULTS, [Expr::col(alias(SKELETON_HASH))], [eq(KEY)]));
+static READ_RESULT_WRITE_GATE: LazyLock<String> = LazyLock::new(|| {
+    select_where(
+        RESULTS,
+        [Expr::col(alias(SKELETON_HASH)), Expr::col(alias(PATHS))],
+        [eq(KEY)],
+    )
+});
 static READ_RESULT_PATHS: LazyLock<String> = LazyLock::new(|| {
     select_where(
         RESULTS,
@@ -2682,8 +2687,8 @@ pub(crate) fn read_result() -> &'static str {
     &READ_RESULT
 }
 
-pub(crate) fn read_result_skeleton_hash() -> &'static str {
-    &READ_RESULT_SKELETON_HASH
+pub(crate) fn read_result_write_gate() -> &'static str {
+    &READ_RESULT_WRITE_GATE
 }
 
 pub(crate) fn read_result_paths() -> &'static str {

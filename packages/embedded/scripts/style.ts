@@ -84,6 +84,18 @@ const componentOwnedExports = new Set([
 const nativePlatformSymbols = new Set(["sync_url"]);
 const lawDocument = resolve(repoDir, "AGENTS.md");
 const lawRegistry = "packages/embedded/tests/testkit/laws.ts";
+const lawStyle = "packages/embedded/scripts/style.ts";
+/**
+ * Laws whose slice still holds passages closing with no anchor of their own, and how many.
+ *
+ * @remarks
+ * A ratchet, not a blessing: an entry must equal the count exactly, so a passage fixed forces the
+ * number down and a passage added fails. `metal-quarantine` is here because its whole body is a
+ * recorded observation that belongs under `## Findings` rather than under an anchor, and moving it
+ * changes what `lawText` returns to `tests/unit/gate.ts` — a separate change from anchoring the
+ * document.
+ */
+const unanchoredAllowance = new Map([["metal-quarantine", 2]]);
 /**
  * A residue longer than this is prose restating what the covering checkers already say, or a law
  * whose uncovered part is a second law that wants its own anchor.
@@ -151,6 +163,7 @@ auditFacePair();
 auditVersionedNames();
 auditDeprecatedTerms();
 auditLaws();
+auditLawProse();
 
 if (violations.length > 0) {
   console.error("Style audit failed:");
@@ -437,8 +450,8 @@ function auditDeprecatedTerms(): void {
  *
  * This asserts linkage and existence only. It must never run a check or judge behaviour — a linkage
  * audit that graded behaviour could certify a bug, which is the failure mode the registry exists to
- * close. Only anchors are read from `AGENTS.md`; coupling this to headings or prose structure would
- * make the document expensive to edit, which teaches people not to improve it.
+ * close. Only anchors are read from `AGENTS.md`; the gaps *between* them are {@link auditLawProse}'s
+ * concern, and nothing here reads the document's headings or its prose.
  */
 function auditLaws(): void {
   // The tag spelling is assembled rather than written, so this file does not read as a tag site to
@@ -555,6 +568,144 @@ function auditLaws(): void {
         message: `${tag}${match[1]} names no law registered in ${lawRegistry}`,
       });
     }
+  }
+}
+
+/**
+ * Refuses a normative passage in `AGENTS.md` that closes with no `law:` anchor.
+ *
+ * @remarks
+ * {@link auditLaws} enumerates anchors, so it is total over the laws that exist and blind to the
+ * one that does not. A passage carrying no anchor is worse than unregistered: a law's prose runs
+ * from the previous HTML comment to its own anchor, so the passage is swallowed by the law below it
+ * and the registry reports it as covered. That is how the `EMBEDDED_ERROR_CODES` rule sat unlisted
+ * while every count said the index was complete.
+ *
+ * Seeing a gap means reading the region between anchors, which {@link auditLaws} deliberately does
+ * not do, and the reason it does not is sound: an audit keyed to headings, to section order, or to
+ * what a sentence says breaks on every ordinary edit, and a document that is expensive to edit stops
+ * being improved. The line this draws is that it reads block *boundaries* and never block
+ * *content*. A boundary here is what a Markdown renderer already treats as one — a blank line, a
+ * list marker, a fence delimiter, a leading `|`, a leading `#`. Rewording a law, reflowing it,
+ * lengthening it, moving it between sections, renaming a heading: none of those move a boundary, so
+ * none of them fail. Adding a paragraph or a bullet does, and that is exactly the edit that owes an
+ * anchor. The price of a new normative passage is one anchor and one registry entry; the price of
+ * every other edit is nothing.
+ *
+ * The region it reads is derived from the anchors themselves rather than from the document's shape:
+ * it starts where the first anchor's own prose starts and ends at the last anchor, by the same slice
+ * `lawText` takes in `tests/unit/gate.ts` and `tests/unit/layout.ts`. So the `## Findings` section
+ * placed after the final anchor stays outside by construction, which is what that placement is for.
+ *
+ * What it cannot see is recorded on `law:anchor-coverage`: two directives inside one paragraph read
+ * as one unit, and a rule stated in a heading, a table cell, or a code block is invisible. A table
+ * or fenced block is checked only for standing after an anchored passage, since it is that
+ * passage's exhibit — note that this makes it the exhibit of the anchor *before* it, while
+ * `lawText` slices it into the law *after* it.
+ */
+function auditLawProse(): void {
+  const tag = `${"law"}:`;
+  const anchorPattern = new RegExp(`<!--\\s*${tag}([a-z0-9][a-z0-9-]*)\\s*-->`, "g");
+  const anchorInLine = new RegExp(`<!--\\s*${tag}[a-z0-9][a-z0-9-]*\\s*-->`);
+  const agents = relative(repoDir, lawDocument);
+  const source = readFileSync(lawDocument, "utf8");
+  const matches = [...source.matchAll(anchorPattern)];
+  if (matches.length === 0) return;
+
+  const opening = source.lastIndexOf("-->", matches[0].index - 1);
+  const regionStart = opening < 0 ? 0 : opening + 3;
+  const final = matches[matches.length - 1];
+  const region = source.slice(regionStart, final.index + final[0].length);
+  const offset = source.slice(0, regionStart).split("\n").length;
+
+  type Unit = { line: number; lines: string[] };
+  const units: Unit[] = [];
+  const lines = region.split("\n");
+  const listItem = /^\s{0,3}(?:[-*+]|\d+[.)])\s/;
+  const delimiter = /^\s*(?:```|~~~)/;
+  let current: Unit | undefined;
+  let fenced = false;
+  const open = (index: number): Unit => {
+    const unit = { line: offset + index, lines: [] as string[] };
+    units.push(unit);
+    return unit;
+  };
+  for (const [index, line] of lines.entries()) {
+    if (fenced) {
+      current?.lines.push(line);
+      if (delimiter.test(line)) {
+        fenced = false;
+        current = undefined;
+      }
+      continue;
+    }
+    if (delimiter.test(line)) {
+      current = open(index);
+      current.lines.push(line);
+      fenced = true;
+      continue;
+    }
+    if (line.trim() === "") {
+      current = undefined;
+      continue;
+    }
+    if (current && listItem.test(line)) current = undefined;
+    current ??= open(index);
+    current.lines.push(line);
+    if (anchorInLine.test(line)) current = undefined;
+  }
+
+  let counted = 0;
+  let cursor = 0;
+  const anchored = matches.map((match) => {
+    for (; cursor < match.index; cursor += 1) {
+      if (source[cursor] === "\n") counted += 1;
+    }
+    return { line: counted + 1, id: match[1] };
+  });
+
+  const closes = (unit: Unit): boolean =>
+    anchorInLine.test(unit.lines[unit.lines.length - 1] ?? "");
+  const owner = (unit: Unit): string => {
+    const last = unit.line + unit.lines.length - 1;
+    return anchored.find(({ line }) => line >= last)?.id ?? final[1];
+  };
+
+  const holes = new Map<string, Unit[]>();
+  for (const [index, unit] of units.entries()) {
+    const first = unit.lines[0] ?? "";
+    if (/^\s{0,3}#{1,6}\s/.test(first)) continue;
+    if (delimiter.test(first) || unit.lines.every((line) => /^\s*\|/.test(line))) {
+      const before = units[index - 1];
+      if (before && closes(before)) continue;
+      violations.push({
+        file: agents,
+        message: `${agents}:${unit.line} stands after no anchored passage; a table or fenced block is the exhibit of the passage above it`,
+      });
+      continue;
+    }
+    if (closes(unit)) continue;
+    const id = owner(unit);
+    holes.set(id, [...(holes.get(id) ?? []), unit]);
+  }
+
+  for (const [id, unanchored] of holes) {
+    const allowed = unanchoredAllowance.get(id) ?? 0;
+    if (unanchored.length <= allowed) continue;
+    for (const unit of unanchored) {
+      violations.push({
+        file: agents,
+        message: `${agents}:${unit.line} is not closed by a law anchor; a passage with none is read as part of the next law down, so it reads as covered — anchor it and register it`,
+      });
+    }
+  }
+  for (const [id, allowed] of unanchoredAllowance) {
+    const found = holes.get(id)?.length ?? 0;
+    if (found >= allowed) continue;
+    violations.push({
+      file: lawStyle,
+      message: `unanchoredAllowance grants law "${id}" ${allowed} unanchored passages but it now holds ${found}; lower the entry to ${found}, or drop it`,
+    });
   }
 }
 

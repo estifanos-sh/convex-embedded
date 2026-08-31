@@ -740,6 +740,9 @@ export interface LocalSurface {
  * One decoded retained authored-result cache entry (Cut 7 §3): the normalized skeleton bytes and the
  * encoded `resultRows` the runtime reconstructs against local row state.
  *
+ * `paths` carries those addressed rows under `rows`, and the page membership the store owns on the
+ * entry's behalf under `members`. Only `rows` splices; see `decodePaths`.
+ *
  * @internal
  */
 export interface ResultEntry {

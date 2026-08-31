@@ -162,14 +162,72 @@ export const laws: readonly Law[] = [
     id: "doc-field",
     class: "unchecked",
     checks: [],
+    covers: ["law:doc-field — the four named spellings are published together"],
+    uncovered:
+      "The surface pin reads names and shapes, not meanings: a `docField` that minted no capability, a `ctx.db.doc.apply` that imported nothing durably, and a `client.doc` returning a handle bound to nothing would each satisfy it.",
+  },
+  {
+    id: "doc-handle-nouns",
+    class: "unchecked",
+    checks: [],
     covers: [
-      "law:doc-field — the four named spellings are published together",
-      "law:doc-field — the handle's nouns are doc and value and its statuses name the three",
-      "law:doc-field — nothing the handle publishes is named crdt",
-      "law:doc-field — a new required CRDT field opens and every existing row reads the empty document",
+      "law:doc-handle-nouns — the handle's nouns are doc and value and its statuses name the three",
     ],
     uncovered:
-      "Every behavioural clause of the split: that Embedded never constructs the `LoroDoc`, and that the handle and an editor binding share one Loro runtime instance. The reverse direction — that `crdt` stays the maintenance namespace — is neither stated nor checked.",
+      "Both halves are read with `arrayContaining`, so the list is pinned as a floor rather than as the set and a fifth handle noun or a fourth status is refused by nothing. That `doc` is the caller's own document and `value` the materialized projection is unread.",
+  },
+  {
+    id: "doc-loro-exposure",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing reads the published surface for `loro-crdt` at all, so a second public type naming the implementation would be caught by review alone. The forcing clause is behavioural — that Embedded never constructs the document, and that the handle and an editor binding are one runtime instance — and no lane observes either.",
+  },
+  {
+    id: "doc-loro-token",
+    class: "unchecked",
+    checks: [],
+    covers: ["keeps replication cursors out of public CRDT metadata"],
+    uncovered:
+      "One read is pinned, the component's CRDT metadata translating a durable `loro` to `doc`. The four component columns, the local SQLite value, and the push-wire discriminator are compared with nothing, and no check refuses migrating the token where the law requires translating it.",
+  },
+  {
+    id: "doc-crdt-naming",
+    class: "unchecked",
+    checks: [],
+    covers: ["law:doc-crdt-naming — nothing the handle publishes is named crdt"],
+    uncovered:
+      "Only the members of four handle types and `DocFieldCapability` are read. The spellings the prohibition is mostly about — `e.doc`, `docField`, `ctx.db.doc.apply`, `client.doc` — are never checked for a `crdt` prefix, and no other public type is scanned.",
+  },
+  {
+    id: "doc-empty-value",
+    class: "unchecked",
+    checks: [],
+    covers: [
+      "law:doc-empty-value — a new required CRDT field opens and every existing row reads the empty document",
+      "reads a required CRDT field with no causal state as empty and takes its first edit",
+      "agrees with the artifact that materializes a field holding no causal state",
+    ],
+    uncovered:
+      "Two of the four kinds reach a real read path: `text` as an empty string and `loro` as an empty object. Nothing exercises a required `count` or `set` field holding no causal state, so those two values are pinned only as the constants the verifier compares.",
+  },
+  {
+    id: "doc-optional-absent",
+    class: "unchecked",
+    checks: [],
+    covers: ["initializes a new optional CRDT field through an ordinary migration mutation"],
+    uncovered:
+      "Absence is load-bearing in that test's handler rather than asserted, and only for an optional `e.text()` read through a replicated query. No check reads an optional `e.doc` field, and nothing refuses an optional field filled with the empty value on another read path.",
+  },
+  {
+    id: "doc-empty-projection",
+    class: "prod",
+    checks: [
+      "declares a projection an empty document does not satisfy",
+      "law:doc-empty-projection — the empty-document guard agrees with the reader that would reject the row",
+    ],
+    reason:
+      "`assertEmptyDocument` raises where the field is declared, so no schema carrying such a projection can be analyzed. The guard reimplements the runtime validator's question because the schema zone cannot import it; `tests/unit/placement.ts` pins the two readings against each other so they cannot drift.",
   },
   {
     id: "doc-reoffer",
@@ -245,10 +303,41 @@ export const laws: readonly Law[] = [
     covers: [
       "law:no-removal-policy — no write count or byte threshold removes a stored causal effect",
       "law:no-removal-policy — the authored text is whole after the same load",
+    ],
+    uncovered:
+      "The device check is write- and open-driven, so a sweep on a long clock passes it, and the hosted half is untouched: no gate lane can call `crdt.remove`, `rev.remove`, or `rev.restore`. The `retain` and `restore` halves of the clause are exercised by nothing at all.",
+  },
+  {
+    id: "removal-explicit-call",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No gate lane can call `crdt.remove`, `rev.restore`, or `rev.remove`, so nothing observes what starts one. A start with no application call behind it would be caught by review alone.",
+  },
+  {
+    id: "maintenance-no-scheduler",
+    class: "unchecked",
+    checks: [],
+    covers: [
       "law:no-removal-policy — a runtime the application never scheduled against schedules nothing",
     ],
     uncovered:
-      "Nothing bans `ctx.scheduler` in the component's maintenance modules, the one clause a static check could hold. The device check is write- and open-driven, so a sweep on a long clock passes it, and the hosted half is untouched: no gate lane can call `crdt.remove`, `rev.remove`, or `rev.restore`.",
+      "Nothing bans `ctx.scheduler` in the component's maintenance modules, the one clause a static check could hold. The covering check watches a device runtime, which is not where the hosted maintenance functions run.",
+  },
+  {
+    id: "threshold-maintenance",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "A rule about what may be added. Nothing enumerates the triggers that can start maintenance, so a new threshold-driven path is invisible to a checker until someone names it.",
+  },
+  {
+    id: "causal-gc-private",
+    class: "unchecked",
+    checks: [],
+    covers: ["exports its exact declaration surface"],
+    uncovered:
+      "The pin holds the package's own export lists, so a collector reachable through a mounted component function or a `ctx` namespace the pin does not enumerate never reaches it. Nothing recognizes causal collection by shape, only by the name it is exported under.",
   },
   {
     id: "compaction-internal",
@@ -287,6 +376,13 @@ export const laws: readonly Law[] = [
     ],
   },
   {
+    id: "schema-transition-outcomes",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "A totality claim over the three transitions the bullets below register. Nothing enumerates the transitions a schema change can make, so a fourth one arriving with no registered outcome is invisible; the `setup` bullet sitting in the same list is not one of the three and blurs the count further.",
+  },
+  {
     id: "seeded-conversion",
     class: "unchecked",
     checks: [],
@@ -304,6 +400,28 @@ export const laws: readonly Law[] = [
       "candidate_crdt_kind_assert",
       "field's kind cannot change while the field holds causal history",
     ],
+  },
+  {
+    id: "kind-change-message",
+    class: "unchecked",
+    checks: [],
+    covers: ["a_crdt_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store"],
+    uncovered:
+      "The assertion is a cargo test no gate lane runs, over one fixture: it reads the message for `issues.body`, `row-1`, `text`, `loro`, and its own generation, so a message hardcoding any of those would pass. Nothing reads the message against this law's own list.",
+  },
+  {
+    id: "kind-change-migration",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing runs the route end to end, and nothing holds the refusal's own text to it: `candidate_crdt_kind_assert` still tells the reader to carry the value across in `setup`, which this law and `law:setup-device-only` both forbid. The two laws the route composes are enforced separately; their composition into a migration an application can complete is not.",
+  },
+  {
+    id: "kind-change-free",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No check declares a CRDT field, leaves it without causal state, and changes its kind. `candidate_crdt_kind_assert` reaches no manifest for such a field, so the freedom is a consequence of where the assert is called rather than a decision anything reports. The nearest test, a plain field becoming a CRDT field, belongs to `law:seeded-conversion`.",
   },
   {
     id: "setup-device-only",
@@ -606,12 +724,32 @@ export const laws: readonly Law[] = [
     ],
   },
   {
+    id: "error-code-registry",
+    class: "unchecked",
+    checks: [],
+    covers: [
+      "registers every stable contract code with a meaning",
+      "constructs every thrown code, including the Rust-originated storage path",
+    ],
+    uncovered:
+      "The registry is compared against a code list the same test file writes down, so a code the product can raise but neither names is registered nowhere and missed by both. Nothing holds that a narrower code wins over a residual, or that `EMBEDDED_RUNTIME` and `EMBEDDED_REPLICATION` are the only two residuals.",
+  },
+  {
     id: "desync-disposition",
     class: "unchecked",
     checks: [],
     covers: [
       "a desync pull diagnostic surfaces its own code as a replication error, not blocked",
       "StorageError::Desync",
+    ],
+    uncovered:
+      'That the code arrives as `pullError` on the tick, rather than only as `replication: "error"` however it got there, is unpinned. Nothing refuses a future connection status spelled `desync`, which is the collapse the law names.',
+  },
+  {
+    id: "desync-message",
+    class: "unchecked",
+    checks: [],
+    covers: [
       "a projected page names the table, the id, and the position it could not resolve",
       "law:desync-disposition — a declared projected id with no local twin names its table",
     ],
@@ -687,16 +825,30 @@ export const laws: readonly Law[] = [
       "An escape hatch the checker does not set — an env-var bypass, a swallowed rejection — is unrefused, and nothing compares the guard's expected sentinel against the one `tests/fixture/convex/contract.ts` returns.",
   },
   {
+    id: "remote-fixture-build",
+    class: "unchecked",
+    checks: [],
+    covers: ["law:remote-lane-setup — the fixture mounts the component from `dist/component`"],
+    uncovered:
+      "Only the mount path the step protects is held; the ordering is a human step nothing can observe, so a stale `dist` still deploys. The covering tag is titled under the law this one was split from, and lives in a file this change does not own.",
+  },
+  {
+    id: "remote-fixture-key",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Checking that `fixtureAdminKey` reads the fixture directory's own `.env.local` would mean writing that file, which is the lane's safety, so nothing holds either half of the step.",
+  },
+  {
     id: "remote-lane-setup",
     class: "unchecked",
     checks: [],
     covers: [
       "law:remote-lane-setup — a passed deployment URL wins over the root `.env.local`",
       "law:remote-lane-setup — nothing under tests or scripts writes an `.env.local`",
-      "law:remote-lane-setup — the fixture mounts the component from `dist/component`",
     ],
     uncovered:
-      "The step ordering is a human step and stays untestable — nothing can observe that `build:ts` ran before the deploy. Step 2 is uncovered because checking that `fixtureAdminKey` reads the fixture directory's own `.env.local` would mean writing that file, which is the lane's safety.",
+      "That the child environment is where the URL is passed from is unheld: the precedence check reads the resolver directly, so a lane that never sets the variable at all fails nothing.",
   },
   {
     id: "remote-quarantine",
@@ -784,5 +936,16 @@ export const laws: readonly Law[] = [
     ],
     uncovered:
       "The assembly clause is read at the root `vite.config.ts` alone; `packages/embedded/vite.config.ts` carries the same name and goes unread. A project is recognized by an `export const *Project` declaration, so one declared under any other spelling is invisible to both directions.",
+  },
+  {
+    id: "anchor-coverage",
+    class: "unchecked",
+    checks: [],
+    covers: [
+      "is not closed by a law anchor; a passage with none is read as part of the next law down",
+      "stands after no anchored passage; a table or fenced block is the exhibit of the passage above it",
+    ],
+    uncovered:
+      "Only block boundaries are read, so two directives inside one paragraph — the shape `law:no-removal-policy` had — stay one unit, and a rule stated in a heading, a table cell, or a code block is invisible. `law:metal-quarantine` holds two unanchored passages the audit still grants by name.",
   },
 ];

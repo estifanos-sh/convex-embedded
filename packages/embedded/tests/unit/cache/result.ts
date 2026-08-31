@@ -70,6 +70,14 @@ describe("retained-result skeleton codec", () => {
     expect(decodePaths(pathsBytes([]))).toEqual([]);
   });
 
+  test("decodePaths splices only the addressed rows, never the entry's ownership edges", () => {
+    const rows = [{ path: "/latest", table: "documents", rowId: "j57" }];
+    const stored = new TextEncoder().encode(
+      JSON.stringify({ rows, members: [{ table: "documents", rowId: "j99" }] }),
+    );
+    expect(decodePaths(stored)).toEqual(rows);
+  });
+
   test("splicePointer follows RFC-6901 escapes and array indices", () => {
     expect(splicePointer({ latest: null }, "/latest", { title: "x" })).toEqual({
       latest: { title: "x" },

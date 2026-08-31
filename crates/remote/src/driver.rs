@@ -8707,7 +8707,16 @@ mod tests {
         driver.store().remote_page_write(&pull).unwrap();
 
         let stored = driver.store().result_read(&entry.key).unwrap().unwrap();
-        assert_eq!(stored, entry);
+        // The page transaction owns the entry's edges, so the stored blob carries the page
+        // membership beside the addresses the driver assembled.
+        assert_eq!(
+            stored,
+            storage::ResultEntry {
+                paths: br#"{"rows":[{"path":"/latest","rowId":"j57","table":"documents"}],"members":[]}"#
+                    .to_vec(),
+                ..entry.clone()
+            }
+        );
         assert_eq!(
             stored.key, "ts-authoritative-stats-key",
             "the TS-authoritative cache key is stored verbatim, not re-derived Rust-side",
@@ -8721,7 +8730,10 @@ mod tests {
         let paths: serde_json::Value = serde_json::from_slice(&stored.paths).unwrap();
         assert_eq!(
             paths,
-            serde_json::json!([{ "path": "/latest", "rowId": "j57", "table": "documents" }])
+            serde_json::json!({
+                "rows": [{ "path": "/latest", "rowId": "j57", "table": "documents" }],
+                "members": [],
+            })
         );
     }
 
@@ -8744,9 +8756,10 @@ mod tests {
 
         let stored = driver.store().result_read(&entry.key).unwrap().unwrap();
         assert_eq!(
-            stored, entry,
+            stored.skeleton_hash, entry.skeleton_hash,
             "a matching skeleton hash skips the write, leaving the original clock intact",
         );
+        assert!((stored.clock - entry.clock).abs() < f64::EPSILON);
     }
 
     #[tokio::test]
@@ -8792,7 +8805,10 @@ mod tests {
         let paths: serde_json::Value = serde_json::from_slice(&stored.paths).unwrap();
         assert_eq!(
             paths,
-            serde_json::json!([{ "path": "/latest", "rowId": "j99", "table": "documents" }]),
+            serde_json::json!({
+                "rows": [{ "path": "/latest", "rowId": "j99", "table": "documents" }],
+                "members": [],
+            }),
             "the paths-only change is durably applied, not skipped",
         );
     }

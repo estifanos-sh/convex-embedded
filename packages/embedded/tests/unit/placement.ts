@@ -49,7 +49,7 @@ describe("embedded schema placement", () => {
     ]);
   });
 
-  test("law:doc-field — the empty-document guard agrees with the reader that would reject the row", () => {
+  test("law:doc-empty-projection — the empty-document guard agrees with the reader that would reject the row", () => {
     const admits: Validator<any, "required", any>[] = [
       v.record(v.string(), v.any()),
       v.any(),

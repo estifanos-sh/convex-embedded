@@ -510,7 +510,7 @@ describe("the doc noun", () => {
     expect(text(open!.type!)).toContain("DocHandle");
   });
 
-  test("law:doc-field — the handle's nouns are doc and value and its statuses name the three", () => {
+  test("law:doc-handle-nouns — the handle's nouns are doc and value and its statuses name the three", () => {
     const handle = memberList(browserClosure, "DocHandle");
     expect(handle?.map((member) => text(member.name!))).toEqual(
       expect.arrayContaining(["doc", "value"]),
@@ -524,7 +524,7 @@ describe("the doc noun", () => {
     expect(states).toEqual(expect.arrayContaining(["dirty", "rebind", "error"]));
   });
 
-  test("law:doc-field — nothing the handle publishes is named crdt", () => {
+  test("law:doc-crdt-naming — nothing the handle publishes is named crdt", () => {
     const cluster = ["DocHandle", "DocOptions", "DocStatus", "DocRewindCause"];
     const named = [
       ...cluster.flatMap((name) => everyMemberName(declaration(browserClosure, name))),
