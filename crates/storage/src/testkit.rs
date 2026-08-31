@@ -385,3 +385,13 @@ pub fn count_plan(spec: &CountSpec, table: &TableDef) -> Result<ReadPlanView, St
         exact: plan.exact,
     })
 }
+
+/// Open-path watermark SQL, exposed so the `explain` regression test can assert these reads never
+/// degrade back into an `identity_key`-partition scan.
+pub fn doc_watermark_sql(table: &str) -> String {
+    crate::sql::doc_watermark(table)
+}
+
+pub fn max_commit_seq_sql() -> &'static str {
+    crate::sql::max_commit_seq()
+}

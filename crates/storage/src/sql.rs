@@ -84,6 +84,15 @@ pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 /// Private monotonic browser-coordinator leadership fence. It is part of the first public store
 /// contract and remains durable even when a runtime revision does not allocate new terms.
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
+/// Prefix of the per-identity creation-time high-water mark, maintained on commit rather than
+/// recomputed, because the `MAX(creation_time_ms)` it replaces has no leading index and degrades
+/// into an `identity_key`-partition walk on every open. Suffixed with the identity key so the
+/// clock domain stays per-identity exactly as the scan it replaces was.
+///
+/// Deliberately absent from [`kernel_layout_manifest`]: the manifest is frozen, so listing a key
+/// changes `kernel_layout_hash` and rejects every store written before this build. Lazily created
+/// keys (`candidate_retire_state`, `payload_cleanup_*`) are unlisted for the same reason.
+pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
 
 pub(crate) const CREATE_BOOTSTRAP: &str = "\
 CREATE TABLE IF NOT EXISTS __embedded_bootstrap (\

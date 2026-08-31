@@ -564,9 +564,12 @@ export const laws: readonly Law[] = [
       "law:id-seam-reads — an address with no local twin leaves the local compute to answer",
       "law:id-seam-reads — a row-shaped inline id with no local twin leaves the local compute to answer",
       "law:id-seam-reads — an id the seam cannot attribute to a row refuses the entry without claiming a desync",
+      "law:id-seam-reads — a `v.id` naming a non-replicated table publishes verbatim",
+      "law:id-seam-reads — a `v.id` naming a non-replicated table is served, not reported as a desync",
+      "law:id-seam-reads — a declared `v.id` the page never shipped is refused without a desync claim",
     ],
     uncovered:
-      "`localizeIds` still faults on a `v.id` position whose value came from an argument, which no pull can mint a twin for, where `law:id-seam-arguments` admits it verbatim. An unattributable id refuses the entry silently, so such a query is a permanent cache miss nothing reports. The `EMBEDDED_DESYNC` clause is asserted at no altitude.",
+      "The law reads a missing twin as one fault; the seam splits it on page membership, and nothing holds that reading against the prose. An id the page never shipped refuses silently, so such a query is a permanent cache miss nothing reports. `v.any()` hides id positions from every clause.",
   },
   {
     id: "id-seam-arguments",
@@ -597,9 +600,10 @@ export const laws: readonly Law[] = [
       "law:id-no-widening — a generated tree's ids are translated at the read seam or refused, never published hosted",
       "law:id-no-widening — a cache-served docField capability publishes the row's local id",
       "an id the seam cannot attribute to a row is refused rather than published",
+      "law:id-seam-reads — a `v.id` naming a non-replicated table publishes verbatim",
     ],
     uncovered:
-      "One of the three prohibitions, and only where something declares an id: a validator, a capability's own table, or `_id` itself. A hosted id at any other key crosses verbatim under `v.any()`. Nothing detects a widened `v.id()`, the one a static audit could hold, and nothing detects a dropped row offered as a resolution.",
+      "One of the three prohibitions, and only where something declares an id: a validator, a capability's own table, or `_id` itself. A hosted id at any other key crosses verbatim under `v.any()`, and one at a `v.id` naming a non-replicated table crosses by design. Nothing detects a widened `v.id()` or a dropped row.",
   },
   {
     id: "pull-acceptance",
@@ -749,6 +753,8 @@ export const laws: readonly Law[] = [
     covers: [
       "a desync pull diagnostic surfaces its own code as a replication error, not blocked",
       "StorageError::Desync",
+      "law:id-seam-reads — a declared `v.id` the page never shipped is refused without a desync claim",
+      "law:id-seam-reads — a `v.id` naming a non-replicated table is served, not reported as a desync",
     ],
     uncovered:
       'That the code arrives as `pullError` on the tick, rather than only as `replication: "error"` however it got there, is unpinned. Nothing refuses a future connection status spelled `desync`, which is the collapse the law names.',
@@ -760,9 +766,11 @@ export const laws: readonly Law[] = [
     covers: [
       "a projected page names the table, the id, and the position it could not resolve",
       "law:desync-disposition — a declared projected id with no local twin names its table",
+      "law:desync-message — a bare `_id` the page shipped names its table from membership",
+      "a projected id under no `returns` takes its table from the page membership",
     ],
     uncovered:
-      "The read path names the table only where `returns` or a `docField` capability declares the position. A row-shaped `_id` under neither names none, and nothing local can: the entry carries `paths`, which covers only rows the server matched whole, not the page membership that would name the rest.",
+      "The read path now names a table for every id it reports, because only a shipped id is reported and membership names it — but by example, not by refusal: nothing rejects a future report that omits the table, and no check compares the read path's wording against the Rust page-commit rejection the law names.",
   },
   {
     id: "file-naming",

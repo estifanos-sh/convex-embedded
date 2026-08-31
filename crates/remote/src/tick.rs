@@ -275,7 +275,6 @@ pub struct RemoteTick {
 }
 
 impl RemoteTick {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_observable_progress(&self) -> bool {
         !self.changed_tables.is_empty()
             || self.connected.is_some()

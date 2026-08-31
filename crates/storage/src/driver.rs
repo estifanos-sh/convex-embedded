@@ -189,6 +189,13 @@ impl TursoDriver {
         self.conn.changes()
     }
 
+    /// The SQL text of every statement prepared since the cache was last cleared. Lets a test
+    /// assert which statements a code path issued without timing it.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn statement_sql_debug(&self) -> Vec<String> {
+        lock(&self.stmts).keys().map(ToString::to_string).collect()
+    }
+
     /// Drop all cached prepared statements (called when the schema changes).
     pub(crate) fn clear_statements(&self) {
         lock(&self.stmts).clear();

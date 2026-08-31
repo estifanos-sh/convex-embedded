@@ -318,6 +318,10 @@ pub struct EmbeddedStore {
     tables: Mutex<FxHashMap<String, Arc<TableRuntime>>>,
     plans: Mutex<FxHashMap<String, Arc<ReadPlan>>>,
     clock: Mutex<Clock>,
+    /// Highest `creation_time_ms` bound into a document row since the open transaction began.
+    /// Reset by [`Self::transaction_begin_unlocked`] and flushed to the durable floor by
+    /// [`Self::transaction_commit_unlocked`], so a rolled-back batch can never raise the floor.
+    creation_time_pending: Mutex<f64>,
     peer_id: Mutex<Option<u64>>,
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
@@ -447,6 +451,7 @@ impl EmbeddedStore {
             tables: Mutex::new(FxHashMap::default()),
             plans: Mutex::new(FxHashMap::default()),
             clock: Mutex::new(Clock::new()),
+            creation_time_pending: Mutex::new(0.0),
             peer_id: Mutex::new(None),
             absent_mutations: Mutex::new(FxHashMap::default()),
             remote_state_cache: Mutex::new(FxHashMap::default()),
@@ -553,7 +558,7 @@ impl EmbeddedStore {
             )?
             .unwrap_or(0);
         self.reset_commit_seq_cache(max_commit_seq);
-        let high = self.max_creation_time_unlocked()?;
+        let high = self.creation_time_high_unlocked()?;
         lock(&self.clock).observe(high);
         Ok(())
     }
@@ -679,7 +684,7 @@ impl EmbeddedStore {
         existing_tables: &[String],
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let written = (|| {
             for table in existing_tables {
                 self.driver.execute(&sql::drop_table(table), Vec::new())?;
@@ -1647,7 +1652,7 @@ impl EmbeddedStore {
         let schema_manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let previous_generation = self.driver.generation();
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let written = (|| {
             self.driver.generation_write(candidate_generation);
             self.create_system_schema_unlocked()?;
@@ -3123,7 +3128,7 @@ impl EmbeddedStore {
                     |row| int_at(row, 0),
                 )?
                 .unwrap_or(0);
-            Ok::<_, StorageError>((max_commit_seq, self.max_creation_time_unlocked()?))
+            Ok::<_, StorageError>((max_commit_seq, self.creation_time_high_unlocked()?))
         })();
         let (candidate_max_commit_seq, candidate_high) = match candidate_activation {
             Ok(state) => state,
@@ -4399,7 +4404,7 @@ impl EmbeddedStore {
     }
 
     fn commit_transaction_unlocked(&self) -> Result<(), StorageError> {
-        match self.driver.execute(sql::COMMIT, Vec::new()) {
+        match self.transaction_commit_unlocked() {
             Ok(()) => Ok(()),
             Err(error) => {
                 let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
@@ -4413,9 +4418,9 @@ impl EmbeddedStore {
         &self,
         write: impl FnOnce() -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         match write() {
-            Ok(value) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(value) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(value),
                 Err(error) => {
                     let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
@@ -4530,7 +4535,7 @@ impl EmbeddedStore {
             .collect();
         *lock(&self.tables) = tables;
         lock(&self.plans).clear();
-        let high = self.max_creation_time_unlocked()?;
+        let high = self.creation_time_high_unlocked()?;
         lock(&self.clock).observe(high);
         Ok(())
     }
@@ -4859,9 +4864,9 @@ impl EmbeddedStore {
     #[doc(hidden)]
     pub fn result_write_in_page_for_test(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         match self.result_write_unlocked(entry) {
-            Ok(written) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(written) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(written),
                 Err(error) => {
                     let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
@@ -4875,6 +4880,93 @@ impl EmbeddedStore {
                 Err(combine_rollback(error, rolled))
             }
         }
+    }
+
+    fn creation_time_floor_key(&self) -> String {
+        format!(
+            "{}{}",
+            sql::CREATION_TIME_FLOOR_PREFIX,
+            self.identity_key.clone()
+        )
+    }
+
+    fn creation_time_floor_read_unlocked(&self) -> Result<Option<f64>, StorageError> {
+        let key = self.creation_time_floor_key();
+        self.bootstrap_read_unlocked(&key)?
+            .map(|bytes| {
+                let text = std::str::from_utf8(&bytes).map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not UTF-8: {error}"
+                    ))
+                })?;
+                let value = text.parse::<f64>().map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not a creation time: {error}"
+                    ))
+                })?;
+                if value.is_finite() {
+                    Ok(value)
+                } else {
+                    Err(StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not a finite creation time: {text}"
+                    )))
+                }
+            })
+            .transpose()
+    }
+
+    /// Raise the durable floor to `value`, writing only when it actually advances. `f64`'s
+    /// `Display` is the shortest form that parses back to the same bits, so the stored decimal
+    /// recovers the exact tick — an understated floor would let the clock re-mint a
+    /// `creation_time_ms` a live row already holds.
+    fn creation_time_floor_raise_unlocked(&self, value: f64) -> Result<(), StorageError> {
+        if !value.is_finite() || value <= 0.0 {
+            return Ok(());
+        }
+        let stored = self.creation_time_floor_read_unlocked()?.unwrap_or(0.0);
+        if value <= stored {
+            return Ok(());
+        }
+        self.write_bootstrap_unlocked(&self.creation_time_floor_key(), value.to_string().as_bytes())
+    }
+
+    /// Note a `creation_time_ms` about to be bound into a document row. Held in memory until the
+    /// enclosing transaction commits.
+    fn creation_time_note_unlocked(&self, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        let mut pending = lock(&self.creation_time_pending);
+        if value > *pending {
+            *pending = value;
+        }
+    }
+
+    /// The clock floor to seed on open. Reads the durable watermark; a store written before this
+    /// build has no watermark yet, so it pays the old partition walk exactly once and persists the
+    /// result. An empty scan is left unpersisted so an unpublished candidate generation, whose doc
+    /// tables are still empty, cannot pin the floor below the published generation's rows.
+    fn creation_time_high_unlocked(&self) -> Result<f64, StorageError> {
+        if let Some(floor) = self.creation_time_floor_read_unlocked()? {
+            return Ok(floor);
+        }
+        let scanned = self.max_creation_time_unlocked()?;
+        self.creation_time_floor_raise_unlocked(scanned)?;
+        Ok(scanned)
+    }
+
+    fn transaction_begin_unlocked(&self) -> Result<(), StorageError> {
+        *lock(&self.creation_time_pending) = 0.0;
+        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())
+    }
+
+    /// Flush the creation-time floor into the open transaction, then commit. The floor and the
+    /// rows it covers are made durable atomically: a crash between them would leave a store whose
+    /// clock re-mints times its own rows already hold.
+    fn transaction_commit_unlocked(&self) -> Result<(), StorageError> {
+        let pending = *lock(&self.creation_time_pending);
+        self.creation_time_floor_raise_unlocked(pending)?;
+        self.driver.execute(sql::COMMIT, Vec::new())
     }
 
     fn max_creation_time_unlocked(&self) -> Result<f64, StorageError> {
@@ -4901,7 +4993,7 @@ impl EmbeddedStore {
 
     pub fn clear(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let cleared: Result<(), StorageError> = (|| {
             let names: Vec<String> = lock(&self.tables).keys().cloned().collect();
             for name in names {
@@ -4935,7 +5027,7 @@ impl EmbeddedStore {
             Ok(())
         })();
         match cleared {
-            Ok(()) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(()) => match self.transaction_commit_unlocked() {
                 Ok(()) => {
                     *lock(&self.peer_id) = None;
                     self.reset_commit_seq_cache(0);
@@ -5250,7 +5342,7 @@ impl EmbeddedStore {
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         // The bootstrap floor is deliberately the first write in the same SQLite transaction as
         // every document/index/result mutation. It is store-global, so identity changes and an
         // unpublished candidate generation cannot fork the device timestamp domain.
@@ -5281,7 +5373,7 @@ impl EmbeddedStore {
         })();
 
         match written {
-            Ok(result) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(result),
                 Err(e) => {
                     let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
@@ -5339,11 +5431,11 @@ impl EmbeddedStore {
             );
         }
         let _guard = lock(&self.operation_lock);
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let written = self.commit_one_doc_write_unlocked(&doc_write, options, fresh, data_only);
 
         match written {
-            Ok(result) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(result),
                 Err(e) => {
                     let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
@@ -5390,7 +5482,7 @@ impl EmbeddedStore {
             ));
         }
         let _guard = lock(&self.operation_lock);
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let written = self.commit_one_doc_write_encoded_unlocked(
             &table,
             &id,
@@ -5403,7 +5495,7 @@ impl EmbeddedStore {
         );
 
         match written {
-            Ok(result) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(result),
                 Err(e) => {
                     let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
@@ -6031,6 +6123,7 @@ impl EmbeddedStore {
         let mut params = Vec::with_capacity(4 + table.def.columns.len());
         params.push(text_value(doc_write.id.clone()));
         params.push(text_value(self.identity_key.clone()));
+        self.creation_time_note_unlocked(doc_write.creation_time);
         params.push(Value::from_f64(doc_write.creation_time));
         params.push(text_value(data));
         if cols_are_in_table_order(doc_write, table) {
@@ -6089,6 +6182,7 @@ impl EmbeddedStore {
         let mut params = Vec::with_capacity(4 + encoded_cols.len());
         params.push(text_value(id.to_owned()));
         params.push(text_value(self.identity_key.clone()));
+        self.creation_time_note_unlocked(creation_time);
         params.push(Value::from_f64(creation_time));
         params.push(text_value(data));
         for value in encoded_cols {
@@ -6648,10 +6742,10 @@ impl EmbeddedStore {
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         self.validate_remote_push_settlement(settlement)?;
         let _guard = lock(&self.operation_lock);
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let written = self.remote_settlement_write_unlocked(settlement);
         match written {
-            Ok(result) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => {
                     lock(&self.hydrated_field_cache).clear();
                     self.observe_commit_results(&result.projection.committed);
@@ -9202,6 +9296,7 @@ impl EmbeddedStore {
                     // leaving it behind lets a read surface a value the field's Loro doc does not
                     // contain. `durable_doc_data` validates the row on the way through.
                     let data = durable_doc_data(&table.def, &doc.data, &[])?;
+                    self.creation_time_note_unlocked(doc.creation_time);
                     params.extend([
                         text_value(doc.id.clone()),
                         text_value(identity_key.clone()),
@@ -10095,10 +10190,10 @@ impl EmbeddedStore {
         }
         let _guard = lock(&self.operation_lock);
         self.validate_remote_pull_unlocked(pull)?;
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let applied = self.remote_page_write_unlocked(pull);
         match applied {
-            Ok(result) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => {
                     lock(&self.hydrated_field_cache).clear();
                     self.observe_commit_results(&result.projection.committed);
@@ -10269,7 +10364,7 @@ impl EmbeddedStore {
         now_ms: i64,
     ) -> Result<RemotePageWriteResult, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let removed: Result<RemotePageWriteResult, StorageError> = (|| {
             self.materialize_dirty_heads_in_tx_unlocked()?;
             let mut projection = AuthoritativeApplyResult {
@@ -10305,7 +10400,7 @@ impl EmbeddedStore {
             })
         })();
         match removed {
-            Ok(result) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => {
                     self.observe_commit_results(&result.projection.committed);
                     Ok(result)
@@ -10983,6 +11078,38 @@ impl EmbeddedStore {
             sql::DELETE_BOOTSTRAP,
             vec![text_value(sql::ACTIVE_CONTRACT_KEY.to_owned())],
         )
+    }
+
+    /// Removes the durable creation-time watermark, reproducing a store written before the
+    /// watermark existed so tests can prove the one-time recovery scan still floors the clock.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn creation_time_floor_debug_delete(&self) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.driver.execute(
+            sql::DELETE_BOOTSTRAP,
+            vec![text_value(self.creation_time_floor_key())],
+        )
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn creation_time_floor_debug_read(&self) -> Result<Option<f64>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.creation_time_floor_read_unlocked()
+    }
+
+    /// The `MAX(creation_time_ms)` partition walk the durable watermark replaced, kept as the
+    /// oracle tests compare the watermark against.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn max_creation_time_debug_scan(&self) -> Result<f64, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.max_creation_time_unlocked()
+    }
+
+    /// The SQL every statement prepared since the last statement-cache clear, so a test can assert
+    /// what a code path issued rather than how long it took.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn statement_sql_debug(&self) -> Vec<String> {
+        self.driver.statement_sql_debug()
     }
 
     /// Persist a rev. An empty log is always a full-snapshot checkpoint (every insert and every
@@ -11870,10 +11997,10 @@ impl EmbeddedStore {
         if !self.dirty_heads_has_unlocked()? {
             return Ok(());
         }
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let materialized = self.materialize_dirty_heads_in_tx_unlocked();
         match materialized {
-            Ok(()) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(()) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
@@ -12411,7 +12538,7 @@ impl EmbeddedStore {
                 .map_or(now, |mapping| mapping.created_time),
             updated_time: now,
         };
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let written: Result<(), StorageError> = (|| {
             self.driver.execute(
                 sql::delete_blob(),
@@ -12440,7 +12567,7 @@ impl EmbeddedStore {
             self.origin_id_mapping_write_unlocked(&deleted)
         })();
         match written {
-            Ok(()) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(()) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
@@ -12506,7 +12633,7 @@ impl EmbeddedStore {
         };
 
         let _guard = lock(&self.operation_lock);
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let written: Result<(), StorageError> = (|| {
             self.driver.execute(
                 sql::write_blob(),
@@ -12524,7 +12651,7 @@ impl EmbeddedStore {
             self.origin_upload_write_unlocked(&upload)
         })();
         match written {
-            Ok(()) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(()) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
@@ -12711,7 +12838,7 @@ impl EmbeddedStore {
         }
 
         let _guard = lock(&self.operation_lock);
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())?;
+        self.transaction_begin_unlocked()?;
         let written: Result<bool, StorageError> = (|| {
             let existing = self.driver.run_row(
                 sql::read_id_mapping(),
@@ -12751,7 +12878,7 @@ impl EmbeddedStore {
             Ok(completed)
         })();
         match written {
-            Ok(completed) => match self.driver.execute(sql::COMMIT, Vec::new()) {
+            Ok(completed) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(completed),
                 Err(e) => {
                     let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());

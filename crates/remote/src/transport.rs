@@ -41,6 +41,9 @@ pub enum TransportEvent {
     ServerMessage(ServerMessage),
     Timeout,
     Closed(String),
+    /// A wake the host delivered for an earlier [`RemoteTransport::arm_wake`], carrying no
+    /// protocol meaning of its own.
+    Wake,
 }
 
 pub trait RemoteTransport {
@@ -62,12 +65,24 @@ pub trait RemoteTransport {
     fn receive(&mut self, timeout: Duration) -> Self::Receive<'_>;
     /// Wait for the next transport event without driving a periodic foreground pull.
     ///
+    /// The actor races this against its other work, so an implementation must survive losing:
+    /// dropping the returned future before it resolves must not consume an event the host has
+    /// already produced. It must also stay valid while no socket is open, so a disconnected actor
+    /// can wait here for the wake it armed.
+    ///
     /// Native actors override this with an unbounded websocket read. The default
     /// preserves the existing host contract for transports that only expose a
     /// bounded receive operation.
     fn receive_wait(&mut self) -> Self::Receive<'_> {
         self.receive(Duration::MAX)
     }
+    /// Ask the host to deliver a [`TransportEvent::Wake`] once `delay` has elapsed.
+    ///
+    /// Advisory and fire-and-forget. The actor re-derives its own state when it wakes, so a
+    /// spurious, duplicate, or late wake costs nothing, and a host may drop an arm that a later
+    /// one supersedes. The default does nothing, which is only safe for a caller that never has to
+    /// make progress without host ingress.
+    fn arm_wake(&mut self, _delay: Duration) {}
     fn close(&mut self) -> Self::Close<'_>;
 }
 
@@ -106,13 +121,48 @@ enum RawEvent {
     Closed(String),
 }
 
+/// One item on the transport's socket-independent inbound channel.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Default)]
+#[derive(Debug)]
+enum TransportInput {
+    /// A frame, tagged with the connection whose reader produced it.
+    Frame {
+        epoch: u64,
+        event: RemoteResult<RawEvent>,
+    },
+    Wake,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const INBOUND_CAPACITY: usize = 256;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
 pub struct WebSocketTransport {
     decoder: TransitionChunkDecoder,
-    events: Option<mpsc::Receiver<RemoteResult<RawEvent>>>,
+    /// Monotonic connection generation. Frames a superseded reader already queued carry an older
+    /// epoch and are discarded unread, so a dropped connection's partial chunks can never splice
+    /// onto the decoder its successor resets.
+    epoch: u64,
+    events: mpsc::Receiver<TransportInput>,
+    events_tx: mpsc::Sender<TransportInput>,
     reader: Option<JoinHandle<()>>,
     sink: Option<WsSink>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for WebSocketTransport {
+    fn default() -> Self {
+        let (events_tx, events) = mpsc::channel(INBOUND_CAPACITY);
+        Self {
+            decoder: TransitionChunkDecoder::default(),
+            epoch: 0,
+            events,
+            events_tx,
+            reader: None,
+            sink: None,
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -144,29 +194,43 @@ impl WebSocketTransport {
         }
     }
 
-    async fn read(mut reader: WsReader, events: mpsc::Sender<RemoteResult<RawEvent>>) {
+    async fn read(mut reader: WsReader, events: mpsc::Sender<TransportInput>, epoch: u64) {
         loop {
             let event = Self::raw_event(reader.next().await);
             let terminal = matches!(&event, Err(_) | Ok(RawEvent::Closed(_)));
-            if events.send(event).await.is_err() || terminal {
+            if events
+                .send(TransportInput::Frame { epoch, event })
+                .await
+                .is_err()
+                || terminal
+            {
                 return;
             }
         }
     }
 
-    async fn receive_event(
-        events: &mut mpsc::Receiver<RemoteResult<RawEvent>>,
-        decoder: &mut TransitionChunkDecoder,
-    ) -> RemoteResult<TransportEvent> {
-        let Some(event) = events.recv().await else {
-            return Ok(TransportEvent::Closed("websocket reader ended".to_owned()));
-        };
-        match event? {
-            RawEvent::Text(text) => Ok(decoder
-                .accept(&text)?
-                .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage)),
-            RawEvent::Ignored => Ok(TransportEvent::Timeout),
-            RawEvent::Closed(reason) => Ok(TransportEvent::Closed(reason)),
+    /// Wait for the next inbound item, skipping anything a superseded connection left behind.
+    ///
+    /// Cancel-safe: the channel outlives every socket, so a dropped poll of this future has
+    /// consumed nothing and the item is still there for the next caller.
+    async fn next_event(&mut self) -> RemoteResult<TransportEvent> {
+        loop {
+            let Some(input) = self.events.recv().await else {
+                return Ok(TransportEvent::Closed("websocket reader ended".to_owned()));
+            };
+            let event = match input {
+                TransportInput::Wake => return Ok(TransportEvent::Wake),
+                TransportInput::Frame { epoch, .. } if epoch != self.epoch => continue,
+                TransportInput::Frame { event, .. } => event?,
+            };
+            return match event {
+                RawEvent::Text(text) => Ok(self
+                    .decoder
+                    .accept(&text)?
+                    .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage)),
+                RawEvent::Ignored => Ok(TransportEvent::Timeout),
+                RawEvent::Closed(reason) => Ok(TransportEvent::Closed(reason)),
+            };
         }
     }
 }
@@ -209,10 +273,10 @@ impl RemoteTransport for WebSocketTransport {
                 reader.abort();
             }
             let (sink, reader) = stream.split();
-            let (event_tx, event_rx) = mpsc::channel(256);
             self.decoder.reset();
-            self.events = Some(event_rx);
-            self.reader = Some(tokio::spawn(Self::read(reader, event_tx)));
+            self.epoch += 1;
+            let events = self.events_tx.clone();
+            self.reader = Some(tokio::spawn(Self::read(reader, events, self.epoch)));
             self.sink = Some(sink);
             Ok(())
         }
@@ -232,14 +296,17 @@ impl RemoteTransport for WebSocketTransport {
         .boxed()
     }
 
+    /// The bounded foreground read, which only means anything against a live socket and so keeps
+    /// reporting a closed one as an error. [`Self::receive_wait`] is the ingress wait that stays
+    /// valid across a reconnect.
     fn receive(&mut self, timeout: Duration) -> Self::Receive<'_> {
         async move {
-            let decoder = &mut self.decoder;
-            let events = self
-                .events
-                .as_mut()
-                .ok_or_else(|| RemoteError::Transport("websocket is not connected".to_owned()))?;
-            match time::timeout(timeout, Self::receive_event(events, decoder)).await {
+            if self.sink.is_none() {
+                return Err(RemoteError::Transport(
+                    "websocket is not connected".to_owned(),
+                ));
+            }
+            match time::timeout(timeout, self.next_event()).await {
                 Ok(event) => event,
                 Err(_) => Ok(TransportEvent::Timeout),
             }
@@ -248,21 +315,21 @@ impl RemoteTransport for WebSocketTransport {
     }
 
     fn receive_wait(&mut self) -> Self::Receive<'_> {
-        async move {
-            let decoder = &mut self.decoder;
-            let events = self
-                .events
-                .as_mut()
-                .ok_or_else(|| RemoteError::Transport("websocket is not connected".to_owned()))?;
-            Self::receive_event(events, decoder).await
-        }
-        .boxed()
+        async move { self.next_event().await }.boxed()
+    }
+
+    fn arm_wake(&mut self, delay: Duration) {
+        let events = self.events_tx.clone();
+        drop(tokio::spawn(async move {
+            time::sleep(delay).await;
+            events.send(TransportInput::Wake).await.ok();
+        }));
     }
 
     fn close(&mut self) -> Self::Close<'_> {
         async move {
             self.decoder.reset();
-            self.events.take();
+            self.epoch += 1;
             if let Some(mut sink) = self.sink.take() {
                 sink.close()
                     .await
@@ -395,6 +462,20 @@ mod tests {
         assert!(matches!(
             transport.receive(RECEIVE).await.unwrap(),
             TransportEvent::ServerMessage(convex_sync_types::ServerMessage::Transition { .. })
+        ));
+    }
+
+    /// The ingress wait is socket-independent, which is what lets a disconnected actor block here
+    /// for the wake it armed instead of sleeping.
+    #[tokio::test]
+    async fn an_armed_wake_reaches_a_transport_with_no_socket() {
+        let mut transport = WebSocketTransport::new();
+
+        transport.arm_wake(Duration::from_millis(1));
+
+        assert!(matches!(
+            transport.receive_wait().await.unwrap(),
+            TransportEvent::Wake
         ));
     }
 

@@ -8,6 +8,7 @@ import {
   decodeSkeleton,
   reconstruct,
   splicePointer,
+  UnattributableIdError,
 } from "../../../src/runtime/cache";
 import { hostedId, localIdForIndex } from "../../testkit/id";
 
@@ -15,13 +16,24 @@ function skeletonBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(convexToJson(value as Value)));
 }
 
-function pathsBytes(rows: Array<{ path: string; table: string; rowId: string }>): Uint8Array {
+type Member = { table: string; rowId: string };
+
+function pathsBytes(
+  rows: Array<{ path: string; table: string; rowId: string }>,
+  members: Member[] = [],
+): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({ rows, members }));
+}
+
+/** The blob shape written before the store recorded the membership the entry owns. */
+function legacyPathsBytes(rows: Array<{ path: string; table: string; rowId: string }>): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(rows));
 }
 
 function entry(
   skeleton: unknown,
   rows: Array<{ path: string; table: string; rowId: string }> = [],
+  members: Member[] = [],
 ): ResultEntry {
   return {
     key: "k",
@@ -30,7 +42,7 @@ function entry(
     schemaHash: "local",
     moduleHash: "local",
     skeleton: skeletonBytes(skeleton),
-    paths: pathsBytes(rows),
+    paths: pathsBytes(rows, members),
     skeletonHash: "h",
     clock: 1,
   };
@@ -68,6 +80,7 @@ describe("retained-result skeleton codec", () => {
     const rows = [{ path: "/latest", table: "documents", rowId: "j57" }];
     expect(decodePaths(pathsBytes(rows))).toEqual(rows);
     expect(decodePaths(pathsBytes([]))).toEqual([]);
+    expect(decodePaths(legacyPathsBytes(rows))).toEqual(rows);
   });
 
   test("decodePaths splices only the addressed rows, never the entry's ownership edges", () => {
@@ -131,7 +144,8 @@ function reader(
 
 const localId = (suffix: string): string => localIdForIndex("messages", Number(suffix));
 
-const [hosted1, hosted2, hosted3, hosted4, hosted5, hosted6] = Array.from({ length: 6 }, hostedId);
+const [hosted1, hosted2, hosted3, hosted4, hosted5, hosted6, hosted7, hosted8, hosted9, hosted10] =
+  Array.from({ length: 10 }, hostedId);
 
 const scope = { tables: ["messages"] as const };
 
@@ -214,23 +228,39 @@ describe("retained-result reconstruction", () => {
   test("law:desync-disposition — a declared projected id with no local twin names its table", async () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
-      reconstruct(entry([{ _id: hosted6, _creationTime: 1, title: "server" }]), store, {
-        tables: ["messages"],
-        returns: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
-      }),
+      reconstruct(
+        entry(
+          [{ _id: hosted6, _creationTime: 1, title: "server" }],
+          [],
+          [{ table: "messages", rowId: hosted6 }],
+        ),
+        store,
+        {
+          tables: ["messages"],
+          returns: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
+        },
+      ),
     ).rejects.toThrow(
       `retained result references unmapped id messages/${hosted6} at /0/_id: storage invariant`,
     );
   });
 
-  // The row predicate declares the position without naming a table, and nothing else can: the
-  // lookup already scanned every replicated table's id map, and page membership is not on the entry.
-  test("a projected id under no `returns` is a storage-invariant fault that names no table", async () => {
+  // The same refusal with the same table, from membership alone: nothing declares the position and
+  // the lookup already scanned every replicated table's id map, so the shipped set is what names it.
+  test("a projected id under no `returns` takes its table from the page membership", async () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
-      reconstruct(entry([{ _id: hosted6, _creationTime: 1, title: "server" }]), store, scope),
+      reconstruct(
+        entry(
+          [{ _id: hosted6, _creationTime: 1, title: "server" }],
+          [],
+          [{ table: "messages", rowId: hosted6 }],
+        ),
+        store,
+        scope,
+      ),
     ).rejects.toThrow(
-      `retained result references an unmapped id no table names, ${hosted6} at /0/_id: storage invariant`,
+      `retained result references unmapped id messages/${hosted6} at /0/_id: storage invariant`,
     );
   });
 
@@ -243,5 +273,60 @@ describe("retained-result reconstruction", () => {
     await expect(
       reconstruct(entry([{ _id: hosted6, title: "server" }]), store, scope),
     ).rejects.toThrow(`retained result carries an id no disclosure names, ${hosted6} at /0/_id`);
+  });
+
+  // Only a replicated table has an id map, so a `v.id` naming a system table can never have a local
+  // twin and no pull can mint one. The argument seam already spends the hosted id as the
+  // application's currency (`map_id_paths_to_hosted` passes a value with no `table|` prefix
+  // through), and the read seam is the same value in the other direction.
+  test("law:id-seam-reads — a `v.id` naming a non-replicated table publishes verbatim", async () => {
+    const store = reader(new Map(), new Map(), []);
+    expect(
+      await reconstruct(entry({ name: "shot.png", storageId: hosted7 }), store, {
+        tables: ["messages"],
+        returns: v.object({ name: v.string(), storageId: v.id("_storage") }),
+      }),
+    ).toEqual({ name: "shot.png", storageId: hosted7 });
+  });
+
+  // The disposition asks whether the deployment shipped the id, not how the position was named. A
+  // `returns` `v.id` can carry an argument the handler echoed or a foreign key it lifted out of a
+  // document; a pull ships neither, so no twin was ever owed and no desync is claimable.
+  test("law:id-seam-reads — a declared `v.id` the page never shipped is refused without a desync claim", async () => {
+    const store = reader(new Map(), new Map(), []);
+    await expect(
+      reconstruct(entry({ pinned: hosted8 }), store, {
+        tables: ["messages"],
+        returns: v.object({ pinned: v.id("messages") }),
+      }),
+    ).rejects.toThrow(UnattributableIdError);
+  });
+
+  // The other direction: nothing declares this position — a bare `_id` with no `_creationTime` is
+  // the weakest signal the walk has — but the page membership names the row, so the deployment did
+  // ship it and its missing twin is a page-commit violation `law:desync-message` can name.
+  test("law:desync-message — a bare `_id` the page shipped names its table from membership", async () => {
+    const store = reader(new Map(), new Map(), []);
+    await expect(
+      reconstruct(
+        entry([{ _id: hosted9, title: "server" }], [], [{ table: "messages", rowId: hosted9 }]),
+        store,
+        scope,
+      ),
+    ).rejects.toThrow(
+      `retained result references unmapped id messages/${hosted9} at /0/_id: storage invariant`,
+    );
+  });
+
+  // A blob written before the store recorded ownership carries no membership at all, so every
+  // unresolvable id in it degrades to the silent refusal. The write gate compares the blob bytes
+  // as well as the skeleton hash, so the next pull page for the subscription rewrites it.
+  test("a pre-ownership paths blob claims no membership, so an unresolvable id refuses silently", async () => {
+    const store = reader(new Map(), new Map(), []);
+    const legacy = {
+      ...entry([{ _id: hosted10, _creationTime: 1, title: "server" }]),
+      paths: legacyPathsBytes([]),
+    };
+    await expect(reconstruct(legacy, store, scope)).rejects.toThrow(UnattributableIdError);
   });
 });

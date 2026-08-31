@@ -322,3 +322,72 @@ fn deleted_id_mapping_read_seeks_the_deleted_partial_index() {
         "deleted-mapping read does not seek the deleted partial index: {point}"
     );
 }
+
+/// The open path's two watermark reads. `MAX(creation_time_ms)` is the reason `EmbeddedStore`
+/// keeps a durable creation-time floor instead of recomputing one: no doc index leads with
+/// `creation_time_ms` (`by_id` is `(identity_key, id)`, a user index is
+/// `(identity_key, …fields, creation_time_ms, id)`), so the aggregate seeks only the
+/// `identity_key` prefix and then walks every entry in that partition — O(rows) on every open.
+/// `max_commit_seq` shares the shape, and three of its four terms are safe because the column they
+/// take the MAX of leads an index: `embedded_commits` PK `(identity_key, commit_seq)`,
+/// `ix__embedded_dirty_heads__seq` `(identity_key, updated_commit_seq, …)`, and `embedded_remote`
+/// PK `(identity_key, watermark)` under a bounded watermark range.
+///
+/// `embedded_mutations` is the exception and is a known open defect, not something this test
+/// blesses: its PK is `(identity_key, mutation_id)`, so `commit_seq` is a payload column and
+/// `MAX(commit_seq)` must visit every mutation in the partition. Measured at 16.9 ms over 40k
+/// mutations against 0.009 ms for the doc watermark on the same store, so it is the larger of the
+/// two open-path partition walks. Fixing it needs its own durable watermark; `assert_mutation_seq`
+/// pins the structural cause so the next reader does not have to rediscover it.
+#[test]
+fn open_watermark_reads_keep_their_planned_shape() {
+    let path = db_path("watermark");
+    let store = seeded(&path, 5_000);
+    drop(store);
+    let (io, _db, conn) = raw_conn(&path);
+
+    let doc_sql = testkit::generation_sql(&testkit::doc_watermark_sql("vals"));
+    let doc_plan = plan(&io, &conn, &doc_sql);
+    println!("\nDOC_WATERMARK:\n  {doc_sql}\n  -> {doc_plan}");
+    let lower = doc_plan.to_lowercase();
+    assert!(
+        lower.contains("identity_key=?"),
+        "doc watermark no longer seeks the identity partition: {doc_plan}"
+    );
+    assert!(
+        !lower.contains("creation_time_ms=?") && !lower.contains("creation_time_ms>"),
+        "an index now answers MAX(creation_time_ms); the durable floor could become a scan again \
+         only if this is re-evaluated deliberately: {doc_plan}"
+    );
+
+    let seq_sql = testkit::generation_sql(testkit::max_commit_seq_sql());
+    let seq_plan = plan(&io, &conn, &seq_sql);
+    println!("\nMAX_COMMIT_SEQ:\n  {seq_sql}\n  -> {seq_plan}");
+    let indexes = rows(
+        &io,
+        &conn,
+        "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'g1__embedded_mutations' AND type = 'index'",
+    );
+    println!("\nindexes on g1__embedded_mutations: {indexes:#?}");
+    assert!(
+        !indexes.iter().any(|row| {
+            row.last()
+                .is_some_and(|sql| sql.to_lowercase().contains("(\"identity_key\", \"commit_seq\""))
+        }),
+        "an index now leads with (identity_key, commit_seq); max_commit_seq's mutation walk is \
+         fixed and this comment and test should be retired: {indexes:#?}"
+    );
+
+    let seq_lower = seq_plan.to_lowercase();
+    for table in [
+        "g1__embedded_commits",
+        "g1__embedded_dirty_heads",
+        "g1__embedded_mutations",
+        "g1__embedded_remote",
+    ] {
+        assert!(
+            !seq_lower.contains(&format!("scan {table}")),
+            "max_commit_seq fell back to a table scan on {table}: {seq_plan}"
+        );
+    }
+}
