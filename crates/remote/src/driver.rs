@@ -171,6 +171,10 @@ pub struct RemoteDriver<
     remote_write_order: VecDeque<String>,
     remote_write_paused: bool,
     remote_write_pending: BTreeMap<String, PendingRemoteWrite>,
+    /// Pull work a bounded turn hands to the next one. Empty placeholder: nothing populates it yet,
+    /// so `has_deferred_pull_work` reads only `remote_write_pending` today.
+    #[cfg(not(target_arch = "wasm32"))]
+    carry: VecDeque<String>,
     /// Subscriptions whose page already spent its one drop-and-reprocess recovery from a
     /// page-commit disclosure violation. A second violation on the same page is the failure state,
     /// not another retry.
@@ -413,6 +417,8 @@ where
             remote_write_order: VecDeque::new(),
             remote_write_paused: false,
             remote_write_pending: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            carry: VecDeque::new(),
             desync_reprocessing: BTreeSet::new(),
             replay_inflight_discarding: false,
             replay_inflight_invalidated: false,
@@ -790,6 +796,22 @@ where
                 }
             }
 
+            // Work the driver owes itself has no command and no socket frame to wake it, and every
+            // path below ends in a `select!` that waits for one of those. Gated on `connected` so
+            // carried work cannot run against a socket that is down.
+            if self.remote_write_active.is_none()
+                && deferred_commands.is_empty()
+                && self.connected
+                && self.has_deferred_pull_work()
+            {
+                if let Some(tick) = self.advance_deferred_pull_work().await? {
+                    if tick.has_observable_progress() {
+                        observe(tick);
+                    }
+                    continue;
+                }
+            }
+
             let event = if !self.connected {
                 if let Some(active) = self.remote_write_active.as_mut() {
                     tokio::select! {
@@ -879,6 +901,27 @@ where
                 }
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_deferred_pull_work(&self) -> bool {
+        !self.remote_write_pending.is_empty() || !self.carry.is_empty()
+    }
+
+    /// Advances one round of the work the driver owes itself, or reports that it could not.
+    ///
+    /// `None` means nothing was started — the lane is paused, or an inflight push holds it — so the
+    /// caller must fall through to its `select!` and block on I/O instead of re-entering here.
+    /// Otherwise the round awaits the store write it started, selecting socket ingress alongside it,
+    /// and so cannot spin.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn advance_deferred_pull_work(&mut self) -> RemoteResult<Option<RemoteTick>> {
+        let mut tick = self.start_next_remote_write();
+        if self.remote_write_active.is_none() {
+            return Ok(None);
+        }
+        tick.merge(self.drive_remote_write_with_ingress().await?);
+        Ok(Some(self.complete_actor_turn(tick).await?))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -6552,6 +6595,61 @@ mod tests {
 
         let pushed = doc_completed.await.unwrap().unwrap();
         assert_eq!(pushed.tick.push_attempted, 1);
+
+        let (response, closed) = oneshot::channel();
+        commands
+            .send(RemoteCommand::Close { response })
+            .await
+            .unwrap();
+        closed.await.unwrap().unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_actor_re_enters_owed_pull_work_without_socket_ingress() {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            test_store("remote-self-drive.db"),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let actor_trace = Arc::clone(&driver.actor_trace);
+        for subscription in ["first", "second"] {
+            driver.stage_remote_write(PendingRemoteWrite {
+                crdt_changes: 0,
+                pull_changes: 0,
+                result: Some(FunctionResult::Value(Value::Null)),
+                subscription: subscription.to_owned(),
+                write: empty_remote_write(subscription),
+            });
+        }
+
+        let (commands, receiver) = mpsc::channel(1);
+        let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+
+        // The transport has no queued event, so `receive_wait` pends forever: nothing but the
+        // driver's own owed work can produce either of these steps.
+        wait_for_actor_trace(
+            &actor_trace,
+            &["remote_write", "remote_write"],
+            "the actor did not re-enter its owed pull work without socket ingress",
+        )
+        .await;
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            actor_trace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_slice(),
+            &["remote_write", "remote_write"],
+            "the actor kept self-driving after its owed pull work was drained"
+        );
 
         let (response, closed) = oneshot::channel();
         commands

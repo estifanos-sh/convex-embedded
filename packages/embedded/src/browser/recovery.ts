@@ -124,6 +124,34 @@ export class Watchdog {
   }
 }
 
+/**
+ * Holds one lane's watchdog arm for as long as that lane owes work.
+ *
+ * @remarks
+ * A lane whose work spans many short operations must be armed once and held, never re-armed per
+ * operation: {@link Watchdog.arm} stamps a fresh `armedAt`, so a lane that only ever sees short
+ * operations could never expire, and the per-operation disarm would clear the lane's
+ * silent-transport retry count — the count that makes a second suspect terminal.
+ */
+export class LaneWork {
+  private disarm: (() => void) | undefined;
+
+  constructor(
+    private readonly recovery: () => StoreRecovery | undefined,
+    private readonly lane: WatchdogLane,
+  ) {}
+
+  /** Takes the arm the first time the lane owes work; releases it once the work retires. */
+  sync(owed: boolean): void {
+    if (owed) {
+      this.disarm ??= this.recovery()?.arm(this.lane);
+      return;
+    }
+    this.disarm?.();
+    this.disarm = undefined;
+  }
+}
+
 /** Inputs to the WAL-write pacing decision. */
 export interface WalWriteDecision {
   now: number;
