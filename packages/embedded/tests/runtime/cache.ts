@@ -20,6 +20,7 @@ import type {
   StoredDoc,
   WriteBatch,
 } from "../../src/storage/types";
+import { docField, type DocFieldCapability } from "../../src/crdt/capability";
 import { defineFunctions } from "../../src/runtime/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
 import { createReader, toSchema } from "../../src/runtime/database";
@@ -29,6 +30,7 @@ import { createRunner, type Runner } from "../../src/runtime/runner";
 import { NativeStore } from "../../src/node/native";
 import { toRuntimeStoreSchema } from "../../src/schema/define";
 import { hostedId, localIdForKey } from "../testkit/id";
+import { resultCacheKey } from "../../src/lib/hash";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
@@ -45,6 +47,9 @@ const storeSchema = toRuntimeStoreSchema(appSchema);
 const { mutation, query } = defineFunctions<DataModel>().replicated;
 
 const mutationProbe: { id?: string } = {};
+
+/** An id-shaped string the `authored` handler returns without ever reading a row under it. */
+const authoredRef = hostedId();
 
 const functions = {
   // Aggregates over the whole table: the `count()` is never covered by one watch's member set, so
@@ -114,6 +119,33 @@ const functions = {
   whole: query({
     args: { id: v.id("messages") },
     handler: async (ctx, { id }) => ctx.db.get(id),
+  }),
+  // Authorization by scan: the `count()` makes every evaluation foreign, so the watch defers to its
+  // retained entry and the capability the application receives is the one the skeleton carries.
+  capability: query({
+    args: { channel: v.string() },
+    handler: async (ctx, { channel }) => {
+      const latest = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", channel))
+        .order("desc")
+        .first();
+      if (latest === null) throw new Error("no row to authorize");
+      await ctx.db.query("messages").count();
+      return docField("messages", latest._id, "body", {});
+    },
+  }),
+  // An id-shaped string the handler authored and never read. It carries no `_creationTime`, so the
+  // server never weighed it as a row, and the deployment never disclosed one under it.
+  authored: query({
+    args: { channel: v.string() },
+    handler: async (ctx, { channel }) => {
+      await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", channel))
+        .count();
+      return { mark: "local", ref: { _id: authoredRef } };
+    },
   }),
   touch: mutation({
     args: { id: v.id("messages") },
@@ -718,8 +750,8 @@ describe("retained-result cache read path", () => {
     await waitFor(() => store.scope !== undefined, "scope not published");
     const key = store.scope!.subscriptions[0]!.resultCacheKey;
     await store.result.write(makeEntry(key, [{ _id: "hostedGone", channel: "live", title: "s" }]));
-    // `law:pull-desync-recovery` recovers the first violation silently, so the report is what the
-    // repeat on the same page earns.
+    // The read path's report gate withholds the first failure, so the report is what the repeat on
+    // the same page earns. Nothing is recovered between the two.
     for (let evaluation = 0; evaluation < 2; evaluation += 1) {
       pullResultSkeleton(r, [key]);
       r.invalidate(["messages"], "remote");
@@ -750,12 +782,12 @@ describe("retained-result cache read path", () => {
     expect(probe.updates).toEqual([[{ _id: probe.mine, channel: "live", title: "mine" }]]);
   });
 
-  test("law:pull-desync-recovery — a first violation is recovered and only a repeat is reported", async () => {
+  test("the read path's desync report gate withholds a first failure and reports only a repeat", async () => {
     const probe = await inlineIdProbe();
     expect(probe.desyncs.length).toBe(1);
   });
 
-  test("a fresh violation is recovered again once a resolvable entry has intervened", async () => {
+  test("the report gate reopens for a fresh page once a resolvable entry has intervened", async () => {
     const store = new CacheStore();
     const events: EmbeddedEvent[] = [];
     const r = runner(store, events);
@@ -806,6 +838,104 @@ describe("retained-result cache read path", () => {
 
     await evaluate(unresolvable("hash-c"), 3);
     expect(desyncs().length).toBe(2);
+    off();
+  });
+
+  test("law:id-no-widening — a cache-served docField capability publishes the row's local id", async () => {
+    // The capability addresses its row at `rowId`, under a `v.string()`: the skeleton walk looks for
+    // `_id` and the validator walk looks for `v.id`, so neither seam sees it. The capability's own
+    // `table` is what names the map its twin lives in.
+    const store = new CacheStore();
+    const id = localId("messages", "cap");
+    const hosted = hostedId();
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "t" } as StoredDoc, hosted);
+    const r = runner(store);
+    const updates: unknown[] = [];
+    const off = r.onUpdate("cache:capability", { channel: "live" }, (value) => updates.push(value));
+
+    await nextUpdate(updates, 0);
+    await waitFor(() => store.scope !== undefined, "scope not published");
+    const key = store.scope!.subscriptions[0]!.resultCacheKey;
+    // The hosted run mints the capability against the deployment's own id.
+    await store.result.write(
+      makeEntry(key, {
+        digest: "server",
+        empty: true,
+        field: "body",
+        rowId: hosted,
+        table: "messages",
+      }),
+    );
+    pullResultSkeleton(r, [key]);
+
+    const served = (await nextUpdate(updates, 1)) as DocFieldCapability<unknown>;
+    expect(served.digest).toBe("server");
+    expect(served.rowId).toBeLocalId("messages");
+    expect(served.rowId).toBe(id);
+    off();
+  });
+
+  test("law:id-seam-reads — an id the seam cannot attribute to a row refuses the entry without claiming a desync", async () => {
+    const store = new CacheStore();
+    const events: EmbeddedEvent[] = [];
+    const r = runner(store, events);
+    const updates: unknown[] = [];
+    const off = r.onUpdate("cache:authored", { channel: "live" }, (value) => updates.push(value));
+
+    expect(await nextUpdate(updates, 0)).toEqual({ mark: "local", ref: { _id: authoredRef } });
+    await waitFor(() => store.scope !== undefined, "scope not published");
+    const key = store.scope!.subscriptions[0]!.resultCacheKey;
+    await store.result.write(makeEntry(key, { mark: "server", ref: { _id: authoredRef } }));
+    // Well past the report gate's first-failure withhold: a repeat on the same page is what earns a
+    // report, so a run this long distinguishes "withheld once" from "never claimed".
+    for (let evaluation = 0; evaluation < 4; evaluation += 1) {
+      pullResultSkeleton(r, [key]);
+      r.invalidate(["messages"], "remote");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    // The entry is refused, so the hosted id never crosses; and no row was disclosed under it, so
+    // nothing was lost that `EMBEDDED_DESYNC` could name.
+    expect(updates).toEqual([{ mark: "local", ref: { _id: authoredRef } }]);
+    expect(
+      events.filter((e) => e.type === "remote" && String(e.error).includes("EMBEDDED_DESYNC")),
+    ).toEqual([]);
+    off();
+  });
+
+  test("law:id-seam-reads — a row-shaped inline id with no local twin leaves the local compute to answer", async () => {
+    // The boundary the two predicates now share: `_id` beside a numeric `_creationTime` is the
+    // subtree `matchResult` itself weighed as a row, so its id must resolve.
+    const store = new CacheStore();
+    const events: EmbeddedEvent[] = [];
+    const r = runner(store, events);
+    const gone = hostedId();
+    const updates: unknown[] = [];
+    const off = r.onUpdate("cache:agg", { channel: "live" }, (value) => updates.push(value));
+
+    expect(await nextUpdate(updates, 0)).toEqual({ total: 0, label: "local" });
+    await waitFor(() => store.scope !== undefined, "scope not published");
+    const key = store.scope!.subscriptions[0]!.resultCacheKey;
+    await store.result.write(
+      makeEntry(key, { total: 42, label: "server", row: { _id: gone, _creationTime: 1 } }),
+    );
+    for (let evaluation = 0; evaluation < 2; evaluation += 1) {
+      pullResultSkeleton(r, [key]);
+      r.invalidate(["messages"], "remote");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    await waitFor(
+      () =>
+        events.some(
+          (e) =>
+            e.type === "remote" &&
+            e.error ===
+              `EMBEDDED_DESYNC: retained result references unmapped id unknown/${gone} at /row/_id: storage invariant`,
+        ),
+      "expected a desync report",
+    );
+    expect(updates).toEqual([{ total: 0, label: "local" }]);
     off();
   });
 
@@ -1158,13 +1288,13 @@ describe("retained-result cache read path", () => {
     await store.close();
   });
 
-  // The witness that an entry can outlive the id map it was written against: `__embedded_results`
-  // carries an `IDENTITY` column, and the id mappings a projection resolves through are read
-  // identity-scoped. An entry readable from an identity that holds none of those mappings is a
-  // replica whose inline ids resolve through nothing.
-  // `test.fails` because `READ_RESULT` filters on `KEY` alone while `READ_RESULT_PATHS`,
-  // `READ_RESULT_STALE`, and `READ_ID_MAPPINGS` are identity-scoped; the last assertion is the only
-  // one that can fail, so scoping the read starts failing this test rather than silently passing it.
+  // The witness that a stored entry outlives the id map it was written against: `__embedded_results`
+  // carries an `IDENTITY` column, but `READ_RESULT` filters on `KEY` alone while
+  // `READ_RESULT_PATHS`, `READ_RESULT_STALE`, and `READ_ID_MAPPINGS` are identity-scoped. What this
+  // pins is retention residue — rows no identity-scoped sweep will ever enumerate — and not a read
+  // the runtime can serve: the next test shows the read path cannot address them. The last
+  // assertion is the only one that can fail, so scoping the read starts failing this test rather
+  // than silently passing it.
   test.fails("a retained entry is scoped to the identity that wrote it, as its id mappings are", async () => {
     const store = await NativeStore.openWith(
       nativeModule().Store,
@@ -1202,6 +1332,56 @@ describe("retained-result cache read path", () => {
     await store.identity.write("other-identity");
     expect(await store.id.page.read("messages")).toEqual([]);
     expect(await store.result!.read(key)).toBeUndefined();
+    await store.close();
+  });
+
+  // Why the residue above is unreachable rather than latent: `resultCacheKey` hashes the identity
+  // into the key, and `subscriptionDescriptor` is the single site that computes it for both the
+  // published scope (the S4a write key) and the cache-serve lookup. A key the read path can form
+  // under one identity is therefore never a key an entry was written under another, so filtering
+  // `READ_RESULT` on `KEY` alone is already the `(KEY, IDENTITY)` filter for every key the runtime
+  // can construct.
+  test("a cache-serve lookup after an identity change misses, because the key carries the identity", async () => {
+    const store = await NativeStore.openWith(
+      nativeModule().Store,
+      temporaryPath("rt_cache_identity_key"),
+    );
+    await store.setup(storeSchema);
+    const inputs = {
+      functionPath: "cache:list",
+      argsKey: '{"channel":"live"}',
+      schemaHash: storeSchema.hash ?? "local",
+      moduleGraphHash: "local",
+    };
+    const own = hostedId();
+    await store.identity.write("identity-one");
+    await store.id.write({
+      table: "messages",
+      localId: localId("messages", "own"),
+      mapping: "mapped",
+      convexId: own,
+      createdTime: 1,
+      updatedTime: 1,
+    });
+    const first = await resultCacheKey({ ...inputs, identity: "identity-one" });
+    await store.result!.write({
+      key: first,
+      function: inputs.functionPath,
+      args: inputs.argsKey,
+      schemaHash: inputs.schemaHash,
+      moduleHash: inputs.moduleGraphHash,
+      skeleton: encodeSkeleton([{ _id: own, channel: "live", title: "mine" }]),
+      paths: encodePaths([]),
+      skeletonHash: "hash-one",
+      clock: 1,
+    });
+    expect(await store.result!.read(first)).toBeDefined();
+
+    await store.identity.write("identity-two");
+    expect(await store.id.page.read("messages")).toEqual([]);
+    const second = await resultCacheKey({ ...inputs, identity: "identity-two" });
+    expect(second).not.toBe(first);
+    expect(await store.result!.read(second)).toBeUndefined();
     await store.close();
   });
 

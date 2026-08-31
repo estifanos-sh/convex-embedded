@@ -444,9 +444,11 @@ export const laws: readonly Law[] = [
       "law:id-seam-reads — a projection the server could not match whole publishes a local _id",
       "law:id-seam-reads — a v.id position the returns validator declares is published local",
       "law:id-seam-reads — an address with no local twin leaves the local compute to answer",
+      "law:id-seam-reads — a row-shaped inline id with no local twin leaves the local compute to answer",
+      "law:id-seam-reads — an id the seam cannot attribute to a row refuses the entry without claiming a desync",
     ],
     uncovered:
-      "`localizeIds` also collects `v.id` positions whose value came from an argument, which no pull can mint a twin for, so the read reports a storage-invariant fault where `law:id-seam-arguments` admits the id verbatim. The `EMBEDDED_DESYNC` clause is asserted at no altitude.",
+      "`localizeIds` still faults on a `v.id` position whose value came from an argument, which no pull can mint a twin for, where `law:id-seam-arguments` admits it verbatim. An unattributable id refuses the entry silently, so such a query is a permanent cache miss nothing reports. The `EMBEDDED_DESYNC` clause is asserted at no altitude.",
   },
   {
     id: "id-seam-arguments",
@@ -475,9 +477,11 @@ export const laws: readonly Law[] = [
       "law:id-no-widening — an id a replicated read published can be written back at a v.id argument",
       "law:id-no-widening — an unmapped id at a declared v.id is not published hosted",
       "law:id-no-widening — a generated tree's ids are translated at the read seam or refused, never published hosted",
+      "law:id-no-widening — a cache-served docField capability publishes the row's local id",
+      "an id the seam cannot attribute to a row is refused rather than published",
     ],
     uncovered:
-      "One of the three prohibitions, and only for positions a validator describes — a value under `v.any()` can carry an id the trees never declare. Nothing detects a widened `v.id()`, the one a static audit could hold, and nothing detects a dropped row offered as a resolution.",
+      "One of the three prohibitions, and only where something declares an id: a validator, a capability's own table, or `_id` itself. A hosted id at any other key crosses verbatim under `v.any()`. Nothing detects a widened `v.id()`, the one a static audit could hold, and nothing detects a dropped row offered as a resolution.",
   },
   {
     id: "pull-acceptance",
@@ -494,8 +498,11 @@ export const laws: readonly Law[] = [
   },
   {
     id: "pull-desync-recovery",
-    class: "prod",
-    checks: ["recover_remote_page_desync", "desync_reprocessing"],
+    class: "unchecked",
+    checks: [],
+    covers: ["recover_remote_page_desync", "desync_reprocessing"],
+    uncovered:
+      "Only the driver's page path. The read path reaches the same `EMBEDDED_DESYNC` through `gateDesyncReport`, which withholds a first failure but never drops pull acceptance, re-stages the result, or triggers the page write a missing twin needs. Nothing refuses a failure recovered by nothing presenting as this law's first-violation recovery.",
   },
   {
     id: "connection-lifecycles",

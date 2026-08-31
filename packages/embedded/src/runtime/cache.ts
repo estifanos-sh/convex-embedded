@@ -1,5 +1,6 @@
 import type { JSONValue } from "convex/values";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
+import { isDocFieldCapability } from "../crdt/capability";
 import { hashDocument } from "../lib/hash";
 import { pointerPart, validatorIdReferences } from "../schema/id";
 import { fromJson } from "./codec";
@@ -100,33 +101,56 @@ export async function reconstruct(
 }
 
 /**
- * Resolves every hosted id the row splice left in the value. Two positions carry one: a projection
- * the server could not match whole keeps its own `_id` and any `v.id` field the `returns` validator
- * declares, and a dirty-deleted row's retained base carries the HOSTED `_id` by construction
- * (`crates/remote/src/codec.rs`). An id with no local twin raises rather than reaching the
- * application as wire currency. A pull ships every row its query read, so a row-derived inline id is
- * expected to resolve; a `v.id` position the `returns` validator declares is not, since its id may
- * have come from an argument rather than a row.
+ * A hosted id in the retained skeleton that names no document the deployment disclosed.
+ *
+ * @remarks
+ * `law:desync-disposition` reserves `EMBEDDED_DESYNC` for a replica that cannot resolve what the
+ * deployment disclosed to it. An id at a position nothing declared to be a document id was never
+ * disclosed, so no twin was ever owed and no pull can mint one: reporting a desync for it claims a
+ * replication fault that did not happen, and the report would repeat for the life of the entry. The
+ * entry is still refused — an untranslated hosted id must not reach the application — so this
+ * separates what the read path says about a refusal from whether it refuses.
+ *
+ * @internal
+ */
+export class UnattributableIdError extends Error {}
+
+/**
+ * Resolves every hosted id the row splice left in the value, in two dispositions.
+ *
+ * @remarks
+ * A position is *declared* to be a document id by three things, and each one names the table a twin
+ * is looked up in: the `returns` validator's `v.id` positions, a `docField` capability's own `table`
+ * beside its `rowId`, and `matchResult`'s row predicate — a string `_id` beside a numeric
+ * `_creationTime`, the exact subtree the server itself weighed as a row. A declared id with no local
+ * twin raises rather than reaching the application as wire currency: the server said it was a
+ * document, so a pull shipped the row and its absence is a storage-invariant fault.
+ *
+ * A bare `_id` with no `_creationTime` is not declared, it is *guessed* — `_id` is reserved, so a
+ * string there is probably an id. `matchResult` never weighed that subtree as a row, so the value may
+ * equally be an id-shaped string the handler authored and never read, which the write side already
+ * ships verbatim at any other key. A guessed position resolves like any other, but its failure is
+ * {@link UnattributableIdError} rather than a storage invariant: nothing was disclosed under it, so
+ * there is no missing twin to name and no disclosure to repair. Both refusals refuse — an id the
+ * seam cannot spend is never published, which is the widening `law:id-no-widening` forbids.
  */
 async function localizeIds(
   root: unknown,
   scope: IdScope,
   readTable: (table: string) => Promise<ReadonlyMap<string, string>>,
 ): Promise<unknown> {
-  const paths = new Set<string>();
-  collectIdPaths(root, "", paths);
-  // The `returns` validator is the only thing that names a table for an inline id: `_id` positions
-  // the skeleton carries are bare strings, and a hosted id encodes no table.
-  const declared = new Map<string, string>();
+  const { declared, guessed } = collectIdPositions(root);
   for (const reference of validatorIdReferences(scope.returns, root)) {
-    paths.add(reference.path);
+    guessed.delete(reference.path);
     declared.set(reference.path, reference.table);
   }
-  const hosted: Array<{ path: string; id: string }> = [];
-  for (const path of paths) {
+  const hosted: Array<{ path: string; id: string; attributed: boolean }> = [];
+  const consider = (path: string, attributed: boolean): void => {
     const id = readPointer(root, path);
-    if (typeof id === "string" && !isLocalIdShape(id)) hosted.push({ path, id });
-  }
+    if (typeof id === "string" && !isLocalIdShape(id)) hosted.push({ path, id, attributed });
+  };
+  for (const path of declared.keys()) consider(path, true);
+  for (const path of guessed) consider(path, false);
   if (hosted.length === 0) return root;
   const pending = new Set(hosted.map((position) => position.id));
   const localById = new Map<string, string>();
@@ -140,8 +164,14 @@ async function localizeIds(
   for (const position of hosted) {
     const localId = localById.get(position.id);
     if (localId === undefined) {
+      if (!position.attributed) {
+        throw new UnattributableIdError(
+          `retained result carries an id no disclosure names, ${position.id} at ${position.path || "/"}`,
+        );
+      }
       // `law:desync-disposition` requires the failure to name the table and the row id it rejected.
-      // An inline `_id` the skeleton carries names no table, and nothing declares one for it.
+      // A row-shaped `_id` the skeleton carries names no table of its own, and the `returns`
+      // validator declares one only when it declares that position at all.
       const table = declared.get(position.path) ?? "unknown";
       throw new Error(
         `retained result references unmapped id ${table}/${position.id} at ${position.path || "/"}: storage invariant`,
@@ -152,18 +182,35 @@ async function localizeIds(
   return value;
 }
 
-/** Every document `_id` position in a decoded skeleton; `_id` is reserved, so a string there is an id. */
-function collectIdPaths(value: unknown, pointer: string, paths: Set<string>): void {
-  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return;
-  if (Array.isArray(value)) {
-    value.forEach((child, index) => collectIdPaths(child, `${pointer}/${index}`, paths));
-    return;
-  }
-  const record = value as Record<string, unknown>;
-  if (typeof record._id === "string") paths.add(`${pointer}/_id`);
-  for (const [key, child] of Object.entries(record)) {
-    collectIdPaths(child, `${pointer}/${pointerPart(key)}`, paths);
-  }
+/** The two dispositions {@link localizeIds} reads off a decoded skeleton. */
+interface IdPositions {
+  /** Path to the table a twin is looked up in, or `undefined` when the position names no table. */
+  declared: Map<string, string | undefined>;
+  guessed: Set<string>;
+}
+
+function collectIdPositions(root: unknown): IdPositions {
+  const declared = new Map<string, string | undefined>();
+  const guessed = new Set<string>();
+  const walk = (value: unknown, pointer: string): void => {
+    if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return;
+    if (Array.isArray(value)) {
+      value.forEach((child, index) => walk(child, `${pointer}/${index}`));
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    if (isDocFieldCapability(record)) declared.set(`${pointer}/rowId`, record.table);
+    if (typeof record._id === "string") {
+      if (typeof record._creationTime === "number") declared.set(`${pointer}/_id`, undefined);
+      else guessed.add(`${pointer}/_id`);
+    }
+    for (const [key, child] of Object.entries(record)) {
+      walk(child, `${pointer}/${pointerPart(key)}`);
+    }
+  };
+  walk(root, "");
+  for (const path of declared.keys()) guessed.delete(path);
+  return { declared, guessed };
 }
 
 function readPointer(root: unknown, pointer: string): unknown {
@@ -273,8 +320,8 @@ export interface Disclosure {
 
 /**
  * The per-watch memory the retained-result read path keeps across evaluations: `coveredMemo` is the
- * clause-C memo {@link readDisclosure} classifies, and `unresolved` names the entry whose
- * reconstruction threw and whether that throw has been reported.
+ * clause-C memo {@link readDisclosure} classifies, and `unresolved` is {@link gateDesyncReport}'s
+ * state — the entry whose reconstruction threw, and whether that throw has been reported.
  *
  * @internal
  */
@@ -284,17 +331,21 @@ export interface ReadMemo {
 }
 
 /**
- * `law:pull-desync-recovery` for the read path: does this reconstruction failure get reported?
+ * Does this reconstruction failure get reported? A once-per-`(key, skeletonHash)` gate, nothing more.
  *
  * @remarks
- * A first violation is recovered rather than reported. The read path holds no in-memory pull
- * acceptance to drop, so what it drops is the clause-C memo, which forces the next evaluation to
- * re-derive against the store. Only a repeat on the same `(key, skeletonHash)` page is the failure
- * state, and it is reported once; a reconstruction that succeeds clears the memo.
+ * This recovers nothing, and is not the machine `law:pull-desync-recovery` names. That law's
+ * recovery is `recover_remote_page_desync` in `crates/remote/src/driver.rs`, which clears the
+ * subscription's in-memory pull acceptance and re-stages the delivered result — the only route that
+ * reaches a page write, and so the only route that can mint a missing twin. The read path holds no
+ * pull acceptance and triggers no page write; all it drops is the clause-C memo, which forces the
+ * next evaluation to re-derive against the store but changes nothing the store holds. So a first
+ * failure here is silent because the gate withholds it, not because anything was repaired, and only
+ * a repeat on the same entry page is reported. A reconstruction that succeeds clears the memo.
  *
  * @internal
  */
-export function recordDesync(memo: ReadMemo, entry: ResultEntry): boolean {
+export function gateDesyncReport(memo: ReadMemo, entry: ResultEntry): boolean {
   const seen = memo.unresolved;
   if (seen !== undefined && seen.key === entry.key && seen.skeletonHash === entry.skeletonHash) {
     if (seen.reported) return false;
