@@ -3,7 +3,7 @@ use crate::dag::{Dag, DagNode};
 use crate::id::{Counter, ID};
 use crate::span::{HasId, HasLamport};
 use crate::sync::Mutex;
-use crate::version::{Frontiers, ImVersionVector, VersionVector, shrink_frontiers};
+use crate::version::{shrink_frontiers, Frontiers, ImVersionVector, VersionVector};
 use loro_common::{HasCounter, HasCounterSpan, HasIdSpan, HasLamportSpan, PeerID};
 use once_cell::sync::OnceCell;
 use rle::{HasIndex, HasLength, Mergable, Sliceable};
@@ -13,12 +13,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt::Display;
 use std::ops::{ControlFlow, Deref};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::Arc;
 use tracing::instrument;
 
-use super::ChangeStore;
 use super::change_store::BatchDecodeInfo;
+use super::ChangeStore;
 
 /// [AppDag] maintains the causal graph of the app.
 /// It's faster to answer the question like what's the LCA version

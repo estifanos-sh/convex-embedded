@@ -4,7 +4,7 @@
 //!
 //!
 
-use crate::{OpLog, arena::SharedArena, change::Change};
+use crate::{arena::SharedArena, change::Change, OpLog};
 
 impl OpLog {
     /// Establish the link between the child container and the parent container.

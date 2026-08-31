@@ -1,21 +1,21 @@
 pub(crate) use encode::{encode_op, get_op_prop};
 use fractional_index::FractionalIndex;
 use loro_common::{
-    ContainerID, ContainerType, Counter, HasCounterSpan, HasIdSpan, ID, IdLp, LoroError,
-    LoroResult, TreeID,
+    ContainerID, ContainerType, Counter, HasCounterSpan, HasIdSpan, IdLp, LoroError, LoroResult,
+    TreeID, ID,
 };
-use serde_columnar::{ColumnarError, columnar};
+use serde_columnar::{columnar, ColumnarError};
 use std::sync::Arc;
 
 use crate::version::VersionRange;
 use crate::{
-    OpLog,
     arena::SharedArena,
     change::{Change, Lamport},
     container::{
         list::list_op::DeleteSpanWithId, richtext::TextStyleInfoFlag, tree::tree_op::TreeOp,
     },
     op::{FutureInnerContent, SliceRange},
+    OpLog,
 };
 
 use super::value::{Value, ValueDecodedArenasTrait};

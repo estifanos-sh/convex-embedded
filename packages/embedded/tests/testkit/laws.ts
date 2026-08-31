@@ -946,6 +946,377 @@ export const laws: readonly Law[] = [
       "The assembly clause is read at the root `vite.config.ts` alone; `packages/embedded/vite.config.ts` carries the same name and goes unread. A project is recognized by an `export const *Project` declaration, so one declared under any other spelling is invisible to both directions.",
   },
   {
+    id: "crdt-binding-verbs",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The custom binding is still a candidate and has no production surface. Its fixture describes capture, locate, and subscribe, but no gate-lane subject refuses another verb, UTF-16 indexing, authored traffic, or a hidden-anchor result.",
+  },
+  {
+    id: "crdt-binding-listener-isolation",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No implemented custom binding can yet be driven through a throwing listener, coalesced channels, promise resolution, and committed reads. Candidate notification cases are not a gate-lane oracle and do not refuse the complete ordering law.",
+  },
+  {
+    id: "crdt-binding-candidate",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing compares production exports with the candidate binding gate or proves every named fixture lane passed before publication. The candidate is presently absent from production, but absence is not an enduring refusal.",
+  },
+  {
+    id: "crdt-binding-lifecycle",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The custom handle is unimplemented. Existing DocHandle lifecycle tests do not exercise this candidate's durability fence, detach-on-failure rule, retained recovery state, closed-operation set, or status-after-close contract.",
+  },
+  {
+    id: "crdt-field-scope",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No gate lane has the schema-typed custom root or runtime-branded GroupAuthor. The readable candidate corpus covers merge scopes, not the complete public-capability, dynamic-only get, and cross-field atomicity boundary.",
+  },
+  {
+    id: "crdt-container-ref",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Ownership and publication cases exist only in the unmanifested candidate corpus. No gate-lane implementation refuses every zero, duplicate, reused, wrong-kind, cross-field, and sixty-fifth-level publication while preserving the returned binding shape.",
+  },
+  {
+    id: "crdt-text-mark-affinity",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The candidate semantics are not implemented and the hosted quarantine explicitly leaves text-mark anchor and affinity encoding open. No gate lane refuses a noncontiguous range or proves fixed, expanding, transitive, assignment, retraction, and packing behavior together.",
+  },
+  {
+    id: "crdt-binding-identities",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Static identity fixtures exercise byte shapes outside the gate, but no binding subject enforces brands and runtime provenance across containers, fields, epochs, position kinds, and structural ScalarId offsets.",
+  },
+  {
+    id: "crdt-binding-positions",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Position behavior is specified only by candidate cases. There is no gate-lane encoder, decoder, capture, locate, or authoring subject to refuse malformed and cross-scope tokens or prove historical-anchor behavior after moves, hiding, and suppression.",
+  },
+  {
+    id: "crdt-binding-values",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The candidate body codec has test vectors but remains behind production-decoder and decoded-byte admission gates. No published runtime currently refuses values outside the union while preserving every numeric and copied-byte distinction in this law.",
+  },
+  {
+    id: "crdt-binding-reads",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The custom read handles do not exist in production. Candidate surface prose and fixtures cannot refuse an unbounded read, wrong pagination shape, UTF-16 text page, combined marks page, recursive tree list, or exposed causal payload.",
+  },
+  {
+    id: "crdt-binding-cursors",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No gate-lane cursor implementation binds all named scope fields, invalidates snapshots, enforces both byte and item ceilings, and shortens pages at the encoded-result limit. The candidate cases are not production behavior.",
+  },
+  {
+    id: "crdt-binding-changes",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The manifest-hashed v4 fixture proves the candidate reference contract, but no production change stream implements its baseline continuity, retention, reset, owner, or origin rules.",
+  },
+  {
+    id: "crdt-binding-change-baseline",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The v4 reference subjects model bounded shared MVCC key versions, but no production local store yet preserves live and tombstone floor after-images across pruning.",
+  },
+  {
+    id: "crdt-binding-recovery",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Existing Loro reoffer tests do not implement the custom binding's orthogonal status facts, exact-group reoffer, refusal-dependent authoring block, bounded recovery reads, or ban on deriving terminal verdicts from unclassified errors.",
+  },
+  {
+    id: "crdt-binding-refusal",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No custom refusal store or surface exists. The candidate fixture is not a gate oracle for disposition/cause separation, ordinary bounded recovery reads, dependency-checked local removal, and the prohibition on authored traffic or hosted deletion.",
+  },
+  {
+    id: "crdt-binding-refusal-order",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "A reference fixture specifies refusal ordering, but no gate-lane binding executes the descendant-first and descending-id traversal or atomically revalidates removal after the advisory list changes.",
+  },
+  {
+    id: "crdt-identity-v1",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Candidate TS and Rust vectors pin portions of the byte layout outside the embedded gate. No production decoder and merge subject together refuse every width, zero actor, epoch inclusion, nominal-type substitution, supplied priority, and ineligible-winner violation.",
+  },
+  {
+    id: "crdt-actor-session",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Actor minting, durable counter reservation, exclusive recovery, exhaustion, rotation, and concurrent-writer behavior have no implemented custom client. Reference merge tests cannot observe the writer lifecycle this law governs.",
+  },
+  {
+    id: "crdt-v1-no-session-retirement",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The v1 design now closes retirement by forbidding it, but no production fold or removal implementation exists to prove that time, lease expiry, acknowledgements, checkpoints, and replica eviction cannot delete causal membership or stable anchors.",
+  },
+  {
+    id: "crdt-sparse-causal-context",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Sparse-context candidate vectors cover selected roots, not a hosted incremental store or the full known-root admission boundary. No gate lane proves lineage/epoch binding, absent-zero distinction, no pending state, and more-than-64-head operation together.",
+  },
+  {
+    id: "crdt-frontier-heads",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Reference cases encode selected dependency outcomes, but no gate-lane host and durable outbox enforce root-before-component classification, sealed gaps, terminal behind forks, nonterminal ahead roots, and receipt-gated same-actor dispatch as one law.",
+  },
+  {
+    id: "crdt-settlement-fingerprint",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The candidate corpus has canonical hashes, but no production settlement ledger refuses conflicting length, digest, or owner and reproduces exact old-epoch outcomes. The collision-equivalence rule across all four domains is normative rather than mechanically held.",
+  },
+  {
+    id: "crdt-authenticated-identity",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No production custom-CRDT write path derives IdentityKeyV1 from current Convex auth. Static vectors cannot refuse unauthenticated writes, claimed keys, oversized identifiers, or incorrect principal equivalence at the hosted boundary.",
+  },
+  {
+    id: "crdt-component-boundary",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The native component is still a design. Nothing enumerates its eventual exported functions, proves wrapper-side authorization and identity derivation, or refuses client access to component ids and raw merge, page, node, hash, and layout internals.",
+  },
+  {
+    id: "convex-commit-ts-total-order-v1",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "This is a versioned external platform assumption. Convex documentation supports it, but the required real-deployment baton witness remains pending; local mocks and unexecuted fixtures cannot refuse equality, reversal, or per-transaction disagreement.",
+  },
+  {
+    id: "crdt-feed-order",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The hosted feed is not implemented and the commitTs witness is pending. No gate lane refuses creation-time ordering, duplicate rows per field/outer mutation, timestamp collisions, noncanonical index spellings, overlarge entries, or post-terminal visibility gaps.",
+  },
+  {
+    id: "crdt-feed-prefix",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Candidate vectors reproduce selected digest bytes, but the native hosted fixture remains quarantined and incomplete. No gate-lane component derives the full genesis/step/root state, bounded contiguous fold, receipt start, and catch-up refusal from stored rows.",
+  },
+  {
+    id: "crdt-normalized-root-split",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Consolidated TypeScript and Rust reference subjects in the separate convex-crdt package prove the split for symbolic normalized facts, but this registry cannot link checks outside packages/embedded. The native fixture remains quarantined until its other gates close, and production binary pages do not yet implement every normalized family.",
+  },
+  {
+    id: "crdt-full-fold-base-shape",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Consolidated TypeScript and Rust reference subjects in the separate convex-crdt package prove source-free continuation, restore ownership, mutable-owner exclusion, and equal-cut refusal, but this registry cannot link those external checks. The native fixture remains quarantined and no durable hosted adapter yet proves the exact binary structure.",
+  },
+  {
+    id: "crdt-full-fold-base-codec",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The retention and semantic hash domains are registered, but independent TypeScript and Rust vectors do not yet encode every root catalog, restore-origin, nullable-cut, and maximum-height boundary.",
+  },
+  {
+    id: "crdt-full-fold-base",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Consolidated TypeScript and Rust reference subjects in the separate convex-crdt package refuse the registered crash, retry, restore, settlement-scope, mutable-owner, and stale-epoch mutants, but this registry cannot link those external checks. The native fixture remains quarantined and production transactions remain unimplemented.",
+  },
+  {
+    id: "crdt-feed-base-selection",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The unmanifested storeCases fixture exercises the source-free selection algorithm, but it is not a gate lane and lacks a real Convex store. Nothing presently refuses extra scans, invalid bases, unresolved refs, wrong cuts, or unsafe packed-prefix removal in production.",
+  },
+  {
+    id: "crdt-normalized-capsule-codec",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The closed normalized record grammar is specified, but exact TS/Rust byte vectors, strict-decoder precedence, mark-affinity production bytes, owner-path amplification bounds, and a proven one-row capsule ceiling remain unimplemented.",
+  },
+  {
+    id: "crdt-no-hosted-source-bodies",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The design eliminates durable hosted source bodies, but no production component and crash-complete local acknowledgement adapter yet prove atomic normalization and last-copy retention across ambiguous failures.",
+  },
+  {
+    id: "crdt-durability-reference",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The manifest-listed independent TS/Rust state machines prove the language-neutral scheduling and acknowledgement contract, but this registry grants no production credit until local database and real Convex transaction fault tests pass.",
+  },
+  {
+    id: "crdt-receipt-claim",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Actual receipt cases have not been promoted to an acceptance gate. No hosted subject re-queries its own confirmed prefix and refuses every missing, extra, skipped, reordered, changed, and over-bound claimed entry without writes.",
+  },
+  {
+    id: "crdt-hosted-access-meter",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Instrumented candidate subjects derive some access traces, but no gate-lane native store proves the complete eleven-meter surface from actual Convex accesses or refuses all-history, replica, checkpoint, actor, page, and caller-metric shortcuts.",
+  },
+  {
+    id: "crdt-node-identity",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "TS and Rust candidate vectors pin NodeRef bytes and mutant commitments, but the fixture is unmanifested and no production store enforces non-unique complete-reference lookup, hint fallback, selected-row verification, unsigned widths, and no write-path dedup read.",
+  },
+  {
+    id: "crdt-page-codec-v1",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The quarantined native fixture pins independent TS/Rust codec-one bytes, bounded decoding, boundary matrices, and selector mutants, but every family payload, live Convex transaction measurements, and the production store remain incomplete.",
+  },
+  {
+    id: "crdt-native-projection",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The component-authoritative projection and transaction-local overlay are unimplemented. Existing Loro row-overlay behavior cannot prove bounded native reads, no implicit app-row write, mixed-write atomicity, explicit projections, or abort isolation.",
+  },
+  {
+    id: "crdt-outer-owner",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Static candidate derivations do not implement authenticated hosted ownership or settlement conflict classification. No gate lane refuses supplied owners and substitutes, distinguishes outer-attempt claims, and reproduces versus conflicts after a terminal row.",
+  },
+  {
+    id: "crdt-provisional-lineage",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The provisional alias codec is specified but no hosted insert/reoffer/removal lane exercises immutable mapping, rollback absence, frozen authoring inputs, restore survival, tombstones, retirement refusal, and non-reassignment as one behavior.",
+  },
+  {
+    id: "replay-settlement-acknowledgement",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The durable acknowledgement-intent protocol is not implemented. Current replay tests do not prove the atomic envelope transition, authenticated compare-delete outcomes, owner-sensitive absence, retained conflicts, or both crash-state alternatives.",
+  },
+  {
+    id: "replay-settlement-horizon",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Existing replay tests cover settlements before this new removal protocol, not behavior after irreversible removal. No gate lane proves fresh application execution, persistent member replay, unseen-member admission, or pre-handler fingerprint conflict together.",
+  },
+  {
+    id: "replay-member-phases",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The mixed custom-CRDT replay bundle is unimplemented. Nothing gate-proves reached/authorized/identity-admitted row creation, sibling settlement phases, exact existing outcomes, application rollback, and private-abort rollback across all named rows.",
+  },
+  {
+    id: "crdt-hosted-lineage",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No hosted ledger uses the final/provisional lineage sum. Candidate identity vectors cannot enforce immutable alias keys, insert-only first mapping, semantic-invalid coexistence, refusal absence, or transaction rollback on mapping collision.",
+  },
+  {
+    id: "crdt-hosted-actor-binding",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The hosted actor ledger is not implemented. No gate lane enforces the exact lineage/actor-to-identity relation or proves the absence of sessions, leases, and setters while leaving exclusive recovery and reservation solely local.",
+  },
+  {
+    id: "crdt-actor-copy-convergence",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No generated or adversarial history copies one actor under the same identity across independent writers and then proves convergence or terminal refusal. The current reference corpus does not refuse divergent acceptance for this case.",
+  },
+  {
+    id: "replay-private-abort",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The authenticated private abort channel is design-only. No gate lane drives catch-and-continue, poisoned scheduling, wrapper rethrow, nonce and fingerprint authentication, sanitization, and non-disclosure across arguments, logs, settlements, and causes.",
+  },
+  {
+    id: "crdt-remove-hosted-lineage",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Existing maintenance tests target the Loro-era component. No custom hosted removal subject proves first-page tombstoning, cached-settlement priority, allocation-free retries, bounded canonical deletion order, crash idempotence, and self-contained restore-source protection.",
+  },
+  {
+    id: "crdt-group-rejections",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Reference cases use the closed codes, but no production admission boundary decides when a row may be written. Missing dependencies, lineage mismatches, actor/group conflicts, application schedule errors, bounded causes, and outer-only claims are not gate-proved together.",
+  },
+  {
+    id: "crdt-native-component-quarantine",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Corpus bookkeeping permits the named unmanifested JSON, but does not prove its six blockers closed or prevent production credit from being claimed elsewhere. The candidate remains research-only and no checker governs promotion into the manifest.",
+  },
+  {
     id: "anchor-coverage",
     class: "unchecked",
     checks: [],

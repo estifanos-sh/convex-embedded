@@ -11,7 +11,7 @@ use storage::{
     SettledSchedule, SettledUpload, UploadRef,
 };
 
-use crate::{ConvexArgs, RemoteError, RemoteResult, codec};
+use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
 
 #[allow(clippy::too_many_lines)]
 pub fn mutation_args(
@@ -508,12 +508,7 @@ fn decode_revision_checkpoint(value: &serde_json::Value) -> RemoteResult<Revisio
                 let snapshot = json_object(value, "revision CRDT snapshot")?;
                 exact_json_fields(
                     snapshot,
-                    &[
-                        "field",
-                        "kind",
-                        "bytes",
-                        "hash",
-                    ],
+                    &["field", "kind", "bytes", "hash"],
                     &[],
                     "revision CRDT snapshot",
                 )?;
@@ -1229,7 +1224,7 @@ mod tests {
     use convex::Value;
     use storage::{BaseVersion, CrdtReadWitness, PushVerdict, RejectionCode};
 
-    use super::{RemoteError, decode_envelope, decode_push_response, mutation_args};
+    use super::{decode_envelope, decode_push_response, mutation_args, RemoteError};
 
     fn envelope_with_after_images(after_images: &serde_json::Value) -> String {
         serde_json::json!({

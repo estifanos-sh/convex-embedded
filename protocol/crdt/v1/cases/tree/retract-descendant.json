@@ -1,0 +1,98 @@
+{
+  "format": "convex-crdt-scenario/v1",
+  "law": "tree.stable-placement",
+  "name": "a concurrent descendant move escapes a retracted ancestor",
+  "epoch": "1",
+  "containers": [{ "id": "outline", "kind": "tree" }],
+  "groups": [
+    {
+      "id": "seed:1",
+      "actorId": "seed",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "treeInsert",
+          "id": "seed:1:0",
+          "containerId": "outline",
+          "nodeId": "seed:1:0",
+          "parentNodeId": null,
+          "afterPositionId": null,
+          "value": { "type": "string", "value": "A" }
+        },
+        {
+          "type": "treeInsert",
+          "id": "seed:1:1",
+          "containerId": "outline",
+          "nodeId": "seed:1:1",
+          "parentNodeId": "seed:1:0",
+          "afterPositionId": null,
+          "value": { "type": "string", "value": "B" }
+        },
+        {
+          "type": "treeInsert",
+          "id": "seed:1:2",
+          "containerId": "outline",
+          "nodeId": "seed:1:2",
+          "parentNodeId": "seed:1:1",
+          "afterPositionId": null,
+          "value": { "type": "string", "value": "C" }
+        }
+      ]
+    },
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        {
+          "type": "treeRetract",
+          "id": "alice:1:0",
+          "containerId": "outline",
+          "nodeId": "seed:1:1"
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        {
+          "type": "treeMove",
+          "id": "bob:1:0",
+          "containerId": "outline",
+          "nodeId": "seed:1:2",
+          "parentNodeId": null,
+          "afterPositionId": null
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["seed:1", "alice:1", "bob:1"],
+    ["bob:1", "alice:1", "seed:1"]
+  ],
+  "expected": {
+    "outline": {
+      "kind": "tree",
+      "roots": [
+        {
+          "id": "seed:1:2",
+          "value": { "type": "string", "value": "C" },
+          "children": []
+        },
+        {
+          "id": "seed:1:0",
+          "value": { "type": "string", "value": "A" },
+          "children": []
+        }
+      ]
+    }
+  }
+}

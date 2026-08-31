@@ -8,7 +8,7 @@ pub(crate) mod value;
 pub(crate) mod value_register;
 
 pub(crate) use outdated_encode_reordered::{
-    EncodedDeleteStartId, IterableEncodedDeleteStartId, decode_op, encode_op, get_op_prop,
+    decode_op, encode_op, get_op_prop, EncodedDeleteStartId, IterableEncodedDeleteStartId,
 };
 pub(crate) use value::OwnedValue;
 
@@ -17,12 +17,12 @@ use loro_common::{HasIdSpan, IdSpan};
 use num_traits::FromPrimitive;
 use std::io::Write;
 
-use self::outdated_encode_reordered::{ImportChangesResult, import_changes_to_oplog};
+use self::outdated_encode_reordered::{import_changes_to_oplog, ImportChangesResult};
 use crate::{
-    LoroError,
     change::Change,
     oplog::{ChangeStore, OpLog},
     version::VersionRange,
+    LoroError,
 };
 
 const MAGIC_BYTES: [u8; 4] = *b"loro";

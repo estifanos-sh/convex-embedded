@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::AtomicI64};
+use std::sync::{atomic::AtomicI64, Arc};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Configure {

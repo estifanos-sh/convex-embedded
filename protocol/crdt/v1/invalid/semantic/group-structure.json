@@ -1,0 +1,262 @@
+{
+  "format": "convex-crdt-semantic-batch-invalid/v1",
+  "cases": [
+    {
+      "name": "empty operation group",
+      "epoch": "1",
+      "containers": [{ "id": "value", "kind": "register" }],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "seed:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "base" }
+            }
+          ]
+        }
+      ],
+      "attempt": [
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": ["seed:1"],
+          "operations": []
+        }
+      ],
+      "corrected": [
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": ["seed:1"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "corrected empty" }
+            }
+          ]
+        }
+      ],
+      "expected": { "code": "emptyGroup" }
+    },
+    {
+      "name": "visibility and authored operations share one group",
+      "epoch": "1",
+      "containers": [{ "id": "value", "kind": "register" }],
+      "accepted": [
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "base" }
+            }
+          ]
+        }
+      ],
+      "attempt": [
+        {
+          "id": "alice:2",
+          "actorId": "alice",
+          "counter": "2",
+          "epoch": "1",
+          "dependencyGroupIds": ["alice:1"],
+          "operations": [
+            {
+              "type": "groupVisibilityAssign",
+              "id": "alice:2:0",
+              "groupId": "alice:1",
+              "visible": false
+            },
+            {
+              "type": "registerAssign",
+              "id": "alice:2:1",
+              "containerId": "value",
+              "value": { "type": "string", "value": "x" }
+            }
+          ]
+        }
+      ],
+      "corrected": [
+        {
+          "id": "alice:2",
+          "actorId": "alice",
+          "counter": "2",
+          "epoch": "1",
+          "dependencyGroupIds": ["alice:1"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:2:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "corrected mixed" }
+            }
+          ]
+        }
+      ],
+      "expected": { "code": "mixedVisibilityGroup" }
+    },
+    {
+      "name": "group depends on itself",
+      "epoch": "1",
+      "containers": [{ "id": "value", "kind": "register" }],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "seed:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "base" }
+            }
+          ]
+        }
+      ],
+      "attempt": [
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": ["alice:1"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "x" }
+            }
+          ]
+        }
+      ],
+      "corrected": [
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": ["seed:1"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "corrected self dependency" }
+            }
+          ]
+        }
+      ],
+      "expected": { "code": "selfDependency" }
+    },
+    {
+      "name": "dependency graph contains a cycle",
+      "epoch": "1",
+      "containers": [{ "id": "value", "kind": "register" }],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "seed:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "base" }
+            }
+          ]
+        }
+      ],
+      "attempt": [
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": ["bob:1"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "a" }
+            }
+          ]
+        },
+        {
+          "id": "bob:1",
+          "actorId": "bob",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": ["alice:1"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "bob:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "b" }
+            }
+          ]
+        }
+      ],
+      "corrected": [
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": ["seed:1"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "corrected cycle a" }
+            }
+          ]
+        },
+        {
+          "id": "bob:1",
+          "actorId": "bob",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": ["alice:1"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "bob:1:0",
+              "containerId": "value",
+              "value": { "type": "string", "value": "corrected cycle b" }
+            }
+          ]
+        }
+      ],
+      "expected": { "code": "dependencyCycle" }
+    }
+  ]
+}

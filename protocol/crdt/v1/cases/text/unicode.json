@@ -1,0 +1,47 @@
+{
+  "format": "convex-crdt-scenario/v1",
+  "law": "text.scalar-identity",
+  "name": "text identities count Unicode scalars rather than UTF-16 units",
+  "epoch": "1",
+  "containers": [{ "id": "body", "kind": "text" }],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "alice:1:0",
+          "containerId": "body",
+          "afterScalarId": null,
+          "text": "A😀é"
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "textRetract",
+          "id": "alice:2:0",
+          "containerId": "body",
+          "scalarIds": ["alice:1:0/1"]
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "alice:2"],
+    ["alice:2", "alice:1"]
+  ],
+  "expected": {
+    "body": { "kind": "text", "text": "Aé", "scalars": ["alice:1:0/0", "alice:1:0/2"], "marks": [] }
+  }
+}

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use convex::Value;
 use storage::{CrdtFieldKind, RowChange, RowChangeOp, RuntimeWireIdentity};
 
-use crate::{ConvexArgs, RemoteError, RemoteResult, codec};
+use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
 
 /// One authoritative app-row change returned by the retained pull query.
 #[derive(Debug, Clone, PartialEq)]
@@ -984,12 +984,10 @@ mod tests {
             "crdt": [],
         }))
         .unwrap();
-        assert!(
-            decode(value)
-                .unwrap_err()
-                .to_string()
-                .contains("members must be an array")
-        );
+        assert!(decode(value)
+            .unwrap_err()
+            .to_string()
+            .contains("members must be an array"));
     }
 
     #[test]

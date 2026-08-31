@@ -1,0 +1,188 @@
+{
+  "format": "convex-crdt-limits/v1",
+  "rejectionCode": "limitExceeded",
+  "limits": {
+    "rawGroupBytes": { "maximum": 262144, "unit": "bytes", "enforcedAt": "codec" },
+    "rawPushCrdtBytes": { "maximum": 1048576, "unit": "bytes", "enforcedAt": "codec" },
+    "groupsPerPush": { "maximum": 256, "unit": "groups", "enforcedAt": "decoded-batch" },
+    "operationsPerPush": {
+      "maximum": 1024,
+      "unit": "operations",
+      "enforcedAt": "decoded-batch"
+    },
+    "operationsPerGroup": {
+      "maximum": 256,
+      "unit": "operations",
+      "enforcedAt": "decoded-group"
+    },
+    "dependencyGroupIdsPerGroup": {
+      "maximum": 64,
+      "unit": "dependencyGroupIds",
+      "enforcedAt": "readable-test-decoder"
+    },
+    "containersTouchedPerGroup": {
+      "maximum": 64,
+      "unit": "containers",
+      "enforcedAt": "decoded-group"
+    },
+    "distinctFieldsPerPush": {
+      "maximum": 64,
+      "unit": "fields",
+      "enforcedAt": "decoded-batch"
+    },
+    "distinctContainersPerPush": {
+      "maximum": 64,
+      "unit": "containers",
+      "enforcedAt": "decoded-batch"
+    },
+    "actorUtf8Bytes": { "maximum": 64, "unit": "bytes", "enforcedAt": "decoded-group" },
+    "identifierUtf8Bytes": {
+      "maximum": 128,
+      "unit": "bytes",
+      "enforcedAt": "decoded-group"
+    },
+    "mapAndObjectKeyUtf8Bytes": {
+      "maximum": 1024,
+      "unit": "bytes",
+      "enforcedAt": "decoded-group"
+    },
+    "counter": {
+      "maximum": "18446744073709551615",
+      "unit": "unsigned-integer",
+      "enforcedAt": "decoded-group"
+    },
+    "epoch": {
+      "maximum": "18446744073709551615",
+      "unit": "unsigned-integer",
+      "enforcedAt": "decoded-group"
+    },
+    "causalHeight": {
+      "maximum": "18446744073709551615",
+      "unit": "unsigned-integer",
+      "enforcedAt": "engine-meter"
+    },
+    "orderMeasureComponent": {
+      "maximum": "18446744073709551615",
+      "unit": "unsigned-integer",
+      "enforcedAt": "order-topology"
+    },
+    "integerDecimalDigits": {
+      "maximum": 78,
+      "unit": "digits",
+      "enforcedAt": "decoded-group"
+    },
+    "integerMagnitudeBytes": {
+      "maximum": 32,
+      "unit": "bytes",
+      "enforcedAt": "decoded-group"
+    },
+    "valueNesting": { "maximum": 16, "unit": "levels", "enforcedAt": "decoded-group" },
+    "arrayItems": { "maximum": 8192, "unit": "items", "enforcedAt": "decoded-group" },
+    "objectEntries": { "maximum": 1024, "unit": "entries", "enforcedAt": "decoded-group" },
+    "canonicalValueNodesPerGroup": {
+      "maximum": 8193,
+      "unit": "nodes",
+      "enforcedAt": "decoded-group"
+    },
+    "canonicalValueNodesPerPush": {
+      "maximum": 32768,
+      "unit": "nodes",
+      "enforcedAt": "decoded-batch"
+    },
+    "decodedAuthoredContentBytesPerGroup": {
+      "maximum": 262144,
+      "unit": "bytes",
+      "enforcedAt": "decoded-group"
+    },
+    "decodedByteStringBytesPerLeaf": {
+      "maximum": 196608,
+      "unit": "bytes",
+      "enforcedAt": "decoded-group"
+    },
+    "encodedValueBytesPerValue": {
+      "maximum": 196608,
+      "unit": "bytes",
+      "enforcedAt": "codec"
+    },
+    "ownerPathBytesPerGroup": {
+      "maximum": 65536,
+      "unit": "bytes",
+      "enforcedAt": "normalized-encoder"
+    },
+    "dynamicContainerOwnerDepth": {
+      "maximum": 64,
+      "unit": "owner-links",
+      "enforcedAt": "engine-meter"
+    },
+    "normalizedCapsuleBytes": {
+      "maximum": 589824,
+      "unit": "bytes",
+      "enforcedAt": "normalized-encoder"
+    },
+    "textScalarsPerOperation": {
+      "maximum": 32768,
+      "unit": "unicode-scalars",
+      "enforcedAt": "decoded-group"
+    },
+    "textScalarsPerGroup": {
+      "maximum": 32768,
+      "unit": "unicode-scalars",
+      "enforcedAt": "decoded-group"
+    },
+    "textScalarsPerPush": {
+      "maximum": 131072,
+      "unit": "unicode-scalars",
+      "enforcedAt": "decoded-batch"
+    },
+    "referencedIdsPerOperation": {
+      "maximum": 4096,
+      "unit": "identifiers",
+      "enforcedAt": "decoded-group"
+    },
+    "referencedIdsPerGroup": {
+      "maximum": 8192,
+      "unit": "identifiers",
+      "enforcedAt": "decoded-group"
+    },
+    "referencedIdsPerPush": {
+      "maximum": 16384,
+      "unit": "identifiers",
+      "enforcedAt": "decoded-batch"
+    },
+    "mergeWorkUnitsPerPush": {
+      "maximum": 65536,
+      "unit": "work-units",
+      "enforcedAt": "engine-meter"
+    },
+    "treeCycleStepsPerDelivery": {
+      "maximum": 4096,
+      "unit": "placements",
+      "enforcedAt": "engine-meter"
+    }
+  },
+  "legacyOracleLimits": {
+    "status": "nonnormative-readable-oracle-only",
+    "limits": {
+      "plannedNormalizedRowsPerPush": {
+        "maximum": 4096,
+        "unit": "documents",
+        "enforcedAt": "engine-meter"
+      },
+      "plannedNormalizedWriteBytesPerPush": {
+        "maximum": 8388608,
+        "unit": "bytes",
+        "enforcedAt": "engine-meter"
+      },
+      "pendingGroupsPerField": {
+        "maximum": 4096,
+        "unit": "groups",
+        "enforcedAt": "engine-meter"
+      },
+      "dependencyActivationsPerDelivery": {
+        "maximum": 4096,
+        "unit": "groups",
+        "enforcedAt": "engine-meter"
+      }
+    }
+  }
+}

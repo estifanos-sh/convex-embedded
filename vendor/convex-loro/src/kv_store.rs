@@ -1,7 +1,7 @@
 use crate::sync::Mutex;
 use bytes::Bytes;
-pub use loro_kv_store::MemKvStore;
 pub use loro_kv_store::compress::CompressionType;
+pub use loro_kv_store::MemKvStore;
 use std::sync::Arc;
 use std::{collections::BTreeMap, ops::Bound};
 

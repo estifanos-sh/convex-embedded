@@ -45,7 +45,7 @@ pub trait RemoteStore {
     ) -> Result<Option<String>, StorageError>;
     fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError>;
     fn remote_doc_read(&self, table: &str, local_id: &str)
-    -> Result<Option<RowHead>, StorageError>;
+        -> Result<Option<RowHead>, StorageError>;
     fn remote_projection_read(
         &self,
         table: &str,
@@ -369,7 +369,8 @@ impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        self.as_ref().remote_projection_read(table, server_document_id)
+        self.as_ref()
+            .remote_projection_read(table, server_document_id)
     }
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         self.as_ref().remote_cursor_read(subscription)

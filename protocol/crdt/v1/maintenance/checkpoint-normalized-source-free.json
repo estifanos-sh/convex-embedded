@@ -1,0 +1,1322 @@
+{
+  "format": "convex-crdt-normalized-checkpoint-candidate/v3",
+  "lineage": "messages:row-1:body",
+  "name": "source-body oracle and normalized facts merge the same future suffixes",
+  "scenario": {
+    "format": "convex-crdt-scenario/v1",
+    "law": "research.normalized-checkpoint-information-boundary",
+    "name": "all primitive lower bounds survive source-body deletion",
+    "epoch": "1",
+    "containers": [{ "id": "page", "kind": "map" }],
+    "groups": [
+      {
+        "id": "setup:1",
+        "actorId": "setup",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "containerCreate",
+            "id": "setup:1:0",
+            "kind": "map",
+            "owner": { "operationId": "setup:1:1", "path": [] }
+          },
+          {
+            "type": "mapAssign",
+            "id": "setup:1:1",
+            "containerId": "page",
+            "key": "attrs",
+            "value": { "type": "container", "containerId": "setup:1:0", "kind": "map" }
+          },
+          {
+            "type": "containerCreate",
+            "id": "setup:1:2",
+            "kind": "text",
+            "owner": { "operationId": "setup:1:3", "path": [] }
+          },
+          {
+            "type": "mapAssign",
+            "id": "setup:1:3",
+            "containerId": "page",
+            "key": "body",
+            "value": { "type": "container", "containerId": "setup:1:2", "kind": "text" }
+          },
+          {
+            "type": "containerCreate",
+            "id": "setup:1:4",
+            "kind": "count",
+            "owner": { "operationId": "setup:1:5", "path": [] }
+          },
+          {
+            "type": "mapAssign",
+            "id": "setup:1:5",
+            "containerId": "page",
+            "key": "counter",
+            "value": { "type": "container", "containerId": "setup:1:4", "kind": "count" }
+          },
+          {
+            "type": "containerCreate",
+            "id": "setup:1:6",
+            "kind": "sequence",
+            "owner": { "operationId": "setup:1:7", "path": [] }
+          },
+          {
+            "type": "mapAssign",
+            "id": "setup:1:7",
+            "containerId": "page",
+            "key": "items",
+            "value": { "type": "container", "containerId": "setup:1:6", "kind": "sequence" }
+          },
+          {
+            "type": "containerCreate",
+            "id": "setup:1:8",
+            "kind": "register",
+            "owner": { "operationId": "setup:1:9", "path": [] }
+          },
+          {
+            "type": "mapAssign",
+            "id": "setup:1:9",
+            "containerId": "page",
+            "key": "main",
+            "value": { "type": "container", "containerId": "setup:1:8", "kind": "register" }
+          },
+          {
+            "type": "containerCreate",
+            "id": "setup:1:10",
+            "kind": "tree",
+            "owner": { "operationId": "setup:1:11", "path": [] }
+          },
+          {
+            "type": "mapAssign",
+            "id": "setup:1:11",
+            "containerId": "page",
+            "key": "outline",
+            "value": { "type": "container", "containerId": "setup:1:10", "kind": "tree" }
+          },
+          {
+            "type": "containerCreate",
+            "id": "setup:1:12",
+            "kind": "set",
+            "owner": { "operationId": "setup:1:13", "path": [] }
+          },
+          {
+            "type": "mapAssign",
+            "id": "setup:1:13",
+            "containerId": "page",
+            "key": "tags",
+            "value": { "type": "container", "containerId": "setup:1:12", "kind": "set" }
+          }
+        ]
+      },
+      {
+        "id": "seed:1",
+        "actorId": "seed",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["setup:1"],
+        "operations": [
+          {
+            "type": "registerAssign",
+            "id": "seed:1:0",
+            "containerId": "setup:1:8",
+            "value": { "type": "string", "value": "low" }
+          },
+          { "type": "countAdd", "id": "seed:1:1", "containerId": "setup:1:4", "delta": "5" },
+          {
+            "type": "setAdd",
+            "id": "seed:1:2",
+            "containerId": "setup:1:12",
+            "value": { "type": "string", "value": "red" }
+          },
+          {
+            "type": "mapAssign",
+            "id": "seed:1:3",
+            "containerId": "setup:1:0",
+            "key": "theme",
+            "value": { "type": "string", "value": "base" }
+          },
+          {
+            "type": "sequenceInsert",
+            "id": "seed:1:4",
+            "containerId": "setup:1:6",
+            "elementId": "seed:1:4",
+            "afterPositionId": null,
+            "value": { "type": "string", "value": "Q" }
+          },
+          {
+            "type": "sequenceInsert",
+            "id": "seed:1:5",
+            "containerId": "setup:1:6",
+            "elementId": "seed:1:5",
+            "afterPositionId": "seed:1:4",
+            "value": { "type": "string", "value": "E" }
+          },
+          {
+            "type": "textInsert",
+            "id": "seed:1:6",
+            "containerId": "setup:1:2",
+            "afterScalarId": null,
+            "text": "A😀B"
+          },
+          {
+            "type": "treeInsert",
+            "id": "seed:1:7",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:7",
+            "parentNodeId": null,
+            "afterPositionId": null,
+            "value": { "type": "string", "value": "A" }
+          },
+          {
+            "type": "treeInsert",
+            "id": "seed:1:8",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:8",
+            "parentNodeId": null,
+            "afterPositionId": "seed:1:7",
+            "value": { "type": "string", "value": "B" }
+          },
+          {
+            "type": "treeInsert",
+            "id": "seed:1:9",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:9",
+            "parentNodeId": null,
+            "afterPositionId": "seed:1:8",
+            "value": { "type": "string", "value": "C" }
+          },
+          {
+            "type": "treeInsert",
+            "id": "seed:1:10",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:10",
+            "parentNodeId": null,
+            "afterPositionId": "seed:1:9",
+            "value": { "type": "string", "value": "D" }
+          },
+          {
+            "type": "treeInsert",
+            "id": "seed:1:11",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:11",
+            "parentNodeId": null,
+            "afterPositionId": "seed:1:10",
+            "value": { "type": "string", "value": "E" }
+          },
+          {
+            "type": "treeInsert",
+            "id": "seed:1:12",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:12",
+            "parentNodeId": null,
+            "afterPositionId": "seed:1:11",
+            "value": { "type": "string", "value": "F" }
+          },
+          {
+            "type": "containerCreate",
+            "id": "seed:1:13",
+            "kind": "map",
+            "owner": { "operationId": "seed:1:14", "path": [] }
+          },
+          {
+            "type": "mapAssign",
+            "id": "seed:1:14",
+            "containerId": "page",
+            "key": "block",
+            "value": { "type": "container", "containerId": "seed:1:13", "kind": "map" }
+          },
+          {
+            "type": "mapAssign",
+            "id": "seed:1:15",
+            "containerId": "seed:1:13",
+            "key": "title",
+            "value": { "type": "string", "value": "Old" }
+          },
+          {
+            "type": "textInsert",
+            "id": "seed:1:16",
+            "containerId": "setup:1:2",
+            "afterScalarId": "seed:1:6/2",
+            "text": "SOURCE_BODY_SENTINEL_Ω😀"
+          },
+          {
+            "type": "textRetract",
+            "id": "seed:1:17",
+            "containerId": "setup:1:2",
+            "scalarIds": [
+              "seed:1:16/0",
+              "seed:1:16/1",
+              "seed:1:16/2",
+              "seed:1:16/3",
+              "seed:1:16/4",
+              "seed:1:16/5",
+              "seed:1:16/6",
+              "seed:1:16/7",
+              "seed:1:16/8",
+              "seed:1:16/9",
+              "seed:1:16/10",
+              "seed:1:16/11",
+              "seed:1:16/12",
+              "seed:1:16/13",
+              "seed:1:16/14",
+              "seed:1:16/15",
+              "seed:1:16/16",
+              "seed:1:16/17",
+              "seed:1:16/18",
+              "seed:1:16/19",
+              "seed:1:16/20",
+              "seed:1:16/21",
+              "seed:1:16/22"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "registerAssign",
+            "id": "alice:1:0",
+            "containerId": "setup:1:8",
+            "value": { "type": "string", "value": "high" }
+          },
+          { "type": "countAdd", "id": "alice:1:1", "containerId": "setup:1:4", "delta": "2" },
+          {
+            "type": "setAdd",
+            "id": "alice:1:2",
+            "containerId": "setup:1:12",
+            "value": { "type": "string", "value": "red" }
+          },
+          {
+            "type": "mapAssign",
+            "id": "alice:1:3",
+            "containerId": "setup:1:0",
+            "key": "theme",
+            "value": { "type": "string", "value": "new" }
+          },
+          {
+            "type": "sequenceMove",
+            "id": "alice:1:4",
+            "containerId": "setup:1:6",
+            "elementId": "seed:1:5",
+            "afterPositionId": null
+          },
+          {
+            "type": "textMarkAssign",
+            "id": "alice:1:5",
+            "containerId": "setup:1:2",
+            "scalarIds": ["seed:1:6/1"],
+            "key": "bold",
+            "value": { "type": "boolean", "value": true },
+            "affinity": { "start": "fixed", "end": "fixed" }
+          },
+          {
+            "type": "treeMove",
+            "id": "alice:1:6",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:7",
+            "parentNodeId": "seed:1:8",
+            "afterPositionId": null
+          },
+          {
+            "type": "treeMove",
+            "id": "alice:1:7",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:8",
+            "parentNodeId": "seed:1:9",
+            "afterPositionId": null
+          },
+          {
+            "type": "treeMove",
+            "id": "alice:1:8",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:10",
+            "parentNodeId": "seed:1:11",
+            "afterPositionId": null
+          },
+          {
+            "type": "containerCreate",
+            "id": "alice:1:9",
+            "kind": "map",
+            "owner": { "operationId": "alice:1:10", "path": [] }
+          },
+          {
+            "type": "mapAssign",
+            "id": "alice:1:10",
+            "containerId": "page",
+            "key": "block",
+            "value": { "type": "container", "containerId": "alice:1:9", "kind": "map" }
+          },
+          {
+            "type": "mapAssign",
+            "id": "alice:1:11",
+            "containerId": "alice:1:9",
+            "key": "title",
+            "value": { "type": "string", "value": "New" }
+          }
+        ]
+      },
+      {
+        "id": "peter:1",
+        "actorId": "peter",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          { "type": "countAdd", "id": "peter:1:0", "containerId": "setup:1:4", "delta": "10" },
+          {
+            "type": "setAdd",
+            "id": "peter:1:1",
+            "containerId": "setup:1:12",
+            "value": { "type": "string", "value": "blue" }
+          },
+          {
+            "type": "sequenceInsert",
+            "id": "peter:1:2",
+            "containerId": "setup:1:6",
+            "elementId": "peter:1:2",
+            "afterPositionId": "seed:1:4",
+            "value": { "type": "string", "value": "P" }
+          },
+          {
+            "type": "textMarkAssign",
+            "id": "peter:1:3",
+            "containerId": "setup:1:2",
+            "scalarIds": ["seed:1:6/2"],
+            "key": "underline",
+            "value": { "type": "boolean", "value": true },
+            "affinity": { "start": "fixed", "end": "fixed" }
+          }
+        ]
+      },
+      {
+        "id": "carol:1",
+        "actorId": "carol",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "setRetract",
+            "id": "carol:1:0",
+            "containerId": "setup:1:12",
+            "value": { "type": "string", "value": "red" }
+          },
+          { "type": "mapRetract", "id": "carol:1:1", "containerId": "setup:1:0", "key": "theme" },
+          {
+            "type": "sequenceInsert",
+            "id": "carol:1:2",
+            "containerId": "setup:1:6",
+            "elementId": "carol:1:2",
+            "afterPositionId": "seed:1:5",
+            "value": { "type": "string", "value": "X" }
+          },
+          {
+            "type": "textMarkAssign",
+            "id": "carol:1:3",
+            "containerId": "setup:1:2",
+            "scalarIds": ["seed:1:6/1"],
+            "key": "italic",
+            "value": { "type": "boolean", "value": true },
+            "affinity": { "start": "fixed", "end": "fixed" }
+          }
+        ]
+      },
+      {
+        "id": "bob:1",
+        "actorId": "bob",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "treeMove",
+            "id": "bob:1:0",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:9",
+            "parentNodeId": "seed:1:7",
+            "afterPositionId": null
+          },
+          {
+            "type": "treeMove",
+            "id": "bob:1:1",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:11",
+            "parentNodeId": "seed:1:10",
+            "afterPositionId": null
+          }
+        ]
+      },
+      {
+        "id": "remover:1",
+        "actorId": "remover",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["alice:1", "peter:1"],
+        "operations": [
+          {
+            "type": "sequenceRetract",
+            "id": "remover:1:0",
+            "containerId": "setup:1:6",
+            "elementId": "seed:1:4"
+          },
+          {
+            "type": "textRetract",
+            "id": "remover:1:1",
+            "containerId": "setup:1:2",
+            "scalarIds": ["seed:1:6/1"]
+          },
+          {
+            "type": "treeRetract",
+            "id": "remover:1:2",
+            "containerId": "setup:1:10",
+            "nodeId": "seed:1:12"
+          }
+        ]
+      },
+      {
+        "id": "after:1",
+        "actorId": "after",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["bob:1", "carol:1", "remover:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "after:1:0",
+            "containerId": "setup:1:6",
+            "elementId": "after:1:0",
+            "afterPositionId": "seed:1:4",
+            "value": { "type": "string", "value": "Y" }
+          },
+          {
+            "type": "textInsert",
+            "id": "after:1:1",
+            "containerId": "setup:1:2",
+            "afterScalarId": "seed:1:6/1",
+            "text": "Z"
+          },
+          {
+            "type": "treeInsert",
+            "id": "after:1:2",
+            "containerId": "setup:1:10",
+            "nodeId": "after:1:2",
+            "parentNodeId": null,
+            "afterPositionId": "seed:1:12",
+            "value": { "type": "string", "value": "G" }
+          }
+        ]
+      },
+      {
+        "id": "alice:2",
+        "actorId": "alice",
+        "counter": "2",
+        "epoch": "1",
+        "dependencyGroupIds": ["alice:1", "bob:1", "carol:1", "peter:1"],
+        "operations": [
+          {
+            "type": "groupVisibilityAssign",
+            "id": "alice:2:0",
+            "groupId": "alice:1",
+            "visible": false
+          }
+        ]
+      },
+      {
+        "id": "alice:3",
+        "actorId": "alice",
+        "counter": "3",
+        "epoch": "1",
+        "dependencyGroupIds": ["alice:2"],
+        "operations": [
+          {
+            "type": "groupVisibilityAssign",
+            "id": "alice:3:0",
+            "groupId": "alice:1",
+            "visible": true
+          }
+        ]
+      },
+      {
+        "id": "dana:1",
+        "actorId": "dana",
+        "counter": "1",
+        "epoch": "2",
+        "dependencyGroupIds": ["alice:1", "peter:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "dana:1:0",
+            "containerId": "setup:1:6",
+            "elementId": "dana:1:0",
+            "afterPositionId": "seed:1:5",
+            "value": { "type": "string", "value": "R" }
+          },
+          {
+            "type": "textMarkAssign",
+            "id": "dana:1:1",
+            "containerId": "setup:1:2",
+            "scalarIds": ["seed:1:6/1"],
+            "key": "restored",
+            "value": { "type": "boolean", "value": true },
+            "affinity": { "start": "fixed", "end": "fixed" }
+          },
+          {
+            "type": "treeInsert",
+            "id": "dana:1:2",
+            "containerId": "setup:1:10",
+            "nodeId": "dana:1:2",
+            "parentNodeId": null,
+            "afterPositionId": "seed:1:12",
+            "value": { "type": "string", "value": "H" }
+          },
+          {
+            "type": "mapAssign",
+            "id": "dana:1:3",
+            "containerId": "setup:1:0",
+            "key": "restored",
+            "value": { "type": "boolean", "value": true }
+          }
+        ]
+      },
+      {
+        "id": "erin:1",
+        "actorId": "erin",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["alice:1"],
+        "operations": [
+          { "type": "countAdd", "id": "erin:1:0", "containerId": "setup:1:4", "delta": "1" }
+        ]
+      }
+    ],
+    "deliveries": [],
+    "prefixes": [],
+    "expected": {}
+  },
+  "prefixDeliveries": [
+    ["setup:1", "seed:1", "alice:1", "peter:1"],
+    ["setup:1", "seed:1", "peter:1", "alice:1"]
+  ],
+  "roots": {
+    "replicas": [{ "replica": "device-a", "epoch": "1", "frontier": ["alice:1", "peter:1"] }],
+    "anchors": [
+      { "id": "anchor:sequence", "kind": "sequence", "token": "seed:1:5", "side": "after" },
+      { "id": "anchor:text", "kind": "text", "token": "seed:1:6/1", "side": "after" },
+      { "id": "anchor:tree", "kind": "tree", "token": "seed:1:12", "side": "after" }
+    ],
+    "revisions": [{ "id": "rev:prefix", "epoch": "1", "frontier": ["alice:1", "peter:1"] }],
+    "restoreOrigin": null
+  },
+  "suffixes": [
+    {
+      "name": "structural-forward",
+      "delivery": ["carol:1", "bob:1"],
+      "expected": {
+        "setup:1:0": {
+          "kind": "map",
+          "entries": [{ "key": "theme", "value": { "type": "string", "value": "new" } }]
+        },
+        "setup:1:2": {
+          "kind": "text",
+          "text": "A😀B",
+          "scalars": ["seed:1:6/0", "seed:1:6/1", "seed:1:6/2"],
+          "marks": [
+            { "item": "seed:1:6/1", "key": "bold", "value": { "type": "boolean", "value": true } },
+            {
+              "item": "seed:1:6/1",
+              "key": "italic",
+              "value": { "type": "boolean", "value": true }
+            },
+            {
+              "item": "seed:1:6/2",
+              "key": "underline",
+              "value": { "type": "boolean", "value": true }
+            }
+          ]
+        },
+        "setup:1:4": { "kind": "count", "value": "17" },
+        "setup:1:6": {
+          "kind": "sequence",
+          "elements": [
+            { "id": "seed:1:5", "value": { "type": "string", "value": "E" } },
+            { "id": "seed:1:4", "value": { "type": "string", "value": "Q" } },
+            { "id": "peter:1:2", "value": { "type": "string", "value": "P" } },
+            { "id": "carol:1:2", "value": { "type": "string", "value": "X" } }
+          ]
+        },
+        "setup:1:8": {
+          "kind": "register",
+          "assigned": true,
+          "value": { "type": "string", "value": "high" }
+        },
+        "setup:1:10": {
+          "kind": "tree",
+          "roots": [
+            {
+              "id": "seed:1:7",
+              "value": { "type": "string", "value": "A" },
+              "children": [
+                {
+                  "id": "seed:1:9",
+                  "value": { "type": "string", "value": "C" },
+                  "children": [
+                    {
+                      "id": "seed:1:8",
+                      "value": { "type": "string", "value": "B" },
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "seed:1:10",
+              "value": { "type": "string", "value": "D" },
+              "children": [
+                { "id": "seed:1:11", "value": { "type": "string", "value": "E" }, "children": [] }
+              ]
+            },
+            { "id": "seed:1:12", "value": { "type": "string", "value": "F" }, "children": [] }
+          ]
+        },
+        "page": {
+          "kind": "map",
+          "entries": [
+            {
+              "key": "attrs",
+              "value": { "type": "container", "containerId": "setup:1:0", "kind": "map" }
+            },
+            {
+              "key": "block",
+              "value": { "type": "container", "containerId": "alice:1:9", "kind": "map" }
+            },
+            {
+              "key": "body",
+              "value": { "type": "container", "containerId": "setup:1:2", "kind": "text" }
+            },
+            {
+              "key": "counter",
+              "value": { "type": "container", "containerId": "setup:1:4", "kind": "count" }
+            },
+            {
+              "key": "items",
+              "value": { "type": "container", "containerId": "setup:1:6", "kind": "sequence" }
+            },
+            {
+              "key": "main",
+              "value": { "type": "container", "containerId": "setup:1:8", "kind": "register" }
+            },
+            {
+              "key": "outline",
+              "value": { "type": "container", "containerId": "setup:1:10", "kind": "tree" }
+            },
+            {
+              "key": "tags",
+              "value": { "type": "container", "containerId": "setup:1:12", "kind": "set" }
+            }
+          ]
+        },
+        "setup:1:12": {
+          "kind": "set",
+          "values": [
+            { "type": "string", "value": "blue" },
+            { "type": "string", "value": "red" }
+          ]
+        },
+        "alice:1:9": {
+          "kind": "map",
+          "entries": [{ "key": "title", "value": { "type": "string", "value": "New" } }]
+        }
+      }
+    },
+    {
+      "name": "structural-reverse",
+      "delivery": ["bob:1", "carol:1"],
+      "expected": {
+        "setup:1:0": {
+          "kind": "map",
+          "entries": [{ "key": "theme", "value": { "type": "string", "value": "new" } }]
+        },
+        "setup:1:2": {
+          "kind": "text",
+          "text": "A😀B",
+          "scalars": ["seed:1:6/0", "seed:1:6/1", "seed:1:6/2"],
+          "marks": [
+            { "item": "seed:1:6/1", "key": "bold", "value": { "type": "boolean", "value": true } },
+            {
+              "item": "seed:1:6/1",
+              "key": "italic",
+              "value": { "type": "boolean", "value": true }
+            },
+            {
+              "item": "seed:1:6/2",
+              "key": "underline",
+              "value": { "type": "boolean", "value": true }
+            }
+          ]
+        },
+        "setup:1:4": { "kind": "count", "value": "17" },
+        "setup:1:6": {
+          "kind": "sequence",
+          "elements": [
+            { "id": "seed:1:5", "value": { "type": "string", "value": "E" } },
+            { "id": "seed:1:4", "value": { "type": "string", "value": "Q" } },
+            { "id": "peter:1:2", "value": { "type": "string", "value": "P" } },
+            { "id": "carol:1:2", "value": { "type": "string", "value": "X" } }
+          ]
+        },
+        "setup:1:8": {
+          "kind": "register",
+          "assigned": true,
+          "value": { "type": "string", "value": "high" }
+        },
+        "setup:1:10": {
+          "kind": "tree",
+          "roots": [
+            {
+              "id": "seed:1:7",
+              "value": { "type": "string", "value": "A" },
+              "children": [
+                {
+                  "id": "seed:1:9",
+                  "value": { "type": "string", "value": "C" },
+                  "children": [
+                    {
+                      "id": "seed:1:8",
+                      "value": { "type": "string", "value": "B" },
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "seed:1:10",
+              "value": { "type": "string", "value": "D" },
+              "children": [
+                { "id": "seed:1:11", "value": { "type": "string", "value": "E" }, "children": [] }
+              ]
+            },
+            { "id": "seed:1:12", "value": { "type": "string", "value": "F" }, "children": [] }
+          ]
+        },
+        "page": {
+          "kind": "map",
+          "entries": [
+            {
+              "key": "attrs",
+              "value": { "type": "container", "containerId": "setup:1:0", "kind": "map" }
+            },
+            {
+              "key": "block",
+              "value": { "type": "container", "containerId": "alice:1:9", "kind": "map" }
+            },
+            {
+              "key": "body",
+              "value": { "type": "container", "containerId": "setup:1:2", "kind": "text" }
+            },
+            {
+              "key": "counter",
+              "value": { "type": "container", "containerId": "setup:1:4", "kind": "count" }
+            },
+            {
+              "key": "items",
+              "value": { "type": "container", "containerId": "setup:1:6", "kind": "sequence" }
+            },
+            {
+              "key": "main",
+              "value": { "type": "container", "containerId": "setup:1:8", "kind": "register" }
+            },
+            {
+              "key": "outline",
+              "value": { "type": "container", "containerId": "setup:1:10", "kind": "tree" }
+            },
+            {
+              "key": "tags",
+              "value": { "type": "container", "containerId": "setup:1:12", "kind": "set" }
+            }
+          ]
+        },
+        "setup:1:12": {
+          "kind": "set",
+          "values": [
+            { "type": "string", "value": "blue" },
+            { "type": "string", "value": "red" }
+          ]
+        },
+        "alice:1:9": {
+          "kind": "map",
+          "entries": [{ "key": "title", "value": { "type": "string", "value": "New" } }]
+        }
+      }
+    },
+    {
+      "name": "retracted-topology-future-anchors",
+      "delivery": ["carol:1", "bob:1", "remover:1", "after:1"],
+      "expected": {
+        "setup:1:0": {
+          "kind": "map",
+          "entries": [{ "key": "theme", "value": { "type": "string", "value": "new" } }]
+        },
+        "setup:1:2": {
+          "kind": "text",
+          "text": "AZB",
+          "scalars": ["seed:1:6/0", "after:1:1/0", "seed:1:6/2"],
+          "marks": [
+            {
+              "item": "seed:1:6/2",
+              "key": "underline",
+              "value": { "type": "boolean", "value": true }
+            }
+          ]
+        },
+        "setup:1:4": { "kind": "count", "value": "17" },
+        "setup:1:6": {
+          "kind": "sequence",
+          "elements": [
+            { "id": "seed:1:5", "value": { "type": "string", "value": "E" } },
+            { "id": "after:1:0", "value": { "type": "string", "value": "Y" } },
+            { "id": "peter:1:2", "value": { "type": "string", "value": "P" } },
+            { "id": "carol:1:2", "value": { "type": "string", "value": "X" } }
+          ]
+        },
+        "setup:1:8": {
+          "kind": "register",
+          "assigned": true,
+          "value": { "type": "string", "value": "high" }
+        },
+        "setup:1:10": {
+          "kind": "tree",
+          "roots": [
+            {
+              "id": "seed:1:7",
+              "value": { "type": "string", "value": "A" },
+              "children": [
+                {
+                  "id": "seed:1:9",
+                  "value": { "type": "string", "value": "C" },
+                  "children": [
+                    {
+                      "id": "seed:1:8",
+                      "value": { "type": "string", "value": "B" },
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "seed:1:10",
+              "value": { "type": "string", "value": "D" },
+              "children": [
+                { "id": "seed:1:11", "value": { "type": "string", "value": "E" }, "children": [] }
+              ]
+            },
+            { "id": "after:1:2", "value": { "type": "string", "value": "G" }, "children": [] }
+          ]
+        },
+        "page": {
+          "kind": "map",
+          "entries": [
+            {
+              "key": "attrs",
+              "value": { "type": "container", "containerId": "setup:1:0", "kind": "map" }
+            },
+            {
+              "key": "block",
+              "value": { "type": "container", "containerId": "alice:1:9", "kind": "map" }
+            },
+            {
+              "key": "body",
+              "value": { "type": "container", "containerId": "setup:1:2", "kind": "text" }
+            },
+            {
+              "key": "counter",
+              "value": { "type": "container", "containerId": "setup:1:4", "kind": "count" }
+            },
+            {
+              "key": "items",
+              "value": { "type": "container", "containerId": "setup:1:6", "kind": "sequence" }
+            },
+            {
+              "key": "main",
+              "value": { "type": "container", "containerId": "setup:1:8", "kind": "register" }
+            },
+            {
+              "key": "outline",
+              "value": { "type": "container", "containerId": "setup:1:10", "kind": "tree" }
+            },
+            {
+              "key": "tags",
+              "value": { "type": "container", "containerId": "setup:1:12", "kind": "set" }
+            }
+          ]
+        },
+        "setup:1:12": {
+          "kind": "set",
+          "values": [
+            { "type": "string", "value": "blue" },
+            { "type": "string", "value": "red" }
+          ]
+        },
+        "alice:1:9": {
+          "kind": "map",
+          "entries": [{ "key": "title", "value": { "type": "string", "value": "New" } }]
+        }
+      }
+    },
+    {
+      "name": "selective-visibility-hidden",
+      "delivery": ["carol:1", "bob:1", "alice:2"],
+      "expected": {
+        "setup:1:0": { "kind": "map", "entries": [] },
+        "setup:1:2": {
+          "kind": "text",
+          "text": "A😀B",
+          "scalars": ["seed:1:6/0", "seed:1:6/1", "seed:1:6/2"],
+          "marks": [
+            {
+              "item": "seed:1:6/1",
+              "key": "italic",
+              "value": { "type": "boolean", "value": true }
+            },
+            {
+              "item": "seed:1:6/2",
+              "key": "underline",
+              "value": { "type": "boolean", "value": true }
+            }
+          ]
+        },
+        "setup:1:4": { "kind": "count", "value": "15" },
+        "setup:1:6": {
+          "kind": "sequence",
+          "elements": [
+            { "id": "seed:1:4", "value": { "type": "string", "value": "Q" } },
+            { "id": "peter:1:2", "value": { "type": "string", "value": "P" } },
+            { "id": "seed:1:5", "value": { "type": "string", "value": "E" } },
+            { "id": "carol:1:2", "value": { "type": "string", "value": "X" } }
+          ]
+        },
+        "setup:1:8": {
+          "kind": "register",
+          "assigned": true,
+          "value": { "type": "string", "value": "low" }
+        },
+        "setup:1:10": {
+          "kind": "tree",
+          "roots": [
+            {
+              "id": "seed:1:7",
+              "value": { "type": "string", "value": "A" },
+              "children": [
+                { "id": "seed:1:9", "value": { "type": "string", "value": "C" }, "children": [] }
+              ]
+            },
+            { "id": "seed:1:8", "value": { "type": "string", "value": "B" }, "children": [] },
+            {
+              "id": "seed:1:10",
+              "value": { "type": "string", "value": "D" },
+              "children": [
+                { "id": "seed:1:11", "value": { "type": "string", "value": "E" }, "children": [] }
+              ]
+            },
+            { "id": "seed:1:12", "value": { "type": "string", "value": "F" }, "children": [] }
+          ]
+        },
+        "page": {
+          "kind": "map",
+          "entries": [
+            {
+              "key": "attrs",
+              "value": { "type": "container", "containerId": "setup:1:0", "kind": "map" }
+            },
+            {
+              "key": "block",
+              "value": { "type": "container", "containerId": "seed:1:13", "kind": "map" }
+            },
+            {
+              "key": "body",
+              "value": { "type": "container", "containerId": "setup:1:2", "kind": "text" }
+            },
+            {
+              "key": "counter",
+              "value": { "type": "container", "containerId": "setup:1:4", "kind": "count" }
+            },
+            {
+              "key": "items",
+              "value": { "type": "container", "containerId": "setup:1:6", "kind": "sequence" }
+            },
+            {
+              "key": "main",
+              "value": { "type": "container", "containerId": "setup:1:8", "kind": "register" }
+            },
+            {
+              "key": "outline",
+              "value": { "type": "container", "containerId": "setup:1:10", "kind": "tree" }
+            },
+            {
+              "key": "tags",
+              "value": { "type": "container", "containerId": "setup:1:12", "kind": "set" }
+            }
+          ]
+        },
+        "setup:1:12": { "kind": "set", "values": [{ "type": "string", "value": "blue" }] },
+        "seed:1:13": {
+          "kind": "map",
+          "entries": [{ "key": "title", "value": { "type": "string", "value": "Old" } }]
+        }
+      }
+    },
+    {
+      "name": "selective-visibility-restored",
+      "delivery": ["carol:1", "bob:1", "alice:2", "alice:3"],
+      "expected": {
+        "setup:1:0": {
+          "kind": "map",
+          "entries": [{ "key": "theme", "value": { "type": "string", "value": "new" } }]
+        },
+        "setup:1:2": {
+          "kind": "text",
+          "text": "A😀B",
+          "scalars": ["seed:1:6/0", "seed:1:6/1", "seed:1:6/2"],
+          "marks": [
+            { "item": "seed:1:6/1", "key": "bold", "value": { "type": "boolean", "value": true } },
+            {
+              "item": "seed:1:6/1",
+              "key": "italic",
+              "value": { "type": "boolean", "value": true }
+            },
+            {
+              "item": "seed:1:6/2",
+              "key": "underline",
+              "value": { "type": "boolean", "value": true }
+            }
+          ]
+        },
+        "setup:1:4": { "kind": "count", "value": "17" },
+        "setup:1:6": {
+          "kind": "sequence",
+          "elements": [
+            { "id": "seed:1:5", "value": { "type": "string", "value": "E" } },
+            { "id": "seed:1:4", "value": { "type": "string", "value": "Q" } },
+            { "id": "peter:1:2", "value": { "type": "string", "value": "P" } },
+            { "id": "carol:1:2", "value": { "type": "string", "value": "X" } }
+          ]
+        },
+        "setup:1:8": {
+          "kind": "register",
+          "assigned": true,
+          "value": { "type": "string", "value": "high" }
+        },
+        "setup:1:10": {
+          "kind": "tree",
+          "roots": [
+            {
+              "id": "seed:1:7",
+              "value": { "type": "string", "value": "A" },
+              "children": [
+                {
+                  "id": "seed:1:9",
+                  "value": { "type": "string", "value": "C" },
+                  "children": [
+                    {
+                      "id": "seed:1:8",
+                      "value": { "type": "string", "value": "B" },
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "seed:1:10",
+              "value": { "type": "string", "value": "D" },
+              "children": [
+                { "id": "seed:1:11", "value": { "type": "string", "value": "E" }, "children": [] }
+              ]
+            },
+            { "id": "seed:1:12", "value": { "type": "string", "value": "F" }, "children": [] }
+          ]
+        },
+        "page": {
+          "kind": "map",
+          "entries": [
+            {
+              "key": "attrs",
+              "value": { "type": "container", "containerId": "setup:1:0", "kind": "map" }
+            },
+            {
+              "key": "block",
+              "value": { "type": "container", "containerId": "alice:1:9", "kind": "map" }
+            },
+            {
+              "key": "body",
+              "value": { "type": "container", "containerId": "setup:1:2", "kind": "text" }
+            },
+            {
+              "key": "counter",
+              "value": { "type": "container", "containerId": "setup:1:4", "kind": "count" }
+            },
+            {
+              "key": "items",
+              "value": { "type": "container", "containerId": "setup:1:6", "kind": "sequence" }
+            },
+            {
+              "key": "main",
+              "value": { "type": "container", "containerId": "setup:1:8", "kind": "register" }
+            },
+            {
+              "key": "outline",
+              "value": { "type": "container", "containerId": "setup:1:10", "kind": "tree" }
+            },
+            {
+              "key": "tags",
+              "value": { "type": "container", "containerId": "setup:1:12", "kind": "set" }
+            }
+          ]
+        },
+        "setup:1:12": {
+          "kind": "set",
+          "values": [
+            { "type": "string", "value": "blue" },
+            { "type": "string", "value": "red" }
+          ]
+        },
+        "alice:1:9": {
+          "kind": "map",
+          "entries": [{ "key": "title", "value": { "type": "string", "value": "New" } }]
+        }
+      }
+    }
+  ],
+  "restoreFlow": {
+    "beforeRestore": ["carol:1", "bob:1", "remover:1", "after:1"],
+    "revision": "rev:prefix",
+    "nextEpoch": "2",
+    "afterRestore": ["dana:1"],
+    "stale": "erin:1",
+    "expected": {
+      "alice:1:9": {
+        "kind": "map",
+        "entries": [{ "key": "title", "value": { "type": "string", "value": "New" } }]
+      },
+      "setup:1:0": {
+        "kind": "map",
+        "entries": [
+          { "key": "restored", "value": { "type": "boolean", "value": true } },
+          { "key": "theme", "value": { "type": "string", "value": "new" } }
+        ]
+      },
+      "setup:1:2": {
+        "kind": "text",
+        "text": "A😀B",
+        "scalars": ["seed:1:6/0", "seed:1:6/1", "seed:1:6/2"],
+        "marks": [
+          { "item": "seed:1:6/1", "key": "bold", "value": { "type": "boolean", "value": true } },
+          {
+            "item": "seed:1:6/1",
+            "key": "restored",
+            "value": { "type": "boolean", "value": true }
+          },
+          {
+            "item": "seed:1:6/2",
+            "key": "underline",
+            "value": { "type": "boolean", "value": true }
+          }
+        ]
+      },
+      "setup:1:4": { "kind": "count", "value": "17" },
+      "setup:1:6": {
+        "kind": "sequence",
+        "elements": [
+          { "id": "seed:1:5", "value": { "type": "string", "value": "E" } },
+          { "id": "seed:1:4", "value": { "type": "string", "value": "Q" } },
+          { "id": "peter:1:2", "value": { "type": "string", "value": "P" } },
+          { "id": "dana:1:0", "value": { "type": "string", "value": "R" } }
+        ]
+      },
+      "setup:1:8": {
+        "kind": "register",
+        "assigned": true,
+        "value": { "type": "string", "value": "high" }
+      },
+      "setup:1:10": {
+        "kind": "tree",
+        "roots": [
+          {
+            "id": "seed:1:9",
+            "value": { "type": "string", "value": "C" },
+            "children": [
+              {
+                "id": "seed:1:8",
+                "value": { "type": "string", "value": "B" },
+                "children": [
+                  { "id": "seed:1:7", "value": { "type": "string", "value": "A" }, "children": [] }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "seed:1:11",
+            "value": { "type": "string", "value": "E" },
+            "children": [
+              { "id": "seed:1:10", "value": { "type": "string", "value": "D" }, "children": [] }
+            ]
+          },
+          { "id": "seed:1:12", "value": { "type": "string", "value": "F" }, "children": [] },
+          { "id": "dana:1:2", "value": { "type": "string", "value": "H" }, "children": [] }
+        ]
+      },
+      "page": {
+        "kind": "map",
+        "entries": [
+          {
+            "key": "attrs",
+            "value": { "type": "container", "containerId": "setup:1:0", "kind": "map" }
+          },
+          {
+            "key": "block",
+            "value": { "type": "container", "containerId": "alice:1:9", "kind": "map" }
+          },
+          {
+            "key": "body",
+            "value": { "type": "container", "containerId": "setup:1:2", "kind": "text" }
+          },
+          {
+            "key": "counter",
+            "value": { "type": "container", "containerId": "setup:1:4", "kind": "count" }
+          },
+          {
+            "key": "items",
+            "value": { "type": "container", "containerId": "setup:1:6", "kind": "sequence" }
+          },
+          {
+            "key": "main",
+            "value": { "type": "container", "containerId": "setup:1:8", "kind": "register" }
+          },
+          {
+            "key": "outline",
+            "value": { "type": "container", "containerId": "setup:1:10", "kind": "tree" }
+          },
+          {
+            "key": "tags",
+            "value": { "type": "container", "containerId": "setup:1:12", "kind": "set" }
+          }
+        ]
+      },
+      "setup:1:12": {
+        "kind": "set",
+        "values": [
+          { "type": "string", "value": "blue" },
+          { "type": "string", "value": "red" }
+        ]
+      }
+    }
+  }
+}
