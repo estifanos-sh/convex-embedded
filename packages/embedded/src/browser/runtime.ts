@@ -1308,7 +1308,7 @@ export function startWorkerRemoteLoop(
         pushPending = undefined;
         const disarmPush = state.recovery?.arm("push");
         try {
-          const result = await push("", "", { firstCommitSeq: 0, updatedCommitSeq: 0 });
+          const result = await push();
           attemptedPush = undefined;
           if (!isCurrent()) return undefined;
           // A blocked foreground replay still owns durable work. Keep its backlog token, but do

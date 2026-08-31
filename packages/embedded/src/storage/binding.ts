@@ -615,12 +615,7 @@ export interface StoreBinding {
   remoteClose?(): Promise<void>;
   remotePull?(localProgress: boolean): Promise<RemoteTick>;
   remoteIdentity?(): Promise<string>;
-  remoteDocPush?(
-    table: string,
-    id: string,
-    firstCommitSeq: number,
-    updatedCommitSeq: number,
-  ): Promise<BindingRemoteDocPush>;
+  remoteDocPush?(): Promise<BindingRemoteDocPush>;
   remoteScopeWrite?(scopeJson: string): Promise<void>;
   clear(): Promise<void>;
   close(): Promise<void> | void;
@@ -822,13 +817,8 @@ export class StoreAdapter implements StorageBackend {
               : undefined,
             doc: inner.remoteDocPush
               ? {
-                  push: async (table, id, token) => {
-                    const pushed = await inner.remoteDocPush!(
-                      table,
-                      id,
-                      token.firstCommitSeq,
-                      token.updatedCommitSeq,
-                    );
+                  push: async () => {
+                    const pushed = await inner.remoteDocPush!();
                     this.readCache.invalidateTables(remoteTickTables(pushed.tick));
                     return pushed;
                   },

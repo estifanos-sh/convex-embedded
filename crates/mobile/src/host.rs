@@ -156,14 +156,8 @@ impl StoreHost {
         self.with_remote(|remote| remote.identity())
     }
 
-    pub(crate) fn remote_doc_push(
-        &self,
-        table: &str,
-        id: &str,
-        first_commit_seq: i64,
-        updated_commit_seq: i64,
-    ) -> BridgeResult<serde_json::Value> {
-        self.with_remote(|remote| remote.doc_push(table, id, first_commit_seq, updated_commit_seq))
+    pub(crate) fn remote_doc_push(&self) -> BridgeResult<serde_json::Value> {
+        self.with_remote(|remote| remote.doc_push())
     }
 
     pub(crate) fn remote_scope_write(&self, scope: &str) -> BridgeResult<()> {

@@ -1757,26 +1757,13 @@ impl Store {
     }
 
     #[napi]
-    pub async fn remote_doc_push(
-        &self,
-        table: String,
-        local_document_id: String,
-        first_commit_seq: i64,
-        updated_commit_seq: i64,
-    ) -> napi::Result<JsRemoteDocPush> {
+    pub async fn remote_doc_push(&self) -> napi::Result<JsRemoteDocPush> {
         let remote = lock(&self.inner)
             .as_ref()
             .and_then(|inner| inner.remote.clone())
             .ok_or_else(|| napi::Error::from_reason("remote client is not started"))?;
         remote
-            .doc_push(
-                &table,
-                &local_document_id,
-                storage::DirtyHeadToken {
-                    first_commit_seq,
-                    updated_commit_seq,
-                },
-            )
+            .doc_push()
             .await
             .map(|pushed| js_remote_doc_push(pushed, 0, 0))
             .map_err(map_remote_err)
@@ -2621,30 +2608,12 @@ impl Store {
     }
 
     #[napi]
-    pub fn remote_doc_push(
-        &self,
-        env: Env,
-        table: String,
-        local_document_id: String,
-        first_commit_seq: i64,
-        updated_commit_seq: i64,
-    ) -> napi::Result<JsObject> {
+    pub fn remote_doc_push(&self, env: Env) -> napi::Result<JsObject> {
         let remote = self.wasm_remote()?;
         env.execute_tokio_future(
             async move {
                 run_wasm_remote_foreground(&remote, move |driver| {
-                    Box::pin(async move {
-                        driver
-                            .doc_push(
-                                &table,
-                                &local_document_id,
-                                storage::DirtyHeadToken {
-                                    first_commit_seq,
-                                    updated_commit_seq,
-                                },
-                            )
-                            .await
-                    })
+                    Box::pin(async move { driver.doc_push().await })
                 })
                 .await
                 .map(|(pushed, actor_queue_ms, actor_queue_depth)| {

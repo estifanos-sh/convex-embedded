@@ -13,8 +13,8 @@ use convex::{
 use convex_sync_types::SessionId;
 use sha2::{Digest, Sha256};
 use storage::{
-    AuthoritativeRow, CURRENT_WIRE_CONTRACT_ID, DirtyHeadToken, IdMappingContent, PendingUpload,
-    PushEnvelope, PushOutcome, PushResponse, UploadLeaseWrite,
+    AuthoritativeRow, CURRENT_WIRE_CONTRACT_ID, IdMappingContent, PendingUpload, PushEnvelope,
+    PushOutcome, PushResponse, UploadLeaseWrite,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::mpsc;
@@ -112,9 +112,6 @@ pub(crate) enum RemoteCommand {
         response: oneshot::Sender<RemoteResult<RemoteTick>>,
     },
     DocPush {
-        table: String,
-        local_document_id: String,
-        token: DirtyHeadToken,
         response: oneshot::Sender<RemoteResult<RemoteDocPush>>,
     },
     ScopeWrite {
@@ -1056,13 +1053,8 @@ where
                 };
                 response.send(result).ok();
             }
-            RemoteCommand::DocPush {
-                table,
-                local_document_id,
-                token,
-                response,
-            } => {
-                let result = self.doc_push(&table, &local_document_id, token).await;
+            RemoteCommand::DocPush { response } => {
+                let result = self.doc_push().await;
                 response.send(result).ok();
             }
             RemoteCommand::ScopeWrite { scope, response } => {
@@ -1932,12 +1924,7 @@ where
     }
 
     /// Submit the dependency-ready durable replay prefix to Convex's ordered mutation queue.
-    pub async fn doc_push(
-        &mut self,
-        _table: &str,
-        _local_document_id: &str,
-        _token: DirtyHeadToken,
-    ) -> RemoteResult<RemoteDocPush> {
+    pub async fn doc_push(&mut self) -> RemoteResult<RemoteDocPush> {
         let mut tick = RemoteTick::default();
         // A browser pull may yield to this foreground request immediately after consuming the
         // rebase settlement, before it queues the changed subscription result. Reconcile that
@@ -5543,17 +5530,7 @@ mod tests {
             SystemRemoteClock::default(),
         );
         driver.connected = true;
-        let pushed = driver
-            .doc_push(
-                "documents",
-                "documents|row",
-                storage::DirtyHeadToken {
-                    first_commit_seq: 1,
-                    updated_commit_seq: 1,
-                },
-            )
-            .await
-            .unwrap();
+        let pushed = driver.doc_push().await.unwrap();
         assert_eq!(
             pushed.tick.pending,
             Some(RemotePending {
@@ -5594,17 +5571,7 @@ mod tests {
         );
         driver.connected = true;
 
-        let pushed = driver
-            .doc_push(
-                "documents",
-                "documents|row",
-                storage::DirtyHeadToken {
-                    first_commit_seq: 1,
-                    updated_commit_seq: 2,
-                },
-            )
-            .await
-            .unwrap();
+        let pushed = driver.doc_push().await.unwrap();
 
         assert_eq!(pushed.tick.push_attempted, 2);
         assert_eq!(
@@ -5683,17 +5650,7 @@ mod tests {
             .unwrap();
         driver.drive_remote_write(WriteAdmission::Next).await.unwrap();
 
-        let initial = driver
-            .doc_push(
-                "documents",
-                "documents|row",
-                storage::DirtyHeadToken {
-                    first_commit_seq: 1,
-                    updated_commit_seq: 1,
-                },
-            )
-            .await
-            .unwrap();
+        let initial = driver.doc_push().await.unwrap();
         assert_eq!(initial.tick.push_attempted, 1);
 
         let second = Value::try_from(serde_json::json!({
@@ -5793,17 +5750,7 @@ mod tests {
             "the actor yield happens after ingress but before the changed result is queued"
         );
 
-        let pushed = driver
-            .doc_push(
-                "documents",
-                "documents|row",
-                storage::DirtyHeadToken {
-                    first_commit_seq: 1,
-                    updated_commit_seq: 1,
-                },
-            )
-            .await
-            .unwrap();
+        let pushed = driver.doc_push().await.unwrap();
 
         assert_eq!(pushed.tick.push_attempted, 1);
         assert!(!driver.replay_lane.is_waiting_for_remote_write());
@@ -6302,17 +6249,7 @@ mod tests {
             "hosted state stopped moving, so no page write is or can be queued"
         );
 
-        let pushed = driver
-            .doc_push(
-                "documents",
-                "documents|row",
-                storage::DirtyHeadToken {
-                    first_commit_seq: 1,
-                    updated_commit_seq: 1,
-                },
-            )
-            .await
-            .unwrap();
+        let pushed = driver.doc_push().await.unwrap();
 
         assert!(
             !driver.replay_lane.is_waiting_for_remote_write(),
@@ -6666,12 +6603,6 @@ mod tests {
         let (doc_response, doc_completed) = oneshot::channel();
         commands
             .send(RemoteCommand::DocPush {
-                table: "documents".to_owned(),
-                local_document_id: "documents|row".to_owned(),
-                token: storage::DirtyHeadToken {
-                    first_commit_seq: 1,
-                    updated_commit_seq: 1,
-                },
                 response: doc_response,
             })
             .await

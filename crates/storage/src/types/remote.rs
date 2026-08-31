@@ -184,9 +184,3 @@ pub enum RemoteSettlementOutcome {
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirtyHeadToken {
-    pub first_commit_seq: i64,
-    pub updated_commit_seq: i64,
-}

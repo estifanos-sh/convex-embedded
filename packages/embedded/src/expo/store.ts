@@ -189,12 +189,8 @@ export class ExpoStoreBinding implements StoreBinding {
     this.invokeRemote("remotePull", []);
   remoteIdentity: NonNullable<StoreBinding["remoteIdentity"]> = () =>
     this.invokeRemote("remoteIdentity", []);
-  remoteDocPush: NonNullable<StoreBinding["remoteDocPush"]> = (
-    table,
-    id,
-    firstCommitSeq,
-    updatedCommitSeq,
-  ) => this.invokeRemote("remoteDocPush", [table, id, firstCommitSeq, updatedCommitSeq]);
+  remoteDocPush: NonNullable<StoreBinding["remoteDocPush"]> = () =>
+    this.invokeRemote("remoteDocPush", []);
   remoteScopeWrite: NonNullable<StoreBinding["remoteScopeWrite"]> = (scopeJson) =>
     this.invokeRemote("remoteScopeWrite", [scopeJson]);
   clear: StoreBinding["clear"] = () => this.invoke("clear", []);
