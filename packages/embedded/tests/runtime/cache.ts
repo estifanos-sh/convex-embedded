@@ -905,7 +905,8 @@ describe("retained-result cache read path", () => {
 
   test("law:id-seam-reads — a row-shaped inline id with no local twin leaves the local compute to answer", async () => {
     // The boundary the two predicates now share: `_id` beside a numeric `_creationTime` is the
-    // subtree `matchResult` itself weighed as a row, so its id must resolve.
+    // subtree `matchResult` itself weighed as a row, so its id must resolve. `cache:agg` declares no
+    // `returns`, so nothing names the table: the report says so instead of spelling one.
     const store = new CacheStore();
     const events: EmbeddedEvent[] = [];
     const r = runner(store, events);
@@ -931,7 +932,7 @@ describe("retained-result cache read path", () => {
           (e) =>
             e.type === "remote" &&
             e.error ===
-              `EMBEDDED_DESYNC: retained result references unmapped id unknown/${gone} at /row/_id: storage invariant`,
+              `EMBEDDED_DESYNC: retained result references an unmapped id no table names, ${gone} at /row/_id: storage invariant`,
         ),
       "expected a desync report",
     );

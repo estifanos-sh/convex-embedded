@@ -203,12 +203,26 @@ describe("retained-result reconstruction", () => {
     expect(localId("5")).toBeLocalId("messages");
   });
 
-  test("a projected id with no local twin is a storage-invariant fault", async () => {
+  test("law:desync-disposition — a declared projected id with no local twin names its table", async () => {
+    const store = reader(new Map(), new Map(), []);
+    await expect(
+      reconstruct(entry([{ _id: hosted6, _creationTime: 1, title: "server" }]), store, {
+        tables: ["messages"],
+        returns: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
+      }),
+    ).rejects.toThrow(
+      `retained result references unmapped id messages/${hosted6} at /0/_id: storage invariant`,
+    );
+  });
+
+  // The row predicate declares the position without naming a table, and nothing else can: the
+  // lookup already scanned every replicated table's id map, and page membership is not on the entry.
+  test("a projected id under no `returns` is a storage-invariant fault that names no table", async () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
       reconstruct(entry([{ _id: hosted6, _creationTime: 1, title: "server" }]), store, scope),
     ).rejects.toThrow(
-      `retained result references unmapped id unknown/${hosted6} at /0/_id: storage invariant`,
+      `retained result references an unmapped id no table names, ${hosted6} at /0/_id: storage invariant`,
     );
   });
 

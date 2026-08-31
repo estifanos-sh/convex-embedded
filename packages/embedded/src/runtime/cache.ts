@@ -119,12 +119,18 @@ export class UnattributableIdError extends Error {}
  * Resolves every hosted id the row splice left in the value, in two dispositions.
  *
  * @remarks
- * A position is *declared* to be a document id by three things, and each one names the table a twin
- * is looked up in: the `returns` validator's `v.id` positions, a `docField` capability's own `table`
- * beside its `rowId`, and `matchResult`'s row predicate — a string `_id` beside a numeric
- * `_creationTime`, the exact subtree the server itself weighed as a row. A declared id with no local
- * twin raises rather than reaching the application as wire currency: the server said it was a
- * document, so a pull shipped the row and its absence is a storage-invariant fault.
+ * A position is *declared* to be a document id by three things: the `returns` validator's `v.id`
+ * positions, a `docField` capability's own `table` beside its `rowId`, and `matchResult`'s row
+ * predicate — a string `_id` beside a numeric `_creationTime`, the exact subtree the server itself
+ * weighed as a row. A declared id with no local twin raises rather than reaching the application as
+ * wire currency: the server said it was a document, so a pull shipped the row and its absence is a
+ * storage-invariant fault.
+ *
+ * Only the first two name the table that twin is looked up in. The row predicate reads the shape of
+ * a subtree, not a schema, so `law:desync-disposition`'s table is unavailable for the positions it
+ * alone declares — the whole lookup already scanned every replicated table's id map, and page
+ * membership, which does name one, is not carried on the retained entry. That failure names the id
+ * and the position and says no table names it, rather than inventing one that would read as a table.
  *
  * A bare `_id` with no `_creationTime` is not declared, it is *guessed* — `_id` is reserved, so a
  * string there is probably an id. `matchResult` never weighed that subtree as a row, so the value may
@@ -169,12 +175,17 @@ async function localizeIds(
           `retained result carries an id no disclosure names, ${position.id} at ${position.path || "/"}`,
         );
       }
-      // `law:desync-disposition` requires the failure to name the table and the row id it rejected.
-      // A row-shaped `_id` the skeleton carries names no table of its own, and the `returns`
-      // validator declares one only when it declares that position at all.
-      const table = declared.get(position.path) ?? "unknown";
+      // Only `returns` and a `docField` capability name a table for a position. `resultRows` names
+      // one for every row the server matched whole, but those are spliced to local ids before this
+      // point; page membership names the rest and is not carried on the entry
+      // (`crates/storage/src/types/remote.rs`), so a row-shaped `_id` outside `returns` has none.
+      const table = declared.get(position.path);
+      const subject =
+        table === undefined
+          ? `an unmapped id no table names, ${position.id}`
+          : `unmapped id ${table}/${position.id}`;
       throw new Error(
-        `retained result references unmapped id ${table}/${position.id} at ${position.path || "/"}: storage invariant`,
+        `retained result references ${subject} at ${position.path || "/"}: storage invariant`,
       );
     }
     value = splicePointer(value, position.path, localId);

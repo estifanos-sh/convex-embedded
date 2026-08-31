@@ -1,8 +1,9 @@
 /**
- * `law:layout`, written from the sentence in `AGENTS.md` rather than from the tree it describes.
+ * The five placement laws the `## Layout` section of `AGENTS.md` anchors, each written from its own
+ * sentence there rather than from the tree it describes.
  *
  * @remarks
- * The law is a statement about where things sit, so every check here is static: it reads the law's
+ * Each law is a statement about where things sit, so every check here is static: it reads the law's
  * own prose for the paths it names, then walks the repository, the lane configurations, and the
  * root `vite.config.ts` and compares the arrangement against the sentence. Placement is exactly the
  * kind of claim a green suite cannot notice going stale — a harness module moves, a lane grows an
@@ -10,7 +11,7 @@
  *
  * `scripts/style.ts` already audits the *names* files carry (one lowercase word, no `index`, the
  * entrypoint bijection, the face-pair rule under `src/`). Nothing there audits placement, which is
- * what this law is about.
+ * what these laws are about.
  *
  * @internal
  */
@@ -39,28 +40,18 @@ function lawText(id: string): string {
   return agents.slice(previous < 0 ? 0 : previous + 3, end);
 }
 
-const law = lawText("layout");
-
 /** The directory paths a passage names in backticks, in the order it names them. */
 function backtickedDirectories(passage: string): string[] {
   return [...passage.matchAll(/`([^`\s]+\/)`/g)].map((match) => match[1] as string);
 }
 
-// The law's first sentence places generated output; everything after "Root tool config" places
-// authored code. Splitting there keeps both lists in the document's own words.
-const divide = law.indexOf("Root tool config");
-if (divide < 0) throw new Error("law:layout no longer names the root tool config.");
-
-const placementSentence = law.slice(divide);
-const scratchDirectories = backtickedDirectories(law.slice(0, divide));
-const placedDirectories = backtickedDirectories(placementSentence);
-const rootConfigFiles = [...placementSentence.matchAll(/`([^`\s/]+\.(?:json|toml))`/g)].map(
+const scratchDirectories = backtickedDirectories(lawText("scratch-paths"));
+const rootConfigFiles = [...lawText("root-config").matchAll(/`([^`\s/]+\.(?:json|toml))`/g)].map(
   (match) => match[1] as string,
 );
-
-const harnessDirectories = placedDirectories.filter((path) => path.endsWith("harness/"));
-const testkitDirectory = placedDirectories.find((path) => path.endsWith("testkit/")) ?? "";
-const viteDirectory = placedDirectories.find((path) => path.endsWith("vite/")) ?? "";
+const harnessDirectories = backtickedDirectories(lawText("harness-placement"));
+const testkitDirectory = backtickedDirectories(lawText("testkit-placement"))[0] ?? "";
+const viteDirectory = backtickedDirectories(lawText("project-definitions"))[0] ?? "";
 
 // ---------------------------------------------------------------------------
 // Walking the repository.
@@ -250,14 +241,14 @@ function topLevelStatements(source: string): string[] {
 describe("the layout inventory these checks read", () => {
   // Every check below concludes from a list, and a parser that quietly found nothing would satisfy
   // all of them at once. What was read is asserted before anything is concluded from it.
-  test("names the paths law:layout gives, over a live git index", () => {
+  test("names the paths the five layout laws give, over a live git index", () => {
     expect(scratchDirectories).toEqual(["dist/", "target/", "packages/embedded/tests/bench/.out/"]);
-    expect(placedDirectories).toEqual([
+    expect(harnessDirectories).toEqual([
       "packages/embedded/tests/browser/harness/",
       "packages/embedded/tests/bench/harness/",
-      "packages/embedded/tests/testkit/",
-      "packages/embedded/vite/",
     ]);
+    expect(testkitDirectory).toBe("packages/embedded/tests/testkit/");
+    expect(viteDirectory).toBe("packages/embedded/vite/");
     expect(rootConfigFiles).toEqual([".fallowrc.json", "rust-toolchain.toml"]);
     expect(git(["ls-files", "--", "AGENTS.md"])).toEqual(["AGENTS.md"]);
     expect(scratchPaths.length).toBeGreaterThan(0);
@@ -270,15 +261,15 @@ describe("the layout inventory these checks read", () => {
 });
 
 describe("generated and scratch paths", () => {
-  test("law:layout — every generated and scratch path is outside source control", () => {
+  test("law:scratch-paths — every generated and scratch path is outside source control", () => {
     expect(scratchPaths.filter((path) => !ignoredScratchPaths.has(path))).toEqual([]);
   });
 
-  test("law:layout — no generated or scratch path holds a tracked file", () => {
+  test("law:scratch-paths — no generated or scratch path holds a tracked file", () => {
     expect(git(["ls-files", "--", ...scratchPaths])).toEqual([]);
   });
 
-  test("law:layout — every bench artifact lands under `tests/bench/.out/`", async () => {
+  test("law:scratch-paths — every bench artifact lands under `tests/bench/.out/`", async () => {
     const paths = (await import("../bench/harness/paths")) as Record<string, unknown>;
     const artifacts = Object.entries(paths).filter(([name]) => name.endsWith("OutPath"));
     const out = join(repoRoot, scratchDirectories[2] as string);
@@ -289,13 +280,13 @@ describe("generated and scratch paths", () => {
 });
 
 describe("root tool config", () => {
-  test("law:layout — each root tool config is one file, and it is at the root", () => {
+  test("law:root-config — each root tool config is one file, and it is at the root", () => {
     expect([...rootConfigCopies.values()]).toEqual(rootConfigFiles.map((name) => [name]));
   });
 });
 
 describe("test harness code", () => {
-  test("law:layout — harness code lives in a harness directory the law names", () => {
+  test("law:harness-placement — harness code lives in a harness directory the law names", () => {
     expect(harnessPaths.filter((path) => !harnessDirectories.includes(path))).toEqual([]);
   });
 
@@ -306,7 +297,7 @@ describe("test harness code", () => {
   // their own knobs inline instead of taking them from `browserBench`/`metalBench`, and the bench
   // entrypoints `tests/bench/{scale,compaction,causal}.ts` read theirs beside the harness that
   // already owns option reading.
-  test.fails("law:layout — a module that reads a benchmark option is harness code", () => {
+  test.fails("law:harness-placement — a module that reads a benchmark option is harness code", () => {
     expect(
       optionReaders.filter((file) => !harnessDirectories.some((dir) => file.startsWith(dir))),
     ).toEqual([]);
@@ -314,28 +305,28 @@ describe("test harness code", () => {
 });
 
 describe("runner-facing setup", () => {
-  test("law:layout — every lane's globalSetup and setupFiles module lives in `tests/testkit/`", () => {
+  test("law:testkit-placement — every lane's globalSetup and setupFiles module lives in `tests/testkit/`", () => {
     expect(setupModules.filter((file) => !file.startsWith(testkitDirectory))).toEqual([]);
   });
 
-  test("law:layout — the scripted socket server lives in `tests/testkit/`", () => {
+  test("law:testkit-placement — the scripted socket server lives in `tests/testkit/`", () => {
     expect(socketServers.filter((file) => !file.startsWith(testkitDirectory))).toEqual([]);
   });
 });
 
 describe("vitest project definitions", () => {
-  test("law:layout — every project a config assembles is defined under `packages/embedded/vite/`", () => {
+  test("law:project-definitions — every project a config assembles is defined under `packages/embedded/vite/`", () => {
     expect(projectModules.filter((file) => !file.startsWith(viteDirectory))).toEqual([]);
   });
 
-  test("law:layout — nothing outside `packages/embedded/vite/` declares a project", () => {
+  test("law:project-definitions — nothing outside `packages/embedded/vite/` declares a project", () => {
     expect(declaredProjects.filter((file) => !file.startsWith(viteDirectory))).toEqual([]);
   });
 
   // The demo application's `demos/browser/vite/vite.config.ts` is a Vite build config that declares
   // no vitest project, so the sentence's "so" — the projects live under `vite/`, therefore this
   // file is only assembly — does not reach it.
-  test("law:layout — `vite.config.ts` is imports and one `defineConfig` assembly", () => {
+  test("law:project-definitions — `vite.config.ts` is imports and one `defineConfig` assembly", () => {
     expect(
       topLevelStatements(readRepoFile("vite.config.ts")).filter(
         (statement) => !statement.startsWith("import "),

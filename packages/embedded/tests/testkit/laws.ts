@@ -607,11 +607,16 @@ export const laws: readonly Law[] = [
   },
   {
     id: "desync-disposition",
-    class: "oracle",
-    checks: [
+    class: "unchecked",
+    checks: [],
+    covers: [
       "a desync pull diagnostic surfaces its own code as a replication error, not blocked",
       "StorageError::Desync",
+      "a projected page names the table, the id, and the position it could not resolve",
+      "law:desync-disposition — a declared projected id with no local twin names its table",
     ],
+    uncovered:
+      "The read path names the table only where `returns` or a `docField` capability declares the position. A row-shaped `_id` under neither names none, and nothing local can: the entry carries `paths`, which covers only rows the server matched whole, not the page membership that would name the rest.",
   },
   {
     id: "file-naming",
@@ -733,18 +738,51 @@ export const laws: readonly Law[] = [
     reason: "A preference between two admissible designs, not a rule with a violation.",
   },
   {
-    id: "layout",
+    id: "scratch-paths",
     class: "unchecked",
     checks: [],
     covers: [
-      "law:layout — every generated and scratch path is outside source control",
-      "law:layout — every bench artifact lands under `tests/bench/.out/`",
-      "law:layout — each root tool config is one file, and it is at the root",
-      "law:layout — harness code lives in a harness directory the law names",
-      "law:layout — every lane's globalSetup and setupFiles module lives in `tests/testkit/`",
-      "law:layout — every project a config assembles is defined under `packages/embedded/vite/`",
+      "law:scratch-paths — every generated and scratch path is outside source control",
+      "law:scratch-paths — no generated or scratch path holds a tracked file",
+      "law:scratch-paths — every bench artifact lands under `tests/bench/.out/`",
     ],
     uncovered:
-      "Only the option/env reader of the three kinds of harness code is identified mechanically, and a module reading one is pinned rather than refused. Bench artifacts are checked at the exported path constants only, nothing holds that runner setup is shared across lanes rather than merely placed, and the package and demo `vite.config.ts` go unread.",
+      "Bench artifacts are held at the exported `*OutPath` constants only, so a path assembled anywhere else is unrefused. That build output lands in `dist/` and `target/` is checked nowhere: the walk concludes from the name a directory carries, never from what wrote into it.",
+  },
+  {
+    id: "root-config",
+    class: "oracle",
+    checks: ["law:root-config — each root tool config is one file, and it is at the root"],
+  },
+  {
+    id: "harness-placement",
+    class: "unchecked",
+    checks: [],
+    covers: ["law:harness-placement — harness code lives in a harness directory the law names"],
+    uncovered:
+      "Harness code is recognized by the name a path carries, not by what the module does, so only a second directory named `harness` is refused. Playwright page installers and bench orchestrators are enumerated nowhere, and the one kind that is — an option/env reader — is pinned rather than refused.",
+  },
+  {
+    id: "testkit-placement",
+    class: "unchecked",
+    checks: [],
+    covers: [
+      "law:testkit-placement — every lane's globalSetup and setupFiles module lives in `tests/testkit/`",
+      "law:testkit-placement — the scripted socket server lives in `tests/testkit/`",
+    ],
+    uncovered:
+      "Id fixtures are identified nowhere, so one placed outside `tests/testkit/` is unrefused. Nothing holds that what sits there is shared across lanes rather than merely placed there, which is the clause separating runner-facing setup from a single lane's own module.",
+  },
+  {
+    id: "project-definitions",
+    class: "unchecked",
+    checks: [],
+    covers: [
+      "law:project-definitions — every project a config assembles is defined under `packages/embedded/vite/`",
+      "law:project-definitions — nothing outside `packages/embedded/vite/` declares a project",
+      "law:project-definitions — `vite.config.ts` is imports and one `defineConfig` assembly",
+    ],
+    uncovered:
+      "The assembly clause is read at the root `vite.config.ts` alone; `packages/embedded/vite.config.ts` carries the same name and goes unread. A project is recognized by an `export const *Project` declaration, so one declared under any other spelling is invisible to both directions.",
   },
 ];
