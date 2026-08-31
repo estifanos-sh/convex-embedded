@@ -61,6 +61,8 @@ import type {
 } from "../storage/types";
 import { getElapsedTime, getTimerTime } from "../lib/time";
 import {
+  EMBEDDED_CONNECTION_ERROR_CODES,
+  EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
   EmbeddedClientRetiredError,
   EmbeddedClosedError,
   EmbeddedError,
@@ -342,14 +344,7 @@ export interface EmbeddedConnectionState {
 }
 
 /** Stable categories produced while the local runtime or replication driver changes state. @public */
-export type EmbeddedConnectionErrorCode =
-  | "EMBEDDED_CLIENT_RETIRED"
-  | "EMBEDDED_DESYNC"
-  | "EMBEDDED_PRE_BASELINE_STORE"
-  | "EMBEDDED_PROTOCOL_MISMATCH"
-  | "EMBEDDED_REPLICATION"
-  | "EMBEDDED_RUNTIME"
-  | "EMBEDDED_STORAGE";
+export type EmbeddedConnectionErrorCode = (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number];
 
 /** A serializable connection failure, present only in a failed/error state branch. @public */
 export interface EmbeddedConnectionError {
@@ -2277,26 +2272,22 @@ function toConnectionError(
 }
 
 function connectionErrorCode(error: unknown): EmbeddedConnectionErrorCode | undefined {
-  if (error instanceof EmbeddedError && isConnectionErrorCode(error.code)) return error.code;
+  if (error instanceof EmbeddedError && isNarrowerConnectionErrorCode(error.code))
+    return error.code;
   const message = errorMessage(error);
   // A per-tick lane summary is `code: message`; a native binding wraps its code in a marker.
   const code =
     /\[convex-embedded:(EMBEDDED_[A-Z_]+)\]/.exec(message)?.[1] ??
     /^(EMBEDDED_[A-Z_]+): /.exec(message)?.[1];
-  return code !== undefined && isConnectionErrorCode(code) ? code : undefined;
+  return code !== undefined && isNarrowerConnectionErrorCode(code) ? code : undefined;
 }
 
-function isConnectionErrorCode(value: string): value is EmbeddedConnectionErrorCode {
-  switch (value) {
-    case "EMBEDDED_CLIENT_RETIRED":
-    case "EMBEDDED_DESYNC":
-    case "EMBEDDED_PRE_BASELINE_STORE":
-    case "EMBEDDED_PROTOCOL_MISMATCH":
-    case "EMBEDDED_STORAGE":
-      return true;
-    default:
-      return false;
-  }
+const narrowerConnectionErrorCodes: ReadonlySet<string> = new Set(
+  EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
+);
+
+function isNarrowerConnectionErrorCode(value: string): value is EmbeddedConnectionErrorCode {
+  return narrowerConnectionErrorCodes.has(value);
 }
 
 function reportListenerError(error: unknown): void {

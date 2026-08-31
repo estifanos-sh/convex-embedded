@@ -43,4 +43,40 @@ impl RemoteError {
         matches!(self, RemoteError::Timeout(_) | RemoteError::Transport(_))
             || matches!(self, RemoteError::Storage(error) if error.is_transient())
     }
+
+    /// Stable cross-binding category for the lane this failure is reported on.
+    ///
+    /// A narrower registered code always wins where the failure carries one, so a storage failure
+    /// reports the store's own code and only a failure with no narrower category settles under the
+    /// `EMBEDDED_REPLICATION` residual. The two named arms are the inverse of
+    /// `function_result_error`, which builds exactly those variants from exactly those codes.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Storage(error) => error.code(),
+            Self::Retired(_) => "EMBEDDED_CLIENT_RETIRED",
+            Self::DeploymentMismatch(_) => "EMBEDDED_PROTOCOL_MISMATCH",
+            _ => "EMBEDDED_REPLICATION",
+        }
+    }
+
+    /// The single-line form carried on [`crate::RemoteTick::pull_error`], the pull lane's
+    /// equivalent of [`crate::RemoteMutationCause::describe`].
+    ///
+    /// The `Storage` arm renders the inner [`storage::StorageError`] rather than `self`: this
+    /// type's own `Display` prefixes `storage error: `, which would sit between the registered
+    /// code and the text the device parses.
+    ///
+    /// The message is bounded like a mutation cause. A pull failure is not always driver-authored:
+    /// `function_result_error(EMBEDDED_PULL, …)` interpolates a hosted `ConvexError`'s message
+    /// and data into [`Self::Protocol`], so untrusted application text of any length can reach
+    /// this lane exactly as it can reach `push_error`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let message = match self {
+            Self::Storage(error) => error.to_string(),
+            other => other.to_string(),
+        };
+        format!("{}: {}", self.code(), crate::tick::bounded_cause(&message))
+    }
 }

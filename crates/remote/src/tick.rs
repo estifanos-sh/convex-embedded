@@ -70,7 +70,7 @@ impl RemoteMutationCause {
     pub(crate) fn new(code: Option<&str>, message: &str) -> Self {
         Self {
             code: code.map(str::to_owned),
-            message: truncate_cause_message(message),
+            message: bounded_cause(message),
         }
     }
 
@@ -100,7 +100,8 @@ impl RemoteMutationCause {
     }
 }
 
-fn truncate_cause_message(message: &str) -> String {
+/// Bound one untrusted single-line failure message before it rides on a tick.
+pub(crate) fn bounded_cause(message: &str) -> String {
     if message.len() <= CAUSE_MESSAGE_MAX {
         return message.to_owned();
     }
