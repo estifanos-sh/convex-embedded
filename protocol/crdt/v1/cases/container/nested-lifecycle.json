@@ -1,0 +1,215 @@
+{
+  "format": "convex-crdt-scenario/v1",
+  "law": "container.composition",
+  "name": "nested ownership activates to a fixed point and visibility restores retained descendant edits",
+  "epoch": "1",
+  "containers": [{ "id": "page", "kind": "tree" }],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:1:0",
+          "kind": "map",
+          "owner": { "operationId": "alice:1:2", "path": [{ "key": "metadata" }] }
+        },
+        {
+          "type": "containerCreate",
+          "id": "alice:1:1",
+          "kind": "text",
+          "owner": { "operationId": "alice:1:3", "path": [] }
+        },
+        {
+          "type": "treeInsert",
+          "id": "alice:1:2",
+          "containerId": "page",
+          "nodeId": "alice:1:2",
+          "parentNodeId": null,
+          "afterPositionId": null,
+          "value": {
+            "type": "object",
+            "entries": [
+              {
+                "key": "metadata",
+                "value": { "type": "container", "containerId": "alice:1:0", "kind": "map" }
+              }
+            ]
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "alice:1:3",
+          "containerId": "alice:1:0",
+          "key": "title",
+          "value": { "type": "container", "containerId": "alice:1:1", "kind": "text" }
+        },
+        {
+          "type": "textInsert",
+          "id": "alice:1:4",
+          "containerId": "alice:1:1",
+          "afterScalarId": null,
+          "text": "Old"
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "bob:1:0",
+          "containerId": "alice:1:1",
+          "afterScalarId": "alice:1:4/2",
+          "text": "!"
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:2:0",
+          "kind": "text",
+          "owner": { "operationId": "alice:2:1", "path": [] }
+        },
+        {
+          "type": "mapAssign",
+          "id": "alice:2:1",
+          "containerId": "alice:1:0",
+          "key": "title",
+          "value": { "type": "container", "containerId": "alice:2:0", "kind": "text" }
+        },
+        {
+          "type": "textInsert",
+          "id": "alice:2:2",
+          "containerId": "alice:2:0",
+          "afterScalarId": null,
+          "text": "New"
+        }
+      ]
+    },
+    {
+      "id": "alice:3",
+      "actorId": "alice",
+      "counter": "3",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:2", "bob:1"],
+      "operations": [
+        {
+          "type": "groupVisibilityAssign",
+          "id": "alice:3:0",
+          "groupId": "alice:2",
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": "alice:4",
+      "actorId": "alice",
+      "counter": "4",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:3"],
+      "operations": [
+        {
+          "type": "groupVisibilityAssign",
+          "id": "alice:4:0",
+          "groupId": "alice:2",
+          "visible": true
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "bob:1", "alice:2", "alice:3", "alice:4"],
+    ["alice:4", "alice:3", "alice:2", "bob:1", "alice:1"]
+  ],
+  "prefixes": [
+    {
+      "delivery": ["alice:1", "bob:1", "alice:2", "alice:3"],
+      "expected": {
+        "page": {
+          "kind": "tree",
+          "roots": [
+            {
+              "id": "alice:1:2",
+              "value": {
+                "type": "object",
+                "entries": [
+                  {
+                    "key": "metadata",
+                    "value": { "type": "container", "containerId": "alice:1:0", "kind": "map" }
+                  }
+                ]
+              },
+              "children": []
+            }
+          ]
+        },
+        "alice:1:0": {
+          "kind": "map",
+          "entries": [
+            {
+              "key": "title",
+              "value": { "type": "container", "containerId": "alice:1:1", "kind": "text" }
+            }
+          ]
+        },
+        "alice:1:1": {
+          "kind": "text",
+          "text": "Old!",
+          "scalars": ["alice:1:4/0", "alice:1:4/1", "alice:1:4/2", "bob:1:0/0"],
+          "marks": []
+        }
+      }
+    }
+  ],
+  "expected": {
+    "page": {
+      "kind": "tree",
+      "roots": [
+        {
+          "id": "alice:1:2",
+          "value": {
+            "type": "object",
+            "entries": [
+              {
+                "key": "metadata",
+                "value": { "type": "container", "containerId": "alice:1:0", "kind": "map" }
+              }
+            ]
+          },
+          "children": []
+        }
+      ]
+    },
+    "alice:1:0": {
+      "kind": "map",
+      "entries": [
+        {
+          "key": "title",
+          "value": { "type": "container", "containerId": "alice:2:0", "kind": "text" }
+        }
+      ]
+    },
+    "alice:2:0": {
+      "kind": "text",
+      "text": "New",
+      "scalars": ["alice:2:2/0", "alice:2:2/1", "alice:2:2/2"],
+      "marks": []
+    }
+  }
+}

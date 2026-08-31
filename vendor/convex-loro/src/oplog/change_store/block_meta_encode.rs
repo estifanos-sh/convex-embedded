@@ -1,4 +1,4 @@
-use loro_common::{Counter, ID, Lamport, LoroError, LoroResult, PeerID};
+use loro_common::{Counter, Lamport, LoroError, LoroResult, PeerID, ID};
 use once_cell::sync::OnceCell;
 use rle::HasLength;
 use serde_columnar::{

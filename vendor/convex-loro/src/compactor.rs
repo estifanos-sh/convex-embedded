@@ -4,12 +4,12 @@ use std::sync::Arc;
 use std::{error::Error, fmt};
 
 use crate::{
-    OpLog, VersionVector,
     encoding::{
         apply_decoded_changes_to_oplog, decode_oplog_changes, export_fast_updates_in_range,
         parse_header_and_body,
     },
     sync::AtomicUsize,
+    OpLog, VersionVector,
 };
 
 /// A decoded Loro blob could not be merged into the compactor oplog.

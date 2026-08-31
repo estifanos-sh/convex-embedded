@@ -283,13 +283,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        ID, InternalString, LoroValue,
         container::{
             list::list_op::{DeleteSpanWithId, ListOp},
             map::MapSet,
             tree::tree_op::TreeOp,
         },
         op::{ListSlice, SliceRange},
+        InternalString, LoroValue, ID,
     };
 
     #[test]

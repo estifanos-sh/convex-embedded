@@ -533,6 +533,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "convex-crdt"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "num-bigint",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "convex-loro"
 version = "0.0.0"
 dependencies = [

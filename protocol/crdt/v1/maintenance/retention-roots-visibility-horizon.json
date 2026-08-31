@@ -1,0 +1,215 @@
+{
+  "format": "convex-crdt-maintenance-transition/v1",
+  "laws": ["gc.retention-roots", "replica.frontier-monotonic", "group.actor-scoped-visibility"],
+  "name": "collection preserves permanent visibility roots and explicit retained state",
+  "initialEpoch": "1",
+  "containers": [{ "id": "items", "kind": "sequence" }],
+  "attempts": [
+    {
+      "id": "insert-a",
+      "group": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "alice:1:0",
+            "containerId": "items",
+            "elementId": "alice:1:0",
+            "afterPositionId": null,
+            "value": { "type": "string", "value": "A" }
+          }
+        ]
+      }
+    },
+    {
+      "id": "retract-a",
+      "group": {
+        "id": "alice:2",
+        "actorId": "alice",
+        "counter": "2",
+        "epoch": "1",
+        "dependencyGroupIds": ["alice:1"],
+        "operations": [
+          {
+            "type": "sequenceRetract",
+            "id": "alice:2:0",
+            "containerId": "items",
+            "elementId": "alice:1:0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "late-visibility-assignment",
+      "group": {
+        "id": "alice:3",
+        "actorId": "alice",
+        "counter": "3",
+        "epoch": "1",
+        "dependencyGroupIds": ["alice:2"],
+        "operations": [
+          {
+            "type": "groupVisibilityAssign",
+            "id": "alice:3:0",
+            "groupId": "alice:2",
+            "visible": false
+          }
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "type": "deliver",
+      "attempt": "insert-a",
+      "expected": { "status": "applied", "activated": [] }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "replicaAdvance",
+        "replica": "phone",
+        "epoch": "1",
+        "checkpoint": "origin:1",
+        "frontier": ["alice:1"]
+      },
+      "expected": { "status": "applied" }
+    },
+    {
+      "type": "maintain",
+      "command": { "kind": "revisionCreate", "revision": "before-retraction" },
+      "expected": { "status": "applied" }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorCreate",
+        "anchor": "cursor",
+        "containerId": "items",
+        "token": "alice:1:0",
+        "side": "after"
+      },
+      "expected": { "status": "applied" }
+    },
+    { "type": "reopen" },
+    {
+      "type": "deliver",
+      "attempt": "retract-a",
+      "expected": { "status": "applied", "activated": [] }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorCreate",
+        "anchor": "unstable-retraction",
+        "containerId": "items",
+        "token": "alice:2:0",
+        "side": "after"
+      },
+      "expected": { "status": "rejected", "code": "anchorUnavailable" }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "replicaAdvance",
+        "replica": "phone",
+        "epoch": "1",
+        "checkpoint": "origin:1",
+        "frontier": []
+      },
+      "expected": { "status": "rejected", "code": "frontierRegression" }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "checkpoint",
+        "id": "cp:with-roots",
+        "through": ["alice:2"]
+      },
+      "expected": { "status": "applied" }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "collect",
+        "checkpoint": "cp:with-roots",
+        "through": ["alice:2"]
+      },
+      "expected": {
+        "status": "collected",
+        "retained": [
+          "anchor:cursor",
+          "replica:phone",
+          "revision:before-retraction",
+          "visibility:alice:1",
+          "visibility:alice:2"
+        ]
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "replicaAdvance",
+        "replica": "phone",
+        "epoch": "1",
+        "checkpoint": "cp:with-roots",
+        "frontier": ["alice:2"]
+      },
+      "expected": { "status": "applied" }
+    },
+    {
+      "type": "maintain",
+      "command": { "kind": "revisionRemove", "revision": "before-retraction" },
+      "expected": { "status": "applied" }
+    },
+    {
+      "type": "maintain",
+      "command": { "kind": "anchorRemove", "anchor": "cursor" },
+      "expected": { "status": "applied" }
+    },
+    {
+      "type": "maintain",
+      "command": { "kind": "checkpoint", "id": "cp:released", "through": ["alice:2"] },
+      "expected": { "status": "applied" }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "collect",
+        "checkpoint": "cp:released",
+        "through": ["alice:2"]
+      },
+      "expected": {
+        "status": "collected",
+        "retained": ["visibility:alice:1", "visibility:alice:2"]
+      }
+    },
+    { "type": "reopen" },
+    {
+      "type": "deliver",
+      "attempt": "late-visibility-assignment",
+      "expected": { "status": "applied", "activated": [] }
+    },
+    {
+      "type": "deliver",
+      "attempt": "late-visibility-assignment",
+      "expected": {
+        "status": "duplicate",
+        "settlement": "applied"
+      }
+    },
+    {
+      "type": "observe",
+      "expected": {
+        "items": {
+          "kind": "sequence",
+          "elements": [{ "id": "alice:1:0", "value": { "type": "string", "value": "A" } }]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+export {
+  parseManifest,
+  parseScenario,
+  parseTransitionScenario,
+  type CanonicalValue,
+  type Container,
+  type ContainerKind,
+  type DeliveryOutcome,
+  type Group,
+  type ManifestFile,
+  type Operation,
+  type RejectionCode,
+  type Scenario,
+  type TransitionScenario,
+  type TextMarkAffinity,
+  type ValuePathSegment,
+} from "./protocol.js";

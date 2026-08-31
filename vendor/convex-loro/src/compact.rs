@@ -46,7 +46,7 @@ mod parent;
 mod span;
 mod state {
     use enum_as_inner::EnumAsInner;
-    use loro_common::{DELETED_TREE_ROOT, TreeID};
+    use loro_common::{TreeID, DELETED_TREE_ROOT};
     use serde::Serialize;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumAsInner, Serialize)]
@@ -104,9 +104,9 @@ pub mod layout {
 /// The hosted verifier's deliberately narrow state/apply surface.
 #[cfg(feature = "state")]
 pub mod hosted_state {
-    pub use loro_internal::LoroValue;
     pub use loro_internal::handler::{Handler, HandlerTrait, ValueOrHandler};
     pub use loro_internal::loro::ExportMode;
+    pub use loro_internal::LoroValue;
 
     #[derive(Debug)]
     pub struct LoroDoc(loro_internal::LoroDoc);
@@ -241,8 +241,8 @@ pub use compactor::{Compactor, CompactorError};
 pub(crate) use container::ContainerType;
 pub(crate) use fractional_index::FractionalIndex;
 pub(crate) use loro_common::{
-    Counter, CounterSpan, ID, IdLp, IdSpan, IdSpanVector, Lamport, LoroEncodeError, LoroError,
-    LoroResult, LoroTreeError, PeerID, TreeID,
+    Counter, CounterSpan, IdLp, IdSpan, IdSpanVector, Lamport, LoroEncodeError, LoroError,
+    LoroResult, LoroTreeError, PeerID, TreeID, ID,
 };
 pub(crate) use loro_common::{InternalString, LoroValue};
 pub(crate) use loro_common::{LoroBinaryValue, LoroListValue, LoroMapValue, LoroStringValue};

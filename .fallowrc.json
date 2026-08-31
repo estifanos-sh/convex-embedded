@@ -40,7 +40,10 @@
     "packages/embedded/tests/fixture/convex/**/*.ts",
     "packages/embedded/lint/embedded.ts",
     "packages/embedded/scripts/move.ts",
-    "packages/embedded/src/expo.ts"
+    "packages/embedded/src/expo.ts",
+    "packages/convex-crdt/tests/**/*.ts",
+    "packages/convex-crdt/scripts/**/*.mjs",
+    "packages/convex-crdt/tsdown.config.ts"
   ],
   "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
   "workspaces": {

@@ -2,10 +2,10 @@ mod frontiers;
 pub use frontiers::Frontiers;
 
 use crate::{
-    LoroError, PeerID,
     id::{Counter, ID},
     oplog::AppDag,
     span::{CounterSpan, IdSpan},
+    LoroError, PeerID,
 };
 use loro_common::{HasCounter, HasCounterSpan, HasIdSpan, HasLamportSpan, IdFull, IdSpanVector};
 use rustc_hash::FxHashMap;
@@ -705,7 +705,11 @@ impl VersionVector {
     pub fn get_last(&self, client_id: PeerID) -> Option<Counter> {
         self.0.get(&client_id).and_then(|&x| {
             let x = normalize_vv_counter(x);
-            if x == 0 { None } else { Some(x - 1) }
+            if x == 0 {
+                None
+            } else {
+                Some(x - 1)
+            }
         })
     }
 

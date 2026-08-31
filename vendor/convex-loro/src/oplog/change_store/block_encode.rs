@@ -71,13 +71,13 @@ use std::sync::Arc;
 
 use fractional_index::FractionalIndex;
 use loro_common::{
-    ContainerID, Counter, HasCounterSpan, HasLamportSpan, ID, InternalString, Lamport, LoroError,
-    LoroResult, PeerID, TreeID,
+    ContainerID, Counter, HasCounterSpan, HasLamportSpan, InternalString, Lamport, LoroError,
+    LoroResult, PeerID, TreeID, ID,
 };
 use once_cell::sync::OnceCell;
 use rle::HasLength;
 use serde::{Deserialize, Serialize};
-use serde_columnar::{AnyRleDecoder, DeltaOfDeltaDecoder, Itertools, columnar};
+use serde_columnar::{columnar, AnyRleDecoder, DeltaOfDeltaDecoder, Itertools};
 use tracing::info;
 
 use super::block_meta_encode::decode_changes_header;
@@ -87,7 +87,7 @@ use crate::container::tree::tree_op;
 use crate::encoding::arena::{ContainerArena, PositionArena};
 use crate::encoding::value_register::ValueRegister;
 use crate::encoding::{
-    self, EncodedDeleteStartId, IterableEncodedDeleteStartId, decode_op, encode_op, get_op_prop,
+    self, decode_op, encode_op, get_op_prop, EncodedDeleteStartId, IterableEncodedDeleteStartId,
 };
 use crate::op::Op;
 
@@ -704,7 +704,7 @@ mod test {
     use loro_common::ContainerType;
 
     use crate::encoding::value::{EncodedTreeMove, Value};
-    use crate::{LoroDoc, cursor::PosType, delta::DeltaValue, loro::ExportMode};
+    use crate::{cursor::PosType, delta::DeltaValue, loro::ExportMode, LoroDoc};
 
     use super::*;
 

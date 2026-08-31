@@ -1,0 +1,1670 @@
+{
+  "format": "convex-crdt-replay-bundle-research/v3",
+  "status": "non-normative-quarantined",
+  "cases": [
+    {
+      "name": "provisional insert resolves one server-derived alias and mixed effects atomically",
+      "initial": {
+        "lineages": [
+          {
+            "id": "draft",
+            "kind": "provisional",
+            "key": "pf1_fd0a2ed8ed8dd05e4ec49772354a63feb297b730f1689c7bcff43cf3a08ddbb5",
+            "epoch": 0,
+            "finalKey": "final:notes/row-1/body",
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "root",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:root",
+            "ordinaryEffects": 1,
+            "inserts": [
+              {
+                "lineage": "draft",
+                "mutationId": "mutation:alpha",
+                "insertOrdinal": 0,
+                "table": "notes",
+                "field": "body"
+              }
+            ],
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "root",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:root",
+                "dependencies": []
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "draft", "groupId": "root" }], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 0,
+            "groupRows": 0,
+            "actorRows": 0,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 0,
+            "unresolvedLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        },
+        {
+          "type": "attempt",
+          "bundle": "root",
+          "expected": { "status": "applied", "order": [{ "lineage": "draft", "groupId": "root" }] }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 1,
+            "actorRows": 1,
+            "mappings": 1,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "semantic failure creates rows only for new prior and failing members",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-2/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "semantic",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:semantic",
+            "ordinaryEffects": 2,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "prior",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:prior",
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "failing",
+                "actorId": "a1_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": "group:failing",
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "later",
+                "actorId": "a1_00000000000000000000000000000003",
+                "epoch": 0,
+                "fingerprint": "group:later",
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "reached": [
+                { "lineage": "body", "groupId": "prior" },
+                { "lineage": "body", "groupId": "failing" }
+              ],
+              "outcome": "semanticFailure",
+              "failing": { "lineage": "body", "groupId": "failing" },
+              "code": "invalidGroup",
+              "cause": "invalidPayload"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "semantic",
+          "expected": {
+            "status": "rejected",
+            "scope": "bundle",
+            "code": "invalidGroup",
+            "cause": "invalidPayload",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "body", "groupId": "prior" },
+                "outcome": "rejected",
+                "code": "bundleRejected",
+                "source": "createdGroup"
+              },
+              {
+                "member": { "lineage": "body", "groupId": "failing" },
+                "outcome": "rejected",
+                "code": "invalidGroup",
+                "source": "createdGroup"
+              },
+              {
+                "member": { "lineage": "body", "groupId": "later" },
+                "outcome": "rejected",
+                "code": "bundleRejected",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 2,
+            "actorRows": 2,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "application refusal rolls back provisional insert groups actors and ordinary effects",
+      "initial": {
+        "lineages": [
+          {
+            "id": "draft",
+            "kind": "provisional",
+            "key": "pf1_fd0a2ed8ed8dd05e4ec49772354a63feb297b730f1689c7bcff43cf3a08ddbb5",
+            "epoch": 0,
+            "finalKey": "final:notes/row-3/body",
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "refused",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:refused",
+            "ordinaryEffects": 1,
+            "inserts": [
+              {
+                "lineage": "draft",
+                "mutationId": "mutation:alpha",
+                "insertOrdinal": 0,
+                "table": "notes",
+                "field": "body"
+              }
+            ],
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "first",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:first",
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "reached": [{ "lineage": "draft", "groupId": "first" }],
+              "outcome": "convexError"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "refused",
+          "expected": {
+            "status": "rejected",
+            "scope": "outer",
+            "code": "applicationRejected",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "draft", "groupId": "first" },
+                "outcome": "rejected",
+                "code": "bundleRejected",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 0,
+            "actorRows": 0,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 0,
+            "unresolvedLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "caught private abort poisons capture and publishes no durable state",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-4/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "private",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:private",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "private",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:private",
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "reached": [{ "lineage": "body", "groupId": "private" }],
+              "outcome": "privateAbortCaught"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "private",
+          "expected": { "status": "nonterminal", "cause": "privateAbort" }
+        },
+        { "type": "reopen" },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 0,
+            "groupRows": 0,
+            "actorRows": 0,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "missing same-lineage external provenance remains nonterminal",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-5/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "missing",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:missing",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "child",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:child",
+                "dependencies": [{ "kind": "external", "lineage": "body", "groupId": "absent" }]
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "body", "groupId": "child" }], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "missing",
+          "expected": { "status": "nonterminal", "cause": "missingExternalReceipt" }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 0,
+            "groupRows": 0,
+            "actorRows": 0,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "same-lineage internal dependency admits only after its earlier bundle member",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-5b/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "internal",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:internal",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "parent",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:parent",
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "child",
+                "actorId": "a1_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": "group:child",
+                "dependencies": [{ "kind": "internal", "lineage": "body", "groupId": "parent" }]
+              }
+            ],
+            "handler": {
+              "reached": [
+                { "lineage": "body", "groupId": "parent" },
+                { "lineage": "body", "groupId": "child" }
+              ],
+              "outcome": "ok"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "internal",
+          "expected": {
+            "status": "applied",
+            "order": [
+              { "lineage": "body", "groupId": "parent" },
+              { "lineage": "body", "groupId": "child" }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 2,
+            "actorRows": 2,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "present same-lineage external applied receipt admits its child",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-5c/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [
+          {
+            "lineage": "body",
+            "groupId": "source",
+            "actorId": "a1_00000000000000000000000000000001",
+            "epoch": 0,
+            "fingerprint": "group:source",
+            "ownerTokenIdentifier": "https://issuer.example|user:alpha",
+            "ownerReplayId": "replay:source",
+            "outcome": "applied",
+            "available": true
+          }
+        ],
+        "bundles": [
+          {
+            "id": "external",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:external",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "child",
+                "actorId": "a1_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": "group:child",
+                "dependencies": [{ "kind": "external", "lineage": "body", "groupId": "source" }]
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "body", "groupId": "child" }], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "external",
+          "expected": { "status": "applied", "order": [{ "lineage": "body", "groupId": "child" }] }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 2,
+            "actorRows": 2,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "uncached mixed replay is a new execution with exact applied group no-op",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-6/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "mixed-first",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:mixed:first",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "group",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:stable",
+                "dependencies": []
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "body", "groupId": "group" }], "outcome": "ok" }
+          },
+          {
+            "id": "mixed-next",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:mixed:next",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "group",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:stable",
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "unseen",
+                "actorId": "a1_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": "group:unseen",
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "reached": [
+                { "lineage": "body", "groupId": "group" },
+                { "lineage": "body", "groupId": "unseen" }
+              ],
+              "outcome": "ok"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "mixed-first",
+          "expected": { "status": "applied", "order": [{ "lineage": "body", "groupId": "group" }] }
+        },
+        { "type": "acknowledgeSettlement", "bundle": "mixed-first", "expected": true },
+        { "type": "removeSettlement", "bundle": "mixed-first", "expected": true },
+        { "type": "reopen" },
+        {
+          "type": "attempt",
+          "bundle": "mixed-next",
+          "expected": {
+            "status": "applied",
+            "order": [
+              { "lineage": "body", "groupId": "group" },
+              { "lineage": "body", "groupId": "unseen" }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 2,
+            "actorRows": 2,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "uncached exact rejected member reproduces rejection and no ordinary effect",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-7/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [
+          {
+            "lineage": "body",
+            "groupId": "bad",
+            "actorId": "a1_00000000000000000000000000000001",
+            "epoch": 0,
+            "fingerprint": "group:bad",
+            "ownerTokenIdentifier": "https://issuer.example|user:alpha",
+            "ownerReplayId": "replay:alpha",
+            "outcome": "rejected",
+            "code": "invalidGroup",
+            "available": true
+          }
+        ],
+        "bundles": [
+          {
+            "id": "rejected",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:rejected",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "bad",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:bad",
+                "dependencies": []
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "body", "groupId": "bad" }], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "rejected",
+          "expected": {
+            "status": "rejected",
+            "scope": "bundle",
+            "code": "invalidGroup",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "body", "groupId": "bad" },
+                "outcome": "rejected",
+                "code": "invalidGroup",
+                "source": "existingGroup"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 1,
+            "actorRows": 1,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "existing applied member stays applied when a new sibling fails",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-7b/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [
+          {
+            "lineage": "body",
+            "groupId": "prior",
+            "actorId": "a1_00000000000000000000000000000001",
+            "epoch": 0,
+            "fingerprint": "group:prior",
+            "ownerTokenIdentifier": "https://issuer.example|user:alpha",
+            "ownerReplayId": "replay:alpha",
+            "outcome": "applied",
+            "available": true
+          }
+        ],
+        "bundles": [
+          {
+            "id": "later-failure",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:later-failure",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "prior",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:prior",
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "failing",
+                "actorId": "a1_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": "group:failing",
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "reached": [
+                { "lineage": "body", "groupId": "prior" },
+                { "lineage": "body", "groupId": "failing" }
+              ],
+              "outcome": "semanticFailure",
+              "failing": { "lineage": "body", "groupId": "failing" },
+              "code": "invalidGroup",
+              "cause": "invalidPayload"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "later-failure",
+          "expected": {
+            "status": "rejected",
+            "scope": "bundle",
+            "code": "invalidGroup",
+            "cause": "invalidPayload",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "body", "groupId": "prior" },
+                "outcome": "applied",
+                "source": "existingGroup"
+              },
+              {
+                "member": { "lineage": "body", "groupId": "failing" },
+                "outcome": "rejected",
+                "code": "invalidGroup",
+                "source": "createdGroup"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 2,
+            "actorRows": 2,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "existing group owner conflict is outer-only and preserves primary row",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-7c/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [
+          {
+            "lineage": "body",
+            "groupId": "taken",
+            "actorId": "a1_00000000000000000000000000000001",
+            "epoch": 0,
+            "fingerprint": "group:taken",
+            "ownerTokenIdentifier": "https://issuer.example|user:beta",
+            "ownerReplayId": "replay:alpha",
+            "outcome": "applied",
+            "available": true
+          }
+        ],
+        "bundles": [
+          {
+            "id": "conflict",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:conflict",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "taken",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:taken",
+                "dependencies": []
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "body", "groupId": "taken" }], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "conflict",
+          "expected": {
+            "status": "rejected",
+            "scope": "bundle",
+            "code": "identityConflict",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "body", "groupId": "taken" },
+                "outcome": "rejected",
+                "code": "identityConflict",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 1,
+            "actorRows": 1,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "actor binding conflict is outer-only and cannot overwrite immutable owner",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "key": "final:notes/row-8/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "owner",
+            "tokenIdentifier": "https://issuer.example|user:beta",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:owner",
+            "ordinaryEffects": 0,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "seed",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:seed",
+                "dependencies": []
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "body", "groupId": "seed" }], "outcome": "ok" }
+          },
+          {
+            "id": "attacker",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:attacker",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "prior",
+                "actorId": "a1_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": "group:prior",
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "new",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:new",
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "reached": [
+                { "lineage": "body", "groupId": "prior" },
+                { "lineage": "body", "groupId": "new" }
+              ],
+              "outcome": "ok"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "owner",
+          "expected": { "status": "applied", "order": [{ "lineage": "body", "groupId": "seed" }] }
+        },
+        {
+          "type": "attempt",
+          "bundle": "attacker",
+          "expected": {
+            "status": "rejected",
+            "scope": "bundle",
+            "code": "identityConflict",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "body", "groupId": "prior" },
+                "outcome": "rejected",
+                "code": "bundleRejected",
+                "source": "outerClaim"
+              },
+              {
+                "member": { "lineage": "body", "groupId": "new" },
+                "outcome": "rejected",
+                "code": "identityConflict",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        { "type": "reopen" },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 2,
+            "groupRows": 1,
+            "actorRows": 1,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "available cross-lineage external dependency still rejects invalid group",
+      "initial": {
+        "lineages": [
+          {
+            "id": "left",
+            "kind": "final",
+            "key": "final:notes/left/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          },
+          {
+            "id": "right",
+            "kind": "final",
+            "key": "final:notes/right/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [
+          {
+            "lineage": "right",
+            "groupId": "source",
+            "actorId": "a1_00000000000000000000000000000002",
+            "epoch": 0,
+            "fingerprint": "group:source",
+            "ownerTokenIdentifier": "https://issuer.example|user:alpha",
+            "ownerReplayId": "replay:beta",
+            "outcome": "applied",
+            "available": true
+          }
+        ],
+        "bundles": [
+          {
+            "id": "cross",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:cross",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "left",
+                "groupId": "child",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:child",
+                "dependencies": [{ "kind": "external", "lineage": "right", "groupId": "source" }]
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "left", "groupId": "child" }], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "cross",
+          "expected": {
+            "status": "rejected",
+            "scope": "bundle",
+            "code": "invalidGroup",
+            "cause": "crossLineageDependency",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "left", "groupId": "child" },
+                "outcome": "rejected",
+                "code": "invalidGroup",
+                "source": "createdGroup"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 2,
+            "actorRows": 2,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 2,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "composite member keys distinguish equal group ids on different lineages",
+      "initial": {
+        "lineages": [
+          {
+            "id": "left",
+            "kind": "final",
+            "key": "final:notes/left-2/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          },
+          {
+            "id": "right",
+            "kind": "final",
+            "key": "final:notes/right-2/body",
+            "epoch": 0,
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "composite",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:composite",
+            "ordinaryEffects": 0,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "left",
+                "groupId": "shared",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:left",
+                "dependencies": []
+              },
+              {
+                "lineage": "right",
+                "groupId": "shared",
+                "actorId": "a1_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": "group:right",
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "reached": [
+                { "lineage": "left", "groupId": "shared" },
+                { "lineage": "right", "groupId": "shared" }
+              ],
+              "outcome": "ok"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "composite",
+          "expected": {
+            "status": "applied",
+            "order": [
+              { "lineage": "left", "groupId": "shared" },
+              { "lineage": "right", "groupId": "shared" }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 2,
+            "actorRows": 2,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 2,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "provisional CRDT without matching insert cannot mint mapping",
+      "initial": {
+        "lineages": [
+          {
+            "id": "draft",
+            "kind": "provisional",
+            "key": "pf1_fd0a2ed8ed8dd05e4ec49772354a63feb297b730f1689c7bcff43cf3a08ddbb5",
+            "epoch": 0,
+            "finalKey": "final:notes/row-9/body",
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "orphan",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:orphan",
+            "ordinaryEffects": 0,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "orphan",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:orphan",
+                "dependencies": []
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "draft", "groupId": "orphan" }], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "orphan",
+          "expected": {
+            "status": "rejected",
+            "scope": "outer",
+            "code": "applicationRejected",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "draft", "groupId": "orphan" },
+                "outcome": "rejected",
+                "code": "bundleRejected",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 0,
+            "actorRows": 0,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 0,
+            "unresolvedLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "terminal alias invalid group can precede a later matching insert mapping",
+      "initial": {
+        "lineages": [
+          {
+            "id": "draft",
+            "kind": "provisional",
+            "key": "pf1_fd0a2ed8ed8dd05e4ec49772354a63feb297b730f1689c7bcff43cf3a08ddbb5",
+            "epoch": 0,
+            "finalKey": "final:notes/row-10/body",
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "invalid",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:invalid",
+            "ordinaryEffects": 1,
+            "inserts": [
+              {
+                "lineage": "draft",
+                "mutationId": "mutation:alpha",
+                "insertOrdinal": 0,
+                "table": "notes",
+                "field": "body"
+              }
+            ],
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "invalid",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:invalid",
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "reached": [{ "lineage": "draft", "groupId": "invalid" }],
+              "outcome": "semanticFailure",
+              "failing": { "lineage": "draft", "groupId": "invalid" },
+              "code": "invalidGroup",
+              "cause": "invalidPayload"
+            }
+          },
+          {
+            "id": "valid",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:beta",
+            "fingerprint": "bundle:valid",
+            "ordinaryEffects": 1,
+            "inserts": [
+              {
+                "lineage": "draft",
+                "mutationId": "mutation:alpha",
+                "insertOrdinal": 0,
+                "table": "notes",
+                "field": "body"
+              }
+            ],
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "valid",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:valid",
+                "dependencies": []
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "draft", "groupId": "valid" }], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "invalid",
+          "expected": {
+            "status": "rejected",
+            "scope": "bundle",
+            "code": "invalidGroup",
+            "cause": "invalidPayload",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "draft", "groupId": "invalid" },
+                "outcome": "rejected",
+                "code": "invalidGroup",
+                "source": "createdGroup"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 1,
+            "actorRows": 1,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 0,
+            "unresolvedLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        },
+        {
+          "type": "attempt",
+          "bundle": "valid",
+          "expected": { "status": "applied", "order": [{ "lineage": "draft", "groupId": "valid" }] }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 2,
+            "groupRows": 2,
+            "actorRows": 1,
+            "mappings": 1,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "current removal tombstone wins and bounded retry cannot regrow ledgers",
+      "initial": {
+        "lineages": [
+          {
+            "id": "draft",
+            "kind": "provisional",
+            "key": "pf1_fd0a2ed8ed8dd05e4ec49772354a63feb297b730f1689c7bcff43cf3a08ddbb5",
+            "epoch": 0,
+            "finalKey": "final:notes/row-11/body",
+            "restoreOrigin": [],
+            "supersededEpochs": [],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "cached",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:cached",
+            "ordinaryEffects": 0,
+            "inserts": [
+              {
+                "lineage": "draft",
+                "mutationId": "mutation:alpha",
+                "insertOrdinal": 0,
+                "table": "notes",
+                "field": "body"
+              }
+            ],
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "cached",
+                "actorId": "a1_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": "group:cached",
+                "dependencies": []
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "draft", "groupId": "cached" }], "outcome": "ok" }
+          },
+          {
+            "id": "late",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:beta",
+            "fingerprint": "bundle:late",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "late",
+                "actorId": "a1_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": "group:late",
+                "dependencies": []
+              }
+            ],
+            "handler": { "reached": [{ "lineage": "draft", "groupId": "late" }], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "bundle": "cached",
+          "expected": {
+            "status": "applied",
+            "order": [{ "lineage": "draft", "groupId": "cached" }]
+          }
+        },
+        { "type": "startCurrentRemoval", "lineage": "draft", "expected": { "status": "started" } },
+        {
+          "type": "attempt",
+          "bundle": "cached",
+          "expected": { "status": "duplicate", "settlement": "applied" }
+        },
+        {
+          "type": "attempt",
+          "bundle": "late",
+          "expected": {
+            "status": "rejected",
+            "scope": "nonpersisted",
+            "code": "staleEpoch",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "draft", "groupId": "late" },
+                "outcome": "rejected",
+                "code": "staleEpoch",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        {
+          "type": "removeCurrentPage",
+          "lineage": "draft",
+          "limit": 1,
+          "expected": { "deleted": 1, "done": false }
+        },
+        { "type": "reopen" },
+        {
+          "type": "removeCurrentPage",
+          "lineage": "draft",
+          "limit": 1,
+          "expected": { "deleted": 1, "done": true }
+        },
+        {
+          "type": "attempt",
+          "bundle": "late",
+          "expected": {
+            "status": "rejected",
+            "scope": "nonpersisted",
+            "code": "staleEpoch",
+            "memberOutcomes": [
+              {
+                "member": { "lineage": "draft", "groupId": "late" },
+                "outcome": "rejected",
+                "code": "staleEpoch",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 0,
+            "actorRows": 0,
+            "mappings": 0,
+            "tombstones": 1,
+            "activeLineages": 0,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "superseded custom state removal requires self-contained active restore",
+      "initial": {
+        "lineages": [
+          {
+            "id": "unsafe",
+            "kind": "final",
+            "key": "final:notes/unsafe/body",
+            "epoch": 2,
+            "restoreOrigin": [],
+            "supersededEpochs": [1],
+            "activeRestoreSelfContained": false
+          },
+          {
+            "id": "safe",
+            "kind": "final",
+            "key": "final:notes/safe/body",
+            "epoch": 2,
+            "restoreOrigin": [],
+            "supersededEpochs": [1],
+            "activeRestoreSelfContained": true
+          }
+        ],
+        "receipts": [],
+        "bundles": []
+      },
+      "steps": [
+        {
+          "type": "removeSuperseded",
+          "lineage": "unsafe",
+          "customState": true,
+          "expected": { "status": "refused" }
+        },
+        {
+          "type": "removeSuperseded",
+          "lineage": "unsafe",
+          "customState": false,
+          "expected": { "status": "removed" }
+        },
+        {
+          "type": "removeSuperseded",
+          "lineage": "safe",
+          "customState": true,
+          "expected": { "status": "removed" }
+        }
+      ]
+    },
+    {
+      "name": "retained outer owner rejects changed fingerprint before handler execution",
+      "initial": {
+        "lineages": [],
+        "receipts": [],
+        "bundles": [
+          {
+            "id": "first",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:first",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [],
+            "handler": { "reached": [], "outcome": "ok" }
+          },
+          {
+            "id": "changed",
+            "tokenIdentifier": "https://issuer.example|user:alpha",
+            "replayId": "replay:alpha",
+            "fingerprint": "bundle:changed",
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [],
+            "handler": { "reached": [], "outcome": "ok" }
+          }
+        ]
+      },
+      "steps": [
+        { "type": "attempt", "bundle": "first", "expected": { "status": "applied", "order": [] } },
+        { "type": "attempt", "bundle": "changed", "expected": { "status": "outerConflict" } },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groupRows": 0,
+            "actorRows": 0,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 0,
+            "unresolvedLineages": 0,
+            "removingLineages": 0,
+            "ordinaryEffects": 1
+          }
+        }
+      ]
+    }
+  ]
+}

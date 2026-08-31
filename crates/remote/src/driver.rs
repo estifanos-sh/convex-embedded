@@ -7,14 +7,14 @@ use std::{
 };
 
 use convex::{
-    AuthenticationToken, Value,
     base_client::{AuthTokenFetcher, BaseConvexClient, FunctionResult},
+    AuthenticationToken, Value,
 };
 use convex_sync_types::SessionId;
 use sha2::{Digest, Sha256};
 use storage::{
-    AuthoritativeRow, CURRENT_WIRE_CONTRACT_ID, IdMappingContent, PendingUpload, PushEnvelope,
-    PushOutcome, PushResponse, UploadLeaseWrite,
+    AuthoritativeRow, IdMappingContent, PendingUpload, PushEnvelope, PushOutcome, PushResponse,
+    UploadLeaseWrite, CURRENT_WIRE_CONTRACT_ID,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::mpsc;
@@ -22,14 +22,15 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::{
-    ConvexArgs, RemoteError, RemoteMutationCause, RemotePending, RemoteResult, RemoteTick, codec,
-    config::{EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, RemoteAuth, RemoteConfig, RemoteFunction},
+    codec,
+    config::{RemoteAuth, RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
     protocol, pull, push,
     store::{RemoteClock, RemoteStore, RemoteStoreFuture},
     tick::RemoteMutationSettlementProducer,
     transport::{ConnectRequest, RemoteTransport, TransportEvent},
     upload,
     upload::{RemoteUploadRequest, RemoteUploader},
+    ConvexArgs, RemoteError, RemoteMutationCause, RemotePending, RemoteResult, RemoteTick,
 };
 
 const RECEIVE_DRAIN_LIMIT: usize = 4;
@@ -580,7 +581,10 @@ where
                 break;
             }
 
-            tick.merge(self.queue_changed_subscription_results(WriteAdmission::Next).await?);
+            tick.merge(
+                self.queue_changed_subscription_results(WriteAdmission::Next)
+                    .await?,
+            );
             if should_yield() {
                 break;
             }
@@ -700,7 +704,10 @@ where
             tick.merge(received);
             tick.merge(self.remote_settlement_write()?);
             tick.merge(self.dispatch_ready_remote_pushes().await?);
-            tick.merge(self.queue_changed_subscription_results(WriteAdmission::Next).await?);
+            tick.merge(
+                self.queue_changed_subscription_results(WriteAdmission::Next)
+                    .await?,
+            );
             if !should_drain_more || should_yield() {
                 break;
             }
@@ -1018,7 +1025,10 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     async fn complete_actor_turn(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
         tick.merge(self.complete_actor_io(RemoteTick::default()).await?);
-        tick.merge(self.queue_changed_subscription_results(WriteAdmission::Next).await?);
+        tick.merge(
+            self.queue_changed_subscription_results(WriteAdmission::Next)
+                .await?,
+        );
         self.pending_write(&mut tick)?;
         Ok(tick)
     }
@@ -1931,7 +1941,10 @@ where
         // deferred result here. Otherwise every later pull can observe only a transport timeout
         // while the rebase wait permanently rejects the retained envelope.
         if self.replay_lane.is_waiting_for_remote_write() {
-            tick.merge(self.queue_changed_subscription_results(WriteAdmission::Next).await?);
+            tick.merge(
+                self.queue_changed_subscription_results(WriteAdmission::Next)
+                    .await?,
+            );
             tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
             self.release_unsatisfiable_rebase_wait();
         }
@@ -2503,7 +2516,9 @@ where
             self.base
                 .latest_results()
                 .get(&subscription.subscriber_id)
-                .is_some_and(|result| self.observed_remote_result(&subscription.key) != Some(result))
+                .is_some_and(|result| {
+                    self.observed_remote_result(&subscription.key) != Some(result)
+                })
         })
     }
 
@@ -3207,7 +3222,8 @@ where
             }
             Err(error) => return Err(error.into()),
         };
-        self.desync_reprocessing.remove(&active.pending.subscription);
+        self.desync_reprocessing
+            .remove(&active.pending.subscription);
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         let crdt_rows = apply.crdt.clone();
@@ -4312,22 +4328,22 @@ mod tests {
         ClientMessage, LogLinesMessage, QuerySetModification, ServerMessage, StateModification,
         StateVersion,
     };
-    use futures_util::{FutureExt, future::BoxFuture};
-    use tokio::sync::{Notify, mpsc, oneshot};
+    use futures_util::{future::BoxFuture, FutureExt};
+    use tokio::sync::{mpsc, oneshot, Notify};
 
     use super::{
-        ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind,
-        PendingRemoteWrite, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
-        RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission, function_result_error,
-        parse_identity_response, push_function_error_cause, rejected_target_should_retain,
-        rejected_write_targets,
+        function_result_error, parse_identity_response, push_function_error_cause,
+        rejected_target_should_retain, rejected_write_targets, ActiveRemoteWrite,
+        AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind, PendingRemoteWrite,
+        PullSubscription, RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription,
+        RemoteWrite, ReplayLane, WriteAdmission,
     };
     use crate::{
-        RemoteError, RemotePending, RemoteResult, RemoteTick, SystemRemoteClock,
         config::{RemoteConfig, RemoteFunction},
         transport::{ConnectRequest, RemoteTransport, TransportEvent},
+        RemoteError, RemotePending, RemoteResult, RemoteTick, SystemRemoteClock,
     };
-    use convex::{ConvexError, Value, base_client::FunctionResult};
+    use convex::{base_client::FunctionResult, ConvexError, Value};
     use storage::PushOutcome;
 
     #[test]
@@ -4494,11 +4510,9 @@ mod tests {
         let error = driver
             .authoritative_projections(&queued, &prepared, &response, 1)
             .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("ambiguous durable local address")
-        );
+        assert!(error
+            .to_string()
+            .contains("ambiguous durable local address"));
     }
 
     struct WaitingTransport {
@@ -5183,7 +5197,10 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(operations, vec!["add", "remove"]);
 
-        driver.drive_remote_write(WriteAdmission::Next).await.unwrap();
+        driver
+            .drive_remote_write(WriteAdmission::Next)
+            .await
+            .unwrap();
 
         trace
             .lock()
@@ -5194,13 +5211,11 @@ mod tests {
         driver.wait_for_rebase_remote_write();
         driver.flush_outbound().await.unwrap();
         assert_eq!(driver.pull_subscriptions[0].subscriber_id, retained);
-        assert!(
-            trace
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sent
-                .is_empty()
-        );
+        assert!(trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .is_empty());
     }
 
     #[tokio::test]
@@ -5271,7 +5286,7 @@ mod tests {
     async fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        use convex::{AuthenticationToken, base_client::AuthTokenFetcher};
+        use convex::{base_client::AuthTokenFetcher, AuthenticationToken};
 
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let transport = TraceTransport {
@@ -5648,7 +5663,10 @@ mod tests {
             .ensure_live_subscription(&tables, false)
             .await
             .unwrap();
-        driver.drive_remote_write(WriteAdmission::Next).await.unwrap();
+        driver
+            .drive_remote_write(WriteAdmission::Next)
+            .await
+            .unwrap();
 
         let initial = driver.doc_push().await.unwrap();
         assert_eq!(initial.tick.push_attempted, 1);
@@ -6206,7 +6224,10 @@ mod tests {
             "starting storage work is not proof that the authoritative page committed"
         );
 
-        driver.drive_remote_write(WriteAdmission::Next).await.unwrap();
+        driver
+            .drive_remote_write(WriteAdmission::Next)
+            .await
+            .unwrap();
         assert!(driver.remote_write_active.is_none());
         assert!(
             !driver.replay_lane.is_waiting_for_remote_write(),
@@ -6290,7 +6311,10 @@ mod tests {
             let tick = driver.remote_settlement_write().unwrap();
             assert_eq!(tick.push_rebases, 1);
             if attempt == 0 {
-                assert!(tick.settlements.is_empty(), "the first rebase is not terminal");
+                assert!(
+                    tick.settlements.is_empty(),
+                    "the first rebase is not terminal"
+                );
                 assert!(driver.replay_lane.is_waiting_for_remote_write());
                 driver.release_unsatisfiable_rebase_wait();
             } else {
@@ -6977,7 +7001,6 @@ mod tests {
         assert!(cause.message().starts_with("éé"));
     }
 
-
     #[tokio::test]
     async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suffix() {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
@@ -7252,18 +7275,16 @@ mod tests {
         let mut overflow_bytes = Vec::new();
         let mut overflow_ordinal = 0;
         let mut overflow_count = 0;
-        assert!(
-            super::append_checkpoint_chunks(
-                checkpoint_chunks(
-                    &(0..=super::MAX_CHECKPOINT_CHUNKS as u8).collect::<Vec<_>>(),
-                    0,
-                ),
-                &mut overflow_bytes,
-                &mut overflow_ordinal,
-                &mut overflow_count,
-            )
-            .is_err()
-        );
+        assert!(super::append_checkpoint_chunks(
+            checkpoint_chunks(
+                &(0..=super::MAX_CHECKPOINT_CHUNKS as u8).collect::<Vec<_>>(),
+                0,
+            ),
+            &mut overflow_bytes,
+            &mut overflow_ordinal,
+            &mut overflow_count,
+        )
+        .is_err());
     }
 
     #[test]
@@ -7578,8 +7599,8 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
-    async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame()
-     {
+    async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame(
+    ) {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let transport = TraceTransport {
             trace: Arc::clone(&trace),
@@ -7679,7 +7700,10 @@ mod tests {
         });
         driver.start_next_remote_write(WriteAdmission::Next);
         assert!(driver.replay_lane.is_waiting_for_remote_write());
-        driver.drive_remote_write(WriteAdmission::Next).await.unwrap();
+        driver
+            .drive_remote_write(WriteAdmission::Next)
+            .await
+            .unwrap();
         assert_eq!(
             store
                 .crdt_manifest_read("documents", &local_id, "body")
@@ -9179,8 +9203,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_accepted_hash()
-     {
+    async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_accepted_hash(
+    ) {
         let store = documents_crdt_store("remote-member-filtered-projection.db");
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let transport = TraceTransport { trace };
@@ -9351,10 +9375,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_permanent_storage_pull_failure_reports_the_stores_own_code() {
-        let (mut driver, key) =
-            pull_lane_driver("remote-pull-storage-code.db", FailingClock(|| {
-                storage::StorageError::Clock
-            }));
+        let (mut driver, key) = pull_lane_driver(
+            "remote-pull-storage-code.db",
+            FailingClock(|| storage::StorageError::Clock),
+        );
 
         let tick = driver
             .enqueue_pull_result(FunctionResult::Value(empty_pull_page()), &key)

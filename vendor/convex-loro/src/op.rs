@@ -1,12 +1,12 @@
-use crate::{LoroValue, delta::DeltaValue};
 use crate::{
     change::{Change, Lamport, Timestamp},
-    container::{ContainerID, idx::ContainerIdx},
+    container::{idx::ContainerIdx, ContainerID},
     estimated_size::EstimatedSize,
-    id::{Counter, ID, PeerID},
+    id::{Counter, PeerID, ID},
     oplog::BlockChangeRef,
     span::{HasCounter, HasId, HasLamport},
 };
+use crate::{delta::DeltaValue, LoroValue};
 use either::Either;
 use enum_as_inner::EnumAsInner;
 use loro_common::{CompactIdLp, ContainerType, CounterSpan, IdFull, IdLp, IdSpan};

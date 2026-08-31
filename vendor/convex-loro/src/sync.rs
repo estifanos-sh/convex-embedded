@@ -21,9 +21,9 @@ mod raw {
 pub use raw::{MutexGuard, RwLockReadGuard, RwLockWriteGuard};
 
 #[cfg(loom)]
-pub use loom::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize};
+pub use loom::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, AtomicUsize};
 #[cfg(not(loom))]
-pub use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize};
+pub use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, AtomicUsize};
 
 fn expect_not_poisoned<T>(result: raw::LockResult<T>, lock_kind: &str) -> T {
     result.unwrap_or_else(|_| panic!("poisoned {lock_kind}"))

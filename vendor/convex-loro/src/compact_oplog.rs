@@ -16,12 +16,12 @@ pub(crate) use self::{
     loro_dag::{AppDag, AppDagNode},
 };
 use crate::{
-    LoroError,
     arena::{SharedArena, SharedArenaRollback},
     change::Change,
     configure::Configure,
     sync::AtomicUsize,
     version::{ImVersionVector, VersionVector},
+    LoroError,
 };
 
 pub(crate) struct OpLog {

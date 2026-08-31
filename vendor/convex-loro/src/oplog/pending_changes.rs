@@ -1,12 +1,12 @@
 use std::{collections::BTreeMap, ops::Deref};
 
 use crate::{
-    OpLog, VersionVector,
     change::Change,
     version::{ImVersionVector, VersionRange},
+    OpLog, VersionVector,
 };
 use loro_common::{
-    ContainerType, Counter, CounterSpan, HasCounterSpan, HasIdSpan, ID, LoroResult, PeerID,
+    ContainerType, Counter, CounterSpan, HasCounterSpan, HasIdSpan, LoroResult, PeerID, ID,
 };
 use rustc_hash::FxHashMap;
 
@@ -272,7 +272,7 @@ fn remote_change_apply_state(
 
 #[cfg(test)]
 mod test {
-    use crate::{LoroDoc, ToJson, VersionVector, cursor::PosType, loro::ExportMode};
+    use crate::{cursor::PosType, loro::ExportMode, LoroDoc, ToJson, VersionVector};
 
     #[test]
     fn import_pending() {

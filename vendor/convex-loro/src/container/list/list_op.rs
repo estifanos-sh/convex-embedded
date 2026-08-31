@@ -2,15 +2,15 @@ use std::ops::Range;
 
 use append_only_bytes::BytesSlice;
 use enum_as_inner::EnumAsInner;
-use loro_common::{ContainerType, HasId, HasIdSpan, ID, IdLp, LoroValue};
+use loro_common::{ContainerType, HasId, HasIdSpan, IdLp, LoroValue, ID};
 use rle::{HasLength, Mergable, Sliceable};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InternalString,
-    container::richtext::TextStyleInfoFlag,
     container::richtext::richtext_state::unicode_to_utf8_index,
+    container::richtext::TextStyleInfoFlag,
     op::{ListSlice, SliceRange},
+    InternalString,
 };
 
 /// `len` and `pos` is measured in unicode char for text.
@@ -348,7 +348,11 @@ impl DeleteSpan {
 
     #[inline(always)]
     pub fn direction(&self) -> isize {
-        if self.signed_len > 0 { 1 } else { -1 }
+        if self.signed_len > 0 {
+            1
+        } else {
+            -1
+        }
     }
 
     #[inline(always)]
