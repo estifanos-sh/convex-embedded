@@ -38,7 +38,6 @@ import {
   type EmbeddedValidator,
 } from "./meta";
 import { sha256Text } from "../lib/sha";
-import { validateJson } from "../runtime/validate";
 import type { StoreSchema } from "../storage/types";
 
 const EMBEDDED_TABLE = Symbol.for("convex-embedded:table");
@@ -1076,13 +1075,31 @@ function crdtFieldsForValidator(
  * declares a field no reader can ever return; refuse it here rather than at the first read.
  */
 function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
-  try {
-    validateJson({}, projection, field);
-  } catch (error) {
+  const missing = requiredPathOf(projection, field);
+  if (missing !== undefined) {
     throw new Error(
-      `Collaborative document field ${field} declares a projection an empty document does not satisfy: ${error instanceof Error ? error.message : String(error)}`,
+      `Collaborative document field ${field} declares a projection an empty document does not satisfy: ${missing} is required but absent`,
     );
   }
+}
+
+/**
+ * The first path in a projection an empty object cannot supply, or `undefined` when it admits `{}`.
+ *
+ * @remarks
+ * This answers the same question `validateJson` would, but the schema zone may not reach the
+ * runtime one. `tests/unit/placement.ts` pins the two against each other so they cannot drift.
+ */
+function requiredPathOf(projection: ValidatorJSON, path: string): string | undefined {
+  if (projection.type !== "object") return undefined;
+  for (const [name, child] of Object.entries(projection.value)) {
+    if (child.optional) continue;
+    const nested = `${path}.${name}`;
+    return child.fieldType.type === "object"
+      ? (requiredPathOf(child.fieldType, nested) ?? nested)
+      : nested;
+  }
+  return undefined;
 }
 
 function userIndex(

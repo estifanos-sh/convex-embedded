@@ -870,6 +870,348 @@ export default defineComponent("defaultChild");
   });
 });
 
+describe("embedded module re-exports", () => {
+  test("resolves a star re-export of a module outside the Convex directory", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/documents.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(convexDir, "documents.ts", `export * from "../src/documents";\n`);
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.manifest.documents?.read).toEqual({
+        kind: "query",
+        placement: "replicated",
+        visibility: "public",
+      });
+      expect(bundle.modules.documents).toBe(path.join(convexDir, "documents.ts"));
+    });
+  });
+
+  test("resolves the named re-export twin to the same entries", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/documents.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(convexDir, "documents.ts", `export { read } from "../src/documents";\n`);
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.manifest.documents?.read).toEqual({
+        kind: "query",
+        placement: "replicated",
+        visibility: "public",
+      });
+      expect(bundle.modules.documents).toBe(path.join(convexDir, "documents.ts"));
+    });
+  });
+
+  test("rejects a re-export that names no project file", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(convexDir, "documents.ts", `export * from "./missing";\n`);
+
+      await expect(createFixtureBundle(root)).rejects.toThrow("Could not resolve project import");
+    });
+  });
+
+  test("merges disjoint star re-exports without refusing", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/read.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(
+        root,
+        "src/list.ts",
+        canonical("replicated", "query", "list", "../convex/embedded"),
+      );
+      await file(
+        convexDir,
+        "documents.ts",
+        `export * from "../src/read";\nexport * from "../src/list";\n`,
+      );
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(Object.keys(bundle.manifest.documents ?? {}).sort()).toEqual(["list", "read"]);
+    });
+  });
+
+  test("refuses two star re-exports that define one name, naming every file", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/one.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(
+        root,
+        "src/two.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(
+        convexDir,
+        "documents.ts",
+        `export * from "../src/one";\nexport * from "../src/two";\n`,
+      );
+
+      const thrown = await createFixtureBundle(root).catch((error: unknown) => error);
+
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toContain("Convex module documents re-exports read");
+      expect((thrown as Error).message).toContain(path.join(root, "src/one.ts"));
+      expect((thrown as Error).message).toContain(path.join(root, "src/two.ts"));
+    });
+  });
+
+  test("gives an explicit export precedence over any star that supplies the name", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/star.ts",
+        canonical("replicated", "mutation", "read", "../convex/embedded"),
+      );
+      await file(
+        root,
+        "src/explicit.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(
+        convexDir,
+        "documents.ts",
+        `import { replicated } from "./embedded";
+export * from "../src/star";
+export const read = replicated.query({});
+`,
+      );
+
+      const owned = await createFixtureBundle(root);
+
+      expect(owned.manifest.documents?.read).toMatchObject({ kind: "query" });
+
+      await file(
+        convexDir,
+        "documents.ts",
+        `export { read } from "../src/explicit";\nexport * from "../src/star";\n`,
+      );
+
+      const reexported = await createFixtureBundle(root);
+
+      expect(reexported.manifest.documents?.read).toMatchObject({ kind: "query" });
+    });
+  });
+
+  test("resolves a diamond whose two paths reach one definition", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/base.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(root, "src/left.ts", `export * from "./base";\n`);
+      await file(root, "src/right.ts", `export * from "./base";\n`);
+      await file(
+        convexDir,
+        "documents.ts",
+        `export * from "../src/left";\nexport * from "../src/right";\n`,
+      );
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(Object.keys(bundle.manifest.documents ?? {})).toEqual(["read"]);
+    });
+  });
+
+  test("reads nothing from any of the three type-only re-export spellings", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/documents.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(
+        convexDir,
+        "documents.ts",
+        `export type * from "../src/documents";
+export type { read } from "../src/documents";
+export { type read } from "../src/documents";
+`,
+      );
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.manifest.documents).toBeUndefined();
+      expect(bundle.modules.documents).toBeUndefined();
+    });
+  });
+
+  test("takes only the binding name from a namespace re-export", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/helpers.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(
+        root,
+        "src/other.ts",
+        canonical("replicated", "query", "helpers", "../convex/embedded"),
+      );
+      await file(
+        convexDir,
+        "documents.ts",
+        `import { replicated } from "./embedded";
+export * as helpers from "../src/helpers";
+export * from "../src/other";
+export const list = replicated.query({});
+`,
+      );
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(Object.keys(bundle.manifest.documents ?? {})).toEqual(["list"]);
+    });
+  });
+
+  test("carries kind, placement, and visibility through an aliased re-export", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/feed.ts",
+        canonical("remote", "internalQuery", "list", "../convex/embedded"),
+      );
+      await file(convexDir, "feed.ts", `export { list as feedList } from "../src/feed";\n`);
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.manifest.feed?.feedList).toEqual({
+        kind: "query",
+        placement: "remote",
+        visibility: "internal",
+      });
+      expect(bundle.modules.feed).toBeUndefined();
+    });
+  });
+
+  test("resolves a legal star cycle into both module manifests", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        convexDir,
+        "alpha.ts",
+        `import { replicated } from "./embedded";
+export * from "./beta";
+export const first = replicated.query({});
+`,
+      );
+      await file(
+        convexDir,
+        "beta.ts",
+        `import { replicated } from "./embedded";
+export * from "./alpha";
+export const second = replicated.query({});
+`,
+      );
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(Object.keys(bundle.manifest.alpha ?? {}).sort()).toEqual(["first", "second"]);
+      expect(Object.keys(bundle.manifest.beta ?? {}).sort()).toEqual(["first", "second"]);
+    });
+  });
+
+  test("terminates on a star cycle that registers nothing", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(convexDir, "alpha.ts", `export * from "./beta";\n`);
+      await file(convexDir, "beta.ts", `export * from "./alpha";\n`);
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.manifest.alpha).toBeUndefined();
+      expect(bundle.manifest.beta).toBeUndefined();
+    });
+  });
+
+  test("refuses a package re-export in either spelling, and resolves its aliased twin", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        root,
+        "src/feed.ts",
+        canonical("replicated", "query", "read", "../convex/embedded"),
+      );
+      await file(convexDir, "documents.ts", `export * from "feed";\n`);
+
+      await expect(createFixtureBundle(root)).rejects.toThrow(
+        're-exports from package specifier "feed"',
+      );
+
+      await file(convexDir, "documents.ts", `export { read } from "feed";\n`);
+
+      await expect(createFixtureBundle(root)).rejects.toThrow(
+        're-exports from package specifier "feed"',
+      );
+
+      await file(
+        root,
+        "tsconfig.json",
+        `${JSON.stringify({ compilerOptions: { paths: { feed: ["./src/feed.ts"] } } }, null, 2)}\n`,
+      );
+      await file(convexDir, "documents.ts", `export * from "feed";\n`);
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.manifest.documents?.read).toMatchObject({ placement: "replicated" });
+    });
+  });
+
+  test("refuses a re-export that reaches a Node-only Convex module", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await file(convexDir, "schema.ts", "export default {};\n");
+      await embeddedEntrypoint(convexDir);
+      await file(
+        convexDir,
+        "worker.ts",
+        `"use node";
+${canonical("remote", "action", "run")}`,
+      );
+      await file(convexDir, "documents.ts", `export * from "./worker";\n`);
+
+      await expect(createFixtureBundle(root)).rejects.toThrow("re-exports from Node-only module");
+    });
+  });
+});
+
 describe("embedded local modules", () => {
   test("discovers every device-only module under a root, including shared helpers", async () => {
     await withFixture(async ({ convexDir, localDir, root }) => {
