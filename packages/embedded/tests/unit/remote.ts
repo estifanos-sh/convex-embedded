@@ -898,6 +898,125 @@ describe("remote tick activity", () => {
     expect(events).toContainEqual(expect.objectContaining({ status: "idle", type: "remote" }));
   });
 
+  test("a turn returning with owed scope work continues at once instead of the keepalive", async () => {
+    const events: EmbeddedEvent[] = [];
+    let pulls = 0;
+    let wakes = 0;
+    const owed = { inflight: 0, mutations: 0, scope: 1, settlements: 0, uploads: 0 };
+    const state = {
+      emit: (event: EmbeddedEvent) => events.push(event),
+      remoteConnected: true,
+      runner: { subscribeEvents: () => () => undefined },
+      store: {
+        remote: {
+          pull: async () => {
+            pulls += 1;
+            return tick({ pending: owed, pullAttempted: 0, sent: 1 });
+          },
+        },
+      },
+    } as unknown as WorkerState;
+
+    const stop = startWorkerRemoteLoop(state);
+    const wake = state.remoteWake;
+    state.remoteWake = (immediate?: boolean) => {
+      wakes += 1;
+      wake?.(immediate);
+    };
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stop();
+
+    const turn = events.find((event) => event.type === "remote" && event.status === "tick");
+    expect(turn).toBeDefined();
+    expect(turn?.type === "remote" ? turn.nextRunAt : undefined).toBe(turn?.at);
+    expect(pulls).toBeGreaterThan(1);
+    expect(wakes).toBe(0);
+  });
+
+  test("owed scope work takes the pull-lane arm once, not once per turn", async () => {
+    const arms: string[] = [];
+    const owed = { inflight: 0, mutations: 0, scope: 1, settlements: 0, uploads: 0 };
+    let pulls = 0;
+    const state = {
+      emit: () => undefined,
+      recovery: {
+        arm: (lane: string) => {
+          arms.push(lane);
+          return () => undefined;
+        },
+        get remoteGeneration() {
+          return 0;
+        },
+        onRemoteActive: () => undefined,
+        onRemoteIdle: () => undefined,
+        onRemoteSettled: () => undefined,
+        progress: () => undefined,
+      },
+      remoteConnected: true,
+      runner: { subscribeEvents: () => () => undefined },
+      store: {
+        remote: {
+          pull: async () => {
+            pulls += 1;
+            return tick({ pending: owed, pullAttempted: 0, received: 1 });
+          },
+        },
+      },
+    } as unknown as WorkerState;
+
+    const stop = startWorkerRemoteLoop(state);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    stop();
+
+    expect(pulls).toBeGreaterThan(2);
+    expect(arms).toEqual(["pull"]);
+  });
+
+  test("a turn with ingress signals pull-lane progress and a turn without does not", async () => {
+    const progress: (string | undefined)[] = [];
+    const drained = { inflight: 0, mutations: 0, scope: 0, settlements: 0, uploads: 0 };
+    let pulls = 0;
+    const state = {
+      emit: () => undefined,
+      recovery: {
+        arm: () => () => undefined,
+        get remoteGeneration() {
+          return 0;
+        },
+        onRemoteActive: () => undefined,
+        onRemoteIdle: () => undefined,
+        onRemoteSettled: () => undefined,
+        progress: (_generation?: number, lane?: string) => progress.push(lane),
+      },
+      remoteConnected: true,
+      runner: { subscribeEvents: () => () => undefined },
+      store: {
+        remote: {
+          pull: async () => {
+            pulls += 1;
+            return pulls === 1
+              ? tick({ pending: drained, pullAttempted: 0, received: 1 })
+              : tick({ pending: drained, pullAttempted: 1, sent: 4, storeJobs: 3 });
+          },
+        },
+      },
+    } as unknown as WorkerState;
+
+    const stop = startWorkerRemoteLoop(state);
+    while (pulls < 1) await new Promise((resolve) => setTimeout(resolve, 1));
+    expect(progress).toEqual(["pull"]);
+
+    state.remoteWake?.();
+    const deadline = getTimerTime() + 1_000;
+    while (pulls < 2 && getTimerTime() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    stop();
+
+    expect(pulls).toBe(2);
+    expect(progress).toEqual(["pull"]);
+  });
+
   test("clears a retained blocked backlog after every pending lane drains", async () => {
     const events: EmbeddedEvent[] = [];
     let pulls = 0;

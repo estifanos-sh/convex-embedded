@@ -218,10 +218,13 @@ private implementation details. <!-- law:blocking-revisions -->
 Embedded exposes maintenance primitives but never chooses a removal policy for
 application data. It must not remove, garbage-collect, retain, or restore
 application data because of a write count, byte threshold, timer, cron, or
-background heuristic. Only an explicit application call may start `crdt.remove`,
-`rev.restore`, or `rev.remove`. An application owns any scheduling or cron
-policy; Embedded maintenance operations must not call `ctx.scheduler`. True
-causal garbage collection is not part of the public surface. <!-- law:no-removal-policy -->
+background heuristic, and it never invokes detached-state removal or revision
+removal automatically. Only an explicit application call may start
+`crdt.remove`, `rev.restore`, or `rev.remove`. An application owns any scheduling
+or cron policy; Embedded schedules nothing, and its maintenance operations must
+not call `ctx.scheduler`. Do not add threshold-triggered maintenance beyond the
+in-push checkpoint fold defined below. True causal garbage collection is not part
+of the public surface. <!-- law:no-removal-policy -->
 
 Compaction is representation, not application data, so it is internal and has no
 public entry point. It is the one operation Embedded starts on its own, and only
@@ -326,9 +329,6 @@ records. <!-- law:envelope-expiry -->
 - Public maintenance commands are explicit, idempotent, and independently
   revalidate advisory reads. They must be directly composable with Convex crons,
   `ctx.scheduler`, Workpool, CLI calls, and retries. <!-- law:maintenance-composability -->
-- Embedded never invokes detached-state removal or revision removal
-  automatically, and never schedules anything. Do not add threshold-triggered
-  maintenance beyond the in-push checkpoint fold defined above. <!-- law:no-automatic-maintenance -->
 - Do not build a parallel request/status/cancellation system when Convex
   scheduling primitives already own orchestration. Expose durable status through
   the entity's existing `get` / `list` result when status is part of that entity. <!-- law:no-parallel-status -->

@@ -318,6 +318,69 @@ describe("StoreRecovery", () => {
     recovery.dispose();
   });
 
+  test("a lane armed for outstanding work survives repeated short turns and is still supervised", async () => {
+    const timer = new FakeTimer();
+    const { calls, host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, { timer, walWriteIdleMs: 10_000_000 });
+
+    recovery.arm("pull");
+    for (const turn of [8_000, 8_000, 4_000]) {
+      const disarmTurn = recovery.arm("pull");
+      timer.advance(turn);
+      disarmTurn();
+    }
+    await drainMicrotasks();
+
+    expect(calls).toContain("remote-error");
+    expect(calls).toContain("close-socket");
+    expect(calls).not.toContain("degraded");
+    expect(calls).not.toContain("dead");
+    recovery.dispose();
+  });
+
+  test("the same repeated short turns over a live transport are terminal on the second suspect", async () => {
+    const timer = new FakeTimer();
+    const { calls, host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, { timer, walWriteIdleMs: 10_000_000 });
+
+    recovery.arm("pull");
+    for (const turn of [8_000, 8_000, 4_000]) {
+      const disarmTurn = recovery.arm("pull");
+      timer.advance(turn);
+      disarmTurn();
+    }
+    await drainMicrotasks();
+    expect(calls).not.toContain("dead");
+
+    for (const turn of [8_000, 8_000, 3_000]) {
+      const disarmTurn = recovery.arm("pull");
+      timer.advance(turn);
+      disarmTurn();
+    }
+    recovery.transportActive();
+    timer.advance(1_000);
+    await drainMicrotasks();
+
+    expect(calls).toEqual(["remote-error", "close-socket", "degraded", "dead"]);
+    recovery.dispose();
+  });
+
+  test("re-arming the lane per turn resets its deadline so it could never expire", async () => {
+    const timer = new FakeTimer();
+    const { calls, host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, { timer, walWriteIdleMs: 10_000_000 });
+
+    for (let turn = 0; turn < 6; turn += 1) {
+      const disarmTurn = recovery.arm("pull");
+      timer.advance(8_000);
+      disarmTurn();
+    }
+    await drainMicrotasks();
+
+    expect(calls).toEqual([]);
+    recovery.dispose();
+  });
+
   test("a push-only session clears remoteBusy so a WAL write paces", async () => {
     const timer = new FakeTimer();
     const { calls, host } = recordingHost(timer);

@@ -407,7 +407,7 @@ describe("a runtime nobody asked to maintain anything", () => {
     }
   });
 
-  test("law:no-automatic-maintenance — a runtime the application never scheduled against schedules nothing", async () => {
+  test("law:no-removal-policy — a runtime the application never scheduled against schedules nothing", async () => {
     const path = temporaryPath("keep_no_schedule");
     try {
       await load(path);

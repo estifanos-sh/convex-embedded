@@ -58,12 +58,12 @@ const rawTimeAllowedFiles = new Set([
  * the threshold at all.
  */
 const oversizeAllowance = new Map([
-  ["packages/embedded/src/runtime/runner.ts", 3625],
+  ["packages/embedded/src/runtime/runner.ts", 3544],
   ["packages/embedded/src/server/define.ts", 3150],
   ["packages/embedded/src/runtime/client.ts", 2352],
   ["packages/embedded/src/storage/binding.ts", 2250],
   ["packages/embedded/src/component/protocol.ts", 2223],
-  ["packages/embedded/src/browser/runtime.ts", 1731],
+  ["packages/embedded/src/browser/runtime.ts", 1724],
 ]);
 
 /** Above this, a module owes an entry in {@link oversizeAllowance}. */
@@ -84,6 +84,11 @@ const componentOwnedExports = new Set([
 const nativePlatformSymbols = new Set(["sync_url"]);
 const lawDocument = resolve(repoDir, "AGENTS.md");
 const lawRegistry = "packages/embedded/tests/testkit/laws.ts";
+/**
+ * A residue longer than this is prose restating what the covering checkers already say, or a law
+ * whose uncovered part is a second law that wants its own anchor.
+ */
+const residueLimit = 360;
 const testFiles = new Set([
   "tests/runtime/client.ts",
   "tests/runtime/runtime.ts",
@@ -472,7 +477,39 @@ function auditLaws(): void {
         message: `law "${law.id}" is ${law.class} but names no check; name the tag that binds it, or mark it unchecked with a reason`,
       });
     }
-    if (law.class === "unchecked" && (law.reason ?? "") === "") {
+    const covers = law.covers ?? [];
+    const uncovered = law.uncovered ?? "";
+    if (covers.length > 0 && law.class !== "unchecked") {
+      violations.push({
+        file: lawRegistry,
+        message: `law "${law.id}" is ${law.class} and lists covers; partial coverage is a shape only an unchecked law takes`,
+      });
+    }
+    if (covers.length > 0 && uncovered === "") {
+      violations.push({
+        file: lawRegistry,
+        message: `law "${law.id}" lists covers but names no uncovered residue; say what those checkers leave unrefused`,
+      });
+    }
+    if (uncovered !== "" && covers.length === 0) {
+      violations.push({
+        file: lawRegistry,
+        message: `law "${law.id}" names an uncovered residue but no cover; a law nothing refuses carries a reason instead`,
+      });
+    }
+    if (uncovered.length > residueLimit) {
+      violations.push({
+        file: lawRegistry,
+        message: `law "${law.id}" states its residue in ${uncovered.length} characters, past ${residueLimit}; shorten it, or split the law whose residue will not fit`,
+      });
+    }
+    if (covers.length > 0 && (law.reason ?? "") !== "") {
+      violations.push({
+        file: lawRegistry,
+        message: `law "${law.id}" carries a reason beside its covers; a partially covered law says what is covered in covers and what is not in uncovered`,
+      });
+    }
+    if (law.class === "unchecked" && covers.length === 0 && (law.reason ?? "") === "") {
       violations.push({
         file: lawRegistry,
         message: `law "${law.id}" is unchecked without a reason; an unchecked law is a reviewed confession, never a silence`,
@@ -497,12 +534,17 @@ function auditLaws(): void {
 
   const corpus = [...lawCorpus()];
   for (const law of laws) {
-    for (const check of law.checks) {
-      if (corpus.some((entry) => entry.source.includes(check))) continue;
-      violations.push({
-        file: lawRegistry,
-        message: `law "${law.id}" names check "${check}", which occurs nowhere under src, tests, scripts, or crates`,
-      });
+    for (const [field, tags] of [
+      ["check", law.checks],
+      ["cover", law.covers ?? []],
+    ] as const) {
+      for (const tag of tags) {
+        if (corpus.some((entry) => entry.source.includes(tag))) continue;
+        violations.push({
+          file: lawRegistry,
+          message: `law "${law.id}" names ${field} "${tag}", which occurs nowhere under src, tests, scripts, or crates`,
+        });
+      }
     }
   }
   for (const entry of corpus) {

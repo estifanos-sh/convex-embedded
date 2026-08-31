@@ -141,8 +141,7 @@ async function localizeIds(
     const localId = localById.get(position.id);
     if (localId === undefined) {
       // `law:desync-disposition` requires the failure to name the table and the row id it rejected.
-      // `unknown` is the same spelling `validatorIdReferences` already uses for a position whose
-      // table the declaration does not carry.
+      // An inline `_id` the skeleton carries names no table, and nothing declares one for it.
       const table = declared.get(position.path) ?? "unknown";
       throw new Error(
         `retained result references unmapped id ${table}/${position.id} at ${position.path || "/"}: storage invariant`,

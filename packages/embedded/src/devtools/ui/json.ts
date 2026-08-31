@@ -3,6 +3,7 @@
 import { json as jsonLanguage, jsonParseLinter } from "@codemirror/lang-json";
 import { linter, lintGutter } from "@codemirror/lint";
 import { basicSetup, EditorView } from "codemirror";
+import { isLocalIdShape } from "../../runtime/doc";
 import { button, el } from "./dom";
 
 export interface JsonEditor {
@@ -193,7 +194,7 @@ function highlightJson(text: string): HTMLElement {
 function extractIds(value: unknown): string[] {
   const ids = new Set<string>();
   const visit = (entry: unknown): void => {
-    if (typeof entry === "string" && /^[^|]+\|[0-9a-f]{32}$/.test(entry)) {
+    if (typeof entry === "string" && isLocalIdShape(entry)) {
       ids.add(entry);
       return;
     }

@@ -35,7 +35,6 @@ import { getElapsedTime, getTimerTime } from "../lib/time";
 import { withEntropy } from "../lib/entropy";
 import { canonicalJson, hashValue, resultCacheKey } from "../lib/hash";
 import {
-  pointerPart,
   validatorIdReferences,
   validatorIdValues,
   type ValidatorIdReference,
@@ -3005,93 +3004,13 @@ function createReadSetCollector(): { tracker: ReadTracker; readSet(): BaseVersio
   };
 }
 
+/**
+ * The argument seam's id positions, taken from the same walk the read and result seams use
+ * (`law:id-seams`): a second traversal here is what let `record` drift out of the first one.
+ */
 function idPathsForArgs(fn: RunnableFunction, args: Record<string, unknown>): string[] {
-  const paths = new Set<string>();
-  if (fn.args) {
-    for (const [field, validator] of Object.entries(fn.args)) {
-      collectValidatorIdPaths(validator, args[field], `/${pointerPart(field)}`, paths);
-    }
-  } else if (fn.argsJson) {
-    collectJsonIdPaths(fn.argsJson, args, "", paths);
-  }
-  return [...paths].sort();
-}
-
-function collectValidatorIdPaths(
-  validator: unknown,
-  value: unknown,
-  path: string,
-  paths: Set<string>,
-): void {
-  const record = validator as {
-    kind?: string;
-    fields?: Record<string, unknown>;
-    element?: unknown;
-    members?: unknown[];
-    value?: unknown;
-  };
-  if (record.kind === "id" && typeof value === "string") {
-    paths.add(path);
-    return;
-  }
-  if (record.kind === "object" && value && typeof value === "object" && !Array.isArray(value)) {
-    for (const [field, child] of Object.entries(record.fields ?? {})) {
-      collectValidatorIdPaths(
-        child,
-        (value as Record<string, unknown>)[field],
-        `${path}/${pointerPart(field)}`,
-        paths,
-      );
-    }
-    return;
-  }
-  if (record.kind === "array" && Array.isArray(value)) {
-    value.forEach((child, index) =>
-      collectValidatorIdPaths(record.element ?? record.value, child, `${path}/${index}`, paths),
-    );
-    return;
-  }
-  if (record.kind === "union") {
-    for (const member of record.members ?? []) collectValidatorIdPaths(member, value, path, paths);
-  }
-}
-
-function collectJsonIdPaths(
-  validator: ValidatorJSON,
-  value: unknown,
-  path: string,
-  paths: Set<string>,
-): void {
-  const record = validator as unknown as {
-    type?: string;
-    value?: unknown;
-  };
-  if (record.type === "id" && typeof value === "string") {
-    paths.add(path);
-    return;
-  }
-  if (record.type === "object" && value && typeof value === "object" && !Array.isArray(value)) {
-    for (const [field, descriptor] of Object.entries(asRecord(record.value) ?? {})) {
-      const child = asRecord(descriptor)?.fieldType ?? descriptor;
-      collectJsonIdPaths(
-        child as ValidatorJSON,
-        (value as Record<string, unknown>)[field],
-        `${path}/${pointerPart(field)}`,
-        paths,
-      );
-    }
-    return;
-  }
-  if (record.type === "array" && Array.isArray(value)) {
-    value.forEach((child, index) =>
-      collectJsonIdPaths(record.value as ValidatorJSON, child, `${path}/${index}`, paths),
-    );
-    return;
-  }
-  if (record.type === "union" && Array.isArray(record.value)) {
-    for (const member of record.value)
-      collectJsonIdPaths(member as ValidatorJSON, value, path, paths);
-  }
+  const references = validatorIdReferences(fn.args ?? fn.argsJson, args);
+  return [...new Set(references.map((reference) => reference.path))].sort();
 }
 
 function callSafely(call: () => void): void {

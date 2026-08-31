@@ -26,7 +26,9 @@ import {
   consumeRemoteTick,
   mergeRemoteTicks,
   remotePendingIsEmpty,
+  remotePendingOwesPull,
   REMOTE_PULL_DIAGNOSTIC_ERROR,
+  remoteTickHasLiveness,
   remoteTickHasWork,
 } from "../runtime/rev";
 import type {
@@ -42,7 +44,7 @@ import { getElapsedTime, getTimerTime } from "../lib/time";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "../runtime/retirement";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
-import { type StoreRecovery } from "./recovery";
+import { LaneWork, type StoreRecovery } from "./recovery";
 import { OpfsDirectory, registerTursoFiles } from "./opfs";
 import {
   deserializeError,
@@ -463,18 +465,20 @@ export async function rotateRetiredClient(
   await ensureWorkerRemoteStarted(state, remote, debug, postResponse);
 }
 
+interface RemoteEventDetail {
+  attempt?: number;
+  durationMs?: number;
+  error?: unknown;
+  foreground?: { actorQueueDepth: number; actorQueueMs: number };
+  generation?: number;
+  nextRunIn?: number;
+  tick?: RemoteTick;
+}
+
 function emitWorkerRemoteEvent(
   state: WorkerState,
-  status: "starting" | "started" | "connected" | "tick" | "idle" | "offline" | "error" | "closed",
-  detail: {
-    attempt?: number;
-    durationMs?: number;
-    error?: unknown;
-    foreground?: { actorQueueDepth: number; actorQueueMs: number };
-    nextRunIn?: number;
-    tick?: RemoteTick;
-    generation?: number;
-  } = {},
+  status: EmbeddedRemoteEvent["status"],
+  detail: RemoteEventDetail = {},
 ): void {
   const generation = detail.generation ?? state.remoteEventGeneration ?? 0;
   if (generation !== (state.remoteEventGeneration ?? 0)) return;
@@ -1172,30 +1176,24 @@ export function startWorkerRemoteLoop(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let microtaskPending = false;
   let immediateRetryPending = false;
+  const pullWork = new LaneWork(() => state.recovery, "pull");
+  const pullWorkOwed = () => remotePendingOwesPull(state.remotePending, pullDiagnostic);
+  const syncPullWorkArm = () =>
+    pullWork.sync(!stopped && state.remoteNetworkOnline !== false && (running || pullWorkOwed()));
   const scope = remote.scope;
   const scopeWrite = scope?.write.bind(scope);
   let scheduledScopeWrite: ((next: RemoteScope) => Promise<void>) | undefined;
-  const backlogPush = { commitSeq: 0, id: "", table: "" };
-  let pushPending: { commitSeq: number; id: string; table: string } | undefined = push
-    ? backlogPush
-    : undefined;
-  const emit = (
-    status: "starting" | "started" | "connected" | "tick" | "idle" | "offline" | "error" | "closed",
-    detail: {
-      durationMs?: number;
-      error?: unknown;
-      foreground?: { actorQueueDepth: number; actorQueueMs: number };
-      nextRunIn?: number;
-      tick?: Awaited<ReturnType<typeof pull>>;
-    } = {},
-  ) => emitWorkerRemoteEvent(state, status, { ...detail, attempt, generation: eventGeneration });
-  const schedule = (delay: number) => {
+  let pushPending: "backlog" | "row" | undefined = push ? "backlog" : undefined;
+  const emit = (status: EmbeddedRemoteEvent["status"], detail: RemoteEventDetail = {}) =>
+    emitWorkerRemoteEvent(state, status, { ...detail, attempt, generation: eventGeneration });
+  // A self-requeuing microtask never reaches a task checkpoint, starving the watchdog that bounds it.
+  const schedule = (delay: number, yieldToTasks = false) => {
     if (stopped || state.remoteNetworkOnline === false) return;
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
-    if (delay <= 0) {
+    if (delay <= 0 && !yieldToTasks) {
       if (microtaskPending) return;
       microtaskPending = true;
       queueMicrotask(() => {
@@ -1204,7 +1202,7 @@ export function startWorkerRemoteLoop(
       });
       return;
     }
-    timer = setTimeout(run, delay);
+    timer = setTimeout(run, Math.max(0, delay));
   };
   const wake = () => {
     if (stopped || state.remoteNetworkOnline === false) return;
@@ -1212,7 +1210,7 @@ export function startWorkerRemoteLoop(
       wakePending = true;
       return;
     }
-    schedule(Math.max(0, nextAllowedRunAt - getTimerTime()));
+    schedule(nextAllowedRunAt - getTimerTime());
   };
   if (scope && scopeWrite) {
     scheduledScopeWrite = async (next) => {
@@ -1233,12 +1231,12 @@ export function startWorkerRemoteLoop(
     }
     const row = event.docWrites[0] ?? event.deletes[0];
     if (!push || row === undefined || event.commitSeq === undefined) return;
-    pushPending = { commitSeq: event.commitSeq, id: row.id, table: row.table };
+    pushPending = "row";
     wake();
   });
   const remoteWakeStop = state.runner.remote?.wake?.subscribe(() => {
     localProgressPending = true;
-    pushPending ??= backlogPush;
+    pushPending ??= "backlog";
     state.remotePending = undefined;
     emit(state.remoteConnected === true ? "tick" : "starting");
     wake();
@@ -1249,7 +1247,7 @@ export function startWorkerRemoteLoop(
       consecutiveErrors = 0;
       immediateRetryPending = true;
     }
-    pushPending ??= push ? backlogPush : undefined;
+    pushPending ??= push ? "backlog" : undefined;
     wake();
   };
   state.remoteWake = remoteWake;
@@ -1267,6 +1265,7 @@ export function startWorkerRemoteLoop(
       clearTimeout(timer);
       timer = undefined;
     }
+    pullWork.sync(false);
     if (scope && scopeWrite && scope.write === scheduledScopeWrite) scope.write = scopeWrite;
     eventStop?.();
     remoteWakeStop?.();
@@ -1284,6 +1283,7 @@ export function startWorkerRemoteLoop(
     return true;
   };
   const run = () => {
+    syncPullWorkArm();
     if (stopped || running || state.remoteNetworkOnline === false) return;
     debug("worker:remote:loop:run");
     if (timer !== undefined) {
@@ -1291,6 +1291,7 @@ export function startWorkerRemoteLoop(
       timer = undefined;
     }
     running = true;
+    syncPullWorkArm();
     wakePending = false;
     const localProgress = localProgressPending;
     localProgressPending = false;
@@ -1307,16 +1308,13 @@ export function startWorkerRemoteLoop(
         pushPending = undefined;
         const disarmPush = state.recovery?.arm("push");
         try {
-          const result = await push(attemptedPush.table, attemptedPush.id, {
-            firstCommitSeq: attemptedPush.commitSeq,
-            updatedCommitSeq: attemptedPush.commitSeq,
-          });
+          const result = await push("", "", { firstCommitSeq: 0, updatedCommitSeq: 0 });
           attemptedPush = undefined;
           if (!isCurrent()) return undefined;
           // A blocked foreground replay still owns durable work. Keep its backlog token, but do
           // not poll it: transport ingress, a local wake, or an applied pull projection schedules
           // the next attempt. Dropping the token here strands offline mutations after a rebase.
-          if (result.state !== "settled") pushPending ??= backlogPush;
+          if (result.state !== "settled") pushPending ??= "backlog";
           consumeWorkerRemoteTick(state, result.tick);
           state.remotePending = result.tick.pending;
           combined = result.tick;
@@ -1328,24 +1326,19 @@ export function startWorkerRemoteLoop(
           disarmPush?.();
         }
       }
-      const disarmPull = state.recovery?.arm("pull");
-      try {
-        const pulled = await pull(localProgress);
-        return {
-          foreground,
-          pulled,
-          tick: combined ? mergeRemoteTicks(combined, pulled) : pulled,
-        };
-      } finally {
-        disarmPull?.();
-      }
+      const pulled = await pull(localProgress);
+      return {
+        foreground,
+        pulled,
+        tick: combined ? mergeRemoteTicks(combined, pulled) : pulled,
+      };
     })()
       .then((turn) => {
         if (!turn) return;
         immediateRetryPending = false;
         const { foreground, pulled, tick } = turn;
         if (!isCurrent()) return;
-        state.recovery?.progress(generation, "pull");
+        if (remoteTickHasLiveness(tick)) state.recovery?.progress(generation, "pull");
         nextAllowedRunAt = 0;
         consecutiveErrors = 0;
         if (pulled.pullSnapshots > 0) pullDiagnostic = undefined;
@@ -1358,7 +1351,7 @@ export function startWorkerRemoteLoop(
         // pending snapshot. Clear only that retained token when every lane is drained. A concrete
         // local row token installed while this turn was awaiting the actor must survive the older
         // snapshot and will be handled by `wakePending` on the next turn.
-        if (pushPending === backlogPush && remotePendingIsEmpty(state.remotePending)) {
+        if (pushPending === "backlog" && remotePendingIsEmpty(state.remotePending)) {
           pushPending = undefined;
         }
         const active = remoteTickHasWork(tick);
@@ -1386,13 +1379,15 @@ export function startWorkerRemoteLoop(
           pushPending === undefined &&
           remotePendingIsEmpty(state.remotePending);
         if (idle) state.recovery?.onRemoteIdle();
-        const delay = wakePending
-          ? 0
-          : awaitingResponse
-            ? REMOTE_RESPONSE_KEEPALIVE_MS
-            : pushUnblocked && !remotePendingIsEmpty(state.remotePending)
-              ? 0
-              : undefined;
+        // Owed scope work is this turn continuing, not a poll; the keepalive answers a sent query.
+        const delay =
+          wakePending || pullWorkOwed()
+            ? 0
+            : awaitingResponse
+              ? REMOTE_RESPONSE_KEEPALIVE_MS
+              : pushUnblocked && !remotePendingIsEmpty(state.remotePending)
+                ? 0
+                : undefined;
         if (pullDiagnostic) {
           emit("error", {
             durationMs: getElapsedTime(startedAt),
@@ -1443,12 +1438,10 @@ export function startWorkerRemoteLoop(
       .finally(() => {
         running = false;
         state.recovery?.onRemoteSettled();
+        syncPullWorkArm();
         if (state.remoteNetworkOnline === false) return;
-        if (wakePending) {
-          schedule(Math.max(0, nextAllowedRunAt - getTimerTime()));
-        } else if (nextDelay !== undefined) {
-          schedule(nextDelay);
-        }
+        if (wakePending) schedule(nextAllowedRunAt - getTimerTime());
+        else if (nextDelay !== undefined) schedule(nextDelay, pullWorkOwed());
       });
   };
   emit("started", { nextRunIn: 0 });
