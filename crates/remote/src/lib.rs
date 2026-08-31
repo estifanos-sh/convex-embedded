@@ -3,6 +3,7 @@
 //! This crate owns networking and Convex protocol progress for native runtimes. The durable
 //! local engine remains [`storage`]; this crate depends on it, and storage stays network-free.
 
+pub mod chunk;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod client;
 mod codec;
@@ -20,6 +21,7 @@ pub mod upload;
 
 use std::collections::BTreeMap;
 
+pub use chunk::{ChunkLimits, TransitionChunkDecoder};
 #[cfg(not(target_arch = "wasm32"))]
 pub use client::RemoteClient;
 pub use config::RemoteFunction;

@@ -20,7 +20,7 @@ use tokio_tungstenite::{
 use url::Url;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::RemoteError;
+use crate::{chunk::TransitionChunkDecoder, RemoteError};
 use crate::{config::ClientId, RemoteResult};
 
 pub type ServerMessage = convex_sync_types::ServerMessage<ProtocolValue>;
@@ -97,10 +97,20 @@ type WsSink = SplitSink<WsStream, Message>;
 #[cfg(not(target_arch = "wasm32"))]
 type WsReader = SplitStream<WsStream>;
 
+/// One inbound websocket frame, before the protocol decoder has seen it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+enum RawEvent {
+    Text(String),
+    Ignored,
+    Closed(String),
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default)]
 pub struct WebSocketTransport {
-    events: Option<mpsc::Receiver<RemoteResult<TransportEvent>>>,
+    decoder: TransitionChunkDecoder,
+    events: Option<mpsc::Receiver<RemoteResult<RawEvent>>>,
     reader: Option<JoinHandle<()>>,
     sink: Option<WsSink>,
 }
@@ -118,34 +128,26 @@ impl WebSocketTransport {
         Ok(Message::Text(json.to_string().into()))
     }
 
-    fn decode_message(
-        message: Option<Result<Message, WebSocketError>>,
-    ) -> RemoteResult<TransportEvent> {
+    fn raw_event(message: Option<Result<Message, WebSocketError>>) -> RemoteResult<RawEvent> {
         match message {
-            Some(Ok(Message::Text(text))) => {
-                let json: serde_json::Value = serde_json::from_str(&text)
-                    .map_err(|e| RemoteError::Protocol(e.to_string()))?;
-                json.try_into()
-                    .map(TransportEvent::ServerMessage)
-                    .map_err(|e: anyhow::Error| RemoteError::Protocol(e.to_string()))
-            }
+            Some(Ok(Message::Text(text))) => Ok(RawEvent::Text(text.as_str().to_owned())),
             Some(Ok(Message::Close(frame))) => {
                 let reason =
                     frame.map_or_else(|| "websocket closed".to_owned(), |f| f.reason.to_string());
-                Ok(TransportEvent::Closed(reason))
+                Ok(RawEvent::Closed(reason))
             }
             Some(Ok(
                 Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_),
-            )) => Ok(TransportEvent::Timeout),
+            )) => Ok(RawEvent::Ignored),
             Some(Err(e)) => Err(RemoteError::Transport(e.to_string())),
-            None => Ok(TransportEvent::Closed("websocket ended".to_owned())),
+            None => Ok(RawEvent::Closed("websocket ended".to_owned())),
         }
     }
 
-    async fn read(mut reader: WsReader, events: mpsc::Sender<RemoteResult<TransportEvent>>) {
+    async fn read(mut reader: WsReader, events: mpsc::Sender<RemoteResult<RawEvent>>) {
         loop {
-            let event = Self::decode_message(reader.next().await);
-            let terminal = matches!(&event, Err(_) | Ok(TransportEvent::Closed(_)));
+            let event = Self::raw_event(reader.next().await);
+            let terminal = matches!(&event, Err(_) | Ok(RawEvent::Closed(_)));
             if events.send(event).await.is_err() || terminal {
                 return;
             }
@@ -153,12 +155,19 @@ impl WebSocketTransport {
     }
 
     async fn receive_event(
-        events: &mut mpsc::Receiver<RemoteResult<TransportEvent>>,
+        events: &mut mpsc::Receiver<RemoteResult<RawEvent>>,
+        decoder: &mut TransitionChunkDecoder,
     ) -> RemoteResult<TransportEvent> {
-        events
-            .recv()
-            .await
-            .unwrap_or_else(|| Ok(TransportEvent::Closed("websocket reader ended".to_owned())))
+        let Some(event) = events.recv().await else {
+            return Ok(TransportEvent::Closed("websocket reader ended".to_owned()));
+        };
+        match event? {
+            RawEvent::Text(text) => Ok(decoder
+                .accept(&text)?
+                .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage)),
+            RawEvent::Ignored => Ok(TransportEvent::Timeout),
+            RawEvent::Closed(reason) => Ok(TransportEvent::Closed(reason)),
+        }
     }
 }
 
@@ -201,6 +210,7 @@ impl RemoteTransport for WebSocketTransport {
             }
             let (sink, reader) = stream.split();
             let (event_tx, event_rx) = mpsc::channel(256);
+            self.decoder.reset();
             self.events = Some(event_rx);
             self.reader = Some(tokio::spawn(Self::read(reader, event_tx)));
             self.sink = Some(sink);
@@ -224,11 +234,12 @@ impl RemoteTransport for WebSocketTransport {
 
     fn receive(&mut self, timeout: Duration) -> Self::Receive<'_> {
         async move {
+            let decoder = &mut self.decoder;
             let events = self
                 .events
                 .as_mut()
                 .ok_or_else(|| RemoteError::Transport("websocket is not connected".to_owned()))?;
-            match time::timeout(timeout, Self::receive_event(events)).await {
+            match time::timeout(timeout, Self::receive_event(events, decoder)).await {
                 Ok(event) => event,
                 Err(_) => Ok(TransportEvent::Timeout),
             }
@@ -238,17 +249,19 @@ impl RemoteTransport for WebSocketTransport {
 
     fn receive_wait(&mut self) -> Self::Receive<'_> {
         async move {
+            let decoder = &mut self.decoder;
             let events = self
                 .events
                 .as_mut()
                 .ok_or_else(|| RemoteError::Transport("websocket is not connected".to_owned()))?;
-            Self::receive_event(events).await
+            Self::receive_event(events, decoder).await
         }
         .boxed()
     }
 
     fn close(&mut self) -> Self::Close<'_> {
         async move {
+            self.decoder.reset();
             self.events.take();
             if let Some(mut sink) = self.sink.take() {
                 sink.close()
@@ -261,5 +274,146 @@ impl RemoteTransport for WebSocketTransport {
             Ok(())
         }
         .boxed()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::time::Duration;
+
+    use convex_sync_types::{SessionId, StateVersion, Timestamp};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{accept_async, tungstenite::protocol::Message};
+    use url::Url;
+
+    use super::{
+        ConnectRequest, RemoteTransport, ServerMessage, TransportEvent, WebSocketTransport,
+    };
+    use crate::config::ClientId;
+
+    const RECEIVE: Duration = Duration::from_secs(5);
+
+    fn transition_frame() -> String {
+        let message: ServerMessage = convex_sync_types::ServerMessage::Transition {
+            start_version: StateVersion::initial(),
+            end_version: StateVersion {
+                query_set: 1,
+                identity: 0,
+                ts: Timestamp::MIN,
+            },
+            modifications: Vec::new(),
+            client_clock_skew: Some(3),
+            server_ts: None,
+        };
+        serde_json::Value::from(message).to_string()
+    }
+
+    fn chunk_frame(chunk: &str, part_number: u32, total_parts: u32) -> String {
+        serde_json::json!({
+            "type": "TransitionChunk",
+            "chunk": chunk,
+            "partNumber": part_number,
+            "totalParts": total_parts,
+            "transitionId": "t1",
+        })
+        .to_string()
+    }
+
+    /// A real websocket server whose replies each connection's script writes, closing the
+    /// connection once its script runs out.
+    async fn scripted_server(scripts: Vec<Vec<String>>) -> Url {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            for script in scripts {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(mut socket) = accept_async(stream).await else {
+                    return;
+                };
+                if socket.next().await.is_none() {
+                    return;
+                }
+                for frame in script {
+                    if socket.send(Message::Text(frame.into())).await.is_err() {
+                        return;
+                    }
+                }
+                if socket.close(None).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Url::parse(&format!("ws://127.0.0.1:{port}")).unwrap()
+    }
+
+    fn connect_request(sync_url: Url) -> ConnectRequest {
+        ConnectRequest {
+            sync_url,
+            client_id: ClientId::default(),
+            session_id: SessionId::new(uuid::Uuid::nil()),
+            connection_count: 0,
+            last_close_reason: "InitialConnect".to_owned(),
+            max_observed_timestamp: None,
+            client_ts: None,
+        }
+    }
+
+    /// The reset contract over a real socket: a connection that drops mid-sequence leaves nothing
+    /// for the connection that replaces it, whose own sequence starts again at part zero.
+    #[tokio::test]
+    async fn a_reconnect_does_not_splice_the_dropped_connections_partial_chunks() {
+        let frame = transition_frame();
+        let (head, tail) = frame.split_at(frame.len() / 2);
+        let url = scripted_server(vec![
+            vec![chunk_frame(head, 0, 2)],
+            vec![chunk_frame(head, 0, 2), chunk_frame(tail, 1, 2)],
+        ])
+        .await;
+        let mut transport = WebSocketTransport::new();
+
+        transport
+            .connect(connect_request(url.clone()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            transport.receive(RECEIVE).await.unwrap(),
+            TransportEvent::Timeout
+        ));
+        assert!(matches!(
+            transport.receive(RECEIVE).await.unwrap(),
+            TransportEvent::Closed(_)
+        ));
+
+        transport.connect(connect_request(url)).await.unwrap();
+        assert!(matches!(
+            transport.receive(RECEIVE).await.unwrap(),
+            TransportEvent::Timeout
+        ));
+        assert!(matches!(
+            transport.receive(RECEIVE).await.unwrap(),
+            TransportEvent::ServerMessage(convex_sync_types::ServerMessage::Transition { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_chunked_transition_reaches_the_actor_as_one_message() {
+        let frame = transition_frame();
+        let (head, tail) = frame.split_at(frame.len() / 2);
+        let url =
+            scripted_server(vec![vec![chunk_frame(head, 0, 2), chunk_frame(tail, 1, 2)]]).await;
+        let mut transport = WebSocketTransport::new();
+
+        transport.connect(connect_request(url)).await.unwrap();
+        assert!(matches!(
+            transport.receive(RECEIVE).await.unwrap(),
+            TransportEvent::Timeout
+        ));
+        assert!(matches!(
+            transport.receive(RECEIVE).await.unwrap(),
+            TransportEvent::ServerMessage(convex_sync_types::ServerMessage::Transition { .. })
+        ));
     }
 }
