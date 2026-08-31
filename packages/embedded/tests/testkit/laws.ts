@@ -632,7 +632,7 @@ export const laws: readonly Law[] = [
       "law:connection-lifecycles — a replication transition leaves the local lifecycle alone",
     ],
     uncovered:
-      "Membership is enforced by the compiler, so a status added to a union and to the restated list in one change still passes. The `local` lifecycle is exercised only at `idle`, `failed`, and `closed`, and `EmbeddedConnectionErrorCode` is restated by hand rather than derived.",
+      "Membership is enforced by the compiler, so a status added to a union and to the restated list in one change still passes. The `local` lifecycle is exercised only at `idle`, `failed`, and `closed`.",
   },
   {
     id: "blocked-vs-error",
@@ -687,9 +687,10 @@ export const laws: readonly Law[] = [
       "law:error-code-closed — distinct rejections reach the application under one closed code, each carrying its own cause",
       "law:error-code-closed — a replication failure's code is a registered closed disposition",
       "registers every stable contract code with a meaning",
+      "derives every connection code from the registry",
     ],
     uncovered:
-      "Nothing ties a producer's code set back to a registry, so `EmbeddedConnectionErrorCode` and the settlement codes on `EmbeddedMutationSettlement` can each gain a member no registry names, and only a path a test drives would notice. `EMBEDDED_RUNTIME` reaches no such assertion.",
+      "The connection codes are tied back to the registry, but the settlement codes on `EmbeddedMutationSettlement` are not: they can gain a member no registry names and only a path a test drives would notice. Nothing holds that a Rust-side producer's code is one the registry knows.",
   },
   {
     id: "cause-shape",
@@ -710,9 +711,13 @@ export const laws: readonly Law[] = [
     covers: [
       "law:lane-error — the tick reports one failure summary per lane, named `<lane>Error`",
       "law:lane-error — merging ticks keeps the first failure each lane saw",
+      "a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_state",
+      "a_permanent_storage_pull_failure_reports_the_stores_own_code",
+      "a_permanent_pull_function_failure_settles_under_the_replication_residual",
+      "a_narrower_storage_code_wins_over_the_replication_residual",
     ],
     uncovered:
-      "The `code: message` rendering is unchecked: it is produced in Rust and no lane can observe a tick failure without a live deployment. The two `pull_error` producers disagree on whether a code is rendered, which the law permits only under the reading `law:cause-shape` forces.",
+      "Both `pull_error` producers now render through `RemoteError::describe`, so the narrower storage code reaches the device and the residual is only used where no narrower code exists. What stays unpinned: no TypeScript lane can observe either producer without a live deployment, and nothing refuses a third producer that formats `pull_error` by hand.",
   },
   {
     id: "validation-message",
@@ -730,9 +735,12 @@ export const laws: readonly Law[] = [
     covers: [
       "registers every stable contract code with a meaning",
       "constructs every thrown code, including the Rust-originated storage path",
+      "derives every connection code from the registry",
+      "closes both connection lifecycles on their two residual dispositions",
+      "a desync pull diagnostic surfaces its own code as a replication error, not blocked",
     ],
     uncovered:
-      "The registry is compared against a code list the same test file writes down, so a code the product can raise but neither names is registered nowhere and missed by both. Nothing holds that a narrower code wins over a residual, or that `EMBEDDED_RUNTIME` and `EMBEDDED_REPLICATION` are the only two residuals.",
+      "The registry is still compared against a code list the same test file writes down, so a code the product can raise but neither names is missed by both. Narrower-wins is pinned only for `EMBEDDED_DESYNC` on the pull lane, and nothing refuses a producer that reports a residual where a narrower code exists.",
   },
   {
     id: "desync-disposition",

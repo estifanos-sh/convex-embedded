@@ -1,7 +1,10 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, expectTypeOf, test } from "vitest";
 
 import {
+  EMBEDDED_CONNECTION_ERROR_CODES,
   EMBEDDED_ERROR_CODES,
+  EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
+  EMBEDDED_RESIDUAL_ERROR_CODES,
   EmbeddedClosedError,
   EmbeddedError,
   EmbeddedHostedDependencyError,
@@ -14,6 +17,7 @@ import {
   type EmbeddedSettlementCode,
 } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
+import type { EmbeddedConnectionErrorCode } from "../../src/runtime/client";
 
 const CONTRACT_CODES: EmbeddedErrorCode[] = [
   "EMBEDDED_CLOSED",
@@ -94,6 +98,30 @@ describe("embedded error registry", () => {
     const error = normalizeStorageError(cause);
     expect(isEmbeddedError(error, "EMBEDDED_PRE_BASELINE_STORE")).toBe(true);
     expect(error.cause).toBe(cause);
+  });
+
+  test("derives every connection code from the registry", () => {
+    expectTypeOf<EmbeddedConnectionErrorCode>().toEqualTypeOf<
+      (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number]
+    >();
+    expectTypeOf<EmbeddedConnectionErrorCode>().toExtend<EmbeddedErrorCode>();
+    for (const code of EMBEDDED_CONNECTION_ERROR_CODES) {
+      expect(code in EMBEDDED_ERROR_CODES).toBe(true);
+    }
+  });
+
+  test("closes both connection lifecycles on their two residual dispositions", () => {
+    expect([...EMBEDDED_RESIDUAL_ERROR_CODES]).toEqual([
+      "EMBEDDED_RUNTIME",
+      "EMBEDDED_REPLICATION",
+    ]);
+    for (const code of EMBEDDED_RESIDUAL_ERROR_CODES) {
+      expect(EMBEDDED_CONNECTION_ERROR_CODES).toContain(code);
+      expect(EMBEDDED_NARROWER_CONNECTION_ERROR_CODES).not.toContain(code);
+    }
+    expect(new Set(EMBEDDED_CONNECTION_ERROR_CODES).size).toBe(
+      EMBEDDED_CONNECTION_ERROR_CODES.length,
+    );
   });
 
   test("preserves typed embedded codes across the browser worker boundary", () => {

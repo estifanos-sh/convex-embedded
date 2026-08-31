@@ -35,6 +35,38 @@ export const EMBEDDED_ERROR_CODES = {
 export type EmbeddedErrorCode = keyof typeof EMBEDDED_ERROR_CODES;
 
 /**
+ * The residual disposition each connection lifecycle ends in: local faults settle under
+ * `EMBEDDED_RUNTIME`, replication faults under `EMBEDDED_REPLICATION`. A residual is chosen by the
+ * lifecycle reporting the failure, never read out of the failure's own text.
+ *
+ * @internal
+ */
+export const EMBEDDED_RESIDUAL_ERROR_CODES = [
+  "EMBEDDED_RUNTIME",
+  "EMBEDDED_REPLICATION",
+] as const satisfies readonly EmbeddedErrorCode[];
+
+/**
+ * Registered codes narrower than a residual that a connection lifecycle can report, and which
+ * therefore win over the residual its call site would otherwise settle under.
+ *
+ * @internal
+ */
+export const EMBEDDED_NARROWER_CONNECTION_ERROR_CODES = [
+  "EMBEDDED_CLIENT_RETIRED",
+  "EMBEDDED_DESYNC",
+  "EMBEDDED_PRE_BASELINE_STORE",
+  "EMBEDDED_PROTOCOL_MISMATCH",
+  "EMBEDDED_STORAGE",
+] as const satisfies readonly EmbeddedErrorCode[];
+
+/** Every registered code a connection lifecycle can report. @internal */
+export const EMBEDDED_CONNECTION_ERROR_CODES = [
+  ...EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
+  ...EMBEDDED_RESIDUAL_ERROR_CODES,
+] as const;
+
+/**
  * Stable terminal replication verdicts produced by the native settlement vector.
  *
  * @remarks
