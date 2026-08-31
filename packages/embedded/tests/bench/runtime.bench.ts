@@ -23,10 +23,7 @@ import {
 } from "./harness/fixture";
 import { benchScenario, type BenchCase } from "./harness/cases";
 import { nodeBenchOptions } from "./harness/node";
-import {
-  createConvexEmbeddedClientForTest,
-  type ConvexEmbeddedClient,
-} from "../../src/node/client";
+import { ConvexEmbeddedClient } from "../../src/node/client";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import type {
   BindingCommitOptions,
@@ -37,11 +34,11 @@ import type {
 } from "../../src/storage/binding";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
 import type { RunMutationOptions, RunMutationTiming } from "../../src/runtime/runner";
-import type { NativeModule } from "../../src/node/artifact";
+import type { StorageArtifactModule } from "../../src/storage/artifact";
 import { freezeNormalizedTreeWithEstimate, reviveDoc } from "../../src/runtime/codec";
 
 type MutationTimingPhase = Exclude<keyof RunMutationTiming, "mutationId">;
-type NativeStoreFactory = NativeModule["Store"];
+type NativeStoreFactory = StorageArtifactModule["Store"];
 
 interface MutationTimingRecorder {
   readonly callback?: (timing: RunMutationTiming) => void;
@@ -1150,10 +1147,12 @@ async function createClientBenchHarness(harnessOptions: RuntimeBenchHarnessOptio
   close(): Promise<void>;
   ids: string[];
 }> {
-  const client = createConvexEmbeddedClientForTest(
-    { modules: { messages: benchModules }, path: temporaryStorePath(), schema: benchSchema },
-    nativeModule(),
-  );
+  const client = new ConvexEmbeddedClient({
+    modules: { messages: benchModules },
+    native: nativeModule(),
+    path: temporaryStorePath(),
+    schema: benchSchema,
+  });
   try {
     await client.open();
     const channel = harnessOptions.channel ?? "general";

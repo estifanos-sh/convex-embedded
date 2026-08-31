@@ -3,7 +3,6 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 
 import type { LocalBuilders } from "../../src/local/types";
 import { defineLocal, isLocalFunction } from "../../src/local/internal";
-import { NativeStore } from "../../src/node/native";
 import { createWriter, toSchema } from "../../src/runtime/database";
 import { defineFunctions } from "../../src/runtime/functions";
 import { createRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
@@ -19,7 +18,7 @@ import {
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { e } from "../../src/schema/values";
-import { nativeModule } from "../testkit/native";
+import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 
 const schema: StoreSchema = {
@@ -499,7 +498,7 @@ function draftsModule() {
 }
 
 async function deviceStore(): Promise<RuntimeStorageWriter> {
-  const store = await NativeStore.openWith(nativeModule().Store, temporaryPath("placement"));
+  const store = await openNativeStore(nativeModule().Store, temporaryPath("placement"));
   await store.setup(deviceStoreSchema);
   return store;
 }

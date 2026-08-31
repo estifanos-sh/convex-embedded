@@ -29,6 +29,9 @@
     "dist/artifact.json",
     "dist/browser.d.mts",
     "dist/browser.mjs",
+    "dist/bun.d.mts",
+    "dist/bun.mjs",
+    "dist/bun",
     "dist/bundler.d.mts",
     "dist/bundler.mjs",
     "dist/component",
@@ -78,6 +81,14 @@
     "./browser": {
       "types": "./dist/browser.d.mts",
       "import": "./dist/browser.mjs"
+    },
+    "./bun": {
+      "types": "./dist/bun.d.mts",
+      "import": "./dist/bun.mjs"
+    },
+    "./bun/native": {
+      "types": "./dist/bun/native.d.mts",
+      "import": "./dist/bun/native.mjs"
     },
     "./devtools": {
       "types": "./dist/devtools/index.d.mts",
@@ -180,6 +191,7 @@
     "mobile:verify": "node scripts/mobile.ts verify",
     "native": "node scripts/native.ts",
     "size": "node scripts/size.ts",
+    "test:bun": "node scripts/bun/test.ts",
     "test:node": "node scripts/node/smoke.ts",
     "test:stress:node": "node scripts/node/stress.ts",
     "wasm": "node scripts/wasm.ts",

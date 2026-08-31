@@ -1075,8 +1075,11 @@ static DIRTY_HEAD_EXISTS: LazyLock<String> = LazyLock::new(|| {
 });
 /// Identity-scoped existence probe for the dirty-head set. Carries no `ORDER BY`, so the planner
 /// seeks the identity prefix instead of materializing and sorting every dirty head; the caller stops
-/// after the first row. A trailing `LIMIT` is intentionally omitted: under turso 0.6 a limited probe
-/// here leaves the next `INDEXED BY` statement mis-bound (datatype mismatch).
+/// after the first row, which is why no `LIMIT` is needed. A `LIMIT` in the
+/// [`placeholder_limit_sql`] shape would be worse than redundant: this probe binds one value, so the
+/// limit placeholder stays NULL and turso's `MustBeInt` fails the probe itself with
+/// `Constraint("datatype mismatch")` — see
+/// `tests/envelope.rs::a_dirty_head_probe_leaves_the_pinned_doc_read_that_follows_it_bound_correctly`.
 static DIRTY_HEADS_HAS: LazyLock<String> =
     LazyLock::new(|| select_where(DIRTY_HEADS, [Expr::cust("1")], [eq(IDENTITY_KEY)]));
 static DELETE_DIRTY_HEAD: LazyLock<String> = LazyLock::new(|| {

@@ -1,26 +1,10 @@
-import { copyFileSync, existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { dirname, extname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { errorMessage } from "../lib/error";
-import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
-
-/**
- * Loaded NAPI module shape expected by the Node adapter.
- *
- * @internal
- */
-export interface NativeModule {
-  bindingContractId(): string;
-  contractId(): string;
-  Store: {
-    open(path: string, selectorKey?: string, defaultIdentityKey?: string): unknown;
-  };
-}
+import { validateStorageArtifact, type StorageArtifactModule } from "../storage/artifact";
 
 const require = createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -36,7 +20,7 @@ const platformPackagePrefix = "@estifanos-sh/convex-embedded-";
  *
  * @internal
  */
-export function loadNativeModule(): NativeModule {
+export function loadNativeModule(): StorageArtifactModule {
   const explicit = process.env.CONVEX_EMBEDDED_NATIVE;
   const unsupported = nativePlatformUnsupported();
   if (!explicit && unsupported) throw new Error(unsupported);
@@ -46,7 +30,7 @@ export function loadNativeModule(): NativeModule {
   for (const candidate of candidates) {
     if (!existsSync(candidate)) continue;
     try {
-      const loaded = validateNativeModule(require(loadableArtifactPath(candidate)), candidate);
+      const loaded = validateStorageArtifact(require(candidate), candidate);
       if (process.env.CONVEX_EMBEDDED_NATIVE_TRACE === "1") {
         console.error(`Loaded native artifact: ${candidate}`);
       }
@@ -62,104 +46,32 @@ export function loadNativeModule(): NativeModule {
   throw new Error(nativeArtifactError(candidates, failures));
 }
 
-export function validateNativeModule(value: unknown, path: string): NativeModule {
-  const module = value as Partial<NativeModule>;
-  if (typeof module.bindingContractId !== "function") {
-    throw new Error(`native artifact did not export bindingContractId: ${path}`);
-  }
-  const bindingContractId = module.bindingContractId();
-  if (bindingContractId !== CURRENT_STORAGE_BINDING_CONTRACT_ID) {
-    throw new Error(
-      `native artifact binding contract mismatch at ${path}: expected ${CURRENT_STORAGE_BINDING_CONTRACT_ID}, got ${bindingContractId}`,
-    );
-  }
-  if (typeof module.contractId !== "function") {
-    throw new Error(`native artifact did not export contractId: ${path}`);
-  }
-  const contractId = module.contractId();
-  if (contractId !== CURRENT_WIRE_CONTRACT_ID) {
-    throw new Error(
-      `native artifact wire contract mismatch at ${path}: expected ${CURRENT_WIRE_CONTRACT_ID}, got ${contractId}`,
-    );
-  }
-  if (typeof module.Store?.open !== "function") {
-    throw new Error(`native artifact did not export Store.open: ${path}`);
-  }
-  return module as NativeModule;
-}
-
-function loadableArtifactPath(path: string): string {
-  const stat = statSync(path);
-  const key = createHash("sha256")
-    .update(path)
-    .update(String(stat.size))
-    .update(String(stat.mtimeMs))
-    .digest("hex")
-    .slice(0, 16);
-  const name = `convex-embedded-${key}-${basename(path)}.node`;
-  const copy = join(tmpdir(), name);
-  artifactCopyDelete(basename(path), name);
-  copyFileSync(path, copy);
-  return copy;
-}
-
-/** Every rebuild changes the copy key, so a load deletes this artifact's stale siblings. */
-function artifactCopyDelete(sourceName: string, keep: string): void {
-  let entries: string[];
-  try {
-    entries = readdirSync(tmpdir());
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    if (entry === keep) continue;
-    if (!entry.startsWith("convex-embedded-") || !entry.endsWith(`-${sourceName}.node`)) continue;
-    try {
-      unlinkSync(join(tmpdir(), entry));
-    } catch {
-      // Best-effort: the copy may be loaded by another live process.
-    }
-  }
-}
-
-function nativeArtifactCandidates(): string[] {
+/**
+ * Every path a load may hand to `require`, in order.
+ *
+ * @remarks
+ * Each entry is a place a build actually writes the addon to: this platform's optional dependency,
+ * `dist/native/<target>` beside the published entrypoint, and the same directory reached from the
+ * source tree. `require` loads the addon in place — the file macOS holds a code-signature
+ * validation for is the file every later process opens, so the second open of a 21 MB addon costs
+ * milliseconds instead of the near-second a path it has never seen costs. A loader that copies,
+ * renames, or otherwise moves the addon per open forfeits that.
+ *
+ * @internal
+ */
+export function nativeArtifactCandidates(): string[] {
   const explicit = process.env.CONVEX_EMBEDDED_NATIVE;
   if (explicit && (!isAbsolute(explicit) || extname(explicit) !== ".node")) {
     throw new Error("CONVEX_EMBEDDED_NATIVE must be an absolute path to a .node artifact");
   }
   const target = nativeTarget();
   const platform = platformPackageArtifact(target);
-  const packageCandidates = [
+  return unique([
+    ...(explicit ? [explicit] : []),
     ...(platform ? [platform] : []),
     resolve(here, "native", target, "convex-embedded.node"),
-    resolve(here, "..", "native", target, "convex-embedded.node"),
     resolve(here, "../../dist/native", target, "convex-embedded.node"),
-  ];
-  if (process.env.CONVEX_EMBEDDED_DEV_NATIVE !== "1") {
-    return unique([...(explicit ? [explicit] : []), ...packageCandidates]);
-  }
-  const cwd = process.cwd();
-  const roots = unique([
-    resolve(here, "../../.."),
-    resolve(here, "../../../.."),
-    cwd,
-    resolve(cwd, ".."),
-    resolve(cwd, "../.."),
   ]);
-  const devCandidates = roots.flatMap((root) => [
-    resolve(root, "target/release/convex-embedded.node"),
-    resolve(root, "target/debug/convex-embedded.node"),
-    resolve(root, "target/release/node.node"),
-    resolve(root, "target/debug/node.node"),
-    resolve(root, "target/release/libnode.dylib"),
-    resolve(root, "target/debug/libnode.dylib"),
-    resolve(root, "target/release/libnode.so"),
-    resolve(root, "target/debug/libnode.so"),
-    resolve(root, "target/release/node.dll"),
-    resolve(root, "target/debug/node.dll"),
-  ]);
-
-  return unique([...(explicit ? [explicit] : []), ...devCandidates, ...packageCandidates]);
 }
 
 /**

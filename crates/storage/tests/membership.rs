@@ -6,18 +6,16 @@ use storage::*;
 
 #[test]
 fn revision_lifecycle_rejects_impossible_graph_metadata() {
-    assert!(
-        RevLifecycle::decode(
-            "current",
-            Some("parent".into()),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .is_none()
-    );
+    assert!(RevLifecycle::decode(
+        "current",
+        Some("parent".into()),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .is_none());
     assert!(
         RevLifecycle::decode("current", None, Some("rev".into()), None, None, None, None).is_none()
     );
@@ -417,10 +415,9 @@ fn queued_crdt_effects_restart_from_exact_causal_log_references() {
         .map(|json| serde_json::from_str(&json).unwrap())
         .collect();
     assert_eq!(raw.len(), 2);
-    assert!(
-        raw.iter()
-            .all(|envelope| envelope["crdt"][0].get("payload").is_none())
-    );
+    assert!(raw
+        .iter()
+        .all(|envelope| envelope["crdt"][0].get("payload").is_none()));
     let hydrated: Vec<serde_json::Value> = reopened
         .remote_push_envelope_read(10)
         .unwrap()
@@ -739,16 +736,12 @@ fn final_membership_exit_archives_dirty_state_before_removing_the_projection() {
             document_id: local_id,
         })
         .unwrap();
-    assert!(
-        revisions
-            .iter()
-            .any(|revision| matches!(revision.lifecycle, RevLifecycle::Archived(_)))
-    );
-    assert!(
-        !revisions
-            .iter()
-            .any(|revision| revision.lifecycle == RevLifecycle::Current)
-    );
+    assert!(revisions
+        .iter()
+        .any(|revision| matches!(revision.lifecycle, RevLifecycle::Archived(_))));
+    assert!(!revisions
+        .iter()
+        .any(|revision| revision.lifecycle == RevLifecycle::Current));
 }
 
 #[test]
@@ -889,12 +882,10 @@ fn crdt_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
         Some("cursor:while-delete-pending"),
         "the CRDT pull completes instead of wedging later membership exits",
     );
-    assert!(
-        store
-            .crdt_manifest_read("issues", &local_id, "body")
-            .unwrap()
-            .is_some()
-    );
+    assert!(store
+        .crdt_manifest_read("issues", &local_id, "body")
+        .unwrap()
+        .is_some());
 }
 
 #[test]
@@ -999,12 +990,10 @@ fn corrupt_crdt_rolls_back_projection_mapping_membership_cursor_and_clock() {
         assert!(matches!(rejected, Err(StorageError::Unsatisfiable(_))));
         assert!(rows(&store).is_empty());
         assert!(store.id_page_read("issues").unwrap().is_empty());
-        assert!(
-            store
-                .subscription_membership_read("issues:crdt:{}")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(store
+            .subscription_membership_read("issues:crdt:{}")
+            .unwrap()
+            .is_empty());
         assert_eq!(store.remote_cursor_read("issues:crdt:{}").unwrap(), None);
         assert!(store.clock_read().unwrap() < DOMINATING_CLOCK);
     }
@@ -1012,12 +1001,10 @@ fn corrupt_crdt_rolls_back_projection_mapping_membership_cursor_and_clock() {
     reopened.setup(&crdt_schema()).unwrap();
     assert!(rows(&reopened).is_empty());
     assert!(reopened.id_page_read("issues").unwrap().is_empty());
-    assert!(
-        reopened
-            .subscription_membership_read("issues:crdt:{}")
-            .unwrap()
-            .is_empty()
-    );
+    assert!(reopened
+        .subscription_membership_read("issues:crdt:{}")
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -1071,11 +1058,9 @@ fn failed_pull_restores_dirty_projection_and_discards_displacement_archive() {
             document_id: local_id,
         })
         .unwrap();
-    assert!(
-        !revisions
-            .iter()
-            .any(|revision| matches!(revision.lifecycle, RevLifecycle::Archived(_)))
-    );
+    assert!(!revisions
+        .iter()
+        .any(|revision| matches!(revision.lifecycle, RevLifecycle::Archived(_))));
 }
 
 #[test]
@@ -1096,12 +1081,10 @@ fn commit_fault_rolls_back_the_complete_mixed_pull_page() {
         assert!(matches!(rejected, Err(StorageError::Turso(_))));
         assert!(rows(&store).is_empty());
         assert!(store.id_page_read("issues").unwrap().is_empty());
-        assert!(
-            store
-                .subscription_membership_read("issues:crdt:{}")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(store
+            .subscription_membership_read("issues:crdt:{}")
+            .unwrap()
+            .is_empty());
         assert_eq!(store.remote_cursor_read("issues:crdt:{}").unwrap(), None);
         assert_eq!(store.blob_read(&blob_key).unwrap(), None);
         assert!(store.clock_read().unwrap() < DOMINATING_CLOCK);
@@ -1373,7 +1356,11 @@ fn batched_splice_settlement(
     }
 }
 
-fn batched_splice_store(path: &std::path::Path, mutation_id: &str, local_id: &str) -> (EmbeddedStore, Vec<CrdtWireOp>, i64) {
+fn batched_splice_store(
+    path: &std::path::Path,
+    mutation_id: &str,
+    local_id: &str,
+) -> (EmbeddedStore, Vec<CrdtWireOp>, i64) {
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     store.setup(&crdt_schema()).unwrap();
     let committed = store
@@ -1637,14 +1624,12 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
             },
         })
         .unwrap();
-    assert!(
-        store
-            .origin_page_read(1, None, 1_000)
-            .unwrap()
-            .records
-            .iter()
-            .any(|record| record.kind == OriginKind::RemoteProjection as i64)
-    );
+    assert!(store
+        .origin_page_read(1, None, 1_000)
+        .unwrap()
+        .records
+        .iter()
+        .any(|record| record.kind == OriginKind::RemoteProjection as i64));
 
     let commit_seq = store
         .commit(
@@ -1681,14 +1666,12 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
         .unwrap();
 
     assert!(rows(&store).is_empty());
-    assert!(
-        !store
-            .origin_page_read(1, None, 1_000)
-            .unwrap()
-            .records
-            .iter()
-            .any(|record| record.kind == OriginKind::RemoteProjection as i64)
-    );
+    assert!(!store
+        .origin_page_read(1, None, 1_000)
+        .unwrap()
+        .records
+        .iter()
+        .any(|record| record.kind == OriginKind::RemoteProjection as i64));
 }
 
 fn rejected_settlement(
@@ -1720,16 +1703,14 @@ fn assert_rejected_settlement_before(store: &EmbeddedStore, mutation_id: &str, l
         store.schedule_read().unwrap()[0].state,
         ScheduledState::Pending
     );
-    assert!(
-        store
-            .rev_read(&RowKey {
-                table: "issues".into(),
-                document_id: local_id.into(),
-            })
-            .unwrap()
-            .iter()
-            .all(|revision| !matches!(revision.lifecycle, RevLifecycle::Archived(_)))
-    );
+    assert!(store
+        .rev_read(&RowKey {
+            table: "issues".into(),
+            document_id: local_id.into(),
+        })
+        .unwrap()
+        .iter()
+        .all(|revision| !matches!(revision.lifecycle, RevLifecycle::Archived(_))));
     assert!(store.remote_push_envelope_read(10).unwrap()[0].contains(mutation_id));
     assert!(store.remote_receipt_read(10).unwrap().is_empty());
 }
@@ -1836,12 +1817,10 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
     assert_eq!(dirty.len(), 1);
     assert_eq!(dirty[0].updated_commit_seq, newer.commit_seq);
     let projection = store.remote_doc_read("issues", &local_id).unwrap().unwrap();
-    assert!(
-        projection
-            .server_row
-            .as_deref()
-            .is_some_and(|row| row.contains("new server base"))
-    );
+    assert!(projection
+        .server_row
+        .as_deref()
+        .is_some_and(|row| row.contains("new server base")));
     assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
     assert_eq!(
         store.remote_receipt_read(10).unwrap(),

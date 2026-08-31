@@ -21,7 +21,7 @@ import { type DataModelFromSchemaDefinition, makeFunctionReference } from "conve
 import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { createConvexEmbeddedClientForTest } from "../../src/node/client";
+import { ConvexEmbeddedClient, type ConvexEmbeddedClientOptions } from "../../src/node/client";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { defineFunctions } from "../../src/runtime/functions";
 import type { StoreBinding } from "../../src/storage/binding";
@@ -145,8 +145,8 @@ const listDocuments = makeFunctionReference<
 >("documents:list");
 
 type Row = { _id: string; body?: string; note?: unknown; title: string };
-type ClientOptions = Parameters<typeof createConvexEmbeddedClientForTest>[0];
-type Client = ReturnType<typeof createConvexEmbeddedClientForTest>;
+type ClientOptions = ConvexEmbeddedClientOptions;
+type Client = ConvexEmbeddedClient;
 function openStore(path: string): Promise<StoreBinding> {
   return nativeModule().Store.open(
     path,
@@ -159,10 +159,12 @@ function client(
   schema: ClientOptions["schema"],
   modules: ClientOptions["modules"][string],
 ): Client {
-  return createConvexEmbeddedClientForTest(
-    { schema, modules: { documents: modules }, path },
-    nativeModule(),
-  );
+  return new ConvexEmbeddedClient({
+    schema,
+    modules: { documents: modules },
+    path,
+    native: nativeModule(),
+  });
 }
 
 /**

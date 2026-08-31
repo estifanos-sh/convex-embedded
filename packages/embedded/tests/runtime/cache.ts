@@ -27,12 +27,11 @@ import { createReader, toSchema } from "../../src/runtime/database";
 import type { ReadAuthority } from "../../src/runtime/cache";
 import type { ReadTracker } from "../../src/runtime/query";
 import { createRunner, type Runner } from "../../src/runtime/runner";
-import { NativeStore } from "../../src/node/native";
 import { toRuntimeStoreSchema } from "../../src/schema/define";
 import { hostedId, localIdForKey } from "../testkit/id";
 import { resultCacheKey } from "../../src/lib/hash";
 import { getTimerTime } from "../../src/lib/time";
-import { nativeModule } from "../testkit/native";
+import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 
 const appSchema = defineSchema({
@@ -1258,10 +1257,7 @@ describe("retained-result cache read path", () => {
   });
 
   test("the native result binding round-trips an Int64/Bytes skeleton (S3 FFI)", async () => {
-    const store = await NativeStore.openWith(
-      nativeModule().Store,
-      temporaryPath("rt_cache_native"),
-    );
+    const store = await openNativeStore(nativeModule().Store, temporaryPath("rt_cache_native"));
     await store.setup(storeSchema);
     const skeleton = { count: 9_007_199_254_740_993n, digest: new Uint8Array([7, 8, 9]).buffer };
     const rows = [{ path: "/latest", table: "messages", rowId: "hostedX" }];
@@ -1297,10 +1293,7 @@ describe("retained-result cache read path", () => {
   // assertion is the only one that can fail, so scoping the read starts failing this test rather
   // than silently passing it.
   test.fails("a retained entry is scoped to the identity that wrote it, as its id mappings are", async () => {
-    const store = await NativeStore.openWith(
-      nativeModule().Store,
-      temporaryPath("rt_cache_identity"),
-    );
+    const store = await openNativeStore(nativeModule().Store, temporaryPath("rt_cache_identity"));
     await store.setup(storeSchema);
     const [own, foreign] = [hostedId(), hostedId()];
     for (const [index, convexId] of [own, foreign].entries()) {
@@ -1343,7 +1336,7 @@ describe("retained-result cache read path", () => {
   // `READ_RESULT` on `KEY` alone is already the `(KEY, IDENTITY)` filter for every key the runtime
   // can construct.
   test("a cache-serve lookup after an identity change misses, because the key carries the identity", async () => {
-    const store = await NativeStore.openWith(
+    const store = await openNativeStore(
       nativeModule().Store,
       temporaryPath("rt_cache_identity_key"),
     );

@@ -63,7 +63,7 @@ const oversizeAllowance = new Map([
   ["packages/embedded/src/runtime/client.ts", 2343],
   ["packages/embedded/src/storage/binding.ts", 2240],
   ["packages/embedded/src/component/protocol.ts", 2223],
-  ["packages/embedded/src/browser/runtime.ts", 1724],
+  ["packages/embedded/src/browser/runtime.ts", 1634],
 ]);
 
 /** Above this, a module owes an entry in {@link oversizeAllowance}. */

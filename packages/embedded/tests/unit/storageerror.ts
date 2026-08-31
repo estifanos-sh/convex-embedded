@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { WasmStore } from "../../src/browser/store";
 import { isEmbeddedError } from "../../src/lib/error";
-import { NativeStore } from "../../src/node/native";
+import { openArtifactStore } from "../../src/storage/artifact";
 import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
 
 const prebaseline = new Error(
@@ -11,7 +11,7 @@ const prebaseline = new Error(
 
 describe("storage open error boundaries", () => {
   test.each([
-    ["Node", () => NativeStore.openWith({ open: () => Promise.reject(prebaseline) }, "test")],
+    ["Node", () => openArtifactStore({ open: () => Promise.reject(prebaseline) }, "test")],
     ["browser", () => WasmStore.openWith({ open: () => Promise.reject(prebaseline) }, "test")],
   ])("%s preserves the typed prebaseline classification", async (_name, open) => {
     const error = await open().then(

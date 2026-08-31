@@ -17,7 +17,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import type { EmbeddedClient } from "../../src/runtime/client";
 import { docField, type DocStatus, type DocFieldCapability } from "../../src/crdt/doc";
-import { createConvexEmbeddedClientForTest } from "../../src/node/client";
+import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineFunctions } from "../../src/runtime/functions";
 import {
   defineEmbeddedSchema,
@@ -173,7 +173,7 @@ interface Device {
 async function openDevice(name: string): Promise<Device> {
   const path = join(tmpdir(), `convex-embedded-loro-${name}-${crypto.randomUUID()}.sqlite3`);
   const options = { modules: { documents }, path, schema };
-  let client = createConvexEmbeddedClientForTest(options, nativeModule());
+  let client = new ConvexEmbeddedClient({ ...options, native: nativeModule() });
   await client.open();
   return {
     get client() {
@@ -185,7 +185,7 @@ async function openDevice(name: string): Promise<Device> {
     },
     reopen: async () => {
       await client.close();
-      client = createConvexEmbeddedClientForTest(options, nativeModule());
+      client = new ConvexEmbeddedClient({ ...options, native: nativeModule() });
       await client.open();
       return client;
     },

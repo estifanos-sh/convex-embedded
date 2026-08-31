@@ -33,6 +33,38 @@ Watch
 createConvexEmbeddedUploadFetch
 isEmbeddedError
 
+## bun — stable app API
+
+AuthTokenFetcher
+ConvexEmbeddedClient
+ConvexEmbeddedClientOptions
+ConvexEmbeddedSchema
+ConvexEmbeddedUploadFetch
+ConvexEmbeddedUploadFetchOptions
+ConvexLocalModules
+ConvexModules
+EMBEDDED_ERROR_CODES
+EMBEDDED_SETTLEMENT_CODES
+EMBEDDED_UPLOAD_PATH
+EmbeddedConnectionError
+EmbeddedConnectionErrorCode
+EmbeddedConnectionState
+EmbeddedError
+EmbeddedErrorCode
+EmbeddedLocalConnectionState
+EmbeddedMutationCause
+EmbeddedMutationSettlement
+EmbeddedReplicationConnectionState
+EmbeddedRetainedRevision
+EmbeddedSettlementCode
+Watch
+createConvexEmbeddedUploadFetch
+isEmbeddedError
+
+## bun/native — stable app API
+
+native
+
 ## bundler — version-coupled tooling
 
 AppArtifactModule

@@ -8,9 +8,8 @@ import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
-import { createConvexEmbeddedClientForTest } from "../../src/node/client";
+import { ConvexEmbeddedClient } from "../../src/node/client";
 import type { LedgerReader } from "../../src/runtime/ledger";
-import { NativeStore } from "../../src/node/native";
 import type { Runner } from "../../src/runtime/runner";
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -29,7 +28,7 @@ import {
 import { hashValue } from "../../src/lib/hash";
 import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
-import { nativeModule } from "../testkit/native";
+import { nativeModule, openNativeStore } from "../testkit/native";
 
 const schema = defineEmbeddedSchema({
   messages: replicatedTable({
@@ -294,10 +293,12 @@ const listCrdtDocuments = makeFunctionReference<
 describe("v5 embedded client", () => {
   test("does not acquire the runtime and rejects operations before explicit open", async () => {
     const path = join(tmpdir(), `convex-embedded-v5-not-open-${crypto.randomUUID()}.sqlite3`);
-    const client = createConvexEmbeddedClientForTest(
-      { schema, modules: { messages: modules }, path },
-      nativeModule(),
-    );
+    const client = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      path,
+      native: nativeModule(),
+    });
     try {
       expect(client.connectionState()).toMatchObject({
         local: { status: "idle" },
@@ -318,10 +319,12 @@ describe("v5 embedded client", () => {
 
   test("rejects an unstamped setup action before acquiring a native store", async () => {
     const path = join(tmpdir(), `convex-embedded-v5-unstamped-${crypto.randomUUID()}.sqlite3`);
-    const client = createConvexEmbeddedClientForTest(
-      { schema, modules: { messages: modules }, path },
-      nativeModule(),
-    );
+    const client = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      path,
+      native: nativeModule(),
+    });
     const unstamped = device.internalAction({
       args: {},
       returns: v.null(),
@@ -398,10 +401,12 @@ describe("v5 embedded client", () => {
     await binding.identityWrite("accepted-key", JSON.stringify(accepted));
     await binding.close();
 
-    const client = createConvexEmbeddedClientForTest(
-      { schema, modules: { messages: modules }, path },
+    const client = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      path,
       native,
-    );
+    });
     try {
       await client.open();
       await expect(client.query(identityRead, {})).resolves.toBe("issuer|cached");
@@ -419,10 +424,12 @@ describe("v5 embedded client", () => {
       `convex-embedded-v5-automatic-upgrade-${crypto.randomUUID()}.sqlite3`,
     );
     const native = nativeModule();
-    const first = createConvexEmbeddedClientForTest(
-      { schema, modules: { messages: modules }, path },
+    const first = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      path,
       native,
-    );
+    });
     const upgradedSchema = defineEmbeddedSchema({
       messages: replicatedTable({
         channel: v.string(),
@@ -434,10 +441,12 @@ describe("v5 embedded client", () => {
     try {
       await first.open();
       await first.close();
-      const second = createConvexEmbeddedClientForTest(
-        { schema: upgradedSchema, modules: { messages: modules }, path },
+      const second = new ConvexEmbeddedClient({
+        schema: upgradedSchema,
+        modules: { messages: modules },
+        path,
         native,
-      );
+      });
       try {
         await expect(second.open()).resolves.toBeUndefined();
       } finally {
@@ -452,18 +461,22 @@ describe("v5 embedded client", () => {
   test("carries CRDT field state through a compatible schema upgrade", async () => {
     const path = join(tmpdir(), `convex-embedded-v5-crdt-upgrade-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
-    const first = createConvexEmbeddedClientForTest(
-      { schema: crdtSchema, modules: { documents: crdtModules }, path },
+    const first = new ConvexEmbeddedClient({
+      schema: crdtSchema,
+      modules: { documents: crdtModules },
+      path,
       native,
-    );
+    });
     try {
       await first.open();
       await first.mutation(createCrdtDocument, { body: "abc", title: "one" });
       await first.close();
-      const second = createConvexEmbeddedClientForTest(
-        { schema: upgradedCrdtSchema, modules: { documents: crdtModules }, path },
+      const second = new ConvexEmbeddedClient({
+        schema: upgradedCrdtSchema,
+        modules: { documents: crdtModules },
+        path,
         native,
-      );
+      });
       try {
         // A candidate reset that dropped the copied CRDT repository leaves the target projection
         // without the field at all, so setup validation rejects the document as it cuts over.
@@ -474,10 +487,12 @@ describe("v5 embedded client", () => {
         await second.close();
         // A second upgrade proves the reset left the copy replayable rather than claiming the
         // repository was already carried into a generation it had just cleared.
-        const third = createConvexEmbeddedClientForTest(
-          { schema: twiceUpgradedCrdtSchema, modules: { documents: crdtModules }, path },
+        const third = new ConvexEmbeddedClient({
+          schema: twiceUpgradedCrdtSchema,
+          modules: { documents: crdtModules },
+          path,
           native,
-        );
+        });
         try {
           await expect(third.open()).resolves.toBeUndefined();
           await expect(third.query(listCrdtDocuments, {})).resolves.toMatchObject([
@@ -498,32 +513,28 @@ describe("v5 embedded client", () => {
   test("moves a removed local table through the candidate ledger", async () => {
     const path = join(tmpdir(), `convex-embedded-v5-dropped-table-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
-    const original = createConvexEmbeddedClientForTest(
-      {
-        schema: legacyPreferencesSchema,
-        modules: {},
-        local: { legacy: async () => legacyPreferencesModule },
-        path,
-      },
+    const original = new ConvexEmbeddedClient({
+      schema: legacyPreferencesSchema,
+      modules: {},
+      local: { legacy: async () => legacyPreferencesModule },
+      path,
       native,
-    );
+    });
     try {
       await original.open();
       await original.mutation(writeLegacyPreference, { compact: true });
       await original.close();
 
-      const upgraded = createConvexEmbeddedClientForTest(
-        {
-          schema,
-          modules: { messages: modules },
-          local: {
-            prefs: async () => prefs,
-            upgrade: async () => droppedPreferencesModule,
-          },
-          path,
+      const upgraded = new ConvexEmbeddedClient({
+        schema,
+        modules: { messages: modules },
+        local: {
+          prefs: async () => prefs,
+          upgrade: async () => droppedPreferencesModule,
         },
+        path,
         native,
-      );
+      });
       try {
         await upgraded.open(migrateDroppedPreferences);
         await expect(upgraded.query(prefs.readCompact, {})).resolves.toEqual([true]);
@@ -547,18 +558,16 @@ describe("v5 embedded client", () => {
       tmpdir(),
       `convex-embedded-v5-plain-compatibility-${crypto.randomUUID()}.sqlite3`,
     );
-    const client = createConvexEmbeddedClientForTest(
-      {
-        schema,
-        modules: { messages: modules },
-        local: {
-          prefs: async () => prefs,
-          upgrade: async () => droppedPreferencesModule,
-        },
-        path,
+    const client = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      local: {
+        prefs: async () => prefs,
+        upgrade: async () => droppedPreferencesModule,
       },
-      nativeModule(),
-    );
+      path,
+      native: nativeModule(),
+    });
     try {
       await expect(client.open()).resolves.toBeUndefined();
       await expect(client.query(prefs.readCompact, {})).resolves.toEqual([]);
@@ -580,7 +589,7 @@ describe("v5 embedded client", () => {
       local: { prefs: async () => prefs },
       path,
     };
-    const original = createConvexEmbeddedClientForTest(originalOptions, native);
+    const original = new ConvexEmbeddedClient({ ...originalOptions, native: native });
     try {
       await original.open();
       await original.mutation(prefs.setCompact, { compact: false });
@@ -592,14 +601,16 @@ describe("v5 embedded client", () => {
         ]),
         preferences: localTable({ compact: v.string() }),
       });
-      const incompatible = createConvexEmbeddedClientForTest(
-        { schema: incompatibleSchema, modules: { messages: modules }, path },
+      const incompatible = new ConvexEmbeddedClient({
+        schema: incompatibleSchema,
+        modules: { messages: modules },
+        path,
         native,
-      );
+      });
       await expect(incompatible.open()).rejects.toThrow("preferences.compact must be a string");
       await incompatible.close();
 
-      const reopened = createConvexEmbeddedClientForTest(originalOptions, native);
+      const reopened = new ConvexEmbeddedClient({ ...originalOptions, native: native });
       await reopened.open();
       await expect(reopened.query(prefs.readCompact, {})).resolves.toEqual([false]);
       await reopened.close();
@@ -614,15 +625,13 @@ describe("v5 embedded client", () => {
       tmpdir(),
       `convex-embedded-v5-setup-placement-${crypto.randomUUID()}.sqlite3`,
     );
-    const client = createConvexEmbeddedClientForTest(
-      {
-        schema,
-        modules: { messages: modules },
-        local: { setup: async () => replicatedSetupModule },
-        path,
-      },
-      nativeModule(),
-    );
+    const client = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      local: { setup: async () => replicatedSetupModule },
+      path,
+      native: nativeModule(),
+    });
     try {
       // A replicated row written here would carry no origin surviving `finalizePrepare`, so the
       // migration that created it would drop it; the refusal is what keeps that unreachable.
@@ -644,7 +653,7 @@ describe("v5 embedded client", () => {
       local: { setup: async () => setupModule },
       path,
     };
-    const first = createConvexEmbeddedClientForTest(options, native);
+    const first = new ConvexEmbeddedClient({ ...options, native: native });
     try {
       await Promise.all([first.open(setup), first.open(setup)]);
       await expect(first.open(writeThenFail)).rejects.toMatchObject({
@@ -653,12 +662,12 @@ describe("v5 embedded client", () => {
       await expect(first.query(prefs.readCompact, {})).resolves.toEqual([true]);
       await first.close();
 
-      const second = createConvexEmbeddedClientForTest(options, native);
+      const second = new ConvexEmbeddedClient({ ...options, native: native });
       await expect(second.open(setup)).resolves.toBeUndefined();
       await expect(second.query(prefs.readCompact, {})).resolves.toEqual([true]);
       await second.close();
 
-      const omitted = createConvexEmbeddedClientForTest(options, native);
+      const omitted = new ConvexEmbeddedClient({ ...options, native: native });
       await expect(omitted.open()).resolves.toBeUndefined();
       await expect(omitted.query(prefs.readCompact, {})).resolves.toEqual([true]);
       await omitted.close();
@@ -671,24 +680,24 @@ describe("v5 embedded client", () => {
   test("quarantines a validator-incompatible queued suffix before setup materialization", async () => {
     const path = join(tmpdir(), `convex-embedded-v5-queue-setup-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
-    const original = createConvexEmbeddedClientForTest(
-      { schema, modules: { messages: modules }, path },
+    const original = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      path,
       native,
-    );
+    });
     try {
       await original.open();
       await original.mutation(send, { body: "old queued shape", channel: "general" });
       await original.close();
 
-      const upgraded = createConvexEmbeddedClientForTest(
-        {
-          schema: narrowedSchema,
-          modules: { messages: modules },
-          local: { narrowed: async () => narrowedSetupModule },
-          path,
-        },
+      const upgraded = new ConvexEmbeddedClient({
+        schema: narrowedSchema,
+        modules: { messages: modules },
+        local: { narrowed: async () => narrowedSetupModule },
+        path,
         native,
-      );
+      });
       await expect(upgraded.open(narrowedSetup)).resolves.toBeUndefined();
       await expect(upgraded.query(list, { channel: "general" })).resolves.toEqual([]);
       await upgraded.close();
@@ -700,15 +709,13 @@ describe("v5 embedded client", () => {
 
   test("rejects a setup reference copied from a different local module graph", async () => {
     const path = join(tmpdir(), `convex-embedded-v5-stale-setup-${crypto.randomUUID()}.sqlite3`);
-    const client = createConvexEmbeddedClientForTest(
-      {
-        schema,
-        modules: { messages: modules },
-        local: { setup: async () => currentSetupModule },
-        path,
-      },
-      nativeModule(),
-    );
+    const client = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      local: { setup: async () => currentSetupModule },
+      path,
+      native: nativeModule(),
+    });
     try {
       await expect(client.open(setup)).rejects.toThrow(
         "does not match the loaded local module graph",
@@ -721,15 +728,13 @@ describe("v5 embedded client", () => {
 
   test("rejects nested local actions at runtime even through an untyped setup context", async () => {
     const path = join(tmpdir(), `convex-embedded-v5-nested-setup-${crypto.randomUUID()}.sqlite3`);
-    const client = createConvexEmbeddedClientForTest(
-      {
-        schema,
-        modules: { messages: modules },
-        local: { nested: async () => nestedSetupModule },
-        path,
-      },
-      nativeModule(),
-    );
+    const client = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      local: { nested: async () => nestedSetupModule },
+      path,
+      native: nativeModule(),
+    });
     try {
       await expect(client.open(nestedSetup)).rejects.toThrow(
         "Local actions cannot call nested actions",
@@ -749,19 +754,17 @@ describe("v5 embedded client", () => {
       local: { prefs: async () => prefs },
       path,
     };
-    const baseline = createConvexEmbeddedClientForTest(baselineOptions, native);
+    const baseline = new ConvexEmbeddedClient({ ...baselineOptions, native: native });
     try {
       await baseline.open();
       await baseline.mutation(prefs.setCompact, { compact: false });
       await baseline.close();
 
-      const failing = createConvexEmbeddedClientForTest(
-        {
-          ...baselineOptions,
-          local: { failing: async () => failingSetupModule },
-        },
+      const failing = new ConvexEmbeddedClient({
+        ...baselineOptions,
+        local: { failing: async () => failingSetupModule },
         native,
-      );
+      });
       await expect(failing.open(writeThenFail)).rejects.toThrow(
         "setup failed after a durable batch",
       );
@@ -770,7 +773,7 @@ describe("v5 embedded client", () => {
       );
       await failing.close();
 
-      const reopened = createConvexEmbeddedClientForTest(baselineOptions, native);
+      const reopened = new ConvexEmbeddedClient({ ...baselineOptions, native: native });
       await reopened.open();
       await expect(reopened.query(prefs.readCompact, {})).resolves.toEqual([false]);
       await reopened.close();
@@ -902,7 +905,7 @@ describe("v5 embedded client device-only functions", () => {
 
   test("imports device modules while the store sets up", async () => {
     const path = join(tmpdir(), `convex-embedded-v5-device-setup-${crypto.randomUUID()}.sqlite3`);
-    const store = await NativeStore.openWith(nativeModule().Store, path, {
+    const store = await openNativeStore(nativeModule().Store, path, {
       defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       selectorKey: path,
     });
@@ -1070,7 +1073,7 @@ function devtoolsQueries(client: EmbeddedClient): Array<{ key: string; name: str
 async function createClient(name: string, local?: Record<string, () => Promise<unknown>>) {
   const path = join(tmpdir(), `convex-embedded-v5-${name}-${crypto.randomUUID()}.sqlite3`);
   const options = { schema, local, modules: { messages: modules }, path };
-  const client = createConvexEmbeddedClientForTest(options, nativeModule());
+  const client = new ConvexEmbeddedClient({ ...options, native: nativeModule() });
   const close = client.close.bind(client);
   client.close = async () => {
     await close();
@@ -1085,7 +1088,7 @@ async function createRemoteClient(
   remote: RemoteSurface,
 ): Promise<{ client: EmbeddedClient; path: string }> {
   const path = join(tmpdir(), `convex-embedded-v5-remote-${name}-${crypto.randomUUID()}.sqlite3`);
-  const store = await NativeStore.openWith(nativeModule().Store, path, {
+  const store = await openNativeStore(nativeModule().Store, path, {
     defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     selectorKey: path,
   });

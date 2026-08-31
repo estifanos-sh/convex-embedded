@@ -276,8 +276,7 @@ function storageSurface(): unknown {
     format: "convex-embedded-storage-semantic-surface/v1",
     declarations: typescriptDeclarations([
       { file: "packages/embedded/src/storage/binding.ts", names: ["StoreBinding"] },
-      { file: "packages/embedded/src/node/artifact.ts", names: ["NativeModule"] },
-      { file: "packages/embedded/src/browser/artifact.ts", names: ["WasmModule"] },
+      { file: "packages/embedded/src/storage/artifact.ts", names: ["StorageArtifactModule"] },
     ]),
     implementation: implementationSources([
       "config/epoch.json",

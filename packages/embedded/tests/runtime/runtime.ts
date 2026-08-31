@@ -49,13 +49,12 @@ import { defineFunctions } from "../../src/runtime/functions";
 import { seedEntropy, withEntropy } from "../../src/lib/entropy";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { toRuntimeStoreSchema, toStoreSchema } from "../../src/schema/define";
-import { NativeStore } from "../../src/node/native";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
 import { base as textBase } from "../../src/crdt/diff";
 import { createTextField } from "../../src/crdt/text";
-import { nativeModule } from "../testkit/native";
+import { nativeModule, openNativeStore } from "../testkit/native";
 
 const appSchema = defineSchema({
   messages: defineTable({
@@ -782,7 +781,7 @@ function tmp(name: string): string {
 }
 
 async function runner(name: string): Promise<Runner> {
-  const store = await NativeStore.openWith(nativeModule().Store, tmp(name));
+  const store = await openNativeStore(nativeModule().Store, tmp(name));
   await store.setup(storeSchema);
   return createRunner({ messages }, store, storeSchema);
 }
@@ -1219,7 +1218,7 @@ describe("runtime", () => {
     await expect(r.runQuery("messages:echo", { value: commitTsPlaceholder })).rejects.toThrow(
       "db.vars.commitTs",
     );
-    const nativeStore = await NativeStore.openWith(
+    const nativeStore = await openNativeStore(
       nativeModule().Store,
       tmp("rt_commit_timestamp_schedule_reject.db"),
     );
@@ -1609,7 +1608,7 @@ describe("runtime", () => {
       }),
     };
     const crdtStoreSchema = toStoreSchema(crdtSchema);
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_crdt_fields.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_fields.db"));
     await store.setup(crdtStoreSchema);
     const r = createRunner({ docs }, store, crdtStoreSchema);
 
@@ -1657,7 +1656,7 @@ describe("runtime", () => {
       get: crdtQuery({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
     };
     const storeSchema = toStoreSchema(crdtSchema);
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_text_base.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_text_base.db"));
     await store.setup(storeSchema);
     const r = createRunner({ docs }, store, storeSchema);
 
@@ -1720,7 +1719,7 @@ describe("runtime", () => {
         get: crdtQuery({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
       };
       const storeSchema = toStoreSchema(crdtSchema);
-      const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_text_field_clean.db"));
+      const store = await openNativeStore(nativeModule().Store, tmp("rt_text_field_clean.db"));
       await store.setup(storeSchema);
       const r = createRunner({ docs }, store, storeSchema);
 
@@ -1806,10 +1805,7 @@ describe("runtime", () => {
         get: crdtQuery({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
       };
       const storeSchema = toStoreSchema(crdtSchema);
-      const store = await NativeStore.openWith(
-        nativeModule().Store,
-        tmp("rt_text_field_rebase.db"),
-      );
+      const store = await openNativeStore(nativeModule().Store, tmp("rt_text_field_rebase.db"));
       await store.setup(storeSchema);
       const r = createRunner({ docs }, store, storeSchema);
 
@@ -1886,7 +1882,7 @@ describe("runtime", () => {
         }),
       };
       const crdtStoreSchema = toStoreSchema(crdtSchema);
-      const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_crdt_count.db"));
+      const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_count.db"));
       await store.setup(crdtStoreSchema);
       const r = createRunner({ docs }, store, crdtStoreSchema);
 
@@ -1970,7 +1966,7 @@ describe("runtime", () => {
         }),
       };
       const crdtStoreSchema = toStoreSchema(crdtSchema);
-      const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_crdt_splice.db"));
+      const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_splice.db"));
       await store.setup(crdtStoreSchema);
       const r = createRunner({ docs }, store, crdtStoreSchema);
 
@@ -2036,7 +2032,7 @@ describe("runtime", () => {
       }),
     };
     const crdtStoreSchema = toStoreSchema(crdtSchema);
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_crdt_multisplice.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_multisplice.db"));
     await store.setup(crdtStoreSchema);
     const r = createRunner({ docs }, store, crdtStoreSchema);
 
@@ -2095,7 +2091,7 @@ describe("runtime", () => {
       }),
     };
     const crdtStoreSchema = toStoreSchema(crdtSchema);
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_crdt_required.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_required.db"));
     await store.setup(crdtStoreSchema);
     const r = createRunner({ docs }, store, crdtStoreSchema);
 
@@ -2152,7 +2148,7 @@ describe("runtime", () => {
     };
     const storeSchema = toStoreSchema(conversionSchema);
     expect(storeSchema.tables[0]?.crdtFields).toMatchObject([{ field: "body", kind: "text" }]);
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_crdt_conversion.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_conversion.db"));
     await store.setup(storeSchema);
     const r = createRunner({ docs }, store, storeSchema);
     const id = (await r.runMutation("docs:seed", { legacyBody: "converted" })) as string;
@@ -2333,7 +2329,7 @@ describe("runtime", () => {
         },
       }),
     };
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_component_rev.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_component_rev.db"));
     await store.setup(storeSchema);
     const r = createRunner({ bridge, messages }, store, storeSchema);
     const id = (await r.runMutation("messages:send", {
@@ -2436,7 +2432,7 @@ describe("runtime", () => {
       }),
     };
     const revisionStoreSchema = toRuntimeStoreSchema(revisionSchema);
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_component_crdt_rev.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_component_crdt_rev.db"));
     await store.setup(revisionStoreSchema);
     const r = createRunner({ docs }, store, revisionStoreSchema);
 
@@ -2532,7 +2528,7 @@ describe("runtime", () => {
   });
 
   test("delete preserves the hosted id needed by remote replay", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_delete_hosted_id.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_delete_hosted_id.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema);
     const id = (await r.runMutation("messages:send", { channel: "c", body: "x" })) as string;
@@ -2634,7 +2630,7 @@ describe("runtime", () => {
   });
 
   test("local file storage stores metadata and enqueues a pending upload", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_storage_files.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_storage_files.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema);
     const events: EmbeddedEvent[] = [];
@@ -2683,7 +2679,7 @@ describe("runtime", () => {
   });
 
   test("scheduler state changes emit persisted rows", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_scheduler_events.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_events.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema);
     const events: EmbeddedEvent[] = [];
@@ -2767,7 +2763,7 @@ describe("runtime", () => {
   });
 
   test("a post-commit scheduler diagnostic failure does not reject its durable schedule", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_scheduler_observer.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_observer.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema, {
       emit: (event: EmbeddedEvent) => {
@@ -2785,10 +2781,7 @@ describe("runtime", () => {
   });
 
   test("remote-enabled runners persist schedule intent without executing it locally", async () => {
-    const store = await NativeStore.openWith(
-      nativeModule().Store,
-      tmp("rt_remote_scheduler_intent.db"),
-    );
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_remote_scheduler_intent.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema, { remote: true });
 
@@ -2803,10 +2796,7 @@ describe("runtime", () => {
   });
 
   test("a local-only schedule is visible in the store after its mutation commits", async () => {
-    const store = await NativeStore.openWith(
-      nativeModule().Store,
-      tmp("rt_schedule_local_atomic.db"),
-    );
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_schedule_local_atomic.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema);
 
@@ -2819,7 +2809,7 @@ describe("runtime", () => {
   });
 
   test("scheduling rolls back when the enclosing mutation throws", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_schedule_rollback.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_schedule_rollback.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema);
     const events: EmbeddedEvent[] = [];
@@ -2838,7 +2828,7 @@ describe("runtime", () => {
   });
 
   test("scheduler cancel emits a canceled docWrite", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_scheduler_cancel.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_cancel.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema);
     const events: EmbeddedEvent[] = [];
@@ -2863,7 +2853,7 @@ describe("runtime", () => {
   });
 
   test("devtools clear emits row delete events", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_clear_events.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_clear_events.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema);
     const events: EmbeddedEvent[] = [];
@@ -2899,7 +2889,7 @@ describe("runtime", () => {
   });
 
   test("scheduler persists local jobs", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_scheduler.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler.db"));
     await store.setup(storeSchema);
     const r = createRunner({ messages }, store, storeSchema);
     const jobId = (await r.runMutation("messages:scheduleChild", { channel: "sched" })) as string;
@@ -2914,7 +2904,7 @@ describe("runtime", () => {
   });
 
   test("scheduler pumps due jobs when the runner opens", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_scheduler_resume.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_resume.db"));
     await store.setup(storeSchema);
     const now = getTimerTime();
     await store.schedule.write({
@@ -2937,10 +2927,7 @@ describe("runtime", () => {
   });
 
   test("scheduler wakes persisted future jobs after the runner opens", async () => {
-    const store = await NativeStore.openWith(
-      nativeModule().Store,
-      tmp("rt_scheduler_future_resume.db"),
-    );
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_future_resume.db"));
     await store.setup(storeSchema);
     const now = getTimerTime();
     await store.schedule.write({
@@ -2968,7 +2955,7 @@ describe("runtime", () => {
   });
 
   test("scheduler reclaims expired running jobs after restart", async () => {
-    const store = await NativeStore.openWith(
+    const store = await openNativeStore(
       nativeModule().Store,
       tmp("rt_scheduler_running_resume.db"),
     );
@@ -3477,7 +3464,7 @@ describe("runtime", () => {
   });
 
   test("return validation names stale local ids and the browser storage reset path", async () => {
-    const store = await NativeStore.openWith(nativeModule().Store, tmp("rt_stale_id.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_stale_id.db"));
     await store.setup(storeSchema);
     await store.commit({
       deletes: [],

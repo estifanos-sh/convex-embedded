@@ -14,11 +14,10 @@ import {
   type ConvexModules,
   validateLoadedSetupIdentity,
 } from "../runtime/client";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import type { ConvexEmbeddedSchema } from "../schema/define";
-import { loadNativeModule, validateNativeModule, type NativeModule } from "./artifact";
-import { NativeStore } from "./native";
+import { openArtifactStore, validateStorageArtifact } from "../storage/artifact";
+import { loadNativeModule } from "./artifact";
 
 export type {
   AuthTokenFetcher,
@@ -92,9 +91,17 @@ export interface ConvexEmbeddedClientOptions {
 
   /** Convex deployment URL. Omit it for a local-only runtime. */
   url?: string;
-}
 
-const nativeOverrides = new WeakMap<ConvexEmbeddedClientOptions, NativeModule>();
+  /**
+   * A `.node` addon the application required itself, used instead of the package-owned artifact.
+   *
+   * @remarks
+   * A normal app needs nothing here: the addon is resolved from this platform's published package.
+   * Pass this when the process already holds an addon built from source, in preference to
+   * `CONVEX_EMBEDDED_NATIVE`, which names one by path for the whole process.
+   */
+  native?: unknown;
+}
 
 /**
  * Node embedded client backed by the Rust/NAPI storage artifact.
@@ -122,17 +129,16 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
       start: async (setup) => {
         const local = options.local ? await namespaceLocalModules(options.local) : undefined;
         validateLoadedSetupIdentity(setup, local?.setupIdentities);
-        const native = validateNativeModule(
-          nativeOverrides.get(options) ?? loadNativeModule(),
-          "ConvexEmbeddedClient native artifact",
-        );
-        nativeOverrides.delete(options);
+        const native =
+          options.native === undefined
+            ? loadNativeModule()
+            : validateStorageArtifact(options.native, "ConvexEmbeddedClientOptions.native");
         return {
           schema: options.schema,
           modules: options.modules,
           localModules: local?.modules,
           localSetupIdentities: local?.setupIdentities,
-          store: openStore(native, options.path),
+          store: openArtifactStore(native.Store, options.path),
           authState,
           remote: options.url === undefined ? undefined : { url: options.url },
         };
@@ -170,24 +176,4 @@ async function namespaceLocalModules(
     modules: Object.fromEntries(entries),
     setupIdentities,
   };
-}
-
-function openStore(native: NativeModule, path: string): Promise<NativeStore> {
-  return NativeStore.openWith(native.Store, path, {
-    defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-    selectorKey: path,
-  });
-}
-
-/**
- * Creates a client with an injected native module.
- *
- * @internal
- */
-export function createConvexEmbeddedClientForTest(
-  options: ConvexEmbeddedClientOptions,
-  native: NativeModule,
-): ConvexEmbeddedClient {
-  nativeOverrides.set(options, native);
-  return new ConvexEmbeddedClient(options);
 }

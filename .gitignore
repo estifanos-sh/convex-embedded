@@ -37,6 +37,7 @@ dist-ssr
 
 # build/crash artifacts
 rustc-ice-*.txt
+.*.bun-build
 **/.out/
 *.db
 *.db-wal

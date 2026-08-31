@@ -20,12 +20,15 @@
     "packages/embedded/src/runtime/client.ts",
     "packages/embedded/src/storage/binding.ts",
     "packages/embedded/src/node.ts",
+    "packages/embedded/src/bun.ts",
+    "packages/embedded/src/bun/addon.ts",
     "packages/embedded/src/tables.ts",
     "packages/embedded/src/server/define.ts",
     "packages/embedded/src/bundler/unplugin.ts",
     "packages/embedded/src/schema/values.ts",
     "packages/embedded/src/bundler/vite.ts",
     "packages/embedded/tests/unit/**/*.ts",
+    "packages/embedded/tests/bun/**/*.ts",
     "packages/embedded/tests/storage/**/*.ts",
     "packages/embedded/tests/runtime/**/*.ts",
     "packages/embedded/tests/server/**/*.ts",
@@ -136,6 +139,10 @@
       {
         "name": "node-zone",
         "patterns": ["packages/embedded/src/node/**", "packages/embedded/src/node.ts"]
+      },
+      {
+        "name": "bun-zone",
+        "patterns": ["packages/embedded/src/bun/**", "packages/embedded/src/bun.ts"]
       },
       {
         "name": "expo-zone",

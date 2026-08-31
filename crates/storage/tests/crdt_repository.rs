@@ -797,7 +797,8 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
     let _ = next_update(&doc, CrdtFieldKind::Text, 0);
     let first = checkpoint(
         CrdtFieldKind::Text,
-        doc.export(ExportMode::snapshot()).expect("export first fold"),
+        doc.export(ExportMode::snapshot())
+            .expect("export first fold"),
         "applied:0000001",
     );
     store
@@ -822,7 +823,8 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
     let _ = next_update(&doc, CrdtFieldKind::Text, 1);
     let second = checkpoint(
         CrdtFieldKind::Text,
-        doc.export(ExportMode::snapshot()).expect("export second fold"),
+        doc.export(ExportMode::snapshot())
+            .expect("export second fold"),
         "applied:0000002",
     );
     assert_ne!(second.hash, first.hash);
@@ -855,7 +857,8 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
 
     let regressed = checkpoint(
         CrdtFieldKind::Text,
-        doc.export(ExportMode::snapshot()).expect("export regression"),
+        doc.export(ExportMode::snapshot())
+            .expect("export regression"),
         "applied:0000001",
     );
     assert!(matches!(
@@ -1201,16 +1204,14 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
         .crdt_manifest_read("issues", "row-1", "body")
         .expect("read manifest")
         .expect("manifest exists");
-    assert!(
-        store
-            .crdt_repository_intent_apply(&repository_intent(
-                "once",
-                CrdtFieldKind::Text,
-                operation(CrdtFieldKind::Text),
-                2,
-            ))
-            .is_err()
-    );
+    assert!(store
+        .crdt_repository_intent_apply(&repository_intent(
+            "once",
+            CrdtFieldKind::Text,
+            operation(CrdtFieldKind::Text),
+            2,
+        ))
+        .is_err());
     assert_eq!(
         store
             .crdt_manifest_read("issues", "row-1", "body")
@@ -1223,16 +1224,14 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
     store
         .crdt_manifest_write(&overflow)
         .expect("install overflowing manifest version");
-    assert!(
-        store
-            .crdt_repository_intent_apply(&repository_intent(
-                "overflow",
-                CrdtFieldKind::Text,
-                operation(CrdtFieldKind::Text),
-                3,
-            ))
-            .is_err()
-    );
+    assert!(store
+        .crdt_repository_intent_apply(&repository_intent(
+            "overflow",
+            CrdtFieldKind::Text,
+            operation(CrdtFieldKind::Text),
+            3,
+        ))
+        .is_err());
     let page = store
         .crdt_effect_page_read_after("issues", "row-1", "body", 0, None, 8)
         .expect("read effects after failed transaction");
@@ -1256,7 +1255,10 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
     let store = store();
     let authored = LoroDoc::new();
     let peer = authored.peer_id().to_string();
-    assert_ne!(peer, "7", "the fixture's device peer must not be the author");
+    assert_ne!(
+        peer, "7",
+        "the fixture's device peer must not be the author"
+    );
     for phase in 0..2 {
         let update = next_update(&authored, CrdtFieldKind::Loro, phase);
         let effect = store
@@ -1698,7 +1700,6 @@ fn a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant(
     );
 }
 
-
 /// A cold first pull writes its rows through a batched seed path. That path must strip declared
 /// CRDT fields exactly like every other durable write: a server row's plain value for a CRDT field
 /// is not that field's causal state, and surfacing it makes the app edit content the CRDT does not
@@ -1765,7 +1766,10 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_crdt_field() {
         .expect("read seeded row")
         .expect("seeded row is present");
     let value = serde_json::from_str::<serde_json::Value>(&row).expect("decode seeded row");
-    assert_eq!(value["title"], "draft", "a plain column must survive the seed");
+    assert_eq!(
+        value["title"], "draft",
+        "a plain column must survive the seed"
+    );
     assert_eq!(
         value["body"], "",
         "the CRDT field kept a plain value from the cold pull seed: {row}"

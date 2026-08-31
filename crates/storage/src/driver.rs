@@ -141,9 +141,7 @@ impl TursoDriver {
     /// Run a statement, streaming each result row through `on_row` until it asks to stop by
     /// returning `ControlFlow::Break`. Callers driving a byte or record budget break as soon as the
     /// budget is reached, so large trailing rows are never stepped. Rows are register pointers
-    /// invalidated by the next step, so `on_row` must decode, not retain. Break only outside an open
-    /// transaction: under turso 0.6 resetting a half-stepped statement strands the transaction so the
-    /// following commit or rollback fails.
+    /// invalidated by the next step, so `on_row` must decode, not retain.
     pub(crate) fn run_rows_until<I>(
         &self,
         sql: &str,
@@ -165,10 +163,7 @@ impl TursoDriver {
         result
     }
 
-    /// Run a statement expected to yield at most one row and decode it. The statement is stepped to
-    /// completion: a partial step followed by a reset leaves turso 0.6 unable to commit or roll back
-    /// an enclosing transaction, so callers that want to stop early use `run_rows_until` directly,
-    /// outside any open transaction.
+    /// Run a statement expected to yield at most one row and decode it.
     pub(crate) fn run_row<T, I>(
         &self,
         sql: &str,
@@ -180,11 +175,11 @@ impl TursoDriver {
     {
         let mut decode = Some(decode);
         let mut out = None;
-        self.run_rows(sql, params, |row| {
+        self.run_rows_until(sql, params, |row| {
             if let Some(decode) = decode.take() {
                 out = Some(decode(row)?);
             }
-            Ok(())
+            Ok(ControlFlow::Break(()))
         })?;
         Ok(out)
     }
@@ -235,7 +230,12 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::ControlFlow;
+
+    use turso_core::{Numeric, Value};
+
     use super::TursoDriver;
+    use crate::sql;
 
     #[test]
     fn memory_path_uses_the_memory_backend() {
@@ -243,6 +243,129 @@ mod tests {
         driver
             .run_rows("SELECT 1", Vec::new(), |_| Ok(()))
             .expect("read memory store");
+    }
+
+    const SCAN: &str = "SELECT id FROM half_step ORDER BY id";
+    const SEEDED: i64 = 512;
+
+    /// A file-backed driver — the production IO and WAL shape, not `MemoryIO` — seeded with enough
+    /// rows that a scan spans several pages, and with `SCAN` already resident in the statement
+    /// cache so the half-step below abandons a *reused* prepared statement, not a fresh one.
+    fn seeded_driver(name: &str) -> TursoDriver {
+        let path = crate::testkit::tmp_path(name);
+        let driver =
+            TursoDriver::open(path.to_str().expect("utf-8 temp path")).expect("open store");
+        driver
+            .execute("CREATE TABLE half_step (id INTEGER PRIMARY KEY) STRICT", [])
+            .expect("create table");
+        driver
+            .execute(sql::BEGIN_TRANSACTION, [])
+            .expect("open seed transaction");
+        for id in 1..=SEEDED {
+            driver
+                .execute("INSERT INTO half_step VALUES (?)", [Value::from_i64(id)])
+                .expect("seed row");
+        }
+        driver.execute(sql::COMMIT, []).expect("commit seed rows");
+        driver.run_rows(SCAN, [], |_| Ok(())).expect("warm cache");
+        driver
+    }
+
+    fn seeded_ids() -> Vec<i64> {
+        (1..=SEEDED).collect()
+    }
+
+    fn scan_ids(driver: &TursoDriver) -> Vec<i64> {
+        let mut ids = Vec::new();
+        driver
+            .run_rows(SCAN, [], |row| {
+                let Value::Numeric(Numeric::Integer(id)) = row.get_value(0) else {
+                    panic!("id column is an integer");
+                };
+                ids.push(*id);
+                Ok(())
+            })
+            .expect("scan");
+        ids
+    }
+
+    fn break_after_first_row(driver: &TursoDriver) {
+        let mut seen = 0;
+        driver
+            .run_rows_until(SCAN, [], |_| {
+                seen += 1;
+                Ok(ControlFlow::Break(()))
+            })
+            .expect("half-step the cached scan");
+        assert_eq!(seen, 1, "the scan stops at the first row");
+    }
+
+    #[test]
+    fn breaking_out_of_a_cached_read_inside_a_transaction_still_commits() {
+        let driver = seeded_driver("storage-driver-break-commit");
+        driver
+            .execute(sql::BEGIN_TRANSACTION, [])
+            .expect("open transaction");
+        break_after_first_row(&driver);
+        driver
+            .execute(
+                "INSERT INTO half_step VALUES (?)",
+                [Value::from_i64(SEEDED + 1)],
+            )
+            .expect("write inside the transaction");
+        driver
+            .execute(sql::COMMIT, [])
+            .expect("commit after a half-stepped cached read");
+        assert_eq!(scan_ids(&driver), [seeded_ids(), vec![SEEDED + 1]].concat());
+    }
+
+    #[test]
+    fn breaking_out_of_a_cached_read_after_a_write_still_commits() {
+        let driver = seeded_driver("storage-driver-write-then-break");
+        driver
+            .execute(sql::BEGIN_TRANSACTION, [])
+            .expect("open transaction");
+        driver
+            .execute(
+                "INSERT INTO half_step VALUES (?)",
+                [Value::from_i64(SEEDED + 1)],
+            )
+            .expect("write inside the transaction");
+        break_after_first_row(&driver);
+        driver
+            .execute(sql::COMMIT, [])
+            .expect("commit after a half-stepped cached read");
+        assert_eq!(scan_ids(&driver), [seeded_ids(), vec![SEEDED + 1]].concat());
+    }
+
+    #[test]
+    fn breaking_out_of_a_cached_read_inside_a_transaction_still_rolls_back() {
+        let driver = seeded_driver("storage-driver-break-rollback");
+        driver
+            .execute(sql::BEGIN_TRANSACTION, [])
+            .expect("open transaction");
+        driver
+            .execute(
+                "INSERT INTO half_step VALUES (?)",
+                [Value::from_i64(SEEDED + 1)],
+            )
+            .expect("write inside the transaction");
+        break_after_first_row(&driver);
+        driver
+            .execute(sql::ROLLBACK, [])
+            .expect("roll back after a half-stepped cached read");
+        assert_eq!(scan_ids(&driver), seeded_ids());
+    }
+
+    #[test]
+    fn a_cached_statement_half_stepped_in_a_transaction_replays_every_row_on_reuse() {
+        let driver = seeded_driver("storage-driver-break-reuse");
+        driver
+            .execute(sql::BEGIN_TRANSACTION, [])
+            .expect("open transaction");
+        break_after_first_row(&driver);
+        assert_eq!(scan_ids(&driver), seeded_ids());
+        driver.execute(sql::COMMIT, []).expect("commit");
     }
 }
 

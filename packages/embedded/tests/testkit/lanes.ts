@@ -14,5 +14,6 @@
  * @internal
  */
 export const laneTestCounts = {
+  bun: 9,
   demo: 7,
 } as const;
