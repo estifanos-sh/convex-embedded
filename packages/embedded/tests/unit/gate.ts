@@ -182,12 +182,7 @@ describe("gate lanes", () => {
     expect(gateLanes.filter((lane) => !readyLanes.includes(lane))).toEqual([]);
   });
 
-  // `test.fails` because no workflow names the `webkit` lane at all: the CI workflow's test job
-  // runs the five in-process lanes and the demo job runs `demo`, and neither it nor any other
-  // workflow opens a WebKit browser. `browser` is counted here only because the gated Package
-  // workflow runs three of its files under `-t` filters; under a stricter reading that a filtered
-  // file run is not the lane, CI is missing both.
-  test.fails("law:gate-lanes — CI runs every gate lane", () => {
+  test("law:gate-lanes — CI runs every gate lane", () => {
     expect(gateLanes.filter((lane) => !ciLanes.includes(lane))).toEqual([]);
   });
 });
