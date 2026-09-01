@@ -101,6 +101,20 @@ export function recordDemoWitness(file: string, record: DemoWitnessRecord): void
   appendFileSync(file, `${JSON.stringify(record)}\n`);
 }
 
+/**
+ * The window the harness resolves a freshly created document through.
+ *
+ * `documents` declares two CRDT fields and a replicated query materializes every declared field of
+ * every row its handler read, so the component's `MAX_MATERIALIZE_FIELDS` refuses this read above 64
+ * rows however high `documents:read` lets `limit` go. The refusal arrives as a whole-query
+ * `Server Error`, not as a truncated list, so a limit above the ceiling is not a bigger window — it
+ * is no window at all once the shared deployment grows past it. 40 is what the demo page itself
+ * watches, so a row the harness cannot resolve here is a row the page's own sidebar does not hold
+ * either; and the lane only ever resolves a document it has just created, whose create and whose
+ * every title splice stamp the `updatedAt` this window orders by.
+ */
+const DEMO_LIST_LIMIT = 40;
+
 /** The workspace deployment the demo already points at, read over plain HTTP. */
 export class DemoDeployment {
   constructor(private readonly url: string) {}
@@ -115,7 +129,7 @@ export class DemoDeployment {
   }
 
   async listDocuments(): Promise<DemoDocument[]> {
-    return await this.call<DemoDocument[]>("query", "documents:read", { limit: 256 });
+    return await this.call<DemoDocument[]>("query", "documents:read", { limit: DEMO_LIST_LIMIT });
   }
 
   /**

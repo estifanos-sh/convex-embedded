@@ -39,7 +39,15 @@ const textSpliceValidator = v.object({
   insert: v.string(),
 });
 
-const MAX_DOCUMENTS = 1_024;
+/**
+ * The largest page of documents the deployment can actually serve.
+ *
+ * A replicated query materializes every CRDT field of every row its handler read, and the component
+ * counts those fields per row against a 128-field bound, so a table declaring two of them — `title`
+ * and `body` — is bounded at 64 rows. Asking for more is not a longer list: the materialization
+ * refuses and takes the whole query with it.
+ */
+const MAX_DOCUMENTS = 64;
 
 /**
  * This demo has no accounts, so every existing document is editable and authorization reduces to

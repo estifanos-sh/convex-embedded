@@ -628,7 +628,8 @@ anchor, nothing can scoop this up.
 
 ### The `demo` lane's failures — recorded 2026-08-31
 
-`demo` is currently red on six of its seven tests, and those are open product bugs, not lane bugs.
+**Superseded as a tally by the 2026-09-01 entry below; its refutations still hold.** `demo` is
+currently red on six of its seven tests, and those are open product bugs, not lane bugs.
 Two symptoms are recorded: `EMBEDDED_DESYNC` raised out of the retained-result read path, and a body
 that does not materialize for a client that did not author it. **The cause of the first is not
 established.** What follows is the evidence and the refutations, and it is deliberately short of a
@@ -877,6 +878,105 @@ The first webkit run reloaded mid-flight: the project's `optimizeDeps.include` o
 `@tanstack/devtools`, so Vite optimized it after the run started and Vitest reported "Vite
 unexpectedly reloaded a test. This may cause tests to fail, lead to flaky behaviour or duplicated
 test runs." The entry has since been added, and the three failures above survived it unchanged.
+
+### The `demo` lane's environmental blocker, and what the lane measures without it — recorded 2026-09-01
+
+The entry above is superseded as a tally: `demo` runs 6 passed, 1 failed today, over three runs.
+Its refutations still stand; its "six of seven" does not.
+
+**None of the recorded six-of-seven was the blocker described here.** The blocker needs 65 live
+documents to exist at all, and the deployment did not hold that many until 2026-09-01. Counted by
+`_creationTime` over the surviving rows of `documents` on the workspace deployment: 29 by
+2026-08-28, 41 by 2026-08-30, 60 by 2026-08-31, 139 by 2026-09-01. The 08-31 entry was recorded
+against at most 60 rows, where the harness's `limit: 256` was served. Its own shape says the same
+thing independently: it reports one test green and two different symptoms across the six red, and
+under this blocker all seven die identically in `createDemoDocument` before any test logic runs.
+
+**What the blocker was.** `DemoDeployment.listDocuments` asked `documents:read` for `limit: 256`.
+`documents` declares two CRDT fields, `QueryCapture` hydrates every declared field of every row the
+handler read, and `MAX_MATERIALIZE_FIELDS` is 128 counted per row, so the query is bounded at 64
+rows however high `documents:read` lets `limit` go. Probed directly against the workspace
+deployment on 2026-09-01 at 139 documents: `limit: 64` returns 64 rows, `limit: 65` and `limit: 128`
+throw `CRDT materialization exceeds its field bound`, and `limit: 129` and above throw
+`CRDT materialization exceeds its row bound` — the row check runs first, which is why the symptom
+changed wording as the deployment grew rather than because a different thing broke. Every test
+called `createDemoDocument` first, so the lane reported seven failures in thirteen seconds.
+
+**The protocol harness's `prefix: runId` fix does not transfer.** `prefix` ranges over `slug`, and
+the demo app creates through `client.mutation(documents:write, {})`, which leaves `slug` at
+`"untitled"` for every document the demo has ever made; the title is a CRDT string and indexes
+nothing. The harness also cannot slug the row before it has resolved its id, and the id has to come
+from the deployment rather than from the page — `create` asserts `toBeHostedId` on it, which is the
+only check standing between a replicated read leaking a local id across the boundary and nobody
+noticing. So the read is bounded by ordering instead of by scope: `listDocuments` now asks for 40,
+which is the window the demo page itself watches through `documents:read {}`. Nothing the lane
+observes narrows. The lane only ever resolves a document it has just created, and both the create
+and every title splice stamp the `updatedAt` that window is ordered by, so the row is at rank 1
+while the harness is looking for it; a row outside that window is a row the page's own sidebar does
+not hold either, which the very next `selectDemoDocument` would fail on regardless.
+
+**The lane, run to completion three times on 2026-09-01 against a freshly built demo**, at 363s,
+246s, and 238s. `keeps a body typed right up to a reload`, `lands every keystroke of a
+multi-character title`, `accepts a second structural body write`, `settles every push applied and
+archives nothing`, and `keeps a fully deleted title empty` passed in all three. `keeps writing after
+a runtime restart takes over the store` failed in all three. `converges two clients on title and
+body` failed in the first run only, and that run was the slowest of the three by two minutes; by
+this section's own rule about a single red replication run, it is unreplicated. Its one failure was
+a `selectDemoDocument` timeout on the reader — `button.documentRowSelect[title="… converge"]` never
+became visible, so the row the writer created and the deployment stored had not reached the second
+page's list within 60s.
+
+**The one replicated failure is a same-store handoff losing a body, three times identically.**
+`keeps writing after a runtime restart` opens a leader and a successor in one browser context, so
+they share one origin and one local store. The leader types `Typed before the restart.` and closes;
+the successor then selects the document — `selectDemoDocument` succeeds, so the row and its CRDT
+`title` both reached it — and `readDemoBodyText` returns `''`. So the row crossed the handoff and
+`documents.body` did not. That is the "a body that does not materialize for a client that did not
+author it" symptom the 08-31 entry recorded, narrowed: it reproduces without a second client and
+without a second store, and it is characters a user typed not being there afterwards, which is the
+class this lane exists to catch. The deployment logged no failed execution across any of the three
+runs, so it is not a server-side refusal. The `EMBEDDED_DESYNC` symptom the 08-31 entry also
+recorded did not appear: every probe in `tests/browser/.out/demo.jsonl` reads `errors: []`,
+`local: ["ready"]`, `replication: ["starting", "online"]`, `clients: 1`, and every settlement
+`applied` with nothing retained. No cause is established here; do not pin one.
+
+Neither failing test wrote a probe record, because `expectNoLoss` is the only witness site and both
+failed before reaching it — so `onTestFailed` prints a witness that says nothing about the page that
+failed. That is a gap in the lane's diagnostics rather than a finding about the product.
+
+**The three bounds.** `MAX_MATERIALIZE_ROWS` and `MAX_MATERIALIZE_FIELDS` are not inconsistent with
+each other; they bound different costs. A row costs one `crdtFields` index query whatever it
+declares, and the row bound is what keeps a request for ten thousand rows of a table with no CRDT
+fields from issuing ten thousand of them. A field costs a checkpoint read and an effect scan, which
+is what the field bound counts, per row. So a table declaring F CRDT fields is bounded at 128/F
+rows, the row bound is reachable only at F of one or zero, and neither number should move: they
+guard a hosted function's execution budget and raising one to make a lane pass is how a deployment
+starts timing out under real load. The dishonest number was the advertised one. `MAX_DOCUMENTS` in
+`convex/documents.ts` read 1_024 — sixteen times what the component can serve for that table, and
+not a limit any call could ever reach. It now reads 64, derived in a comment from the field bound
+and the table's two declared fields. `documentLimit` clamps as it always did, so the change turns a
+whole-query refusal into the truncation a `limit` cap already promised. **It is a source change
+only; the owner deploys.**
+
+**The refusal is still silent to the page, and is recorded rather than fixed.** Against a direct
+HTTP call the refusal is loud — the harness read `documents:read failed …: Server Error` with the
+bound named. It is the watch path that swallows it: a watch's arguments are the pull scope the
+deployment re-runs, and a pull whose app query throws delivers nothing while the page's diagnostic
+shows empty rows with `errors: []` and no `status: "error"`, which is indistinguishable from a
+deployment with nothing to send. That swallowing is in the pull driver, not in the component, so
+nothing in `src/component/protocol.ts` can close it. What the component can cheaply do it now does:
+the field-bound message ends `; fields count per row`, and `MAX_MATERIALIZE_FIELDS` carries the
+ceiling formula as a trailing comment on its declaration, so the one fact that made 1_024 look
+reachable is stated at both places a reader arrives. Both are line-for-line replacements —
+`scripts/style.ts` holds `src/component/protocol.ts` to 2223 lines and its ratchet only shrinks, so
+a richer message naming the counts and the derived row ceiling could not be paid for there. Making the pull surface
+the refusal to the application is unstarted.
+
+Two neighbouring reads are still asking for more than the deployment can serve, and will start
+refusing the moment they run against a table over the ceiling:
+`tests/browser/harness/page.ts` watches and queries `documents:read` with `limit: queryLimit`
+(100 and up) and no `prefix` at lines 1183, 1373, and 1380. They belong to the browser lane and were
+left alone here.
 
 <!-- convex-ai-start -->
 

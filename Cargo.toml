@@ -10,7 +10,7 @@ members = [
   "crates/compactor",
   "vendor/convex-loro",
 ]
-exclude = ["vendor/convex"]
+exclude = ["vendor/convex", "vendor/turso-core"]
 
 [workspace.package]
 version = "0.0.0"
@@ -52,3 +52,4 @@ panic = "immediate-abort"
 
 [patch.crates-io]
 convex = { path = "vendor/convex" }
+turso_core = { path = "vendor/turso-core" }

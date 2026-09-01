@@ -65,7 +65,7 @@ const MAX_PULL_CHECKPOINT_CHUNKS = 16;
 const MAX_CRDT_FIELDS_PER_ROW = 64;
 const SEED_PEER = "18446744073709551614";
 const MAX_MATERIALIZE_ROWS = 128;
-const MAX_MATERIALIZE_FIELDS = 128;
+const MAX_MATERIALIZE_FIELDS = 128; // Counted per row: N declared fields cap a table at 128/N rows.
 const CONVEX_TRANSACTION_BYTES = 16 * 1024 * 1024;
 // Keep one quarter for Convex document/query overhead and the materialized return value.
 const CRDT_SOURCE_BYTES = (CONVEX_TRANSACTION_BYTES * 3) / 4;
@@ -1232,7 +1232,7 @@ export const materialize = query({
     let requestedFields = 0;
     for (const request of requests.values()) requestedFields += request.fields.size;
     if (requestedFields > MAX_MATERIALIZE_FIELDS)
-      throw new Error("CRDT materialization exceeds its field bound.");
+      throw new Error("CRDT materialization exceeds its field bound; fields count per row.");
     let remainingEffects = MAX_MATERIALIZE_EFFECTS;
     let remainingBytes = MAX_MATERIALIZE_BYTES;
     const verifiers = verifierCache();
