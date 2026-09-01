@@ -38,6 +38,7 @@ import type {
   RemoteMutationSettlement,
   RemoteTick,
   RemoteTransportHost,
+  RemoteTransportIngress,
   StoreSchema,
 } from "../storage/types";
 import { getElapsedTime, getTimerTime } from "../lib/time";
@@ -383,9 +384,16 @@ async function startWorkerRemote(
   const stale = () =>
     state.remoteEventGeneration !== eventGeneration ||
     (state.recovery?.remoteGeneration ?? 0) !== generation;
+  const ingress = state.store.remoteIngress;
+  if (!ingress) {
+    throw new Error(
+      "Browser remote replication requires a WASM artifact with transport ingress support.",
+    );
+  }
   const transport = createRemoteTransport(
     remote.operationTimeoutMs ?? 30_000,
     (phase, detail) => postDebug(debug, phase, detail, postResponse),
+    ingress,
     () => state.remoteWake?.(),
     (url, blob) => state.runner.handleUpload(url, blob),
     () => state.recovery?.transportActive(generation),
@@ -789,66 +797,29 @@ export async function transferRemoteUpload(
   return { storageId };
 }
 
-export interface RemoteTransportLimits {
-  inboxBytes: number;
-  inboxCount: number;
-}
-
-export const REMOTE_TRANSPORT_LIMITS: RemoteTransportLimits = {
-  inboxBytes: 32 * 1024 * 1024,
-  inboxCount: 128,
-};
-
 const REMOTE_TRANSPORT_INPUT_ERROR = "websocket transport input limit exceeded";
-
-function utf8Bytes(value: string): number {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code <= 0x7f) bytes += 1;
-    else if (code <= 0x7ff) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      const low = value.charCodeAt(index + 1);
-      if (low >= 0xdc00 && low <= 0xdfff) index += 1;
-      bytes += low >= 0xdc00 && low <= 0xdfff ? 4 : 3;
-    } else bytes += 3;
-  }
-  return bytes;
-}
 
 export function createRemoteTransport(
   connectTimeoutMs: number,
   debug: (phase: string, detail?: unknown) => void,
+  ingress: RemoteTransportIngress,
   onWake: () => void = () => undefined,
   handleUpload: (url: string, blob: Blob) => Promise<{ storageId: string }>,
   onTransportActivity: () => void = () => undefined,
   onLaneProgress: () => void = () => undefined,
   onConnectionChange: (connected: boolean) => void = () => undefined,
-  limits: RemoteTransportLimits = REMOTE_TRANSPORT_LIMITS,
 ): RemoteTransportHost {
   let socket: WebSocket | undefined;
   let generation = 0;
   let pendingConnectReject: ((error: Error) => void) | undefined;
-  const inbox: Array<{ kind: "closed"; reason?: string } | { kind: "message"; message: string }> =
-    [];
-  let inboxBytes = 0;
-  const waiters: Array<() => void> = [];
 
-  const inboxClear = () => {
-    inbox.splice(0);
-    inboxBytes = 0;
-  };
-
-  const inboxRead = () => {
-    const event = inbox.shift();
-    if (event?.kind === "message") inboxBytes -= utf8Bytes(event.message);
-    return event;
+  const closed = (reason: string) => {
+    ingress.closed(reason);
+    onWake();
   };
 
   const failInput = (reason: string) => {
     debug("worker:remote:transport:protocol-error", { reason });
-    inboxClear();
-    inbox.push({ kind: "closed", reason });
     generation += 1;
     const current = socket;
     socket = undefined;
@@ -866,34 +837,16 @@ export function createRemoteTransport(
         // The socket is already unreachable, which is the state this path wanted.
       }
     }
-    wake();
+    closed(reason);
   };
 
-  const inboxWrite = (message: string): boolean => {
-    const bytes = utf8Bytes(message);
-    if (inbox.length >= limits.inboxCount || inboxBytes + bytes > limits.inboxBytes) {
-      failInput(REMOTE_TRANSPORT_INPUT_ERROR);
-      return false;
-    }
-    inbox.push({ kind: "message", message });
-    inboxBytes += bytes;
-    return true;
-  };
-
-  const wake = () => {
-    for (const waiter of waiters.splice(0)) waiter();
-    onWake();
-  };
-  const receiveInbox = () => {
-    // Arrival owns the wake. Reading an item is already part of the active Rust
-    // actor turn and must not manufacture a redundant follow-up pull.
-    return inboxRead();
-  };
   return {
+    armWake: ({ delayMs }) => {
+      setTimeout(() => ingress.wake(), delayMs);
+    },
     close: async () => {
       debug("worker:remote:transport:close");
       generation += 1;
-      inboxClear();
       const rejectPending = pendingConnectReject;
       pendingConnectReject = undefined;
       const current = socket;
@@ -907,8 +860,7 @@ export function createRemoteTransport(
         current.close();
       }
       rejectPending?.(new Error("websocket closed during connect"));
-      inbox.push({ kind: "closed", reason: "client closed" });
-      wake();
+      closed("client closed");
     },
     connect: ({ url }) =>
       new Promise<void>((resolve, reject) => {
@@ -926,7 +878,6 @@ export function createRemoteTransport(
           previous.close();
         }
         rejectPrevious?.(new Error("websocket connect superseded"));
-        inboxClear();
         const current = new WebSocket(url);
         let settled = false;
         const isCurrent = () => socket === current && generation === socketGeneration;
@@ -967,8 +918,7 @@ export function createRemoteTransport(
             rejectOnce(new Error("websocket error"));
             return;
           }
-          inbox.push({ kind: "closed", reason: "websocket error" });
-          wake();
+          closed("websocket error");
         };
         current.onclose = (event) => {
           if (!isCurrent()) return;
@@ -980,46 +930,20 @@ export function createRemoteTransport(
           });
           socket = undefined;
           rejectOnce(new Error(event.reason || `websocket closed with code ${event.code}`));
-          inbox.push({
-            kind: "closed",
-            reason: event.reason || `websocket closed with code ${event.code}`,
-          });
-          wake();
+          closed(event.reason || `websocket closed with code ${event.code}`);
         };
         current.onmessage = (event) => {
           if (!isCurrent()) return;
           if (typeof event.data === "string") {
             debug("worker:remote:transport:message", { bytes: event.data.length });
             onTransportActivity();
-            if (inboxWrite(event.data)) wake();
+            if (ingress.frame(event.data)) onWake();
+            else failInput(REMOTE_TRANSPORT_INPUT_ERROR);
           }
         };
       }),
     monotonicMs: getTimerTime,
     nowMs: getTimerTime,
-    receive: async ({ timeoutMs }) => {
-      const event = receiveInbox();
-      if (event) {
-        debug("worker:remote:transport:receive", { kind: event.kind });
-        return event;
-      }
-      return await new Promise((resolve) => {
-        let timer: ReturnType<typeof setTimeout>;
-        const done = () => {
-          clearTimeout(timer);
-          const next = receiveInbox() ?? { kind: "timeout" as const };
-          debug("worker:remote:transport:receive", { kind: next.kind });
-          resolve(next);
-        };
-        timer = setTimeout(() => {
-          const index = waiters.indexOf(done);
-          if (index >= 0) waiters.splice(index, 1);
-          debug("worker:remote:transport:receive", { kind: "timeout" });
-          resolve({ kind: "timeout" });
-        }, timeoutMs);
-        waiters.push(done);
-      });
-    },
     runStoreJob: () => undefined,
     send: async ({ message }) => {
       if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -1033,6 +957,10 @@ export function createRemoteTransport(
         throw Object.assign(new Error("websocket send failed"), { cause });
       }
     },
+    sleep: ({ timeoutMs }) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, timeoutMs);
+      }),
     upload: async ({ uploadUrl, bytes, contentType }) => {
       debug("worker:remote:transport:upload", { bytes: bytes.byteLength });
       onLaneProgress();

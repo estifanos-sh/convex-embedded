@@ -23,6 +23,7 @@ import {
   type WorkerState,
 } from "../../src/browser/runtime";
 import { withScriptedSocketServer } from "../testkit/socket";
+import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
 
 /** Controllable clock + interval registry driven by hand, matching the outbox test style. */
 class FakeTimer implements RecoveryTimer {
@@ -461,10 +462,11 @@ describe("remote transport connect lifecycle", () => {
     });
   }
 
-  function connectTransport() {
+  function connectTransport(ingress: RecordingIngress) {
     return createRemoteTransport(
       30_000,
       () => undefined,
+      ingress,
       () => undefined,
       async () => ({ storageId: "" }),
     );
@@ -476,19 +478,20 @@ describe("remote transport connect lifecycle", () => {
   ])("over $name", ({ over }) => {
     test("close during a pending connect settles the connect promise", async () => {
       await over(async (url) => {
-        const transport = connectTransport();
+        const ingress = createRecordingIngress();
+        const transport = connectTransport(ingress);
         const connecting = transport.connect({ url });
         await transport.close();
         await expect(connecting).rejects.toThrow(/closed during connect/);
-        await expect(transport.receive({ timeoutMs: 0 })).resolves.toMatchObject({
-          kind: "closed",
-        });
+        await expect(ingress.settled(1)).resolves.toEqual([
+          { kind: "closed", reason: "client closed" },
+        ]);
       });
     });
 
     test("a superseding connect settles the previous pending connect", async () => {
       await over(async (url) => {
-        const transport = connectTransport();
+        const transport = connectTransport(createRecordingIngress());
         const first = transport.connect({ url });
         const second = transport.connect({ url });
         await expect(first).rejects.toThrow(/superseded/);
@@ -535,6 +538,7 @@ describe("stale-generation start continuation", () => {
       },
       stops: new Map(),
       store: {
+        remoteIngress: createRecordingIngress(),
         remote: {
           close: async () => {
             calls.push("close");

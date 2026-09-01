@@ -35,7 +35,8 @@ pub use tick::{
     RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
 };
 pub use transport::{
-    ConnectRequest, RemoteTransport, SendRemoteTransport, ServerMessage, TransportEvent,
+    host_ingress, ConnectRequest, HostIngress, HostIngressReceiver, HostSignal, RemoteTransport,
+    SendRemoteTransport, ServerMessage, TransportEvent,
 };
 
 pub type ConvexArgs = BTreeMap<String, convex::Value>;

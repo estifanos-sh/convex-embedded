@@ -130,12 +130,9 @@ function createLoopbackTransport(
     uploadUrl: string;
   }): Promise<{ storageId: string }>;
 } {
-  const inbox: Array<{ kind: "message"; message: string }> = [];
-  const waiters: Array<() => void> = [];
+  const ingress = state.store.remoteIngress;
+  if (!ingress) throw new Error("worker runtime has no remote transport ingress");
   let version = 0;
-  const wake = () => {
-    for (const waiter of waiters.splice(0)) waiter();
-  };
   const encodeTs = (value: number) => {
     const bytes = new Uint8Array(8);
     new DataView(bytes.buffer).setBigUint64(0, BigInt(value), true);
@@ -145,8 +142,9 @@ function createLoopbackTransport(
   };
   const stateVersion = (value: number) => ({ identity: 0, querySet: 0, ts: encodeTs(value) });
   const pushMessage = (message: unknown) => {
-    inbox.push({ kind: "message", message: JSON.stringify(message) });
-    wake();
+    if (!ingress.frame(JSON.stringify(message))) {
+      throw new Error("loopback ingress refused a frame");
+    }
   };
   const respondMutation = async (requestId: number, udfPath: string) => {
     let result: unknown;
@@ -202,29 +200,15 @@ function createLoopbackTransport(
   };
 
   return {
+    armWake: ({ delayMs }) => {
+      setTimeout(() => ingress.wake(), delayMs);
+    },
     close: async () => {
-      inbox.length = 0;
-      wake();
+      ingress.closed("loopback closed");
     },
     connect: async () => undefined,
     monotonicMs: () => performance.now(),
     nowMs: getTimerTime,
-    receive: async ({ timeoutMs }) => {
-      const event = inbox.shift();
-      if (event) return event;
-      return await new Promise((resolve) => {
-        const done = () => {
-          clearTimeout(timer);
-          resolve(inbox.shift() ?? { kind: "timeout" as const });
-        };
-        const timer = setTimeout(() => {
-          const index = waiters.indexOf(done);
-          if (index >= 0) waiters.splice(index, 1);
-          resolve({ kind: "timeout" });
-        }, timeoutMs);
-        waiters.push(done);
-      });
-    },
     runStoreJob: () => undefined,
     send: async ({ message }) => {
       const parsed = JSON.parse(message) as {
@@ -248,6 +232,10 @@ function createLoopbackTransport(
         }
       }
     },
+    sleep: ({ timeoutMs }) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, timeoutMs);
+      }),
     upload: async ({ uploadUrl, bytes, contentType }) => {
       onUpload();
       const mappedStorageId = `kg2-hosted-${Math.random().toString(36).slice(2)}`;

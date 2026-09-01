@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use convex::Value as ProtocolValue;
@@ -9,8 +11,9 @@ use futures_util::{
     SinkExt, StreamExt,
 };
 use std::future::Future;
+use tokio::sync::mpsc;
 #[cfg(not(target_arch = "wasm32"))]
-use tokio::{net::TcpStream, sync::mpsc, task::JoinHandle, time};
+use tokio::{net::TcpStream, task::JoinHandle, time};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::{
     connect_async,
@@ -19,8 +22,9 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
+use crate::chunk::TransitionChunkDecoder;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{chunk::TransitionChunkDecoder, RemoteError};
+use crate::RemoteError;
 use crate::{config::ClientId, RemoteResult};
 
 pub type ServerMessage = convex_sync_types::ServerMessage<ProtocolValue>;
@@ -103,6 +107,137 @@ where
     for<'a> T::Receive<'a>: Send,
     for<'a> T::Close<'a>: Send,
 {
+}
+
+/// One item a host puts on a transport's Rust-owned ingress channel.
+#[derive(Debug)]
+pub enum HostSignal {
+    Frame(String),
+    Closed(String),
+    Wake,
+}
+
+/// Slots held back from the frame budget so a terminal [`HostSignal::Closed`] always fits.
+///
+/// A host that discovers its own input limit is exceeded reports the refusal by closing, which is
+/// exactly the moment the channel is full; without the reservation that close would be the signal
+/// the channel dropped, and the actor would wait forever on a socket nobody will feed again.
+const INGRESS_RESERVE: usize = 1;
+
+/// Host end of a transport ingress channel.
+///
+/// Every method here is synchronous and never waits on the actor. A host thread that also runs the
+/// actor's store jobs would deadlock the instant ingress blocked, so the direction rule is
+/// absolute: host to actor is a non-blocking offer into this channel, actor to host is a call the
+/// actor makes itself, never the reverse.
+#[derive(Debug)]
+pub struct HostIngress {
+    bytes: Arc<AtomicUsize>,
+    limit_bytes: usize,
+    signals: mpsc::Sender<HostSignal>,
+}
+
+impl HostIngress {
+    /// Offers one frame, reporting whether the channel took it.
+    ///
+    /// `false` means the frame exceeded the count or byte budget and was not queued. The host owns
+    /// what happens next; nothing about the refusal is retried here.
+    #[must_use]
+    pub fn frame(&self, message: String) -> bool {
+        let bytes = message.len();
+        if self.signals.capacity() <= INGRESS_RESERVE {
+            return false;
+        }
+        if self
+            .bytes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.checked_add(bytes).filter(|held| *held <= self.limit_bytes)
+            })
+            .is_err()
+        {
+            return false;
+        }
+        if self.signals.try_send(HostSignal::Frame(message)).is_err() {
+            self.bytes.fetch_sub(bytes, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+
+    pub fn closed(&self, reason: String) {
+        self.signals.try_send(HostSignal::Closed(reason)).ok();
+    }
+
+    pub fn wake(&self) {
+        self.signals.try_send(HostSignal::Wake).ok();
+    }
+}
+
+/// Actor end of a transport ingress channel, which owns the protocol decoder the frames feed.
+#[derive(Debug)]
+pub struct HostIngressReceiver {
+    bytes: Arc<AtomicUsize>,
+    decoder: TransitionChunkDecoder,
+    signals: mpsc::Receiver<HostSignal>,
+}
+
+impl HostIngressReceiver {
+    /// Wait for the next signal the host produced.
+    ///
+    /// Cancel-safe: [`mpsc::Receiver::recv`] is, and nothing is consumed before it resolves, so a
+    /// dropped poll of this future provably still leaves every queued signal on the channel.
+    pub async fn next_event(&mut self) -> RemoteResult<TransportEvent> {
+        match self.signals.recv().await {
+            None => Ok(TransportEvent::Closed("transport ingress ended".to_owned())),
+            Some(signal) => self.decode(signal),
+        }
+    }
+
+    /// The next signal already queued, or `None` when the host has produced nothing yet.
+    pub fn try_next_event(&mut self) -> Option<RemoteResult<TransportEvent>> {
+        self.signals.try_recv().ok().map(|signal| self.decode(signal))
+    }
+
+    /// Drop everything an earlier connection left behind, so its partial chunks cannot splice onto
+    /// the sequence its successor starts.
+    pub fn reset(&mut self) {
+        while self.signals.try_recv().is_ok() {}
+        self.bytes.store(0, Ordering::Release);
+        self.decoder.reset();
+    }
+
+    fn decode(&mut self, signal: HostSignal) -> RemoteResult<TransportEvent> {
+        match signal {
+            HostSignal::Wake => Ok(TransportEvent::Wake),
+            HostSignal::Closed(reason) => Ok(TransportEvent::Closed(reason)),
+            HostSignal::Frame(message) => {
+                self.bytes.fetch_sub(message.len(), Ordering::AcqRel);
+                Ok(self
+                    .decoder
+                    .accept(&message)?
+                    .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage))
+            }
+        }
+    }
+}
+
+/// Build an ingress channel admitting `frames` queued frames holding at most `limit_bytes`.
+#[must_use]
+pub fn host_ingress(frames: usize, limit_bytes: usize) -> (HostIngress, HostIngressReceiver) {
+    let (tx, rx) = mpsc::channel(frames + INGRESS_RESERVE);
+    let bytes = Arc::new(AtomicUsize::new(0));
+    (
+        HostIngress {
+            bytes: Arc::clone(&bytes),
+            limit_bytes,
+            signals: tx,
+        },
+        HostIngressReceiver {
+            bytes,
+            decoder: TransitionChunkDecoder::new(),
+            signals: rx,
+        },
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -355,7 +490,8 @@ mod tests {
     use url::Url;
 
     use super::{
-        ConnectRequest, RemoteTransport, ServerMessage, TransportEvent, WebSocketTransport,
+        host_ingress, ConnectRequest, RemoteTransport, ServerMessage, TransportEvent,
+        WebSocketTransport,
     };
     use crate::config::ClientId;
 
@@ -426,6 +562,83 @@ mod tests {
             max_observed_timestamp: None,
             client_ts: None,
         }
+    }
+
+    /// The wait a turn abandons is the whole reason ingress is a Rust channel: the frame the host
+    /// already produced has to still be there for the turn that follows.
+    #[tokio::test]
+    async fn a_wait_abandoned_after_the_host_produced_leaves_the_frame_on_the_channel() {
+        let (host, mut signals) = host_ingress(4, 1024);
+
+        {
+            let mut wait = std::pin::pin!(signals.next_event());
+            assert!(futures_util::poll!(wait.as_mut()).is_pending());
+            assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
+        }
+
+        assert!(matches!(
+            signals.next_event().await.unwrap(),
+            TransportEvent::ServerMessage(convex_sync_types::ServerMessage::Ping)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_frame_over_the_byte_budget_is_refused_without_displacing_the_queue() {
+        let (host, mut signals) = host_ingress(8, 32);
+
+        assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
+        assert!(!host.frame("x".repeat(64)));
+
+        assert!(matches!(
+            signals.next_event().await.unwrap(),
+            TransportEvent::ServerMessage(convex_sync_types::ServerMessage::Ping)
+        ));
+    }
+
+    #[tokio::test]
+    async fn consuming_a_frame_returns_its_bytes_to_the_budget() {
+        let frame = r#"{"type":"Ping"}"#;
+        let (host, mut signals) = host_ingress(8, frame.len());
+
+        assert!(host.frame(frame.to_owned()));
+        assert!(!host.frame(frame.to_owned()));
+        signals.next_event().await.unwrap();
+
+        assert!(host.frame(frame.to_owned()));
+    }
+
+    /// A host discovers its input limit exactly when the channel is full, and reports it by
+    /// closing. A close the channel dropped would leave the actor waiting on a dead socket.
+    #[tokio::test]
+    async fn a_full_channel_still_admits_the_close_that_reports_it() {
+        let (host, mut signals) = host_ingress(2, 1024);
+
+        assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
+        assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
+        assert!(!host.frame(r#"{"type":"Ping"}"#.to_owned()));
+        host.closed("websocket transport input limit exceeded".to_owned());
+
+        signals.next_event().await.unwrap();
+        signals.next_event().await.unwrap();
+        assert!(matches!(
+            signals.next_event().await.unwrap(),
+            TransportEvent::Closed(reason) if reason == "websocket transport input limit exceeded"
+        ));
+    }
+
+    /// A connection that drops mid-sequence leaves nothing for the connection that replaces it.
+    #[tokio::test]
+    async fn a_reset_drops_what_the_superseded_connection_queued() {
+        let (host, mut signals) = host_ingress(4, 1024);
+
+        assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
+        signals.reset();
+        host.wake();
+
+        assert!(matches!(
+            signals.next_event().await.unwrap(),
+            TransportEvent::Wake
+        ));
     }
 
     /// The reset contract over a real socket: a connection that drops mid-sequence leaves nothing

@@ -8,12 +8,12 @@ import {
   writeWorkerRemoteConnection,
   writeWorkerRemoteNetwork,
   type WorkerState,
-  type RemoteTransportLimits,
 } from "../../src/browser/runtime";
 import { mergeRemoteTicks, remotePendingIsEmpty, remoteTickHasWork } from "../../src/runtime/rev";
 import type { RemoteTick } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";
+import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
 
 const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
   changedResults: [],
@@ -46,23 +46,14 @@ const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
   ...overrides,
 });
 
-function transportLimits(overrides: Partial<RemoteTransportLimits> = {}): RemoteTransportLimits {
-  return {
-    inboxBytes: 1_024,
-    inboxCount: 8,
-    ...overrides,
-  };
-}
-
 /**
- * A transport plus a signal for the moment it gives up on its connection.
+ * A transport wired to a recording ingress, plus a signal for the moment it gives up on its
+ * connection.
  *
- * Over a real socket the server's frames arrive on separate turns, so a burst overflows the inbox
- * only if nothing reads between arrivals. `disconnected` is the transport's own
- * `onConnectionChange` edge, which is the one deterministic point at which the burst has landed;
- * polling `receive` instead consumes the burst it is supposed to overflow.
+ * `disconnected` is the transport's own `onConnectionChange` edge, which is the one deterministic
+ * point at which a refused frame has landed and the socket has been torn down for it.
  */
-function createTestTransport(limits: RemoteTransportLimits) {
+function createTestTransport(ingress: RecordingIngress) {
   let announce: (() => void) | undefined;
   const disconnected = new Promise<void>((resolve) => {
     announce = resolve;
@@ -70,86 +61,33 @@ function createTestTransport(limits: RemoteTransportLimits) {
   const transport = createRemoteTransport(
     30_000,
     () => undefined,
+    ingress,
     () => undefined,
     async () => ({ storageId: "" }),
     () => undefined,
     () => undefined,
-    (connected) => {
+    (connected: boolean) => {
       if (!connected) announce?.();
     },
-    limits,
   );
   return Object.assign(transport, { disconnected });
 }
 
 describe("remote transport over a real websocket", () => {
-  test("closes on an inbox-byte burst before retaining the overflowing message", async () => {
+  test("hands every server frame to the actor's ingress", async () => {
     await withScriptedSocketServer(async (server) => {
-      const transport = createTestTransport(transportLimits({ inboxBytes: 80, inboxCount: 4 }));
-      await transport.connect({ url: server.url });
-      const connection = await server.connection(0);
-      const message = JSON.stringify({ payload: "x".repeat(45), type: "Ping" });
-
-      connection.send(message);
-      connection.send(message);
-
-      await transport.disconnected;
-      await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
-        kind: "closed",
-        reason: "websocket transport input limit exceeded",
-      });
-      expect(await connection.closed()).toEqual({ code: 4009, reason: "invalid server message" });
-    });
-  });
-
-  test("closes on an inbox-count burst and reconnects with empty accounting", async () => {
-    await withScriptedSocketServer(async (server) => {
-      const transport = createTestTransport(transportLimits({ inboxCount: 2 }));
+      const ingress = createRecordingIngress();
+      const transport = createTestTransport(ingress);
       await transport.connect({ url: server.url });
       const connection = await server.connection(0);
 
       connection.send('{"type":"Ping","n":1}');
       connection.send('{"type":"Ping","n":2}');
-      connection.send('{"type":"Ping","n":3}');
 
-      await transport.disconnected;
-      await expect(transport.receive({ timeoutMs: 0 })).resolves.toEqual({
-        kind: "closed",
-        reason: "websocket transport input limit exceeded",
-      });
-      expect(await connection.closed()).toEqual({ code: 4009, reason: "invalid server message" });
-
-      await transport.connect({ url: server.url });
-      const replacement = await server.connection(1);
-      const message = '{"type":"Ping","n":4}';
-      replacement.send(message);
-      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
-        kind: "message",
-        message,
-      });
-      await transport.close();
-    });
-  });
-
-  test("releases inbox bytes when messages are received", async () => {
-    await withScriptedSocketServer(async (server) => {
-      const limits = transportLimits({ inboxBytes: 80, inboxCount: 4 });
-      const transport = createTestTransport(limits);
-      await transport.connect({ url: server.url });
-      const connection = await server.connection(0);
-      const message = JSON.stringify({ payload: "x".repeat(45), type: "Ping" });
-
-      connection.send(message);
-      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
-        kind: "message",
-        message,
-      });
-      connection.send(message);
-      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
-        kind: "message",
-        message,
-      });
-      expect(connection.closes).toEqual([]);
+      await expect(ingress.settled(2)).resolves.toEqual([
+        { kind: "frame", message: '{"type":"Ping","n":1}' },
+        { kind: "frame", message: '{"type":"Ping","n":2}' },
+      ]);
       await transport.close();
     });
   });
@@ -158,26 +96,51 @@ describe("remote transport over a real websocket", () => {
   // `InvalidAccessError` for the reserved range. A fake that accepted any number certified 1009 as
   // correct three times over, so the code the transport actually chooses is asserted here against
   // the socket that enforces the rule.
-  test("closes with a code and reason the real socket accepts", async () => {
+  test("closes with a code the real socket accepts when the ingress refuses a frame", async () => {
     await withScriptedSocketServer(async (server) => {
-      const transport = createTestTransport(transportLimits({ inboxCount: 1 }));
+      const ingress = createRecordingIngress();
+      const transport = createTestTransport(ingress);
       await transport.connect({ url: server.url });
       const connection = await server.connection(0);
+      ingress.refuse();
 
       connection.send('{"type":"Ping","n":1}');
-      connection.send('{"type":"Ping","n":2}');
+
+      await transport.disconnected;
+      await expect(ingress.settled(1)).resolves.toEqual([
+        { kind: "closed", reason: "websocket transport input limit exceeded" },
+      ]);
+      const close = await connection.closed();
+      expect(close).toEqual({ code: 4009, reason: "invalid server message" });
+      expect(new TextEncoder().encode(close.reason).byteLength).toBeLessThanOrEqual(123);
+    });
+  });
+
+  test("reconnects after a refusal and feeds the ingress again", async () => {
+    await withScriptedSocketServer(async (server) => {
+      const ingress = createRecordingIngress();
+      const transport = createTestTransport(ingress);
+      await transport.connect({ url: server.url });
+      const connection = await server.connection(0);
+      ingress.refuse();
+      connection.send('{"type":"Ping","n":1}');
       await transport.disconnected;
 
-      const close = await connection.closed();
-      expect(close.code).toBeGreaterThanOrEqual(3_000);
-      expect(close.code).toBeLessThanOrEqual(4_999);
-      expect(new TextEncoder().encode(close.reason).byteLength).toBeLessThanOrEqual(123);
+      const restored = createRecordingIngress();
+      const reconnected = createTestTransport(restored);
+      await reconnected.connect({ url: server.url });
+      (await server.connection(1)).send('{"type":"Ping","n":4}');
+
+      await expect(restored.settled(1)).resolves.toEqual([
+        { kind: "frame", message: '{"type":"Ping","n":4}' },
+      ]);
+      await reconnected.close();
     });
   });
 
   test("puts what it sends on the wire", async () => {
     await withScriptedSocketServer(async (server) => {
-      const transport = createTestTransport(transportLimits());
+      const transport = createTestTransport(createRecordingIngress());
       await transport.connect({ url: server.url });
       const connection = await server.connection(0);
 
@@ -190,15 +153,15 @@ describe("remote transport over a real websocket", () => {
 
   test("refuses to send once the connection is gone", async () => {
     await withScriptedSocketServer(async (server) => {
-      const transport = createTestTransport(transportLimits());
+      const ingress = createRecordingIngress();
+      const transport = createTestTransport(ingress);
       await transport.connect({ url: server.url });
       const connection = await server.connection(0);
 
       connection.terminate(4_100, "deployment restarted");
-      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
-        kind: "closed",
-        reason: "deployment restarted",
-      });
+      await expect(ingress.settled(1)).resolves.toEqual([
+        { kind: "closed", reason: "deployment restarted" },
+      ]);
 
       await expect(transport.send({ message: '{"type":"Ping"}' })).rejects.toThrow(
         /websocket is not connected/,
@@ -210,13 +173,13 @@ describe("remote transport over a real websocket", () => {
   // were both unreachable from this file.
   test("recovers a working connection after the server drops it", async () => {
     await withScriptedSocketServer(async (server) => {
-      const transport = createTestTransport(transportLimits());
+      const ingress = createRecordingIngress();
+      const transport = createTestTransport(ingress);
       await transport.connect({ url: server.url });
       (await server.connection(0)).terminate(4_100, "deployment restarted");
-      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
-        kind: "closed",
-        reason: "deployment restarted",
-      });
+      await expect(ingress.settled(1)).resolves.toEqual([
+        { kind: "closed", reason: "deployment restarted" },
+      ]);
 
       await transport.connect({ url: server.url });
       const replacement = await server.connection(1);
@@ -224,12 +187,21 @@ describe("remote transport over a real websocket", () => {
       expect(await replacement.waitForReceived(1)).toEqual(['{"type":"Connect"}']);
 
       replacement.send('{"type":"Transition","modifications":[]}');
-      await expect(transport.receive({ timeoutMs: 2_000 })).resolves.toEqual({
-        kind: "message",
-        message: '{"type":"Transition","modifications":[]}',
-      });
+      await expect(ingress.settled(2)).resolves.toEqual([
+        { kind: "closed", reason: "deployment restarted" },
+        { kind: "frame", message: '{"type":"Transition","modifications":[]}' },
+      ]);
       await transport.close();
     });
+  });
+
+  test("delivers an armed wake to the ingress", async () => {
+    const ingress = createRecordingIngress();
+    const transport = createTestTransport(ingress);
+
+    transport.armWake({ delayMs: 1 });
+
+    await expect(ingress.settled(1)).resolves.toEqual([{ kind: "wake" }]);
   });
 
   test("reports a connect failure rather than hanging when nothing is listening", async () => {
@@ -241,7 +213,7 @@ describe("remote transport over a real websocket", () => {
       return captured;
     })();
 
-    const transport = createTestTransport(transportLimits());
+    const transport = createTestTransport(createRecordingIngress());
     await expect(transport.connect({ url: server })).rejects.toThrow();
   });
 });
@@ -1443,7 +1415,7 @@ describe("remote tick activity", () => {
         remote: { scope: { write: async () => undefined } },
         subscribeEvents: () => () => undefined,
       },
-      store: { remote: remoteApi },
+      store: { remote: remoteApi, remoteIngress: createRecordingIngress() },
     } as unknown as WorkerState;
     const remote = {
       authFetchToken: false,
@@ -1491,7 +1463,7 @@ describe("remote tick activity", () => {
         remote: { scope: { write: async () => undefined } },
         subscribeEvents: () => () => undefined,
       },
-      store: { remote: remoteApi },
+      store: { remote: remoteApi, remoteIngress: createRecordingIngress() },
     } as unknown as WorkerState;
     const remote = {
       authFetchToken: false,

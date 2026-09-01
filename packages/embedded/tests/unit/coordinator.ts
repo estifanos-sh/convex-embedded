@@ -26,6 +26,7 @@ import {
   type LeaderState,
 } from "../../src/browser/coordinator/leader";
 import type { WorkerState } from "../../src/browser/runtime";
+import { createRecordingIngress } from "../testkit/ingress";
 import {
   controlChannelName,
   ControlOp,
@@ -1068,6 +1069,7 @@ function remoteRuntime(order?: string[]): WorkerState {
     store: {
       close: async () => undefined,
       leader: { fence: { write: async () => String(++nextLeaderFence) } },
+      remoteIngress: createRecordingIngress(),
       remote: {
         close: async () => undefined,
         identity: async () => ({ identity: null, identityKey: "unauthenticated" }),

@@ -1250,7 +1250,6 @@ where
         Ok(tick)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     async fn drive_remote_write(&mut self, admission: WriteAdmission) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         while self.remote_write_active.is_some() {
@@ -1269,25 +1268,6 @@ where
                 }
                 ActorEvent::Command(_) => unreachable!(),
             }
-        }
-        Ok(tick)
-    }
-
-    /// The wasm twin, which awaits the write alone rather than racing socket ingress beside it.
-    ///
-    /// It survives because the shared version above races `receive_wait`, and the wasm
-    /// implementation of `receive_wait` is not cancel-safe yet: the browser host pops its inbox
-    /// inside the callback that resolves the promise, so a dropped Rust future still consumes the
-    /// frame and drops it on the floor. Retire this twin once the wasm transport owns a Rust-side
-    /// ingress channel, which makes an abandoned poll lose nothing.
-    #[cfg(target_arch = "wasm32")]
-    async fn drive_remote_write(&mut self, admission: WriteAdmission) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
-        while let Some(active) = self.remote_write_active.as_mut() {
-            let applied = active.future.as_mut().await;
-            tick.merge(self.complete_remote_write(applied).await?);
-            tick.merge(self.queue_changed_subscription_results(admission).await?);
-            tick.sent += self.flush_outbound().await?;
         }
         Ok(tick)
     }
@@ -4357,7 +4337,7 @@ mod tests {
     use crate::{
         RemoteError, RemotePending, RemoteResult, RemoteTick, SystemRemoteClock,
         config::{RemoteConfig, RemoteFunction},
-        transport::{ConnectRequest, RemoteTransport, TransportEvent},
+        transport::{ConnectRequest, HostIngressReceiver, RemoteTransport, TransportEvent, host_ingress},
     };
     use convex::{ConvexError, Value, base_client::FunctionResult};
     use storage::PushOutcome;
@@ -4689,6 +4669,44 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .events
                 .push_back(TransportEvent::Wake);
+        }
+
+        fn close(&mut self) -> Self::Close<'_> {
+            future::ready(Ok(())).boxed()
+        }
+    }
+
+    /// The wasm transport's arrangement as a driver-level double: the host offers frames into a
+    /// Rust-owned channel, and `receive_wait` is exactly that channel's cancel-safe read.
+    struct IngressTransport {
+        signals: HostIngressReceiver,
+    }
+
+    impl RemoteTransport for IngressTransport {
+        type Connect<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+        type SendMessage<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+        type Receive<'a> = BoxFuture<'a, crate::RemoteResult<TransportEvent>>;
+        type Close<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+
+        fn connect(&mut self, _request: ConnectRequest) -> Self::Connect<'_> {
+            self.signals.reset();
+            future::ready(Ok(())).boxed()
+        }
+
+        fn send(&mut self, _message: ClientMessage) -> Self::SendMessage<'_> {
+            future::ready(Ok(())).boxed()
+        }
+
+        fn receive(&mut self, _timeout: Duration) -> Self::Receive<'_> {
+            let event = self
+                .signals
+                .try_next_event()
+                .unwrap_or(Ok(TransportEvent::Timeout));
+            future::ready(event).boxed()
+        }
+
+        fn receive_wait(&mut self) -> Self::Receive<'_> {
+            async move { self.signals.next_event().await }.boxed()
         }
 
         fn close(&mut self) -> Self::Close<'_> {
@@ -6808,6 +6826,92 @@ mod tests {
             delivered, FRAMES,
             "{issued} host waits issued, {delivered} reached `receive_event`, \
              {} dropped with a frame in hand",
+            FRAMES - delivered
+        );
+    }
+
+    /// The same property over the ingress channel the browser transport owns.
+    ///
+    /// Owed pull work is polled ahead of ingress, so a write that is already complete when the
+    /// turn begins takes the turn and abandons the wait that turn just issued. Every frame is on
+    /// the channel before any of that starts, and the command storm keeps a command ready behind
+    /// them, so a poll abandoned by either winner has to lose nothing.
+    #[tokio::test]
+    async fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
+        const FRAMES: usize = 16;
+
+        let (host, signals) = host_ingress(FRAMES, 1 << 20);
+        for _ in 0..FRAMES {
+            assert!(
+                host.frame(r#"{"type":"Ping"}"#.to_owned()),
+                "the ingress channel refused a frame it had budget for"
+            );
+        }
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            test_store("remote-ingress-cancel-safety.db"),
+            IngressTransport { signals },
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let actor_trace = Arc::clone(&driver.actor_trace);
+
+        for index in 0..FRAMES {
+            let subscription = format!("owed-{index}");
+            driver.stage_remote_write(PendingRemoteWrite {
+                crdt_changes: 0,
+                pull_changes: 0,
+                result: Some(FunctionResult::Value(Value::Null)),
+                subscription: subscription.clone(),
+                write: empty_remote_write(&subscription),
+            });
+            driver.start_next_remote_write(WriteAdmission::Next);
+            // The browser store answers a write inline on the worker thread, so by the time the
+            // turn that races ingress begins, the write it is racing is already complete.
+            driver
+                .remote_write_active
+                .as_mut()
+                .expect("the staged write is active")
+                .future = Box::pin(future::ready(Ok(empty_pull_result())));
+            driver
+                .drive_remote_write(WriteAdmission::Next)
+                .await
+                .unwrap();
+        }
+
+        let (commands, receiver) = mpsc::channel(FRAMES + 1);
+        let mut acknowledgements = Vec::new();
+        for _ in 0..FRAMES {
+            let (response, acked) = oneshot::channel();
+            acknowledgements.push(acked);
+            commands
+                .send(RemoteCommand::ScopeWrite {
+                    scope: RemoteScope::default(),
+                    response,
+                })
+                .await
+                .unwrap();
+        }
+        let (response, closed) = oneshot::channel();
+        commands
+            .send(RemoteCommand::Close { response })
+            .await
+            .unwrap();
+
+        let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+        closed.await.unwrap().unwrap();
+        task.await.unwrap().unwrap();
+
+        let delivered = actor_trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|step| **step == "ingress")
+            .count();
+        assert_eq!(
+            delivered, FRAMES,
+            "{delivered} of {FRAMES} host frames reached `receive_event`, \
+             {} were dropped by a turn that abandoned its wait",
             FRAMES - delivered
         );
     }
