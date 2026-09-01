@@ -277,3 +277,198 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
     assert!(store.schedule_lease_read(1_000).unwrap().is_empty());
     assert!(store.blob_read("_storage|local").unwrap().is_none());
 }
+
+// The durable commit-sequence mark. `EmbeddedStore` persists its high-water mark instead of
+// recovering it with the four-way `MAX(commit_seq)` union, because the `embedded_mutations` term
+// takes the aggregate of a payload column — that table's key is `(identity_key, mutation_id)`, so
+// no index leads with `commit_seq` (see `tests/explain.rs`) and the aggregate walked every mutation
+// in the partition on every open. These pin the properties that make the persisted value safe.
+//
+// The direction matters and is not symmetric with the creation-time floor's: an understated mark
+// would let a later commit claim a sequence an earlier one already holds, so every assertion below
+// is written as a floor, never as an equality the mark is free to exceed.
+
+fn opened_ledger(path: &std::path::Path) -> EmbeddedStore {
+    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    store
+}
+
+fn accept_mutation(store: &EmbeddedStore, mutation_id: &str) {
+    store
+        .mutation_write(&MutationCall {
+            args: "{}".into(),
+            mutation_id: mutation_id.into(),
+            name: "issues:send".into(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn commit_seq_mark_matches_the_aggregate_it_replaced() {
+    let store = opened_ledger(&tmp_path("seq_oracle.db"));
+    accept_mutation(&store, "m0");
+    let committed = store
+        .commit(
+            doc_writes(vec![issue(&store, "i0", "t", "open")]),
+            &CommitOptions::existing("m0", None),
+        )
+        .unwrap();
+
+    assert_eq!(
+        store.commit_seq_high_debug_read().unwrap(),
+        Some(committed.commit_seq)
+    );
+    assert_eq!(
+        store.max_commit_seq_debug_scan().unwrap(),
+        committed.commit_seq,
+        "the persisted mark must be the exact sequence the aggregate would have returned"
+    );
+}
+
+#[test]
+fn commit_seq_mark_recovers_a_store_written_before_it_existed() {
+    let path = tmp_path("seq_recover.db");
+    let highest = {
+        let store = opened_ledger(&path);
+        accept_mutation(&store, "m0");
+        let committed = store
+            .commit(
+                doc_writes(vec![issue(&store, "i0", "t", "open")]),
+                &CommitOptions::existing("m0", None),
+            )
+            .unwrap();
+        store.commit_seq_high_debug_delete().unwrap();
+        committed.commit_seq
+    };
+
+    let store = opened_ledger(&path);
+    assert_eq!(
+        store.commit_seq_high_debug_read().unwrap(),
+        Some(highest),
+        "a store with no mark must recover it by aggregating once, and persist the result so no \
+         later open repeats the walk"
+    );
+    assert!(
+        commit(&store, doc_writes(vec![issue(&store, "i1", "t", "open")])).commit_seq > highest,
+        "the recovered mark must still floor the next sequence"
+    );
+}
+
+#[test]
+fn a_rolled_back_batch_never_raises_the_commit_seq_mark() {
+    let store = opened_ledger(&tmp_path("seq_rollback.db"));
+    accept_mutation(&store, "m0");
+    let settled = store
+        .commit(
+            doc_writes(vec![issue(&store, "i0", "t", "open")]),
+            &CommitOptions::existing("m0", None),
+        )
+        .unwrap();
+
+    fail_next_commit();
+    assert!(store
+        .commit(
+            doc_writes(vec![issue(&store, "i1", "t", "open")]),
+            &CommitOptions::default(),
+        )
+        .is_err());
+
+    assert_eq!(
+        store.commit_seq_high_debug_read().unwrap(),
+        Some(settled.commit_seq),
+        "a rejected batch must not pin the mark above the rows the store actually holds"
+    );
+}
+
+#[test]
+fn clearing_the_store_retires_the_commit_seq_mark() {
+    let path = tmp_path("seq_clear.db");
+    {
+        let store = opened_ledger(&path);
+        accept_mutation(&store, "m0");
+        store
+            .commit(
+                doc_writes(vec![issue(&store, "i0", "t", "open")]),
+                &CommitOptions::existing("m0", None),
+            )
+            .unwrap();
+        store.clear().unwrap();
+        assert_eq!(
+            store.commit_seq_high_debug_read().unwrap(),
+            None,
+            "clear deletes every row the mark stood for, in the same transaction"
+        );
+    }
+
+    let store = opened_ledger(&path);
+    assert_eq!(
+        commit(&store, doc_writes(vec![issue(&store, "i0", "t", "open")])).commit_seq,
+        1,
+        "a cleared store restarts its sequence, exactly as the aggregate it replaced did"
+    );
+}
+
+#[test]
+fn a_reopened_store_never_reissues_a_commit_sequence() {
+    let path = tmp_path("seq_no_reuse.db");
+    let mut issued = Vec::new();
+    for round in 0..4 {
+        let store = opened_ledger(&path);
+        for index in 0..3 {
+            issued.push(
+                commit(
+                    &store,
+                    doc_writes(vec![issue(&store, &format!("i{round}_{index}"), "t", "open")]),
+                )
+                .commit_seq,
+            );
+        }
+    }
+    let mut sorted = issued.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), issued.len(), "a sequence was reissued: {issued:?}");
+    assert!(issued.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+/// The defect the mark exists to fix: the open path ran the four-way `MAX(commit_seq)` union, and
+/// the `embedded_mutations` term of it has no leading index, so open cost grew with every mutation
+/// the device had ever accepted — 15.8 ms at forty thousand against 0.3 ms at zero, measured on
+/// this test's own shape. Asserted on the statements the open path issued rather than on how long
+/// it took, so the guard holds on any machine.
+#[test]
+fn opening_an_unchanged_store_never_aggregates_the_mutation_table() {
+    let path = tmp_path("seq_open_statements.db");
+    let highest = {
+        let store = opened_ledger(&path);
+        for index in 0..200 {
+            accept_mutation(&store, &format!("m{index}"));
+        }
+        commit(&store, doc_writes(vec![issue(&store, "i0", "t", "open")])).commit_seq
+    };
+
+    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    store.migration_begin(&schema()).unwrap();
+
+    assert_eq!(
+        store.commit_seq_high_debug_read().unwrap(),
+        Some(highest),
+        "the open path must seed the sequence from the durable mark it read"
+    );
+    let issued = store.statement_sql_debug();
+    assert!(
+        issued
+            .iter()
+            .any(|sql| sql.contains("__embedded_bootstrap") && sql.starts_with("SELECT")),
+        "the open path must read the mark out of the bootstrap plane: {issued:#?}"
+    );
+    let aggregates: Vec<&String> = issued
+        .iter()
+        .filter(|sql| sql.contains("MAX") && sql.contains("commit_seq"))
+        .collect();
+    assert!(
+        aggregates.is_empty(),
+        "opening an unchanged store walked the mutation partition again: {aggregates:#?}"
+    );
+}

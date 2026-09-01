@@ -322,6 +322,12 @@ pub struct EmbeddedStore {
     /// Reset by [`Self::transaction_begin_unlocked`] and flushed to the durable floor by
     /// [`Self::transaction_commit_unlocked`], so a rolled-back batch can never raise the floor.
     creation_time_pending: Mutex<f64>,
+    /// Highest commit sequence allocated or bound into a ledger row since the open transaction
+    /// began. Reset by [`Self::transaction_begin_unlocked`] and flushed to the durable mark by
+    /// [`Self::transaction_commit_unlocked`], so a rejected pull cannot pin the sequence above
+    /// every value it will ever hand out — the same reason authoritative results are observed
+    /// after commit rather than during.
+    commit_seq_pending: Mutex<i64>,
     peer_id: Mutex<Option<u64>>,
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
@@ -452,6 +458,7 @@ impl EmbeddedStore {
             plans: Mutex::new(FxHashMap::default()),
             clock: Mutex::new(Clock::new()),
             creation_time_pending: Mutex::new(0.0),
+            commit_seq_pending: Mutex::new(0),
             peer_id: Mutex::new(None),
             absent_mutations: Mutex::new(FxHashMap::default()),
             remote_state_cache: Mutex::new(FxHashMap::default()),
@@ -549,15 +556,7 @@ impl EmbeddedStore {
         *lock(&self.peer_id) = None;
         lock(&self.absent_mutations).clear();
         *lock(&self.clock) = Clock::new();
-        let max_commit_seq = self
-            .driver
-            .run_row(
-                sql::max_commit_seq(),
-                max_commit_seq_params(identity_key),
-                |row| int_at(row, 0),
-            )?
-            .unwrap_or(0);
-        self.reset_commit_seq_cache(max_commit_seq);
+        self.reset_commit_seq_cache(self.commit_seq_high_unlocked()?);
         let high = self.creation_time_high_unlocked()?;
         lock(&self.clock).observe(high);
         Ok(())
@@ -3120,15 +3119,10 @@ impl EmbeddedStore {
         // the pointer transaction commits, this function must return published semantics rather
         // than an ordinary error that could be mistaken for "the old generation is still active".
         let candidate_activation = (|| {
-            let max_commit_seq = self
-                .driver
-                .run_row(
-                    sql::max_commit_seq(),
-                    max_commit_seq_params(&self.identity_key.clone()),
-                    |row| int_at(row, 0),
-                )?
-                .unwrap_or(0);
-            Ok::<_, StorageError>((max_commit_seq, self.creation_time_high_unlocked()?))
+            Ok::<_, StorageError>((
+                self.commit_seq_high_unlocked()?,
+                self.creation_time_high_unlocked()?,
+            ))
         })();
         let (candidate_max_commit_seq, candidate_high) = match candidate_activation {
             Ok(state) => state,
@@ -3537,6 +3531,7 @@ impl EmbeddedStore {
             OriginKind::Mutation => self.materialize_mutation_unlocked(record, value),
             OriginKind::PushEnvelope => {
                 let commit_seq = json_i64(value, "commitSeq")?;
+                self.commit_seq_note_unlocked(commit_seq);
                 let mutation_id = json_str(value, "mutationId")?;
                 let mutation_time = value
                     .get("mutationTime")
@@ -3881,19 +3876,23 @@ impl EmbeddedStore {
                     text_value(status.to_owned()),
                 ],
             ),
-            "committed" => self.driver.execute(
-                sql::write_committed_mutation_ok(),
-                vec![
-                    text_value(record.identity_key.clone()),
-                    text_value(mutation_id.to_owned()),
-                    text_value(name.to_owned()),
-                    text_value(args.to_owned()),
-                    text_value(status.to_owned()),
-                    json_optional_str(value, "result")?
-                        .map_or(Value::Null, |result| text_value(result.to_owned())),
-                    Value::from_i64(json_i64(value, "commitSeq")?),
-                ],
-            ),
+            "committed" => {
+                let commit_seq = json_i64(value, "commitSeq")?;
+                self.commit_seq_note_unlocked(commit_seq);
+                self.driver.execute(
+                    sql::write_committed_mutation_ok(),
+                    vec![
+                        text_value(record.identity_key.clone()),
+                        text_value(mutation_id.to_owned()),
+                        text_value(name.to_owned()),
+                        text_value(args.to_owned()),
+                        text_value(status.to_owned()),
+                        json_optional_str(value, "result")?
+                            .map_or(Value::Null, |result| text_value(result.to_owned())),
+                        Value::from_i64(commit_seq),
+                    ],
+                )
+            }
             "failed" => self.driver.execute(
                 sql::write_failed_mutation(),
                 vec![
@@ -4513,15 +4512,7 @@ impl EmbeddedStore {
     }
 
     fn activate_schema_unlocked(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        let max_commit_seq = self
-            .driver
-            .run_row(
-                sql::max_commit_seq(),
-                max_commit_seq_params(&self.identity_key.clone()),
-                |row| int_at(row, 0),
-            )?
-            .unwrap_or(0);
-        self.reset_commit_seq_cache(max_commit_seq);
+        self.reset_commit_seq_cache(self.commit_seq_high_unlocked()?);
 
         let tables = schema
             .tables
@@ -4955,17 +4946,96 @@ impl EmbeddedStore {
         Ok(scanned)
     }
 
+    fn commit_seq_high_key(&self) -> String {
+        format!(
+            "{}{}",
+            sql::COMMIT_SEQ_HIGH_PREFIX,
+            self.identity_key.clone()
+        )
+    }
+
+    fn commit_seq_high_read_unlocked(&self) -> Result<Option<i64>, StorageError> {
+        let key = self.commit_seq_high_key();
+        self.bootstrap_read_unlocked(&key)?
+            .map(|bytes| {
+                let text = std::str::from_utf8(&bytes).map_err(|error| {
+                    StorageError::IncompatibleStore(format!("bootstrap {key} is not UTF-8: {error}"))
+                })?;
+                text.parse::<i64>().map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not a commit sequence: {error}"
+                    ))
+                })
+            })
+            .transpose()
+    }
+
+    /// Raise the durable mark to `value`, writing only when it actually advances. Raise-only in
+    /// both directions of the comparison: a caller holding a stale or candidate-local view can
+    /// never lower a mark the published rows already justify.
+    fn commit_seq_high_raise_unlocked(&self, value: i64) -> Result<(), StorageError> {
+        if value <= 0 {
+            return Ok(());
+        }
+        if value <= self.commit_seq_high_read_unlocked()?.unwrap_or(0) {
+            return Ok(());
+        }
+        self.write_bootstrap_unlocked(&self.commit_seq_high_key(), value.to_string().as_bytes())
+    }
+
+    /// Note a commit sequence that has been allocated, or is about to be bound into a ledger row.
+    /// Held in memory until the enclosing transaction commits.
+    fn commit_seq_note_unlocked(&self, value: i64) {
+        let mut pending = lock(&self.commit_seq_pending);
+        if value > *pending {
+            *pending = value;
+        }
+    }
+
+    /// The commit sequence to seed the process cache with. Reads the durable mark; a store written
+    /// before this build has none yet, so it pays the old four-way aggregate exactly once and
+    /// persists the result. A zero scan is left unpersisted, so an unpublished candidate
+    /// generation whose ledger tables are still empty cannot pin the mark below the published
+    /// generation's rows — and, because the mark only ever raises, neither can a candidate whose
+    /// replay is merely incomplete.
+    fn commit_seq_high_unlocked(&self) -> Result<i64, StorageError> {
+        if let Some(high) = self.commit_seq_high_read_unlocked()? {
+            return Ok(high);
+        }
+        let scanned = self.max_commit_seq_unlocked()?;
+        self.commit_seq_high_raise_unlocked(scanned)?;
+        Ok(scanned)
+    }
+
+    /// The `MAX(commit_seq)` union the durable mark replaced. Still the answer to "what is the
+    /// highest sequence a row currently holds", which is a different question from "what is the
+    /// highest sequence this store has handed out" and is what [`Self::ledger_delete`] needs.
+    fn max_commit_seq_unlocked(&self) -> Result<i64, StorageError> {
+        Ok(self
+            .driver
+            .run_row(
+                sql::max_commit_seq(),
+                max_commit_seq_params(&self.identity_key.clone()),
+                |row| int_at(row, 0),
+            )?
+            .unwrap_or(0))
+    }
+
     fn transaction_begin_unlocked(&self) -> Result<(), StorageError> {
         *lock(&self.creation_time_pending) = 0.0;
+        *lock(&self.commit_seq_pending) = 0;
         self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())
     }
 
-    /// Flush the creation-time floor into the open transaction, then commit. The floor and the
-    /// rows it covers are made durable atomically: a crash between them would leave a store whose
-    /// clock re-mints times its own rows already hold.
+    /// Flush the creation-time floor and the commit-sequence mark into the open transaction, then
+    /// commit. Each mark and the rows it covers are made durable atomically: a crash between them
+    /// would leave a store whose clock re-mints times its own rows already hold, or whose next
+    /// commit claims a sequence an existing commit already carries.
     fn transaction_commit_unlocked(&self) -> Result<(), StorageError> {
-        let pending = *lock(&self.creation_time_pending);
-        self.creation_time_floor_raise_unlocked(pending)?;
+        let creation_time = *lock(&self.creation_time_pending);
+        self.creation_time_floor_raise_unlocked(creation_time)?;
+        let commit_seq = *lock(&self.commit_seq_pending);
+        self.commit_seq_high_raise_unlocked(commit_seq)?;
         self.driver.execute(sql::COMMIT, Vec::new())
     }
 
@@ -5024,6 +5094,13 @@ impl EmbeddedStore {
                 self.driver
                     .execute(sql, vec![text_value(self.identity_key.clone())])?;
             }
+            // The one place the durable mark may fall. Every row it stood for is deleted in this
+            // same transaction, so dropping the key cannot understate anything: a later open finds
+            // no key, scans an empty ledger, and gets the zero the in-memory reset already assumes.
+            self.driver.execute(
+                sql::DELETE_BOOTSTRAP,
+                vec![text_value(self.commit_seq_high_key())],
+            )?;
             Ok(())
         })();
         match cleared {
@@ -6267,14 +6344,10 @@ impl EmbeddedStore {
     /// watermark as `up_to_seq`; this method remains a generic consumer-watermark deletion.
     pub fn ledger_delete(&self, up_to_seq: i64) -> Result<DeleteResult, StorageError> {
         let _guard = lock(&self.operation_lock);
-        let max_seq = self
-            .driver
-            .run_row(
-                sql::max_commit_seq(),
-                max_commit_seq_params(&self.identity_key.clone()),
-                |row| int_at(row, 0),
-            )?
-            .unwrap_or(0);
+        // Deliberately the live aggregate rather than the durable mark: the bound exists to retain
+        // the newest row that exists, and the mark can legitimately stand above it — it also
+        // covers allocations that never wrote a commit row and rows a later generation replaced.
+        let max_seq = self.max_commit_seq_unlocked()?;
         let bound = up_to_seq.min(max_seq - 1);
         if bound < 1 {
             return Ok(DeleteResult::default());
@@ -6396,6 +6469,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
+            self.commit_seq_note_unlocked(ordinal);
             self.driver.execute(
                 sql::write_remote_cursor(),
                 vec![
@@ -11105,6 +11179,31 @@ impl EmbeddedStore {
         self.max_creation_time_unlocked()
     }
 
+    /// Removes the durable commit-sequence mark, reproducing a store written before the mark
+    /// existed so tests can prove the one-time recovery aggregate still seeds the sequence.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn commit_seq_high_debug_delete(&self) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.driver.execute(
+            sql::DELETE_BOOTSTRAP,
+            vec![text_value(self.commit_seq_high_key())],
+        )
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn commit_seq_high_debug_read(&self) -> Result<Option<i64>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.commit_seq_high_read_unlocked()
+    }
+
+    /// The four-way `MAX(commit_seq)` union the durable mark replaced on the open path, kept as
+    /// the oracle tests compare the mark against.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn max_commit_seq_debug_scan(&self) -> Result<i64, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.max_commit_seq_unlocked()
+    }
+
     /// The SQL every statement prepared since the last statement-cache clear, so a test can assert
     /// what a code path issued rather than how long it took.
     #[cfg(any(test, feature = "testkit"))]
@@ -11930,6 +12029,11 @@ impl EmbeddedStore {
         logical_clock: f64,
         fresh: bool,
     ) -> Result<(), StorageError> {
+        // The single funnel for both dirty-head statements, and the only writer of
+        // `updated_commit_seq` — the term `max_commit_seq` takes from this table. Origin replay
+        // reaches it with a sequence the allocator never handed out, so the note belongs here
+        // rather than being inferred from the allocator.
+        self.commit_seq_note_unlocked(commit_seq);
         if fresh {
             let result = self.driver.execute(
                 sql::write_dirty_head_fresh(),
@@ -13226,26 +13330,21 @@ impl EmbeddedStore {
         )
     }
 
+    /// The sole allocator of a commit sequence. Every sequence it hands out is noted, so the
+    /// durable mark covers what was allocated rather than only what reached a row: an allocation
+    /// whose commit row is suppressed (`CommitOptions::is_local`) still names a position the
+    /// dirty head and any later ledger row refer to.
     fn reserve_commit_seq_unlocked(&self) -> Result<i64, StorageError> {
         let key = self.commit_seq_key.clone();
-        if let Some(max_seq) = lock(&COMMIT_SEQ_CACHE).get_mut(&key) {
+        let next = if let Some(max_seq) = lock(&COMMIT_SEQ_CACHE).get_mut(&key) {
             *max_seq += 1;
-            return Ok(*max_seq);
-        }
-        let max_seq = self
-            .driver
-            .run_row(
-                sql::max_commit_seq(),
-                max_commit_seq_params(&self.identity_key.clone()),
-                |row| int_at(row, 0),
-            )?
-            .ok_or(StorageError::Decode {
-                expected: "commit sequence",
-                index: 0,
-                got: "missing row".to_owned(),
-            })?;
-        let next = max_seq + 1;
-        lock(&COMMIT_SEQ_CACHE).insert(key, next);
+            *max_seq
+        } else {
+            let next = self.commit_seq_high_unlocked()? + 1;
+            lock(&COMMIT_SEQ_CACHE).insert(key, next);
+            next
+        };
+        self.commit_seq_note_unlocked(next);
         Ok(next)
     }
 

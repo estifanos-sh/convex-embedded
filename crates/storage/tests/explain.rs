@@ -328,17 +328,20 @@ fn deleted_id_mapping_read_seeks_the_deleted_partial_index() {
 /// `creation_time_ms` (`by_id` is `(identity_key, id)`, a user index is
 /// `(identity_key, …fields, creation_time_ms, id)`), so the aggregate seeks only the
 /// `identity_key` prefix and then walks every entry in that partition — O(rows) on every open.
-/// `max_commit_seq` shares the shape, and three of its four terms are safe because the column they
-/// take the MAX of leads an index: `embedded_commits` PK `(identity_key, commit_seq)`,
-/// `ix__embedded_dirty_heads__seq` `(identity_key, updated_commit_seq, …)`, and `embedded_remote`
-/// PK `(identity_key, watermark)` under a bounded watermark range.
+/// `max_commit_seq` shared the shape and has its own durable mark for the same reason. Three of
+/// its four terms are safe because the column they take the MAX of leads an index:
+/// `embedded_commits` PK `(identity_key, commit_seq)`, `ix__embedded_dirty_heads__seq`
+/// `(identity_key, updated_commit_seq, …)`, and `embedded_remote` PK `(identity_key, watermark)`
+/// under a bounded watermark range. `embedded_mutations` was the exception — its PK is
+/// `(identity_key, mutation_id)`, so `commit_seq` is a payload column and the aggregate visited
+/// every mutation in the partition, 15.8 ms over 40k against 0.3 ms at zero.
 ///
-/// `embedded_mutations` is the exception and is a known open defect, not something this test
-/// blesses: its PK is `(identity_key, mutation_id)`, so `commit_seq` is a payload column and
-/// `MAX(commit_seq)` must visit every mutation in the partition. Measured at 16.9 ms over 40k
-/// mutations against 0.009 ms for the doc watermark on the same store, so it is the larger of the
-/// two open-path partition walks. Fixing it needs its own durable watermark; `assert_mutation_seq`
-/// pins the structural cause so the next reader does not have to rediscover it.
+/// The union no longer runs on open (`tests/ledger.rs` asserts that on the statements issued), but
+/// it is still the answer `ledger_delete` needs — the newest sequence a row currently holds, which
+/// is a different question from the highest this store has handed out. The index assertion below
+/// therefore stays: it does not bless the mutation walk, it records that no index has been added
+/// to answer it, which is what keeps the durable mark the right mechanism rather than a workaround
+/// for a schema someone could change without noticing.
 #[test]
 fn open_watermark_reads_keep_their_planned_shape() {
     let path = db_path("watermark");

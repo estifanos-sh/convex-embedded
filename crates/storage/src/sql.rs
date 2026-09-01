@@ -93,6 +93,23 @@ pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 /// changes `kernel_layout_hash` and rejects every store written before this build. Lazily created
 /// keys (`candidate_retire_state`, `payload_cleanup_*`) are unlisted for the same reason.
 pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
+/// Prefix of the per-identity commit-sequence high-water mark, maintained on commit rather than
+/// recomputed. [`max_commit_seq`] unions four aggregates, and the `embedded_mutations` term is the
+/// expensive one: that table's primary key is `(identity_key, mutation_id)`, so `commit_seq` is a
+/// payload column with no index leading on it and the aggregate must visit every mutation in the
+/// partition. Suffixed with the identity key so the sequence domain stays per-identity exactly as
+/// the scan it replaces was, and to match the per-identity `COMMIT_SEQ_CACHE` it makes durable.
+///
+/// Raise-only. A commit sequence feeds ordering, so an understated mark is a correctness fault —
+/// it would let a later commit claim a sequence an earlier one already holds — while an overstated
+/// one only skips a number. Every transition that cannot understate therefore raises, and the one
+/// transition that legitimately lowers it (`clear`, which deletes the rows in the same
+/// transaction) deletes the key rather than writing a smaller value.
+///
+/// Deliberately absent from [`kernel_layout_manifest`], for the same reason
+/// [`CREATION_TIME_FLOOR_PREFIX`] is: the manifest is frozen and hashed into `kernel_layout_hash`,
+/// so listing a key rejects every store written before this build.
+pub(crate) const COMMIT_SEQ_HIGH_PREFIX: &str = "commit_seq_high:";
 
 pub(crate) const CREATE_BOOTSTRAP: &str = "\
 CREATE TABLE IF NOT EXISTS __embedded_bootstrap (\
