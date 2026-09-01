@@ -40,6 +40,7 @@ const RAW_SCHEDULER_FILES = new Set([
   "packages/embedded/src/browser/recovery.ts",
   "packages/embedded/src/browser/runtime.ts",
   "packages/embedded/src/runtime/client.ts",
+  "packages/embedded/src/runtime/replicate.ts",
   "packages/embedded/src/devtools/core/source.ts",
   "packages/embedded/src/devtools/sink.ts",
   "packages/embedded/src/runtime/scheduler.ts",

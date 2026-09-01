@@ -105,9 +105,12 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<St
     })
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) enum RemoteCommand {
     PullOnce {
+        response: oneshot::Sender<RemoteResult<RemoteTick>>,
+    },
+    PullReady {
+        local_progress: bool,
         response: oneshot::Sender<RemoteResult<RemoteTick>>,
     },
     DocPush {
@@ -123,6 +126,93 @@ pub(crate) enum RemoteCommand {
     Close {
         response: oneshot::Sender<RemoteResult<()>>,
     },
+}
+
+const REMOTE_COMMAND_CAPACITY: usize = 64;
+
+/// Host end of a resident actor.
+///
+/// Every operation is a command the running driver serializes against its own socket work, so a
+/// host holding this never borrows the driver and never has to own an executor of its own.
+#[derive(Clone)]
+pub struct RemoteHandle {
+    commands: mpsc::Sender<RemoteCommand>,
+}
+
+/// The command stream a resident actor consumes, paired with the [`RemoteHandle`] that feeds it.
+pub struct RemoteCommands {
+    receiver: mpsc::Receiver<RemoteCommand>,
+}
+
+#[must_use]
+pub fn remote_command_channel() -> (RemoteHandle, RemoteCommands) {
+    let (sender, receiver) = mpsc::channel(REMOTE_COMMAND_CAPACITY);
+    (RemoteHandle { commands: sender }, RemoteCommands { receiver })
+}
+
+impl RemoteHandle {
+    pub async fn pull(&self) -> RemoteResult<RemoteTick> {
+        self.request(|response| RemoteCommand::PullOnce { response })
+            .await
+    }
+
+    /// Drain the ingress the host has already signalled, without waiting for convergence.
+    pub async fn pull_ready(&self, local_progress: bool) -> RemoteResult<RemoteTick> {
+        self.request(|response| RemoteCommand::PullReady {
+            local_progress,
+            response,
+        })
+        .await
+    }
+
+    pub async fn doc_push(&self) -> RemoteResult<RemoteDocPush> {
+        self.request(|response| RemoteCommand::DocPush { response })
+            .await
+    }
+
+    pub async fn identity(&self) -> RemoteResult<String> {
+        self.request(|response| RemoteCommand::Identity { response })
+            .await
+    }
+
+    pub async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
+        self.request(|response| RemoteCommand::ScopeWrite { scope, response })
+            .await
+    }
+
+    pub async fn close(&self) -> RemoteResult<()> {
+        self.request(|response| RemoteCommand::Close { response })
+            .await
+    }
+
+    /// Queue a scope write for a host with no executor of its own to await on.
+    ///
+    /// The scope is whole-state and last-write-wins, so the actor applying it a turn later is the
+    /// same observable result as awaiting it. A full queue is the one case the caller must see:
+    /// the write would otherwise be dropped and the subscription set would drift.
+    pub fn queue_scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
+        let (response, _) = oneshot::channel();
+        self.commands
+            .try_send(RemoteCommand::ScopeWrite { scope, response })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => {
+                    RemoteError::Command("remote command queue is full".to_owned())
+                }
+                mpsc::error::TrySendError::Closed(_) => RemoteError::Closed,
+            })
+    }
+
+    async fn request<T, B>(&self, build: B) -> RemoteResult<T>
+    where
+        B: FnOnce(oneshot::Sender<RemoteResult<T>>) -> RemoteCommand,
+    {
+        let (response, result) = oneshot::channel();
+        self.commands
+            .send(build(response))
+            .await
+            .map_err(|_| RemoteError::Closed)?;
+        result.await.map_err(|_| RemoteError::Closed)?
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -548,8 +638,11 @@ where
     /// Run one browser-owned background pull step.
     ///
     /// Browser/WASM enters this actor when the transport host reports queued websocket ingress.
-    /// It drains only that signaled ingress and never schedules a convergence poll.
-    pub async fn pull_ready_interruptible<F>(
+    /// It drains only that signaled ingress and never schedules a convergence poll. A resident
+    /// actor cannot afford the convergence wait [`pull_interruptible`] takes: a turn parked for
+    /// the operation timeout on one query result starves the actor's whole event loop, including
+    /// the socket ingress that result arrives on and every command behind it.
+    pub(crate) async fn pull_ready_interruptible<F>(
         &mut self,
         local_progress: bool,
         mut should_yield: F,
@@ -866,7 +959,14 @@ where
         }
     }
 
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// Run the driver as a resident actor until it is closed or its host drops every handle.
+    pub async fn run<F>(self, commands: RemoteCommands, observe: F) -> RemoteResult<()>
+    where
+        F: Fn(RemoteTick),
+    {
+        self.run_with_observer(commands.receiver, observe).await
+    }
+
     pub(crate) async fn run_with_observer<F>(
         mut self,
         mut commands: mpsc::Receiver<RemoteCommand>,
@@ -1084,6 +1184,15 @@ where
                     },
                     Err(error) => Err(error),
                 };
+                response.send(result).ok();
+            }
+            RemoteCommand::PullReady {
+                local_progress,
+                response,
+            } => {
+                let result = self
+                    .pull_ready_interruptible(local_progress, || !commands.is_empty())
+                    .await;
                 response.send(result).ok();
             }
             RemoteCommand::DocPush { response } => {
@@ -5532,7 +5641,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_pull_ready_reports_no_scope_after_the_initial_page_write() {
+    async fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
         let trace = Arc::new(Mutex::new(TransportTrace {
             query_results: VecDeque::from([Value::try_from(serde_json::json!({
                 "members": [],
@@ -5574,7 +5683,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_pull_ready_settles_and_acknowledges_the_final_replay() {
+    async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed() {
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            query_results: VecDeque::from([Value::try_from(serde_json::json!({
+                "members": [],
+                "changes": [],
+                "crdt": [],
+            }))
+            .unwrap()]),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            test_store("remote-resident-handle.db"),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let (handle, commands) = super::remote_command_channel();
+        let actor = tokio::spawn(driver.run(commands, |_| {}));
+
+        handle
+            .queue_scope_write(RemoteScope {
+                subscriptions: vec![RemoteSubscription {
+                    pull_fn: "documents:read".to_owned(),
+                    pull_args: serde_json::json!({}),
+                    result_cache_key: None,
+                    cursor: None,
+                }],
+            })
+            .unwrap();
+        let tick = handle.pull_ready(false).await.unwrap();
+        assert_eq!(tick.pull_snapshots, 1);
+        assert_eq!(tick.pending, Some(RemotePending::default()));
+
+        handle.close().await.unwrap();
+        actor.await.unwrap().unwrap();
+        assert!(matches!(handle.pull().await, Err(RemoteError::Closed)));
+    }
+
+    #[tokio::test]
+    async fn a_ready_pull_settles_and_acknowledges_the_final_replay() {
         let store = test_store("remote-browser-settlement-pending.db");
         store
             .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
@@ -8786,6 +8939,40 @@ mod tests {
         assert!(
             driver.prefetch_inflight.is_empty(),
             "no subscriber id outlives the aborted window",
+        );
+    }
+
+    /// A page's history costs one round trip per field against a membership the app query recomputes
+    /// on each one, so a page of the newest N rows loses its Nth row to any concurrent insert —
+    /// including the puller's own. That row's causal read answers `stale`, and the page must restart
+    /// against the membership that now holds. The checkpoint branch already had this; a field with
+    /// no checkpoint reaches the same restart through the same signal, and without it one evicted
+    /// row fails the whole pull and strands every other row the page carried.
+    #[tokio::test]
+    async fn a_stale_causal_field_restarts_from_the_live_membership() {
+        let mut query_results = (0..4).map(|_| causal_page(None, true)).collect::<VecDeque<_>>();
+        query_results[3] = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
+        let refreshed = documents_many_crdt_result(3);
+        query_results.push_back(refreshed.clone());
+        query_results.extend((0..3).map(|_| causal_page(None, true)));
+        let (mut driver, _trace) =
+            prefetch_driver("remote-stale-causal-restart.db", query_results);
+
+        let (page, prepared, result) = driver
+            .prepare_pull_result(
+                FunctionResult::Value(documents_many_crdt_result(4)),
+                "documents:read:{}",
+                &prefetch_descriptor(),
+            )
+            .await
+            .expect("an evicted row is a restart signal, not a pull failure");
+
+        assert_eq!(result, FunctionResult::Value(refreshed));
+        assert_eq!(page.members.len(), 3, "the restart adopts the live membership");
+        assert_eq!(
+            prepared.len(),
+            3,
+            "every field of the refreshed page resolved after the restart",
         );
     }
 

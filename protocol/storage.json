@@ -2,7 +2,7 @@
   "format": "convex-embedded-storage-binding/v1",
   "surface": {
     "algorithm": "semantic-source/v2",
-    "digest": "sha256:9485d01485bbd9f01927c0fafd2bd0ab514981921701dce808a81af76d8a8073"
+    "digest": "sha256:466f47f7ded23b32cd5ddd54a7b7ef686fbe22dc128e95b0729a90f45a56e41d"
   },
   "rejection": "wrong-or-missing-contract-id-rebuilds-native-artifact"
 }

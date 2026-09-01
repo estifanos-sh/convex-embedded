@@ -7,6 +7,7 @@ import { normalizeStorageError } from "../lib/error";
  * Rust-owned channel, which only a build carrying that actor declares.
  */
 interface WasmStoreBinding extends StoreBinding {
+  remoteRun?(): Promise<void>;
   remoteTransportClosed?(reason: string): void;
   remoteTransportFrame?(message: string): boolean;
   remoteTransportWake?(): void;
@@ -35,8 +36,16 @@ export class WasmStore extends StoreAdapter {
    */
   readonly remoteIngress: RemoteTransportIngress | undefined;
 
+  /**
+   * Runs the remote driver as a resident actor until it is closed. Off the shared storage surface
+   * for the same reason {@link remoteIngress} is: no other runtime rebuilds its driver per call,
+   * so no other runtime has an actor to make resident.
+   */
+  readonly remoteRun: (() => Promise<void>) | undefined;
+
   private constructor(inner: WasmStoreBinding) {
     super(inner);
+    this.remoteRun = inner.remoteRun ? async () => await inner.remoteRun!() : undefined;
     this.remoteIngress =
       inner.remoteTransportFrame && inner.remoteTransportClosed && inner.remoteTransportWake
         ? {

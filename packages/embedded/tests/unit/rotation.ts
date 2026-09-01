@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { startRemoteLoop } from "../../src/runtime/client";
+import { startRemoteLoop } from "../../src/runtime/replicate";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
@@ -59,7 +59,9 @@ describe("node remote loop status", () => {
       }),
     } as unknown as RemoteSurface;
 
-    const stop = startRemoteLoop(remote, idleRunner, noopIdentity, (event) => events.push(event));
+    const { stop } = startRemoteLoop(remote, idleRunner, noopIdentity, (event) =>
+      events.push(event),
+    );
     await vi.waitFor(() => {
       expect(events).toContainEqual(
         expect.objectContaining({
@@ -88,7 +90,7 @@ describe("node remote loop client retirement", () => {
       },
     } as unknown as RemoteSurface;
 
-    const stop = startRemoteLoop(
+    const { stop } = startRemoteLoop(
       remote,
       idleRunner,
       noopIdentity,
@@ -124,7 +126,7 @@ describe("node remote loop client retirement", () => {
       },
     } as unknown as RemoteSurface;
 
-    const stop = startRemoteLoop(
+    const { stop } = startRemoteLoop(
       remote,
       idleRunner,
       noopIdentity,

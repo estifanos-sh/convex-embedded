@@ -539,6 +539,7 @@ describe("stale-generation start continuation", () => {
       stops: new Map(),
       store: {
         remoteIngress: createRecordingIngress(),
+        remoteRun: async () => new Promise<void>(() => undefined),
         remote: {
           close: async () => {
             calls.push("close");

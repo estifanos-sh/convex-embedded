@@ -92,6 +92,8 @@ async function run(storageId: string): Promise<AutoDrainResult> {
       transport,
       url: "https://loopback.invalid",
     });
+    // The browser driver is resident: nothing it is asked to do runs until its actor does.
+    void state.store.remoteRun?.().catch(() => undefined);
 
     const deadline = getTimerTime() + 8_000;
     let drained = false;

@@ -1070,6 +1070,7 @@ function remoteRuntime(order?: string[]): WorkerState {
       close: async () => undefined,
       leader: { fence: { write: async () => String(++nextLeaderFence) } },
       remoteIngress: createRecordingIngress(),
+      remoteRun: async () => new Promise<void>(() => undefined),
       remote: {
         close: async () => undefined,
         identity: async () => ({ identity: null, identityKey: "unauthenticated" }),

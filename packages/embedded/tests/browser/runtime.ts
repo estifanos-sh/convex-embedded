@@ -1625,10 +1625,11 @@ function useIsolatedBrowserStorage(label: string): void {
 }
 
 function crdtStorageDiagnostic(snapshot: unknown, localId: string | undefined): unknown {
-  const storage = (snapshot as { storage?: Record<string, unknown> }).storage;
-  if (!storage || !localId) return storage;
+  const view = snapshot as { crdt?: { fields?: unknown }; storage?: Record<string, unknown> };
+  const storage = view.storage;
+  if (!storage) return snapshot;
   const matches = (value: unknown, key: string) =>
-    Array.isArray(value)
+    Array.isArray(value) && localId
       ? value.filter(
           (item) =>
             item !== null &&
@@ -1637,7 +1638,7 @@ function crdtStorageDiagnostic(snapshot: unknown, localId: string | undefined): 
         )
       : value;
   return {
-    crdtHeads: matches(storage.crdtHeads, "id"),
+    fields: matches(view.crdt?.fields, "rowId"),
     idMappings: matches(storage.idMappings, "localId"),
     projections: matches(storage.projections, "localDocumentId"),
   };

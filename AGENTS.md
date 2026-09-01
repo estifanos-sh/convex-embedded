@@ -785,15 +785,75 @@ the device it is supposed to be observing independently. On Chromium each gets a
 is what "the same test fails two different ways on two engines" comes to, and it is a property of
 the harness rather than of the product.
 
-_Not established — `runtime.ts`'s "converges alternating CRDT edits across independent browser
-stores and reopen"._ This no longer fails at the first hurdle. It now creates the document, sees it
-on the second replica, applies the first client's `A` splice, sees `abcA` on the second, applies the
-second client's `B` splice — and then fails at `expected 'abcA' to be 'abcAB'`, waiting for the
-first client to converge on the edit the second one authored. So the direction that fails is
-peer-to-peer: the replica that authored `A` never takes in `B`. That is five stages deeper than the
-`embedded store instance wedged on pull lane` the first full run recorded for this test, and it is
-the only remaining failure that looks like a product defect in replication rather than harness rot.
-Do not pin it.
+_Established — one row leaving the app query's window failed the whole pull, and that is what
+`runtime.ts`'s "converges alternating CRDT edits across independent browser stores and reopen" was
+reporting._ It is not a CRDT defect and the direction that fails is not peer-to-peer. A lane run on
+2026-09-01 reproduced the recorded symptom exactly — `expected 'abcA' to be 'abcAB'`, `first.title`
+`"abcA"` against `second.title` `"abcAB"` — and the authoring replica's whole diagnostic stream
+carried one failure:
+
+```
+EMBEDDED_REPLICATION: Convex protocol error: embedded:pull failed: Server Error
+Uncaught Error: Embedded causal row is no longer authorized by the app query.
+    at disclosedCrdtRow (dist/server.mjs:487:12)
+```
+
+`durationMs: 7946`, `pullChangesApplied: 0`, `pullDiagnostics: 1`. Its `title` manifest read back
+`epoch: 0, acceptedCursor: "000000000000002", tail: 0, pending: 0, rejected: 0` — the create's seed
+plus its own `A`, exactly where its push settlement left it — while the peer's read
+`"000000000000003"`. So the peer's effect never arrived: it was not refused by the verifier, not
+merged and read back stale, and not overwritten. Run alone under a busier window the same test fails
+five stages _earlier_, at `expected undefined to be 'abc'`, with the same one error on both
+replicas.
+
+A CRDT history transfer is one hosted round trip per field, and each one re-runs the app query to
+authorize the row it addresses. `documents:read` with no `prefix` returns the newest 40 rows by
+`updatedAt`, the shared deployment held 100 documents on 2026-09-01, and the test's own create
+enters that window at rank 1 and evicts rank 40 while the transfer for all 40 rows × 2 fields is
+still in flight. `disclosedCrdtRow` then threw for the evicted row, which failed the entire pull —
+every other row the page carried included. Probed directly against the workspace deployment: the
+same `kind: "causal"` request under `documents:read { limit: 40 }` returns effects for a row inside
+that window and throws for a row outside it, deterministically, on the same field.
+
+That is why the failing stage moved. The refusal's probability is set by how full the window is and
+by when the run's own inserts land, not by which replica authored what, so at ~40 rows it struck
+after the `A` splice and at 100 rows it struck before the first import. It is the same property
+behind the "propagates a hosted delete" run that was red once and green either side.
+
+`disclosedCrdtRow` (`packages/embedded/src/server/query.ts`) now answers `stale` for the absent row
+as it already did for the undeclared field. The driver has held the recovery all along:
+`CausalResult::Stale` becomes `RemoteError::StaleCheckpoint`, which `prepare_pull_result` turns into
+a bounded restart that re-reads the live page and re-plans against the membership that now holds.
+`tests/server/surface.ts` pins the disposition and fails without the change; `driver.rs`'s
+`a_stale_causal_field_restarts_from_the_live_membership` pins the restart for a field with no
+checkpoint, which only the checkpoint branch had covered. The fix ships in `dist/server.mjs` and
+runs on the deployment, so the browser and webkit lanes measure it only after the workspace
+deployment is pushed — a lane tally taken before that push measures the old server.
+
+Two measurement notes. `crdtStorageDiagnostic` in `tests/browser/runtime.ts` asked the devtools
+snapshot for `storage.crdtHeads`, which is not a key it has, so the CRDT half of that test's failure
+dump was `undefined` on every previous reading; it now reads `crdt.fields`, which is where
+`acceptedCursor`, `epoch`, `tail`, and `pending` live. And two Node replicas driven against the same
+deployment through `src/node/client` converge on this exact sequence, because `open()` completes the
+initial history transfer before the create evicts anything — the browser test issues its create
+concurrently with that transfer, which is what puts it inside the race.
+
+_Not established — `pushAccepted` counts fewer settlements than `pushAttempted` dispatched._ Behind
+the refusal above, the same test has a second failure that only becomes visible once it converges.
+In two of four isolated runs on 2026-09-01 it reached `abcAB01234567` on both replicas and on the
+deployment, with `pushRebases` 0, and then failed at `expected 2 to be greater than or equal to 9`.
+The tick counters over the whole run read `pushAttempted 10, pushed 2, pushAccepted 2, pushFailed 0,
+pushConflicts 0, pushRebases 0` on the authoring replica and a correct `1 / 1` on the peer. The two
+count different units in the same direction: `push_attempted` increments once per envelope
+dispatched in `dispatch_ready_remote_pushes`, and the burst dispatched eight of them in one tick
+(`pending: { inflight: 8, mutations: 8 }`), so the expected reading is eight, not one. Three and a
+half seconds later a single tick reports `pushAccepted: 1` with `receiptsPushed: 8` and
+`storeJobs: 441`, and the durable queue is empty. So eight envelopes settled and one was counted.
+The candidate is a settlement path that drains the durable envelope without reaching the
+`PushOutcome::Applied` arm in `complete_remote_push` — `remote_settlement_write` skips a harvested
+result outright while `replay_lane.is_discarding()`, and an authoritative pull can settle the same
+envelope through `remote_settle_applied_unlocked` — but which one ran here is not established, and
+`push_attempted` never repeated, which a re-dispatch would have made it do. Do not pin it.
 
 _Not established — `webkit`'s "hidden and terminated owners release storage to convergent
 followers"._ On Chromium it now fails at "Timed out waiting for promoted follower mutation to reach

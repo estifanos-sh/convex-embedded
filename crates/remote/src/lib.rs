@@ -26,7 +26,10 @@ pub use chunk::{ChunkLimits, TransitionChunkDecoder};
 pub use client::RemoteClient;
 pub use config::RemoteFunction;
 pub use config::{ClientId, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming};
-pub use driver::{RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription};
+pub use driver::{
+    remote_command_channel, RemoteCommands, RemoteCursor, RemoteDriver, RemoteHandle, RemoteScope,
+    RemoteSubscription,
+};
 pub use error::RemoteError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::SystemRemoteClock;

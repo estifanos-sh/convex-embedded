@@ -1264,7 +1264,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         args.args,
       );
       if (args.kind === "checkpoint") {
-        if (!disclosedCrdtRow(rows, args, "checkpoint")) return { kind: "stale" as const };
+        if (!disclosedCrdtRow(rows, args)) return { kind: "stale" as const };
         return await ctx.runQuery((component.protocol as any).checkpointRead, {
           table: args.table,
           rowId: args.rowId,
@@ -1275,7 +1275,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         });
       }
       if (args.kind === "causal") {
-        if (!disclosedCrdtRow(rows, args, "causal")) return { kind: "stale" as const };
+        if (!disclosedCrdtRow(rows, args)) return { kind: "stale" as const };
         return await ctx.runQuery((component.protocol as any).causalRead, {
           table: args.table,
           rowId: args.rowId,

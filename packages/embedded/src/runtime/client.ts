@@ -63,7 +63,6 @@ import { getElapsedTime, getTimerTime } from "../lib/time";
 import {
   EMBEDDED_CONNECTION_ERROR_CODES,
   EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
-  EmbeddedClientRetiredError,
   EmbeddedClosedError,
   EmbeddedError,
   EmbeddedNotOpenError,
@@ -74,7 +73,12 @@ import {
   errorMessage,
 } from "../lib/error";
 import { randomId } from "../lib/random";
-import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "./retirement";
+import {
+  REMOTE_REPLICATE_ERROR_DELAY_MS,
+  REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
+  startRemoteLoop,
+  toRemoteEventTick,
+} from "./replicate";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type {
   DiagnosticEvent,
@@ -488,9 +492,6 @@ interface QueryState<T = unknown> {
   stop: StopOnUpdate | undefined;
   value: T | undefined;
 }
-
-const REMOTE_REPLICATE_ERROR_DELAY_MS = 5_000;
-const REMOTE_REPLICATE_ERROR_MAX_DELAY_MS = 60_000;
 
 /**
  * Platform-neutral embedded Convex client.
@@ -1238,7 +1239,7 @@ export class EmbeddedClient {
               await startRemote();
             },
             (settlements) => this.publishMutationSettlements(settlements),
-          );
+          ).stop;
         };
         const attemptRemoteStart = async (): Promise<void> => {
           if (this.closed) return;
@@ -1905,206 +1906,6 @@ class HostedTransportError extends Error {
     super(`Hosted transport failed: ${errorMessage(cause)}`, { cause });
     this.name = "ConvexEmbeddedHostedTransportError";
   }
-}
-
-export function startRemoteLoop(
-  remote: RemoteSurface,
-  runner: Runner,
-  ensureIdentity: () => Promise<void>,
-  emit: (event: DiagnosticEvent) => void,
-  rotateRetiredClient?: () => Promise<void>,
-  publishSettlements?: (settlements: readonly RemoteMutationSettlement[]) => void,
-): () => void {
-  if (!remote.pull) return () => undefined;
-  let stopped = false;
-  let running = false;
-  let wakePending = false;
-  let nextAllowedRunAt = 0;
-  const rotationBreaker = new RotationBreaker();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let microtaskPending = false;
-  let attempt = 0;
-  let consecutiveErrors = 0;
-  let pullDiagnostic: string | undefined;
-  const schedule = (delay: number) => {
-    if (stopped) return;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    if (delay <= 0) {
-      if (microtaskPending) return;
-      microtaskPending = true;
-      queueMicrotask(() => {
-        microtaskPending = false;
-        run();
-      });
-      return;
-    }
-    timer = setTimeout(run, delay);
-  };
-  const wake = () => {
-    if (stopped) return;
-    if (running) {
-      wakePending = true;
-      return;
-    }
-    schedule(Math.max(0, nextAllowedRunAt - getTimerTime()));
-  };
-  const scope = remote.scope;
-  const scopeWrite = scope?.write.bind(scope);
-  let scheduledScopeWrite:
-    | ((next: Parameters<NonNullable<typeof scopeWrite>>[0]) => Promise<void>)
-    | undefined;
-  if (scope && scopeWrite) {
-    scheduledScopeWrite = async (next) => {
-      await scopeWrite(next);
-      wake();
-    };
-    scope.write = scheduledScopeWrite;
-  }
-  const unsubscribeEvents = runner.subscribeEvents?.((event) => {
-    if (event.type === "data" && event.source === "local") wake();
-  });
-  const unsubscribeRemoteWake = runner.remote?.wake?.subscribe(wake);
-  const run = () => {
-    if (stopped || running || !remote.pull) return;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    running = true;
-    wakePending = false;
-    attempt += 1;
-    let nextDelay: number | undefined;
-    void ensureIdentity()
-      .then(() => remote.pull!(true))
-      .then((tick) => {
-        nextAllowedRunAt = 0;
-        consecutiveErrors = 0;
-        if (tick.pullSnapshots > 0) pullDiagnostic = undefined;
-        if (tick.pullDiagnostics > 0) {
-          pullDiagnostic = tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
-        }
-        if (!stopped) {
-          consumeRemoteTick(tick, runner, emit);
-        }
-        const publish = () => {
-          if (!stopped) publishSettlements?.(tick.settlements);
-        };
-        // The native actor owns websocket ingress after this bounded wake turn. JavaScript enters
-        // it again only for new local durable work or a changed authored-query scope.
-        const delay = wakePending ? 0 : undefined;
-        if (pullDiagnostic) {
-          emit({
-            at: getTimerTime(),
-            attempt,
-            error: pullDiagnostic,
-            ...(delay === undefined ? {} : { nextRunAt: getTimerTime() + delay }),
-            status: "error",
-            tick: toRemoteEventTick(tick),
-            type: "remote",
-          });
-          publish();
-          nextDelay = delay;
-          return;
-        }
-        if (tick.connected === false) {
-          emit({
-            at: getTimerTime(),
-            attempt,
-            status: "offline",
-            tick: toRemoteEventTick(tick),
-            type: "remote",
-          });
-          publish();
-          nextDelay = delay;
-          return;
-        }
-        if (tick.connected === true) {
-          emit({
-            at: getTimerTime(),
-            attempt,
-            status: remotePendingIsEmpty(tick.pending) ? "idle" : "connected",
-            tick: toRemoteEventTick(tick),
-            type: "remote",
-          });
-          publish();
-          nextDelay = delay;
-          return;
-        }
-        emit({
-          at: getTimerTime(),
-          attempt,
-          ...(delay === undefined ? {} : { nextRunAt: getTimerTime() + delay }),
-          status: remotePendingIsEmpty(tick.pending) ? "idle" : "tick",
-          tick: toRemoteEventTick(tick),
-          type: "remote",
-        });
-        publish();
-        nextDelay = delay;
-      })
-      .catch(async (error: unknown) => {
-        let failure = error;
-        if (rotateRetiredClient && errorMessage(error).startsWith(REMOTE_CLIENT_RETIRED_PREFIX)) {
-          const retired = errorMessage(new EmbeddedClientRetiredError());
-          if (rotationBreaker.record(getTimerTime())) {
-            stopped = true;
-            emit({ at: getTimerTime(), attempt, error: retired, status: "error", type: "remote" });
-            return;
-          }
-          emit({ at: getTimerTime(), attempt, error: retired, status: "error", type: "remote" });
-          try {
-            await rotateRetiredClient();
-            nextAllowedRunAt = 0;
-            consecutiveErrors = 0;
-            nextDelay = 0;
-            return;
-          } catch (rotationError) {
-            failure = rotationError;
-          }
-        }
-        consecutiveErrors += 1;
-        const delay = Math.min(
-          REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (consecutiveErrors - 1),
-          REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
-        );
-        nextAllowedRunAt = getTimerTime() + delay;
-        emit({
-          at: getTimerTime(),
-          attempt,
-          error: errorMessage(failure),
-          nextRunAt: getTimerTime() + delay,
-          status: "error",
-          type: "remote",
-        });
-        nextDelay = delay;
-      })
-      .finally(() => {
-        running = false;
-        if (wakePending) {
-          schedule(Math.max(0, nextAllowedRunAt - getTimerTime()));
-        } else if (nextDelay !== undefined) {
-          schedule(nextDelay);
-        }
-      });
-  };
-  emit({ at: getTimerTime(), attempt, status: "started", type: "remote" });
-  queueMicrotask(run);
-  return () => {
-    stopped = true;
-    if (timer !== undefined) clearTimeout(timer);
-    if (scope && scopeWrite && scope.write === scheduledScopeWrite) scope.write = scopeWrite;
-    unsubscribeEvents?.();
-    unsubscribeRemoteWake?.();
-    emit({ at: getTimerTime(), attempt, status: "closed", type: "remote" });
-  };
-}
-
-/** Project a native tick into the observability event shape. */
-function toRemoteEventTick(tick: RemoteTick): NonNullable<EmbeddedRemoteEvent["tick"]> {
-  const { settlements: _settlements, ...diagnostic } = tick;
-  return { ...diagnostic, retainedRevisions: diagnostic.retainedRevisions.length };
 }
 
 /** Report progress completed autonomously by the native remote actor. */
