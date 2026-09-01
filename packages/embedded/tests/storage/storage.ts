@@ -499,6 +499,7 @@ describe("native storage details", () => {
     expect(Object.isFrozen(cachedPage)).toBe(true);
     expect(Object.isFrozen(cachedPage.docs[0])).toBe(true);
 
+    const settled = store.readCacheStats().queryTableEpochs.issues ?? 0;
     await store.commit({
       docWrites: [issue("a", "A3", "closed")],
       deletes: [],
@@ -512,15 +513,14 @@ describe("native storage details", () => {
     });
     expect(dataOnlyPage).not.toBe(page);
     expect(dataOnlyPage.docs[0]?.title).toBe("A3");
-    expect(store.readCacheStats().queryTableEpochs.issues).toBeUndefined();
+    expect(store.readCacheStats().queryTableEpochs.issues).toBe(settled);
 
     const stats = store.readCacheStats();
     expect(stats.hits.doc).toBeGreaterThanOrEqual(2);
     expect(stats.hits.page).toBeGreaterThanOrEqual(2);
     expect(stats.docTableEpochs.issues).toBeUndefined();
     expect(stats.docTableEpochs.notes).toBeUndefined();
-    expect(stats.queryTableEpochs.issues).toBeUndefined();
-    expect(stats.queryTableEpochs.notes).toBeUndefined();
+    expect(stats.queryTableEpochs.issues).toBe(settled);
 
     await store.commit({ docWrites: [issue("b", "B", "closed")], deletes: [] });
     const invalidatedPage = await store.doc.page.read({
@@ -530,7 +530,131 @@ describe("native storage details", () => {
       order: "asc",
     });
     expect(invalidatedPage).not.toBe(page);
-    expect(store.readCacheStats().queryTableEpochs.issues).toBe(1);
+    expect(store.readCacheStats().queryTableEpochs.issues).toBe(settled + 1);
+
+    await store.close();
+  });
+
+  test("refuses to cache a page whose read raced the commit that invalidated it", async () => {
+    let releasePage: ((page: { text: string; cursor: null }) => void) | undefined;
+    let pageReads = 0;
+    const store = wrapBinding({
+      clear: async () => undefined,
+      clockRead: () => 1,
+      close: async () => undefined,
+      commit: async () => ({ changedTables: ["issues"], changes: [], commitSeq: 1 }),
+      docPageRead: async () => {
+        pageReads += 1;
+        return await new Promise<{ text: string; cursor: null }>((resolve) => {
+          releasePage = resolve;
+        });
+      },
+      setup: async () => undefined,
+    });
+
+    const spec = {
+      table: "issues",
+      index: "by_status",
+      bounds: [{ kind: "eq" as const, value: "open" }],
+      order: "asc" as const,
+    };
+    const racing = store.doc.page.read(spec);
+    await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
+    releasePage!({
+      text: '[{"_id":"a","_creationTime":1,"status":"open","title":"stale"}]',
+      cursor: null,
+    });
+    expect((await racing).docs[0]?.title).toBe("stale");
+
+    const settled = store.doc.page.read(spec);
+    releasePage!({
+      text: '[{"_id":"a","_creationTime":1,"status":"open","title":"fresh"}]',
+      cursor: null,
+    });
+    expect(pageReads).toBe(2);
+    expect((await settled).docs[0]?.title).toBe("fresh");
+    expect(store.readCacheStats().pageEntries).toBe(1);
+
+    await store.close();
+  });
+
+  test("keeps query cache entries bounded under repeated invalidation", async () => {
+    const store = await open(tmp("native_read_cache_bounded.db"));
+    await store.setup(cacheSchema);
+    await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
+
+    const spec = {
+      table: "issues",
+      index: "by_status",
+      bounds: [{ kind: "eq" as const, value: "open" }],
+      order: "asc" as const,
+    };
+    for (let round = 0; round < 200; round += 1) {
+      await store.doc.page.read(spec);
+      await store.commit({ docWrites: [issue("a", `A${round}`, "open")], deletes: [] });
+    }
+    await store.doc.page.read(spec);
+
+    const stats = store.readCacheStats();
+    expect(stats.pageEntries).toBe(1);
+    expect(stats.evictions).toBe(0);
+
+    await store.close();
+  });
+
+  test("serves a cached page a churning table can no longer evict", async () => {
+    const store = await open(tmp("native_read_cache_eviction.db"));
+    await store.setup(cacheSchema);
+    await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
+    const body = "x".repeat(200_000);
+    await store.commit({
+      deletes: [],
+      docWrites: Array.from({ length: 40 }, (_, index) => ({
+        table: "notes",
+        id: `bulk-${index}`,
+        data: { body, kind: "bulk" },
+        cols: { kind: "bulk" },
+        creationTime: index + 1,
+      })),
+    });
+
+    const issueSpec = {
+      table: "issues",
+      index: "by_status",
+      bounds: [{ kind: "eq" as const, value: "open" }],
+      order: "asc" as const,
+    };
+    const page = await store.doc.page.read(issueSpec);
+
+    for (let round = 0; round < 6; round += 1) {
+      await store.doc.page.read({
+        table: "notes",
+        index: "by_kind",
+        bounds: [{ kind: "eq", value: "bulk" }],
+        order: "asc",
+        pageSize: 40,
+      });
+      await store.commit({
+        deletes: [],
+        docWrites: [
+          {
+            table: "notes",
+            id: "churn",
+            data: { kind: "memo" },
+            cols: { kind: "memo" },
+            creationTime: 1,
+          },
+        ],
+      });
+    }
+
+    const before = store.readCacheStats();
+    const served = await store.doc.page.read(issueSpec);
+    const after = store.readCacheStats();
+    expect(served).toBe(page);
+    expect(after.hits.page).toBe(before.hits.page + 1);
+    expect(after.misses.page).toBe(before.misses.page);
+    expect(after.evictions).toBe(0);
 
     await store.close();
   });
