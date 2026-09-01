@@ -791,7 +791,14 @@ export const laws: readonly Law[] = [
     checks: [],
     covers: ["law:gate-lanes — `vp run ready` runs every gate lane"],
     uncovered:
-      "That CI runs every gate lane is pinned rather than refused: no workflow names `webkit`, and `browser` escapes the pin only through filtered file runs. Nothing checks the tier's claim that a gate lane is green, or requires a lane added to `ready` to be added to the law.",
+      "That CI runs every gate lane is pinned rather than refused: no workflow names `webkit`, and `browser` escapes the pin only through filtered file runs. Nothing checks the tier's claim that a gate lane is green — `browser` and `webkit` are both red today — or requires a lane added to `ready` to be added to the law.",
+  },
+  {
+    id: "gate-lane-browsers",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing refuses it. The `test.fails` pin in `tests/unit/gate.ts` records that WebKit is installed by no workflow, and a pin documents a violation rather than refusing one; the setup half is unheld entirely, since `scripts/setup.ts` installs no browser and no check reads it for one.",
   },
   {
     id: "durability-lanes",
@@ -818,14 +825,16 @@ export const laws: readonly Law[] = [
   },
   {
     id: "lane-counts",
-    class: "oracle",
-    checks: [
+    class: "unchecked",
+    checks: [],
+    covers: [
       "demo lane sentinel",
       "fails a run whose tests were rewritten to test.todo",
       "fails a run that skipped, filtered, or deleted tests",
+      "counts a lane that wrote no report as a lane that ran nothing",
     ],
-    reason:
-      "The sentinel and its own verdict are both pinned. Folding `laneTestCounts` into this registry so the count and the law share one home is deferred; `tests/testkit/lanes.ts` is under concurrent edit.",
+    uncovered:
+      "Nothing refuses a lane script that stops at its first failing lane: `scripts/browser.ts` runs both of the lanes it names, but no check would notice a third added after an early exit. Nothing compares a count against the tests a lane holds either, so a number lowered to match a shrunken lane passes.",
   },
   {
     id: "remote-fixture-safety",

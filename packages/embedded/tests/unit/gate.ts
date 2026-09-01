@@ -192,6 +192,34 @@ describe("gate lanes", () => {
   });
 });
 
+/** The Playwright browser names one lane's project configuration drives. */
+function browsersOfLane(lane: string): string[] {
+  const source = readFileSync(join(packageDir, "vite", `${lane}.ts`), "utf8");
+  return [...source.matchAll(/\bbrowser:\s*"([a-z]+)"/g)].map((match) => match[1] as string);
+}
+
+/** Every browser any workflow installs, however narrowly. */
+const installedBrowsers = readdirSync(workflowDir)
+  .filter((file) => file.endsWith(".yml"))
+  .flatMap((file) => readFileSync(join(workflowDir, file), "utf8").split("\n"))
+  .flatMap((line) => [...line.matchAll(/playwright install(?:\s+--[\w-]+)*\s+([a-z]+)/g)])
+  .map((match) => match[1] as string);
+
+describe("the browsers gate lanes drive", () => {
+  test("names the browser each gate lane's project opens", () => {
+    expect(gateLanes.flatMap((lane) => browsersOfLane(lane))).toEqual(["chromium", "webkit"]);
+    expect(installedBrowsers).toContain("chromium");
+  });
+
+  // `test.fails` because nothing installs WebKit: both workflows install `chromium` alone and
+  // `scripts/setup.ts` installs no browser at all, so the `webkit` gate lane raises out of the
+  // Playwright provider before its first test and reports no tests rather than red.
+  test.fails("law:gate-lane-browsers — every browser a gate lane drives is installed", () => {
+    const required = [...new Set(gateLanes.flatMap((lane) => browsersOfLane(lane)))];
+    expect(required.filter((browser) => !installedBrowsers.includes(browser))).toEqual([]);
+  });
+});
+
 describe("durability lanes", () => {
   test("law:durability-lanes — a durability lane is a gate lane", () => {
     expect(gateLanes).toContain("demo");

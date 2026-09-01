@@ -508,10 +508,18 @@ Every lane is one of three tiers, and the tier decides what a green result is al
   carries its own entry below. A quarantined lane is not in
   `ready` or CI, and it stays quarantined only while an entry here names what is wrong with it. <!-- law:quarantined-lanes -->
 
+A gate lane that drives a browser needs that browser installed by the workflow that runs it, and by
+`scripts/setup.ts` for the machine a person runs `ready` on. A lane whose browser is installed
+nowhere does not report red, it reports nothing: it raises out of the provider before its first
+test, which is the shape a lane takes when it has never run. <!-- law:gate-lane-browsers -->
+
 A lane that can silently execute fewer tests than it holds proves nothing, so the counts live in
-`packages/embedded/tests/testkit/lanes.ts` and the lane script fails a short run. A lane whose
-inputs are environmental checks them in `globalSetup`, before any test, so "this lane could not
-run" is a named failure and never a skip. <!-- law:lane-counts -->
+`packages/embedded/tests/testkit/lanes.ts` and the lane script fails a short run. A lane that wrote
+no report ran nothing and is counted as the shortest run there is, never as a pass. A lane script
+driving more than one lane runs every one of them, because a lane cancelled by an earlier lane's
+failure is a lane that cannot fail. A lane whose inputs are environmental checks them in
+`globalSetup`, before any test, so "this lane could not run" is a named failure and never a
+skip. <!-- law:lane-counts -->
 
 ### The `remote` lane
 
@@ -675,6 +683,63 @@ the recovery `law:pull-desync-recovery` names runs only in the driver, on `Stora
 out of the pull page write. The read-path throw never reaches it, and the read path's own gate
 recovers nothing — see that law's registry entry. So a demo failure that looks recovered on its
 first appearance has had nothing repaired.
+
+### The `browser` and `webkit` lanes' first full run — recorded 2026-09-01
+
+Until this date `packages/embedded/scripts/browser.ts` drove its steps through `execFileSync`,
+which throws, so the first failing step cancelled every step after it. Step one was
+`tests/browser/runtime.ts`, which is red, so `tests/browser/memory.ts`, `tests/browser/stress.ts`,
+`tests/browser/protocol.ts`, the whole-project `browser` run, and the entire `webkit` lane had
+never executed from the lane script. Neither `preview.yml` nor `publish.yml` names either lane;
+`publish.yml` runs `stress.ts`, `memory.ts`, and three `-t`-filtered `runtime.ts` tests on a
+release only. Nothing anywhere installs the WebKit browser — both workflows install `chromium`
+alone and `scripts/setup.ts` installs no browser at all — so before `playwright install webkit` was run by
+hand on 2026-09-01, the `webkit` lane raised
+`browserType.launchPersistentContext: Executable doesn't exist` out of the provider and reported
+`Tests no tests`, which is a lane reporting nothing rather than a lane reporting red.
+
+Both lanes now run to completion. `browser` (chromium) executes 37 of the 43 tests it holds, six
+being the bench tests it never opts into and the two store-instance recovery tests `runtime.ts`
+skips with its reason beside them; 33 pass and four fail. `webkit` executes all five it holds; two
+pass and three fail. Identical results came from running each file alone and from the whole project
+in one run, so file parallelism is not what any of these turn on. Two of the seven are pinned
+below, so the lanes now report 3 failed and 2 failed respectively.
+
+Two of the seven failures have an established cause and are pinned `test.fails`: `runtime.ts`'s
+"pushes the first CRDT edit of a document created by the hosted app" and `webkit.ts`'s "initial
+pull delivers pre-existing documents from the remote". Both raise, at the hosted seed and before
+reaching what they measure, `EMBEDDED_UNSUPPORTED` — "a hosted insert cannot create the
+collaborative field documents.body" — which is the same drift `law:remote-quarantine` records as
+the root of 25 of the `remote` lane's 36 failures. Each needs its document created through a
+replicated mutation from an Embedded client, not a hosted one.
+
+**The remaining five have no established cause and are deliberately not pinned.** They are recorded
+here as observations only; do not read a diagnosis into the grouping.
+
+- `browser`, `protocol.ts`, "reconnects an offline mutation, pulls authority, and retains the
+  conflict revision": `page.evaluate: Error: embedded store instance wedged on remote-start lane`,
+  raised from `StoreRecovery.onSuspect` by way of the watchdog.
+- `browser`, `protocol.ts`, "hidden and terminated owners release storage to convergent followers":
+  `Timed out waiting for follower to receive the incumbent leader incarnation.`
+- `browser`, `runtime.ts`, "converges alternating CRDT edits across independent browser stores and
+  reopen": `embedded store instance wedged on pull lane`, again from `StoreRecovery.onSuspect`.
+- `webkit`, `protocol.ts`, "reconnects an offline mutation…": the same test as the first entry
+  above fails differently here. It times out waiting for an independent browser to pull the created
+  document, and the observer page's diagnostic shows `rows: []`, `idMappings: []`,
+  `projections: []`, `dirtyHeads: []`, `errors: []` and a tail of successful `documents:read`
+  operations. The document the first page created is an Embedded write, not a hosted insert, so
+  whatever the observer is missing it is not the refusal the two pinned tests hit.
+- `webkit`, `protocol.ts`, "hidden and terminated owners release storage to convergent followers":
+  `ConvexEmbeddedClient worker request "route" timed out after 30000ms`.
+
+That one test produces two different failures on two engines is the strongest single fact here, and
+it is unexplained. Three of the five are second-replica-receives-nothing in shape, which resembles
+the `demo` entry above; nothing establishes that they share a cause with it or with each other.
+
+The first webkit run reloaded mid-flight: the project's `optimizeDeps.include` omitted
+`@tanstack/devtools`, so Vite optimized it after the run started and Vitest reported "Vite
+unexpectedly reloaded a test. This may cause tests to fail, lead to flaky behaviour or duplicated
+test runs." The entry has since been added, and the three failures above survived it unchanged.
 
 <!-- convex-ai-start -->
 
