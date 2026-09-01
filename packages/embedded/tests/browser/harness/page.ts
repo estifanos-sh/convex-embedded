@@ -281,10 +281,13 @@ export async function installMetalDevicePage(
         stopWatch?.();
         stopWatch = undefined;
         if (!client || watchTarget.kind === "none") return;
+        // A watch's args are the pull scope the deployment re-runs, and `documents` declares two
+        // CRDT fields, so an unscoped window over a shared deployment crosses the component's
+        // 128-field materialization bound at 65 rows. `prefix` holds the scope inside the run.
         const watch =
           watchTarget.kind === "document"
             ? client.watchQuery("documents:read", { id: watchTarget.id })
-            : client.watchQuery("documents:read", { limit: queryLimit });
+            : client.watchQuery("documents:read", { limit: queryLimit, prefix: runId });
         stopWatch = watch.onUpdate(
           () => {
             try {
@@ -433,6 +436,7 @@ export async function installMetalDevicePage(
         }
         const result = (await currentClient().query("documents:read", {
           limit: queryLimit,
+          prefix: runId,
         })) as MetalDocument[];
         return result.filter((row) => row.title.startsWith(`${runId}:`));
       };
@@ -551,8 +555,19 @@ export async function installMetalDevicePage(
         writeBody: async (id, body) => {
           await currentClient().mutation("documents:write", { id, splices: [body] });
         },
+        // `title` is create-only once the row exists: an existing title moves only through
+        // splices against the CRDT string, so a draft is a full replace of the current value.
         writeDraft: async (id, title) => {
-          await currentClient().mutation("documents:write", { id, title });
+          const [current] = (await currentClient().query("documents:read", {
+            id,
+          })) as MetalDocument[];
+          if (!current) {
+            throw new Error(`Metal device ${device} cannot draft unknown document ${id}.`);
+          }
+          await currentClient().mutation("documents:write", {
+            id,
+            splices: [{ delete: current.title.length, index: 0, insert: title }],
+          });
         },
         close,
         create: async (title) => {

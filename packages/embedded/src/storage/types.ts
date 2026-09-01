@@ -900,6 +900,8 @@ export interface UploadSurface {
 export interface ScheduleSurface {
   write(job: ScheduledJob): Promise<void>;
   read(): Promise<ScheduledJob[]>;
+  /** The next instant a job is actionable, or `undefined` when none is. */
+  wake: { read(): Promise<number | undefined> };
   lease: { write(nowMs: number): Promise<ScheduledJob | undefined> };
   complete(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;
   fail(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;

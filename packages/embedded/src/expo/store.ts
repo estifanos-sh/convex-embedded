@@ -147,6 +147,7 @@ export class ExpoStoreBinding implements StoreBinding {
     this.invoke("uploadDelete", [localStorageId]);
   scheduleWrite: StoreBinding["scheduleWrite"] = (job) => this.invoke("scheduleWrite", [job]);
   scheduleRead: StoreBinding["scheduleRead"] = () => this.invoke("scheduleRead", []);
+  scheduleWakeRead: StoreBinding["scheduleWakeRead"] = () => this.invoke("scheduleWakeRead", []);
   scheduleLeaseWrite: StoreBinding["scheduleLeaseWrite"] = (nowMs) =>
     this.invoke("scheduleLeaseWrite", [nowMs]);
   scheduleComplete: StoreBinding["scheduleComplete"] = (jobId, nowMs) =>

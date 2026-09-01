@@ -2238,7 +2238,46 @@ static READ_SCHEDULE: LazyLock<String> = LazyLock::new(|| {
     query
         .from(alias(SCHEDULES))
         .cond_where(all([eq(IDENTITY_KEY), eq(JOB_ID)]));
-    query.build(SqliteQueryBuilder).0
+    pin_pk_autoindex(&query.build(SqliteQueryBuilder).0, SCHEDULES)
+});
+
+/// Seeks the state partition the scheduler pump actually asks about, so its wake-time query costs
+/// what the actionable set costs rather than what the table has ever held. Terminal rows accumulate
+/// for the life of the store — nothing removes them, by design (see `schedule_wake_read`) — and
+/// without this index every `state` predicate degrades into an `identity_key`-partition walk.
+///
+/// Deliberately absent from [`generation_layout_manifest`], for the same reason
+/// [`CREATION_TIME_FLOOR_PREFIX`] is absent from [`kernel_layout_manifest`]: that manifest is hashed
+/// into `generation_layout_hash`, so listing this index would demand an epoch advance and reject
+/// every store written before this build. It is created idempotently on open and after each
+/// generation's manifest instead. Correctness never depends on it — every statement it accelerates
+/// returns the same rows without it — so a store that somehow misses it degrades in speed alone.
+static CREATE_SCHEDULES_STATE_INDEX: LazyLock<String> = LazyLock::new(|| {
+    Index::create()
+        .if_not_exists()
+        .name("ix__embedded_schedules__by_state_due")
+        .table(alias(SCHEDULES))
+        .col(alias(IDENTITY_KEY))
+        .col(alias(STATE))
+        .col(alias(DUE_TIME))
+        .col(alias(LEASE_UNTIL))
+        .to_string(SqliteQueryBuilder)
+});
+
+/// Earliest `due_time_ms` among this identity's rows in one state. The pump asks this instead of
+/// reading every row, so `CREATE_SCHEDULES_STATE_INDEX` can answer it from the state partition.
+static SCHEDULE_NEXT_STATE_DUE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT MIN(\"{DUE_TIME}\") FROM \"{SCHEDULES}\" WHERE \"{IDENTITY_KEY}\" = ? AND \"{STATE}\" = ?"
+    )
+});
+
+/// Earliest `lease_until_ms` among this identity's rows in one state, the companion to
+/// [`SCHEDULE_NEXT_STATE_DUE`] for leases that must be reclaimed once they expire.
+static SCHEDULE_NEXT_STATE_LEASE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT MIN(\"{LEASE_UNTIL}\") FROM \"{SCHEDULES}\" WHERE \"{IDENTITY_KEY}\" = ? AND \"{STATE}\" = ?"
+    )
 });
 static WRITE_SCHEDULE_STATE: LazyLock<String> = LazyLock::new(|| {
     let mut query = Query::update();
@@ -2922,6 +2961,18 @@ pub(crate) fn write_schedule_state() -> &'static str {
 
 pub(crate) fn write_schedule_lease() -> &'static str {
     &SCHEDULE_LEASE_WRITE
+}
+
+pub(crate) fn create_schedules_state_index() -> &'static str {
+    &CREATE_SCHEDULES_STATE_INDEX
+}
+
+pub(crate) fn schedule_next_state_due() -> &'static str {
+    &SCHEDULE_NEXT_STATE_DUE
+}
+
+pub(crate) fn schedule_next_state_lease() -> &'static str {
+    &SCHEDULE_NEXT_STATE_LEASE
 }
 
 pub(crate) fn clear_schedules() -> &'static str {

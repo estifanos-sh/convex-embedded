@@ -698,43 +698,120 @@ hand on 2026-09-01, the `webkit` lane raised
 `browserType.launchPersistentContext: Executable doesn't exist` out of the provider and reported
 `Tests no tests`, which is a lane reporting nothing rather than a lane reporting red.
 
-Both lanes now run to completion. `browser` (chromium) executes 37 of the 43 tests it holds, six
-being the bench tests it never opts into and the two store-instance recovery tests `runtime.ts`
-skips with its reason beside them; 33 pass and four fail. `webkit` executes all five it holds; two
-pass and three fail. Identical results came from running each file alone and from the whole project
-in one run, so file parallelism is not what any of these turn on. Two of the seven are pinned
-below, so the lanes now report 3 failed and 2 failed respectively.
+Both lanes now run to completion, and the seven failures the first full run reported are now three.
+Four causes were established and fixed; two failures went away with them, and three failures remain,
+two of those with a cause established here and one without. Nothing below is pinned.
 
-Two of the seven failures have an established cause and are pinned `test.fails`: `runtime.ts`'s
-"pushes the first CRDT edit of a document created by the hosted app" and `webkit.ts`'s "initial
-pull delivers pre-existing documents from the remote". Both raise, at the hosted seed and before
-reaching what they measure, `EMBEDDED_UNSUPPORTED` — "a hosted insert cannot create the
-collaborative field documents.body" — which is the same drift `law:remote-quarantine` records as
-the root of 25 of the `remote` lane's 36 failures. Each needs its document created through a
-replicated mutation from an Embedded client, not a hosted one.
+**Two of the seven were the hosted seed, and are fixed.** `runtime.ts`'s "pushes the first CRDT edit
+of a document created by the hosted app" and `webkit.ts`'s "initial pull delivers pre-existing
+documents from the remote" both seeded through a hosted `documents:write`, which raises
+`EMBEDDED_UNSUPPORTED` — "a hosted insert cannot create the collaborative field documents.body" —
+the drift `law:remote-quarantine` records as the root of 25 of the `remote` lane's 36 failures. Both
+now seed through a replicated mutation from a separate Embedded client that pushes the row and
+closes before the client under test opens, and both `test.fails` pins are removed. The `runtime.ts`
+one is renamed to "pushes the first CRDT edit of a document created by another client", because a
+hosted app can no longer create such a document at all. Both pass unpinned in the lane run below.
+`embeddedRemoteDocumentCreate` and `createRootDocument` are removed with it — a harness command
+whose only possible outcome is `EMBEDDED_UNSUPPORTED` is not a seam worth keeping.
 
-**The remaining five have no established cause and are deliberately not pinned.** They are recorded
-here as observations only; do not read a diagnosis into the grouping.
+**`documents:read` cannot serve more than 64 rows, and the protocol harness asked for 100.**
+`MAX_MATERIALIZE_FIELDS` in `packages/embedded/src/component/protocol.ts` is 128, and
+`QueryCapture.projectRows` (`src/server/query.ts`) hydrates every CRDT field the table declares for
+every row the handler read, in one `materialize` call per `take`. `documents` declares two — `title`
+and `body` — so the ceiling is 64 rows. Probed directly against the workspace deployment on
+2026-09-01: `limit: 64` succeeds, `limit: 65` throws `CRDT materialization exceeds its field bound`,
+and the deployment's own failure log names the chain `documents:read` → `QueryCapture.hydrate` →
+`protocol.materialize`. A watch's arguments are the pull scope the deployment re-runs under the
+`live` transport, so `installMetalDevicePage`'s `documents:read { limit: 100 }` made every pull for
+those pages throw server-side, and the page received nothing. This was invisible for as long as the
+shared `documents` table held fewer than 65 rows, and every failing run adds to it. The harness now
+scopes its list watch and its `rows()` read to `prefix: runId` — a scope it already filtered to
+client-side, so nothing observable changes — which bounds the pull by the run rather than by the
+deployment.
 
-- `browser`, `protocol.ts`, "reconnects an offline mutation, pulls authority, and retains the
-  conflict revision": `page.evaluate: Error: embedded store instance wedged on remote-start lane`,
-  raised from `StoreRecovery.onSuspect` by way of the watchdog.
-- `browser`, `protocol.ts`, "hidden and terminated owners release storage to convergent followers":
-  `Timed out waiting for follower to receive the incumbent leader incarnation.`
-- `browser`, `runtime.ts`, "converges alternating CRDT edits across independent browser stores and
-  reopen": `embedded store instance wedged on pull lane`, again from `StoreRecovery.onSuspect`.
-- `webkit`, `protocol.ts`, "reconnects an offline mutation…": the same test as the first entry
-  above fails differently here. It times out waiting for an independent browser to pull the created
-  document, and the observer page's diagnostic shows `rows: []`, `idMappings: []`,
-  `projections: []`, `dirtyHeads: []`, `errors: []` and a tail of successful `documents:read`
-  operations. The document the first page created is an Embedded write, not a hosted insert, so
-  whatever the observer is missing it is not the refusal the two pinned tests hit.
-- `webkit`, `protocol.ts`, "hidden and terminated owners release storage to convergent followers":
-  `ConvexEmbeddedClient worker request "route" timed out after 30000ms`.
+Two things about that are worth carrying beyond the harness. `documents:read` caps `limit` at
+`MAX_DOCUMENTS = 1_024`, which is unreachable: the real ceiling is `MAX_MATERIALIZE_FIELDS` divided
+by the table's declared CRDT field count, and nothing states it where an application would read it.
+And the refusal was silent to the page — the observer's diagnostic showed empty `rows`, `idMappings`
+and `projections` with `errors: []` and no `status: "error"` remote event, so a pull scope the
+deployment refuses is indistinguishable from a deployment with nothing to send. The observer
+diagnostic now also carries `connection` and `remoteTickTotals` so the next reader can tell those
+apart.
 
-That one test produces two different failures on two engines is the strongest single fact here, and
-it is unexplained. Three of the five are second-replica-receives-nothing in shape, which resembles
-the `demo` entry above; nothing establishes that they share a cause with it or with each other.
+**`writeDraft` sent an argument the deployment refuses.** It called
+`documents:write { id, title }`, and `title` is create-only once a row exists — the same drift
+`law:metal-quarantine` already records for the metal lane. It now reads the current row and sends a
+full-replace splice. Both protocol tests reached this only after the scope fix; each fix moved the
+failure one stage later, which is what establishes that both were real and neither was the whole
+story.
+
+**The lane tallies, taken 2026-09-01 after all of the above.** `browser` runs 34 passed, 3 failed,
+6 skipped of the 43 it holds; `webkit` runs 3 passed, 2 failed of the 5 it holds. Both pinned tests
+now pass unpinned, and the follower-incarnation timeout is gone.
+
+Two cautions about measuring this. A concurrent edit to `packages/embedded/src/storage/binding.ts`
+briefly initialised `readonly schedule` with a spread that dereferenced `this.inner` before the
+field was assigned; `vp pack` baked
+`TypeError: Cannot read properties of undefined (reading 'scheduleNextDue')` into `dist/browser.mjs`
+and 35 of the browser lane's 37 tests failed on client open. A lane tally taken while any `src/`
+edit is in flight measures that edit, not the lane. And the deployment moves under the lane:
+`runtime.ts`'s "propagates a hosted delete across independent browser stores" failed at
+`expected undefined to match object { title: 'delete-me' }` in one mid-session run and passed in the
+lane run either side of it, on unchanged code. Treat a single red run of a replication test here as
+unreplicated until it is seen twice.
+
+**Three failures remain. Two have an established cause and one does not.**
+
+_Established — the deployment refuses every hosted authorship of a CRDT field, not just inserts._
+`protocol.ts`'s "reconnects an offline mutation…" fails on both engines at the conflict setup, where
+the harness makes the deployment's authoritative edit through a `ConvexHttpClient`. Sending
+`{ id, title }` is refused for being create-only; sending the splice instead is refused with
+`EMBEDDED_UNSUPPORTED` — "A direct hosted call to a mutation that executes a CRDT intent method
+fails unless it carries an Embedded-generated effect." The harness now sends the splice, so the
+failure names the real boundary rather than the shallow one. There is no hosted route to this test's
+premise: the conflicting authoritative edit has to come from a second Embedded client, exactly as
+the two seeds now do. The observer page is already an independent, online Embedded browser at that
+point in the flow and is the obvious writer — but see the next paragraph before assuming it is
+independent on both engines.
+
+_Established — on WebKit the "independent browser" is the same browser._
+`browserCommands` builds its second page with
+`const context = command.context.browser() ? await browser.newContext() : command.context`, and
+Playwright's `BrowserContext.browser()` returns `null` for a persistent context. `vite/webkit.ts`
+configures `playwright({ persistentContext: "node_modules/.cache/webkit-userdata" })`, so on WebKit
+both the device page and its observer land in one context: one origin, one Web Locks namespace, one
+OPFS, and one network state — `context.setOffline(true)` takes the observer offline together with
+the device it is supposed to be observing independently. On Chromium each gets a fresh context. That
+is what "the same test fails two different ways on two engines" comes to, and it is a property of
+the harness rather than of the product.
+
+_Not established — `runtime.ts`'s "converges alternating CRDT edits across independent browser
+stores and reopen"._ This no longer fails at the first hurdle. It now creates the document, sees it
+on the second replica, applies the first client's `A` splice, sees `abcA` on the second, applies the
+second client's `B` splice — and then fails at `expected 'abcA' to be 'abcAB'`, waiting for the
+first client to converge on the edit the second one authored. So the direction that fails is
+peer-to-peer: the replica that authored `A` never takes in `B`. That is five stages deeper than the
+`embedded store instance wedged on pull lane` the first full run recorded for this test, and it is
+the only remaining failure that looks like a product defect in replication rather than harness rot.
+Do not pin it.
+
+_Not established — `webkit`'s "hidden and terminated owners release storage to convergent
+followers"._ On Chromium it now fails at "Timed out waiting for promoted follower mutation to reach
+Convex": the owner has been hidden, the follower has been promoted, and its title splice never
+reaches the deployment. On WebKit the same test fails at
+`ConvexEmbeddedClient worker request "route" timed out after 30000ms`. The shared-context fact above
+is a candidate for the WebKit half — three pages sharing one Web Locks namespace is a different
+handoff than three pages in one dedicated context — but nothing establishes it, and nothing explains
+the Chromium half. Do not pin it.
+
+`embedded store instance wedged on … lane`, which the first full run recorded twice and which no
+longer appears, is a disposition rather than a cause. `StoreRecovery.onSuspect`
+(`src/browser/recovery.ts`) reaches it two ways: a `push`/`pull`/`remote-start` lane whose transport
+has also been silent for the idle window gets one retry first, but a lane whose transport is _live_
+is declared a wedged store instance on the first suspect. `arm()` takes no generation while
+`progress()` and `transportActive()` both do, so a lane armed under one transport generation is
+judged against a later generation's liveness — the shape a remote-start wedge arriving twenty
+seconds after an offline window would have. That is a reading of the code, not a measurement.
 
 The first webkit run reloaded mid-flight: the project's `optimizeDeps.include` omitted
 `@tanstack/devtools`, so Vite optimized it after the run started and Vitest reported "Vite

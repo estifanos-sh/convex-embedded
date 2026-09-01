@@ -55,8 +55,3 @@ export const listRootDocuments = makeFunctionReference<
   { limit?: number; prefix?: string },
   Array<{ slug: string; title: string }>
 >("documents:read");
-export const createRootDocument = makeFunctionReference<
-  "mutation",
-  { slug: string; title: string },
-  { _id: string }
->("documents:write");

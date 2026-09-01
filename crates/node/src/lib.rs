@@ -1631,6 +1631,11 @@ impl Store {
     }
 
     #[napi]
+    pub async fn schedule_wake_read(&self) -> napi::Result<Option<i64>> {
+        self.run(storage::EmbeddedStore::schedule_wake_read).await
+    }
+
+    #[napi]
     pub async fn schedule_lease_write(&self, now_ms: i64) -> napi::Result<Option<JsScheduledJob>> {
         self.run(move |store| {
             store
@@ -2440,6 +2445,11 @@ impl Store {
                 .schedule_read()
                 .map(|rows| rows.into_iter().map(js_scheduled_job).collect())
         })
+    }
+
+    #[napi]
+    pub fn schedule_wake_read(&self) -> napi::Result<Option<i64>> {
+        self.run(storage::EmbeddedStore::schedule_wake_read)
     }
 
     #[napi]

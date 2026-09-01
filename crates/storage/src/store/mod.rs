@@ -660,6 +660,10 @@ impl EmbeddedStore {
             ));
         }
         self.validate_physical_schema_unlocked(schema)?;
+        // Backfills the scheduler state index into stores created before it existed. It is absent
+        // from the hashed generation manifest on purpose, so no contract check can install it.
+        self.driver
+            .execute(sql::create_schedules_state_index(), Vec::new())?;
         self.activate_schema_unlocked(schema)
     }
 
@@ -4439,6 +4443,8 @@ impl EmbeddedStore {
         for statement in sql::generation_layout_manifest() {
             self.driver.execute(statement, Vec::new())?;
         }
+        self.driver
+            .execute(sql::create_schedules_state_index(), Vec::new())?;
         Ok(())
     }
 
@@ -13037,6 +13043,54 @@ impl EmbeddedStore {
         Ok(out)
     }
 
+    /// The next instant the scheduler pump has anything to do: the earliest `due_time` still
+    /// pending, or the earliest expiring lease of a running job, whichever comes first. `None`
+    /// means no job is actionable and the pump can park.
+    ///
+    /// This exists so the pump stops reading the whole table to learn one timestamp. Terminal rows
+    /// are never removed — they are durable status the devtools scheduler view and the remote
+    /// completion path both read — so the table only grows, and a full read made every pump cycle
+    /// cost the store's whole scheduling history while holding the global operation lock.
+    /// Both statements seek `ix__embedded_schedules__by_state_due`, so the cost tracks the
+    /// actionable set rather than the lifetime job count.
+    ///
+    /// A running lease answers one millisecond after it expires, matching `schedule_lease_read`,
+    /// which reclaims a lease only once `lease_until_ms` is strictly behind the clock.
+    pub fn schedule_wake_read(&self) -> Result<Option<i64>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        let pending = self.schedule_next_bound_unlocked(
+            sql::schedule_next_state_due(),
+            ScheduledState::PENDING,
+        )?;
+        let running = self
+            .schedule_next_bound_unlocked(
+                sql::schedule_next_state_lease(),
+                ScheduledState::RUNNING,
+            )?
+            .map(|lease| lease.saturating_add(1));
+        Ok(match (pending, running) {
+            (Some(pending), Some(running)) => Some(pending.min(running)),
+            (pending, running) => pending.or(running),
+        })
+    }
+
+    fn schedule_next_bound_unlocked(
+        &self,
+        statement: &str,
+        state: &str,
+    ) -> Result<Option<i64>, StorageError> {
+        self.driver
+            .run_row(
+                statement,
+                vec![
+                    text_value(self.identity_key.clone()),
+                    text_value(state.to_owned()),
+                ],
+                |row| optional_int_at(row, 0),
+            )
+            .map(Option::flatten)
+    }
+
     pub fn schedule_read(&self) -> Result<Vec<ScheduledJob>, StorageError> {
         let mut out = Vec::new();
         let _guard = lock(&self.operation_lock);
@@ -14790,7 +14844,8 @@ use helpers::{
     combine_rollback, commit_seq_key, create_peer_id, doc_write_row, hex, int_at,
     is_built_in_index, is_data_only_id, is_fresh_id, is_local_document_id_for_table,
     is_valid_ident, key_positions, lock, lock_key, materialized_row, max_commit_seq_params,
-    optional_text_at, order_col_value_at, path_lock, peer_id_from_bytes, physical_index_columns,
+    optional_int_at, optional_text_at, order_col_value_at, path_lock, peer_id_from_bytes,
+    physical_index_columns,
     projection_logical_clock, real_at, record_order, remote_doc_encode, remote_doc_id_encode,
     require_terminal_mutation_call, rev_lifecycle_at, row_changes, row_to_dirty_head,
     row_to_file_metadata, row_to_id_mapping, row_to_mutation_record, row_to_pending_upload,

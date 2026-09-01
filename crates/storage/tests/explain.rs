@@ -20,7 +20,8 @@ use std::sync::Arc;
 use storage::testkit;
 use storage::{
     Bound, ColValue, ColumnDef, CommitOptions, CountSpec, DocWrite, EmbeddedStore, IndexDef,
-    StoreSchema, TableDef, TablePlacement, WriteBatch,
+    ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreSchema, TableDef, TablePlacement,
+    WriteBatch,
 };
 use turso_core::{
     Connection, Database, DatabaseOpts, OpenFlags, PlatformIO, StepResult, Value, IO,
@@ -393,4 +394,161 @@ fn open_watermark_reads_keep_their_planned_shape() {
             "max_commit_seq fell back to a table scan on {table}: {seq_plan}"
         );
     }
+}
+
+/// Seeds `terminal` finished jobs plus one pending and one running job, the shape a long-lived
+/// store reaches: the actionable set stays tiny while finished rows accumulate without bound.
+fn seeded_schedules(path: &std::path::Path, terminal: usize) -> EmbeddedStore {
+    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let mut schedules: Vec<ScheduledJob> = (0..terminal)
+        .map(|i| ScheduledJob {
+            job_id: format!("done:{i:08}"),
+            kind: ScheduledFunctionKind::Mutation,
+            name: "tasks:run".into(),
+            args: "{}".into(),
+            due_time: 1_000_000 + i as i64,
+            state: if i % 2 == 0 {
+                ScheduledState::Complete
+            } else {
+                ScheduledState::Failed
+            },
+            created_time: 80,
+            updated_time: 80,
+        })
+        .collect();
+    schedules.push(ScheduledJob {
+        job_id: "zpending".into(),
+        kind: ScheduledFunctionKind::Mutation,
+        name: "tasks:run".into(),
+        args: "{}".into(),
+        due_time: 9_000_000,
+        state: ScheduledState::Pending,
+        created_time: 80,
+        updated_time: 80,
+    });
+    schedules.push(ScheduledJob {
+        job_id: "zrunning".into(),
+        kind: ScheduledFunctionKind::Mutation,
+        name: "tasks:run".into(),
+        args: "{}".into(),
+        due_time: 8_000_000,
+        state: ScheduledState::Running {
+            lease_until: 8_500_000,
+        },
+        created_time: 80,
+        updated_time: 80,
+    });
+    for chunk in schedules.chunks(2_000) {
+        store
+            .commit(
+                WriteBatch {
+                    schedules: chunk.to_vec(),
+                    ..WriteBatch::default()
+                },
+                &CommitOptions::default(),
+            )
+            .unwrap();
+    }
+    store
+}
+
+#[test]
+fn scheduler_wake_queries_seek_the_state_partition() {
+    let path = db_path("schedule_wake");
+    let store = seeded_schedules(&path, 5_000);
+    assert_eq!(store.schedule_wake_read().unwrap(), Some(8_500_001));
+
+    let (io, _db, conn) = raw_conn(&path);
+    println!("\nindexes on g1__embedded_schedules:");
+    let mut state_index = String::new();
+    for r in rows(
+        &io,
+        &conn,
+        "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'g1__embedded_schedules' AND type = 'index' ORDER BY name",
+    ) {
+        println!("  {}", r.join("  "));
+        if r[0].contains("by_state_due") {
+            state_index = r[1].clone();
+        }
+    }
+
+    // A plan naming the index proves only that the equality prefix is seekable. What makes the
+    // minimum a seek rather than a walk of the state partition is where the aggregated column
+    // sits: `due_time_ms` and `lease_until_ms` have to follow `(identity_key, state)` immediately,
+    // so the first row of the seek range already carries the answer. Reorder them behind another
+    // column and both wake queries silently become partition walks with an unchanged plan.
+    assert!(
+        state_index.contains(r#"("identity_key", "state", "due_time_ms", "lease_until_ms")"#),
+        "the scheduler state index no longer orders the aggregated columns behind the equality prefix: {state_index}"
+    );
+
+    for (label, sql) in [
+        (
+            "SCHEDULE_NEXT_STATE_DUE",
+            testkit::schedule_next_state_due_sql(),
+        ),
+        (
+            "SCHEDULE_NEXT_STATE_LEASE",
+            testkit::schedule_next_state_lease_sql(),
+        ),
+    ] {
+        let statement = testkit::generation_sql(sql);
+        let wake = plan(&io, &conn, &statement);
+        println!("\n{label}:\n  {statement}\n  -> {wake}");
+        let lower = wake.to_lowercase();
+        assert!(
+            lower.contains("ix__embedded_schedules__by_state_due"),
+            "{label} stopped using the scheduler state index: {wake}"
+        );
+        assert!(
+            lower.contains("identity_key=?") && lower.contains("state=?"),
+            "{label} no longer seeks (identity_key, state); it walks the partition again: {wake}"
+        );
+        assert!(
+            !lower.contains("scan g1__embedded_schedules"),
+            "{label} fell back to a table scan: {wake}"
+        );
+    }
+
+    // The state index leads with identity_key, the same column the composite PK leads with, which
+    // is the shape this file's header records turso mis-costing. The point read pins the PK
+    // auto-index so it keeps seeking both key columns.
+    let point = testkit::generation_sql(testkit::read_schedule_sql());
+    let point_plan = plan(&io, &conn, &point);
+    println!("\nREAD_SCHEDULE:\n  {point}\n  -> {point_plan}");
+    let point_lower = point_plan.to_lowercase();
+    assert!(
+        point_lower.contains("identity_key=?") && point_lower.contains("job_id=?"),
+        "the schedule point read no longer seeks (identity_key, job_id): {point_plan}"
+    );
+    assert!(
+        !point_lower.contains("ix__embedded_schedules__by_state_due"),
+        "the schedule point read was captured by the state index: {point_plan}"
+    );
+}
+
+#[test]
+fn the_devtools_schedule_read_still_returns_every_row() {
+    // The full read is deliberately unchanged: terminal rows are durable status the devtools
+    // scheduler view renders, so this walk is the cost of showing them, not a defect to index away.
+    let path = db_path("schedule_read_all");
+    let store = seeded_schedules(&path, 1_000);
+    let jobs = store.schedule_read().unwrap();
+    assert_eq!(jobs.len(), 1_002);
+    assert_eq!(
+        jobs.iter()
+            .filter(|job| matches!(job.state, ScheduledState::Complete | ScheduledState::Failed))
+            .count(),
+        1_000
+    );
+
+    let (io, _db, conn) = raw_conn(&path);
+    let sql = testkit::generation_sql(testkit::read_schedules_sql());
+    let read_plan = plan(&io, &conn, &sql);
+    println!("\nREAD_SCHEDULES:\n  {sql}\n  -> {read_plan}");
+    assert!(
+        read_plan.to_lowercase().contains("identity_key=?"),
+        "the devtools schedule read stopped seeking the identity partition: {read_plan}"
+    );
 }

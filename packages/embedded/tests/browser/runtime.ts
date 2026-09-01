@@ -927,20 +927,28 @@ describe("browser runtime", () => {
     }
   }, 45_000);
 
-  // `test.fails` because the premise this test seeds from is one the server now refuses: its
-  // hosted `documents:write` raises `EMBEDDED_UNSUPPORTED`, "a hosted insert cannot create the
-  // collaborative field documents.body", the same drift `law:remote-quarantine` records for the
-  // remote lane. The document has to be created through a replicated mutation called from an
-  // Embedded client before this can assert anything about the first edit of it.
-  test.fails("pushes the first CRDT edit of a document created by the hosted app", async () => {
+  // The seed is a replicated mutation from a separate Embedded client, not a hosted insert: only
+  // an Embedded client can author the initial causal state of `documents.body`, so a hosted
+  // `documents:write` raises `EMBEDDED_UNSUPPORTED` before this reaches the edit it measures.
+  test("pushes the first CRDT edit of a document created by another client", async () => {
     const remoteUrl = hostedRemoteUrl();
-    useIsolatedBrowserStorage("remote-first-edit");
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
       "browser package import",
     );
     const text = `browser-remote-first-edit-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-    await browserCommands().embeddedRemoteDocumentCreate(remoteUrl, text, "abc");
+    useIsolatedBrowserStorage("remote-first-edit-author");
+    const author = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
+    await author.mutation(createDocument, { slug: text, title: "abc", updatedAt: readTime() });
+    await waitForWithin(async () => {
+      await expect(
+        browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "abc"),
+      ).resolves.toBe(true);
+    }, 15_000);
+    await author.close();
+    clients.delete(author);
+
+    useIsolatedBrowserStorage("remote-first-edit");
     const convex = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
     const remoteEvents: Array<{ error?: string; status?: string; tick?: RemoteTick }> = [];
     subscribeDiagnostics(convex, (event) => {
@@ -955,7 +963,7 @@ describe("browser runtime", () => {
         expect(remote.some((row) => row.slug === text && row.title === "abc")).toBe(true);
       }, 15_000);
       const document = remote.find((row) => row.slug === text);
-      if (!document) throw new Error("Hosted document was not available to the browser replica.");
+      if (!document) throw new Error("Seeded document was not available to the browser replica.");
 
       await convex.mutation(spliceDocumentTitle, {
         id: document._id,
@@ -976,7 +984,7 @@ describe("browser runtime", () => {
     } finally {
       stop();
     }
-  }, 45_000);
+  }, 70_000);
 
   test("converges alternating CRDT edits across independent browser stores and reopen", async () => {
     const remoteUrl = hostedRemoteUrl();
@@ -1830,7 +1838,6 @@ function browserCommands(): {
   }>;
   embeddedMultiPage(channel: string): Promise<void>;
   embeddedMultiPageStress(channel: string): Promise<void>;
-  embeddedRemoteDocumentCreate(url: string, slug: string, title: string): Promise<{ _id: string }>;
   embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
   embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
   embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
@@ -1846,11 +1853,6 @@ function browserCommands(): {
     }>;
     embeddedMultiPage(channel: string): Promise<void>;
     embeddedMultiPageStress(channel: string): Promise<void>;
-    embeddedRemoteDocumentCreate(
-      url: string,
-      slug: string,
-      title: string,
-    ): Promise<{ _id: string }>;
     embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
     embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
     embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;

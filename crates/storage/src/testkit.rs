@@ -360,6 +360,25 @@ pub fn read_projection_sql() -> &'static str {
     crate::sql::read_projection()
 }
 
+/// Scheduler pump SQL, exposed so the `explain` regression test can assert the wake-time queries
+/// seek the state partition instead of walking the identity partition, and that the point read
+/// still seeks the composite primary key now that a secondary index shares its leading column.
+pub fn schedule_next_state_due_sql() -> &'static str {
+    crate::sql::schedule_next_state_due()
+}
+
+pub fn schedule_next_state_lease_sql() -> &'static str {
+    crate::sql::schedule_next_state_lease()
+}
+
+pub fn read_schedule_sql() -> &'static str {
+    crate::sql::read_schedule()
+}
+
+pub fn read_schedules_sql() -> &'static str {
+    crate::sql::read_schedules()
+}
+
 pub fn delete_projection_row_sql() -> &'static str {
     crate::sql::delete_projection_row()
 }

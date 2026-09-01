@@ -583,6 +583,9 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             let values = host.run(storage::EmbeddedStore::schedule_read)?;
             Response::value(&values.into_iter().map(schedule_out).collect::<Vec<_>>())
         }
+        "scheduleWakeRead" => {
+            Response::value(&host.run(storage::EmbeddedStore::schedule_wake_read)?)
+        }
         "scheduleLeaseWrite" => {
             let (now_ms,): (i64,) = wire::payload(request)?;
             let value = host.run(move |store| store.schedule_lease_write(now_ms))?;
