@@ -29,13 +29,40 @@ export interface RemoteLoopOptions {
   /**
    * Suppresses every schedule, wake and turn while it holds, and reports a failure taken under it
    * as `offline` rather than as a retryable error.
+   *
+   * @remarks
+   * Browser only. Its input is `navigator.onLine`, which node, bun and expo have no equivalent of.
+   * Their only other suspension is teardown, and teardown there is {@link RemoteLoopControl.stop},
+   * which ends the loop rather than holding it.
    */
   paused?: () => boolean;
-  /** Abandons a turn whose result belongs to a superseded remote incarnation. */
+  /**
+   * Abandons a turn whose result belongs to a superseded remote incarnation.
+   *
+   * @remarks
+   * Browser only. The worker retires a client by tearing its loop down and starting another, so two
+   * incarnations overlap and a turn has to say which one it belongs to. The native client owns one
+   * loop for the life of an open store and rotates a retired client in band — inside that loop's own
+   * failure handler, awaited before the next turn — so it has no second incarnation to be stale
+   * against.
+   */
   fresh?: () => boolean;
-  /** Reports a failure the loop must stop on instead of retrying. */
+  /**
+   * Reports a failure the loop must stop on instead of retrying.
+   *
+   * @remarks
+   * Every host supplies this. A deployment whose wire contract the client cannot speak refuses every
+   * turn identically, so retrying it forever spends the device and never reports.
+   */
   terminal?: (error: unknown) => boolean;
-  /** Brackets each turn for a host watchdog. */
+  /**
+   * Brackets each turn for a host watchdog.
+   *
+   * @remarks
+   * Browser only. The watchdog is `StoreRecovery`, whose unit of failure is the WASM store instance
+   * a hung promise can pin in the worker's linear memory. Node, bun and expo drive the same store
+   * through a native binding on real threads and have no such instance to arm a lane against.
+   */
   lifecycle?: { active: () => void; settled: () => void };
 }
 

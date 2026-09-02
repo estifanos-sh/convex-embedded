@@ -234,6 +234,9 @@ pub struct RemoteTick {
     pub pull_attempted: usize,
     pub push_accepted: usize,
     pub push_attempted: usize,
+    /// Server messages the transport delivered this tick. It counts transport frames only: rows a
+    /// page write applied are reported by `rows_applied`, `pull_changes_applied` and
+    /// `pull_snapshots`, never here.
     pub received: usize,
     pub reconnected: bool,
     /// Durable replays the server applied and the local store settled this tick. It counts the

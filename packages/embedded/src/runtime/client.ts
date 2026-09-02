@@ -42,6 +42,7 @@ import type {
   LocalQuery,
 } from "../local/types";
 import { isLocalFunction, localGraphHash, localReferenceName } from "../local/internal";
+import { isRemoteDeploymentMismatch } from "./retirement";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
 import { toEmbeddedMutationSettlement, type EmbeddedMutationSettlement } from "./settlement";
 export type {
@@ -598,9 +599,7 @@ export class EmbeddedClient {
   ): Promise<DocHandle<Projection, Doc>> {
     this.ensureOpen();
     return openDocument(this, options, async (table, rowId, field) => {
-      this.ensureOpen();
-      const { runner } = await this.state;
-      this.ensureOpen();
+      const runner = await this.openRunner();
       if (runner.loro === undefined) {
         throw new Error("This embedded runtime does not expose structural Loro snapshots.");
       }
@@ -754,9 +753,7 @@ export class EmbeddedClient {
     query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     const reference = toReference(query, runner.localConfigured);
     const normalized = toArgs(args[0]);
     // A one-shot `query()` returns to its caller only — it never feeds the reactive cache. The
@@ -830,9 +827,7 @@ export class EmbeddedClient {
     args: Record<string, Value> | undefined,
     onAuthored?: (this: void, mutationId: string) => void,
   ): Promise<unknown> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     const reference = toReference(mutation, runner.localConfigured);
     const normalized = toArgs(args);
     let runnerTiming: RunMutationTiming | undefined;
@@ -913,9 +908,7 @@ export class EmbeddedClient {
     action: Action,
     ...args: OptionalRestArgs<Action>
   ): Promise<FunctionReturnType<Action>> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     const normalized = toArgs(args[0]);
     return (await this.recordOperation("action", getFunctionName(action), normalized, async () => {
       const route = await this.resolveRoute(runner, action, normalized, "action");
@@ -935,9 +928,7 @@ export class EmbeddedClient {
    * @internal
    */
   protected async handleUploadUrl(url: string, blob: Blob): Promise<{ storageId: string }> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     const observed = this.devtools.hasListeners();
     // Upload diagnostics are optional. In the normal application path, do not allocate an upload
     // history row or take timing samples merely to discard them.
@@ -1074,9 +1065,7 @@ export class EmbeddedClient {
   }
 
   private async runDevtoolsRequest(request: RunnerDevtoolsRequest): Promise<unknown> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     return runner.devtools(request);
   }
 
@@ -1088,9 +1077,8 @@ export class EmbeddedClient {
 
   /** @internal */
   protected async __pullRemoteOnce(): Promise<RemoteTick | undefined> {
-    this.ensureOpen();
-    const { remote, runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
+    const { remote } = await this.state;
     if (!remote?.pull) return undefined;
     const tick = await remote.pull(true);
     this.processRemoteTick(tick, runner);
@@ -1239,6 +1227,7 @@ export class EmbeddedClient {
               await startRemote();
             },
             (settlements) => this.publishMutationSettlements(settlements),
+            { terminal: isRemoteDeploymentMismatch },
           ).stop;
         };
         const attemptRemoteStart = async (): Promise<void> => {
@@ -1257,6 +1246,7 @@ export class EmbeddedClient {
             });
             await remote.close().catch(() => undefined);
             if (this.closed || remoteRetryTimer !== undefined) return;
+            if (isRemoteDeploymentMismatch(error)) return;
             remoteStartAttempt += 1;
             const delay = Math.min(
               REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
@@ -1354,10 +1344,7 @@ export class EmbeddedClient {
         return;
       }
       if (route.execution === "hosted") {
-        const hosted = this.hosted;
-        if (!hosted) throw new EmbeddedOfflineError();
-        const client = this.hostedClient ?? this.createHostedClient(hosted);
-        state.stop = client.onUpdate(
+        state.stop = this.requireHostedClient().onUpdate(
           reference,
           route.args as FunctionArgs<FunctionReference<"query">>,
           (value) => {
@@ -1684,6 +1671,14 @@ export class EmbeddedClient {
       : { status: "online", sync: "pending" };
   }
 
+  /** The opened runtime, re-checking for a `close()` that landed while the state settled. */
+  private async openRunner(): Promise<Runner> {
+    this.ensureOpen();
+    const { runner } = await this.state;
+    this.ensureOpen();
+    return runner;
+  }
+
   private ensureOpen(): void {
     this.ensureNotClosed();
     if (!this.opened) throw new EmbeddedNotOpenError();
@@ -1760,9 +1755,7 @@ export class EmbeddedClient {
     ref: FunctionReference<"query" | "mutation" | "action">,
     args: Record<string, unknown>,
   ): Promise<unknown> {
-    const hosted = this.hosted;
-    if (!hosted) throw new EmbeddedOfflineError();
-    const client = this.hostedClient ?? this.createHostedClient(hosted);
+    const client = this.requireHostedClient();
     try {
       const operation =
         kind === "query"
@@ -1770,7 +1763,7 @@ export class EmbeddedClient {
           : kind === "mutation"
             ? client.mutation(ref as never, args as never)
             : client.action(ref as never, args as never);
-      return await hostedOperation(operation, hosted.operationTimeoutMs);
+      return await hostedOperation(operation, this.hosted?.operationTimeoutMs);
     } catch (error) {
       if (kind === "query" || !(error instanceof HostedTransportError)) throw error;
       throw new EmbeddedHostedWriteIndeterminateError(
@@ -1780,8 +1773,15 @@ export class EmbeddedClient {
     }
   }
 
-  private createHostedClient(options: ConvexEmbeddedRemoteOptions): ConvexClient {
-    const client = new ConvexClient(options.url, { logger: false });
+  private requireHostedClient(): ConvexClient {
+    if (this.hostedClient) return this.hostedClient;
+    const hosted = this.hosted;
+    if (!hosted) throw new EmbeddedOfflineError();
+    // A `ConvexClient` in a page installs a `beforeunload` prompt it never removes, not even on
+    // `close()`, so one hosted-routed operation would make the host page ask about unsaved changes
+    // for the rest of its life. What it would guard is already lost on unload and already reported:
+    // a hosted write is passthrough, and its transport failure reaches the caller as indeterminate.
+    const client = new ConvexClient(hosted.url, { logger: false, unsavedChangesWarning: false });
     if (this.auth.fetchToken) client.setAuth(this.auth.fetchToken);
     this.hostedClient = client;
     return client;

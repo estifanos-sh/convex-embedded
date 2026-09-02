@@ -417,7 +417,6 @@ struct PullSubscription {
 }
 
 struct PendingRemoteWrite {
-    crdt_changes: usize,
     pull_changes: usize,
     result: Option<FunctionResult>,
     subscription: String,
@@ -1658,7 +1657,6 @@ where
             self.remote_write_pending.remove(&key);
             self.remote_write_order.retain(|queued| queued != &key);
             self.stage_remote_write(PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: None,
                 subscription: key,
@@ -3136,7 +3134,6 @@ where
             .transpose()?;
         let pull_changes = projections.len();
         Ok(PendingRemoteWrite {
-            crdt_changes: crdt_changes.len(),
             pull_changes,
             result: Some(result),
             subscription: subscription.to_owned(),
@@ -3333,7 +3330,6 @@ where
         tick.pull_snapshots += 1;
         let crdt_rows = apply.crdt.clone();
         tick.pull_changes_applied += active.pending.pull_changes;
-        tick.received += active.pending.crdt_changes;
         tick.rows_applied += apply.projection.committed.len();
         tick.retained_revisions.extend(apply.projection.reroots);
         for commit in &apply.projection.committed {
@@ -4437,7 +4433,7 @@ mod tests {
 
     use super::{
         ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind,
-        PendingRemoteWrite, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
+        PendingRemoteWrite, PreparedCrdt, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
         RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission, function_result_error,
         parse_identity_response, push_function_error_cause, rejected_target_should_retain,
         rejected_write_targets,
@@ -6341,7 +6337,6 @@ mod tests {
         driver.remote_write_active = Some(ActiveRemoteWrite {
             future: Box::pin(future::pending()),
             pending: PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::String("active".to_owned()))),
                 subscription: "watch".to_owned(),
@@ -6350,7 +6345,6 @@ mod tests {
         });
         for value in ["older", "newest"] {
             driver.stage_remote_write(PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::String(value.to_owned()))),
                 subscription: "watch".to_owned(),
@@ -6383,7 +6377,6 @@ mod tests {
         );
         for subscription in ["first", "second"] {
             driver.stage_remote_write(PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::String(
                     subscription.to_owned(),
@@ -6451,7 +6444,6 @@ mod tests {
         );
         driver.replay_lane = ReplayLane::RebaseWait;
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "watch".to_owned(),
@@ -6598,7 +6590,6 @@ mod tests {
             result,
         });
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "watch".to_owned(),
@@ -6623,7 +6614,6 @@ mod tests {
         driver.remote_write_active = Some(ActiveRemoteWrite {
             future: Box::pin(future::ready(Ok(empty_pull_result()))),
             pending: PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
                 subscription: "active".to_owned(),
@@ -6631,7 +6621,6 @@ mod tests {
             },
         });
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "queued".to_owned(),
@@ -6666,7 +6655,6 @@ mod tests {
                 Ok(empty_pull_result())
             }),
             pending: PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
                 subscription: "active".to_owned(),
@@ -6841,7 +6829,6 @@ mod tests {
                 Ok(empty_pull_result())
             }),
             pending: PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
                 subscription: "active".to_owned(),
@@ -6849,7 +6836,6 @@ mod tests {
             },
         });
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "queued".to_owned(),
@@ -6919,7 +6905,6 @@ mod tests {
         let actor_trace = Arc::clone(&driver.actor_trace);
         for subscription in ["first", "second"] {
             driver.stage_remote_write(PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
                 subscription: subscription.to_owned(),
@@ -7053,7 +7038,6 @@ mod tests {
         for index in 0..FRAMES {
             let subscription = format!("owed-{index}");
             driver.stage_remote_write(PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
                 subscription: subscription.clone(),
@@ -8079,7 +8063,6 @@ mod tests {
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
 
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 1,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "documents:read:{}".to_owned(),
@@ -8762,8 +8745,11 @@ mod tests {
             .remote_write_pending
             .get(&key)
             .expect("the converged page still stages its membership");
-        assert_eq!(
-            staged.crdt_changes, 0,
+        let RemoteWrite::Page(page) = &staged.write else {
+            panic!("the converged result stages a page write");
+        };
+        assert!(
+            page.crdt.is_empty(),
             "a converged field stages no CRDT change",
         );
     }
@@ -9593,6 +9579,43 @@ mod tests {
         assert_eq!(
             tick.pushed, 0,
             "projections swept out of a narrowed membership set are pull work, not pushes",
+        );
+    }
+
+    #[tokio::test]
+    async fn crdt_rows_a_page_applied_are_not_reported_as_received_messages() {
+        let (mut driver, key) = undisclosed_member_driver("remote-crdt-is-not-ingress.db");
+        let value = undisclosed_member_page();
+        let page = crate::pull::decode(value.clone()).unwrap();
+        let crdt = vec![PreparedCrdt {
+            change: Some(storage::RemoteCrdtChange {
+                table: "documents".to_owned(),
+                document_id: "srv1".to_owned(),
+                field: "body".to_owned(),
+                kind: storage::CrdtFieldKind::Text,
+                epoch: 0,
+                checkpoint: None,
+                effects: Vec::new(),
+                accepted_cursor: Some("cursor-1".to_owned()),
+            }),
+        }];
+        let pending = driver
+            .prepare_remote_write(&page, crdt, FunctionResult::Value(value), &key)
+            .unwrap();
+        driver.remote_write_active = Some(ActiveRemoteWrite {
+            future: Box::pin(async { Ok(empty_pull_result()) }),
+            pending,
+        });
+
+        let tick = driver
+            .complete_remote_write(Ok(empty_pull_result()))
+            .await
+            .unwrap();
+
+        assert_eq!(tick.pull_snapshots, 1);
+        assert_eq!(
+            tick.received, 0,
+            "CRDT rows a page write applied are not transport frames the driver received",
         );
     }
 

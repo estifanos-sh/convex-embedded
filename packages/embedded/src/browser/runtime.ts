@@ -41,7 +41,7 @@ import type {
 } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { RotationBreaker } from "../runtime/retirement";
+import { isRemoteDeploymentMismatch, RotationBreaker } from "../runtime/retirement";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
 import { LaneWork, type StoreRecovery } from "./recovery";
 import { OpfsDirectory, registerTursoFiles } from "./opfs";
@@ -155,7 +155,6 @@ interface RemoteAuthPending {
  * still-loading notice instead of a dead spinner. Pure observability: it changes no boot timing.
  */
 const STORAGE_WAIT_NOTICE_MS = 3_000;
-const REMOTE_DEPLOYMENT_MISMATCH_PREFIX = "remote deployment mismatch:";
 
 /** Sink for boot-lifecycle and degradation events surfaced during {@link initRuntime}. */
 export type RuntimeEventSink = (event: EmbeddedRuntimeEvent) => void;
@@ -208,15 +207,9 @@ function runtimeDegradation(
   };
 }
 
-function deploymentMismatchMessage(error: unknown): string | undefined {
-  const message = errorMessage(error);
-  return message.startsWith(REMOTE_DEPLOYMENT_MISMATCH_PREFIX) ? message : undefined;
-}
-
 function emitDeploymentMismatch(state: WorkerState, error: unknown): boolean {
-  const message = deploymentMismatchMessage(error);
-  if (!message) return false;
-  state.emit?.(runtimeDegradation("deployment-mismatch", { error: message }));
+  if (!isRemoteDeploymentMismatch(error)) return false;
+  state.emit?.(runtimeDegradation("deployment-mismatch", { error: errorMessage(error) }));
   return true;
 }
 
