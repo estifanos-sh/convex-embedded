@@ -34,6 +34,7 @@ import type {
   CrdtManifest,
   CrdtSurface,
   DirtyHeadDebug,
+  DocPage,
   DocSurface,
   FileMetadata,
   FileStore,
@@ -666,6 +667,7 @@ export class StoreAdapter implements StorageBackend {
       } catch (error) {
         throw normalizeStorageError(error);
       }
+      this.adoptSchema(schema);
     },
     materialize: async (generation: bigint | number) => {
       if (!this.inner.migrationMaterializeStep) {
@@ -737,8 +739,10 @@ export class StoreAdapter implements StorageBackend {
         throw normalizeStorageError(error);
       }
     },
-    finalize: (schema: StoreSchema, generation: number) =>
-      finalizeStoreSetup(this.inner, schema, generation),
+    finalize: async (schema: StoreSchema, generation: number) => {
+      await finalizeStoreSetup(this.inner, schema, generation);
+      this.adoptSchema(schema);
+    },
   };
 
   private readonly inner: StoreBinding;
@@ -851,7 +855,7 @@ export class StoreAdapter implements StorageBackend {
         const bindingSpec = this.toBindingReadSpec(spec);
         const page = await this.inner.docPageRead(bindingSpec);
         const docs = parseDocs(page.text);
-        return this.readCache.writePage(slot, {
+        const read: DocPage = {
           docs,
           cursor: page.cursor ?? null,
           ...(page.versions === undefined ? {} : { versions: page.versions }),
@@ -860,7 +864,8 @@ export class StoreAdapter implements StorageBackend {
             : {
                 deviceFields: parseDeviceFields(page.localFieldsJson),
               }),
-        });
+        };
+        return this.readCache.writePage(slot, read, spec);
       },
     },
     count: {
@@ -1133,7 +1138,16 @@ export class StoreAdapter implements StorageBackend {
 
   async setup(schema: StoreSchema): Promise<void> {
     await this.inner.setup(schema);
-    this.readCache.clear();
+    this.adoptSchema(schema);
+  }
+
+  /**
+   * Record the schema the store now indexes by, and drop everything read under the previous one.
+   * Page retention reads index definitions from here, so an entry outliving the schema its order
+   * key was built from would be compared under the wrong columns.
+   */
+  private adoptSchema(schema: StoreSchema): void {
+    this.readCache.adoptSchema(schema);
   }
 
   async commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult> {
@@ -1186,7 +1200,7 @@ export class StoreAdapter implements StorageBackend {
     const result = await this.inner.commit(bindingBatch, bindingOptions);
     const commit = fromBindingCommitResult(result);
     if (commit.commitTs !== undefined) resolveBatchCommitTs(batch, commit.commitTs);
-    this.applyCommitCaches(commit, batch);
+    this.readCache.applyCommit(commit.changedTables, batch);
     return commit;
   }
 
@@ -1274,7 +1288,7 @@ export class StoreAdapter implements StorageBackend {
         changes: [],
         commitSeq: safeCommitSeq(commitSeq),
       };
-      this.applyOneDocWriteCommitCaches(resultCommit, commit);
+      this.readCache.applyOneDocWrite(resultCommit.changedTables, commit);
       return resultCommit;
     }
     if (!this.inner.commitOneDocWrite) throw new Error("storage fast path is unavailable");
@@ -1296,7 +1310,7 @@ export class StoreAdapter implements StorageBackend {
       mutation.mutationIsFresh,
     );
     const resultCommit = fromBindingCommitResult(result);
-    this.applyOneDocWriteCommitCaches(resultCommit, commit);
+    this.readCache.applyOneDocWrite(resultCommit.changedTables, commit);
     return resultCommit;
   }
 
@@ -1365,53 +1379,6 @@ export class StoreAdapter implements StorageBackend {
     };
   }
 
-  private applyCommitCaches(commit: CommitResult, batch: WriteBatch): void {
-    if (isDataOnlyQueryCacheSafe(batch)) {
-      if (this.readCache.hasPageEntries()) {
-        this.readCache.writePageDocs(
-          batch.docWrites.map((docWrite) => ({
-            doc: docWriteToStoredDoc(docWrite),
-            table: docWrite.table,
-          })),
-        );
-      }
-    } else {
-      this.readCache.invalidateTableQueries(commit.changedTables);
-    }
-    const freshIds =
-      batch.freshIds && batch.freshIds.length > 0
-        ? new Set(batch.freshIds.map((row) => `${row.table}\0${row.id}`))
-        : undefined;
-    for (const deleteRow of batch.deletes) {
-      this.readCache.deleteDoc(deleteRow.table, deleteRow.id);
-    }
-    for (const docWrite of batch.docWrites) {
-      if (freshIds?.has(`${docWrite.table}\0${docWrite.id}`)) continue;
-      this.readCache.writeDoc(
-        this.readCache.docSlot(docWrite.table, docWrite.id),
-        docWriteToStoredDoc(docWrite),
-      );
-    }
-  }
-
-  private applyOneDocWriteCommitCaches(commit: CommitResult, one: OneDocWriteCommit): void {
-    if (one.dataOnly === true) {
-      if (this.readCache.hasPageEntries()) {
-        this.readCache.writePageDocs([
-          { doc: docWriteToStoredDoc(one.docWrite), table: one.docWrite.table },
-        ]);
-      }
-    } else {
-      this.readCache.invalidateTableQueries(commit.changedTables);
-    }
-    if (one.fresh !== true) {
-      this.readCache.writeDoc(
-        this.readCache.docSlot(one.docWrite.table, one.docWrite.id),
-        docWriteToStoredDoc(one.docWrite),
-      );
-    }
-  }
-
   private async fromScheduleTransition(
     jobId: string,
     row: BindingScheduledJob | boolean | null | undefined,
@@ -1446,26 +1413,6 @@ export class StoreAdapter implements StorageBackend {
           },
     );
   }
-}
-
-function isDataOnlyQueryCacheSafe(batch: WriteBatch): boolean {
-  if ((batch.localFieldWrites?.length ?? 0) > 0) return false;
-  if ((batch.localFieldDeletes?.length ?? 0) > 0) return false;
-  if (batch.docWrites.length === 0 || batch.deletes.length > 0) return false;
-  if ((batch.crdtOps?.length ?? 0) > 0) return false;
-  if ((batch.freshIds?.length ?? 0) > 0) return false;
-  const dataOnlyIds = batch.dataOnlyIds ?? [];
-  if (dataOnlyIds.length !== batch.docWrites.length) return false;
-  const dataOnly = new Set(dataOnlyIds.map((row) => `${row.table}\0${row.id}`));
-  return batch.docWrites.every((docWrite) => dataOnly.has(`${docWrite.table}\0${docWrite.id}`));
-}
-
-function docWriteToStoredDoc(docWrite: WriteBatch["docWrites"][number]): StoredDoc {
-  return {
-    _creationTime: docWrite.creationTime,
-    _id: docWrite.id,
-    ...docWrite.data,
-  };
 }
 
 function fromBindingMutationRecord(record: BindingMutationRecord): MutationRecord {

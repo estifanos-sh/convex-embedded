@@ -36,10 +36,16 @@ const RECEIVE_DRAIN_LIMIT: usize = 4;
 const REPLAY_INFLIGHT_LIMIT: usize = 64;
 const REMOTE_RECEIPT_LIMIT: usize = 64;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
-const MAX_CHECKPOINT_BYTES: usize = 8 * 1024 * 1024;
-const MAX_CHECKPOINT_CHUNK_BYTES: usize = 196_608;
-const MAX_CHECKPOINT_CHUNKS: usize = 43;
+/// A replica must accept every checkpoint the deployment is entitled to write, so this tracks the
+/// wire ceiling the server's fold clamps its export to and is never set below it. The fold rewrites
+/// one field's whole history into each checkpoint, so a checkpoint only grows; refusing one is
+/// therefore permanent, and it latches the entire pull lane rather than the single field. A bound
+/// below the ceiling would not delay that field's history, it would strand it.
+const MAX_CHECKPOINT_BYTES: usize = storage::WIRE_CHECKPOINT_MAX_BYTES;
+const MAX_CHECKPOINT_CHUNK_BYTES: usize = storage::WIRE_BLOB_CHUNK_BYTES;
+const MAX_CHECKPOINT_CHUNKS: usize = MAX_CHECKPOINT_BYTES.div_ceil(MAX_CHECKPOINT_CHUNK_BYTES);
 const MAX_CHECKPOINT_PAYLOADS: usize = 512;
+const _: () = assert!(MAX_CHECKPOINT_CHUNKS * MAX_CHECKPOINT_CHUNK_BYTES >= MAX_CHECKPOINT_BYTES);
 /// How many CRDT history pulls a single page may hold open at once. Serially a page costs one
 /// hosted round trip per field, so a fresh replica's first pull could not finish inside any tick.
 const MAX_CONCURRENT_HISTORY_REQUESTS: usize = 8;

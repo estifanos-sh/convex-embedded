@@ -58,7 +58,10 @@ const ORIGIN_DISPOSITION_CODEC: i64 = 1;
 const DURABLE_STORE_EPOCH: i64 = sql::DURABLE_STORE_EPOCH;
 const REMOTE_SEED_MIN_BATCH: usize = 64;
 const REMOTE_SEED_PARAMETER_BUDGET: usize = 900;
-const REPOSITORY_HYDRATE_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Bounds a field's whole causal base — its checkpoint plus the effects after it. It tracks the
+/// wire checkpoint ceiling because the driver accepts a checkpoint that large: a lower bound here
+/// would let a checkpoint land durably that no later read of the field could hydrate.
+const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
 
 fn remote_cursor_key_encode(subscription: &str) -> String {
     format!("{REMOTE_CURSOR_PREFIX}{subscription}")
@@ -10583,16 +10586,20 @@ impl EmbeddedStore {
         now_ms: i64,
     ) -> Result<Option<RowChange>, StorageError> {
         let definition = self.def(&change.table)?;
-        let field = definition
+        // A page's CRDT disclosure is computed from the deployment's schema, and the pull scope is
+        // bounded by table rather than by field, so a device whose bundle dropped a field — or has
+        // not yet added one the deployment gained — is handed state it has nowhere to put. That
+        // state stays dormant per `law:dropped-field-dormant`, exactly as the candidate copy leaves
+        // it and as the hosted query already answers `stale` for it. Skipping the change keeps the
+        // page: refusing it would roll back every other row's projection, membership, and cursor,
+        // and `record_pull_failure` would then hold the subscription until the manifest moved.
+        let Some(field) = definition
             .crdt_fields
             .iter()
             .find(|field| field.field == change.field)
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "remote pull targets undeclared CRDT field {}.{}",
-                    change.table, change.field
-                ))
-            })?;
+        else {
+            return Ok(None);
+        };
         if field.kind != change.kind {
             return Err(StorageError::Unsatisfiable(format!(
                 "remote pull changed CRDT kind for {}.{}",

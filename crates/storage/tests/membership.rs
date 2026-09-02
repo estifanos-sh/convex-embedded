@@ -438,6 +438,59 @@ fn queued_crdt_effects_restart_from_exact_causal_log_references() {
     );
 }
 
+/// The release that stopped declaring `issues.body` as a collaborative field.
+fn dropped_crdt_schema() -> StoreSchema {
+    StoreSchema {
+        hash: "1".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "issues".into(),
+            placement: TablePlacement::Replicated,
+            local_fields: vec![],
+            columns: vec![ColumnDef {
+                name: "status".into(),
+                field: None,
+            }],
+            crdt_fields: vec![],
+            indexes: vec![IndexDef {
+                name: "by_status".into(),
+                fields: vec!["status".into()],
+                columns: None,
+            }],
+        }],
+    }
+}
+
+/// The deployment computes a page's CRDT disclosure from its own schema, and nothing between the
+/// wire and here narrows it to the fields this device declares, so a device whose bundle dropped a
+/// field — or has not yet added one the deployment gained — receives it on every page for that
+/// table. Refusing the page would take every other row's projection, membership, and cursor with
+/// it, and `record_pull_failure` would then hold the subscription until the manifest moved.
+#[test]
+fn a_pull_of_a_crdt_field_the_schema_no_longer_declares_leaves_the_rest_of_the_page_standing() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        tmp_path("membership_crdt_dropped_field.db")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    store.setup(&dropped_crdt_schema()).unwrap();
+
+    store
+        .remote_page_write(&crdt_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+
+    let rows = rows(&store);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["title"], "remote");
+    let local_id = rows[0]["_id"].as_str().unwrap();
+    assert!(store
+        .crdt_manifest_read("issues", local_id, "body")
+        .unwrap()
+        .is_none());
+}
+
 #[test]
 fn a_projection_is_deleted_only_after_its_final_membership_edge_exits() {
     let store = EmbeddedStore::open(tmp_path("membership_edges.db").to_str().unwrap()).unwrap();
