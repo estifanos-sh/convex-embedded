@@ -236,6 +236,9 @@ pub struct RemoteTick {
     pub push_attempted: usize,
     pub received: usize,
     pub reconnected: bool,
+    /// Durable replays the server applied and the local store settled this tick. It counts the
+    /// push lane's completed work only: a pull that sweeps projections out of a narrowed
+    /// membership set is reported by `rows_applied` and `pull_snapshots`, never here.
     pub pushed: usize,
     /// Replays the server rejected this tick; skipped so one poison record cannot wedge the pump.
     pub push_failed: usize,

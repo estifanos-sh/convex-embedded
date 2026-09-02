@@ -3353,7 +3353,6 @@ where
                 tick.changed_results.push(key);
             }
         }
-        tick.pushed += apply.projection_deleted;
         self.commit_remote_result(&active.pending);
         tick.merge(self.remove_retired_subscriptions()?);
         if active.pending.result.is_some() {
@@ -9523,6 +9522,35 @@ mod tests {
             repeat.pull_error.as_deref(),
             Some(format!("EMBEDDED_DESYNC: {}", desync_error()).as_str()),
             "a repeat violation is carried on the tick as the pull lane's first failure",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_membership_exit_is_not_reported_as_a_push() {
+        let (mut driver, key) = undisclosed_member_driver("remote-exit-is-not-a-push.db");
+        let value = undisclosed_member_page();
+        let page = crate::pull::decode(value.clone()).unwrap();
+        let pending = driver
+            .prepare_remote_write(&page, Vec::new(), FunctionResult::Value(value), &key)
+            .unwrap();
+        driver.remote_write_active = Some(ActiveRemoteWrite {
+            future: Box::pin(async { Ok(empty_pull_result()) }),
+            pending,
+        });
+
+        let tick = driver
+            .complete_remote_write(Ok(storage::RemotePageWriteResult {
+                projection_deleted: 3,
+                ..empty_pull_result()
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(tick.pull_snapshots, 1);
+        assert_eq!(tick.push_accepted, 0);
+        assert_eq!(
+            tick.pushed, 0,
+            "projections swept out of a narrowed membership set are pull work, not pushes",
         );
     }
 

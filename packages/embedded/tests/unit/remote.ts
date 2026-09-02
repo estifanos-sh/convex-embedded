@@ -426,6 +426,51 @@ describe("the resident actor's observer", () => {
     expect(arms).toEqual([]);
   });
 
+  // The arm gates on the scope lane alone, never on pending being non-empty. A durable replay
+  // blocked while online owns `pending.mutations` and waits on transport ingress rather than on the
+  // loop, so arming for it declares a healthy client wedged once the idle deadline passes.
+  test("a blocked replay's own pending never arms the pull lane", () => {
+    const arms: string[] = [];
+    const state = workerState({});
+    state.recovery = recoveryDouble({ arms, disarms: [] });
+    state.remotePullWork = new LaneWork(() => state.recovery, "pull");
+
+    observeWorkerRemoteTick(
+      state,
+      tick({ pending: { ...EMPTY_PENDING, mutations: 1 }, received: 1 }),
+      0,
+    );
+    expect(arms).toEqual([]);
+
+    observeWorkerRemoteTick(
+      state,
+      tick({ pending: { ...EMPTY_PENDING, inflight: 1 }, received: 1 }),
+      0,
+    );
+    expect(arms).toEqual([]);
+  });
+
+  // The other exclusion, and the converse input: scope work the actor genuinely owes but has parked
+  // behind a permanent diagnostic it will not re-attempt until the live manifest changes. Only the
+  // diagnostic differs across these two ticks, so the arm follows it and not the pending.
+  test("a parked pull diagnostic suppresses the arm for scope the actor still owes", () => {
+    const arms: string[] = [];
+    const state = workerState({});
+    state.recovery = recoveryDouble({ arms, disarms: [] });
+    state.remotePullWork = new LaneWork(() => state.recovery, "pull");
+
+    observeWorkerRemoteTick(
+      state,
+      tick({ pending: OWED_PENDING, pullDiagnostics: 1, pullError: "apply failed" }),
+      0,
+    );
+    expect(state.remotePending).toEqual(OWED_PENDING);
+    expect(arms).toEqual([]);
+
+    observeWorkerRemoteTick(state, tick({ pending: OWED_PENDING, pullSnapshots: 1 }), 0);
+    expect(arms).toEqual(["pull"]);
+  });
+
   test("a tick with ingress signals pull-lane progress and a tick without does not", () => {
     const progress: (string | undefined)[] = [];
     const state = workerState({});
@@ -745,6 +790,57 @@ describe("the browser loop over the shared remote schedule", () => {
     expect(state.remotePending).toBeUndefined();
     expect(events.at(-1)).toMatchObject({ status: "tick", type: "remote" });
     stop();
+  });
+
+  // The turn in flight when the commit lands carries a `pending` snapshot that predates it, and the
+  // worker installs that snapshot over the withdrawn one — so after the turn returns nothing in the
+  // state says work is owed. The commit survives only because the wake it raised mid-turn is
+  // remembered and re-run, which is what the second pull here is.
+  test("a local commit landing mid-pull is not cancelled by that pull's drained snapshot", async () => {
+    const listeners: ((event: unknown) => void)[] = [];
+    let releasePull!: () => void;
+    let pulls = 0;
+    const inFlight = new Promise<void>((resolve) => {
+      releasePull = resolve;
+    });
+    const state = workerState({
+      pull: async () => {
+        pulls += 1;
+        if (pulls === 1) await inFlight;
+        return tick({ connected: true, pullAttempted: 0 });
+      },
+    });
+    state.runner = {
+      invalidate: () => undefined,
+      rerunResults: () => undefined,
+      subscribeEvents: (listener: (event: unknown) => void) => {
+        listeners.push(listener);
+        return () => undefined;
+      },
+    } as unknown as Runner;
+
+    const stop = startWorkerRemoteLoop(state);
+    while (pulls === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    for (const listener of listeners) {
+      listener({
+        changedTables: ["documents"],
+        deletes: [],
+        docWrites: [],
+        source: "local",
+        type: "data",
+      });
+    }
+    expect(state.remotePending).toBeUndefined();
+
+    releasePull();
+    const deadline = getTimerTime() + 1_000;
+    while (pulls < 2 && getTimerTime() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    stop();
+
+    expect(state.remotePending).toEqual(EMPTY_PENDING);
+    expect(pulls).toBe(2);
   });
 
   test("rotates a retired client instead of backing off forever", async () => {
