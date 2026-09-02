@@ -1793,7 +1793,7 @@ class WriteCapture {
     // Collaborative fields have no hosted-row representation. Recording the effect is the
     // component commit's job; this capture only proves the application mutation authorized the
     // exact table/row/field/kind operation below.
-    await this.track(effect.table, effect.rowId, false, false);
+    await this.track(effect.table, effect.rowId, false);
   }
 
   async files(): Promise<Array<{ storageId: string; delta: number }>> {
@@ -1888,7 +1888,7 @@ class WriteCapture {
               this.assertPlain(table, args[1]);
               this.assertReplicatedWrite(table, args[1]);
             }
-            await this.track(table, id, false, true);
+            await this.track(table, id, true);
             if (property === "replace" && !restore) {
               const current = await target.get(id);
               const preserved = Object.fromEntries(
@@ -1926,7 +1926,7 @@ class WriteCapture {
       this.assertPlain(table, value);
       this.assertReplicatedWrite(table, value);
     }
-    await this.track(table, id, false, true);
+    await this.track(table, id, true);
     if (kind === "replace" && !restore) {
       const current = await (this.real as any).get(table, id);
       const preserved = Object.fromEntries(
@@ -2088,15 +2088,15 @@ class WriteCapture {
     });
   }
 
-  private async track(table: string, id: string, inserted: boolean, plain: boolean): Promise<void> {
+  private async track(table: string, id: string, plain: boolean): Promise<void> {
     const key = `${table}\u0000${id}`;
     const existing = this.touched.get(key);
     if (existing) {
       if (plain) existing.plain = true;
       return;
     }
-    const before = inserted ? null : await (this.real as any).get(table, id);
-    this.touched.set(key, { table, id, inserted, before, plain });
+    const before = await (this.real as any).get(table, id);
+    this.touched.set(key, { table, id, inserted: false, before, plain });
   }
 
   private trackInserted(table: string, id: string): void {

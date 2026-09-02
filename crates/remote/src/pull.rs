@@ -136,7 +136,6 @@ pub struct PullPage {
 /// operational only and `schemaHash` is generated from the local schema.
 pub fn args(
     runtime: &RuntimeWireIdentity,
-    _pull_fn: &str,
     pull_args: &serde_json::Value,
 ) -> RemoteResult<ConvexArgs> {
     let Value::Object(mut args) = json_to_convex(pull_args)? else {
@@ -738,7 +737,7 @@ mod tests {
     #[test]
     fn args_carry_live_transport_on_authored_query() {
         let request = args();
-        let out = super::args(&runtime(), "messages:list", &request).unwrap();
+        let out = super::args(&runtime(), &request).unwrap();
         assert_eq!(out.get("channel"), Some(&Value::from("live")));
         let Some(Value::Object(transport)) = out.get("embeddedTransport") else {
             panic!("retained query args must contain live transport");
@@ -752,7 +751,7 @@ mod tests {
 
     #[test]
     fn args_omit_membership_and_cursor() {
-        let out = super::args(&runtime(), "messages:list", &args()).unwrap();
+        let out = super::args(&runtime(), &args()).unwrap();
         let Some(Value::Object(out)) = out.get("embeddedTransport") else {
             panic!("retained query args must contain live transport");
         };

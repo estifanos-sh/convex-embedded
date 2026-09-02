@@ -1,7 +1,7 @@
 //! Regression guard: every point read/delete keyed on a composite PRIMARY KEY must seek that key,
 //! not scan the partition.
 //!
-//! turso 0.6 mis-costs the composite `PRIMARY KEY` auto-index against any FULL secondary index that
+//! turso 0.7 mis-costs the composite `PRIMARY KEY` auto-index against any FULL secondary index that
 //! shares the PK's leading column(s): given a free choice it seeks only the shared prefix and
 //! residual-filters the remaining key columns across the whole `identity_key` partition — an O(rows)
 //! scan on the hottest paths.

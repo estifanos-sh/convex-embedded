@@ -29,10 +29,9 @@ use crate::types::{
     MigrationStep, MutationCall, MutationRecord, MutationStatus, OriginCursor, OriginKind,
     OriginPage, OriginRecord, Page, PendingUpload, ReadSpec, RemoteMember, RemotePageWrite,
     RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, ResultEntry, RevKey, RevState, RevWriteResult, RowChange,
-    RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState, StoreContract, StoreSchema,
-    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED,
+    RemoteSettlementWriteResult, ResultEntry, RevKey, RevState, RowChange, RowChangeOp, RowHead,
+    RowKey, ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
+    UploadLease, UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 static PATH_LOCKS: LazyLock<Mutex<FxHashMap<String, Weak<Mutex<()>>>>> =
@@ -875,16 +874,6 @@ impl EmbeddedStore {
         after: Option<&OriginCursor>,
         page_size: usize,
     ) -> Result<OriginPage, StorageError> {
-        self.origin_page_read_bounded(generation, after, None, page_size)
-    }
-
-    pub fn origin_page_read_bounded(
-        &self,
-        generation: i64,
-        after: Option<&OriginCursor>,
-        upper_bound: Option<&OriginCursor>,
-        page_size: usize,
-    ) -> Result<OriginPage, StorageError> {
         if page_size == 0 || page_size > READ_CAP {
             return Err(StorageError::Unsatisfiable(format!(
                 "origin page size {page_size} outside 1..={READ_CAP}"
@@ -893,42 +882,17 @@ impl EmbeddedStore {
         let after = after.cloned().unwrap_or_default();
         let mut records = Vec::with_capacity(page_size);
         let _guard = lock(&self.operation_lock);
-        let (query, params) = if let Some(upper) = upper_bound {
-            (
-                sql::READ_ORIGIN_BOUNDED,
-                vec![
-                    Value::from_i64(generation),
-                    text_value(after.identity_key.clone()),
-                    text_value(after.identity_key.clone()),
-                    Value::from_i64(after.kind),
-                    text_value(after.identity_key),
-                    Value::from_i64(after.kind),
-                    Value::Blob(after.record_key),
-                    text_value(upper.identity_key.clone()),
-                    text_value(upper.identity_key.clone()),
-                    Value::from_i64(upper.kind),
-                    text_value(upper.identity_key.clone()),
-                    Value::from_i64(upper.kind),
-                    Value::Blob(upper.record_key.clone()),
-                    Value::from_i64(page_size as i64),
-                ],
-            )
-        } else {
-            (
-                sql::READ_ORIGIN,
-                vec![
-                    Value::from_i64(generation),
-                    text_value(after.identity_key.clone()),
-                    text_value(after.identity_key.clone()),
-                    Value::from_i64(after.kind),
-                    text_value(after.identity_key),
-                    Value::from_i64(after.kind),
-                    Value::Blob(after.record_key),
-                    Value::from_i64(page_size as i64),
-                ],
-            )
-        };
-        self.driver.run_rows(query, params, |row| {
+        let params = vec![
+            Value::from_i64(generation),
+            text_value(after.identity_key.clone()),
+            text_value(after.identity_key.clone()),
+            Value::from_i64(after.kind),
+            text_value(after.identity_key),
+            Value::from_i64(after.kind),
+            Value::Blob(after.record_key),
+            Value::from_i64(page_size as i64),
+        ];
+        self.driver.run_rows(sql::READ_ORIGIN, params, |row| {
             records.push(OriginRecord {
                 identity_key: text_at(row, 0)?,
                 kind: int_at(row, 1)?,
@@ -6369,18 +6333,14 @@ impl EmbeddedStore {
             ],
         )?;
         let commits_deleted = self.driver.changes();
-        let mutations_deleted = if bound >= 1 {
-            self.driver.execute(
-                sql::delete_mutations(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    Value::from_i64(bound),
-                ],
-            )?;
-            self.driver.changes()
-        } else {
-            0
-        };
+        self.driver.execute(
+            sql::delete_mutations(),
+            vec![
+                text_value(self.identity_key.clone()),
+                Value::from_i64(bound),
+            ],
+        )?;
+        let mutations_deleted = self.driver.changes();
         Ok(DeleteResult {
             commits_deleted,
             mutations_deleted,
@@ -9031,12 +8991,7 @@ impl EmbeddedStore {
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
             for stale_id in &stale_document_ids {
-                self.detach_stale_projection_document_unlocked(
-                    record,
-                    stale_id,
-                    true,
-                    &mut reroots,
-                )?;
+                self.detach_stale_projection_document_unlocked(record, stale_id, &mut reroots)?;
             }
             let existing_projection = self.remote_doc_read_unlocked(&record.table, &local_id)?;
             let dirty_current = self.read_pending_local_edit_unlocked(&record.table, &local_id)?;
@@ -10380,10 +10335,6 @@ impl EmbeddedStore {
             pull.received_time,
         )?;
         Ok(RemotePageWriteResult {
-            rev_write: RevWriteResult {
-                duplicates: 0,
-                written: 0,
-            },
             projection,
             projection_deleted,
             crdt,
@@ -10472,10 +10423,6 @@ impl EmbeddedStore {
             )?;
             self.origin_delete_unlocked(OriginKind::RemoteCursor, subscription.as_bytes())?;
             Ok(RemotePageWriteResult {
-                rev_write: RevWriteResult {
-                    duplicates: 0,
-                    written: 0,
-                },
                 projection,
                 projection_deleted,
                 crdt: Vec::new(),
@@ -11337,7 +11284,7 @@ impl EmbeddedStore {
     }
 
     /// Replace a rev's durable update-log with `log` (the checkpoint-path write). The append-path
-    /// write (`rev_log_append_unlocked`) leaves the checkpoint snapshot untouched and only inserts the
+    /// write (`rev_log_write_unlocked`) leaves the checkpoint snapshot untouched and only inserts the
     /// new tail rows, so a high-churn commit stays O(change) instead of rewriting the whole snapshot.
     fn rev_log_replace_unlocked(
         &self,
@@ -11512,7 +11459,6 @@ impl EmbeddedStore {
         &self,
         record: &AuthoritativeRow,
         stale_id: &str,
-        emit_reroot: bool,
         reroots: &mut Vec<crate::types::RetainedRevision>,
     ) -> Result<(), StorageError> {
         if let Some(dirty) = self.read_pending_local_edit_unlocked(&record.table, stale_id)? {
@@ -11523,19 +11469,17 @@ impl EmbeddedStore {
                 ArchiveServerIds::default(),
                 record.received_time,
             )? {
-                if emit_reroot {
-                    reroots.push(crate::types::RetainedRevision {
-                        table: record.table.clone(),
-                        local_document_id: stale_id.to_owned(),
-                        archived_rev_id,
-                        server_rev_id: None,
-                        server_document_id: Some(record.server_document_id.clone()),
-                        base_root_id: dirty.base_root_id,
-                        base_node_id: dirty.base_node_id,
-                        attached_node_id: None,
-                        current_root_id: record.current_root_id.clone(),
-                    });
-                }
+                reroots.push(crate::types::RetainedRevision {
+                    table: record.table.clone(),
+                    local_document_id: stale_id.to_owned(),
+                    archived_rev_id,
+                    server_rev_id: None,
+                    server_document_id: Some(record.server_document_id.clone()),
+                    base_root_id: dirty.base_root_id,
+                    base_node_id: dirty.base_node_id,
+                    attached_node_id: None,
+                    current_root_id: record.current_root_id.clone(),
+                });
             }
         }
         self.rev_delete_current_unlocked(&record.table, stale_id)?;

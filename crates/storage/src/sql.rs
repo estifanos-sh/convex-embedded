@@ -171,15 +171,6 @@ WHERE generation = ? AND \
 (identity_key > ? OR (identity_key = ? AND kind > ?) OR \
 (identity_key = ? AND kind = ? AND record_key > ?)) \
 ORDER BY identity_key, kind, record_key LIMIT ?";
-pub(crate) const READ_ORIGIN_BOUNDED: &str = "\
-SELECT identity_key, kind, record_key, codec, flags, payload, payload_hash \
-FROM __embedded_origin \
-WHERE generation = ? AND \
-(identity_key > ? OR (identity_key = ? AND kind > ?) OR \
-(identity_key = ? AND kind = ? AND record_key > ?)) AND \
-(identity_key < ? OR (identity_key = ? AND kind < ?) OR \
-(identity_key = ? AND kind = ? AND record_key <= ?)) \
-ORDER BY identity_key, kind, record_key LIMIT ?";
 pub(crate) const READ_ORIGIN_ONE: &str = "\
 SELECT identity_key, kind, record_key, codec, flags, payload, payload_hash \
 FROM __embedded_origin \
@@ -3268,7 +3259,7 @@ pub(crate) fn read_page_params(
     Ok(params)
 }
 
-/// The bound params for a count. Mirrors `countParams`.
+/// The bound params for a count.
 pub(crate) fn read_count_params(
     spec: &CountSpec,
     table: &TableDef,
@@ -3353,7 +3344,7 @@ fn push_value_hex(out: &mut String, value: &ColValue) {
     out.push('.');
 }
 
-/// Shape-keyed cache key for a count plan. Mirrors `countKey`.
+/// Shape-keyed cache key for a count plan.
 #[must_use]
 pub(crate) fn read_count_key(spec: &CountSpec) -> String {
     format!(
@@ -3848,7 +3839,7 @@ fn pin_index(sql: &str, from_table: &str, index: &str) -> String {
 
 /// Pin the composite-PK auto-index for a point read/delete keyed on a PK prefix of `table`.
 ///
-/// turso 0.6 otherwise mis-costs that auto-index against a FULL (non-partial) secondary index that
+/// turso 0.7 otherwise mis-costs that auto-index against a FULL (non-partial) secondary index that
 /// shares the PK's leading columns and seeks only the shared prefix, residual-filtering the remaining
 /// PK columns across the whole `identity_key` partition.
 ///

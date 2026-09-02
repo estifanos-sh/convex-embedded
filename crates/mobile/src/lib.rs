@@ -183,27 +183,14 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             Response::value(&())
         }
         "originPageRead" => {
-            let (generation, cursor_json, page_size, upper_json): (
-                i64,
-                Option<String>,
-                u32,
-                Option<String>,
-            ) = wire::payload(request)?;
+            let (generation, cursor_json, page_size): (i64, Option<String>, u32) =
+                wire::payload(request)?;
             let cursor = cursor_json
                 .as_deref()
                 .map(origin_cursor_from_json)
                 .transpose()?;
-            let upper = upper_json
-                .as_deref()
-                .map(origin_cursor_from_json)
-                .transpose()?;
             let page = host.run(move |store| {
-                store.origin_page_read_bounded(
-                    generation,
-                    cursor.as_ref(),
-                    upper.as_ref(),
-                    page_size as usize,
-                )
+                store.origin_page_read(generation, cursor.as_ref(), page_size as usize)
             })?;
             Response::value(&origin_page_json(&page)?)
         }

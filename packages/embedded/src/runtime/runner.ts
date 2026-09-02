@@ -178,7 +178,7 @@ export interface RunMutationOptions {
   /**
    * Client-captured call identity for mutation-replay push (contract §2). When present, the run
    * captures its read-set and id allocations and rides them, plus the run's HLC time, on the commit
-   * as the determinism envelope. The runner stamps `mutationTimeHlc` (the value the run consumed).
+   * as the determinism envelope. `pushEnvelopeTimeHlc` is the value the run consumed.
    */
   pushCall?: RunMutationPushCall;
   revisionReplay?: RevisionReplay;

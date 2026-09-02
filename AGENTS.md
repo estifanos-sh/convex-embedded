@@ -1075,6 +1075,53 @@ is a pairing the product cannot produce — `workerState` in `tests/unit/remote.
 `remoteConnected` to `true` and lets any test set the network flag alone, so the impossible pairing
 is one line away there too, and a test written on it certifies behaviour no client can reach.
 
+### The `browser` and `webkit` lanes cannot run at all today — recorded 2026-09-02
+
+Neither lane executed a test. `packages/embedded/scripts/browser.ts` calls `verifyDeployment()`
+before its first step, and the workspace deployment `harmless-gnat-134` answers the identity request
+with `EMBEDDED_PROTOCOL_MISMATCH`: it serves wire contract
+`sha256:30bebc0e…`, the value `src/contract/generated.ts` carried from `331c65c` through `454b91c`,
+while the client at `77240a8` offers only `sha256:27f06c74…`. `6628c88` moved the contract when it
+added `WIRE_CHECKPOINT_MAX_BYTES` to the hashed descriptor, and nothing has pushed the component
+since. So no tally taken after `6628c88` exists, and the last recorded one measures a client two
+commits older than the tree.
+
+Three things were checked so the next reader does not repeat them. `node scripts/contract.ts --check`
+exits 0, so the generated file matches the tree and the drift is the deployment's, not the
+checkout's. A `vp pack` at 16:54Z rewrote `dist/component` in full, and the deployment still answered
+the old contract twelve probes later over three minutes, so the running `convex dev` does not
+re-push this component on a `dist` change. And the top-level `.js` bundles in `dist` —
+`server.js`, `browser.js`, `expo/index.js` and their chunks — are orphans from the pre-`.mjs`
+naming, dated 2026-08-31 and still carrying `30bebc0e…`; `vp pack` does not clean `dist`, and only
+`dist/component/convex.config.js` is on an export path, so they mislead a reader grepping for a
+contract hash but are not what the deployment serves. Clearing the block needs a push of the
+component at this revision, which the owner does.
+
+**Established while the lanes were down — a hosted poll keyed on `title` through an argument that
+ranges over `slug`.** `documents:read`'s `prefix` walks `by_slug`, and its own doc comment says so:
+`title` is a CRDT string and cannot back an index. `MetalDeviceState.create(title)` sends
+`{ slug: title, title }`, so a row's slug is fixed at its first title, and `writeDraft` sends a
+`title` splice alone and never touches `slug`. Three hosted polls in
+`tests/browser/harness/commands.ts` asked for a row by a `prefix` equal to its _new_ title, which
+the slug can no longer match, so each was unsatisfiable by construction whatever the product did:
+`prefix: handoffTitle` and `prefix: terminatedTitle` in `embeddedOwnerHandoff`, and
+`prefix: authoritativeTitle` in `embeddedOfflineConflictReconnect`. The first is
+`Timed out waiting for promoted follower mutation to reach Convex`, the Chromium symptom this file
+already recorded for "hidden and terminated owners release storage to convergent followers" and did
+not explain. Probed against the deployment on 2026-09-02: of 64 rows every one had `slug !== title`,
+and for a sampled row `prefix: <its title>` returned 0 hits while `prefix: <its slug>` returned 1.
+All three now address the row by `id`, which `documents:read` serves exactly. This is a harness
+defect; it is unverified against a lane run, because no lane run is possible.
+
+The two remaining protocol failures are not addressed by that. "reconnects an offline mutation…"
+still has no hosted route to its premise, as this file records: the conflicting authoritative edit
+has to come from a second Embedded client, and the observer page is the only candidate, but
+`context.setOffline(true)` takes the observer offline with the device wherever they share a context
+— which on WebKit is always, because a persistent context has no second context to give. A
+per-page block, rather than a per-context one, is the shape that would let the observer stay online;
+it is a redesign of a delicate test and was not attempted without a lane to measure it against.
+The WebKit `worker request "route" timed out after 30000ms` half remains unestablished.
+
 <!-- convex-ai-start -->
 
 This project uses [Convex](https://convex.dev) as its backend.

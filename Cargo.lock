@@ -3626,7 +3626,6 @@ dependencies = [
  "rand 0.9.4",
  "rapidhash",
  "regex",
- "regex-syntax",
  "roaring",
  "rustc-hash",
  "rustix",

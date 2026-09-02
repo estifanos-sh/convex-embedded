@@ -40,8 +40,8 @@ export class ExpoStoreBinding implements StoreBinding {
   migrationUnbind: StoreBinding["migrationUnbind"] = () => this.invoke("migrationUnbind", []);
   migrationSetupComplete: StoreBinding["migrationSetupComplete"] = (generation) =>
     this.invoke("migrationSetupComplete", [generation]);
-  originPageRead: StoreBinding["originPageRead"] = (generation, cursorJson, pageSize, upperJson) =>
-    this.invoke("originPageRead", [generation, cursorJson, pageSize, upperJson]);
+  originPageRead: StoreBinding["originPageRead"] = (generation, cursorJson, pageSize) =>
+    this.invoke("originPageRead", [generation, cursorJson, pageSize]);
   migrationRecordDispositionWrite: StoreBinding["migrationRecordDispositionWrite"] = (
     generation,
     identityKey,

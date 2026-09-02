@@ -468,7 +468,6 @@ export interface StoreBinding {
     generation: bigint | number,
     cursorJson: string | undefined,
     pageSize: number,
-    upperJson?: string,
   ): Promise<string>;
   migrationRecordDispositionWrite(
     generation: bigint | number,

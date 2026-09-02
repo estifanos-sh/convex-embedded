@@ -869,23 +869,13 @@ impl Store {
         generation: i64,
         cursor_json: Option<String>,
         page_size: u32,
-        upper_json: Option<String>,
     ) -> napi::Result<String> {
         let cursor = cursor_json
             .as_deref()
             .map(origin_cursor_from_json)
             .transpose()?;
-        let upper = upper_json
-            .as_deref()
-            .map(origin_cursor_from_json)
-            .transpose()?;
         self.run(move |store| {
-            let page = store.origin_page_read_bounded(
-                generation,
-                cursor.as_ref(),
-                upper.as_ref(),
-                page_size as usize,
-            )?;
+            let page = store.origin_page_read(generation, cursor.as_ref(), page_size as usize)?;
             origin_page_json(&page)
         })
         .await
@@ -1859,23 +1849,13 @@ impl Store {
         generation: i64,
         cursor_json: Option<String>,
         page_size: u32,
-        upper_json: Option<String>,
     ) -> napi::Result<String> {
         let cursor = cursor_json
             .as_deref()
             .map(origin_cursor_from_json)
             .transpose()?;
-        let upper = upper_json
-            .as_deref()
-            .map(origin_cursor_from_json)
-            .transpose()?;
         self.run(|store| {
-            let page = store.origin_page_read_bounded(
-                generation,
-                cursor.as_ref(),
-                upper.as_ref(),
-                page_size as usize,
-            )?;
+            let page = store.origin_page_read(generation, cursor.as_ref(), page_size as usize)?;
             origin_page_json(&page)
         })
     }

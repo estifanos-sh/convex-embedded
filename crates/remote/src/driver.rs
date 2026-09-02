@@ -1737,7 +1737,7 @@ where
         let CursorResolution::Resolved { pull_args, cursor } = resolution else {
             return Ok((None, tick));
         };
-        let args = pull::args(&self.config.runtime, &subscription.pull_fn, &pull_args)?;
+        let args = pull::args(&self.config.runtime, &pull_args)?;
         tick.sent += self.ensure_connected().await?;
         let path = RemoteFunction::parse(&subscription.pull_fn)?.into_udf_path();
         let subscriber_id = self.base.subscribe(path, args);
@@ -4157,9 +4157,6 @@ fn json_pointer_write(
     Ok(())
 }
 
-/// Replay args (`require_all_mapped`) block on ANY unmapped local id — shipping one writes a
-/// client-local id into shared state. Projections block only on `_storage` (a new doc's own id is
-/// legitimately unmapped until the server assigns it).
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(bytes);
@@ -4905,10 +4902,6 @@ mod tests {
 
     fn empty_pull_result() -> storage::RemotePageWriteResult {
         storage::RemotePageWriteResult {
-            rev_write: storage::RevWriteResult {
-                duplicates: 0,
-                written: 0,
-            },
             projection: storage::AuthoritativeApplyResult {
                 committed: Vec::new(),
                 reroots: Vec::new(),
@@ -5362,7 +5355,7 @@ mod tests {
             cursor: None,
         };
         let old_key = super::remote_subscription_key(&old).unwrap();
-        let old_args = crate::pull::args(&driver.config.runtime, &old.pull_fn, &old.pull_args)
+        let old_args = crate::pull::args(&driver.config.runtime, &old.pull_args)
             .expect("old pull args should encode");
         let old_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
@@ -8716,12 +8709,7 @@ mod tests {
             RemoteFunction::parse(&descriptor.pull_fn)
                 .unwrap()
                 .into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &descriptor.pull_fn,
-                &descriptor.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &descriptor.pull_args).unwrap(),
         );
         driver.scope.subscriptions.push(descriptor.clone());
         driver.pull_subscriptions.push(PullSubscription {
@@ -8815,12 +8803,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -8984,12 +8967,7 @@ mod tests {
         let key = super::remote_subscription_key(&descriptor).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &descriptor.pull_fn,
-                &descriptor.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &descriptor.pull_args).unwrap(),
         );
         driver.scope.subscriptions.push(descriptor.clone());
         driver.pull_subscriptions.push(PullSubscription {
@@ -9532,12 +9510,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -9622,12 +9595,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -9713,12 +9681,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -9971,12 +9934,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -10088,12 +10046,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],

@@ -50,17 +50,6 @@ export interface CoordinatorRuntime {
   close(): Promise<void>;
 }
 
-export interface CoordinatorOptions {
-  assertCapabilities?: CoordinatorEnv["assertCapabilities"];
-  channelFactory?: (name: string) => ReturnType<CoordinatorEnv["channels"]["open"]>;
-  close?: CoordinatorEnv["closeSelf"];
-  initRuntime?: CoordinatorEnv["openRuntime"];
-  locks?: CoordinatorEnv["locks"];
-  post?: CoordinatorEnv["postLocal"];
-  timeouts?: Partial<CoordinatorTimeouts>;
-  workerId?: string;
-}
-
 type Timer = ReturnType<CoordinatorEnv["setTimer"]>;
 type CoordinatorEnvOverrides = Partial<Omit<CoordinatorEnv, "timeouts">> & {
   timeouts?: Partial<CoordinatorTimeouts>;
@@ -245,9 +234,7 @@ const peerHandlers = new Map<number, PeerHandler>([
  *
  * @internal
  */
-export function createConvexEmbeddedCoordinatedWorkerFromMessage(
-  options: CoordinatorOptions = {},
-): void {
+export function createConvexEmbeddedCoordinatedWorkerFromMessage(): void {
   const state = workerCoordinatorState();
   workerGlobal().onmessage = (event) => {
     const request = event.data as WorkerRequest;
@@ -261,7 +248,7 @@ export function createConvexEmbeddedCoordinatedWorkerFromMessage(
         return;
       }
       try {
-        state.runtime = createCoordinatorRuntime(request, toEnv(options));
+        state.runtime = createCoordinatorRuntime(request);
         void state.runtime.start();
       } catch (error) {
         postDefault({ error: serializeError(error), id: request.id, op: WorkerEvent.Result });
@@ -1210,21 +1197,6 @@ function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {
     randomId: overrides.randomId ?? randomId,
     setTimer: overrides.setTimer ?? ((callback, ms) => setTimeout(callback, ms)),
     timeouts: { ...DEFAULT_COORDINATOR_TIMEOUTS, ...overrides.timeouts },
-  };
-}
-
-function toEnv(options: CoordinatorOptions): CoordinatorEnvOverrides {
-  return {
-    assertCapabilities: options.assertCapabilities,
-    channels: options.channelFactory ? { open: options.channelFactory } : undefined,
-    closeSelf: options.close,
-    locks: options.locks,
-    openRuntime: options.initRuntime,
-    postLocal: options.post,
-    randomId: options.workerId
-      ? (prefix) => (prefix === "worker" ? options.workerId! : randomId(prefix))
-      : undefined,
-    timeouts: options.timeouts,
   };
 }
 

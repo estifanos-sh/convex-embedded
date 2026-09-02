@@ -1,5 +1,4 @@
 use super::mutation::CommitResult;
-use super::rev::RevWriteResult;
 
 /// Durable remote work retained by the local store.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -122,7 +121,6 @@ pub struct RetainedRevision {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemotePageWriteResult {
-    pub rev_write: RevWriteResult,
     pub projection: AuthoritativeApplyResult,
     pub projection_deleted: usize,
     pub crdt: Vec<super::doc::RowChange>,

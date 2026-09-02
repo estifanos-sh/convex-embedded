@@ -275,11 +275,6 @@ version = "4.1.1"
 [dependencies.regex]
 version = "1.11.1"
 
-[dependencies.regex-syntax]
-version = "0.8.5"
-features = ["unicode"]
-default-features = false
-
 [dependencies.roaring]
 version = "0.11.2"
 

@@ -51,12 +51,11 @@ pub(crate) enum RecordOrder {
     Stale,
 }
 
-/// The client-side mirror of the component's `clockWins`: a record may only move a document
-/// forward in LWW order. The comparison is against the last-accepted authoritative base, which
-/// `existing` carries even while a local edit is dirty (a local commit never rewrites the
-/// projection head's `server_base`/`logical_clock`). Retaining the displaced dirty state before an
-/// [`RecordOrder::Adopt`] is the caller's job; `record_order` never suppresses an authoritative row
-/// merely because the local row is dirty.
+/// A record may only move a document forward in LWW order. The comparison is against the
+/// last-accepted authoritative base, which `existing` carries even while a local edit is dirty (a
+/// local commit never rewrites the projection head's `server_base`/`logical_clock`). Retaining the
+/// displaced dirty state before an [`RecordOrder::Adopt`] is the caller's job; `record_order` never
+/// suppresses an authoritative row merely because the local row is dirty.
 #[allow(
     clippy::float_cmp,
     reason = "logical clocks are persisted protocol values and equality identifies the same clock"

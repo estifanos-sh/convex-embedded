@@ -302,7 +302,7 @@ export const browserCommands = {
       await waitForRemoteStatus(page, conflictEventStart, "idle");
       const conflictIdleMs = getTimerTime() - conflictReconnectStartedAt;
       const remoteRows = (await hosted.query(listRootDocuments, {
-        prefix: authoritativeTitle,
+        id: remoteId,
       })) as Array<{ title: string }>;
       if (!remoteRows.some((row) => row.title === authoritativeTitle)) {
         throw new Error("Offline replay overwrote the authoritative hosted revision.");
@@ -519,11 +519,9 @@ export const browserCommands = {
 
       await poll(async () => {
         const rows = (await hosted.query(listRootDocuments, {
-          prefix: handoffTitle,
+          id: remoteId,
         })) as unknown as Array<{ _id: string; title: string }>;
-        return rows.some((row) => row._id === remoteId && row.title === handoffTitle)
-          ? true
-          : undefined;
+        return rows.some((row) => row.title === handoffTitle) ? true : undefined;
       }, "promoted follower mutation to reach Convex");
       const temporaryStorage = await follower.evaluate(() =>
         (
@@ -630,11 +628,9 @@ export const browserCommands = {
       );
       await poll(async () => {
         const rows = (await hosted.query(listRootDocuments, {
-          prefix: terminatedTitle,
+          id: remoteId,
         })) as unknown as Array<{ _id: string; title: string }>;
-        return rows.some((row) => row._id === remoteId && row.title === terminatedTitle)
-          ? true
-          : undefined;
+        return rows.some((row) => row.title === terminatedTitle) ? true : undefined;
       }, "second promoted follower mutation to reach Convex");
       const secondReplacement = await poll(
         async () =>
