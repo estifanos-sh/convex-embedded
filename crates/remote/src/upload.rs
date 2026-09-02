@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, future::Future, pin::Pin};
+use std::{collections::BTreeMap, future::Future, pin::Pin, time::Duration};
 
 use convex::Value;
 use storage::{PendingUpload, RuntimeWireIdentity};
@@ -28,8 +28,15 @@ pub trait RemoteUploader {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[derive(Default)]
 pub struct UnavailableRemoteUploader;
+
+#[cfg(target_arch = "wasm32")]
+impl UnavailableRemoteUploader {
+    #[must_use]
+    pub const fn new(_operation_timeout: Duration) -> Self {
+        Self
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 impl RemoteUploader for UnavailableRemoteUploader {
@@ -44,9 +51,31 @@ impl RemoteUploader for UnavailableRemoteUploader {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Default)]
+#[derive(Clone, Debug)]
 pub struct HttpRemoteUploader {
-    client: reqwest::Client,
+    client: Result<reqwest::Client, String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HttpRemoteUploader {
+    /// Build an uploader whose blob POST cannot outlive the upload lease written around it.
+    ///
+    /// `connect_timeout` only fires while no connection exists, so it can never cut a transfer
+    /// short. `read_timeout` resets on every response frame, so a slow-but-progressing receipt
+    /// read survives; before the response arrives reqwest holds it as a fixed deadline covering
+    /// connect, body send and header wait. That deadline is `operation_timeout` rather than a
+    /// separate number because the driver's `upload_lease_write` already expires at that instant,
+    /// after which another claimant may take the same blob.
+    #[must_use]
+    pub fn new(operation_timeout: Duration) -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .connect_timeout(operation_timeout)
+                .read_timeout(operation_timeout)
+                .build()
+                .map_err(|error| format!("upload client could not be built: {error}")),
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,6 +83,7 @@ impl RemoteUploader for HttpRemoteUploader {
     fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_> {
         let client = self.client.clone();
         Box::pin(async move {
+            let client = client.map_err(RemoteError::InvalidConfig)?;
             let mut builder = client.post(&request.upload_url).body(request.bytes);
             if let Some(content_type) = request.content_type {
                 builder = builder.header(reqwest::header::CONTENT_TYPE, content_type);
@@ -142,4 +172,44 @@ fn decode_upload_receipt(value: &serde_json::Value) -> RemoteResult<RemoteUpload
     Ok(RemoteUploadReceipt {
         storage_id: storage_id.to_owned(),
     })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::time::Duration;
+
+    use super::{HttpRemoteUploader, RemoteUploadRequest, RemoteUploader};
+    use crate::RemoteError;
+
+    #[tokio::test]
+    async fn a_silent_upload_endpoint_fails_instead_of_holding_the_driver_thread() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = tokio::spawn(async move {
+            let accepted = listener.accept().await;
+            // Accepting and then never answering is the stall an unbounded POST waits out forever.
+            std::future::pending::<()>().await;
+            drop(accepted);
+        });
+
+        let mut uploader = HttpRemoteUploader::new(Duration::from_millis(250));
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            uploader.upload(RemoteUploadRequest {
+                bytes: vec![1, 2, 3],
+                content_type: None,
+                local_storage_id: "_storage|local".to_owned(),
+                sha256: "sha256-of-three-bytes".to_owned(),
+                size: 3,
+                upload_url: format!("http://127.0.0.1:{port}/upload"),
+            }),
+        )
+        .await;
+        endpoint.abort();
+
+        assert!(matches!(
+            result.expect("a silent upload endpoint must not hold the driver thread"),
+            Err(RemoteError::Transport(_))
+        ));
+    }
 }

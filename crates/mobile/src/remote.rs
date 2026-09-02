@@ -128,10 +128,19 @@ impl RemoteEvents {
         }));
     }
 
+    /// Report a driver exit, but only a failing one.
+    ///
+    /// A background driver failure has no other route to the device: command errors travel back on
+    /// their own response channel, so an actor that dies between commands is silent otherwise.
+    /// A clean exit must stay silent here, because `pull_diagnostics` means a pull result was
+    /// permanently unapplicable and the device latches that as a blocked pull lane.
     fn actor_exit(&self, error: Option<String>) {
+        let Some(error) = error else {
+            return;
+        };
         self.notify(RemoteTick {
             pull_diagnostics: 1,
-            pull_error: Some(error.unwrap_or_else(|| "mobile remote actor stopped".to_owned())),
+            pull_error: Some(error),
             ..RemoteTick::default()
         });
     }
@@ -816,6 +825,32 @@ mod tests {
         assert!(tick.get("pending").is_none());
         assert!(tick.get("connected").is_none());
         assert_eq!(tick["settlements"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_clean_actor_exit_reports_no_permanently_blocked_pull() {
+        let events = super::RemoteEvents::new();
+
+        events.actor_exit(None);
+        events.notify(remote::RemoteTick {
+            sent: 1,
+            ..remote::RemoteTick::default()
+        });
+
+        let drained = events.next();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0]["tick"]["sent"], 1);
+    }
+
+    #[test]
+    fn a_failed_actor_exit_still_reports_its_error() {
+        let events = super::RemoteEvents::new();
+
+        events.actor_exit(Some("remote transport died".to_owned()));
+
+        let drained = events.next();
+        assert_eq!(drained[0]["tick"]["pullDiagnostics"], 1);
+        assert_eq!(drained[0]["tick"]["pullError"], "remote transport died");
     }
 
     #[test]

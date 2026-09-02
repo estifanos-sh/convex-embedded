@@ -564,13 +564,8 @@ where
 {
     #[must_use]
     pub fn open_with_store(config: RemoteConfig, store: S, transport: T, clock: C) -> Self {
-        Self::open_with_store_and_uploader(
-            config,
-            store,
-            transport,
-            clock,
-            DefaultRemoteUploader::default(),
-        )
+        let uploader = DefaultRemoteUploader::new(config.timing.operation_timeout);
+        Self::open_with_store_and_uploader(config, store, transport, clock, uploader)
     }
 }
 
@@ -2326,7 +2321,7 @@ where
 
     async fn push_after_remote_write_interruptible<F>(
         &mut self,
-        _should_yield: &mut F,
+        should_yield: &mut F,
     ) -> RemoteResult<RemoteTick>
     where
         F: FnMut() -> bool,
@@ -2337,6 +2332,12 @@ where
         }
         tick.merge(self.finish_active_remote_write_before_replay().await?);
         tick.merge(self.remote_settlement_write()?);
+        // Dispatch owns no state between the settlement write and itself: it re-derives the ready
+        // prefix from the durable queue every call, so a turn that stops here leaves the same work
+        // for the next one rather than half of it.
+        if should_yield() {
+            return Ok(tick);
+        }
         tick.merge(self.dispatch_ready_remote_pushes().await?);
         Ok(tick)
     }
@@ -5807,6 +5808,38 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(request_ids, vec![0, 1]);
+    }
+
+    #[tokio::test]
+    async fn a_queued_command_stops_the_push_phase_before_it_dispatches() {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport { trace };
+        let store = test_store("remote-push-yield.db");
+        store
+            .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+            .unwrap();
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            store,
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+
+        let yielded = driver
+            .push_after_remote_write_interruptible(&mut || true)
+            .await
+            .unwrap();
+
+        assert_eq!(yielded.push_attempted, 0);
+        assert!(driver.inflight_remote_push.is_empty());
+
+        let resumed = driver
+            .push_after_remote_write_interruptible(&mut || false)
+            .await
+            .unwrap();
+
+        assert_eq!(resumed.push_attempted, 1);
     }
 
     #[tokio::test]
