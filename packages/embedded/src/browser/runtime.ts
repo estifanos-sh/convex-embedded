@@ -498,12 +498,14 @@ function emitWorkerRemoteEvent(
 ): void {
   const generation = detail.generation ?? state.remoteEventGeneration ?? 0;
   if (generation !== (state.remoteEventGeneration ?? 0)) return;
-  if (
+  // A tick carries a status claim and an accounting record, and the two have different lifetimes.
+  // Offline, the claim is wrong and is refused; the counters describe a turn that already ran, so
+  // they are reported under the status the client is actually in rather than discarded with it.
+  const refused =
     state.remoteNetworkOnline === false &&
-    (status === "connected" || status === "tick" || status === "idle")
-  ) {
-    return;
-  }
+    (status === "connected" || status === "tick" || status === "idle");
+  if (refused && detail.tick === undefined) return;
+  const reported = refused ? "offline" : status;
   const sequence = (state.remoteEventSequence ?? 0) + 1;
   state.remoteEventSequence = sequence;
   const now = getTimerTime();
@@ -523,7 +525,7 @@ function emitWorkerRemoteEvent(
     foreground: detail.foreground,
     generation,
     nextRunAt: detail.nextRunIn === undefined ? undefined : now + detail.nextRunIn,
-    status,
+    status: reported,
     sequence,
     tick,
     type: "remote",

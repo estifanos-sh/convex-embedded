@@ -435,6 +435,24 @@ mod tests {
     }
 
     #[test]
+    fn the_latest_explicit_connectivity_transition_wins_a_merge() {
+        let mut tick = RemoteTick {
+            connected: Some(true),
+            ..RemoteTick::default()
+        };
+        tick.merge(RemoteTick {
+            connected: Some(false),
+            ..RemoteTick::default()
+        });
+        assert_eq!(tick.connected, Some(false));
+
+        // A default tick carries `None`, which is the absence of a transition rather than a
+        // transition to unknown: it must not erase the one already recorded.
+        tick.merge(RemoteTick::default());
+        assert_eq!(tick.connected, Some(false));
+    }
+
+    #[test]
     fn terminal_settlement_keeps_its_own_retained_revisions() {
         let revision = storage::RetainedRevision {
             table: "documents".to_owned(),

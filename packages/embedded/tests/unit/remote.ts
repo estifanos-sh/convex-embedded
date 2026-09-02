@@ -757,6 +757,47 @@ describe("the browser loop over the shared remote schedule", () => {
     expect(pulls).toBe(idlePulls + 1);
   });
 
+  test("a runner remote wake emission drives another actor turn", async () => {
+    let pulls = 0;
+    let emitRemoteWake: (() => void) | undefined;
+    const state = workerState({
+      pull: async () => {
+        pulls += 1;
+        return tick({ pullAttempted: 0 });
+      },
+    });
+    state.runner = {
+      invalidate: () => undefined,
+      remote: {
+        wake: {
+          subscribe: (listener: () => void) => {
+            emitRemoteWake = listener;
+            return () => (emitRemoteWake = undefined);
+          },
+        },
+      },
+      rerunResults: () => undefined,
+      subscribeEvents: () => () => undefined,
+    } as unknown as Runner;
+
+    const stop = startWorkerRemoteLoop(state);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pulls).toBe(1);
+    expect(emitRemoteWake).toBeDefined();
+
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    expect(pulls).toBe(1);
+
+    emitRemoteWake?.();
+    const deadline = getTimerTime() + 1_000;
+    while (pulls === 1 && getTimerTime() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    stop();
+
+    expect(pulls).toBe(2);
+  });
+
   test("a local commit withdraws the idle claim until the actor answers", async () => {
     const events: EmbeddedEvent[] = [];
     const listeners: ((event: unknown) => void)[] = [];

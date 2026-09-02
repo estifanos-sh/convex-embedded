@@ -6286,6 +6286,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_ready_pull_rescans_durable_pushes_without_a_foreground_push() {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let store = test_store("remote-ready-pull-rescans-pushes.db");
+        store
+            .remote_push_envelope_write(
+                "ready-rescan",
+                1,
+                &replay_envelope_json("ready-rescan", 1),
+                1,
+            )
+            .unwrap();
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+
+        let tick = driver
+            .pull_ready_interruptible(true, || false)
+            .await
+            .unwrap();
+
+        assert_eq!(tick.push_attempted, 1);
+        assert_eq!(driver.inflight_remote_push.len(), 1);
+        assert_eq!(
+            trace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sent
+                .iter()
+                .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));

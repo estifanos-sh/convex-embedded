@@ -978,6 +978,63 @@ refusing the moment they run against a table over the ceiling:
 (100 and up) and no `prefix` at lines 1183, 1373, and 1380. They belong to the browser lane and were
 left alone here.
 
+### Which fence in `emitWorkerRemoteEvent` can actually lose a counter — recorded 2026-09-01
+
+A diagnosis in circulation on 2026-09-01 held that `emitWorkerRemoteEvent`
+(`packages/embedded/src/browser/runtime.ts`) drops whole ticks unconditionally in two places — a
+generation fence and a network filter — that a dropped tick loses its counters permanently, and
+that this is what made a burst which settled eight envelopes read as one. **Neither fence can
+refuse an event that carries counters.** What follows is the reading and the probe that establish
+that, and it displaces nothing in the entry above about `pushAccepted`.
+
+**The network filter's three statuses are unreachable under its own condition.**
+`state.remoteNetworkOnline` is assigned in exactly one place, `writeWorkerRemoteNetwork`, whose
+`false` branch sets `state.remoteConnected = false` with it; `state.remoteConnected` is assigned
+`true` in exactly one place, `writeWorkerRemoteConnection`, which returns before that assignment
+while the network is off. So `remoteNetworkOnline === false` implies `remoteConnected !== true`,
+and every producer of the three refused statuses reads one of those flags first: `workerRemoteIsIdle`
+requires `remoteNetworkOnline !== false`, so `workerRemoteTickStatus` answers `starting` and can
+answer neither `tick` nor `idle`; `workerRemoteLoopStatus` answers `offline` before it can answer
+`connected`; the local-commit emit in `startWorkerRemoteLoop` picks `starting` on the same test; and
+`writeWorkerRemoteConnection` never reaches its `connected` emit. A probe agreed: a `console.error`
+on each of the two `return`s, run over the whole node suite (unit, storage, runtime, server,
+surface — 77 files), printed nothing.
+
+**The generation fence is a second copy of a fence its callers already apply.** Every caller that
+passes a tick has fenced on generation before calling — `observeWorkerRemoteTick` on its first line,
+and `startRemoteLoop`'s `stale()` (`src/runtime/replicate.ts`) before `consumeRemoteTick` and before
+every `emit`, with no `await` in between. It is not dead code: the retirement path awaits
+`rotateRetiredClient()`, which bumps the generation, and the failure emitted after that await is
+refused here. That event carries no tick.
+
+**A drop is not what separates `pushAttempted` from `pushAccepted`.** The two do arrive on different
+ticks by different routes — `pushAttempted` on the dispatch tick the loop receives as the `pull`
+return, `pushAccepted` seconds later on an actor `notify` — so a `notify` route that dropped ticks
+would be a coherent shape for that asymmetry. It is not what happened in the recorded run: the
+accepting tick was observed, reporting `pushAccepted: 1` alongside `receiptsPushed: 8`, and nothing
+in that run bumped the event generation. The candidate the entry above names, in
+`complete_remote_push`, still stands unpinned.
+
+**The refusal now narrows to the claim.** A tick carries a status claim and an accounting record and
+the two have different lifetimes: offline, the claim is wrong, while the counters describe a turn
+that already ran. `emitWorkerRemoteEvent` therefore reports a refused status as `offline` when the
+event carries a tick, and still drops it outright when it carries none — a status claim with nothing
+beside it has nothing to salvage. The refused status itself is never emitted, so no stale
+`connected`/`tick`/`idle` becomes reachable, and because the filter is unreachable today the change
+moves no observable behaviour: it closes a latent loss rather than repairing an observed one. The
+generation fence is deliberately left as it is. A superseded incarnation's tick is refused whole and
+before it is applied, by `observeWorkerRemoteTick` rather than here — `tests/unit/remote.ts` pins
+that as "reaches neither the projection nor the event stream" — so from the fresh runtime's side
+there is no turn that happened and no counter to keep.
+
+Two tests in `tests/unit/events.ts` pin the surviving counters, one on the emitted event and one on
+`ReplicationLog`'s totals, which is the sum the devtools Replication tab renders; both fail without
+the change and report exactly the loss shape, `0` counters over `0` ticks. They reach the refusal by
+setting `remoteConnected: true` beside `remoteNetworkOnline: false` on a `WorkerState` double, which
+is a pairing the product cannot produce — `workerState` in `tests/unit/remote.ts` defaults
+`remoteConnected` to `true` and lets any test set the network flag alone, so the impossible pairing
+is one line away there too, and a test written on it certifies behaviour no client can reach.
+
 <!-- convex-ai-start -->
 
 This project uses [Convex](https://convex.dev) as its backend.
