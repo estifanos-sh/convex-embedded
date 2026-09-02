@@ -97,6 +97,20 @@ pub struct RemoteScope {
     pub subscriptions: Vec<RemoteSubscription>,
 }
 
+/// What resolving one subscription's hosted cursor boundary produced.
+///
+/// `Missing` is a status, not a fault of the turn: the wire already reports it as `CursorPage.found`,
+/// and an evicted boundary is gone for good. Carrying it as a value rather than an error is what lets
+/// the pull settle this one subscription and leave every other subscription, the settlement write,
+/// and the push lane to finish the turn.
+enum CursorResolution {
+    Resolved {
+        pull_args: serde_json::Value,
+        cursor: Option<String>,
+    },
+    Missing,
+}
+
 fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<String> {
     serde_json::to_string(&(
         &subscription.pull_fn,
@@ -281,6 +295,11 @@ pub struct RemoteDriver<
     replay_rebase_retried: Option<(String, i64)>,
     scope: RemoteScope,
     scope_pending_removals: BTreeSet<String>,
+    /// Subscriptions whose hosted cursor boundary a full scan could not find. The boundary names a
+    /// row the deployment has already evicted, so re-scanning it every tick is 1024 `embedded:pull`
+    /// queries that can never converge. Held until the key leaves the scope, which is the only event
+    /// that can produce a different boundary.
+    cursor_boundary_missing: BTreeSet<String>,
     inflight_remote_push: VecDeque<InflightRemotePush>,
     store: S,
     transport: T,
@@ -614,6 +633,7 @@ where
             replay_rebase_retried: None,
             scope: RemoteScope::default(),
             scope_pending_removals: BTreeSet::new(),
+            cursor_boundary_missing: BTreeSet::new(),
             inflight_remote_push: VecDeque::new(),
             store,
             transport,
@@ -642,6 +662,15 @@ where
     /// actor cannot afford the convergence wait [`pull_interruptible`] takes: a turn parked for
     /// the operation timeout on one query result starves the actor's whole event loop, including
     /// the socket ingress that result arrives on and every command behind it.
+    ///
+    /// `local_progress` is the caller's claim that something happened locally since the last turn
+    /// that could have queued an upload. `false` skips [`Self::drain_uploads`] entirely — the lane
+    /// takes an `embedded:upload` round trip plus the uploader's own transfer, so an actor turn woken
+    /// purely by socket ingress must not be made to wait on it. It is honoured only here: the plain
+    /// [`RemoteCommand::PullOnce`] command every non-browser host sends runs
+    /// [`Self::pull_with_receive_interruptible`], which is not a resident actor's event loop and so
+    /// drains uploads unconditionally. That is why the native and mobile bindings can discard the
+    /// flag without dropping upload work.
     pub(crate) async fn pull_ready_interruptible<F>(
         &mut self,
         local_progress: bool,
@@ -1617,15 +1646,41 @@ where
                 .pull_subscriptions
                 .iter()
                 .any(|active| active.key == key)
+                || self.cursor_boundary_missing.contains(&key)
             {
                 continue;
             }
             let (active, subscribed) = self.pull_subscribe(subscription, key.clone()).await?;
             tick.merge(subscribed);
+            let Some(active) = active else {
+                tick.merge(self.report_missing_cursor_boundary(key));
+                continue;
+            };
             added.push((key, active.subscriber_id));
             self.pull_subscriptions.push(active);
         }
         Ok((added, tick))
+    }
+
+    /// Settle one subscription whose hosted cursor boundary is gone, as a diagnostic on this tick
+    /// rather than a failure of it.
+    ///
+    /// The boundary cannot come back, so the subscription is held exactly as
+    /// [`Self::pull_result_already_failed`] holds a manifest that can never apply — reported once,
+    /// then silent. It is survivable for the same reason: the failure is scoped to the one
+    /// subscription whose args named the evicted boundary, and every other subscription, the
+    /// settlement write, and the push lane still have work this turn that is unaffected by it.
+    fn report_missing_cursor_boundary(&mut self, key: String) -> RemoteTick {
+        let error = RemoteError::Protocol(format!(
+            "hosted cursor boundary was not found for subscription {key}"
+        ));
+        self.cursor_boundary_missing.insert(key);
+        RemoteTick {
+            pull_attempted: 1,
+            pull_diagnostics: 1,
+            pull_error: Some(error.describe()),
+            ..RemoteTick::default()
+        }
     }
 
     fn remove_retired_subscriptions(&mut self) -> RemoteResult<RemoteTick> {
@@ -1637,6 +1692,8 @@ where
             .collect::<RemoteResult<BTreeSet<_>>>()?;
         self.scope_pending_removals
             .retain(|key| !desired.contains(key));
+        self.cursor_boundary_missing
+            .retain(|key| desired.contains(key));
         let tick = RemoteTick::default();
         for key in std::mem::take(&mut self.scope_pending_removals) {
             if self
@@ -1673,10 +1730,13 @@ where
         &mut self,
         subscription: RemoteSubscription,
         key: String,
-    ) -> RemoteResult<(PullSubscription, RemoteTick)> {
-        let (pull_args, cursor, mut tick) = self
+    ) -> RemoteResult<(Option<PullSubscription>, RemoteTick)> {
+        let (resolution, mut tick) = self
             .resolve_subscription_cursor(&subscription, &key)
             .await?;
+        let CursorResolution::Resolved { pull_args, cursor } = resolution else {
+            return Ok((None, tick));
+        };
         let args = pull::args(&self.config.runtime, &subscription.pull_fn, &pull_args)?;
         tick.sent += self.ensure_connected().await?;
         let path = RemoteFunction::parse(&subscription.pull_fn)?.into_udf_path();
@@ -1690,13 +1750,13 @@ where
             }
         }
         Ok((
-            PullSubscription {
+            Some(PullSubscription {
                 last_result: None,
                 last_failed_result: None,
                 key,
                 subscriber_id,
                 cursor,
-            },
+            }),
             tick,
         ))
     }
@@ -1705,9 +1765,15 @@ where
         &mut self,
         subscription: &RemoteSubscription,
         key: &str,
-    ) -> RemoteResult<(serde_json::Value, Option<String>, RemoteTick)> {
+    ) -> RemoteResult<(CursorResolution, RemoteTick)> {
         let Some(request) = &subscription.cursor else {
-            return Ok((subscription.pull_args.clone(), None, RemoteTick::default()));
+            return Ok((
+                CursorResolution::Resolved {
+                    pull_args: subscription.pull_args.clone(),
+                    cursor: None,
+                },
+                RemoteTick::default(),
+            ));
         };
         let mut tick = RemoteTick::default();
         let hosted = if let Some(cursor) = self.store.remote_cursor_read(key)? {
@@ -1741,11 +1807,10 @@ where
                 }
                 cursor = page.cursor;
             }
-            resolved.ok_or_else(|| {
-                RemoteError::Protocol(
-                    "EMBEDDED_CURSOR_RESOLUTION: hosted boundary was not found".to_owned(),
-                )
-            })?
+            let Some(resolved) = resolved else {
+                return Ok((CursorResolution::Missing, tick));
+            };
+            resolved
         };
         let mut args = subscription.pull_args.clone();
         json_pointer_write(
@@ -1753,7 +1818,13 @@ where
             &request.path,
             serde_json::Value::String(hosted.clone()),
         )?;
-        Ok((args, Some(hosted), tick))
+        Ok((
+            CursorResolution::Resolved {
+                pull_args: args,
+                cursor: Some(hosted),
+            },
+            tick,
+        ))
     }
 
     fn pull_changed_results(
@@ -5682,6 +5753,169 @@ mod tests {
 
         assert_eq!(tick.pull_snapshots, 1);
         assert_eq!(tick.pending, Some(RemotePending::default()));
+    }
+
+    /// A hosted cursor boundary the deployment has already evicted cannot be found by any number of
+    /// scan pages, and it is not coming back. That failure used to leave `resolve_subscription_cursor`
+    /// as an error, propagated by `?` through `pull_subscribe` and `subscribe_missing` out of the
+    /// pull — ahead of the ready-message drain — so one subscription's dead boundary took every other
+    /// subscription, the settlement write, and the whole push lane with it, on every tick forever.
+    /// This pins the neighbours: the surviving subscription still commits its page in the same turn
+    /// the dead one reports itself, and the dead one is not scanned again.
+    #[tokio::test]
+    async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            query_results: VecDeque::from([
+                Value::try_from(serde_json::json!({
+                    "members": [],
+                    "changes": [],
+                    "crdt": [],
+                }))
+                .unwrap(),
+                Value::try_from(serde_json::json!({
+                    "found": false,
+                    "cursor": null,
+                    "isDone": true,
+                }))
+                .unwrap(),
+            ]),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            test_store("remote-vanished-cursor-boundary.db"),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let neighbour = RemoteSubscription {
+            pull_fn: "documents:list".to_owned(),
+            pull_args: serde_json::json!({}),
+            result_cache_key: None,
+            cursor: None,
+        };
+        let evicted = RemoteSubscription {
+            pull_fn: "documents:read".to_owned(),
+            pull_args: serde_json::json!({ "after": null }),
+            result_cache_key: None,
+            cursor: Some(super::RemoteCursor {
+                path: "/after".to_owned(),
+                boundary: serde_json::json!("documents|deadbeef"),
+            }),
+        };
+        let neighbour_key = super::remote_subscription_key(&neighbour).unwrap();
+        let evicted_key = super::remote_subscription_key(&evicted).unwrap();
+        driver
+            .scope_write(RemoteScope {
+                subscriptions: vec![neighbour, evicted],
+            })
+            .unwrap();
+
+        let tick = driver
+            .pull_ready_interruptible(false, || false)
+            .await
+            .expect("a dead boundary must not fail the turn every other lane shares");
+
+        assert_eq!(
+            tick.pull_snapshots, 1,
+            "the neighbouring subscription still commits its page in the same turn",
+        );
+        assert_eq!(
+            driver
+                .pull_subscriptions
+                .iter()
+                .map(|active| active.key.clone())
+                .collect::<Vec<_>>(),
+            vec![neighbour_key],
+            "only the subscription whose boundary vanished is left unsubscribed",
+        );
+        assert_eq!(tick.pull_diagnostics, 1);
+        let reported = tick.pull_error.expect("the dead boundary reports itself");
+        assert!(
+            reported.starts_with("EMBEDDED_REPLICATION: "),
+            "a replication fault no narrower registered code names settles under the residual: {reported}",
+        );
+        assert!(
+            reported.contains("hosted cursor boundary was not found"),
+            "the reason travels in the message: {reported}",
+        );
+        assert_eq!(
+            tick.pending.as_ref().map(|pending| pending.scope),
+            Some(1),
+            "the unresolved subscription stays owed, and only it",
+        );
+        assert!(driver.cursor_boundary_missing.contains(&evicted_key));
+        let scanned = pull_queries_issued(&trace);
+
+        let second = driver
+            .pull_ready_interruptible(false, || false)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            second.pull_diagnostics, 0,
+            "a boundary that is gone is reported once, not on every tick",
+        );
+        assert_eq!(second.pull_error, None);
+        assert_eq!(
+            pull_queries_issued(&trace),
+            scanned,
+            "a held boundary puts no further scan page on the wire",
+        );
+    }
+
+    /// `local_progress` is the only thing standing between a resident actor's ingress-driven turn and
+    /// the upload lane's round trip. `false` must skip [`RemoteDriver::drain_uploads`] outright — not
+    /// merely find nothing to do — so the branch is pinned against an upload the lane cannot possibly
+    /// complete: entering it is observable, skipping it is silent.
+    #[tokio::test]
+    async fn a_ready_pull_enters_the_upload_lane_only_on_local_progress() {
+        let store = test_store("remote-ready-pull-upload-lane.db");
+        store
+            .upload_write(&storage::PendingUpload {
+                local_storage_id: "_storage|11111111111111111111111111111111".to_owned(),
+                sha256: "0".repeat(64),
+                size: 4,
+                content_type: None,
+                lease: storage::UploadLease::Pending,
+                created_time: 0,
+                updated_time: 0,
+            })
+            .unwrap();
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            TraceTransport { trace },
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+
+        let skipped = driver
+            .pull_ready_interruptible(false, || false)
+            .await
+            .expect("no local progress means the upload lane is never entered");
+        assert_eq!(
+            skipped.pending.as_ref().map(|pending| pending.uploads),
+            Some(1),
+            "the queued upload is still owed, untouched",
+        );
+
+        let error = driver
+            .pull_ready_interruptible(true, || false)
+            .await
+            .expect_err("local progress enters the lane, which reaches this upload's missing bytes");
+        assert!(
+            error.to_string().contains("missing local blob bytes"),
+            "the lane got as far as reading the blob: {error}",
+        );
     }
 
     #[tokio::test]

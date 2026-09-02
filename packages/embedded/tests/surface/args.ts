@@ -456,6 +456,7 @@ const EXCLUDED = [
   "remote/production.ts auth:read — no module namespace this file declares, mounts, or imports",
   "remote/remote.ts mutation:settlement — no module namespace this file declares, mounts, or imports",
   "runtime/client.ts messages:send — the reference asserts no argument type",
+  "runtime/scope.ts messages:missing — no module namespace this file declares, mounts, or imports",
   "server/surface.ts documents:child — no module namespace this file declares, mounts, or imports",
   "server/surface.ts remote:forged — no module namespace this file declares, mounts, or imports",
   "testkit/remote.ts contract:read — no module namespace this file declares, mounts, or imports",

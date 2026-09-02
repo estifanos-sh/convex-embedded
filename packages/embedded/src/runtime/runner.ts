@@ -1826,6 +1826,18 @@ export function createRunner(
     };
   };
 
+  const emitRemoteError = (error: unknown): void => {
+    const at = getTimerTime();
+    emit({ at, attempt: 0, error: errorMessage(error), status: "error", type: "remote" });
+  };
+  // A descriptor is a function of one watcher alone, so one fault must settle that watcher and no
+  // other — and must still be reported, since a watcher dropped in silence never replicates again.
+  const describeWatcher = (watcher: Watcher, identity?: string) =>
+    subscriptionDescriptor(watcher, identity).catch((error: unknown) => {
+      emitRemoteError(error);
+      return undefined;
+    });
+
   // A runtime with no hosting configured and no watcher claiming remote scope has nothing to say:
   // its published scope is empty and stays empty, so the write is a no-op that can only fail
   // ("remote client is not started") and report itself as a remote diagnostic. `remoteScopeKey`
@@ -1846,7 +1858,7 @@ export function createRunner(
       const scopeWatchers = [...watchers.values()].filter((watcher) => watcher.remoteScope());
       const identity = await currentIdentityKey();
       const resolved = await Promise.all(
-        scopeWatchers.map((watcher) => subscriptionDescriptor(watcher, identity)),
+        scopeWatchers.map((watcher) => describeWatcher(watcher, identity)),
       );
       if (version !== remoteScopeVersion) return;
       const unique = new Map<string, NonNullable<(typeof resolved)[number]>>();
@@ -1861,23 +1873,11 @@ export function createRunner(
       remoteScopeKey = key;
       await scopeWrite(scope).catch((error) => {
         if (remoteScopeKey === key) remoteScopeKey = previousKey;
-        emit({
-          at: getTimerTime(),
-          attempt: 0,
-          error: error instanceof Error ? error.message : String(error),
-          status: "error",
-          type: "remote",
-        });
+        emitRemoteError(error);
       });
     } catch (error) {
       if (version !== remoteScopeVersion) return;
-      emit({
-        at: getTimerTime(),
-        attempt: 0,
-        error: error instanceof Error ? error.message : String(error),
-        status: "error",
-        type: "remote",
-      });
+      emitRemoteError(error);
     }
   };
 
@@ -1920,7 +1920,7 @@ export function createRunner(
     if (watcher.coveredMemo !== undefined && !authority.foreign && authority.misses.size === 0) {
       return { value, cache: false };
     }
-    const key = (await subscriptionDescriptor(watcher))?.resultCacheKey;
+    const key = (await describeWatcher(watcher))?.resultCacheKey;
     const entry = key === undefined ? undefined : await store.result?.read(key);
     if (!entry) {
       if (authority.foreign || authority.misses.size > 0) {
@@ -2231,7 +2231,7 @@ export function createRunner(
     await Promise.all(
       remoteWatchers.map(async (watcher) => {
         if (!watchers.has(watcher.key)) return;
-        const key = (await subscriptionDescriptor(watcher, identity))?.resultCacheKey;
+        const key = (await describeWatcher(watcher, identity))?.resultCacheKey;
         if (key !== undefined && wanted.has(key)) rerun(watcher);
       }),
     );

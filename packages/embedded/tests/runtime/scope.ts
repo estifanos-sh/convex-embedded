@@ -202,6 +202,82 @@ describe("local-only watch scope", () => {
     expect(cost.idRead).toBeLessThan(watcherCount * 8);
   });
 
+  /**
+   * The published scope is one `Promise.all` over every remote-scoped watcher, so before the fix a
+   * single watcher whose descriptor threw rejected the whole array: `remoteScopeKey` kept its
+   * previous value and every healthy watcher silently stopped being replicated. Converting the throw
+   * to `undefined` would have been the wrong repair — an unknown embedded function is a genuine
+   * fault, and a watcher dropped from replication without a word is worse than a loud failure. Both
+   * halves are pinned here: the neighbours reach the deployment, and the broken watcher still says
+   * so.
+   */
+  test("publishes every healthy watcher when one watcher's descriptor throws", async () => {
+    const path = temporaryPath("scope-isolation");
+    const inner = (await nativeModule().Store.open(path, undefined, undefined)) as StoreBinding;
+    const published: Array<{ subscriptions: Array<{ fn: string }> }> = [];
+    const binding = new Proxy(inner, {
+      get(target, property, receiver) {
+        if (property === "remoteScopeWrite") {
+          return (json: string): Promise<void> => {
+            published.push(JSON.parse(json) as (typeof published)[number]);
+            return Promise.resolve();
+          };
+        }
+        const value = Reflect.get(target, property, receiver) as unknown;
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) =>
+          (value as (this: unknown, ...rest: unknown[]) => unknown).apply(target, args);
+      },
+    }) as StoreBinding;
+    const store = new StoreAdapter(binding);
+    try {
+      await store.setup(storeSchema);
+      const events: DiagnosticEvent[] = [];
+      const runner = createRunner({ messages: modules }, store, storeSchema, {
+        emit: (event) => events.push(event),
+        hasEventListeners: () => true,
+      });
+      const missing = makeFunctionReference<"query", { channel: string }, unknown>(
+        "messages:missing",
+      );
+      const stops = [
+        runner.onUpdate(
+          missing,
+          { channel: "c0" },
+          () => undefined,
+          () => undefined,
+          { remoteScope: () => true },
+        ),
+        runner.onUpdate(
+          list,
+          { channel: "c0" },
+          () => undefined,
+          () => undefined,
+          { remoteScope: () => true },
+        ),
+      ];
+      await drain(new Map());
+
+      const scope = published.at(-1);
+      expect(scope?.subscriptions.map((subscription) => subscription.fn)).toEqual([
+        "messages:list",
+      ]);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "remote" &&
+            event.status === "error" &&
+            event.error?.includes("not a registered function: messages:missing") === true,
+        ),
+      ).toBe(true);
+
+      for (const stop of stops) stop();
+    } finally {
+      await store.close();
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
+    }
+  });
+
   test("emits no remote diagnostic", async () => {
     const path = temporaryPath("scope-client");
     const client = new ConvexEmbeddedClient({

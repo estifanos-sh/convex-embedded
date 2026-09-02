@@ -261,10 +261,11 @@ pub struct RemoteTick {
     pub pull_changes_applied: usize,
     /// Complete membership snapshots committed this tick.
     pub pull_snapshots: usize,
-    /// Retained pull results this tick that failed to apply for a permanent (non-transient) reason —
-    /// an incompatible, corrupt, or unsatisfiable checkpoint manifest. Each is reported once and then
-    /// held without re-attempt until the live manifest changes, so one bad result cannot hot-loop the
-    /// one-shot pull lane (V5 "reports a diagnostic, and does not silently choose or delete either").
+    /// Subscriptions this tick that failed permanently (non-transiently) — a retained result whose
+    /// checkpoint manifest is incompatible, corrupt, or unsatisfiable, or a hosted cursor boundary
+    /// the deployment has evicted. Each is reported once and then held without re-attempt until the
+    /// input that produced it changes, so one bad subscription cannot hot-loop the one-shot pull lane
+    /// (V5 "reports a diagnostic, and does not silently choose or delete either").
     pub pull_diagnostics: usize,
     /// First permanent pull-application failure observed in this merged tick.
     pub pull_error: Option<String>,

@@ -635,19 +635,23 @@ that does not materialize for a client that did not author it. **The cause of th
 established.** What follows is the evidence and the refutations, and it is deliberately short of a
 diagnosis; do not read a cause into it.
 
-Everything below about the lane's own behaviour comes from one artifact,
-`packages/embedded/tests/browser/.out/demo.jsonl`, and **that artifact is stale**: it is dated
-2026-08-29, before the current `src/runtime/cache.ts` and `src/schema/id.ts` (both 2026-08-31), and
-its recorded strings carry
-no `table/` segment, which is the pre-rewrite message format. Re-run the lane and regenerate it
-before citing any string from it; a quotation from that file is not a statement about the code as
-it stands.
+Everything below about the lane's own behaviour came from one artifact,
+`packages/embedded/tests/browser/.out/demo.jsonl`, which was already stale when this entry was
+written — dated 2026-08-29, before the then-current `src/runtime/cache.ts` and `src/schema/id.ts`
+(both 2026-08-31), with recorded strings carrying no `table/` segment, the pre-rewrite message
+format. **Corrected 2026-09-02: that file no longer exists.** One log holds one run, so the three
+demo runs of 2026-09-01 overwrote it; the file at that path today is the 09-01 artifact recorded
+under the entry two sections down — 23 lines, eight probes, every one `errors: []`, and not one
+`unmapped id` string anywhere in it. Nothing below can be re-checked against its own evidence, and
+nothing in the current file corroborates it. Treat the readings in the next paragraph as a record
+of what a since-destroyed artifact was read to say, not as a claim about the lane.
 
-What the artifact does show: every recorded failure carries the one signature
-`unmapped id ... at /1/_id`, and the id is always the document the _preceding_ test created, never
+What the 08-29 artifact was read to show: every recorded failure carried the one signature
+`unmapped id ... at /1/_id`, and the id was always the document the _preceding_ test created, never
 the page's own. Index 0 is the page's own row, whose twin its push settlement minted; index 1 is
-the first foreign row. It records one error string per probe, so how often the throw repeats
-within a run is not something that file answers.
+the first foreign row. It recorded one error string per probe, so how often the throw repeated
+within a run was not something that file answered. Re-establishing any of this means running the
+demo lane again and reading the artifact it writes; the 09-01 runs did not reproduce the signature.
 
 Two readings this entry previously recorded as fact are false, both established by probe against
 the real code:
@@ -691,13 +695,23 @@ Until this date `packages/embedded/scripts/browser.ts` drove its steps through `
 which throws, so the first failing step cancelled every step after it. Step one was
 `tests/browser/runtime.ts`, which is red, so `tests/browser/memory.ts`, `tests/browser/stress.ts`,
 `tests/browser/protocol.ts`, the whole-project `browser` run, and the entire `webkit` lane had
-never executed from the lane script. Neither `preview.yml` nor `publish.yml` names either lane;
-`publish.yml` runs `stress.ts`, `memory.ts`, and three `-t`-filtered `runtime.ts` tests on a
-release only. Nothing anywhere installs the WebKit browser — both workflows install `chromium`
-alone and `scripts/setup.ts` installs no browser at all — so before `playwright install webkit` was run by
-hand on 2026-09-01, the `webkit` lane raised
+never executed from the lane script. At that date neither `preview.yml` nor `publish.yml` named
+either lane; `publish.yml` ran `stress.ts`, `memory.ts`, and three `-t`-filtered `runtime.ts` tests
+on a release only. Nothing anywhere installed the WebKit browser — both workflows installed
+`chromium` alone and `scripts/setup.ts` installed no browser at all — so before
+`playwright install webkit` was run by hand on 2026-09-01, the `webkit` lane raised
 `browserType.launchPersistentContext: Executable doesn't exist` out of the provider and reported
 `Tests no tests`, which is a lane reporting nothing rather than a lane reporting red.
+
+**Corrected 2026-09-02: the installation half of that is fixed and the CI half is fixed with a
+caveat.** `scripts/setup.ts` now runs `playwright install chromium webkit` and names
+`law:gate-lane-browsers` while doing it, so a machine that has run `vp run setup` has both. And
+`preview.yml` now carries a `browser` job that installs `chromium webkit` and runs
+`@estifanos-sh/convex-embedded#test:browser`, which is the lane script — so both lanes do run in
+CI on every push and pull request. The caveat is that the job is `continue-on-error: true`: CI
+reports the lanes but cannot fail on them, which is a deliberate state its own comment explains and
+not the same thing as a gate. `publish.yml` is unchanged and still runs the three filtered files on
+a release only. Nothing here re-measures the lane; only where it runs.
 
 Both lanes now run to completion, and the seven failures the first full run reported are now three.
 Four causes were established and fixed; two failures went away with them, and three failures remain,
@@ -855,6 +869,23 @@ The candidate is a settlement path that drains the durable envelope without reac
 result outright while `replay_lane.is_discarding()`, and an authoritative pull can settle the same
 envelope through `remote_settle_applied_unlocked` — but which one ran here is not established, and
 `push_attempted` never repeated, which a re-dispatch would have made it do. Do not pin it.
+
+**Corrected 2026-09-02: that reading did not hold, and both of its candidates are ruled out.**
+Commit `6873222` drove the same shape in a test and found that a small accepted count beside eight
+flushed receipts and an empty durable queue is the last tick of a burst draining — receipts
+accumulate as envelopes settle and leave in one batch — not eight settlements with seven lost. It
+rules out both candidates above: `remote_settlement_write` skipping a harvested result while
+discarding is ruled out by this entry's own evidence, since a discarded result leaves the envelope
+durable and forces the re-dispatch that `push_attempted` would have counted again, and the
+authoritative-pull path is ruled out by the test. Read the paragraph above as the observation that
+started that investigation, not as a live defect.
+
+Two further reasons not to re-derive anything from the recorded tally. `pushed` changed units in
+that same commit — it had been absorbing `apply.projection_deleted`, a pull-side quantity, into a
+push-named counter, so the recorded `pushed 2` is not a push count and cannot be compared against
+today's — and `received` was narrowed the same way in `28fa560`. Both now carry doc comments in
+`crates/remote/src/tick.rs` stating what they do and do not count. Re-measuring means a fresh
+browser-lane run reading `pushAttempted` / `pushAccepted` / `pushed` under the current definitions.
 
 _Not established — `webkit`'s "hidden and terminated owners release storage to convergent
 followers"._ On Chromium it now fails at "Timed out waiting for promoted follower mutation to reach
@@ -1014,6 +1045,15 @@ would be a coherent shape for that asymmetry. It is not what happened in the rec
 accepting tick was observed, reporting `pushAccepted: 1` alongside `receiptsPushed: 8`, and nothing
 in that run bumped the event generation. The candidate the entry above names, in
 `complete_remote_push`, still stands unpinned.
+
+**Corrected 2026-09-02: that last sentence contradicts `6873222`, which landed before this entry
+was written and ruled the candidate out.** Both this entry and that commit reach the same place from
+opposite ends — the commit rules out the settlement paths and points at a browser event fence, and
+this entry rules out the browser event fence — which together leave _no_ established mechanism and,
+more usefully, no established loss. The commit's account is that there was nothing to lose: the
+recorded tick was the tail of a draining burst. That is the reading to carry. Nothing here is
+pinned either way, and settling it means a fresh browser-lane run under the counter definitions
+`crates/remote/src/tick.rs` now documents.
 
 **The refusal now narrows to the claim.** A tick carries a status claim and an accounting record and
 the two have different lifetimes: offline, the claim is wrong, while the counters describe a turn

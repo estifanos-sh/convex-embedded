@@ -567,6 +567,7 @@ export const laws: readonly Law[] = [
       "law:id-seam-reads — a `v.id` naming a non-replicated table publishes verbatim",
       "law:id-seam-reads — a `v.id` naming a non-replicated table is served, not reported as a desync",
       "law:id-seam-reads — a declared `v.id` the page never shipped is refused without a desync claim",
+      "law:id-seam-reads — an inline id the page shipped with no local twin is reported as a desync",
     ],
     uncovered:
       "The law reads a missing twin as one fault; the seam splits it on page membership, and nothing holds that reading against the prose. An id the page never shipped refuses silently, so such a query is a permanent cache miss nothing reports. `v.any()` hides id positions from every clause.",
@@ -789,16 +790,20 @@ export const laws: readonly Law[] = [
     id: "gate-lanes",
     class: "unchecked",
     checks: [],
-    covers: ["law:gate-lanes — `vp run ready` runs every gate lane"],
+    covers: [
+      "law:gate-lanes — `vp run ready` runs every gate lane",
+      "law:gate-lanes — CI runs every gate lane",
+    ],
     uncovered:
-      "That CI runs every gate lane is pinned rather than refused: no workflow names `webkit`, and `browser` escapes the pin only through filtered file runs. Nothing checks the tier's claim that a gate lane is green — `browser` and `webkit` are both red today — or requires a lane added to `ready` to be added to the law.",
+      "Membership only, and in the weakest reading: a lane counts as run by CI when any workflow names it, however narrowly. Nothing checks the tier's claim that a gate lane is green — `browser` and `webkit` are both red today, and their job is `continue-on-error` — or requires a lane added to `ready` to be added to the law.",
   },
   {
     id: "gate-lane-browsers",
     class: "unchecked",
     checks: [],
-    reason:
-      "Nothing refuses it. The `test.fails` pin in `tests/unit/gate.ts` records that WebKit is installed by no workflow, and a pin documents a violation rather than refusing one; the setup half is unheld entirely, since `scripts/setup.ts` installs no browser and no check reads it for one.",
+    covers: ["law:gate-lane-browsers — every browser a gate lane drives is installed"],
+    uncovered:
+      "Only that each browser is installed somewhere in CI and by `scripts/setup.ts`, not by the workflow that runs the lane: the audit reads install commands, never which job holds the lane beside them. Nothing checks the law's other half, that a lane whose browser is missing reports nothing rather than red.",
   },
   {
     id: "durability-lanes",

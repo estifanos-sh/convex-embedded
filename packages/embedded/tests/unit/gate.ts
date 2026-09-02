@@ -193,25 +193,44 @@ function browsersOfLane(lane: string): string[] {
   return [...source.matchAll(/\bbrowser:\s*"([a-z]+)"/g)].map((match) => match[1] as string);
 }
 
+/** Every browser one `playwright install` names, with its flags dropped. */
+function browsersOfInstall(argument: string): string[] {
+  return argument
+    .replaceAll('"', "")
+    .split(/[\s,]+/)
+    .filter((word) => word.length > 0 && !word.startsWith("--"));
+}
+
 /** Every browser any workflow installs, however narrowly. */
-const installedBrowsers = readdirSync(workflowDir)
+const workflowBrowsers = readdirSync(workflowDir)
   .filter((file) => file.endsWith(".yml"))
   .flatMap((file) => readFileSync(join(workflowDir, file), "utf8").split("\n"))
-  .flatMap((line) => [...line.matchAll(/playwright install(?:\s+--[\w-]+)*\s+([a-z]+)/g)])
-  .map((match) => match[1] as string);
+  .flatMap((line) => [...line.matchAll(/playwright install((?:\s+--[\w-]+)*(?:\s+[a-z]+)+)/g)])
+  .flatMap((match) => browsersOfInstall(match[1]!));
+
+/**
+ * Every browser `scripts/setup.ts` installs for the machine a person runs `ready` on, read off the
+ * argv it spawns rather than off the sentence it prints when that spawn fails. That sentence names
+ * the same browsers in the shell spelling, so a scan that did not distinguish the two would report
+ * the failure message as an installation.
+ */
+const setupBrowsers = [
+  ...readRepoFile("scripts/setup.ts").matchAll(/"playwright",\s*"install"((?:,\s*"[\w-]+")+)/g),
+].flatMap((match) => browsersOfInstall(match[1]!));
 
 describe("the browsers gate lanes drive", () => {
   test("names the browser each gate lane's project opens", () => {
     expect(gateLanes.flatMap((lane) => browsersOfLane(lane))).toEqual(["chromium", "webkit"]);
-    expect(installedBrowsers).toContain("chromium");
+    // Both names of a two-browser install, not just the first: reading one browser per command is
+    // what let this law's pin report a WebKit that nothing installed long after something did.
+    expect(workflowBrowsers).toEqual(expect.arrayContaining(["chromium", "webkit"]));
+    expect(setupBrowsers).toEqual(["chromium", "webkit"]);
   });
 
-  // `test.fails` because nothing installs WebKit: both workflows install `chromium` alone and
-  // `scripts/setup.ts` installs no browser at all, so the `webkit` gate lane raises out of the
-  // Playwright provider before its first test and reports no tests rather than red.
-  test.fails("law:gate-lane-browsers — every browser a gate lane drives is installed", () => {
+  test("law:gate-lane-browsers — every browser a gate lane drives is installed", () => {
     const required = [...new Set(gateLanes.flatMap((lane) => browsersOfLane(lane)))];
-    expect(required.filter((browser) => !installedBrowsers.includes(browser))).toEqual([]);
+    expect(required.filter((browser) => !workflowBrowsers.includes(browser))).toEqual([]);
+    expect(required.filter((browser) => !setupBrowsers.includes(browser))).toEqual([]);
   });
 });
 

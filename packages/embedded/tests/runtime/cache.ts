@@ -1351,6 +1351,7 @@ describe("retained-result cache read path", () => {
     await store.setup(storeSchema);
     const skeleton = { count: 9_007_199_254_740_993n, digest: new Uint8Array([7, 8, 9]).buffer };
     const rows = [{ path: "/latest", table: "messages", rowId: "hostedX" }];
+    const members = [member("hostedX")];
     const entry: ResultEntry = {
       key: "native-key",
       function: "cache:agg",
@@ -1358,7 +1359,7 @@ describe("retained-result cache read path", () => {
       schemaHash: "local",
       moduleHash: "local",
       skeleton: new TextEncoder().encode(JSON.stringify(convexToJson(skeleton as Value))),
-      paths: new TextEncoder().encode(JSON.stringify(rows)),
+      paths: encodePaths(rows, members),
       skeletonHash: "hash-1",
       clock: 3,
     };
