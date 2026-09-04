@@ -661,6 +661,68 @@ item for each affected container with one canonically ordered `reset` for that c
 path in the same version. It never splits one logical version, silently truncates, or changes the
 accepted CRDT settlement.
 
+The canonical change-item bytes are exactly `ChangeItemV1`. Tags follow each union's declaration
+order in this document; a single-variant discriminant — an `ordinary`/`visibility` group kind, the
+`refusalRemove` recovery action — is carried by the variant tag and adds no byte:
+
+```text
+ChangeItemV1 =
+  changeType:u8 ||
+  version:u64_be ||
+  isLast:u8 ||
+  ChangeOriginV1 ||
+  ChangedContainerV1 ||                              // the changed container
+  ownerCount:u8 || ChangedContainerV1[ownerCount] || // root through immediate parent
+  payload
+
+ChangedContainerV1 = address || kind:u8
+address            = 00 | 01 || creatorOperationId:OperationIdV1[25]
+kind               = 00 register | 01 count | 02 set | 03 map | 04 sequence | 05 text | 06 tree
+
+ChangeOriginV1 =
+    00 || groupId:GroupIdV1[24]                                    // authoring, ordinary
+  | 01 || groupId[24] || targetGroupId:GroupIdV1[24] || visible:u8 // authoring, visibility
+  | 02 || groupId[24]                                              // import, ordinary
+  | 03 || groupId[24] || targetGroupId[24] || visible:u8           // import, visibility
+  | 04 || groupId[24]                                              // recovery, refusalRemove
+  | 05 || previousEpoch:u64_be || epoch:u64_be                     // restore
+  | 06                                                             // baseline
+
+payload by changeType:
+  00 reset      (none)
+  01 register   nullable(RegisterEntryV1)
+  02 count      ExactCount        // sign:u8 || magnitudeLength:vu32 || minimalMagnitude
+  03 set        Value || present:u8
+  04 map        key:String || nullable(MapEntryV1)
+  05 sequence   nullable(left:ElementIdV1[25]) || nullable(right:ElementIdV1[25]) ||
+                removed:vu32 || ElementIdV1[25]* || values:vu32 || SequenceEntryV1*
+  06 text       nullable(left:ScalarIdV1[27]) || nullable(right:ScalarIdV1[27]) ||
+                removed:vu32 || ScalarIdV1[27]* || values:vu32 || TextRunV1*
+  07 textMark   key:String || scalarIds:vu32 || ScalarIdV1[27]* || nullable(TextMarkV1)
+  08 tree       nodeId:NodeIdV1[25] || nullable(previous:TreeEntryV1) || nullable(value:TreeEntryV1)
+  09 container  state:u8            // 00 active | 01 dormant
+
+RegisterEntryV1 = operationId:OperationIdV1[25] || Value
+MapEntryV1      = key:String || operationId[25] || Value
+SequenceEntryV1 = id:ElementIdV1[25] || positionId:PositionIdV1[25] || Value
+TextRunV1       = text:String || scalarIds:vu32 || ScalarIdV1[27]*
+TextMarkV1      = key:String || operationId[25] || Value
+TreeEntryV1     = id:NodeIdV1[25] || nullable(parentNodeId:NodeIdV1[25]) ||
+                  positionId:PositionIdV1[25] || Value
+```
+
+`String`, `Value`, `vu32`, `00`/`01 || …` nullable framing, canonical booleans, and the raw
+fixed-width identities are exactly the production body codec's; one encoded value keeps its
+196,608-byte canonical maximum and 16-level nesting bound, and a container-ref value encodes its
+creating operation id alone. A count change carries the registered materialized `ExactCount`, never
+the 32-byte authored-delta descriptor, because a materialized count is an exact unbounded sum. An
+entry encodes every declared field in declaration order, including a key that repeats the change's
+own selector. Lists encode their after-images' canonical order; a text run's `scalarIds` count
+equals its Unicode scalar count, so an astral scalar contributes its UTF-8 bytes and exactly one
+scalar id. The golden vectors in `binding/behavior.json#change.itemEncoding` fix these bytes for
+every change type, including an astral-plane string and a 65-entry owner path at the depth-64
+dynamic bound.
+
 `owners` is the immutable canonical owner-publication path from the root through the changed container's immediate parent;
 it excludes `container` itself. The root is `{ ref: null, kind: RootKind }`. This makes replacement
 of a dynamic reference, a change in a grandchild, and restore invalidation bounded without forcing

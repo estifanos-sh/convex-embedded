@@ -10,8 +10,13 @@ import {
   BINDING_MAX_PAGE_ITEMS,
   BINDING_SURFACE,
   buildEncodedReadPage,
+  changeItemFromDerived,
+  changeItemsTotaling,
   changeOverflowDisposition,
   changeRetentionFloor,
+  encodeChangeItem,
+  measureChangeVersion,
+  smallChangeItem,
   copyIdentityWrapperBytes,
   consumeMvccChanges,
   decodeChangeCursorV1,
@@ -115,7 +120,7 @@ describe("candidate test-only binding reads", () => {
     const missingDirectGet = structuredClone(fixtureInput) as any;
     missingDirectGet.surface.map = ["assign", "retract", "list"];
     expect(() => parseBindingFixture(missingDirectGet)).toThrow("exact direct method set");
-    expect(fixture.format).toBe("convex-crdt-binding/v4");
+    expect(fixture.format).toBe("convex-crdt-binding/v5");
     expect(fixture.recovery.localWriteCause).toEqual({ message: "local commit failed" });
   });
 
@@ -338,7 +343,7 @@ describe("candidate test-only binding reads", () => {
   });
 });
 
-describe("binding v4 stable positions", () => {
+describe("binding v5 stable positions", () => {
   it("round-trips the exact copy-owned PositionTokenV1 vectors", () => {
     for (const vector of fixture.position.vectors) {
       const value = positionVectorValue(fixture.position, vector);
@@ -536,7 +541,7 @@ describe("binding v4 stable positions", () => {
   });
 });
 
-describe("binding v4 durable group identity", () => {
+describe("binding v5 durable group identity", () => {
   it("round-trips exact copy-owned CCGI/v1 bytes across clone and reopen", () => {
     const group = fixture.groupToken;
     expect(group.publicProperties).toEqual(["bytes", "key"]);
@@ -626,7 +631,7 @@ describe("binding v4 durable group identity", () => {
   });
 });
 
-describe("binding v4 scoped causal identity wrappers", () => {
+describe("binding v5 scoped causal identity wrappers", () => {
   it("round-trips every exact CCII/v1 kind with a canonical immutable key", () => {
     const identity = fixture.identityToken;
     expect(identity.publicProperties).toEqual(["bytes", "key"]);
@@ -699,7 +704,7 @@ describe("binding v4 scoped causal identity wrappers", () => {
   });
 });
 
-describe("binding v4 deterministic unordered-container list order", () => {
+describe("binding v5 deterministic unordered-container list order", () => {
   it("derives set/map routes and raw UTF-8 mark-key pages across reopen", () => {
     const expected = {
       set: fixture.listOrder.set.expectedPages,
@@ -724,7 +729,7 @@ describe("binding v4 deterministic unordered-container list order", () => {
   });
 });
 
-describe("binding v4 encoded page byte bound", () => {
+describe("binding v5 encoded page byte bound", () => {
   it("derives exact and shortened pages from actual encoded item bytes", () => {
     const page = fixture.pageEncoding;
     for (const testCase of page.cases) {
@@ -756,7 +761,7 @@ describe("binding v4 encoded page byte bound", () => {
   });
 });
 
-describe("binding v4 materialized change journal", () => {
+describe("binding v5 materialized change journal", () => {
   const cursorScope = {
     fieldLineage: fixture.change.fieldLineage,
     replicaIdHex: fixture.change.replicaId,
@@ -833,53 +838,89 @@ describe("binding v4 materialized change journal", () => {
         }
       }),
     ).toEqual(fixture.change.ownerDepthCases.map(({ outcome }) => outcome));
+    const { actors } = fixture.change.itemEncoding;
+    const { limits } = fixture.change;
     expect(
-      fixture.change.overflowCases.map(({ mode }) => {
-        const payloads =
-          mode === "itemLimit"
-            ? Array.from({ length: fixture.change.limits.versionItems }, () => ({ value: "x" }))
-            : mode === "overItemLimit"
-              ? Array.from({ length: fixture.change.limits.versionItems + 1 }, () => ({
-                  value: "x",
-                }))
-              : [{ value: "x".repeat(fixture.change.limits.versionBytes) }];
-        const bytes = payloads.reduce(
-          (total, payload) => total + new TextEncoder().encode(JSON.stringify(payload)).length,
-          0,
-        );
-        return changeOverflowDisposition(payloads.length, bytes, fixture.change.limits);
+      fixture.change.overflowCases.map((testCase) => {
+        const items =
+          testCase.totalBytes === undefined
+            ? Array.from({ length: testCase.count! }, () => smallChangeItem())
+            : changeItemsTotaling(testCase.totalBytes, actors);
+        const bytes = measureChangeVersion(items, actors);
+        if (testCase.totalBytes === undefined) {
+          expect(items).toHaveLength(testCase.count!);
+          expect(bytes).toBeLessThanOrEqual(limits.versionBytes);
+        } else {
+          expect(bytes).toBe(testCase.totalBytes);
+          expect(items.length).toBeLessThanOrEqual(limits.versionItems);
+        }
+        return changeOverflowDisposition(items, actors, limits);
       }),
     ).toEqual(fixture.change.overflowCases.map(({ outcome }) => outcome));
     expect(
-      fixture.change.retentionCases.map(({ mode }) => {
-        const versionBytes =
-          mode === "singleOversizedVersion"
-            ? [fixture.change.limits.retainedBytes + 1]
-            : mode === "overByteLimit"
-              ? [fixture.change.limits.retainedBytes, 1]
-              : Array.from(
-                  {
-                    length:
-                      mode === "overVersionLimit"
-                        ? fixture.change.limits.retainedVersions + 1
-                        : fixture.change.limits.retainedVersions,
-                  },
-                  (_, index) =>
-                    index === 0 && mode === "atBothLimits"
-                      ? fixture.change.limits.retainedBytes -
-                        (fixture.change.limits.retainedVersions - 1)
-                      : 1,
-                );
-        return changeRetentionFloor({
-          versions: versionBytes.length,
-          bytes: versionBytes.reduce((sum, bytes) => sum + bytes, 0),
-          limits: fixture.change.limits,
-        }).toString();
+      fixture.change.retentionCases.map((testCase) => {
+        const versions: (readonly ReturnType<typeof smallChangeItem>[])[] = [];
+        if (testCase.totalBytes === undefined) {
+          for (let index = 0; index < testCase.versions; index += 1) {
+            versions.push([smallChangeItem()]);
+          }
+        } else {
+          const smallBytes = measureChangeVersion([smallChangeItem()], actors);
+          let remaining = testCase.totalBytes;
+          for (let index = 0; index < testCase.versions - 1; index += 1) {
+            versions.push([smallChangeItem()]);
+            remaining -= smallBytes;
+          }
+          versions.push(changeItemsTotaling(remaining, actors));
+          expect(
+            versions.reduce((total, version) => total + measureChangeVersion(version, actors), 0),
+          ).toBe(testCase.totalBytes);
+        }
+        expect(versions).toHaveLength(testCase.versions);
+        return changeRetentionFloor({ versions, actors, limits }).toString();
       }),
     ).toEqual(fixture.change.retentionCases.map(({ floor }) => floor));
     const dynamic = deriveMaterializedChanges(fixture.change.actions[14]!, 15n)[0]!;
     expect(dynamic.container.ref).toBe("alice:8:0");
-    expect(dynamic.owners.map(({ ref }) => ref)).toEqual([null, "owner:0", "owner:1"]);
+    expect(dynamic.owners.map(({ ref }) => ref)).toEqual([null, "own:1:0", "own:2:0"]);
+  });
+
+  it("encodes every change type to its golden ChangeItemV1 bytes", () => {
+    const { actors, vectors } = fixture.change.itemEncoding;
+    expect(vectors.map(({ item }) => item.type)).toEqual([
+      "reset",
+      "register",
+      "count",
+      "set",
+      "map",
+      "sequence",
+      "text",
+      "textMark",
+      "tree",
+      "container",
+    ]);
+    for (const vector of vectors) {
+      const bytes = encodeChangeItem(vector.item, actors);
+      expect(Buffer.from(bytes).toString("hex")).toBe(vector.bytesHex);
+      expect(bytes).toHaveLength(vector.byteLength);
+      expect(vector.bytesHex).toHaveLength(vector.byteLength * 2);
+    }
+    const astral = vectors.find(({ name }) => name === "text-astral-runs")!;
+    expect(astral).toBeDefined();
+    const astralRun = (astral.item as { values: readonly { text: string }[] }).values[0]!;
+    expect(astralRun.text.length).toBeGreaterThan([...astralRun.text].length);
+    const deep = vectors.find(({ name }) => name === "container-owner-depth-64")!;
+    expect(deep.item.owners).toHaveLength(65);
+    for (const vector of [astral, deep]) {
+      const proxy = JSON.stringify(vector.item);
+      expect(new TextEncoder().encode(proxy).length).not.toBe(vector.byteLength);
+      expect(proxy.length).not.toBe(vector.byteLength);
+    }
+    const derived = fixture.change.actions.flatMap((action, index) =>
+      deriveMaterializedChanges(action, BigInt(index + 1)).map(changeItemFromDerived),
+    );
+    expect(derived.length).toBeGreaterThan(0);
+    expect(measureChangeVersion(derived, actors)).toBeGreaterThan(0);
   });
 
   it("coalesces notifications and settles the author result before the callback", () => {
@@ -1067,7 +1108,11 @@ describe("candidate test-only binding recovery", () => {
     const recovery = new TestBindingRecoverySubject(fixture.recovery.field, fixture.recovery.epoch);
     for (const group of groups) recovery.author(group);
     for (const id of terminalIds)
-      recovery.injectTerminal(id, fixture.recovery.terminalCodeSamples[0]!, fixture.recovery.terminalCause);
+      recovery.injectTerminal(
+        id,
+        fixture.recovery.terminalCodeSamples[0]!,
+        fixture.recovery.terminalCause,
+      );
 
     expect(recovery.status()).toMatchObject({ refused: groups.length });
     expect(recovery.refusalList().map(({ id }) => id)).toEqual(expected);
@@ -1080,8 +1125,7 @@ describe("candidate test-only binding recovery", () => {
         expect(position.get(group.id)!).toBeLessThan(position.get(dependency)!);
 
     // The listed order is removable front-to-back; that is what an application relies on.
-    for (const id of expected)
-      expect(recovery.refusalRemove(recovery.groupId(id))).toBe(true);
+    for (const id of expected) expect(recovery.refusalRemove(recovery.groupId(id))).toBe(true);
     expect(recovery.status()).toMatchObject({ refused: 0 });
   });
 

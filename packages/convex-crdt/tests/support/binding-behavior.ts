@@ -150,7 +150,7 @@ type BindingSurface = {
   readonly [Key in keyof typeof BINDING_SURFACE]: readonly string[];
 };
 export type BindingFixture = Readonly<{
-  format: "convex-crdt-binding/v4";
+  format: "convex-crdt-binding/v5";
   candidateClaims: readonly string[];
   groupRejectionCodes: readonly GroupRejectionCode[];
   surface: BindingSurface;
@@ -418,12 +418,25 @@ export type ChangeFixture = Readonly<{
   }>;
   actions: readonly ChangeAction[];
   ownerDepthCases: readonly Readonly<{ depth: number; outcome: "accepted" | "limitExceeded" }>[];
+  itemEncoding: Readonly<{
+    actors: Readonly<Record<string, string>>;
+    vectors: readonly Readonly<{
+      name: string;
+      item: EncodableChangeItem;
+      bytesHex: string;
+      byteLength: number;
+    }>[];
+  }>;
   overflowCases: readonly Readonly<{
-    mode: "itemLimit" | "overItemLimit" | "overByteLimit";
+    mode: "itemLimit" | "overItemLimit" | "byteLimit" | "overByteLimit";
+    count?: number;
+    totalBytes?: number;
     outcome: "items" | "reset";
   }>[];
   retentionCases: readonly Readonly<{
     mode: "atBothLimits" | "overVersionLimit" | "overByteLimit" | "singleOversizedVersion";
+    versions: number;
+    totalBytes?: number;
     floor: string;
   }>[];
   lifecycle: readonly ("coalesced" | "unsubscribed" | "suspended" | "reopen" | "restore")[];
@@ -1453,6 +1466,225 @@ function parsePageEncodingFixture(input: unknown): PageEncodingFixture {
   };
 }
 
+function changeItemContainer(input: unknown, path: string): ChangeItemContainer {
+  const value = object(input, path);
+  exact(value, ["kind", "ref"], path);
+  const kind = member(value.kind, `${path}.kind`, [
+    "register",
+    "count",
+    "set",
+    "map",
+    "sequence",
+    "text",
+    "tree",
+  ] as const);
+  const ref = value.ref === null ? null : text(value.ref, `${path}.ref`);
+  return { kind, ref };
+}
+
+function changeItemOrigin(input: unknown, path: string): ChangeItemOrigin {
+  const value = object(input, path);
+  const type = member(value.type, `${path}.type`, [
+    "authoring",
+    "import",
+    "recovery",
+    "restore",
+    "baseline",
+  ] as const);
+  if (type === "baseline") {
+    exact(value, ["type"], path);
+    return { type };
+  }
+  if (type === "restore") {
+    exact(value, ["type", "previousEpoch", "epoch"], path);
+    return {
+      type,
+      previousEpoch: text(value.previousEpoch, `${path}.previousEpoch`),
+      epoch: text(value.epoch, `${path}.epoch`),
+    };
+  }
+  if (type === "recovery") {
+    exact(value, ["type", "groupId", "action"], path);
+    return {
+      type,
+      groupId: text(value.groupId, `${path}.groupId`),
+      action: member(value.action, `${path}.action`, ["refusalRemove"] as const),
+    };
+  }
+  const groupKind = member(value.groupKind, `${path}.groupKind`, [
+    "ordinary",
+    "visibility",
+  ] as const);
+  if (groupKind === "ordinary") {
+    exact(value, ["type", "groupKind", "groupId"], path);
+    return { type, groupKind, groupId: text(value.groupId, `${path}.groupId`) };
+  }
+  exact(value, ["type", "groupKind", "groupId", "targetGroupId", "visible"], path);
+  return {
+    type,
+    groupKind,
+    groupId: text(value.groupId, `${path}.groupId`),
+    targetGroupId: text(value.targetGroupId, `${path}.targetGroupId`),
+    visible: booleanValue(value.visible, `${path}.visible`),
+  };
+}
+
+function changeKeyedEntry(input: unknown, path: string): ChangeMapEntry {
+  const value = object(input, path);
+  exact(value, ["key", "operationId", "value"], path);
+  return {
+    key: stringValue(value.key, `${path}.key`),
+    operationId: text(value.operationId, `${path}.operationId`),
+    value: canonical(value.value, `${path}.value`),
+  };
+}
+
+function changeTreeEntryValue(input: unknown, path: string): ChangeTreeEntry {
+  const value = object(input, path);
+  exact(value, ["id", "parentNodeId", "positionId", "value"], path);
+  return {
+    id: text(value.id, `${path}.id`),
+    parentNodeId:
+      value.parentNodeId === null ? null : text(value.parentNodeId, `${path}.parentNodeId`),
+    positionId: text(value.positionId, `${path}.positionId`),
+    value: canonical(value.value, `${path}.value`),
+  };
+}
+
+function changeNullableInput<Output>(
+  input: unknown,
+  path: string,
+  map: (input: unknown, path: string) => Output,
+): Output | null {
+  return input === null ? null : map(input, path);
+}
+
+function changeIdStrings(input: unknown, path: string): string[] {
+  return array(input, path, (id, idPath) => text(id, idPath));
+}
+
+function parseEncodableChangeItem(input: unknown, path: string): EncodableChangeItem {
+  const value = object(input, path);
+  const type = member(value.type, `${path}.type`, [
+    "reset",
+    "register",
+    "count",
+    "set",
+    "map",
+    "sequence",
+    "text",
+    "textMark",
+    "tree",
+    "container",
+  ] as const);
+  const baseKeys = ["type", "version", "isLast", "origin", "container", "owners"];
+  const base = {
+    version: text(value.version, `${path}.version`),
+    isLast: booleanValue(value.isLast, `${path}.isLast`),
+    origin: changeItemOrigin(value.origin, `${path}.origin`),
+    container: changeItemContainer(value.container, `${path}.container`),
+    owners: array(value.owners, `${path}.owners`, changeItemContainer),
+  };
+  switch (type) {
+    case "reset":
+      exact(value, baseKeys, path);
+      return { ...base, type };
+    case "register":
+      exact(value, [...baseKeys, "value"], path);
+      return {
+        ...base,
+        type,
+        value: changeNullableInput(value.value, `${path}.value`, (input, entryPath) => {
+          const entry = object(input, entryPath);
+          exact(entry, ["operationId", "value"], entryPath);
+          return {
+            operationId: text(entry.operationId, `${entryPath}.operationId`),
+            value: canonical(entry.value, `${entryPath}.value`),
+          };
+        }),
+      };
+    case "count":
+      exact(value, [...baseKeys, "value"], path);
+      return { ...base, type, value: text(value.value, `${path}.value`) };
+    case "set":
+      exact(value, [...baseKeys, "value", "present"], path);
+      return {
+        ...base,
+        type,
+        value: canonical(value.value, `${path}.value`),
+        present: booleanValue(value.present, `${path}.present`),
+      };
+    case "map":
+      exact(value, [...baseKeys, "key", "value"], path);
+      return {
+        ...base,
+        type,
+        key: stringValue(value.key, `${path}.key`),
+        value: changeNullableInput(value.value, `${path}.value`, changeKeyedEntry),
+      };
+    case "sequence":
+      exact(value, [...baseKeys, "left", "right", "removed", "values"], path);
+      return {
+        ...base,
+        type,
+        left: changeNullableInput(value.left, `${path}.left`, text),
+        right: changeNullableInput(value.right, `${path}.right`, text),
+        removed: changeIdStrings(value.removed, `${path}.removed`),
+        values: array(value.values, `${path}.values`, (input, entryPath) => {
+          const entry = object(input, entryPath);
+          exact(entry, ["id", "positionId", "value"], entryPath);
+          return {
+            id: text(entry.id, `${entryPath}.id`),
+            positionId: text(entry.positionId, `${entryPath}.positionId`),
+            value: canonical(entry.value, `${entryPath}.value`),
+          };
+        }),
+      };
+    case "text":
+      exact(value, [...baseKeys, "left", "right", "removed", "values"], path);
+      return {
+        ...base,
+        type,
+        left: changeNullableInput(value.left, `${path}.left`, text),
+        right: changeNullableInput(value.right, `${path}.right`, text),
+        removed: changeIdStrings(value.removed, `${path}.removed`),
+        values: array(value.values, `${path}.values`, (input, entryPath) => {
+          const entry = object(input, entryPath);
+          exact(entry, ["text", "scalarIds"], entryPath);
+          return {
+            text: text(entry.text, `${entryPath}.text`),
+            scalarIds: changeIdStrings(entry.scalarIds, `${entryPath}.scalarIds`),
+          };
+        }),
+      };
+    case "textMark":
+      exact(value, [...baseKeys, "key", "scalarIds", "value"], path);
+      return {
+        ...base,
+        type,
+        key: stringValue(value.key, `${path}.key`),
+        scalarIds: changeIdStrings(value.scalarIds, `${path}.scalarIds`),
+        value: changeNullableInput(value.value, `${path}.value`, changeKeyedEntry),
+      };
+    case "tree":
+      exact(value, [...baseKeys, "nodeId", "previous", "value"], path);
+      return {
+        ...base,
+        type,
+        nodeId: text(value.nodeId, `${path}.nodeId`),
+        previous: changeNullableInput(value.previous, `${path}.previous`, changeTreeEntryValue),
+        value: changeNullableInput(value.value, `${path}.value`, changeTreeEntryValue),
+      };
+    case "container":
+      exact(value, [...baseKeys, "state"], path);
+      return {
+        ...base,
+        type,
+        state: member(value.state, `${path}.state`, ["active", "dormant"] as const),
+      };
+  }
+}
+
 function parseChangeFixture(input: unknown): ChangeFixture {
   const path = "binding.change";
   const value = object(input, path);
@@ -1467,6 +1699,7 @@ function parseChangeFixture(input: unknown): ChangeFixture {
       "limits",
       "actions",
       "ownerDepthCases",
+      "itemEncoding",
       "overflowCases",
       "retentionCases",
       "lifecycle",
@@ -1576,15 +1809,45 @@ function parseChangeFixture(input: unknown): ChangeFixture {
       };
     },
   );
+  const itemEncodingValue = object(value.itemEncoding, `${path}.itemEncoding`);
+  exact(itemEncodingValue, ["actors", "vectors"], `${path}.itemEncoding`);
+  const actorsValue = object(itemEncodingValue.actors, `${path}.itemEncoding.actors`);
+  const itemEncoding = {
+    actors: Object.fromEntries(
+      Object.entries(actorsValue).map(([label, hex]) => [
+        label,
+        lowercaseHex(hex, `${path}.itemEncoding.actors.${label}`, 16),
+      ]),
+    ),
+    vectors: array(
+      itemEncodingValue.vectors,
+      `${path}.itemEncoding.vectors`,
+      (input, vectorPath) => {
+        const vector = object(input, vectorPath);
+        exact(vector, ["name", "item", "bytesHex", "byteLength"], vectorPath);
+        return {
+          name: text(vector.name, `${vectorPath}.name`),
+          item: parseEncodableChangeItem(vector.item, `${vectorPath}.item`),
+          bytesHex: lowercaseHex(vector.bytesHex, `${vectorPath}.bytesHex`),
+          byteLength: index(vector.byteLength, `${vectorPath}.byteLength`),
+        };
+      },
+    ),
+  };
   const overflowCases = array(value.overflowCases, `${path}.overflowCases`, (input, casePath) => {
     const item = object(input, casePath);
-    exact(item, ["mode", "outcome"], casePath);
+    exact(item, ["mode", "outcome"], casePath, ["count", "totalBytes"]);
     return {
       mode: member(item.mode, `${casePath}.mode`, [
         "itemLimit",
         "overItemLimit",
+        "byteLimit",
         "overByteLimit",
       ] as const),
+      ...(item.count === undefined ? {} : { count: index(item.count, `${casePath}.count`) }),
+      ...(item.totalBytes === undefined
+        ? {}
+        : { totalBytes: index(item.totalBytes, `${casePath}.totalBytes`) }),
       outcome: member(item.outcome, `${casePath}.outcome`, ["items", "reset"] as const),
     };
   });
@@ -1593,7 +1856,7 @@ function parseChangeFixture(input: unknown): ChangeFixture {
     `${path}.retentionCases`,
     (input, casePath) => {
       const item = object(input, casePath);
-      exact(item, ["mode", "floor"], casePath);
+      exact(item, ["mode", "versions", "floor"], casePath, ["totalBytes"]);
       return {
         mode: member(item.mode, `${casePath}.mode`, [
           "atBothLimits",
@@ -1601,6 +1864,10 @@ function parseChangeFixture(input: unknown): ChangeFixture {
           "overByteLimit",
           "singleOversizedVersion",
         ] as const),
+        versions: index(item.versions, `${casePath}.versions`),
+        ...(item.totalBytes === undefined
+          ? {}
+          : { totalBytes: index(item.totalBytes, `${casePath}.totalBytes`) }),
         floor: text(item.floor, `${casePath}.floor`),
       };
     },
@@ -1624,6 +1891,7 @@ function parseChangeFixture(input: unknown): ChangeFixture {
     },
     actions,
     ownerDepthCases,
+    itemEncoding,
     overflowCases,
     retentionCases,
     lifecycle: array(value.lifecycle, `${path}.lifecycle`, (item, itemPath) =>
@@ -1670,7 +1938,7 @@ export function parseBindingFixture(input: unknown): BindingFixture {
     ],
     "binding",
   );
-  if (value.format !== "convex-crdt-binding/v4")
+  if (value.format !== "convex-crdt-binding/v5")
     throw new TypeError("binding.format is unsupported");
   const groupRejectionCodes = array(
     value.groupRejectionCodes,
@@ -1796,7 +2064,11 @@ export function parseBindingFixture(input: unknown): BindingFixture {
   if (refusalOrder.some((id) => !groupIds.has(id)))
     throw new TypeError("binding.recovery.refusalOrder has unknown group");
   const incomparableRaw = object(recovery.incomparableOrder, "binding.recovery.incomparableOrder");
-  exact(incomparableRaw, ["groups", "terminalIds", "expected"], "binding.recovery.incomparableOrder");
+  exact(
+    incomparableRaw,
+    ["groups", "terminalIds", "expected"],
+    "binding.recovery.incomparableOrder",
+  );
   const incomparableGroups = array(
     incomparableRaw.groups,
     "binding.recovery.incomparableOrder.groups",
@@ -1857,7 +2129,7 @@ export function parseBindingFixture(input: unknown): BindingFixture {
   if (JSON.stringify(candidateClaims) !== JSON.stringify(BINDING_CLAIMS))
     throw new TypeError("binding.candidateClaims must contain the exact reviewed claims");
   return {
-    format: "convex-crdt-binding/v4",
+    format: "convex-crdt-binding/v5",
     candidateClaims,
     groupRejectionCodes,
     surface,
@@ -2774,10 +3046,10 @@ export function deriveOwnerPath(
   if (!Number.isSafeInteger(depth) || depth < 0) throw new TypeError("owner depth is invalid");
   if (depth > maximum) throw new TypeError("limitExceeded");
   return [
-    { kind: "doc", ref: null },
+    { kind: "map", ref: null },
     ...Array.from({ length: depth }, (_, index) => ({
       kind: "map",
-      ref: `owner:${index}`,
+      ref: `own:${index + 1}:0`,
     })),
   ];
 }
@@ -2803,8 +3075,26 @@ function changeOrigin(action: ChangeAction): Readonly<Record<string, unknown>> {
 export function deriveMaterializedChanges(action: ChangeAction, version: bigint): DerivedChange[] {
   if (!action.wins) return [];
   const group = action.groupId ?? "restore";
-  const root = { kind: "doc", ref: null } as const;
-  const container = { kind: action.operation.startsWith("tree") ? "tree" : "doc", ref: null };
+  const root = { kind: "map", ref: null } as const;
+  const containerKinds: Record<ChangeAction["operation"], string> = {
+    register: "register",
+    count: "count",
+    set: "set",
+    map: "map",
+    sequenceInsert: "sequence",
+    sequenceMove: "sequence",
+    sequenceRetract: "sequence",
+    textAndMark: "text",
+    textRetract: "text",
+    markRetract: "text",
+    treeInsert: "tree",
+    treeMove: "tree",
+    treeRetract: "tree",
+    containerActivate: "text",
+    containerDeactivate: "text",
+    reset: "map",
+  };
+  const container = { kind: containerKinds[action.operation], ref: null };
   const common = { version, origin: changeOrigin(action), container, owners: [root] };
   const make = (type: string, payload: Record<string, unknown>): DerivedChange => ({
     ...common,
@@ -2832,7 +3122,7 @@ export function deriveMaterializedChanges(action: ChangeAction, version: bigint)
       items = [make("set", { value: group, present: true })];
       break;
     case "map":
-      items = [make("map", { key: "title", value: { operationId, value: group } })];
+      items = [make("map", { key: "title", value: { key: "title", operationId, value: group } })];
       break;
     case "sequenceInsert":
       items = [
@@ -2914,23 +3204,772 @@ export function deriveMaterializedChanges(action: ChangeAction, version: bigint)
   }));
 }
 
+// ChangeItemV1: the canonical change-item bytes registered in BINDING.md. The
+// overflow and retention meters below are derived from these bytes and from
+// nothing else; a caller-supplied count or a JSON/UTF-16 proxy length is the
+// exact class of metric the codec bans.
+const CHANGE_TYPE_TAGS = [
+  "reset",
+  "register",
+  "count",
+  "set",
+  "map",
+  "sequence",
+  "text",
+  "textMark",
+  "tree",
+  "container",
+] as const;
+const CHANGE_CONTAINER_KIND_TAGS = [
+  "register",
+  "count",
+  "set",
+  "map",
+  "sequence",
+  "text",
+  "tree",
+] as const;
+const CHANGE_MAX_VALUE_BYTES = 196_608;
+const CHANGE_MAX_VALUE_DEPTH = 16;
+const CHANGE_MAX_OWNER_ENTRIES = 65;
+const CHANGE_GROUP_ID = /^([^:]+):(0|[1-9][0-9]*)$/;
+const CHANGE_OP_ID = /^([^:]+):(0|[1-9][0-9]*):(0|[1-9][0-9]*)$/;
+const CHANGE_SCALAR_ID = /^([^:]+):(0|[1-9][0-9]*):(0|[1-9][0-9]*)\/(0|[1-9][0-9]*)$/;
+const CHANGE_DECIMAL = /^(0|-?[1-9][0-9]*)$/;
+
+export type ChangeActorTable = Readonly<Record<string, string>>;
+export type ChangeItemContainer = Readonly<{
+  kind: (typeof CHANGE_CONTAINER_KIND_TAGS)[number];
+  ref: string | null;
+}>;
+export type ChangeItemOrigin =
+  | Readonly<{ type: "authoring" | "import"; groupKind: "ordinary"; groupId: string }>
+  | Readonly<{
+      type: "authoring" | "import";
+      groupKind: "visibility";
+      groupId: string;
+      targetGroupId: string;
+      visible: boolean;
+    }>
+  | Readonly<{ type: "recovery"; groupId: string; action: "refusalRemove" }>
+  | Readonly<{ type: "restore"; previousEpoch: string; epoch: string }>
+  | Readonly<{ type: "baseline" }>;
+export type ChangeRegisterEntry = Readonly<{ operationId: string; value: CanonicalValue }>;
+export type ChangeMapEntry = Readonly<{
+  key: string;
+  operationId: string;
+  value: CanonicalValue;
+}>;
+export type ChangeSequenceEntry = Readonly<{
+  id: string;
+  positionId: string;
+  value: CanonicalValue;
+}>;
+export type ChangeTextRun = Readonly<{ text: string; scalarIds: readonly string[] }>;
+export type ChangeTextMark = Readonly<{
+  key: string;
+  operationId: string;
+  value: CanonicalValue;
+}>;
+export type ChangeTreeEntry = Readonly<{
+  id: string;
+  parentNodeId: string | null;
+  positionId: string;
+  value: CanonicalValue;
+}>;
+export type EncodableChangeItem = Readonly<{
+  version: string;
+  isLast: boolean;
+  origin: ChangeItemOrigin;
+  container: ChangeItemContainer;
+  owners: readonly ChangeItemContainer[];
+}> &
+  (
+    | Readonly<{ type: "reset" }>
+    | Readonly<{ type: "register"; value: ChangeRegisterEntry | null }>
+    | Readonly<{ type: "count"; value: string }>
+    | Readonly<{ type: "set"; value: CanonicalValue; present: boolean }>
+    | Readonly<{ type: "map"; key: string; value: ChangeMapEntry | null }>
+    | Readonly<{
+        type: "sequence";
+        left: string | null;
+        right: string | null;
+        removed: readonly string[];
+        values: readonly ChangeSequenceEntry[];
+      }>
+    | Readonly<{
+        type: "text";
+        left: string | null;
+        right: string | null;
+        removed: readonly string[];
+        values: readonly ChangeTextRun[];
+      }>
+    | Readonly<{
+        type: "textMark";
+        key: string;
+        scalarIds: readonly string[];
+        value: ChangeTextMark | null;
+      }>
+    | Readonly<{
+        type: "tree";
+        nodeId: string;
+        previous: ChangeTreeEntry | null;
+        value: ChangeTreeEntry | null;
+      }>
+    | Readonly<{ type: "container"; state: "active" | "dormant" }>
+  );
+
+function changeU8(value: number): Uint8Array {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0xff)
+    throw new TypeError("change byte is out of range");
+  return Uint8Array.of(value);
+}
+
+function changeVu32(value: number): Uint8Array {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff_ffff)
+    throw new TypeError("change vu32 is out of range");
+  const bytes: number[] = [];
+  let rest = value;
+  do {
+    const low = rest & 0x7f;
+    rest = Math.floor(rest / 128);
+    bytes.push(rest === 0 ? low : low | 0x80);
+  } while (rest !== 0);
+  return Uint8Array.from(bytes);
+}
+
+function changeStringIsWellFormed(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (Number.isNaN(next) || next < 0xdc00 || next > 0xdfff) return false;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) return false;
+  }
+  return true;
+}
+
+function changeString(value: string, path: string): Uint8Array {
+  if (!changeStringIsWellFormed(value)) throw new TypeError(`${path} has an unpaired surrogate`);
+  const utf8 = new TextEncoder().encode(value);
+  return positionConcat([changeVu32(utf8.length), utf8]);
+}
+
+function changeDecimal(value: unknown, path: string): bigint {
+  if (typeof value !== "string" || !CHANGE_DECIMAL.test(value))
+    throw new TypeError(`${path} must be a canonical decimal string`);
+  return BigInt(value);
+}
+
+function changeActorBytes(label: string, actors: ChangeActorTable, path: string): Uint8Array {
+  const hex = actors[label];
+  if (hex === undefined) throw new TypeError(`${path} names the unregistered actor ${label}`);
+  if (!/^[0-9a-f]{32}$/.test(hex) || /^0+$/.test(hex))
+    throw new TypeError(`${path} actor ${label} must be 16 nonzero lowercase hex bytes`);
+  return Uint8Array.from(Buffer.from(hex, "hex"));
+}
+
+function changeGroupIdBytes(id: string, actors: ChangeActorTable, path: string): Uint8Array {
+  const match = CHANGE_GROUP_ID.exec(id);
+  if (!match) throw new TypeError(`${path} must be a readable group id`);
+  return positionConcat([
+    changeActorBytes(match[1]!, actors, path),
+    positionU64(changeDecimal(match[2]!, `${path} counter`)),
+  ]);
+}
+
+function changeOperationIdBytes(id: string, actors: ChangeActorTable, path: string): Uint8Array {
+  const match = CHANGE_OP_ID.exec(id);
+  if (!match) throw new TypeError(`${path} must be a readable operation id`);
+  const ordinal = Number(match[3]!);
+  if (ordinal > 0xff) throw new TypeError(`${path} ordinal exceeds u8`);
+  return positionConcat([
+    changeGroupIdBytes(`${match[1]!}:${match[2]!}`, actors, path),
+    changeU8(ordinal),
+  ]);
+}
+
+function changeScalarIdBytes(id: string, actors: ChangeActorTable, path: string): Uint8Array {
+  const match = CHANGE_SCALAR_ID.exec(id);
+  if (!match) throw new TypeError(`${path} must be a readable scalar id`);
+  const offset = Number(match[4]!);
+  if (offset > 32_767) throw new TypeError(`${path} scalar offset exceeds the v1 ceiling`);
+  return positionConcat([
+    changeOperationIdBytes(`${match[1]!}:${match[2]!}:${match[3]!}`, actors, path),
+    positionU16(offset),
+  ]);
+}
+
+function changeNullable(part: Uint8Array | null): Uint8Array {
+  return part === null ? Uint8Array.of(0) : positionConcat([Uint8Array.of(1), part]);
+}
+
+function changeMagnitude(value: bigint): Uint8Array {
+  let magnitude = value < 0n ? -value : value;
+  const bytes: number[] = [];
+  while (magnitude > 0n) {
+    bytes.unshift(Number(magnitude & 0xffn));
+    magnitude >>= 8n;
+  }
+  return Uint8Array.from(bytes);
+}
+
+function changeBigintValueBytes(decimal: string, path: string): Uint8Array {
+  const value = changeDecimal(decimal, path);
+  const magnitude = changeMagnitude(value);
+  if (magnitude.length === 0) return Uint8Array.of(0);
+  if (magnitude.length > 32) throw new TypeError(`${path} bigint magnitude exceeds 32 bytes`);
+  return positionConcat([changeU8((value < 0n ? 0x80 : 0) | magnitude.length), magnitude]);
+}
+
+function changeExactCountBytes(decimal: string, path: string): Uint8Array {
+  const value = changeDecimal(decimal, path);
+  const magnitude = changeMagnitude(value);
+  if (magnitude.length > 57) throw new TypeError(`${path} exact count magnitude exceeds 57 bytes`);
+  return positionConcat([
+    changeU8(value === 0n ? 0 : value > 0n ? 1 : 2),
+    changeVu32(magnitude.length),
+    magnitude,
+  ]);
+}
+
+function changeFloatBits(bits: string, path: string): Uint8Array {
+  if (!/^[0-9a-f]{16}$/.test(bits)) throw new TypeError(`${path} float bits must be 16 hex`);
+  const bytes = Uint8Array.from(Buffer.from(bits, "hex"));
+  const exponentAllOnes = (bytes[0]! & 0x7f) === 0x7f && (bytes[1]! & 0xf0) === 0xf0;
+  const mantissaLow = (bytes[1]! & 0x0f) !== 0 || bytes.slice(2).some((byte) => byte !== 0);
+  if (exponentAllOnes && mantissaLow && bits !== "7ff8000000000000")
+    throw new TypeError(`${path} float uses a noncanonical NaN`);
+  return bytes;
+}
+
+function changeValueTree(
+  value: CanonicalValue,
+  actors: ChangeActorTable,
+  path: string,
+  depth: number,
+): Uint8Array {
+  if (depth > CHANGE_MAX_VALUE_DEPTH) throw new TypeError(`${path} value nesting exceeds 16`);
+  switch (value.type) {
+    case "null":
+      return Uint8Array.of(0);
+    case "boolean":
+      return Uint8Array.of(value.value ? 2 : 1);
+    case "string":
+      return positionConcat([Uint8Array.of(3), changeString(value.value, path)]);
+    case "integer":
+      return positionConcat([Uint8Array.of(4), changeBigintValueBytes(value.value, path)]);
+    case "float":
+      return positionConcat([Uint8Array.of(5), changeFloatBits(value.bits, path)]);
+    case "bytes": {
+      const bytes = Uint8Array.from(Buffer.from(value.base64, "base64"));
+      if (Buffer.from(bytes).toString("base64") !== value.base64)
+        throw new TypeError(`${path} bytes are not canonical base64`);
+      return positionConcat([Uint8Array.of(6), changeVu32(bytes.length), bytes]);
+    }
+    case "container":
+      if (!CHANGE_CONTAINER_KIND_TAGS.includes(value.kind))
+        throw new TypeError(`${path} container value kind is unknown`);
+      return positionConcat([
+        Uint8Array.of(7),
+        changeOperationIdBytes(value.containerId, actors, path),
+      ]);
+    case "array":
+      return positionConcat([
+        Uint8Array.of(8),
+        changeVu32(value.items.length),
+        ...value.items.map((item, index) =>
+          changeValueTree(item, actors, `${path}[${index}]`, depth + 1),
+        ),
+      ]);
+    case "object": {
+      const encoder = new TextEncoder();
+      const keys = value.entries.map(({ key }) => encoder.encode(key));
+      for (let index = 1; index < keys.length; index += 1) {
+        if (Buffer.compare(Buffer.from(keys[index - 1]!), Buffer.from(keys[index]!)) >= 0)
+          throw new TypeError(`${path} object keys must be strictly increasing by UTF-8 bytes`);
+      }
+      return positionConcat([
+        Uint8Array.of(9),
+        changeVu32(value.entries.length),
+        ...value.entries.map((entry, index) =>
+          positionConcat([
+            changeString(entry.key, `${path}.${entry.key}`),
+            changeValueTree(entry.value, actors, `${path}[${index}]`, depth + 1),
+          ]),
+        ),
+      ]);
+    }
+  }
+}
+
+function changeValue(value: CanonicalValue, actors: ChangeActorTable, path: string): Uint8Array {
+  const encoded = changeValueTree(value, actors, path, 1);
+  if (encoded.length > CHANGE_MAX_VALUE_BYTES)
+    throw new TypeError(`${path} encoded value exceeds ${CHANGE_MAX_VALUE_BYTES} bytes`);
+  return encoded;
+}
+
+function changeContainerEntry(
+  entry: ChangeItemContainer,
+  actors: ChangeActorTable,
+  path: string,
+): Uint8Array {
+  const kindTag = CHANGE_CONTAINER_KIND_TAGS.indexOf(entry.kind);
+  if (kindTag < 0) throw new TypeError(`${path} container kind is unknown`);
+  const address =
+    entry.ref === null
+      ? Uint8Array.of(0)
+      : positionConcat([Uint8Array.of(1), changeOperationIdBytes(entry.ref, actors, path)]);
+  return positionConcat([address, changeU8(kindTag)]);
+}
+
+function changeOriginBytes(
+  origin: ChangeItemOrigin,
+  actors: ChangeActorTable,
+  path: string,
+): Uint8Array {
+  if (origin.type === "baseline") return Uint8Array.of(6);
+  if (origin.type === "restore") {
+    return positionConcat([
+      Uint8Array.of(5),
+      positionU64(changeDecimal(origin.previousEpoch, `${path}.previousEpoch`)),
+      positionU64(changeDecimal(origin.epoch, `${path}.epoch`)),
+    ]);
+  }
+  if (origin.type === "recovery") {
+    if (origin.action !== "refusalRemove") throw new TypeError(`${path}.action is unknown`);
+    return positionConcat([
+      Uint8Array.of(4),
+      changeGroupIdBytes(origin.groupId, actors, `${path}.groupId`),
+    ]);
+  }
+  const base = origin.type === "authoring" ? 0 : 2;
+  if (origin.groupKind === "ordinary") {
+    return positionConcat([
+      changeU8(base),
+      changeGroupIdBytes(origin.groupId, actors, `${path}.groupId`),
+    ]);
+  }
+  return positionConcat([
+    changeU8(base + 1),
+    changeGroupIdBytes(origin.groupId, actors, `${path}.groupId`),
+    changeGroupIdBytes(origin.targetGroupId, actors, `${path}.targetGroupId`),
+    changeU8(origin.visible ? 1 : 0),
+  ]);
+}
+
+function changeRegisterEntryBytes(
+  entry: ChangeRegisterEntry,
+  actors: ChangeActorTable,
+  path: string,
+): Uint8Array {
+  return positionConcat([
+    changeOperationIdBytes(entry.operationId, actors, `${path}.operationId`),
+    changeValue(entry.value, actors, `${path}.value`),
+  ]);
+}
+
+function changeKeyedEntryBytes(
+  entry: ChangeMapEntry | ChangeTextMark,
+  actors: ChangeActorTable,
+  path: string,
+): Uint8Array {
+  return positionConcat([
+    changeString(entry.key, `${path}.key`),
+    changeOperationIdBytes(entry.operationId, actors, `${path}.operationId`),
+    changeValue(entry.value, actors, `${path}.value`),
+  ]);
+}
+
+function changeTreeEntryBytes(
+  entry: ChangeTreeEntry,
+  actors: ChangeActorTable,
+  path: string,
+): Uint8Array {
+  return positionConcat([
+    changeOperationIdBytes(entry.id, actors, `${path}.id`),
+    changeNullable(
+      entry.parentNodeId === null
+        ? null
+        : changeOperationIdBytes(entry.parentNodeId, actors, `${path}.parentNodeId`),
+    ),
+    changeOperationIdBytes(entry.positionId, actors, `${path}.positionId`),
+    changeValue(entry.value, actors, `${path}.value`),
+  ]);
+}
+
+function changeIdList(
+  ids: readonly string[],
+  actors: ChangeActorTable,
+  path: string,
+  bytes: (id: string, actors: ChangeActorTable, path: string) => Uint8Array,
+): Uint8Array {
+  return positionConcat([
+    changeVu32(ids.length),
+    ...ids.map((id, index) => bytes(id, actors, `${path}[${index}]`)),
+  ]);
+}
+
+export function encodeChangeItem(item: EncodableChangeItem, actors: ChangeActorTable): Uint8Array {
+  const path = `change.${item.type}`;
+  const typeTag = CHANGE_TYPE_TAGS.indexOf(item.type);
+  if (typeTag < 0) throw new TypeError(`${path} is an unknown change type`);
+  if (item.owners.length > CHANGE_MAX_OWNER_ENTRIES)
+    throw new TypeError(`${path}.owners exceeds the owner-path bound`);
+  const parts: Uint8Array[] = [
+    changeU8(typeTag),
+    positionU64(changeDecimal(item.version, `${path}.version`)),
+    changeU8(item.isLast ? 1 : 0),
+    changeOriginBytes(item.origin, actors, `${path}.origin`),
+    changeContainerEntry(item.container, actors, `${path}.container`),
+    changeU8(item.owners.length),
+    ...item.owners.map((owner, index) =>
+      changeContainerEntry(owner, actors, `${path}.owners[${index}]`),
+    ),
+  ];
+  switch (item.type) {
+    case "reset":
+      break;
+    case "register":
+      parts.push(
+        changeNullable(
+          item.value === null
+            ? null
+            : changeRegisterEntryBytes(item.value, actors, `${path}.value`),
+        ),
+      );
+      break;
+    case "count":
+      parts.push(changeExactCountBytes(item.value, `${path}.value`));
+      break;
+    case "set":
+      parts.push(changeValue(item.value, actors, `${path}.value`), changeU8(item.present ? 1 : 0));
+      break;
+    case "map":
+      parts.push(
+        changeString(item.key, `${path}.key`),
+        changeNullable(
+          item.value === null ? null : changeKeyedEntryBytes(item.value, actors, `${path}.value`),
+        ),
+      );
+      break;
+    case "sequence":
+      parts.push(
+        changeNullable(
+          item.left === null ? null : changeOperationIdBytes(item.left, actors, `${path}.left`),
+        ),
+        changeNullable(
+          item.right === null ? null : changeOperationIdBytes(item.right, actors, `${path}.right`),
+        ),
+        changeIdList(item.removed, actors, `${path}.removed`, changeOperationIdBytes),
+        changeVu32(item.values.length),
+        ...item.values.map((entry, index) =>
+          positionConcat([
+            changeOperationIdBytes(entry.id, actors, `${path}.values[${index}].id`),
+            changeOperationIdBytes(entry.positionId, actors, `${path}.values[${index}].positionId`),
+            changeValue(entry.value, actors, `${path}.values[${index}].value`),
+          ]),
+        ),
+      );
+      break;
+    case "text":
+      parts.push(
+        changeNullable(
+          item.left === null ? null : changeScalarIdBytes(item.left, actors, `${path}.left`),
+        ),
+        changeNullable(
+          item.right === null ? null : changeScalarIdBytes(item.right, actors, `${path}.right`),
+        ),
+        changeIdList(item.removed, actors, `${path}.removed`, changeScalarIdBytes),
+        changeVu32(item.values.length),
+        ...item.values.map((run, index) => {
+          const runPath = `${path}.values[${index}]`;
+          if (run.text.length === 0) throw new TypeError(`${runPath}.text must be nonempty`);
+          if ([...run.text].length !== run.scalarIds.length)
+            throw new TypeError(`${runPath} scalarIds must carry one id per Unicode scalar`);
+          return positionConcat([
+            changeString(run.text, `${runPath}.text`),
+            changeIdList(run.scalarIds, actors, `${runPath}.scalarIds`, changeScalarIdBytes),
+          ]);
+        }),
+      );
+      break;
+    case "textMark":
+      parts.push(
+        changeString(item.key, `${path}.key`),
+        changeIdList(item.scalarIds, actors, `${path}.scalarIds`, changeScalarIdBytes),
+        changeNullable(
+          item.value === null ? null : changeKeyedEntryBytes(item.value, actors, `${path}.value`),
+        ),
+      );
+      break;
+    case "tree":
+      parts.push(
+        changeOperationIdBytes(item.nodeId, actors, `${path}.nodeId`),
+        changeNullable(
+          item.previous === null
+            ? null
+            : changeTreeEntryBytes(item.previous, actors, `${path}.previous`),
+        ),
+        changeNullable(
+          item.value === null ? null : changeTreeEntryBytes(item.value, actors, `${path}.value`),
+        ),
+      );
+      break;
+    case "container":
+      parts.push(changeU8(item.state === "active" ? 0 : 1));
+      break;
+  }
+  return positionConcat(parts);
+}
+
+function plainChangeValue(input: unknown, path: string): CanonicalValue {
+  if (input === null) return { type: "null" };
+  if (typeof input === "boolean") return { type: "boolean", value: input };
+  if (typeof input === "string") return { type: "string", value: input };
+  if (typeof input === "bigint") return { type: "integer", value: input.toString() };
+  if (typeof input === "number") {
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setFloat64(0, Number.isNaN(input) ? Number.NaN : input);
+    const bits = Number.isNaN(input) ? "7ff8000000000000" : Buffer.from(bytes).toString("hex");
+    return { type: "float", bits };
+  }
+  if (Array.isArray(input)) {
+    return {
+      type: "array",
+      items: input.map((item, index) => plainChangeValue(item, `${path}[${index}]`)),
+    };
+  }
+  if (typeof input === "object") {
+    const entries = Object.entries(input as Record<string, unknown>)
+      .sort(([left], [right]) =>
+        Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8")),
+      )
+      .map(([key, value]) => ({ key, value: plainChangeValue(value, `${path}.${key}`) }));
+    return { type: "object", entries };
+  }
+  throw new TypeError(`${path} is not a constructible change value`);
+}
+
+function derivedEntry(input: unknown, path: string): Record<string, unknown> {
+  if (input === null || typeof input !== "object" || Array.isArray(input))
+    throw new TypeError(`${path} must be an object`);
+  return input as Record<string, unknown>;
+}
+
+function derivedText(input: unknown, path: string): string {
+  if (typeof input !== "string") throw new TypeError(`${path} must be a string`);
+  return input;
+}
+
+function derivedNullableEntry<Output>(
+  input: unknown,
+  path: string,
+  map: (entry: Record<string, unknown>, path: string) => Output,
+): Output | null {
+  return input === null || input === undefined ? null : map(derivedEntry(input, path), path);
+}
+
+function derivedIdList(input: unknown, path: string): string[] {
+  if (!Array.isArray(input)) throw new TypeError(`${path} must be a list`);
+  return input.map((id, index) => derivedText(id, `${path}[${index}]`));
+}
+
+export function changeItemFromDerived(change: DerivedChange): EncodableChangeItem {
+  const path = `derived.${change.type}`;
+  const base = {
+    version: change.version.toString(),
+    isLast: change.isLast,
+    origin: change.origin as ChangeItemOrigin,
+    container: change.container as ChangeItemContainer,
+    owners: change.owners as readonly ChangeItemContainer[],
+  };
+  const payload = change.payload;
+  const keyed = (input: unknown, entryPath: string): ChangeMapEntry => {
+    const entry = derivedEntry(input, entryPath);
+    return {
+      key: derivedText(entry.key, `${entryPath}.key`),
+      operationId: derivedText(entry.operationId, `${entryPath}.operationId`),
+      value: plainChangeValue(entry.value, `${entryPath}.value`),
+    };
+  };
+  switch (change.type) {
+    case "reset":
+      return { ...base, type: "reset" };
+    case "register":
+      return {
+        ...base,
+        type: "register",
+        value: derivedNullableEntry(payload.value, `${path}.value`, (entry, entryPath) => ({
+          operationId: derivedText(entry.operationId, `${entryPath}.operationId`),
+          value: plainChangeValue(entry.value, `${entryPath}.value`),
+        })),
+      };
+    case "count":
+      return { ...base, type: "count", value: derivedText(payload.value, `${path}.value`) };
+    case "set":
+      return {
+        ...base,
+        type: "set",
+        value: plainChangeValue(payload.value, `${path}.value`),
+        present: payload.present === true,
+      };
+    case "map":
+      return {
+        ...base,
+        type: "map",
+        key: derivedText(payload.key, `${path}.key`),
+        value:
+          payload.value === null || payload.value === undefined
+            ? null
+            : keyed(payload.value, `${path}.value`),
+      };
+    case "sequence":
+      return {
+        ...base,
+        type: "sequence",
+        left: payload.left === null ? null : derivedText(payload.left, `${path}.left`),
+        right: payload.right === null ? null : derivedText(payload.right, `${path}.right`),
+        removed: derivedIdList(payload.removed, `${path}.removed`),
+        values: (Array.isArray(payload.values) ? payload.values : []).map((input, index) => {
+          const entryPath = `${path}.values[${index}]`;
+          const entry = derivedEntry(input, entryPath);
+          return {
+            id: derivedText(entry.id, `${entryPath}.id`),
+            positionId: derivedText(entry.positionId, `${entryPath}.positionId`),
+            value: plainChangeValue(entry.value, `${entryPath}.value`),
+          };
+        }),
+      };
+    case "text":
+      return {
+        ...base,
+        type: "text",
+        left: payload.left === null ? null : derivedText(payload.left, `${path}.left`),
+        right: payload.right === null ? null : derivedText(payload.right, `${path}.right`),
+        removed: derivedIdList(payload.removed, `${path}.removed`),
+        values: (Array.isArray(payload.values) ? payload.values : []).map((input, index) => {
+          const entryPath = `${path}.values[${index}]`;
+          const entry = derivedEntry(input, entryPath);
+          return {
+            text: derivedText(entry.text, `${entryPath}.text`),
+            scalarIds: derivedIdList(entry.scalarIds, `${entryPath}.scalarIds`),
+          };
+        }),
+      };
+    case "textMark":
+      return {
+        ...base,
+        type: "textMark",
+        key: derivedText(payload.key, `${path}.key`),
+        scalarIds: derivedIdList(payload.scalarIds, `${path}.scalarIds`),
+        value:
+          payload.value === null || payload.value === undefined
+            ? null
+            : keyed(payload.value, `${path}.value`),
+      };
+    case "tree": {
+      const treeEntry = (input: unknown, entryPath: string): ChangeTreeEntry | null =>
+        derivedNullableEntry(input, entryPath, (entry) => ({
+          id: derivedText(entry.id, `${entryPath}.id`),
+          parentNodeId:
+            entry.parentNodeId === null
+              ? null
+              : derivedText(entry.parentNodeId, `${entryPath}.parentNodeId`),
+          positionId: derivedText(entry.positionId, `${entryPath}.positionId`),
+          value: plainChangeValue(entry.value, `${entryPath}.value`),
+        }));
+      return {
+        ...base,
+        type: "tree",
+        nodeId: derivedText(payload.nodeId, `${path}.nodeId`),
+        previous: treeEntry(payload.previous, `${path}.previous`),
+        value: treeEntry(payload.value, `${path}.value`),
+      };
+    }
+    case "container":
+      return {
+        ...base,
+        type: "container",
+        state: payload.state === "active" ? "active" : "dormant",
+      };
+    default:
+      throw new TypeError(`${path} is an unknown change type`);
+  }
+}
+
+export function measureChangeVersion(
+  items: readonly EncodableChangeItem[],
+  actors: ChangeActorTable,
+): number {
+  return items.reduce((total, item) => total + encodeChangeItem(item, actors).length, 0);
+}
+
 export function changeOverflowDisposition(
-  items: number,
-  bytes: number,
+  items: readonly EncodableChangeItem[],
+  actors: ChangeActorTable,
   limits: ChangeFixture["limits"],
 ): "items" | "reset" {
-  return items > limits.versionItems || bytes > limits.versionBytes ? "reset" : "items";
+  const bytes = measureChangeVersion(items, actors);
+  return items.length > limits.versionItems || bytes > limits.versionBytes ? "reset" : "items";
 }
 
 export function changeRetentionFloor(input: {
-  versions: number;
-  bytes: number;
+  versions: readonly (readonly EncodableChangeItem[])[];
+  actors: ChangeActorTable;
   limits: ChangeFixture["limits"];
 }): bigint {
-  if (input.versions <= 1) return 1n;
-  if (input.versions > input.limits.retainedVersions || input.bytes > input.limits.retainedBytes)
+  const bytes = input.versions.reduce(
+    (total, version) => total + measureChangeVersion(version, input.actors),
+    0,
+  );
+  if (input.versions.length <= 1) return 1n;
+  if (input.versions.length > input.limits.retainedVersions || bytes > input.limits.retainedBytes)
     return 2n;
   return 1n;
+}
+
+export function smallChangeItem(pad = 0): EncodableChangeItem {
+  return {
+    type: "set",
+    version: "7",
+    isLast: true,
+    origin: { type: "authoring", groupKind: "ordinary", groupId: "alice:1" },
+    container: { kind: "set", ref: null },
+    owners: [],
+    value: { type: "string", value: "x".repeat(pad) },
+    present: true,
+  };
+}
+
+export function changeItemsTotaling(
+  target: number,
+  actors: ChangeActorTable,
+): EncodableChangeItem[] {
+  const measure = (pad: number): number => encodeChangeItem(smallChangeItem(pad), actors).length;
+  const overhead = measure(20_000) - 20_000;
+  const items: EncodableChangeItem[] = [];
+  let remaining = target;
+  while (remaining > 190_000 + overhead) {
+    items.push(smallChangeItem(150_000));
+    remaining -= measure(150_000);
+  }
+  let pad = remaining - overhead;
+  if (pad < 16_384) {
+    pad = remaining - measure(0);
+    for (let probe = Math.max(0, pad - 2); probe <= pad + 2; probe += 1) {
+      if (measure(probe) === remaining) {
+        pad = probe;
+        break;
+      }
+    }
+  }
+  items.push(smallChangeItem(pad));
+  if (measureChangeVersion(items, actors) !== target)
+    throw new TypeError(`change items cannot reach exactly ${target} bytes`);
+  return items;
 }
 
 export class TestChangeJournal {

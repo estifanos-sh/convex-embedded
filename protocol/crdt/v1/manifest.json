@@ -200,7 +200,7 @@
   "binding": [
     {
       "path": "binding/behavior.json",
-      "sha256": "074ba1eaf1a2c5c6dbf5e76d0881edee209c8750ab6e988fb47c3b56f2c1ae03"
+      "sha256": "fff00f10cc83d231d1867017658c6e906c6f5c8be2c8e9a7fc29397ac1163253"
     },
     {
       "path": "binding/writer-identity.json",
