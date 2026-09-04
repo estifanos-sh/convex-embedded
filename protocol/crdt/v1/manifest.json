@@ -335,6 +335,10 @@
   ],
   "invalid": [
     {
+      "path": "invalid/group-bytes/duplicate-scalar-id.json",
+      "sha256": "2258066a074d0329b7b58854062c21d7b83338c2b4a6883c8ef581c3e7bf92cc"
+    },
+    {
       "path": "invalid/group-bytes/invalid-magic.json",
       "sha256": "b2ddaec2e0f5ba2673d702da245415d99ca62a45d5b248e6033e8f37a574707c"
     },
