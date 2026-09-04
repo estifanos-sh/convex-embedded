@@ -1124,6 +1124,72 @@
       "expected": {
         "code": "crossContainerReference"
       }
+    },
+    {
+      "name": "materialized container reference is republished in a later group",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "root",
+          "kind": "map"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "setup:1",
+          "actorId": "setup",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "containerCreate",
+              "id": "setup:1:0",
+              "kind": "sequence",
+              "owner": {
+                "operationId": "setup:1:1",
+                "path": []
+              }
+            },
+            {
+              "type": "mapAssign",
+              "id": "setup:1:1",
+              "containerId": "root",
+              "key": "left",
+              "value": {
+                "type": "container",
+                "containerId": "setup:1:0",
+                "kind": "sequence"
+              }
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": [
+          "setup:1"
+        ],
+        "operations": [
+          {
+            "type": "mapAssign",
+            "id": "alice:1:0",
+            "containerId": "root",
+            "key": "right",
+            "value": {
+              "type": "container",
+              "containerId": "setup:1:0",
+              "kind": "sequence"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "code": "ownerNotUnique"
+      }
     }
   ]
 }
