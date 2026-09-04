@@ -1339,13 +1339,6 @@ export const laws: readonly Law[] = [
       "Reference cases use the closed codes, but no production admission boundary decides when a row may be written. Missing dependencies, lineage mismatches, actor/group conflicts, application schedule errors, bounded causes, and outer-only claims are not gate-proved together.",
   },
   {
-    id: "crdt-native-component-quarantine",
-    class: "unchecked",
-    checks: [],
-    reason:
-      "Corpus bookkeeping permits the named unmanifested JSON, but does not prove its six blockers closed or prevent production credit from being claimed elsewhere. The candidate remains research-only and no checker governs promotion into the manifest.",
-  },
-  {
     id: "anchor-coverage",
     class: "unchecked",
     checks: [],
@@ -1355,5 +1348,201 @@ export const laws: readonly Law[] = [
     ],
     uncovered:
       "Only block boundaries are read, so two directives inside one paragraph — the shape `law:no-removal-policy` had — stay one unit, and a rule stated in a heading, a table cell, or a code block is invisible. `law:metal-quarantine` holds two unanchored passages the audit still grants by name.",
+  },
+  {
+    id: "crdt-binding-observation-verbs",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The custom binding is still a candidate with no production exports, so no surface pin can refuse a public read namespace or a compatibility alias on the handles. The candidate get/list/has and nested mark surface is executed only by the separate convex-crdt package's binding subjects, which this registry cannot link.",
+  },
+  {
+    id: "crdt-binding-list-order",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "No gate-lane list implementation exists to refuse JavaScript insertion order or UTF-16 sorting as ordering authority. The separate convex-crdt package derives deterministic set, map, and text-mark pages and selector-bound continuation cursors, but this registry cannot link those external checks.",
+  },
+  {
+    id: "crdt-identity-token",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Token bytes, key spellings, and wrapper reparse, scope, kind, and membership checks are executed only by the separate convex-crdt package's encode/decode subjects, which this registry cannot link. No production binding exists to refuse an exported raw decoder, a key accepted as identity authority, or a stale pre-restore wrapper.",
+  },
+  {
+    id: "crdt-group-token",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "GroupToken bytes, argument revalidation, and post-restore rewrapping are executed only by the separate convex-crdt package's binding subjects, which this registry cannot link. No production binding refuses an exported constructor, decoder, or history-listing escape hatch, a cross-scope argument, or an old-epoch wrapper.",
+  },
+  {
+    id: "crdt-causal-height",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The named sparse-context fixture runs only as the separate convex-crdt package's TypeScript and Rust checkpoint-candidate subjects, which this registry cannot link. No production admission derives height on a hosted store or refuses a supplied, wrapped, saturated, or number-narrowed height at the boundary this law binds.",
+  },
+  {
+    id: "crdt-bundle-frame",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "production-codec/bundle.json executes only in the separate convex-crdt package's bundle subjects, which this registry cannot link, and the law itself leaves outer replay and Convex admission production-gated. No gate-lane decoder refuses a caller meter, an over-limit frame, or a duplicate or conflicting member.",
+  },
+  {
+    id: "replay-causal-pipeline",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The durable outbox this law governs is unimplemented. The hosted durability.json reference state machine drives topological dispatch, private aborts, and parking in the separate convex-crdt package, which this registry cannot link; nothing production-side refuses premature dispatch, a spinning retry, or a hosted waiting row.",
+  },
+  {
+    id: "crdt-native-component-corpus",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Manifest strictness is enforced by corpus-integrity.test.ts in the separate convex-crdt package, which this registry cannot link, and the reporting half — that a green reference subject earns no external-gate credit — is addressed to reviewers, so no checker in the tree can refuse a mis-report.",
+  },
+  {
+    id: "crdt-order-directory-codec",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The manifest-listed orderTopology subjects in the separate convex-crdt package and crate build and refuse the Patricia directory grammar — duplicate keys, the 64-entry leaf cap, non-binary splits, 256-bit prefix bounds, and the flatOrderDirectory mutant — but this registry cannot link checks outside packages/embedded, and no production store implements the directory or its root-pin removal bound.",
+  },
+  {
+    id: "crdt-order-page-codec",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Independent TypeScript and Rust orderTopology subjects in the separate convex-crdt package derive the leaf and branch page bytes, item tags, 2..64-child bound, and decoded reference/measure agreement from the manifest-hashed fixture, but this registry cannot link those external checks and no production encoder or decoder for order pages exists in the audited tree.",
+  },
+  {
+    id: "crdt-order-metadata-codec",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The external orderTopology subjects encode all four keyed B+ maps under the registered domains and kill the flatMetadataFallback and wholeMetadataMapRebuild mutants, but this registry cannot link checks outside packages/embedded, and no production subject proves strict ordering, the 65-entry 32/33 split, one-path COW, or that an identical replace writes nothing.",
+  },
+  {
+    id: "crdt-order-measure-u64",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The external order subjects encode every measure component as u64_be and settle the fixture's overflow bound as limitExceeded with zero writes, but this registry cannot link checks outside packages/embedded, and no production arithmetic path refuses wrapping before order page, version, locator, parent, or directory rows are written.",
+  },
+  {
+    id: "crdt-value-codec-v1",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The valueAndFamilyCodec subjects in the separate convex-crdt package and crate derive scoped value digests, inline slots, and bounded manifests from the manifest-listed fixture, but this registry cannot link those external checks, and no production store verifies whole-digest installs, intersecting-chunk range reads, restore byte reuse, or cross-lineage refusal.",
+  },
+  {
+    id: "crdt-family-payloads-v1",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The external valueAndFamilyCodec subjects derive every registered merge family, the 57-byte ExactCount boundary, coverage chunking, scalar-boundary text fragments, summary fallback, and retraction aggregates, but this registry cannot link checks outside packages/embedded, and no production page builder enforces the closed registry against live state.",
+  },
+  {
+    id: "crdt-text-mark-index-v1",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The law's own named evidence — the textMarkIndex section of the manifest-listed native fixture, executed by independent TypeScript and Rust subjects in the separate convex-crdt package — derives the roots, interval pages, meters, and mutants, but this registry cannot link those external checks and no production index implements the grammar or its incremental rewrites.",
+  },
+  {
+    id: "crdt-text-mark-overlay-v1",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The million-scalar overlay vector runs source-free and bounded in both external subjects, including the adversarial 30-node cover and the scalar-span-rewrite, full-scan, stale-summary, and restore-rebuild mutants, but this registry cannot link checks outside packages/embedded, and no production accelerator serves text.mark.list or point reads.",
+  },
+  {
+    id: "crdt-native-schema-v1",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The manifest-listed native-component fixture executes the 15-table, 26-index projection through actual Convex validators with schema mutants and the cross-epoch restore-survival case in independent TypeScript and Rust subjects, but this registry cannot link checks outside packages/embedded, and the law's own gate stands: real schema execution, Convex metrics, and contention remain external.",
+  },
+  {
+    id: "crdt-scope-currencies",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "TypeScript and Rust reference subjects in the separate convex-crdt package derive both scope currencies and separate causal epoch scope from reusable lineage state roots, but this registry cannot link those external checks, and no production store or hosted component yet consumes either currency or refuses a delimiter lineage spelling or a u64 narrowed into Convex's signed int64.",
+  },
+  {
+    id: "crdt-receipt-clock-transition",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The durability fixture's clock case reproduces the full sparse root from compressed physical nodes — the 4,096-actor, 8,191-node, exact-136-node bounds — with fake-summary and corrupt-node mutants in independent TypeScript and Rust subjects, but this registry cannot link those external checks; they are reference-store traces, and no production receipt fold or real Convex meter runs them.",
+  },
+  {
+    id: "crdt-physical-node-lifetimes",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The durability fixture's representation-GC case executes the alternating COW transitions, pin release, enduring active-origin pin, pin-insertion OCC, rollback/retry, and the ignored-pin, no-reclamation, placeholder-comparison, partial-commit, and shared-refcount mutants in independent TypeScript and Rust subjects, but this registry cannot link those external checks, and the law's own gate stands: real Convex access counts remain an integration gate.",
+  },
+  {
+    id: "crdt-logical-node-key",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The convex-crdt reference subjects derive root and child logical-node keys from the registered domains and route interval lookup, pin safety, replacement, and removal through by_logical_version, but this registry cannot link those external checks, and no production store exists to refuse removal by non-unique content-ref lookup, cross-lineage retention evidence, or a collapsed hot-key interval.",
+  },
+  {
+    id: "crdt-removal-cursor",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The durability fixture's representation-GC case executes the postorder cursor — the 528-frame chain, rejected 529th frame, crash/reopen, and the malformed-cursor, preorder-delete, and depth-overflow mutants — with its instrumented 193-read/34-write removal trace in independent TypeScript and Rust subjects, but this registry cannot link those external checks; they are reference-store traces, and real Convex meters remain required.",
+  },
+  {
+    id: "crdt-occ-clock-transition",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The native-component fixture's OCC cases derive the conflict matrix and coalesced feed writes from semantic calls, keep logical resources separate from verified content-hash node writes, and refuse the numbered write formula, in independent TypeScript and Rust subjects, but this registry cannot link those external checks, and the law's own gate stands: real Convex retry and meter behavior remains deployment evidence.",
+  },
+  {
+    id: "physical-node-reclamation-not-fold",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The durability subjects keep the fold's removal choices mutually exclusive and drive reclamation only through the affected keys of a bounded COW transition, but this registry cannot link those external checks, and the production push fold has no native logical-version reclamation whose global-sweep or fourth-choice violation a gate lane could refuse.",
+  },
+  {
+    id: "crdt-restore-origin-bytes",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Consolidated TypeScript and Rust reference subjects in the separate convex-crdt package encode restore-tag and epoch-retention bytes, but this registry cannot link checks outside packages/embedded, and no production encoder yet emits or refuses the exact RestoreOriginBytes field order, nullable-timestamp tag, or reserved-root retention input.",
+  },
+  {
+    id: "crdt-order-root-determinism",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The order-transition and order-page-id domains, page-birth bound, and forbidden-input determinism run in the separate convex-crdt package's TypeScript and Rust order-topology subjects, but this registry cannot link checks outside packages/embedded and no production fold derives an order root at all.",
+  },
+  {
+    id: "crdt-order-production-replay",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "Nothing in the linkable corpus derives an order root: the external convex-crdt topology subjects replay the official CGRP sequence, but this registry cannot link checks outside packages/embedded, and no checker refuses a bulk sorted-fact builder publishing a root or claiming production byte-equivalence credit.",
+  },
+  {
+    id: "crdt-logical-node-key-derivation",
+    class: "unchecked",
+    checks: [],
+    reason:
+      "The logical-node-root and logical-node-child domains and the closed edge-kind selectors run in the separate convex-crdt package's TypeScript and Rust durability subjects, but this registry cannot link checks outside packages/embedded and no production store derives a logical key.",
   },
 ];

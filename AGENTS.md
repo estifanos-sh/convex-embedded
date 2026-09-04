@@ -717,7 +717,7 @@ catalog. Let `RestoreOriginBytes` be the revision id as
 source entry count `u64_be`, source prefix digest, source context digest, source clock, state,
 page-directory, order-directory, and settlement `NodeRef` values, source maximum height `u64_be`,
 source retention root, and source semantic root, in that order. The nullable source timestamp is `throughTag:u8`
-(`0 = null`, `1 = present`) followed by `i64_be` only when present.
+(`0 = null`, `1 = present`) followed by `i64_be` only when present. <!-- law:crdt-restore-origin-bytes -->
 
 Settlement reuses codec-one immutable radix pages with `family = settlement`, history page kind,
 `semanticKey = groupId[24]`, a zero `PriorityKey`, zero eligibility flags, and the complete
@@ -757,12 +757,12 @@ checkpoint timing, local delivery order, and outer mutation batching are forbidd
 fold from the same published base through the same official atomic group sequence derives the same
 order root. Different feed histories may retain different acceleration roots even
 when their canonical CRDT state converges; `stateRoot` and `pageDirectoryRoot` remain the
-operation-set/schedule-convergent merge-state authority.
+operation-set/schedule-convergent merge-state authority. <!-- law:crdt-order-root-determinism -->
 
 Production begins at canonical empty order genesis and evolves only by replaying the official
 atomic CGRP sequence from the previous published root. A bulk sorted-fact builder is a semantic or
 test oracle only; it cannot publish an `OrderRoot`, replace an equal-cut root, or earn production
-byte-equivalence credit.
+byte-equivalence credit. <!-- law:crdt-order-production-replay -->
 
 The StateScope-bound `OrderDirectoryRoot` is
 `UTF8("convex-crdt/order-directory-root/v1\0") || StateScope || indexCount:u64_be ||
@@ -927,16 +927,19 @@ The only root pairs are `(scopeKind=1, CausalScope, rootRole=0 clock | 4 settlem
 `(scopeKind=0, StateScope, rootRole=1 state | 2 pageDirectory | 3 orderDirectory)`.
 A child key is
 `SHA256(UTF8("convex-crdt/logical-node-child/v1\0") || parentLogicalNodeKey[32] ||
-edgeKind:u8 || selectorLength:u16_be || selector)` with exactly four edge kinds:
+edgeKind:u8 || selectorLength:u16_be || selector)` with exactly four edge kinds: <!-- law:crdt-logical-node-key-derivation -->
 
-- `0 fixedField`: `selector = fieldTag:u8`, for a named wrapper/root/manifest field;
-- `1 radixChild`: `selector = prefixBits:u16_be || prefixByteLength:u8 ||
-zeroMaskedPrefix || side:u8`, where `side` is zero or one;
-- `2 keyedEntry`: `selector = keyLength:u16_be || canonicalKey`, for family-page,
-  directory, order, locator, mark-overlay, and other canonically keyed entries; when one record has
-  several child refs, `canonicalKey` ends with that record's registered child-field tag; and
-- `3 valueChunk`: `selector = valueDigest[32] || occurrencePathLength:u16_be ||
-occurrencePath || chunkOrdinal:u32_be`.
+```text
+0 fixedField:  selector = fieldTag:u8, for a named wrapper/root/manifest field
+1 radixChild:  selector = prefixBits:u16_be || prefixByteLength:u8 ||
+               zeroMaskedPrefix || side:u8, where side is zero or one
+2 keyedEntry:  selector = keyLength:u16_be || canonicalKey, for family-page,
+               directory, order, locator, mark-overlay, and other canonically
+               keyed entries; when one record has several child refs,
+               canonicalKey ends with that record's registered child-field tag
+3 valueChunk:  selector = valueDigest[32] || occurrencePathLength:u16_be ||
+               occurrencePath || chunkOrdinal:u32_be
+```
 
 Lengths are byte lengths, every integer is minimal in the enclosing codec, and the decoder must
 consume the parent bytes completely while returning every child as `(EdgeSelector, NodeRef)`.
