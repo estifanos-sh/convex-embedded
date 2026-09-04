@@ -43,6 +43,7 @@ pub struct Manifest {
     pub maintenance: Vec<ManifestFile>,
     pub capsule: Vec<ManifestFile>,
     pub checkpoint: Vec<ManifestFile>,
+    pub limits: Vec<ManifestFile>,
     pub hosted: Vec<ManifestFile>,
     pub codec: Vec<ManifestFile>,
     #[serde(rename = "productionCodec")]
@@ -75,6 +76,7 @@ impl Manifest {
         validate_manifest_files(&manifest.maintenance, "maintenance")?;
         validate_manifest_files(&manifest.capsule, "maintenance")?;
         validate_manifest_files(&manifest.checkpoint, "maintenance")?;
+        validate_manifest_files(&manifest.limits, "")?;
         validate_manifest_files(&manifest.hosted, "hosted")?;
         validate_manifest_files(&manifest.codec, "codec")?;
         validate_manifest_files(&manifest.production_codec, "production-codec")?;
@@ -87,7 +89,13 @@ fn validate_manifest_files(files: &[ManifestFile], directory: &str) -> Result<()
     let mut previous = None;
     let mut paths = HashSet::new();
     for file in files {
-        if !file.path.starts_with(&format!("{directory}/"))
+        // An empty directory names the corpus root, where a file carries no path separator.
+        let in_directory = if directory.is_empty() {
+            !file.path.contains('/')
+        } else {
+            file.path.starts_with(&format!("{directory}/"))
+        };
+        if !in_directory
             || std::path::Path::new(&file.path).extension() != Some(std::ffi::OsStr::new("json"))
             || file.path.contains("..")
             || file.path.contains('\\')

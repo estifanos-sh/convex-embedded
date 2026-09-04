@@ -273,6 +273,12 @@
       "sha256": "3d2281c55e514134098666dc2c03b9748a37b007621168b4b2311116c23f9290"
     }
   ],
+  "limits": [
+    {
+      "path": "limits.json",
+      "sha256": "f40a331102e87a1adf72bd528e10d0d4992737c152eb97f62dad40dc18f20109"
+    }
+  ],
   "hosted": [
     {
       "path": "hosted/durability.json",

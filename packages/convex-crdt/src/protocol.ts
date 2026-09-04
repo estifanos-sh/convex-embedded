@@ -17,6 +17,7 @@ export interface Manifest {
   maintenance: ManifestFile[];
   capsule: ManifestFile[];
   checkpoint: ManifestFile[];
+  limits: ManifestFile[];
   hosted: ManifestFile[];
   codec: ManifestFile[];
   productionCodec: ManifestFile[];
@@ -561,6 +562,7 @@ export function parseManifest(input: unknown): Manifest {
       "maintenance",
       "capsule",
       "checkpoint",
+      "limits",
       "hosted",
       "codec",
       "productionCodec",
@@ -579,6 +581,7 @@ export function parseManifest(input: unknown): Manifest {
     maintenance: parseManifestFiles(value.maintenance, "manifest.maintenance", "maintenance"),
     capsule: parseManifestFiles(value.capsule, "manifest.capsule", "maintenance"),
     checkpoint: parseManifestFiles(value.checkpoint, "manifest.checkpoint", "maintenance"),
+    limits: parseManifestFiles(value.limits, "manifest.limits", ""),
     hosted: parseManifestFiles(value.hosted, "manifest.hosted", "hosted"),
     codec: parseManifestFiles(value.codec, "manifest.codec", "codec"),
     productionCodec: parseManifestFiles(
@@ -595,8 +598,11 @@ function parseManifestFiles(input: unknown, path: string, directory: string): Ma
     const file = record(item, itemPath);
     exact(file, ["path", "sha256"], itemPath);
     const filePath = nonempty(file.path, `${itemPath}.path`);
+    // An empty directory names the corpus root, where a file carries no path separator at all.
+    const inDirectory =
+      directory === "" ? !filePath.includes("/") : filePath.startsWith(`${directory}/`);
     if (
-      !filePath.startsWith(`${directory}/`) ||
+      !inDirectory ||
       !filePath.endsWith(".json") ||
       filePath.includes("..") ||
       filePath.includes("\\")

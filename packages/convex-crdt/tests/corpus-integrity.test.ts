@@ -32,6 +32,14 @@ function compareUtf8(left: string, right: string): number {
 }
 
 function readPaths(directory: string, relative = directory): string[] {
+  // An empty directory names the corpus root: its own JSON files, none of its subdirectories, and
+  // never the manifest, which cannot list itself.
+  if (directory === "")
+    return readdirSync(protocol, { withFileTypes: true })
+      .filter((entry) => !entry.isDirectory() && entry.name.endsWith(".json"))
+      .map((entry) => entry.name)
+      .filter((name) => name !== "manifest.json")
+      .sort(compareUtf8);
   const url = new URL(`${relative}/`, protocol);
   if (!existsSync(url)) return [];
   const paths: string[] = [];
@@ -51,6 +59,7 @@ const sections: readonly [string, string, readonly ManifestFile[]][] = [
   ["maintenance", "maintenance", manifest.maintenance],
   ["capsule", "maintenance", manifest.capsule],
   ["checkpoint", "maintenance", manifest.checkpoint],
+  ["limits", "", manifest.limits],
   ["hosted", "hosted", manifest.hosted],
   ["codec", "codec", manifest.codec],
   ["production-codec", "production-codec", manifest.productionCodec],
