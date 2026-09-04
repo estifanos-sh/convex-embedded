@@ -87,7 +87,11 @@
     ]
   },
   "invalidBytes": [
-    { "kind": "actor", "inputHex": "", "code": "invalidLength" },
+    {
+      "kind": "actor",
+      "inputHex": "",
+      "code": "invalidLength"
+    },
     {
       "kind": "actor",
       "inputHex": "00000000000000000000000000000000",
@@ -209,6 +213,12 @@
       "canonicalHex": "434352500100112233445566778899aabbccddeeff0020000000000001",
       "length": 29,
       "digestHex": "1ca4bc0b72b0626fc6b2df355248e79a3cbb9d60701dcc1d5d9f19a135f4ffa1"
+    },
+    {
+      "name": "group-shaped with only the epoch byte changed",
+      "canonicalHex": "434352500100112233445566778899aabbccddeeff0020000000000000",
+      "length": 29,
+      "digestHex": "2726711b3e107d5c81b8ef532e2b0017bf78c517f39ee385221fa3b4c3dfc957"
     }
   ],
   "fingerprintComparisons": [
@@ -242,14 +252,17 @@
     },
     {
       "name": "non-ascii-byte-length",
-      "tokenIdentifier": "身份:é",
+      "tokenIdentifier": "\u8eab\u4efd:\u00e9",
       "tokenIdentifierUtf8Length": 9,
       "rawHex": "a25dac4e4dc61f2eaa48a34fe93e6434c4d0bb9cd2ce8ca62224d3069f189acf",
       "expected": "ik1_a25dac4e4dc61f2eaa48a34fe93e6434c4d0bb9cd2ce8ca62224d3069f189acf"
     },
     {
       "name": "non-ascii-exact-bound",
-      "tokenIdentifier": { "repeat": "é", "count": 512 },
+      "tokenIdentifier": {
+        "repeat": "\u00e9",
+        "count": 512
+      },
       "tokenIdentifierUtf8Length": 1024,
       "rawHex": "9d6bca2da784b2c860eaac362e71d98e8673b0c10071efa77cfa2cb62742d14c",
       "expected": "ik1_9d6bca2da784b2c860eaac362e71d98e8673b0c10071efa77cfa2cb62742d14c"
@@ -313,7 +326,10 @@
     {
       "name": "non-ascii-exact-replay-bound",
       "identityKeyHex": "12c05c77209174fa9b4c560a2bdce9ffef4ad614d5f230b0b33b681310d80d9b",
-      "replayId": { "repeat": "é", "count": 64 },
+      "replayId": {
+        "repeat": "\u00e9",
+        "count": 64
+      },
       "replayIdUtf8Length": 128,
       "irrelevant": {},
       "expected": "oo1_4508c813c1f0e6fc78a3e1530b14104b42f7fc26ae2d954f9dc121150761f885"
@@ -327,7 +343,11 @@
       "insertOrdinal": 0,
       "table": "notes",
       "field": "body",
-      "utf8Lengths": { "mutationId": 14, "table": 5, "field": 4 },
+      "utf8Lengths": {
+        "mutationId": 14,
+        "table": 5,
+        "field": 4
+      },
       "irrelevant": {
         "clientId": "client:one",
         "requestId": "request:one",
@@ -344,7 +364,11 @@
       "insertOrdinal": 0,
       "table": "notes",
       "field": "body",
-      "utf8Lengths": { "mutationId": 14, "table": 5, "field": 4 },
+      "utf8Lengths": {
+        "mutationId": 14,
+        "table": 5,
+        "field": 4
+      },
       "irrelevant": {
         "clientId": "client:two",
         "requestId": "request:two",
@@ -361,7 +385,11 @@
       "insertOrdinal": 0,
       "table": "notes",
       "field": "body",
-      "utf8Lengths": { "mutationId": 14, "table": 5, "field": 4 },
+      "utf8Lengths": {
+        "mutationId": 14,
+        "table": 5,
+        "field": 4
+      },
       "irrelevant": {},
       "expected": "pf1_09a014708e23ad0cfe6690aaf40019e79749c441f7e94b9a4f8c1a6002c63273"
     },
@@ -372,29 +400,50 @@
       "insertOrdinal": 0,
       "table": "notes",
       "field": "title",
-      "utf8Lengths": { "mutationId": 14, "table": 5, "field": 5 },
+      "utf8Lengths": {
+        "mutationId": 14,
+        "table": 5,
+        "field": 5
+      },
       "irrelevant": {},
       "expected": "pf1_6945f36e94611c3eab545e940fc35becb2a4b74ba2cd1cd4a96ab03ee24c0ad1"
     },
     {
       "name": "non-ascii-byte-lengths",
       "identityKeyHex": "12c05c77209174fa9b4c560a2bdce9ffef4ad614d5f230b0b33b681310d80d9b",
-      "mutationId": "mé",
+      "mutationId": "m\u00e9",
       "insertOrdinal": 42,
-      "table": "文",
-      "field": "é",
-      "utf8Lengths": { "mutationId": 3, "table": 3, "field": 2 },
+      "table": "\u6587",
+      "field": "\u00e9",
+      "utf8Lengths": {
+        "mutationId": 3,
+        "table": 3,
+        "field": 2
+      },
       "irrelevant": {},
       "expected": "pf1_26ac18d2e46edd02e02c394b1aa13cab156b6ecc938fb885d74511da7f8d4266"
     },
     {
       "name": "non-ascii-exact-bounds-and-maximum-ordinal",
       "identityKeyHex": "12c05c77209174fa9b4c560a2bdce9ffef4ad614d5f230b0b33b681310d80d9b",
-      "mutationId": { "repeat": "é", "count": 64 },
+      "mutationId": {
+        "repeat": "\u00e9",
+        "count": 64
+      },
       "insertOrdinal": 4294967295,
-      "table": { "repeat": "é", "count": 64 },
-      "field": { "repeat": "é", "count": 512 },
-      "utf8Lengths": { "mutationId": 128, "table": 128, "field": 1024 },
+      "table": {
+        "repeat": "\u00e9",
+        "count": 64
+      },
+      "field": {
+        "repeat": "\u00e9",
+        "count": 512
+      },
+      "utf8Lengths": {
+        "mutationId": 128,
+        "table": 128,
+        "field": 1024
+      },
       "irrelevant": {},
       "expected": "pf1_22419fc2bb5f88084739dc921b349b803dfddf13cb4bde9c4697fae3fdee9323"
     },
@@ -405,7 +454,11 @@
       "insertOrdinal": 7,
       "table": "bc",
       "field": "d",
-      "utf8Lengths": { "mutationId": 1, "table": 2, "field": 1 },
+      "utf8Lengths": {
+        "mutationId": 1,
+        "table": 2,
+        "field": 1
+      },
       "irrelevant": {},
       "expected": "pf1_5a7a18b14d514eda8aea4604ffe5dd5ed843d1a1ebbabcc87c5d9e7e68808459"
     },
@@ -416,7 +469,11 @@
       "insertOrdinal": 7,
       "table": "c",
       "field": "d",
-      "utf8Lengths": { "mutationId": 2, "table": 1, "field": 1 },
+      "utf8Lengths": {
+        "mutationId": 2,
+        "table": 1,
+        "field": 1
+      },
       "irrelevant": {},
       "expected": "pf1_bcda814375eb5834d845f4404e4302b2a0099db74f9a0bb77fd20469bdab98ff"
     }
@@ -425,21 +482,33 @@
     {
       "kind": "identityKey",
       "name": "token-identifier-one-byte-over-with-non-ascii",
-      "tokenIdentifier": { "repeat": "é", "count": 512, "suffix": "a" },
+      "tokenIdentifier": {
+        "repeat": "\u00e9",
+        "count": 512,
+        "suffix": "a"
+      },
       "code": "tokenIdentifierTooLong"
     },
     {
       "kind": "outerOwner",
       "name": "replay-one-byte-over-with-non-ascii",
       "identityKeyHex": "12c05c77209174fa9b4c560a2bdce9ffef4ad614d5f230b0b33b681310d80d9b",
-      "replayId": { "repeat": "é", "count": 64, "suffix": "a" },
+      "replayId": {
+        "repeat": "\u00e9",
+        "count": 64,
+        "suffix": "a"
+      },
       "code": "replayIdTooLong"
     },
     {
       "kind": "provisionalLineage",
       "name": "mutation-one-byte-over-with-non-ascii",
       "identityKeyHex": "12c05c77209174fa9b4c560a2bdce9ffef4ad614d5f230b0b33b681310d80d9b",
-      "mutationId": { "repeat": "é", "count": 64, "suffix": "a" },
+      "mutationId": {
+        "repeat": "\u00e9",
+        "count": 64,
+        "suffix": "a"
+      },
       "insertOrdinal": 0,
       "table": "notes",
       "field": "body",
@@ -451,7 +520,11 @@
       "identityKeyHex": "12c05c77209174fa9b4c560a2bdce9ffef4ad614d5f230b0b33b681310d80d9b",
       "mutationId": "mutation",
       "insertOrdinal": 0,
-      "table": { "repeat": "é", "count": 64, "suffix": "a" },
+      "table": {
+        "repeat": "\u00e9",
+        "count": 64,
+        "suffix": "a"
+      },
       "field": "body",
       "code": "tableTooLong"
     },
@@ -462,7 +535,11 @@
       "mutationId": "mutation",
       "insertOrdinal": 0,
       "table": "notes",
-      "field": { "repeat": "é", "count": 512, "suffix": "a" },
+      "field": {
+        "repeat": "\u00e9",
+        "count": 512,
+        "suffix": "a"
+      },
       "code": "fieldTooLong"
     },
     {
