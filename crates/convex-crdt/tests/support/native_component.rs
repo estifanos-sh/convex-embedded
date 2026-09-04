@@ -220,7 +220,7 @@ impl NodeContentVector {
             || derived.canonical_bytes() != self.expected.ref_hex.0
         {
             return Err(DecodeError::new(
-                "node content vector does not reproduce its NodeRefV1",
+                "node content vector does not reproduce its NodeRef",
             ));
         }
         Ok(())
@@ -1856,7 +1856,7 @@ impl<'a> NativeNodeSubject<'a> {
         for node in &observed {
             let verified = derive_node_ref(node.node_ref.family, node.node_ref.codec, &node.bytes)?;
             if node.node_ref != verified {
-                return Err(DecodeError::new("node bytes violate their NodeRefV1"));
+                return Err(DecodeError::new("node bytes violate their NodeRef"));
             }
             if let Some(group) = groups
                 .iter_mut()
@@ -1876,7 +1876,7 @@ impl<'a> NativeNodeSubject<'a> {
                 .any(|node| node.bytes != duplicates[0].bytes)
             {
                 return Err(DecodeError::new(
-                    "equal NodeRefV1 rows carry unequal canonical bytes",
+                    "equal NodeRef rows carry unequal canonical bytes",
                 ));
             }
             duplicates.sort_by_key(|node| node.created);

@@ -1492,7 +1492,7 @@ fn validate_metadata_row(map_kind: u8, order_kind: Kind, row: &MetadataRow) -> R
             }
             let priority = key.take(33)?;
             if priority[8..24].iter().all(|byte| *byte == u8::MAX) {
-                return Err("ActorIdV1 must be nonzero".to_owned());
+                return Err("ActorId must be nonzero".to_owned());
             }
             value.take(32)?;
             value.take(32)?;
@@ -1505,7 +1505,7 @@ fn validate_metadata_row(map_kind: u8, order_kind: Kind, row: &MetadataRow) -> R
 
 fn validate_causal_identity(identity: &[u8]) -> Result<(), String> {
     if identity.len() < 16 || identity[..16].iter().all(|byte| *byte == 0) {
-        return Err("ActorIdV1 must be nonzero".to_owned());
+        return Err("ActorId must be nonzero".to_owned());
     }
     Ok(())
 }
@@ -1679,10 +1679,10 @@ fn parse_metadata_root(map: &MetadataMap) -> Result<(u64, NodeRef), String> {
         return Err("order metadata root domain".to_owned());
     }
     if reader.take(32)? != map.state_scope {
-        return Err("order metadata root StateScopeV1".to_owned());
+        return Err("order metadata root StateScope".to_owned());
     }
     if reader.take(32)? != map.index_key {
-        return Err("order metadata root OrderIndexKeyV1".to_owned());
+        return Err("order metadata root OrderIndexKey".to_owned());
     }
     if reader.byte()? != map.map_kind {
         return Err("order metadata root map kind".to_owned());
@@ -1699,10 +1699,10 @@ fn decode_metadata_node(map: &MetadataMap, canonical: &[u8]) -> Result<MetadataN
         return Err("order metadata page domain".to_owned());
     }
     if reader.take(32)? != map.state_scope {
-        return Err("order metadata page StateScopeV1".to_owned());
+        return Err("order metadata page StateScope".to_owned());
     }
     if reader.take(32)? != map.index_key {
-        return Err("order metadata page OrderIndexKeyV1".to_owned());
+        return Err("order metadata page OrderIndexKey".to_owned());
     }
     if reader.byte()? != map.map_kind {
         return Err("order metadata page map kind".to_owned());
@@ -2107,12 +2107,12 @@ fn fixed_text_slice_frame(
     text: &str,
 ) -> Result<Vec<u8>, String> {
     if scalar_id.len() != 27 {
-        return Err("ScalarIdV1 width".to_owned());
+        return Err("ScalarId width".to_owned());
     }
     let start = usize::from(u16::from_be_bytes(
         scalar_id[25..]
             .try_into()
-            .map_err(|_| "ScalarIdV1 width".to_owned())?,
+            .map_err(|_| "ScalarId width".to_owned())?,
     ));
     if scalar_count == 0
         || scalar_count > 32_768
@@ -2187,7 +2187,7 @@ fn decode_fixed_frame(encoded: &[u8], expected_kind: Option<Kind>) -> Result<u8,
             let start = usize::from(u16::from_be_bytes(
                 scalar[25..]
                     .try_into()
-                    .map_err(|_| "ScalarIdV1 width".to_owned())?,
+                    .map_err(|_| "ScalarId width".to_owned())?,
             ));
             if count == 0 || count > 32_768 || start + count > 32_768 {
                 return Err("text slice scalar count".to_owned());
@@ -2671,10 +2671,10 @@ pub fn execute_order_codec_mutant(
         CodecMutant::ZeroActorLocator => {
             let scope: [u8; 32] = raw(&fixture.state_scope_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec StateScopeV1".to_owned())?;
+                .map_err(|_| "codec StateScope".to_owned())?;
             let index_key: [u8; 32] = raw(&fixture.index_key_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec OrderIndexKeyV1".to_owned())?;
+                .map_err(|_| "codec OrderIndexKey".to_owned())?;
             let mut key = vec![0];
             key.extend_from_slice(&[0; 25]);
             key.push(0);
@@ -2692,10 +2692,10 @@ pub fn execute_order_codec_mutant(
         CodecMutant::ZeroActorPriority => {
             let scope: [u8; 32] = raw(&fixture.state_scope_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec StateScopeV1".to_owned())?;
+                .map_err(|_| "codec StateScope".to_owned())?;
             let index_key: [u8; 32] = raw(&fixture.index_key_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec OrderIndexKeyV1".to_owned())?;
+                .map_err(|_| "codec OrderIndexKey".to_owned())?;
             let mut priority = raw(&fixture.priority_key_hex, 33)?;
             priority[8..24].fill(0);
             let mut key = vec![0, 0];
@@ -2713,10 +2713,10 @@ pub fn execute_order_codec_mutant(
         CodecMutant::MetadataTrailingByte => {
             let scope: [u8; 32] = raw(&fixture.state_scope_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec StateScopeV1".to_owned())?;
+                .map_err(|_| "codec StateScope".to_owned())?;
             let index_key: [u8; 32] = raw(&fixture.index_key_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec OrderIndexKeyV1".to_owned())?;
+                .map_err(|_| "codec OrderIndexKey".to_owned())?;
             let position = raw(&fixture.position_id_hex, 25)?;
             let page = raw(&fixture.leaf_page_id_hex, 32)?;
             let mut key = vec![0];
@@ -2737,10 +2737,10 @@ pub fn execute_order_codec_mutant(
         CodecMutant::MetadataWrongMapKind | CodecMutant::MetadataRootCount => {
             let scope: [u8; 32] = raw(&fixture.state_scope_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec StateScopeV1".to_owned())?;
+                .map_err(|_| "codec StateScope".to_owned())?;
             let index_key: [u8; 32] = raw(&fixture.index_key_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec OrderIndexKeyV1".to_owned())?;
+                .map_err(|_| "codec OrderIndexKey".to_owned())?;
             let position = raw(&fixture.position_id_hex, 25)?;
             let page = raw(&fixture.leaf_page_id_hex, 32)?;
             let mut key = vec![0];
@@ -2771,19 +2771,19 @@ pub fn execute_order_codec_mutant(
             changed[first + child_bytes..first + child_bytes + 32].copy_from_slice(&duplicate);
             let scope: [u8; 32] = raw(&fixture.state_scope_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec StateScopeV1".to_owned())?;
+                .map_err(|_| "codec StateScope".to_owned())?;
             let index_key: [u8; 32] = raw(&fixture.index_key_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec OrderIndexKeyV1".to_owned())?;
+                .map_err(|_| "codec OrderIndexKey".to_owned())?;
             decode_fixed_page(&changed, &scope, &index_key, Kind::Sequence)?;
         }
         CodecMutant::FlatMetadataRoot => {
             let scope: [u8; 32] = raw(&fixture.state_scope_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec StateScopeV1".to_owned())?;
+                .map_err(|_| "codec StateScope".to_owned())?;
             let index_key: [u8; 32] = raw(&fixture.index_key_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec OrderIndexKeyV1".to_owned())?;
+                .map_err(|_| "codec OrderIndexKey".to_owned())?;
             let position = raw(&fixture.position_id_hex, 25)?;
             let page = raw(&fixture.leaf_page_id_hex, 32)?;
             let mut key = vec![0];
@@ -2812,10 +2812,10 @@ pub fn execute_order_codec_mutant(
         CodecMutant::MetadataFullScan => {
             let scope: [u8; 32] = raw(&fixture.state_scope_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec StateScopeV1".to_owned())?;
+                .map_err(|_| "codec StateScope".to_owned())?;
             let index_key: [u8; 32] = raw(&fixture.index_key_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec OrderIndexKeyV1".to_owned())?;
+                .map_err(|_| "codec OrderIndexKey".to_owned())?;
             let page = raw(&fixture.leaf_page_id_hex, 32)?;
             let mut rows = Vec::new();
             for ordinal in 0..65_u32 {
@@ -2838,10 +2838,10 @@ pub fn execute_order_codec_mutant(
         CodecMutant::WholeMetadataRewrite => {
             let scope: [u8; 32] = raw(&fixture.state_scope_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec StateScopeV1".to_owned())?;
+                .map_err(|_| "codec StateScope".to_owned())?;
             let index_key: [u8; 32] = raw(&fixture.index_key_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec OrderIndexKeyV1".to_owned())?;
+                .map_err(|_| "codec OrderIndexKey".to_owned())?;
             let page = raw(&fixture.leaf_page_id_hex, 32)?;
             let replacement = raw(&fixture.parent_page_id_hex, 32)?;
             let mut rows = Vec::new();
@@ -2875,10 +2875,10 @@ pub fn execute_order_codec_mutant(
         CodecMutant::SentinelAsZeroId => {
             let scope: [u8; 32] = raw(&fixture.state_scope_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec StateScopeV1".to_owned())?;
+                .map_err(|_| "codec StateScope".to_owned())?;
             let index_key: [u8; 32] = raw(&fixture.index_key_hex, 32)?
                 .try_into()
-                .map_err(|_| "codec OrderIndexKeyV1".to_owned())?;
+                .map_err(|_| "codec OrderIndexKey".to_owned())?;
             let page = raw(&fixture.leaf_page_id_hex, 32)?;
             let priority = raw(&fixture.priority_key_hex, 33)?;
             let inverted = priority.iter().map(|byte| !byte).collect::<Vec<_>>();
@@ -2970,10 +2970,10 @@ fn decode_order_root_exact(
         return Err("order root domain".to_owned());
     }
     if reader.take(32)? != state_scope {
-        return Err("order root StateScopeV1".to_owned());
+        return Err("order root StateScope".to_owned());
     }
     if reader.take(32)? != index_key {
-        return Err("order root OrderIndexKeyV1".to_owned());
+        return Err("order root OrderIndexKey".to_owned());
     }
     let rope = read_metadata_node_ref(&mut reader, order_family(kind))?;
     let locator = read_metadata_node_ref(&mut reader, 2)?;
@@ -3024,7 +3024,7 @@ fn lookup_published_order_root(
         return Err("order directory root domain".to_owned());
     }
     if root.take(32)? != state_scope {
-        return Err("order directory root StateScopeV1".to_owned());
+        return Err("order directory root StateScope".to_owned());
     }
     let mut expected_count = root.u64()?;
     if expected_count == 0 {
@@ -3040,7 +3040,7 @@ fn lookup_published_order_root(
             return Err("order directory page domain".to_owned());
         }
         if page.take(32)? != state_scope {
-            return Err("order directory page StateScopeV1".to_owned());
+            return Err("order directory page StateScope".to_owned());
         }
         match page.byte()? {
             0 => {
@@ -3308,7 +3308,7 @@ fn replace_order_directory_root(
                 return Err("order directory page domain".to_owned());
             }
             if reader.take(32)? != self.state_scope {
-                return Err("order directory page StateScopeV1".to_owned());
+                return Err("order directory page StateScope".to_owned());
             }
             let mut next = b"convex-crdt/order-directory-page/v1\0".to_vec();
             next.extend_from_slice(self.state_scope);
@@ -3423,7 +3423,7 @@ fn replace_order_directory_root(
         return Err("order directory root domain".to_owned());
     }
     if root.take(32)? != state_scope {
-        return Err("order directory root StateScopeV1".to_owned());
+        return Err("order directory root StateScope".to_owned());
     }
     let total = root.u64()?;
     let tree = read_metadata_node_ref(&mut root, 2)?;
@@ -3464,7 +3464,7 @@ pub fn execute_order_directory_split_probe(
 ) -> Result<DirectoryExpected, String> {
     let state_scope: [u8; 32] = raw(state_scope_hex, 32)?
         .try_into()
-        .map_err(|_| "order directory StateScopeV1".to_owned())?;
+        .map_err(|_| "order directory StateScope".to_owned())?;
     let probes = (0..index_count)
         .map(|ordinal| {
             let mut container_source = b"convex-crdt/order-directory-container/v1\0".to_vec();
@@ -4538,7 +4538,7 @@ fn decode_page(
                 let start = usize::from(u16::from_be_bytes(
                     scalar_id[25..]
                         .try_into()
-                        .map_err(|_| "ScalarIdV1".to_owned())?,
+                        .map_err(|_| "ScalarId".to_owned())?,
                 ));
                 if scalar_count == 0 || scalar_count > 32_768 || start + scalar_count > 32_768 {
                     return Err("text slice scalar count mismatch".to_owned());
@@ -4772,7 +4772,7 @@ fn order_root_reference(index: &Index, mutant: Option<Mutant>) -> Result<NodeRef
                 .state_scope
                 .as_slice()
                 .try_into()
-                .map_err(|_| "order StateScopeV1".to_owned())?,
+                .map_err(|_| "order StateScope".to_owned())?,
             &index.index_key,
             index.kind,
             &root.node_ref,
@@ -4834,7 +4834,7 @@ fn exact_metadata_maps(index: &Index) -> Result<[MetadataMap; 4], String> {
         .state_scope
         .as_slice()
         .try_into()
-        .map_err(|_| "order StateScopeV1".to_owned())?;
+        .map_err(|_| "order StateScope".to_owned())?;
     let current = index.current.merged();
     let mut locator_rows = Vec::new();
     let mut version_rows = Vec::new();
@@ -4895,7 +4895,7 @@ fn exact_order_publication(
         .state_scope
         .as_slice()
         .try_into()
-        .map_err(|_| "order StateScopeV1".to_owned())?;
+        .map_err(|_| "order StateScope".to_owned())?;
     let root_hash = index
         .current
         .get(&index.root_id)
@@ -5384,7 +5384,7 @@ pub fn execute_split_probe(state_scope_hex: &str, limits: Limits) -> Result<Spli
     let state_scope_array: [u8; 32] = state_scope
         .as_slice()
         .try_into()
-        .map_err(|_| "split StateScopeV1".to_owned())?;
+        .map_err(|_| "split StateScope".to_owned())?;
     let causal_scope = [&state_scope_array[..], &[0; 8]].concat();
     let genesis_prefix = hash(&[b"convex-crdt/feed-prefix/genesis/v1\0", &causal_scope]);
     let build_transition = hash(&[
@@ -5860,7 +5860,7 @@ pub fn execute_restore_probe(
         .state_scope
         .as_slice()
         .try_into()
-        .map_err(|_| "order StateScopeV1".to_owned())?;
+        .map_err(|_| "order StateScope".to_owned())?;
     let (source_order_canonical, source_order_ref, directory_reads) =
         lookup_published_order_root(&source_directory, &scope, &source.index_key)?;
     let decoded_order = decode_order_root_exact(
@@ -6196,7 +6196,7 @@ fn decode_feed_group(member: &PrefixMember) -> Result<DecodedFeedGroup, String> 
     }
     let group_id: [u8; 24] = canonical[9..33]
         .try_into()
-        .map_err(|_| "GroupIdV1".to_owned())?;
+        .map_err(|_| "GroupId".to_owned())?;
     if group_id[..16].iter().all(|octet| *octet == 0) {
         return Err("feed member actor is zero".to_owned());
     }
@@ -6505,7 +6505,7 @@ fn canonical_reopen_read_count(
         .state_scope
         .as_slice()
         .try_into()
-        .map_err(|_| "StateScopeV1".to_owned())?;
+        .map_err(|_| "StateScope".to_owned())?;
     let (canonical, _, mut reads) =
         lookup_published_order_root(directory, &scope, &index.index_key)?;
     let decoded = decode_order_root_exact(&canonical, &scope, &index.index_key, index.kind)?;
@@ -6563,7 +6563,7 @@ pub fn execute_tree_move_probe(
     let descendant_maps = exact_metadata_maps(&descendant)?;
     let scope: [u8; 32] = raw(state_scope_hex, 32)?
         .try_into()
-        .map_err(|_| "StateScopeV1".to_owned())?;
+        .map_err(|_| "StateScope".to_owned())?;
     let (_, old_ref, old_canonical, _) = exact_order_publication(&old, &old_source_maps)?;
     let (_, new_ref, new_canonical, _) = exact_order_publication(&new, &new_source_maps)?;
     let (_, descendant_ref, descendant_canonical, _) =
@@ -7025,7 +7025,7 @@ pub fn fold_hosted_prefix_proof(
     }
     let state_scope: [u8; 32] = raw(&prefix.state_scope_hex, 32)?
         .try_into()
-        .map_err(|_| "StateScopeV1".to_owned())?;
+        .map_err(|_| "StateScope".to_owned())?;
     let epoch: [u8; 8] = raw(&prefix.epoch_hex, 8)?
         .try_into()
         .map_err(|_| "epoch".to_owned())?;

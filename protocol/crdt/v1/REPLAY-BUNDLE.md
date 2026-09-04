@@ -189,7 +189,7 @@ deterministic official member order without reading field state. At each apply, 
 member mutates the speculative overlay, the wrapper:
 
 1. requires the member to be the next admissible member in that canonical order;
-2. lazily creates or verifies its immutable `(field lineage, actor) -> IdentityKeyV1` binding, resolving
+2. lazily creates or verifies its immutable `(field lineage, actor) -> IdentityKey` binding, resolving
    a ratified provisional alias transactionally when the field was inserted by this mutation;
 3. looks it up by `(field lineage, group id)`, classifies exact fingerprint **and outer owner**, and
    rejects cross-outer transplantation before epoch;
@@ -275,7 +275,7 @@ stored epoch
 actor ownership
 canonical byte length and versioned digest
 applied | rejected outcome and closed group rejection code
-immutable `OuterOwnerV1`
+immutable `OuterOwner`
 ```
 
 The identity layout and length-plus-SHA-256 equality are ratified in
@@ -350,7 +350,7 @@ Actor ids are random identifiers, not authorization. A brand-new actor cannot be
 because its first bundle reached the server.
 
 The selected direction is lazy binding on the first handler-authorized CRDT apply. That transaction
-binds exactly `(field lineage, actor id)` immutably to `IdentityKeyV1` before speculative
+binds exactly `(field lineage, actor id)` immutably to `IdentityKey` before speculative
 application. A preexisting binding must name the same identity. No hosted authoring-session value
 exists. Exclusive writer and full-state actor recovery are local-store invariants; copying one actor
 between concurrent writers under the same identity is not claimed host-detectable and must still
@@ -606,7 +606,7 @@ each apparent write must roll all three back together. The invariant is
 `intent => outcome && !envelope`; envelope and intent are mutually exclusive.
 
 The hosted compare-delete receives only a durable intent. The application wrapper derives current
-`IdentityKeyV1` from `ctx.auth`; the component derives `OuterOwnerV1` from that identity and the
+`IdentityKey` from `ctx.auth`; the component derives `OuterOwner` from that identity and the
 intent's `replayId`, compares it with `expectedOuterOwner`, and compares the exact full fingerprint.
 The closed internal outcome is:
 

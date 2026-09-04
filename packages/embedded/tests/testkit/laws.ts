@@ -1140,7 +1140,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "No production custom-CRDT write path derives IdentityKeyV1 from current Convex auth. Static vectors cannot refuse unauthenticated writes, claimed keys, oversized identifiers, or incorrect principal equivalence at the hosted boundary.",
+      "No production custom-CRDT write path derives IdentityKey from current Convex auth. Static vectors cannot refuse unauthenticated writes, claimed keys, oversized identifiers, or incorrect principal equivalence at the hosted boundary.",
   },
   {
     id: "crdt-component-boundary",

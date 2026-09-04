@@ -776,7 +776,7 @@ describe("component-native hosted reference contract", () => {
     }
   }, 30_000);
 
-  it("matches the registered genesis and NodeRefV1 hash vectors", () => {
+  it("matches the registered genesis and NodeRef hash vectors", () => {
     expect(
       deriveGenesisPrefix(fixture.vectors.genesis.lineage, fixture.vectors.genesis.epoch),
     ).toEqual(fixture.vectors.genesis);
@@ -906,7 +906,7 @@ describe("component-native hosted reference contract", () => {
     ).toThrow(/duplicate group id/);
   });
 
-  it("strictly rejects malformed NodeRefV1 vectors", () => {
+  it("strictly rejects malformed NodeRef vectors", () => {
     const mutate = (change: (vector: Record<string, unknown>) => void): unknown => {
       const changed = structuredClone(rawFixture) as {
         vectors: { nodeRefEncoding: Record<string, unknown>[] };

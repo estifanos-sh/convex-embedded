@@ -175,7 +175,7 @@ export interface EmbeddedBundleResult {
    * This is deliberately separate from the generated Convex contract: it describes executable
    * application code, not the package's durable store contract.
    */
-  artifact: AppArtifactV1;
+  artifact: AppArtifact;
 
   /** Named exports that the generated immutable facade replaces for each local module. */
   localExports: Record<string, string[]>;
@@ -230,7 +230,7 @@ export interface AppArtifactModule {
  * path, timestamp, package version, or object identity, so Vite, Metro, the worker, and Expo can
  * all consume the same contract.
  */
-export interface AppArtifactV1 {
+export interface AppArtifact {
   artifactHash: string;
   executionHash: string;
   expectedBinding: { mobileContractId: string; storageContractId: string };
@@ -542,7 +542,7 @@ async function createEmbeddedBundleInner(
     schemaHash,
     setups,
   };
-  const artifact: AppArtifactV1 = {
+  const artifact: AppArtifact = {
     ...artifactWithoutHash,
     artifactHash: hashJson(artifactWithoutHash),
   };

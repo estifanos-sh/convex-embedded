@@ -418,7 +418,7 @@ describe("production workload gate", () => {
     expect(workloads.format).toBe("convex-crdt-production-workload-vectors/v1");
   });
 
-  it("derives exact final and provisional FieldLineageKeyV1 vectors", () => {
+  it("derives exact final and provisional FieldLineageKey vectors", () => {
     expect(workloads.lineageKeyCases).toHaveLength(2);
     for (const vector of workloads.lineageKeyCases) {
       expect(deriveFieldLineageKeyFixture(vector.fieldLineage), vector.name).toBe(

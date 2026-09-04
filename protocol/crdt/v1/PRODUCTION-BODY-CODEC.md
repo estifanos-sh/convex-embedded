@@ -42,7 +42,7 @@ remaining byte is `trailingBytes`.
 | `04` | `bigint`      | signed magnitude                                                |
 | `05` | `number`      | eight IEEE-754 binary64 bytes, big-endian                       |
 | `06` | `ArrayBuffer` | `vu32 byteLength \|\| raw bytes`                                |
-| `07` | container ref | creating `OperationIdV1[25]`; kind is derived from causal state |
+| `07` | container ref | creating `OperationId[25]`; kind is derived from causal state |
 | `08` | array         | `vu32 count \|\| value...`                                      |
 | `09` | object        | `vu32 count \|\| (string key \|\| value)...`                    |
 
@@ -84,21 +84,21 @@ creator id.
 | `04` | `setRetract`            | address, value                                                    |
 | `05` | `mapAssign`             | address, string key, value                                        |
 | `06` | `mapRetract`            | address, string key                                               |
-| `07` | `sequenceInsert`        | address, nullable `PositionIdV1`, value                           |
-| `08` | `sequenceMove`          | address, `ElementIdV1`, nullable `PositionIdV1`                   |
-| `09` | `sequenceRetract`       | address, `ElementIdV1`                                            |
-| `0a` | `textInsert`            | address, nullable `ScalarIdV1`, nonempty string                   |
+| `07` | `sequenceInsert`        | address, nullable `PositionId`, value                           |
+| `08` | `sequenceMove`          | address, `ElementId`, nullable `PositionId`                   |
+| `09` | `sequenceRetract`       | address, `ElementId`                                            |
+| `0a` | `textInsert`            | address, nullable `ScalarId`, nonempty string                   |
 | `0b` | `textRetract`           | address, scalar-id list                                           |
 | `0c` | `textMarkAssign`        | address, scalar-id list, string key, value, affinity byte         |
 | `0d` | `textMarkRetract`       | address, scalar-id list, string key, affinity byte                |
-| `0e` | `treeInsert`            | address, nullable `NodeIdV1`, nullable `PositionIdV1`, value      |
-| `0f` | `treeMove`              | address, `NodeIdV1`, nullable `NodeIdV1`, nullable `PositionIdV1` |
-| `10` | `treeRetract`           | address, `NodeIdV1`                                               |
-| `11` | `groupVisibilityAssign` | target `GroupIdV1`, visible byte                                  |
+| `0e` | `treeInsert`            | address, nullable `NodeId`, nullable `PositionId`, value      |
+| `0f` | `treeMove`              | address, `NodeId`, nullable `NodeId`, nullable `PositionId` |
+| `10` | `treeRetract`           | address, `NodeId`                                               |
+| `11` | `groupVisibilityAssign` | target `GroupId`, visible byte                                  |
 
 Container-kind tags remain `00 register`, `01 count`, `02 set`, `03 map`, `04 sequence`, `05 text`,
 and `06 tree`. A scalar-id list is `vu32 count` followed by strictly increasing unique
-`ScalarIdV1[27]` entries. Public callers may supply scalar ids in any order; the binding snapshots,
+`ScalarId[27]` entries. Public callers may supply scalar ids in any order; the binding snapshots,
 sorts, and rejects duplicates before encoding. Both text-mark operations require a nonzero count;
 an empty mark range is noncanonical and is rejected before the key, value, or affinity is decoded.
 
@@ -144,7 +144,7 @@ must not silently substitute another number or a caller-supplied metric.
 
 Touched containers include operation targets, newly created containers, and every distinct
 container ref nested in a canonical value. The aggregate meter key includes the adapter-derived raw
-`FieldLineageKeyV1[32]` and decoded epoch; equal `ContainerIdV1` bytes in two member scopes are not collapsed. This
+`FieldLineageKey[32]` and decoded epoch; equal `ContainerId` bytes in two member scopes are not collapsed. This
 does not redefine durable identity, which remains field-lineage scoped across epochs under
 [`IDENTITY.md`](./IDENTITY.md). A work unit is one author-context known-root lookup per group, one operation visit, explicit
 reference visit, canonical value-node visit, owner-publication occurrence, tree-placement
@@ -154,10 +154,10 @@ an aggregate check.
 
 The workload corpus carries actual complete `CGRP/v1` bytes for every member together with the
 authorized final or provisional field-lineage tuple. Both independent readers derive
-`FieldLineageKeyV1` exactly as
+`FieldLineageKey` exactly as
 `SHA256(UTF8("convex-crdt/field-lineage-key/v1\0") || kind:u8 || bodyLength:u32_be || body)`,
 where final body is the three `u32_be`-length-prefixed UTF-8 values `(table, hostedRowId, field)` and
-provisional body is the raw 32-byte `pf1_` digest. They then form `CausalScopeV1` as
+provisional body is the raw 32-byte `pf1_` digest. They then form `CausalScope` as
 `lineageKey[32] || epoch:u64_be`. Production receives the tuple only from its authorized field
 registry and never accepts a caller-supplied lineage key. The batch readers derive every push meter
 by decoding the preludes, fixed author-context roots, operations, scalar lists, text, and recursively
@@ -203,8 +203,8 @@ allocation or decoding.
 
 For final lineage, `table` and `hostedRowId` are each at most 128 bytes and `field` is at most 1,024
 bytes. The provisional payload is the raw digest behind the exact retained `pf1_` spelling, never
-the string spelling. Other tags are invalid. The decoder derives `FieldLineageKeyV1` from this
-structured value and derives `CausalScopeV1 = key[32] || epoch:u64_be` from the enclosed group; the wire
+the string spelling. Other tags are invalid. The decoder derives `FieldLineageKey` from this
+structured value and derives `CausalScope = key[32] || epoch:u64_be` from the enclosed group; the wire
 never carries either derived key. At the handler-authorized `ctx.db.doc.apply`, the component must
 compare the next framed lineage with the field capability supplied by application code. The staging
 frame routes a claim; it does not grant field authority.
@@ -223,7 +223,7 @@ former unratified-envelope remainder; exact frame bytes, rather than a caller me
 Convex argument overhead.
 
 Frame order is the official CRDT member order. It is not sorted by field or identity, and batching,
-retry, or receipt pagination may not reorder it. Reusing one `(FieldLineageKeyV1, GroupIdV1)` inside
+retry, or receipt pagination may not reorder it. Reusing one `(FieldLineageKey, GroupId)` inside
 the frame is rejected context-free: byte-identical reuse is `duplicateMember`; different complete
 group bytes are `identityConflict`. The same raw group id under a different lineage key is a
 different durable identity. No dependency array, caller-supplied scope, metric, fingerprint, actor,

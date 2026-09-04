@@ -11,14 +11,14 @@ and production-codec gates.
 Version 1 uses these abstract identities:
 
 ```text
-ActorIdV1  = 16 raw bytes; the all-zero value is invalid
-GroupIdV1  = ActorIdV1 || counter:u64_be              // 24 bytes
-OperationIdV1 = GroupIdV1 || ordinal:u8               // 25 bytes
-ScalarIdV1    = OperationIdV1 || scalarOffset:u16_be  // 27 bytes
-ContainerIdV1 = OperationIdV1
-ElementIdV1   = OperationIdV1
-NodeIdV1      = OperationIdV1
-PositionIdV1  = OperationIdV1
+ActorId  = 16 raw bytes; the all-zero value is invalid
+GroupId  = ActorId || counter:u64_be              // 24 bytes
+OperationId = GroupId || ordinal:u8               // 25 bytes
+ScalarId    = OperationId || scalarOffset:u16_be  // 27 bytes
+ContainerId = OperationId
+ElementId   = OperationId
+NodeId      = OperationId
+PositionId  = OperationId
 ```
 
 The original `u16` ordinal candidate is sound but oversized. V1 permits exactly 256 operations per
@@ -38,7 +38,7 @@ complete fixed-width identity.
 The canonical derived full-priority encoding is:
 
 ```text
-PriorityKeyV1 = causalHeight:u64_be || OperationIdV1 // 33 bytes
+PriorityKey = causalHeight:u64_be || OperationId // 33 bytes
 ```
 
 Its lexicographic byte order is exactly full operation-priority order. It is derived and verified by
@@ -53,7 +53,7 @@ The equal-width aliases are distinct public brands, not interchangeable values. 
 container's `containerId`, a sequence insertion's `elementId` and initial `positionId`, a tree
 insertion's `nodeId` and initial `positionId`, and a move's new `positionId` are typed views of the
 creating `operationId`. [`PRIMITIVES.md`](./PRIMITIVES.md) fixes which authoring call returns each
-identity. `ActorIdV1` remains internal actor-session currency; the public API exposes no actor-id
+identity. `ActorId` remains internal actor-session currency; the public API exposes no actor-id
 setter.
 
 An identity is scoped to one CRDT field lineage across all of its epochs. Reusing the same
@@ -72,8 +72,8 @@ op     o1_<32 hex>_<16 hex>_<2 hex>
 These canonical diagnostic strings belong to logs, fixtures, and internal indexes; neither public
 binding accepts them as identity authority. TypeScript and Rust public identities are copy-owned,
 structured-cloneable opaque `{ bytes: ArrayBuffer, key }` wrappers. The bytes are the complete
-scoped binding token, not raw protocol identity bytes. `GroupId` uses `GroupTokenV1`; operation, container, element,
-node, and position values use `CausalIdentityTokenV1`; `ScalarId` composes one scoped operation
+scoped binding token, not raw protocol identity bytes. `GroupId` uses `GroupToken`; operation, container, element,
+node, and position values use `CausalIdentityToken`; `ScalarId` composes one scoped operation
 token and a bounded scalar offset into its own 73-byte wrapper payload. [`BINDING.md`](./BINDING.md) registers their exact bytes and
 canonical read-only `key` spellings. Comparing `key` values is public identity equality; object
 reference equality is not. Construction, raw binary/text parsing, actor/counter access, and using a
@@ -162,7 +162,7 @@ resulting work converge or refuse deterministically.
 
 Actor randomness is **not authorization**, authentication, ownership, a session identifier, or a
 signature. At the first official handler-authorized CRDT apply, hosted code lazily binds exactly
-`(field lineage, ActorIdV1) -> IdentityKeyV1` before speculative application. There is no hosted
+`(field lineage, ActorId) -> IdentityKey` before speculative application. There is no hosted
 authoring-session claim. V1 is authenticated-only unless a real server-minted field capability and
 its revocation contract are specified. An attacker who can choose an actor is not prevented from
 copying a visible id merely because it was random.
@@ -196,12 +196,12 @@ Custom CRDT authoring is authenticated-only in v1. Hosted code derives the princ
 current Convex identity exactly as follows:
 
 ```text
-IdentityKeyV1 = SHA-256(
+IdentityKey = SHA-256(
   UTF8("convex-crdt/authenticated-identity/v1\0") ||
   tokenIdentifierLength:u32_be ||
   UTF8(identity.tokenIdentifier)
 )
-index = "ik1_" || lowercaseHex(IdentityKeyV1)
+index = "ik1_" || lowercaseHex(IdentityKey)
 ```
 
 `identity.tokenIdentifier` is limited to 1,024 UTF-8 bytes on this path. Equal token identifiers are
@@ -210,7 +210,7 @@ principal. The application wrapper obtains the value from current `ctx.auth`, re
 and passes the package-controlled result to the isolated component, which does not inherit
 `ctx.auth`. Neither client nor application code may supply an `identityKey`. Existing native
 maintenance selectors may continue to accept their server-controlled identity-key spelling at their
-own boundary; that does not authorize CRDT writes or become `IdentityKeyV1` input.
+own boundary; that does not authorize CRDT writes or become `IdentityKey` input.
 
 ## Same-identity retry fingerprint
 
@@ -218,7 +218,7 @@ Retaining canonical group bodies forever would defeat normalized source-body del
 settlement equality through this fingerprint:
 
 ```text
-FingerprintV1 {
+Fingerprint {
   length: u32_be,
   digest: [u8; 32]
 }
@@ -230,12 +230,12 @@ digest = SHA-256(
 )
 ```
 
-The primary lookup key is `(field lineage, GroupIdV1)`. Its durable value includes fingerprint
-version, length, digest, `OuterOwnerV1`, authored epoch, causal metadata, and the applied or rejected
+The primary lookup key is `(field lineage, GroupId)`. Its durable value includes fingerprint
+version, length, digest, `OuterOwner`, authored epoch, causal metadata, and the applied or rejected
 disposition. The host recomputes the group fingerprint; a client-provided digest is never
 authoritative.
 
-`OuterOwnerV1` is a stable logical owner derived only by hosted code:
+`OuterOwner` is a stable logical owner derived only by hosted code:
 
 ```text
 digest = SHA-256(
@@ -247,11 +247,11 @@ digest = SHA-256(
 index = "oo1_" || lowercaseHex(digest)
 ```
 
-`identityKeyRaw` is exactly the 32-byte `IdentityKeyV1` digest and `replayId` is the stable authored
+`identityKeyRaw` is exactly the 32-byte `IdentityKey` digest and `replayId` is the stable authored
 replay identity, limited to 128 UTF-8 bytes. V1 is
-authenticated-only. Hosted code recomputes `OuterOwnerV1` under current authentication and never
+authenticated-only. Hosted code recomputes `OuterOwner` under current authentication and never
 accepts a client-claimed owner. Outer-owner equivalence is equality of the authenticated identity
-and stable authored replay pair, represented by equal `OuterOwnerV1`; it is not equality of a
+and stable authored replay pair, represented by equal `OuterOwner`; it is not equality of a
 physical request, mutation execution, or database row. A Convex mutation settlement row id is not
 the owner. `mutationId`, fingerprints, client ids, request ids, commit sequence, and settlement-row
 ids are attributes or transport state, not substitute owners.
@@ -268,14 +268,14 @@ a new execution, whether ordinary-only or mixed with CRDT members. Exact applied
 CRDT no-ops, exact rejected groups reproduce their stored code, and ordinary effects plus unseen
 groups execute again under current authorization. A new full settlement records that execution; no
 old result or insert result is reconstructed. Persistent per-group rows still retain
-`OuterOwnerV1`, so deletion cannot change an established group's exact-retry or conflict
+`OuterOwner`, so deletion cannot change an established group's exact-retry or conflict
 classification; this narrower property must not be described as resurrection of whole-mutation
 idempotency. Before deletion, the same outer owner with a different full fingerprint is an outer
 replay conflict before handler execution.
 
 The closed equality rule is:
 
-- same group id, identical `FingerprintV1`, and identical outer owner: reproduce the prior
+- same group id, identical `Fingerprint`, and identical outer owner: reproduce the prior
   settlement;
 - same group id under a different outer owner: `identityConflict`, even if bytes match;
 - same group id and a different length or digest: `identityConflict`;
@@ -304,7 +304,7 @@ mandatory runtime. SHA-256 is specified by
 
 SHA-256 equality is a **ratified cryptographic assumption** for all four domain-separated identity
 uses in this document. Equal group fingerprints are normatively treated as equal canonical bytes;
-equal `IdentityKeyV1`, `OuterOwnerV1`, and provisional-lineage digests are normatively treated as
+equal `IdentityKey`, `OuterOwner`, and provisional-lineage digests are normatively treated as
 equal preimages in their respective v1 domains. This is not a mathematical proof of byte equality. A
 contract requiring proof without that assumption must retain the full preimages forever; it cannot
 also claim complete source-body deletion or digest-only identities. Every algorithm and domain is
@@ -312,7 +312,7 @@ versioned so a future digest change cannot be silent.
 
 ## Epoch and ordering
 
-Epoch is canonical group content but is not part of `GroupIdV1` or `OperationIdV1`. The order for a
+Epoch is canonical group content but is not part of `GroupId` or `OperationId`. The order for a
 delivered group is:
 
 1. context-free `replayWrite` establishes only bounded framing, raw-length disposition, full replay
@@ -461,9 +461,9 @@ format.
   duplicate nonzero actor is handled separately by hosted actor binding and settlement collision.
 - Explicit readable-label mappings that preserve all existing semantic priority winners.
 - Stable authored `replayId` across attempts with fresh `requestId` and unforgeable secret nonce.
-- `IdentityKeyV1` vectors for ASCII and non-ASCII token identifiers, exact 1,024/1,025-byte bounds,
+- `IdentityKey` vectors for ASCII and non-ASCII token identifiers, exact 1,024/1,025-byte bounds,
   domain and length sensitivity, current-auth derivation, and refusal of caller-supplied identity.
-- `OuterOwnerV1` vectors proving derivation stability across irrelevant transport metadata and
+- `OuterOwner` vectors proving derivation stability across irrelevant transport metadata and
   settlement-row deletion. They prove group ownership only, not resurrection of a removed
   whole-mutation settlement. Also cover different authenticated identity, different replay,
   non-ASCII UTF-8 length, and exact 128/129-byte replay bounds.

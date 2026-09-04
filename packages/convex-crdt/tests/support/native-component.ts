@@ -228,7 +228,7 @@ export type NativeComponentFixture = {
   proof: "test-only-not-real-convex";
   limits: { receiptEntries: number };
   vectors: {
-    genesis: FeedPrefixV1;
+    genesis: FeedPrefix;
     feedEntries: FeedEntryVector[];
     nodeContent: NodeContentVector[];
     nodeRefEncoding: NodeRefEncodingVector[];
@@ -326,7 +326,7 @@ export type StoreCase = {
   mutants: { mode: NativeStoreMutant; traceHash: string }[];
 };
 
-export type NodeRefV1 = {
+export type NodeRef = {
   family: NodeFamily;
   codec: number;
   canonicalLength: number;
@@ -364,25 +364,25 @@ export type NodeContentVector = {
   family: NodeFamily;
   codec: number;
   bytesHex: string;
-  expected: NodeRefV1 & { refHex: string };
+  expected: NodeRef & { refHex: string };
 };
 
 export type NodeRefEncodingVector = {
   name: string;
-  ref: NodeRefV1;
+  ref: NodeRef;
   expectedHex: string;
 };
 
-export type FeedPrefixV1 = {
+export type FeedPrefix = {
   lineage: FieldLineage;
   epoch: string;
   throughCommitTs: string | null;
   entryCount: string;
   prefixDigest: string;
   contextRoot: string;
-  stateRoot: NodeRefV1;
-  pageDirectoryRoot: NodeRefV1;
-  orderDirectoryRoot: NodeRefV1;
+  stateRoot: NodeRef;
+  pageDirectoryRoot: NodeRef;
+  orderDirectoryRoot: NodeRef;
 };
 
 export type LogicalTrace = {
@@ -484,7 +484,7 @@ const deriveNodeRefBytes = (
   family: NodeFamily,
   codec: number,
   canonicalBytes: Uint8Array,
-): NodeRefV1 => ({
+): NodeRef => ({
   family,
   codec,
   canonicalLength: canonicalBytes.length,
@@ -497,10 +497,10 @@ const deriveNodeRefBytes = (
   ),
 });
 
-export const deriveNodeRef = (family: NodeFamily, codec: number, bytesHex: string): NodeRefV1 =>
+export const deriveNodeRef = (family: NodeFamily, codec: number, bytesHex: string): NodeRef =>
   deriveNodeRefBytes(family, codec, rawHex(bytesHex));
 
-export const encodeNodeRef = (ref: NodeRefV1): string =>
+export const encodeNodeRef = (ref: NodeRef): string =>
   Buffer.from(
     new Uint8Array([
       NODE_FAMILIES.indexOf(ref.family),
@@ -542,7 +542,7 @@ const stateRef = (
   _epoch: string,
   ids: ReadonlySet<string>,
   family: "state" | "directory",
-): NodeRefV1 => {
+): NodeRef => {
   const canonical =
     ids.size === 0
       ? new Uint8Array([
@@ -569,7 +569,7 @@ const orderDirectoryRef = (
   lineage: FieldLineage,
   _epoch: string,
   ids: ReadonlySet<string>,
-): NodeRefV1 => {
+): NodeRef => {
   const canonical = new Uint8Array([
     ...utf8(
       ids.size === 0
@@ -582,7 +582,7 @@ const orderDirectoryRef = (
   return deriveNodeRefBytes("directory", 1, canonical);
 };
 
-const sameNodeRef = (left: NodeRefV1, right: NodeRefV1): boolean =>
+const sameNodeRef = (left: NodeRef, right: NodeRef): boolean =>
   left.family === right.family &&
   left.codec === right.codec &&
   left.canonicalLength === right.canonicalLength &&
@@ -833,7 +833,7 @@ const parseNodeOperation = (value: unknown, path: string): NodeOperation => {
   }
 };
 
-const parseNodeRef = (value: unknown, path: string): NodeRefV1 => {
+const parseNodeRef = (value: unknown, path: string): NodeRef => {
   const input = record(value, path);
   exact(input, ["family", "codec", "canonicalLength", "rootHash"], path);
   const rootHash = fixedHex(input.rootHash, 32, `${path}.rootHash`);
@@ -916,7 +916,7 @@ const parseNodeContentVector = (value: unknown, path: string): NodeContentVector
   const refHex = fixedHex(expectedInput.refHex, 39, `${path}.expected.refHex`);
   const derived = deriveNodeRef(family, codec, bytesHex);
   if (!sameNodeRef(expectedRef, derived) || refHex !== encodeNodeRef(derived))
-    throw new TypeError(`${path}.expected does not reproduce the canonical NodeRefV1`);
+    throw new TypeError(`${path}.expected does not reproduce the canonical NodeRef`);
   return {
     name: string(input.name, `${path}.name`),
     family,
@@ -932,7 +932,7 @@ const parseNodeRefEncodingVector = (value: unknown, path: string): NodeRefEncodi
   const ref = parseNodeRef(input.ref, `${path}.ref`);
   const expectedHex = fixedHex(input.expectedHex, 39, `${path}.expectedHex`);
   if (expectedHex !== encodeNodeRef(ref))
-    throw new TypeError(`${path}.expectedHex does not reproduce the canonical NodeRefV1 bytes`);
+    throw new TypeError(`${path}.expectedHex does not reproduce the canonical NodeRef bytes`);
   return { name: string(input.name, `${path}.name`), ref, expectedHex };
 };
 
@@ -1884,7 +1884,7 @@ type FeedEntry = {
 };
 
 type Replica = {
-  prefix: FeedPrefixV1;
+  prefix: FeedPrefix;
   confirmedContext: Set<string>;
   confirmedState: Set<string>;
   workingContext: Set<string>;
@@ -1894,7 +1894,7 @@ type Replica = {
 
 type PullPage = {
   replica: string;
-  from: FeedPrefixV1;
+  from: FeedPrefix;
   entries: FeedEntry[];
   upperCommitTs: string | null;
   claimedDigest: string;
@@ -1925,7 +1925,7 @@ const entryDigest = (
     ]),
   );
 
-export const deriveGenesisPrefix = (lineage: FieldLineage, epoch: string): FeedPrefixV1 => {
+export const deriveGenesisPrefix = (lineage: FieldLineage, epoch: string): FeedPrefix => {
   const context = new Set<string>();
   const state = new Set<string>();
   const stateNode = stateRef(lineage, epoch, state, "state");
@@ -1946,11 +1946,11 @@ export const deriveGenesisPrefix = (lineage: FieldLineage, epoch: string): FeedP
 };
 
 const foldPrefix = (
-  base: FeedPrefixV1,
+  base: FeedPrefix,
   context: Set<string>,
   state: Set<string>,
   entries: readonly FeedEntry[],
-): FeedPrefixV1 => {
+): FeedPrefix => {
   let digest = base.prefixDigest;
   let through = base.throughCommitTs;
   for (const entry of entries) {
@@ -1985,8 +1985,8 @@ const foldPrefix = (
 export class NativeFeedSubject {
   readonly traces: LogicalTrace[] = [];
   readonly feed: FeedEntry[] = [];
-  readonly checkpoints = new Map<string, FeedPrefixV1>();
-  readonly contextPublications = new Map<string, { contextRoot: string; stateRoot: NodeRefV1 }>();
+  readonly checkpoints = new Map<string, FeedPrefix>();
+  readonly contextPublications = new Map<string, { contextRoot: string; stateRoot: NodeRef }>();
   private readonly admissions = new Map<string, Admission>();
   private readonly replicas = new Map<string, Replica>();
   private readonly pages = new Map<string, PullPage>();
@@ -2019,7 +2019,7 @@ export class NativeFeedSubject {
     return replica;
   }
 
-  snapshotReplica(name: string): { prefix: FeedPrefixV1; ahead: string[] } {
+  snapshotReplica(name: string): { prefix: FeedPrefix; ahead: string[] } {
     const replica = this.replica(name);
     return {
       prefix: structuredClone(replica.prefix),
@@ -2361,7 +2361,7 @@ export class NativeFeedSubject {
 }
 
 const expectedContextFromPrefix = (
-  prefix: FeedPrefixV1,
+  prefix: FeedPrefix,
   feed: readonly FeedEntry[],
 ): Set<string> => {
   const result = new Set<string>();
@@ -2372,7 +2372,7 @@ const expectedContextFromPrefix = (
   return result;
 };
 
-const expectedStateFromPrefix = (prefix: FeedPrefixV1, feed: readonly FeedEntry[]): Set<string> => {
+const expectedStateFromPrefix = (prefix: FeedPrefix, feed: readonly FeedEntry[]): Set<string> => {
   const result = new Set<string>();
   for (const entry of feed) {
     if (BigInt(entry.committedAt) > commitValue(prefix.throughCommitTs)) break;
@@ -2384,13 +2384,13 @@ const expectedStateFromPrefix = (prefix: FeedPrefixV1, feed: readonly FeedEntry[
 
 type PhysicalNode = {
   id: string;
-  ref: NodeRefV1;
+  ref: NodeRef;
   bytesHex: string;
   created: number;
   version: number;
 };
 
-type RootRecord = { ref: NodeRefV1; hint: string | null };
+type RootRecord = { ref: NodeRef; hint: string | null };
 type StagedNode = Omit<PhysicalNode, "created" | "version">;
 type Push = {
   exactRetry: boolean;
@@ -2537,7 +2537,7 @@ export class NativeNodeSubject {
     const groups = new Map<string, PhysicalNode[]>();
     for (const node of observed) {
       const verified = deriveNodeRef(node.ref.family, node.ref.codec, node.bytesHex);
-      if (!sameNodeRef(node.ref, verified)) throw new Error("node bytes violate their NodeRefV1");
+      if (!sameNodeRef(node.ref, verified)) throw new Error("node bytes violate their NodeRef");
       const key = `${node.ref.family}\0${node.ref.codec}\0${node.ref.canonicalLength}\0${node.ref.rootHash}`;
       const group = groups.get(key) ?? [];
       group.push(node);
@@ -2547,7 +2547,7 @@ export class NativeNodeSubject {
     const deleted: string[] = [];
     if (duplicates) {
       const bytes = new Set(duplicates.map((node) => node.bytesHex));
-      if (bytes.size !== 1) throw new Error("equal NodeRefV1 rows carry unequal canonical bytes");
+      if (bytes.size !== 1) throw new Error("equal NodeRef rows carry unequal canonical bytes");
       const ordered = duplicates.toSorted((left, right) => left.created - right.created);
       const candidates = this.mutant === "doubleDelete" ? ordered.slice(1) : ordered.slice(-1);
       for (const candidate of candidates) {

@@ -196,7 +196,7 @@ pub(crate) struct CounterReservation {
     not(test),
     expect(dead_code, reason = "consumed by hosted settlement classification")
 )]
-pub(crate) struct OuterOwnerV1(String);
+pub(crate) struct OuterOwner(String);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
@@ -210,7 +210,7 @@ pub(crate) struct ProvisionalFieldLineage(String);
     not(test),
     expect(dead_code, reason = "consumed by authenticated hosted CRDT writes")
 )]
-pub(crate) struct IdentityKeyV1([u8; IDENTITY_KEY_BYTES]);
+pub(crate) struct IdentityKey([u8; IDENTITY_KEY_BYTES]);
 
 #[cfg_attr(not(test), expect(dead_code, reason = "consumed by the merge engine"))]
 impl ContainerId {
@@ -260,7 +260,7 @@ impl PositionId {
     not(test),
     expect(dead_code, reason = "consumed by hosted settlement storage")
 )]
-impl OuterOwnerV1 {
+impl OuterOwner {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -280,7 +280,7 @@ impl ProvisionalFieldLineage {
     not(test),
     expect(dead_code, reason = "consumed by authenticated hosted CRDT writes")
 )]
-impl IdentityKeyV1 {
+impl IdentityKey {
     pub(crate) const fn as_bytes(&self) -> &[u8; IDENTITY_KEY_BYTES] {
         &self.0
     }
@@ -657,9 +657,9 @@ fn bounded_text<'a>(
     expect(dead_code, reason = "consumed by hosted settlement classification")
 )]
 pub(crate) fn derive_outer_owner(
-    identity_key: &IdentityKeyV1,
+    identity_key: &IdentityKey,
     replay_id: &str,
-) -> Result<OuterOwnerV1, IdentityError> {
+) -> Result<OuterOwner, IdentityError> {
     let (replay_id_length, replay_id) = bounded_text(
         replay_id,
         REPLAY_ID_BYTES_MAX,
@@ -671,14 +671,14 @@ pub(crate) fn derive_outer_owner(
     hasher.update(identity_key.as_bytes());
     hasher.update(replay_id_length.to_be_bytes());
     hasher.update(replay_id);
-    Ok(OuterOwnerV1(format!("oo1_{}", hex(&hasher.finalize()))))
+    Ok(OuterOwner(format!("oo1_{}", hex(&hasher.finalize()))))
 }
 
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "consumed by authenticated hosted CRDT writes")
 )]
-pub(crate) fn derive_identity_key(token_identifier: &str) -> Result<IdentityKeyV1, IdentityError> {
+pub(crate) fn derive_identity_key(token_identifier: &str) -> Result<IdentityKey, IdentityError> {
     let (token_identifier_length, token_identifier) = bounded_text(
         token_identifier,
         TOKEN_IDENTIFIER_BYTES_MAX,
@@ -689,7 +689,7 @@ pub(crate) fn derive_identity_key(token_identifier: &str) -> Result<IdentityKeyV
     hasher.update(AUTHENTICATED_IDENTITY_DOMAIN);
     hasher.update(token_identifier_length.to_be_bytes());
     hasher.update(token_identifier);
-    Ok(IdentityKeyV1(hasher.finalize().into()))
+    Ok(IdentityKey(hasher.finalize().into()))
 }
 
 #[cfg_attr(
@@ -697,7 +697,7 @@ pub(crate) fn derive_identity_key(token_identifier: &str) -> Result<IdentityKeyV
     expect(dead_code, reason = "consumed by hosted inserted-row resolution")
 )]
 pub(crate) fn derive_provisional_field_lineage(
-    identity_key: &IdentityKeyV1,
+    identity_key: &IdentityKey,
     mutation_id: &str,
     insert_ordinal: u64,
     table: &str,
@@ -766,9 +766,9 @@ pub(crate) fn fingerprint(bytes: &[u8]) -> Result<Fingerprint, IdentityError> {
     expect(dead_code, reason = "consumed by hosted settlement classification")
 )]
 pub(crate) fn classify_retry(
-    settled: Option<(Fingerprint, &OuterOwnerV1)>,
+    settled: Option<(Fingerprint, &OuterOwner)>,
     canonical_bytes: &[u8],
-    outer_owner: &OuterOwnerV1,
+    outer_owner: &OuterOwner,
     authored_epoch: u64,
     active_epoch: u64,
 ) -> Result<RetryClassification, IdentityError> {
@@ -859,7 +859,7 @@ mod tests {
         output
     }
 
-    fn vector_identity_key(corpus: &serde_json::Value, raw_hex: &str) -> IdentityKeyV1 {
+    fn vector_identity_key(corpus: &serde_json::Value, raw_hex: &str) -> IdentityKey {
         let vector = corpus["identityKeys"]
             .as_array()
             .expect("identity keys are an array")

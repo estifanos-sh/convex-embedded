@@ -322,7 +322,7 @@ const assertHex = (value: unknown, length: number, path: string): string => {
 const assertCausalIdentityBytes = (value: Uint8Array, width: 25 | 27, path: string): Uint8Array => {
   if (value.length !== width) throw new Error(`${path} width`);
   if (value.slice(0, 16).every((octet) => octet === 0))
-    throw new Error(`${path} ActorIdV1 must be nonzero`);
+    throw new Error(`${path} ActorId must be nonzero`);
   return value;
 };
 const exact = (input: Json, fields: string[], path: string): void => {
@@ -921,7 +921,7 @@ const lookupPublishedOrderRoot = (
   const rootDomain = utf8("convex-crdt/order-directory-root/v1\0");
   if (hex(root.take(rootDomain.length)) !== hex(rootDomain))
     throw new Error("order directory root domain");
-  if (hex(root.take(32)) !== stateScopeHex) throw new Error("order directory root StateScopeV1");
+  if (hex(root.take(32)) !== stateScopeHex) throw new Error("order directory root StateScope");
   const total = new DataView(root.take(8).buffer).getBigUint64(0);
   let current = readNodeRef(root, 2);
   let expectedCount = total;
@@ -934,7 +934,7 @@ const lookupPublishedOrderRoot = (
     const domain = utf8("convex-crdt/order-directory-page/v1\0");
     if (hex(page.take(domain.length)) !== hex(domain))
       throw new Error("order directory page domain");
-    if (hex(page.take(32)) !== stateScopeHex) throw new Error("order directory page StateScopeV1");
+    if (hex(page.take(32)) !== stateScopeHex) throw new Error("order directory page StateScope");
     const tag = page.byte();
     if (tag === 0) {
       const count = page.varuint32();
@@ -1025,7 +1025,7 @@ const replacePublishedOrderRoot = (
   if (hex(rootReader.take(rootDomain.length)) !== hex(rootDomain))
     throw new Error("order directory root domain");
   if (hex(rootReader.take(32)) !== stateScopeHex)
-    throw new Error("order directory root StateScopeV1");
+    throw new Error("order directory root StateScope");
   const total = new DataView(rootReader.take(8).buffer).getBigUint64(0);
   const tree = readNodeRef(rootReader, 2);
   rootReader.finish();
@@ -1038,7 +1038,7 @@ const replacePublishedOrderRoot = (
     if (hex(reader.take(pageDomain.length)) !== hex(pageDomain))
       throw new Error("order directory page domain");
     if (hex(reader.take(32)) !== stateScopeHex)
-      throw new Error("order directory page StateScopeV1");
+      throw new Error("order directory page StateScope");
     const tag = reader.byte();
     let next: Uint8Array;
     if (tag === 0) {
@@ -1278,9 +1278,9 @@ const parseMetadataRootCanonical = (built: MetadataMapBuild): { count: bigint; p
   if (hex(root.take(DOMAIN_METADATA_ROOT.length)) !== hex(DOMAIN_METADATA_ROOT))
     throw new Error("order metadata root domain");
   if (hex(root.take(32)) !== built.stateScopeHex)
-    throw new Error("order metadata root StateScopeV1");
+    throw new Error("order metadata root StateScope");
   if (hex(root.take(32)) !== built.indexKeyHex)
-    throw new Error("order metadata root OrderIndexKeyV1");
+    throw new Error("order metadata root OrderIndexKey");
   if (root.byte() !== built.kind) throw new Error("order metadata root map kind");
   const count = new DataView(root.take(8).buffer).getBigUint64(0);
   const page = readNodeRef(root, 2);
@@ -1315,14 +1315,14 @@ const decodeMetadataSemanticRow = (
       if (key.byte() > 1) throw new Error("order locator marker tag");
       value.take(32);
     } else if (tag === 1) {
-      assertCausalIdentityBytes(key.take(25), 25, "text locator OperationIdV1");
+      assertCausalIdentityBytes(key.take(25), 25, "text locator OperationId");
       const start = key.uint16();
       const count = value.uint16();
       if (count === 0 || start + count > 32_768)
         throw new Error("scalar locator range exceeds authored insertion");
       value.take(32);
     } else if (tag === 3) {
-      assertCausalIdentityBytes(key.take(25), 25, "text close locator OperationIdV1");
+      assertCausalIdentityBytes(key.take(25), 25, "text close locator OperationId");
       if (key.byte() !== 1) throw new Error("text close locator marker tag");
       value.take(32);
     } else throw new Error("order locator key tag");
@@ -1342,14 +1342,14 @@ const decodeMetadataSemanticRow = (
     const expectedOrderKind = ({ sequence: 0, text: 1, treeChildren: 2 } as const)[orderKind];
     if (encodedOrderKind !== expectedOrderKind) throw new Error("child-index order kind");
     const anchorTag = key.byte();
-    if (anchorTag === 1) assertCausalIdentityBytes(key.take(25), 25, "child-index PositionIdV1");
-    else if (anchorTag === 2) assertCausalIdentityBytes(key.take(27), 27, "child-index ScalarIdV1");
+    if (anchorTag === 1) assertCausalIdentityBytes(key.take(25), 25, "child-index PositionId");
+    else if (anchorTag === 2) assertCausalIdentityBytes(key.take(27), 27, "child-index ScalarId");
     else if (anchorTag !== 0) throw new Error("child-index anchor tag");
     if ((encodedOrderKind === 1 && anchorTag === 1) || (encodedOrderKind !== 1 && anchorTag === 2))
       throw new Error("child-index anchor family");
     const invertedPriority = key.take(33);
     const priority = Uint8Array.from(invertedPriority, (octet) => octet ^ 0xff);
-    assertCausalIdentityBytes(priority.slice(8), 25, "child-index PriorityKeyV1 identity");
+    assertCausalIdentityBytes(priority.slice(8), 25, "child-index PriorityKey identity");
     value.take(32);
     value.take(32);
   }
@@ -1366,8 +1366,8 @@ const encodeMetadataLeaf = (
   if (rows.length > 64) throw new Error("metadata leaf entry cap");
   return concat(
     DOMAIN_METADATA_PAGE,
-    bytes(assertHex(stateScopeHex, 32, "metadata StateScopeV1")),
-    bytes(assertHex(indexKeyHex, 32, "metadata OrderIndexKeyV1")),
+    bytes(assertHex(stateScopeHex, 32, "metadata StateScope")),
+    bytes(assertHex(indexKeyHex, 32, "metadata OrderIndexKey")),
     u8(kind),
     u8(0),
     vu32(rows.length),
@@ -1483,8 +1483,8 @@ const decodeMetadataMap = (
   const root = new ByteReader(built.rootCanonical);
   if (hex(root.take(DOMAIN_METADATA_ROOT.length)) !== hex(DOMAIN_METADATA_ROOT))
     throw new Error("order metadata root domain");
-  if (hex(root.take(32)) !== stateScopeHex) throw new Error("order metadata root StateScopeV1");
-  if (hex(root.take(32)) !== indexKeyHex) throw new Error("order metadata root OrderIndexKeyV1");
+  if (hex(root.take(32)) !== stateScopeHex) throw new Error("order metadata root StateScope");
+  if (hex(root.take(32)) !== indexKeyHex) throw new Error("order metadata root OrderIndexKey");
   if (root.byte() !== kind) throw new Error("order metadata root map kind");
   const expectedCount = new DataView(root.take(8).buffer).getBigUint64(0);
   const rootRef = readNodeRef(root, 2);
@@ -1502,9 +1502,9 @@ const decodeMetadataMap = (
     const reader = new ByteReader(canonical);
     if (hex(reader.take(DOMAIN_METADATA_PAGE.length)) !== hex(DOMAIN_METADATA_PAGE))
       throw new Error("order metadata page domain");
-    if (hex(reader.take(32)) !== stateScopeHex) throw new Error("order metadata page StateScopeV1");
+    if (hex(reader.take(32)) !== stateScopeHex) throw new Error("order metadata page StateScope");
     if (hex(reader.take(32)) !== indexKeyHex)
-      throw new Error("order metadata page OrderIndexKeyV1");
+      throw new Error("order metadata page OrderIndexKey");
     if (reader.byte() !== kind) throw new Error("order metadata page map kind");
     const tag = reader.byte();
     const count = reader.varuint32();
@@ -1649,8 +1649,8 @@ const decodeMetadataNode = (
   const reader = new ByteReader(canonical);
   if (hex(reader.take(DOMAIN_METADATA_PAGE.length)) !== hex(DOMAIN_METADATA_PAGE))
     throw new Error("order metadata page domain");
-  if (hex(reader.take(32)) !== stateScopeHex) throw new Error("order metadata page StateScopeV1");
-  if (hex(reader.take(32)) !== indexKeyHex) throw new Error("order metadata page OrderIndexKeyV1");
+  if (hex(reader.take(32)) !== stateScopeHex) throw new Error("order metadata page StateScope");
+  if (hex(reader.take(32)) !== indexKeyHex) throw new Error("order metadata page OrderIndexKey");
   if (reader.byte() !== kind) throw new Error("order metadata page map kind");
   const tag = reader.byte();
   const count = reader.varuint32();
@@ -2009,8 +2009,8 @@ const decodeOrderRoot = (
   const reader = new ByteReader(canonical);
   const domain = utf8("convex-crdt/order-root/v1\0");
   if (hex(reader.take(domain.length)) !== hex(domain)) throw new Error("order root domain");
-  if (hex(reader.take(32)) !== index.scopeHex) throw new Error("order root StateScopeV1");
-  if (hex(reader.take(32)) !== index.indexKey) throw new Error("order root OrderIndexKeyV1");
+  if (hex(reader.take(32)) !== index.scopeHex) throw new Error("order root StateScope");
+  if (hex(reader.take(32)) !== index.indexKey) throw new Error("order root OrderIndexKey");
   const page = readNodeRef(
     reader,
     ({ sequence: 11, text: 12, treeChildren: 13 } as const)[index.kind],
@@ -2036,8 +2036,8 @@ const parseOrderRoot = (
   const reader = new ByteReader(canonical);
   const domain = utf8("convex-crdt/order-root/v1\0");
   if (hex(reader.take(domain.length)) !== hex(domain)) throw new Error("order root domain");
-  if (hex(reader.take(32)) !== scopeHex) throw new Error("order root StateScopeV1");
-  if (hex(reader.take(32)) !== indexKey) throw new Error("order root OrderIndexKeyV1");
+  if (hex(reader.take(32)) !== scopeHex) throw new Error("order root StateScope");
+  if (hex(reader.take(32)) !== indexKey) throw new Error("order root OrderIndexKey");
   const rope = readNodeRef(reader, orderFamily(kind));
   const metadata = [
     readNodeRef(reader, 2),
@@ -2321,7 +2321,7 @@ const fixedTextSliceFrame = (
   visible: boolean,
   text: string,
 ) => {
-  if (scalarId.length !== 27) throw new Error("ScalarIdV1 width");
+  if (scalarId.length !== 27) throw new Error("ScalarId width");
   const startOffset = new DataView(scalarId.slice(25).buffer).getUint16(0);
   if (
     scalarCount === 0 ||
@@ -2363,7 +2363,7 @@ const decodeFixedFrame = (encoded: Uint8Array, expectedKind?: OrderKind): number
   const body = new ByteReader(reader.take(reader.varuint32()));
   const tag = body.byte();
   if (tag === 2) {
-    const scalar = assertCausalIdentityBytes(body.take(27), 27, "text slice ScalarIdV1");
+    const scalar = assertCausalIdentityBytes(body.take(27), 27, "text slice ScalarId");
     const count = body.uint16();
     const startOffset = new DataView(scalar.slice(25).buffer).getUint16(0);
     if (count === 0 || count > 32_768 || startOffset + count > 32_768)
@@ -2373,7 +2373,7 @@ const decodeFixedFrame = (encoded: Uint8Array, expectedKind?: OrderKind): number
     const text = new TextDecoder("utf-8", { fatal: true }).decode(body.take(body.uint32()));
     if (Array.from(text).length !== count) throw new Error("text slice scalar count");
   } else if (tag === 0 || tag === 4) {
-    assertCausalIdentityBytes(body.take(25), 25, "order marker PositionIdV1");
+    assertCausalIdentityBytes(body.take(25), 25, "order marker PositionId");
     const visible = body.byte();
     if (visible > 1) throw new Error("canonical bool");
   } else if (tag === 1 || tag === 3 || tag === 5) {
@@ -2768,7 +2768,7 @@ export const executeOrderCodecMutant = (
       metadataLookup(canonical, realPositionKey, "exact").row === null
     )
       throw new Error("root sentinel and lowest-valid PositionId did not remain distinct");
-    // The mutant omits AnchorV1's discriminant and substitutes the real
+    // The mutant omits Anchor's discriminant and substitutes the real
     // PositionId for root, colliding with the actual identity row.
     buildMetadataMap(fixture.stateScopeHex, fixture.indexKeyHex, 3, "sequence", [
       metadataStoredRow(realPositionKey, decodeStoredMetadataRow(rootRow).value),
@@ -2906,7 +2906,7 @@ const decodePage = (
       let visible: number;
       let scalarStart: number | undefined;
       if (itemKind === 2) {
-        const scalarId = assertCausalIdentityBytes(body.take(27), 27, "text slice ScalarIdV1");
+        const scalarId = assertCausalIdentityBytes(body.take(27), 27, "text slice ScalarId");
         const scalarCount = body.uint16();
         const startOffset = new DataView(scalarId.slice(25).buffer).getUint16(0);
         scalarStart = startOffset;
@@ -2989,7 +2989,7 @@ const decodeCanonicalGroupIdentity = (
   if (operationCount < 1 || operationCount > 256)
     throw new Error("feed member operation count is outside v1 limits");
   if (expectedEpochHex !== undefined && hex(canonical.slice(33, 41)) !== expectedEpochHex)
-    throw new Error("feed member epoch does not match CausalScopeV1");
+    throw new Error("feed member epoch does not match CausalScope");
   const decodedBody = decodeSemanticGroup(
     canonicalGroupHex,
     rootKind === "treeChildren" ? "tree" : rootKind,
@@ -3016,7 +3016,7 @@ const encodeCanonicalOrderGroup = (
   authorContextRoot: Uint8Array,
 ): Uint8Array => {
   if (actor.length !== 16 || actor.every((octet) => octet === 0))
-    throw new Error("test group actor must be a nonzero ActorIdV1");
+    throw new Error("test group actor must be a nonzero ActorId");
   if (values.length < 1 || values.length > 256)
     throw new Error("test group operation count is outside v1 limits");
   if (authorContextRoot.length !== 32) throw new Error("author context root width");
@@ -3180,7 +3180,7 @@ const feedPrefixDigest = (
   entries: readonly FeedProofEntry[],
 ): string => {
   const causalScope = concat(
-    bytes(assertHex(stateScopeHex, 32, "feed StateScopeV1")),
+    bytes(assertHex(stateScopeHex, 32, "feed StateScope")),
     bytes(assertHex(epochHex, 8, "feed epoch")),
   );
   let prefix = digest(utf8("convex-crdt/feed-prefix/genesis/v1\0"), causalScope);
@@ -3199,7 +3199,7 @@ const feedPrefixDigest = (
       if (member.disposition === 0) verifiedFeedMemberCausalHeight(member, stateScopeHex, epochHex);
       else verifyRejectedFeedMemberContext(member, stateScopeHex, decoded.epochHex);
       if (decoded.operationIds.join("\0") !== member.ids.join("\0"))
-        throw new Error("feed ids do not match canonical group OperationIdV1 values");
+        throw new Error("feed ids do not match canonical group OperationId values");
       groupFingerprint(canonicalGroup);
       return concat(
         decoded.groupId,
@@ -3294,7 +3294,7 @@ const transitionDigest = (groupFingerprintHex: string): string => {
   return hex(
     digest(
       utf8("convex-crdt/order-transition/v1\0"),
-      bytes(assertHex(groupFingerprintHex, 32, "GroupFingerprintV1")),
+      bytes(assertHex(groupFingerprintHex, 32, "GroupFingerprint")),
     ),
   );
 };
@@ -3451,7 +3451,7 @@ const buildIndex = (
     nodes,
     metadataMaps: emptyOrderMetadataMaps(scopeHex, indexKey, kind),
     pendingMetadataRows: { locator: [], version: [], parent: [], child: [] },
-    prefixDigest: assertHex(sourcePrefixDigestHex, 32, "FeedPrefixV1.prefixDigest"),
+    prefixDigest: assertHex(sourcePrefixDigestHex, 32, "FeedPrefix.prefixDigest"),
     prefixEntryCount: through,
     reads: new Set<string>(),
     writes,
@@ -3461,7 +3461,7 @@ const buildIndex = (
   };
   // Bulk construction is a semantic/test oracle only. Production roots begin
   // at empty genesis and replay official atomic CGRP transitions; this digest
-  // can never be published as TransitionDigestV1.
+  // can never be published as TransitionDigest.
   const transition = hex(
     digest(utf8("convex-crdt/test-normalized-order-build/v1\0"), bytes(sourcePrefixDigestHex)),
   );
@@ -4198,7 +4198,7 @@ const insertEulerSubtree = (
   const insertedIdentities = new Set(inserted.map(({ id }) => hex(operationIdForLabel(id))));
   for (const identity of insertedIdentities)
     if (!decodedGroup.operationIds.includes(identity))
-      throw new Error("order transition group does not own inserted OperationIdV1");
+      throw new Error("order transition group does not own inserted OperationId");
   const transition = transitionDigest(
     groupSource.fingerprintHex ?? groupFingerprint(canonicalGroup),
   );
@@ -5079,7 +5079,7 @@ export const foldHostedOrderPrefix = (
   const exactPrefixDigest = feedPrefixDigest(scopeHex, epochHex, ordered);
   if (
     expectedPrefixDigestHex !== undefined &&
-    exactPrefixDigest !== assertHex(expectedPrefixDigestHex, 32, "FeedPrefixV1.prefixDigest")
+    exactPrefixDigest !== assertHex(expectedPrefixDigestHex, 32, "FeedPrefix.prefixDigest")
   )
     throw new Error("feed prefix digest does not match the complete canonical entries");
   let index = buildIndex(

@@ -421,7 +421,7 @@ leaves store only boundary candidates whose matching edge expands. Each leaf beg
 route/offset table, so a stable scalar run delivered by the text order index selects one recursive
 tree path and decodes only matching framed payloads. Viewports never scan from the beginning of a
 mark run, and no Convex row is created per scalar. These state pages and their mark-index root bind
-`StateScopeV1` (the lineage key alone), so restoring a retained source revision into a new causal
+`StateScope` (the lineage key alone), so restoring a retained source revision into a new causal
 epoch reuses the exact source pages and root rather than rewriting them under the new epoch.
 
 The existing text-mark semantic fixture is extended in place rather than adding one file per edge

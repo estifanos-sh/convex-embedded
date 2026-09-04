@@ -3204,7 +3204,7 @@ export function deriveMaterializedChanges(action: ChangeAction, version: bigint)
   }));
 }
 
-// ChangeItemV1: the canonical change-item bytes registered in BINDING.md. The
+// ChangeItem: the canonical change-item bytes registered in BINDING.md. The
 // overflow and retention meters below are derived from these bytes and from
 // nothing else; a caller-supplied count or a JSON/UTF-16 proxy length is the
 // exact class of metric the codec bans.

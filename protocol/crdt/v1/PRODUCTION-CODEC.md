@@ -17,7 +17,7 @@ offset  width  field
 0       4      literal ASCII `CGRP` (`43 47 52 50`)
 4       1      version `01`
 5       4      declaredBytes:u32_be
-9       24     GroupIdV1 raw bytes
+9       24     GroupId raw bytes
 33      8      epoch:u64_be
 41      32     authorContextRoot[32]
 73      2      operationCount:u16_be
@@ -39,10 +39,10 @@ length. It never claims that the 75 bytes alone form a valid complete group; the
 specified in `PRODUCTION-BODY-CODEC.md` must still consume and validate the body required by its
 counts.
 
-`GroupIdV1` is the fixed identity from [`IDENTITY.md`](./IDENTITY.md): a nonzero 16-byte actor followed
+`GroupId` is the fixed identity from [`IDENTITY.md`](./IDENTITY.md): a nonzero 16-byte actor followed
 by an unsigned 64-bit big-endian counter. `epoch` is unsigned 64-bit big-endian and is canonical group
 content, not part of the group id. `authorContextRoot` is the raw 32-byte digest of the one
-`CausalContextRootV1` the local engine derived at the author cut. It is not a dependency list, a
+`CausalContextRoot` the local engine derived at the author cut. It is not a dependency list, a
 client-selected frontier, or sufficient evidence by itself: hosted admission accepts it only when
 that exact lineage-and-epoch-bound root is already registered or was derived by an earlier member of
 the same bounded atomic bundle. The all-zero digest is structurally well formed but will ordinarily
@@ -75,7 +75,7 @@ Every operation-body position that addresses a container will use one of these c
 
 ```text
 00
-01 || OperationIdV1[25]
+01 || OperationId[25]
 ```
 
 Every CRDT field has exactly one root container whose kind is fixed by that field's schema. Tag `00`
@@ -84,7 +84,7 @@ addresses that root and is the complete address; it carries no name, length, or 
 owned by operations. Atomic work spanning multiple fields is composed by the replay bundle rather
 than by introducing another root address.
 
-Tag `01` addresses a dynamic container by the raw 25-byte `OperationIdV1` that created it. The first
+Tag `01` addresses a dynamic container by the raw 25-byte `OperationId` that created it. The first
 16 bytes of that operation id are a nonzero actor id. The address carries no container kind; kind is
 validated from causal state and the addressed operation rather than duplicated in the wire address.
 Every other tag is unsupported in v1.

@@ -4819,15 +4819,15 @@
         },
         {
           "name": "zeroActorLeaf",
-          "expected": "ActorIdV1 must be nonzero"
+          "expected": "ActorId must be nonzero"
         },
         {
           "name": "zeroActorLocator",
-          "expected": "ActorIdV1 must be nonzero"
+          "expected": "ActorId must be nonzero"
         },
         {
           "name": "zeroActorPriority",
-          "expected": "ActorIdV1 must be nonzero"
+          "expected": "ActorId must be nonzero"
         },
         {
           "name": "metadataTrailingByte",

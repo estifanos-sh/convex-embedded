@@ -46,7 +46,7 @@ compile. This gate records what the independent review requires from the semanti
       byte contract in independent Rust, Node, and Chromium subjects. The prelude is exactly 75
       bytes; one raw `authorContextRoot[32]` replaces caller-selected dependency arrays; declared
       lengths use `u32`; each schema-typed field has the single-byte root address `00`; dynamic
-      addresses use their creating `OperationIdV1`; and one group contains at most 256 operations.
+      addresses use their creating `OperationId`; and one group contains at most 256 operations.
       Strict decoders derive the raw-group, raw-push, distinct-container, referenced-identity,
       scalar, owner-path, and merge-work meters from canonical bytes rather than caller claims. The
       262,144-byte raw-group ceiling, aggregate push ceilings, exact first-failure precedence, and
@@ -54,7 +54,7 @@ compile. This gate records what the independent review requires from the semanti
       production hosted and client engines pass the adapter gates below.
 - [x] The manifest-listed normalized-capsule codec-one fixture fixes the domain, scope, all three
       delta forms, every `0x80..0x91` record, frame exhaustion, owner publication, frozen identity
-      order, mark affinity/boundaries, complete `NodeRefV1`, and invalid precedence in independent
+      order, mark affinity/boundaries, complete `NodeRef`, and invalid precedence in independent
       TypeScript and Rust subjects. A real-segment construction accepts exactly 65,536 aggregate
       owner-path bytes and rejects the next byte; a bounded encoder rejects canonical capsule byte
       589,825 before hashing or retaining a row. The 576 KiB ceiling exceeds the conservative
@@ -191,8 +191,8 @@ compile. This gate records what the independent review requires from the semanti
       EmbeddedStore transaction, origin-ledger, lease/fence, and push-envelope abstractions and run
       crash/reopen fault injection against that adapter; until then this gate remains open.
 - [ ] Prove the hosted identity integration required by that contract: versioned server-derived
-      `IdentityKeyV1` from current `ctx.auth` with no caller-supplied write-path key, then
-      `OuterOwnerV1` from it and stable authored `replayId`. Prove through real Convex transactions
+      `IdentityKey` from current `ctx.auth` with no caller-supplied write-path key, then
+      `OuterOwner` from it and stable authored `replayId`. Prove through real Convex transactions
       that the full outer settlement is the sole whole-mutation idempotency record, is removed only
       after a durable fingerprint-bound acknowledgement intent has atomically retired the local
       envelope from reoffer, and has no permanent skeleton. Persistent group rows retain only outer-owner classification, and
@@ -200,7 +200,7 @@ compile. This gate records what the independent review requires from the semanti
       mixed case: exact applied members are CRDT no-ops, exact rejected members reproduce their code,
       ordinary effects execute anew, and no old result or insert allocation is reconstructed. While
       the full settlement remains, a changed fingerprint under its owner is an outer replay conflict.
-      Prove lazy actor binding is exactly `(lineage, ActorId) -> IdentityKeyV1`, with no hosted
+      Prove lazy actor binding is exactly `(lineage, ActorId) -> IdentityKey`, with no hosted
       authoring session; durable reserve-before-observable counters, entropy failure, gaps, exclusive
       writer recovery, and actor-state copying remain local binding obligations.
       Implement the immutable hosted-lineage sum `final-addressed | retained pf1 alias`: actor/group
@@ -227,7 +227,7 @@ compile. This gate records what the independent review requires from the semanti
       application-refusal, omission/reorder, CRDT-only alias, prior alias `invalidGroup`, and exact
       rejected post-settlement-removal-horizon paths. The fixture is manifest-hashed reference evidence and explicitly
       supplies no `convex-test` or real-backend credit; this checkbox remains open until an app
-      wrapper reads current `ctx.auth`, validates row/field authorization, derives `IdentityKeyV1`,
+      wrapper reads current `ctx.auth`, validates row/field authorization, derives `IdentityKey`,
       passes it through package-controlled component arguments, and actual component tables/functions
       run the same cases under serialized subtransactions, OCC, schedules, and enforced resource
       limits. A direct caller-supplied identity mutant must fail; components do not inherit `ctx.auth`.
@@ -279,7 +279,7 @@ compile. This gate records what the independent review requires from the semanti
       merge-family semantic keys/payloads; deterministic 32,768-scalar text fragmentation and
       4,096-id frozen-coverage chunking; recursively verified cold-reference reachability; unique
       container creation; and absence of a tag-14 value history family. History pages use the
-      520-bit `SemanticRouteV1 || ~PriorityKeyV1` partition and root-bound summaries; a 4,096-
+      520-bit `SemanticRoute || ~PriorityKey` partition and root-bound summaries; a 4,096-
       candidate same-key case with 4,095 hidden leaders selects the fallback by bounded path reads.
       Page-kind-three aggregates retain exact active retractor identities and execute two-retractor
       hide-one/hide-both revival for set, map, sequence, text, and tree. Mutants kill source bytes,
@@ -361,7 +361,7 @@ compile. This gate records what the independent review requires from the semanti
       canonical admission contract: refined hex/u64/string values use `v.string()` in storage but
       still require package checks. This closes schema design, not deployed
       schema execution, real Convex metrics, authorization serialization, or OCC evidence.
-- [x] Register and execute `LogicalNodeKeyV1` and revision/epoch removal traversal. Root keys bind
+- [x] Register and execute `LogicalNodeKey` and revision/epoch removal traversal. Root keys bind
       exact causal/state scope and one of five root roles; child keys bind the parent plus one of the
       four closed selector grammars. The manifest-listed durability fixture independently executes
       a 4,096-node mixed-arity postorder graph, a 128-child node, the actual 528-frame accepted and
@@ -376,8 +376,8 @@ compile. This gate records what the independent review requires from the semanti
       before exporting the merge engine. `DESIGN.md` and `CHECKPOINT.md` now choose immutable terminal feed entries,
       actor-local guards, per-replica accumulators/ahead records, immutable context/state nodes, and
       exact-prefix checkpoints with no ordinary-edit field-head patch. They also ratify the derived
-      33-byte `PriorityKeyV1` plus semantic
-      `NodeRefV1 { family, codec, canonicalLength, rootHash }`. The primary relationship is now
+      33-byte `PriorityKey` plus semantic
+      `NodeRef { family, codec, canonicalLength, rootHash }`. The primary relationship is now
       selected: canonical facts use immutable packed family pages and eligible-winner/exact-count
       aggregates are immutable, root-bound nodes in that primary content-addressed graph.
       Text/sequence/tree order and visible-length acceleration uses a separate immutable
@@ -385,11 +385,11 @@ compile. This gate records what the independent review requires from the semanti
       `StateRoot`/author-context recognition. There is no universal fact-per-row primary and no
       independently mutable winner, order, page-directory, or field-head projection. One unified
       `crdtNodes` table serves sparse-clock, state, directory, aggregate, capsule, settlement, and
-      value nodes through the nonunique complete-`NodeRefV1` tuple index. Codec one now fixes the
-      split scope currencies: epoch-bound `CausalScopeV1` for groups/capsules/feed/context/
-      settlement/full-fold and lineage-bound `StateScopeV1` for facts/pages/state/page/order/value.
-      Its order `TransitionDigestV1` binds the canonical group fingerprint; all births from one
-      admitted group share one group-wide split-ordinal stream. `PageIdV1` binds that digest, state scope, index key, stable left page,
+      value nodes through the nonunique complete-`NodeRef` tuple index. Codec one now fixes the
+      split scope currencies: epoch-bound `CausalScope` for groups/capsules/feed/context/
+      settlement/full-fold and lineage-bound `StateScope` for facts/pages/state/page/order/value.
+      Its order `TransitionDigest` binds the canonical group fingerprint; all births from one
+      admitted group share one group-wide split-ordinal stream. `PageId` binds that digest, state scope, index key, stable left page,
       and `u16` split ordinal. Restore creates no page identity and reuses source state roots. Codec
       one order vectors also resolve retained sparse author-context publications, derive priority
       height as verified maximum plus one, reject caller height and unreachable positive-counter/
@@ -412,7 +412,7 @@ compile. This gate records what the independent review requires from the semanti
       whole-index rebuild, and descendant activity rewrite. Real Convex measurements remain
       external. The same section now executes a StateScope-bound lazy mark overlay over one million
       scalars derived from a legal 4,096-scalar seed plus 31 bounded insertions: raw-UTF-8
-      `MarkKeyV1` pagination, a 64-key source-free point page, seven aligned and 30 adversarial
+      `MarkKey` pagination, a 64-key source-free point page, seven aligned and 30 adversarial
       canonical dyadic cover nodes under a 40-node bound, three-document visibility COW with zero cover rewrites, bounded interior
       insertion, and restore root reuse with the owner-pin write kept explicit. Its independent
       subjects kill per-scalar span rewrites, full overlay scans, stale summaries, and restore
@@ -431,7 +431,7 @@ compile. This gate records what the independent review requires from the semanti
       `u64::MAX`, and checked max-plus-one `limitExceeded` with zero partial writes. The fixture does
       prove every registered codec-one family payload in independent TypeScript and Rust reference
       subjects; it does not prove actual Convex documents/bytes. Physical component ids must not enter semantic roots, edges, or
-      pins. Prove non-unique complete-`NodeRefV1` lookup,
+      pins. Prove non-unique complete-`NodeRef` lookup,
       canonical-byte verification, equal-hash/unequal-byte invariant failure, and the single-record
       in-push fold that can delete one duplicate only after verifying another surviving copy. At
       least one case must start from a source-free retained base whose pre-base feed entries and
@@ -469,7 +469,7 @@ compile. This gate records what the independent review requires from the semanti
       protocol. Add `hosted/native-component.json` to the existing strict `hosted` manifest section
       beside `hosted/transaction.json`; an unlisted hosted fixture receives no evidence credit.
       The correct logical subject must operate through a private instrumented store exposing only
-      point lookup, bounded indexed range, complete-`NodeRefV1` lookup, actor-path update, and bounded
+      point lookup, bounded indexed range, complete-`NodeRef` lookup, actor-path update, and bounded
       directory/page search. Its exact meter is
       `{ pointLookups, indexedRangeLookups, documentsRead, bytesRead,
 canonicalBytesDecoded, recordsDecoded, immutableNodesRead, immutableNodesWritten,
@@ -542,7 +542,7 @@ hashesComputed, documentsWritten, documentsDeleted }` plus ordered range records
       `.paginate()`.
 - [x] The manifest-listed sparse-context and durability fixtures execute canonical parity at 4,096
       actor leaves, fix all 129 independent empty-depth hashes, and derive the exact compressed
-      `ClockPatriciaNodeV1` representation in independent TypeScript and Rust subjects. One actor is
+      `ClockPatriciaNode` representation in independent TypeScript and Rust subjects. One actor is
       one physical node; 4,096 actors are 8,191 nodes with maximum path 17; the 64-actor receipt
       reads and writes 136 distinct physical nodes with a separate 8,256 semantic-hash ceiling.
       Corrupt-node, fake-summary, and full-129-physical-row mutants fail. The same fixture derives
@@ -610,7 +610,7 @@ hashesComputed, documentsWritten, documentsDeleted }` plus ordered range records
       retirement, and prove exactly-once ordinary writes, schedules, uploads, insert allocation,
       results, and unseen CRDT members. A passing in-memory subject is not transaction evidence.
 - [x] Register the only active-feed packing transition: one successful push-time fold may choose
-      one feed entry at or before a retained self-contained `FullFoldBaseV1`, mutually exclusively
+      one feed entry at or before a retained self-contained `FullFoldBase`, mutually exclusively
       with one superseded-checkpoint or duplicate-node removal. `hosted/durability.json` proves
       atomic base publication/deletion, crash-before rollback, lost-response visibility, exact-retry
       no-op, the exact candidate feed-row read, one `feedEntry` removal kind and no second removal
@@ -704,7 +704,7 @@ The gate is intentionally strict. A compact implementation that passes an incomp
 dangerous than retaining Loro while the missing semantics are made executable.
 
 Fixture growth is deliberately consolidated. The normalized capsule has one dedicated maintenance
-fixture because its same bytes and `NodeRefV1` are consumed by admission, folding, and receipts;
+fixture because its same bytes and `NodeRef` are consumed by admission, folding, and receipts;
 splitting those vectors among hosted fixtures would create competing codec authorities.
 `hosted/durability.json` now owns acknowledgement plus opaque-root actor ordering;
 `hosted/native-component.json` owns physical layout plus replica-context/OCC workloads. It extends

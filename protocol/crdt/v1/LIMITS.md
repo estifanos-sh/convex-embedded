@@ -204,7 +204,7 @@ making it a workload budget.
 `rawPushCrdtBytes` executes in the production-body contract. The exact ratified `CBND/v1` CRDT
 sub-bundle frames complete group bytes and structured final or provisional field-lineage tuples;
 independent TypeScript and Rust subjects derive the exact fixed
-`FieldLineageKeyV1` and 40-byte `CausalScopeV1`; production obtains that tuple from its authorized
+`FieldLineageKey` and 40-byte `CausalScope`; production obtains that tuple from its authorized
 registry and never accepts a caller-supplied key.
 That adapter derives aggregate counts by walking the bytes and nested values; it is not the hosted
 merge engine or Convex admission path. A production raw push codec must still:

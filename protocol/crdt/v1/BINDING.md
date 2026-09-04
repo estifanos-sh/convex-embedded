@@ -204,18 +204,18 @@ no full-text, full-sequence, recursive-tree, or all-descendants result.
 
 Every unordered-container list also has one deterministic physical order; JavaScript `Map`
 insertion order and default UTF-16 string sorting are forbidden. `set.list` walks ascending
-`(SemanticRouteV1, semanticKey)` for family tag nine, where `semanticKey` is the canonical container
-identity followed by `ValueDigestV1[32]`. `map.list` walks the same tuple for family tag ten, where
+`(SemanticRoute, semanticKey)` for family tag nine, where `semanticKey` is the canonical container
+identity followed by `ValueDigest[32]`. `map.list` walks the same tuple for family tag ten, where
 `semanticKey` is container identity followed by `keyUtf8Length:u32_be || UTF8(key)`. Route ties use
 raw semantic-key bytes. `text.mark.list` is scalar-local and walks mark keys by raw UTF-8 bytes
-through the scalar-major mark overlay; `MarkKeyV1 = vu32(byteLength) || UTF8(key)` frames storage but
+through the scalar-major mark overlay; `MarkKey = vu32(byteLength) || UTF8(key)` frames storage but
 the length prefix does not sort ahead of the key bytes. A continuation cursor binds the exact
 container, list kind, scalar selector when present, ordering version, and materialized cut. Reopen
 and page boundaries therefore reproduce the same sequence, and substituting a selector rejects as
 `cursorSelectorMismatch`.
 
 A mark point/list read resolves the stable scalar through the anchor locator of its independent text
-`OrderIndexRootV1`, then follows that order entry's mark-accelerator reference. The accelerator binds
+`OrderIndexRoot`, then follows that order entry's mark-accelerator reference. The accelerator binds
 the text order-index and locator roots plus its overlay, visibility, and boundary roots. It never
 binds its parent top-level `orderDirectoryRoot`; the top-level directory references the accelerator,
 so the canonical root graph is acyclic.
@@ -285,9 +285,9 @@ The sealed bytes have one exact codec. They are not the string form of an identi
 physical local-store key:
 
 ```text
-PositionTokenV1 =
+PositionToken =
   UTF8("convex-crdt/position/v1\0") ||
-  FieldLineageKeyV1[32] ||
+  FieldLineageKey[32] ||
   epoch:u64_be ||
   containerAddress ||
   kind:u8 ||
@@ -296,18 +296,18 @@ PositionTokenV1 =
   anchor
 
 containerAddress = 00                         // schema-typed root
-                 | 01 || OperationIdV1[25]   // dynamic container
+                 | 01 || OperationId[25]   // dynamic container
 
 kind       = 04 sequence | 05 text | 06 tree
-treeParent = 00 | 01 || NodeIdV1[25]          // root parent | historical parent
+treeParent = 00 | 01 || NodeId[25]          // root parent | historical parent
 affinity   = 00 left | 01 right
 anchor     = 00                               // absolute start
            | 01                               // absolute end
-           | 02 || PositionIdV1[25]           // sequence/tree historical placement
-           | 03 || ScalarIdV1[27]             // text historical scalar
+           | 02 || PositionId[25]           // sequence/tree historical placement
+           | 03 || ScalarId[27]             // text historical scalar
 ```
 
-The binding derives `FieldLineageKeyV1[32]` from the authenticated field registry; neither the
+The binding derives `FieldLineageKey[32]` from the authenticated field registry; neither the
 human-readable address nor the complete lineage preimage appears in the token. The address and fixed identities use
 the production codecs without alternate readable labels. Sequence accepts only anchor tags `00`,
 `01`, and `02`; text accepts only `00`, `01`, and `03`; tree accepts only `00`, `01`, and `02` and
@@ -318,19 +318,19 @@ zero actors, extra bytes, and a token longer than 160 bytes are invalid before
 scope or anchor lookup. The public opaque value owns an immutable copy of these bytes; copying,
 structured cloning, closing a handle, or reopening the same replica does not change them.
 Its canonical read-only equality/UI key is `cp1_` followed by unpadded base64url of the complete
-`PositionTokenV1` bytes. The key is never accepted in place of the opaque token.
+`PositionToken` bytes. The key is never accepted in place of the opaque token.
 
 `GroupId<Scope>` uses the same copy-owned boundary discipline so an application can durably retain
 its own ordinary-group history and later compose undo/redo through `group.visibility.assign`. The
 public value wraps, but never exposes or accepts construction of, the internal 24-byte
-`GroupIdV1`. Its exact binding token is:
+`GroupId`. Its exact binding token is:
 
 ```text
-GroupTokenV1 =
+GroupToken =
   ASCII("CCGI") || 01 ||
-  FieldLineageKeyV1[32] ||
+  FieldLineageKey[32] ||
   epoch:u64_be ||
-  GroupIdV1[24]
+  GroupId[24]
 ```
 
 The token is exactly 69 bytes. Every return and argument boundary copies its bytes. It is the exact
@@ -345,11 +345,11 @@ identity.
 Every other returned causal identity uses one exact copy-owned wrapper payload:
 
 ```text
-CausalIdentityTokenV1 =
+CausalIdentityToken =
   ASCII("CCII") || 01 || identityKind:u8 ||
-  FieldLineageKeyV1[32] ||
+  FieldLineageKey[32] ||
   epoch:u64_be ||
-  rawIdentity:OperationIdV1[25]
+  rawIdentity:OperationId[25]
 
 identityKind = 01 operation
              | 02 container
@@ -364,11 +364,11 @@ the nominal wrapper type and the membership lookup; passing the same raw bytes u
 rejects as `wrongIdentityKind`. The canonical read-only key is `ci1_` followed by unpadded base64url
 of the complete payload. A scalar selector is the intentionally constructible
 `{ operationId, scalarOffset }` pair; returned `ScalarId` values add the binding-derived `key`.
-Its copied `bytes` property is `ScalarIdentityTokenV1`, the 71-byte scoped operation payload followed
+Its copied `bytes` property is `ScalarIdentityToken`, the 71-byte scoped operation payload followed
 by the validated `scalarOffset:u16_be`; its key is `cs1_` followed by unpadded base64url of those 73
 bytes. An application does not provide or compute either property when it
 constructs a selector. `scalarOffset` must also be below the referenced insertion's exact scalar
-count. A group's corresponding key is `cg1_` plus unpadded base64url of its 69-byte `GroupTokenV1`;
+count. A group's corresponding key is `cg1_` plus unpadded base64url of its 69-byte `GroupToken`;
 these prefixes make unlike wrapper kinds unequal even where internal identity bytes coincide.
 
 The wrapper's `key` is the sole public equality and stable UI/Map-key spelling. It remains identical
@@ -609,7 +609,7 @@ phase = 00 || highWaterVersion:u64_be || baselineKey
       | 01 || afterVersion:u64_be || afterOrdinal:u16_be
 
 baselineKey = 00
-            | 01 || keyLength:u8 || MaterializedKeyV1[keyLength]
+            | 01 || keyLength:u8 || MaterializedKey[keyLength]
 
 lineageHash = SHA256(
   UTF8("convex-crdt/change-lineage/v1\0") ||
@@ -627,7 +627,7 @@ seal = HMAC-SHA256(
 application argument. A copied database therefore retains cursor validity; a separately created
 replica does not. The lineage length and digest use the repository's ratified SHA-256-plus-length
 equality assumption, so the complete lineage need not make an otherwise bounded cursor unbounded.
-`MaterializedKeyV1` is at most 64 bytes and is the stable-key ordering tuple used by the local
+`MaterializedKey` is at most 64 bytes and is the stable-key ordering tuple used by the local
 projection tables: container address, materialized family tag, then the fixed causal identity or
 SHA-256-plus-length fingerprint of a variable value/key. Empty, oversized, unknown-phase,
 noncanonical base64url, bad-seal, wrong-replica, wrong-lineage, and trailing-byte cursors reject.
@@ -661,27 +661,27 @@ item for each affected container with one canonically ordered `reset` for that c
 path in the same version. It never splits one logical version, silently truncates, or changes the
 accepted CRDT settlement.
 
-The canonical change-item bytes are exactly `ChangeItemV1`. Tags follow each union's declaration
+The canonical change-item bytes are exactly `ChangeItem`. Tags follow each union's declaration
 order in this document; a single-variant discriminant — an `ordinary`/`visibility` group kind, the
 `refusalRemove` recovery action — is carried by the variant tag and adds no byte:
 
 ```text
-ChangeItemV1 =
+ChangeItem =
   changeType:u8 ||
   version:u64_be ||
   isLast:u8 ||
-  ChangeOriginV1 ||
-  ChangedContainerV1 ||                              // the changed container
-  ownerCount:u8 || ChangedContainerV1[ownerCount] || // root through immediate parent
+  ChangeOrigin ||
+  ChangedContainer ||                              // the changed container
+  ownerCount:u8 || ChangedContainer[ownerCount] || // root through immediate parent
   payload
 
-ChangedContainerV1 = address || kind:u8
-address            = 00 | 01 || creatorOperationId:OperationIdV1[25]
+ChangedContainer = address || kind:u8
+address            = 00 | 01 || creatorOperationId:OperationId[25]
 kind               = 00 register | 01 count | 02 set | 03 map | 04 sequence | 05 text | 06 tree
 
-ChangeOriginV1 =
-    00 || groupId:GroupIdV1[24]                                    // authoring, ordinary
-  | 01 || groupId[24] || targetGroupId:GroupIdV1[24] || visible:u8 // authoring, visibility
+ChangeOrigin =
+    00 || groupId:GroupId[24]                                    // authoring, ordinary
+  | 01 || groupId[24] || targetGroupId:GroupId[24] || visible:u8 // authoring, visibility
   | 02 || groupId[24]                                              // import, ordinary
   | 03 || groupId[24] || targetGroupId[24] || visible:u8           // import, visibility
   | 04 || groupId[24]                                              // recovery, refusalRemove
@@ -690,25 +690,25 @@ ChangeOriginV1 =
 
 payload by changeType:
   00 reset      (none)
-  01 register   nullable(RegisterEntryV1)
+  01 register   nullable(RegisterEntry)
   02 count      ExactCount        // sign:u8 || magnitudeLength:vu32 || minimalMagnitude
   03 set        Value || present:u8
-  04 map        key:String || nullable(MapEntryV1)
-  05 sequence   nullable(left:ElementIdV1[25]) || nullable(right:ElementIdV1[25]) ||
-                removed:vu32 || ElementIdV1[25]* || values:vu32 || SequenceEntryV1*
-  06 text       nullable(left:ScalarIdV1[27]) || nullable(right:ScalarIdV1[27]) ||
-                removed:vu32 || ScalarIdV1[27]* || values:vu32 || TextRunV1*
-  07 textMark   key:String || scalarIds:vu32 || ScalarIdV1[27]* || nullable(TextMarkV1)
-  08 tree       nodeId:NodeIdV1[25] || nullable(previous:TreeEntryV1) || nullable(value:TreeEntryV1)
+  04 map        key:String || nullable(MapEntry)
+  05 sequence   nullable(left:ElementId[25]) || nullable(right:ElementId[25]) ||
+                removed:vu32 || ElementId[25]* || values:vu32 || SequenceEntry*
+  06 text       nullable(left:ScalarId[27]) || nullable(right:ScalarId[27]) ||
+                removed:vu32 || ScalarId[27]* || values:vu32 || TextRun*
+  07 textMark   key:String || scalarIds:vu32 || ScalarId[27]* || nullable(TextMark)
+  08 tree       nodeId:NodeId[25] || nullable(previous:TreeEntry) || nullable(value:TreeEntry)
   09 container  state:u8            // 00 active | 01 dormant
 
-RegisterEntryV1 = operationId:OperationIdV1[25] || Value
-MapEntryV1      = key:String || operationId[25] || Value
-SequenceEntryV1 = id:ElementIdV1[25] || positionId:PositionIdV1[25] || Value
-TextRunV1       = text:String || scalarIds:vu32 || ScalarIdV1[27]*
-TextMarkV1      = key:String || operationId[25] || Value
-TreeEntryV1     = id:NodeIdV1[25] || nullable(parentNodeId:NodeIdV1[25]) ||
-                  positionId:PositionIdV1[25] || Value
+RegisterEntry = operationId:OperationId[25] || Value
+MapEntry      = key:String || operationId[25] || Value
+SequenceEntry = id:ElementId[25] || positionId:PositionId[25] || Value
+TextRun       = text:String || scalarIds:vu32 || ScalarId[27]*
+TextMark      = key:String || operationId[25] || Value
+TreeEntry     = id:NodeId[25] || nullable(parentNodeId:NodeId[25]) ||
+                  positionId:PositionId[25] || Value
 ```
 
 `String`, `Value`, `vu32`, `00`/`01 || …` nullable framing, canonical booleans, and the raw

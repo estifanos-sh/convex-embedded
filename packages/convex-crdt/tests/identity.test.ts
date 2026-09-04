@@ -29,7 +29,7 @@ import {
   parseGroupText,
   parseOperationText,
   reserveGroupCounter,
-  type IdentityKeyV1,
+  type IdentityKey,
   type SettledIdentity,
 } from "../src/identity.js";
 
@@ -111,7 +111,7 @@ function fixtureText(value: TextFixture): string {
     : `${value.repeat.repeat(value.count)}${value.suffix ?? ""}`;
 }
 
-async function identityKeyForRaw(rawHex: string): Promise<IdentityKeyV1> {
+async function identityKeyForRaw(rawHex: string): Promise<IdentityKey> {
   const vector = vectors.identityKeys.find((candidate) => candidate.rawHex === rawHex);
   if (vector === undefined) throw new Error(`unknown identity key digest ${rawHex}`);
   return deriveIdentityKey(fixtureText(vector.tokenIdentifier));

@@ -19,7 +19,7 @@ import {
   operationText,
   parseOperationText,
   reserveGroupCounter,
-  type IdentityKeyV1,
+  type IdentityKey,
 } from "@convex-crdt-test/identity";
 
 const vectors = vectorJson;
@@ -30,7 +30,7 @@ function fixtureText(value: string | { repeat: string; count: number; suffix?: s
     : `${value.repeat.repeat(value.count)}${value.suffix ?? ""}`;
 }
 
-async function identityKeyForRaw(rawHex: string): Promise<IdentityKeyV1> {
+async function identityKeyForRaw(rawHex: string): Promise<IdentityKey> {
   const vector = vectors.identityKeys.find((candidate) => candidate.rawHex === rawHex);
   if (vector === undefined) throw new Error(`unknown identity key digest ${rawHex}`);
   return deriveIdentityKey(fixtureText(vector.tokenIdentifier));

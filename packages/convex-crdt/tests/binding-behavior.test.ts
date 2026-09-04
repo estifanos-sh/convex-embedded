@@ -344,7 +344,7 @@ describe("candidate test-only binding reads", () => {
 });
 
 describe("binding v5 stable positions", () => {
-  it("round-trips the exact copy-owned PositionTokenV1 vectors", () => {
+  it("round-trips the exact copy-owned PositionToken vectors", () => {
     for (const vector of fixture.position.vectors) {
       const value = positionVectorValue(fixture.position, vector);
       const bytes = encodePositionTokenV1(value);
@@ -885,7 +885,7 @@ describe("binding v5 materialized change journal", () => {
     expect(dynamic.owners.map(({ ref }) => ref)).toEqual([null, "own:1:0", "own:2:0"]);
   });
 
-  it("encodes every change type to its golden ChangeItemV1 bytes", () => {
+  it("encodes every change type to its golden ChangeItem bytes", () => {
     const { actors, vectors } = fixture.change.itemEncoding;
     expect(vectors.map(({ item }) => item.type)).toEqual([
       "reset",

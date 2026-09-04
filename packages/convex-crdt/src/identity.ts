@@ -30,11 +30,11 @@ export type ActorId = IdentityBytes<"ActorId">;
 export type EncodedGroupId = IdentityBytes<"EncodedGroupId">;
 export type EncodedOperationId = IdentityBytes<"EncodedOperationId">;
 export type EncodedScalarId = IdentityBytes<"EncodedScalarId">;
-export type OuterOwnerV1 = string & { readonly [IDENTITY_BRAND]: "OuterOwnerV1" };
+export type OuterOwner = string & { readonly [IDENTITY_BRAND]: "OuterOwner" };
 export type ProvisionalFieldLineage = string & {
   readonly [IDENTITY_BRAND]: "ProvisionalFieldLineage";
 };
-export type IdentityKeyV1 = string & { readonly [IDENTITY_BRAND]: "IdentityKeyV1" };
+export type IdentityKey = string & { readonly [IDENTITY_BRAND]: "IdentityKey" };
 
 export type IdentityErrorCode =
   | "counterExhausted"
@@ -71,7 +71,7 @@ export type RetryClassification = "duplicate" | "identityConflict" | "staleEpoch
 
 export type SettledIdentity = Readonly<{
   fingerprint: Fingerprint;
-  outerOwner: OuterOwnerV1;
+  outerOwner: OuterOwner;
 }>;
 
 function fail(code: IdentityErrorCode, message: string): never {
@@ -118,7 +118,7 @@ function checkedInsertOrdinal(value: number): number {
   return value;
 }
 
-function decodeIdentityKey(value: IdentityKeyV1): Uint8Array {
+function decodeIdentityKey(value: IdentityKey): Uint8Array {
   if (!/^ik1_[0-9a-f]{64}$/.test(value)) {
     fail("nonCanonicalText", "identity key is not canonical ik1 text");
   }
@@ -290,9 +290,9 @@ export async function fingerprint(bytes: Readonly<Uint8Array>): Promise<Fingerpr
 }
 
 export async function deriveOuterOwner(input: {
-  identityKey: IdentityKeyV1;
+  identityKey: IdentityKey;
   replayId: string;
-}): Promise<OuterOwnerV1> {
+}): Promise<OuterOwner> {
   const identityKey = decodeIdentityKey(input.identityKey);
   const replayId = boundedUtf8(
     input.replayId,
@@ -312,10 +312,10 @@ export async function deriveOuterOwner(input: {
   offset += 4;
   preimage.set(replayId, offset);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", preimage));
-  return `oo1_${hex(digest)}` as OuterOwnerV1;
+  return `oo1_${hex(digest)}` as OuterOwner;
 }
 
-export async function deriveIdentityKey(tokenIdentifier: string): Promise<IdentityKeyV1> {
+export async function deriveIdentityKey(tokenIdentifier: string): Promise<IdentityKey> {
   const token = boundedUtf8(
     tokenIdentifier,
     TOKEN_IDENTIFIER_BYTES_MAX,
@@ -327,11 +327,11 @@ export async function deriveIdentityKey(tokenIdentifier: string): Promise<Identi
   new DataView(preimage.buffer).setUint32(AUTHENTICATED_IDENTITY_DOMAIN.length, token.length);
   preimage.set(token, AUTHENTICATED_IDENTITY_DOMAIN.length + 4);
   const raw = new Uint8Array(await crypto.subtle.digest("SHA-256", preimage));
-  return `ik1_${hex(raw)}` as IdentityKeyV1;
+  return `ik1_${hex(raw)}` as IdentityKey;
 }
 
 export async function deriveProvisionalFieldLineage(input: {
-  identityKey: IdentityKeyV1;
+  identityKey: IdentityKey;
   mutationId: string;
   insertOrdinal: number;
   table: string;
@@ -398,7 +398,7 @@ export function equalFingerprint(left: Fingerprint, right: Fingerprint): boolean
 export async function classifyRetry(input: {
   settled?: SettledIdentity;
   canonicalBytes: Readonly<Uint8Array>;
-  outerOwner: OuterOwnerV1;
+  outerOwner: OuterOwner;
   authoredEpoch: bigint;
   activeEpoch: bigint;
 }): Promise<RetryClassification> {

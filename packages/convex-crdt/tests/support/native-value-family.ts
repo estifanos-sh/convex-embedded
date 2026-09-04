@@ -596,7 +596,7 @@ const buildValue = (
   scopeOverride?: string,
 ): BuiltValue => {
   const scope = raw(scopeOverride ?? testCase.stateScopeHex);
-  if (scope.length !== 32) throw new Error("StateScopeV1");
+  if (scope.length !== 32) throw new Error("StateScope");
   const bytes = sourceBytes(
     testCase.source,
     limits.valueBytes,
@@ -938,7 +938,7 @@ const stateFlag = (state: Candidate["state"]) =>
   })[state];
 const operationId = (priorityHex: string) => {
   const bytes = raw(priorityHex);
-  if (bytes.length !== 33) throw new Error("PriorityKeyV1");
+  if (bytes.length !== 33) throw new Error("PriorityKey");
   return bytes.subarray(8);
 };
 const nullableId = (value: string | null | undefined, length: number) =>

@@ -5,7 +5,7 @@ does not amend repository law, cannot close an implementation gate, and is not e
 subtransactions, error serialization, retries, OCC, or bounded removal behave as modeled.
 
 `replay-bundle.json` is a deliberately small executable research model. Version 3 derives
-`IdentityKeyV1`, `OuterOwnerV1`, and `pf1_` annotations from authenticated fixture inputs rather
+`IdentityKey`, `OuterOwner`, and `pf1_` annotations from authenticated fixture inputs rather
 than accepting them as bundle claims. It also uses composite `(lineage, groupId)` member keys and
 models unresolved provisional aliases separately from active fields. It models only these decisions:
 
@@ -28,7 +28,7 @@ delimiter-concatenated durable encodings.
   remain invalid even when such a receipt exists;
 - hosted lineage is the immutable sum of final address or retained provisional alias, and the first
   alias mapping requires a matching same-transaction insert;
-- actor binding is only `(lineage, ActorIdV1) -> IdentityKeyV1`;
+- actor binding is only `(lineage, ActorId) -> IdentityKey`;
 - missing external provenance and private abort publish nothing;
 - the persisted group-code union is closed; detailed `invalidGroup` diagnosis is a bounded
   nonpersisted cause; and
@@ -49,5 +49,5 @@ serialization. Every such claim remains an open real-Convex gate in `IMPLEMENTAT
 Mutation tests reject the prior misleading behaviors: transport metadata in `OuterOwner`, invented
 persisted rejection codes, delimiter-readable provisional identities, delimiter-colliding composite
 keys, incoherent initial actor/receipt rows, dependency-order shortcuts, relabeling an exact applied
-row as rejected, and an `OuterOwnerV1` not paired with its authenticated identity vector. Passing
+row as rejected, and an `OuterOwner` not paired with its authenticated identity vector. Passing
 these tests only proves the research model is internally consistent with the selected contract.

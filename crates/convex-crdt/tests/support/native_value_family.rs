@@ -804,7 +804,7 @@ fn build_value(
 ) -> Result<BuiltValue, String> {
     let scope = bytes(scope_override.unwrap_or(&case.state_scope_hex))?;
     if scope.len() != 32 {
-        return Err("StateScopeV1".into());
+        return Err("StateScope".into());
     }
     let source = source_bytes(
         &case.source,
@@ -1532,7 +1532,7 @@ fn facts(
         .map(|candidate| {
             let priority = bytes(&candidate.priority_key_hex)?;
             if priority.len() != 33 {
-                return Err("PriorityKeyV1".into());
+                return Err("PriorityKey".into());
             }
             let mut cold_nodes = BTreeMap::new();
             if let Some(value_case) = &candidate.value_case {
