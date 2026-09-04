@@ -1,5 +1,5 @@
 {
-  "format": "convex-crdt-binding/v4",
+  "format": "convex-crdt-binding/v5",
   "candidateClaims": [
     "binding.bounded-reads",
     "binding.stable-position",

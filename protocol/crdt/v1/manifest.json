@@ -157,6 +157,10 @@
       "sha256": "3e6a387b1674dd326317dc8c19324ed08891325723d764d812b845be38a232bf"
     },
     {
+      "path": "cases/tree/concurrent-move-winner.json",
+      "sha256": "63d0b7b6ebdaab4ae6f5ab3b6f84c40959ac7d004f59bf53e696edd9d12b201a"
+    },
+    {
       "path": "cases/tree/cycle-hidden-move.json",
       "sha256": "28c0e988b256f2d4589e04b36a26f19815deec403a53d1bb83739e69e102e535"
     },
