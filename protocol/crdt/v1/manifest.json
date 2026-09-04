@@ -347,6 +347,10 @@
       "sha256": "82c8089c23395d36199aea30ad5f006ae5e3000de8bf2514a13f9303f30312bd"
     },
     {
+      "path": "invalid/group-bytes/noncanonical-nan.json",
+      "sha256": "f3cc7b5fdcc73f4c8413a0d83c367fcb2f013887a3fdc06a46f8dba5b9fcd0f2"
+    },
+    {
       "path": "invalid/group-bytes/nonminimal-varint.json",
       "sha256": "63f554726815c768ccb72a1a6fc516a07475610837276f703c1d9c9c7c28e511"
     },
@@ -361,6 +365,10 @@
     {
       "path": "invalid/group-bytes/unknown-operation-tag.json",
       "sha256": "444613d1d60f58fd07e3a4530b99952d8152e9bb859cddaf67caefb05c06d899"
+    },
+    {
+      "path": "invalid/group-bytes/unsorted-dependencies.json",
+      "sha256": "8cbb66e37d64a64ef77d0bbc4b086a0437ff6962b1578e9f18512974f8ebe3a8"
     },
     {
       "path": "invalid/group-bytes/unsupported-version.json",
