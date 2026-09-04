@@ -11,9 +11,9 @@ pub type RemoteStoreFuture<T> =
     Pin<Box<dyn Future<Output = Result<T, StorageError>> + Send + 'static>>;
 
 pub trait RemoteStore {
-    fn store_job_count(&self) -> usize {
-        0
-    }
+    /// Storage jobs this host has enqueued since it opened. A host that dispatches store calls
+    /// through a queue reports its own counter; a host that calls the store directly has none.
+    fn store_job_count(&self) -> usize;
 
     fn schema_table_names(&self) -> Result<Vec<String>, StorageError>;
     fn identity_write(
@@ -154,6 +154,9 @@ impl RemoteClock for SystemRemoteClock {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
+    fn store_job_count(&self) -> usize {
+        0
+    }
     fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
         Ok(storage::EmbeddedStore::schema_table_names(self))
     }

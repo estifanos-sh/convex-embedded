@@ -28,6 +28,7 @@ import type {
   StoredDoc,
   WriteBatch,
 } from "../../src/storage/types";
+import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import { decodeSkeleton, reconstruct } from "../../src/runtime/cache";
 import { defineFunctions } from "../../src/runtime/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
@@ -308,9 +309,15 @@ function encode(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(convexToJson(value as Value)));
 }
 
+type Member = { table: string; rowId: string };
+
+/** One row of the page membership a pull ships: the deployment owed this replica a twin for it. */
+const member = (rowId: string): Member => ({ table: "messages", rowId });
+
 function entryOf(
   skeleton: unknown,
   rows: ReadonlyArray<{ path: string; table: string; rowId: string }> = [],
+  members: readonly Member[] = [],
   key = "seam",
 ): ResultEntry {
   return {
@@ -320,7 +327,7 @@ function entryOf(
     schemaHash: "local",
     moduleHash: "local",
     skeleton: encode(skeleton),
-    paths: new TextEncoder().encode(JSON.stringify(rows)),
+    paths: new TextEncoder().encode(JSON.stringify({ rows, members })),
     skeletonHash: "h",
     clock: 1,
   };
@@ -351,8 +358,11 @@ function tick(changedTables: string[], changedResults: string[]): RemoteTick {
   };
 }
 
-function runner(store: SeamStore): Runner {
-  return createRunner({ seam: functions }, store, storeSchema, { remote: true });
+function runner(store: SeamStore, events?: EmbeddedEvent[]): Runner {
+  return createRunner({ seam: functions }, store, storeSchema, {
+    remote: true,
+    ...(events ? { emit: (event: EmbeddedEvent) => events.push(event) } : {}),
+  });
 }
 
 async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
@@ -580,6 +590,7 @@ describe("id currency across the replication boundary", () => {
           pinned: hostedPinned,
         },
         [{ path: "/latest", table: "messages", rowId: hostedSpliced }],
+        [member(hostedSpliced), member(hostedProjected), member(hostedPinned)],
       ),
       store,
       {
@@ -687,7 +698,11 @@ describe("the read seam", () => {
       { localId: id, convexId: hosted },
     ]);
     const value = (await reconstruct(
-      entryOf({ latest: null }, [{ path: "/latest", table: "messages", rowId: hosted }]),
+      entryOf(
+        { latest: null },
+        [{ path: "/latest", table: "messages", rowId: hosted }],
+        [member(hosted)],
+      ),
       store,
       { tables: ["messages"] },
     )) as { latest: StoredDoc };
@@ -699,9 +714,11 @@ describe("the read seam", () => {
     const id = localId("messages", "read-projection");
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
-    const rows = (await reconstruct(entryOf([{ _id: hosted, title: "server" }]), store, {
-      tables: ["messages"],
-    })) as Array<{ _id: string }>;
+    const rows = (await reconstruct(
+      entryOf([{ _id: hosted, title: "server" }], [], [member(hosted)]),
+      store,
+      { tables: ["messages"] },
+    )) as Array<{ _id: string }>;
     expect(rows[0]!._id).toBeLocalId("messages");
     expect(rows[0]!._id).toBe(id);
   });
@@ -714,7 +731,11 @@ describe("the read seam", () => {
       { localId: id, convexId: hosted },
     ]);
     const value = (await reconstruct(
-      entryOf({ latest: null }, [{ path: "/latest", table: "messages", rowId: hosted }]),
+      entryOf(
+        { latest: null },
+        [{ path: "/latest", table: "messages", rowId: hosted }],
+        [member(hosted)],
+      ),
       store,
       { tables: ["messages"] },
     )) as { latest: StoredDoc };
@@ -727,7 +748,7 @@ describe("the read seam", () => {
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
     expect(
-      await reconstruct(entryOf({ pinned: hosted }), store, {
+      await reconstruct(entryOf({ pinned: hosted }, [], [member(hosted)]), store, {
         tables: ["messages"],
         returns: v.object({ pinned: v.id("messages") }),
       }),
@@ -739,7 +760,7 @@ describe("the read seam", () => {
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
     expect(
-      await reconstruct(entryOf({ pinned: hosted }), store, {
+      await reconstruct(entryOf({ pinned: hosted }, [], [member(hosted)]), store, {
         tables: ["messages"],
         returns: v.record(v.string(), v.id("messages")),
       }),
@@ -751,7 +772,7 @@ describe("the read seam", () => {
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
     expect(
-      await reconstruct(entryOf([{ refs: { "a/b": hosted } }]), store, {
+      await reconstruct(entryOf([{ refs: { "a/b": hosted } }], [], [member(hosted)]), store, {
         tables: ["messages"],
         returns: v.array(v.object({ refs: v.record(v.string(), v.id("messages")) })),
       }),
@@ -773,9 +794,15 @@ describe("the read seam", () => {
     const key = await publishedKey(store);
 
     const id = localId("messages", "read-fallback");
+    const gone = hostedId();
     store.seedDoc(message(id, "local"));
     await store.result.write(
-      entryOf({ rows: [], total: 9 }, [{ path: "", table: "messages", rowId: hostedId() }], key),
+      entryOf(
+        { rows: [], total: 9 },
+        [{ path: "", table: "messages", rowId: gone }],
+        [member(gone)],
+        key,
+      ),
     );
     consumeRemoteTick(tick(["messages"], [key]), r, () => undefined);
 
@@ -784,11 +811,50 @@ describe("the read seam", () => {
     off();
   });
 
+  // The other half of the seam's disposition split, unreachable from this file while `entryOf`
+  // wrote the pre-ownership bare array: membership present, twin absent. `seam:feed` declares no
+  // `returns`, so nothing about the position names a table and only the membership can.
+  test("law:id-seam-reads — an inline id the page shipped with no local twin is reported as a desync", async () => {
+    const store = new SeamStore();
+    const events: EmbeddedEvent[] = [];
+    const r = runner(store, events);
+    const gone = hostedId();
+    const updates: unknown[] = [];
+    const off = r.onUpdate("seam:feed", { channel: "live" }, (value) => updates.push(value));
+
+    expect(await nextUpdate(updates, 0)).toEqual({ rows: [], total: 0 });
+    const key = await publishedKey(store);
+    await store.result.write(
+      entryOf({ rows: [{ _id: gone, title: "server" }], total: 1 }, [], [member(gone)], key),
+    );
+    // The report gate withholds a first failure, so a repeat on the same page is what earns one.
+    for (let evaluation = 0; evaluation < 2; evaluation += 1) {
+      consumeRemoteTick(tick(["messages"], [key]), r, () => undefined);
+      r.invalidate(["messages"], "remote");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    await vi.waitFor(
+      () => {
+        const reported = events.some(
+          (event) =>
+            event.type === "remote" &&
+            event.error ===
+              `EMBEDDED_DESYNC: retained result references unmapped id messages/${gone} at /rows/0/_id: storage invariant`,
+        );
+        if (!reported) throw new Error("expected a desync report");
+      },
+      { timeout: 1_000 },
+    );
+    expect(updates).toEqual([{ rows: [], total: 0 }]);
+    off();
+  });
+
   test("law:id-seam-reads — translating a read leaves the retained entry's hosted ids in place", async () => {
     const id = localId("messages", "read-entry");
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
-    const entry = entryOf([{ _id: hosted, title: "server" }]);
+    const entry = entryOf([{ _id: hosted, title: "server" }], [], [member(hosted)]);
     await reconstruct(entry, store, { tables: ["messages"] });
     expect(strings(decodeSkeleton(entry.skeleton))).toContain(hosted);
   });
@@ -943,7 +1009,7 @@ describe("no widening at the seams", () => {
     await nextUpdate(updates, 0);
     const key = await publishedKey(store);
     await store.result.write(
-      entryOf({ rows: [{ _id: hosted, title: "server" }], total: 1 }, [], key),
+      entryOf({ rows: [{ _id: hosted, title: "server" }], total: 1 }, [], [member(hosted)], key),
     );
     consumeRemoteTick(tick([], [key]), r, () => undefined);
     const served = (await nextUpdate(updates, 1)) as { rows: Array<{ _id: string }> };
@@ -959,7 +1025,8 @@ describe("no widening at the seams", () => {
   // no value, so the surviving assertion is that nothing the application receives is wire currency.
   test("law:id-no-widening — an unmapped id at a declared v.id is not published hosted", async () => {
     const store = reader(new Map(), new Map(), []);
-    const value = await reconstruct(entryOf({ pinned: hostedId() }), store, {
+    const pinned = hostedId();
+    const value = await reconstruct(entryOf({ pinned }, [], [member(pinned)]), store, {
       tables: ["messages"],
       returns: v.object({ pinned: v.id("messages") }),
     }).catch(() => undefined);
@@ -968,7 +1035,8 @@ describe("no widening at the seams", () => {
 
   test("law:id-no-widening — an unmapped id under a v.record is not published hosted", async () => {
     const store = reader(new Map(), new Map(), []);
-    const value = await reconstruct(entryOf({ pinned: hostedId() }), store, {
+    const pinned = hostedId();
+    const value = await reconstruct(entryOf({ pinned }, [], [member(pinned)]), store, {
       tables: ["messages"],
       returns: v.record(v.string(), v.id("messages")),
     }).catch(() => undefined);
@@ -1010,8 +1078,9 @@ describe("the walk over generated validator trees", () => {
         }));
         const scope = { tables: ["messages"], returns: validator };
 
+        const shipped = planted.map((position) => member(position.id));
         const translated = await reconstruct(
-          entryOf(value),
+          entryOf(value, [], shipped),
           reader(new Map(), new Map(), mapped),
           scope,
         );
@@ -1024,7 +1093,7 @@ describe("the walk over generated validator trees", () => {
         const dropped = Math.floor(prng(seed ^ 0x9e37)() * planted.length);
         const partial = mapped.filter((_unused, at) => at !== dropped);
         const answer = await reconstruct(
-          entryOf(value),
+          entryOf(value, [], shipped),
           reader(new Map(), new Map(), partial),
           scope,
         ).catch(() => undefined);

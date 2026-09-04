@@ -243,7 +243,18 @@ describe("browser demo durability", () => {
     const successor = await openDemoPage(context, host);
 
     const marker = "Typed before the restart.";
+    const opened = await waitForDurableBody(deployment, id);
     await writeDemoBody(leader, marker);
+    // Closing a Playwright page destroys the tab rather than unloading it, so the leader gets no
+    // chance to drain what it is still holding: the demo coalesces editor commits over a typing
+    // pause, and a commit only becomes a `documents:bodyApply` the store has after a round trip
+    // this kill pre-empts. Text still inside either window is gone with the tab and no successor
+    // can recover it, so the takeover is only observable against a write already made durable.
+    const typed = await pollUntil(
+      () => deployment.getBody(id),
+      (field) => field.digest !== opened.digest,
+    );
+    expect(typed.digest).not.toBe(opened.digest);
     await leader.close();
 
     await selectDemoDocument(successor, title);

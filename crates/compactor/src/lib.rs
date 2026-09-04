@@ -1146,4 +1146,46 @@ mod tests {
         };
         assert_eq!(valid, 1);
     }
+
+    /// The fold re-encodes a field's whole history into every checkpoint it writes, so its output
+    /// tracks the causal bytes it read rather than the value those bytes describe. A tail well
+    /// inside the server's own bounds — effects under the 1 MiB payload cap, summing under the
+    /// 12 MiB verification bound, against no prior checkpoint — therefore folds straight past a
+    /// replica bound of 8 MiB on a field's very first fold. The band needs no oversized checkpoint
+    /// to seed it, which is why a replica bound below the server's own input bound is reachable
+    /// rather than merely arithmetically possible.
+    #[test]
+    fn a_legal_effect_tail_folds_past_a_smaller_replica_bound() {
+        const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
+        const MAX_VERIFY_BYTES: usize = 12 * 1024 * 1024;
+        const SMALLER_REPLICA_BOUND: usize = 8 * 1024 * 1024;
+
+        let source = LoroDoc::new();
+        let text = source.get_text("body");
+        let mut version = source.oplog_vv();
+        let mut tail: Vec<Vec<u8>> = Vec::new();
+        let mut at = 0;
+        for round in 0..12u32 {
+            let block: String = (0..786_432u32)
+                .map(|index| char::from(b'a' + ((round * 7 + index) % 26) as u8))
+                .collect();
+            text.insert(at, &block).unwrap();
+            at += block.chars().count();
+            source.commit();
+            let update = source.export(ExportMode::updates(&version)).unwrap();
+            version = source.oplog_vv();
+            assert!(update.len() <= MAX_PAYLOAD_BYTES);
+            tail.push(update);
+        }
+        let tail_bytes = tail.iter().map(Vec::len).sum::<usize>();
+        assert!(tail_bytes <= MAX_VERIFY_BYTES);
+
+        let mut compactor = Compactor::new();
+        for update in &tail {
+            compactor.decode(update).unwrap();
+        }
+        let folded = compactor.encode_bounded(MAX_VERIFY_BYTES).unwrap();
+
+        assert!(folded.len() > SMALLER_REPLICA_BOUND);
+    }
 }

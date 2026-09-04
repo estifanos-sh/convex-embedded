@@ -12,14 +12,9 @@ import {
   createEmbeddedAuthState,
   EmbeddedClient,
   type LocalSetupAction,
-  type ConvexModules,
   type EmbeddedAuthState,
 } from "../runtime/client";
 import { localGraphHash, localReferenceName } from "../local/internal";
-import type { ConvexEmbeddedSchema } from "../schema/define";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import type { StorageArtifactModule } from "../storage/artifact";
-import { loadWasmModule, type WasmSource } from "./artifact";
 import { createRuntimeIdentity } from "./identity";
 import { storageOwnerLockName } from "./coordinator/protocol";
 import { requestStoragePersistence } from "./opfs";
@@ -31,8 +26,7 @@ import {
 import { WorkerRunner } from "./proxy";
 import type { EmbeddedWorkerSource, RuntimeIdentity } from "./protocol";
 import type { LocalModuleMap } from "../runtime/runner";
-import { browserStorageId, browserStoragePath } from "./storage";
-import { WasmStore } from "./store";
+import { browserStoragePath } from "./storage";
 
 declare const Worker:
   | undefined
@@ -75,13 +69,6 @@ export interface ConvexEmbeddedClientOptions {
   readonly __convexEmbeddedClientOptionsBrand?: never;
 }
 
-interface InternalConvexEmbeddedClientOptions {
-  modules?: ConvexModules;
-  schema: ConvexEmbeddedSchema;
-  wasm?: WasmSource;
-  worker?: EmbeddedWorkerSource;
-}
-
 interface CachedBrowserRuntime {
   closeTimer?: ReturnType<typeof setTimeout>;
   refs: number;
@@ -90,7 +77,6 @@ interface CachedBrowserRuntime {
   ownership: BrowserStorageOwnership;
 }
 
-const wasmOverrides = new WeakMap<InternalConvexEmbeddedClientOptions, StorageArtifactModule>();
 const localRuntimeCache = new Map<string, CachedBrowserRuntime>();
 const LOCAL_RUNTIME_IDLE_CLOSE_MS = 1_000;
 /** OPFS reclaim uses a shared 5s sub-budget, leaving the rest for WASM and store setup. */
@@ -496,37 +482,6 @@ function localRuntimeCacheKey(
   ].join("|");
 }
 
-class InternalConvexEmbeddedClient extends EmbeddedClient {
-  constructor(options: InternalConvexEmbeddedClientOptions) {
-    if (options.worker) {
-      const runner = new WorkerRunner(options.worker);
-      super({
-        close: () => runner.close(),
-        runner,
-      });
-      return;
-    }
-    super({
-      schema: options.schema,
-      modules: options.modules ?? {},
-      store: openStore(options),
-    });
-  }
-}
-
-/**
- * Creates a browser client with an injected WASM module.
- *
- * @internal
- */
-export function createConvexEmbeddedClientForTest(
-  options: InternalConvexEmbeddedClientOptions,
-  wasm: StorageArtifactModule,
-): EmbeddedClient {
-  wasmOverrides.set(options, wasm);
-  return new InternalConvexEmbeddedClient(options);
-}
-
 function defaultRuntimeWorker(): EmbeddedWorkerSource {
   assertDedicatedWorkerSupport();
   const WorkerConstructor = Worker as Exclude<typeof Worker, undefined>;
@@ -611,14 +566,4 @@ export function installBrowserNetworkLifecycle(
     global.removeEventListener?.("online", onOnline);
     global.removeEventListener?.("offline", onOffline);
   };
-}
-
-async function openStore(options: InternalConvexEmbeddedClientOptions): Promise<WasmStore> {
-  const override = wasmOverrides.get(options);
-  wasmOverrides.delete(options);
-  const wasm = await loadWasmModule(override ?? options.wasm);
-  return WasmStore.openWith(wasm.Store, browserStoragePath(), {
-    defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-    selectorKey: browserStorageId(),
-  });
 }

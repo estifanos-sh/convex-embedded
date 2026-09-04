@@ -49,14 +49,7 @@ function nativeSourceCandidates(): string[] {
       : process.platform === "win32"
         ? "release/node.dll"
         : "release/libnode.so";
-  return [
-    resolve(targetDir, platformArtifact),
-    resolve(targetDir, "release/convex-embedded.node"),
-    resolve(targetDir, "release/node.node"),
-    resolve(targetDir, "release/libnode.dylib"),
-    resolve(targetDir, "release/libnode.so"),
-    resolve(targetDir, "release/node.dll"),
-  ];
+  return [resolve(targetDir, platformArtifact)];
 }
 
 function loadNativeArtifact(path: string): void {

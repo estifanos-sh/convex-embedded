@@ -182,13 +182,55 @@ describe("gate lanes", () => {
     expect(gateLanes.filter((lane) => !readyLanes.includes(lane))).toEqual([]);
   });
 
-  // `test.fails` because no workflow names the `webkit` lane at all: the CI workflow's test job
-  // runs the five in-process lanes and the demo job runs `demo`, and neither it nor any other
-  // workflow opens a WebKit browser. `browser` is counted here only because the gated Package
-  // workflow runs three of its files under `-t` filters; under a stricter reading that a filtered
-  // file run is not the lane, CI is missing both.
-  test.fails("law:gate-lanes — CI runs every gate lane", () => {
+  test("law:gate-lanes — CI runs every gate lane", () => {
     expect(gateLanes.filter((lane) => !ciLanes.includes(lane))).toEqual([]);
+  });
+});
+
+/** The Playwright browser names one lane's project configuration drives. */
+function browsersOfLane(lane: string): string[] {
+  const source = readFileSync(join(packageDir, "vite", `${lane}.ts`), "utf8");
+  return [...source.matchAll(/\bbrowser:\s*"([a-z]+)"/g)].map((match) => match[1] as string);
+}
+
+/** Every browser one `playwright install` names, with its flags dropped. */
+function browsersOfInstall(argument: string): string[] {
+  return argument
+    .replaceAll('"', "")
+    .split(/[\s,]+/)
+    .filter((word) => word.length > 0 && !word.startsWith("--"));
+}
+
+/** Every browser any workflow installs, however narrowly. */
+const workflowBrowsers = readdirSync(workflowDir)
+  .filter((file) => file.endsWith(".yml"))
+  .flatMap((file) => readFileSync(join(workflowDir, file), "utf8").split("\n"))
+  .flatMap((line) => [...line.matchAll(/playwright install((?:\s+--[\w-]+)*(?:\s+[a-z]+)+)/g)])
+  .flatMap((match) => browsersOfInstall(match[1]!));
+
+/**
+ * Every browser `scripts/setup.ts` installs for the machine a person runs `ready` on, read off the
+ * argv it spawns rather than off the sentence it prints when that spawn fails. That sentence names
+ * the same browsers in the shell spelling, so a scan that did not distinguish the two would report
+ * the failure message as an installation.
+ */
+const setupBrowsers = [
+  ...readRepoFile("scripts/setup.ts").matchAll(/"playwright",\s*"install"((?:,\s*"[\w-]+")+)/g),
+].flatMap((match) => browsersOfInstall(match[1]!));
+
+describe("the browsers gate lanes drive", () => {
+  test("names the browser each gate lane's project opens", () => {
+    expect(gateLanes.flatMap((lane) => browsersOfLane(lane))).toEqual(["chromium", "webkit"]);
+    // Both names of a two-browser install, not just the first: reading one browser per command is
+    // what let this law's pin report a WebKit that nothing installed long after something did.
+    expect(workflowBrowsers).toEqual(expect.arrayContaining(["chromium", "webkit"]));
+    expect(setupBrowsers).toEqual(["chromium", "webkit"]);
+  });
+
+  test("law:gate-lane-browsers — every browser a gate lane drives is installed", () => {
+    const required = [...new Set(gateLanes.flatMap((lane) => browsersOfLane(lane)))];
+    expect(required.filter((browser) => !workflowBrowsers.includes(browser))).toEqual([]);
+    expect(required.filter((browser) => !setupBrowsers.includes(browser))).toEqual([]);
   });
 });
 

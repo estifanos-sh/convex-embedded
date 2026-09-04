@@ -21,7 +21,12 @@ export const webkitProject = {
     __CONVEX_EMBEDDED_HOSTED_URL__: JSON.stringify(hostedRemoteUrl ?? null),
   },
   optimizeDeps: {
-    include: ["convex-helpers/server/pagination", "convex/browser", "convex/server"],
+    include: [
+      "@tanstack/devtools",
+      "convex-helpers/server/pagination",
+      "convex/browser",
+      "convex/server",
+    ],
   },
   plugins: [convexEmbedded({ convexDir: browserConvexDir, schema }), browserRuntimeLog()],
   resolve: {

@@ -105,9 +105,3 @@ pub struct RevFrontier {
     pub key: RevKey,
     pub frontier: Vec<u8>,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevWriteResult {
-    pub duplicates: usize,
-    pub written: usize,
-}

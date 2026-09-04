@@ -15,7 +15,8 @@ import { spawnSync } from "node:child_process";
 
 import { afterAll, describe, expect, test } from "vitest";
 
-import { laneTestCounts } from "../testkit/lanes";
+import { laneShortfall, readLaneTally } from "../../scripts/lane.ts";
+import { laneSkipCounts, laneTestCounts } from "../testkit/lanes";
 
 const packageDir = resolve(import.meta.dirname, "..", "..");
 const stubDir = mkdtempSync(join(tmpdir(), "embedded-lane-stub-"));
@@ -57,6 +58,42 @@ describe("demo lane sentinel", () => {
 
   test("fails a run whose tests all executed and failed", () => {
     expect(runLane({ numFailedTests: laneTestCounts.demo }, 1).status).not.toBe(0);
+  });
+});
+
+describe("the shortfall every counted lane is read through", () => {
+  test("counts a lane that wrote no report as a lane that ran nothing", () => {
+    // A lane whose browser is installed nowhere raises out of its provider before the first test,
+    // which is the shape the `webkit` lane had while nothing had ever run it.
+    expect(readLaneTally(join(stubDir, "absent.json"))).toBeUndefined();
+    expect(
+      laneShortfall("webkit", { executed: 0, failed: 0, skipped: 0 }, laneTestCounts.webkit, 0),
+    ).toContain(`executed 0 of ${laneTestCounts.webkit} tests`);
+  });
+
+  test("passes the browser lane only when it ran every test it holds", () => {
+    const held = laneTestCounts.browser;
+    const skips = laneSkipCounts.browser;
+    const ran = { executed: held, failed: 4, skipped: skips };
+    expect(laneShortfall("browser", ran, held, skips)).toBeUndefined();
+    expect(laneShortfall("browser", { ...ran, executed: held - 1 }, held, skips)).toContain(
+      `executed ${held - 1} of ${held} tests`,
+    );
+    expect(laneShortfall("browser", { ...ran, skipped: skips + 1 }, held, skips)).toContain(
+      `(${skips + 1} skipped)`,
+    );
+  });
+
+  test("reads the executed total apart from the tests a report held back", () => {
+    writeFileSync(
+      join(stubDir, "report.json"),
+      JSON.stringify({ numFailedTests: 4, numPassedTests: 33, numPendingTests: 6 }),
+    );
+    expect(readLaneTally(join(stubDir, "report.json"))).toEqual({
+      executed: 37,
+      failed: 4,
+      skipped: 6,
+    });
   });
 });
 

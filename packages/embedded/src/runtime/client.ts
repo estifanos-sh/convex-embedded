@@ -42,6 +42,7 @@ import type {
   LocalQuery,
 } from "../local/types";
 import { isLocalFunction, localGraphHash, localReferenceName } from "../local/internal";
+import { isRemoteDeploymentMismatch } from "./retirement";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
 import { toEmbeddedMutationSettlement, type EmbeddedMutationSettlement } from "./settlement";
 export type {
@@ -63,7 +64,6 @@ import { getElapsedTime, getTimerTime } from "../lib/time";
 import {
   EMBEDDED_CONNECTION_ERROR_CODES,
   EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
-  EmbeddedClientRetiredError,
   EmbeddedClosedError,
   EmbeddedError,
   EmbeddedNotOpenError,
@@ -74,7 +74,12 @@ import {
   errorMessage,
 } from "../lib/error";
 import { randomId } from "../lib/random";
-import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "./retirement";
+import {
+  REMOTE_REPLICATE_ERROR_DELAY_MS,
+  REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
+  startRemoteLoop,
+  toRemoteEventTick,
+} from "./replicate";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type {
   DiagnosticEvent,
@@ -489,9 +494,6 @@ interface QueryState<T = unknown> {
   value: T | undefined;
 }
 
-const REMOTE_REPLICATE_ERROR_DELAY_MS = 5_000;
-const REMOTE_REPLICATE_ERROR_MAX_DELAY_MS = 60_000;
-
 /**
  * Platform-neutral embedded Convex client.
  *
@@ -597,9 +599,7 @@ export class EmbeddedClient {
   ): Promise<DocHandle<Projection, Doc>> {
     this.ensureOpen();
     return openDocument(this, options, async (table, rowId, field) => {
-      this.ensureOpen();
-      const { runner } = await this.state;
-      this.ensureOpen();
+      const runner = await this.openRunner();
       if (runner.loro === undefined) {
         throw new Error("This embedded runtime does not expose structural Loro snapshots.");
       }
@@ -753,9 +753,7 @@ export class EmbeddedClient {
     query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     const reference = toReference(query, runner.localConfigured);
     const normalized = toArgs(args[0]);
     // A one-shot `query()` returns to its caller only — it never feeds the reactive cache. The
@@ -829,9 +827,7 @@ export class EmbeddedClient {
     args: Record<string, Value> | undefined,
     onAuthored?: (this: void, mutationId: string) => void,
   ): Promise<unknown> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     const reference = toReference(mutation, runner.localConfigured);
     const normalized = toArgs(args);
     let runnerTiming: RunMutationTiming | undefined;
@@ -912,9 +908,7 @@ export class EmbeddedClient {
     action: Action,
     ...args: OptionalRestArgs<Action>
   ): Promise<FunctionReturnType<Action>> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     const normalized = toArgs(args[0]);
     return (await this.recordOperation("action", getFunctionName(action), normalized, async () => {
       const route = await this.resolveRoute(runner, action, normalized, "action");
@@ -934,9 +928,7 @@ export class EmbeddedClient {
    * @internal
    */
   protected async handleUploadUrl(url: string, blob: Blob): Promise<{ storageId: string }> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     const observed = this.devtools.hasListeners();
     // Upload diagnostics are optional. In the normal application path, do not allocate an upload
     // history row or take timing samples merely to discard them.
@@ -1073,9 +1065,7 @@ export class EmbeddedClient {
   }
 
   private async runDevtoolsRequest(request: RunnerDevtoolsRequest): Promise<unknown> {
-    this.ensureOpen();
-    const { runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
     return runner.devtools(request);
   }
 
@@ -1087,9 +1077,8 @@ export class EmbeddedClient {
 
   /** @internal */
   protected async __pullRemoteOnce(): Promise<RemoteTick | undefined> {
-    this.ensureOpen();
-    const { remote, runner } = await this.state;
-    this.ensureOpen();
+    const runner = await this.openRunner();
+    const { remote } = await this.state;
     if (!remote?.pull) return undefined;
     const tick = await remote.pull(true);
     this.processRemoteTick(tick, runner);
@@ -1238,7 +1227,8 @@ export class EmbeddedClient {
               await startRemote();
             },
             (settlements) => this.publishMutationSettlements(settlements),
-          );
+            { terminal: isRemoteDeploymentMismatch },
+          ).stop;
         };
         const attemptRemoteStart = async (): Promise<void> => {
           if (this.closed) return;
@@ -1256,6 +1246,7 @@ export class EmbeddedClient {
             });
             await remote.close().catch(() => undefined);
             if (this.closed || remoteRetryTimer !== undefined) return;
+            if (isRemoteDeploymentMismatch(error)) return;
             remoteStartAttempt += 1;
             const delay = Math.min(
               REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
@@ -1353,10 +1344,7 @@ export class EmbeddedClient {
         return;
       }
       if (route.execution === "hosted") {
-        const hosted = this.hosted;
-        if (!hosted) throw new EmbeddedOfflineError();
-        const client = this.hostedClient ?? this.createHostedClient(hosted);
-        state.stop = client.onUpdate(
+        state.stop = this.requireHostedClient().onUpdate(
           reference,
           route.args as FunctionArgs<FunctionReference<"query">>,
           (value) => {
@@ -1683,6 +1671,14 @@ export class EmbeddedClient {
       : { status: "online", sync: "pending" };
   }
 
+  /** The opened runtime, re-checking for a `close()` that landed while the state settled. */
+  private async openRunner(): Promise<Runner> {
+    this.ensureOpen();
+    const { runner } = await this.state;
+    this.ensureOpen();
+    return runner;
+  }
+
   private ensureOpen(): void {
     this.ensureNotClosed();
     if (!this.opened) throw new EmbeddedNotOpenError();
@@ -1759,9 +1755,7 @@ export class EmbeddedClient {
     ref: FunctionReference<"query" | "mutation" | "action">,
     args: Record<string, unknown>,
   ): Promise<unknown> {
-    const hosted = this.hosted;
-    if (!hosted) throw new EmbeddedOfflineError();
-    const client = this.hostedClient ?? this.createHostedClient(hosted);
+    const client = this.requireHostedClient();
     try {
       const operation =
         kind === "query"
@@ -1769,7 +1763,7 @@ export class EmbeddedClient {
           : kind === "mutation"
             ? client.mutation(ref as never, args as never)
             : client.action(ref as never, args as never);
-      return await hostedOperation(operation, hosted.operationTimeoutMs);
+      return await hostedOperation(operation, this.hosted?.operationTimeoutMs);
     } catch (error) {
       if (kind === "query" || !(error instanceof HostedTransportError)) throw error;
       throw new EmbeddedHostedWriteIndeterminateError(
@@ -1779,8 +1773,15 @@ export class EmbeddedClient {
     }
   }
 
-  private createHostedClient(options: ConvexEmbeddedRemoteOptions): ConvexClient {
-    const client = new ConvexClient(options.url, { logger: false });
+  private requireHostedClient(): ConvexClient {
+    if (this.hostedClient) return this.hostedClient;
+    const hosted = this.hosted;
+    if (!hosted) throw new EmbeddedOfflineError();
+    // A `ConvexClient` in a page installs a `beforeunload` prompt it never removes, not even on
+    // `close()`, so one hosted-routed operation would make the host page ask about unsaved changes
+    // for the rest of its life. What it would guard is already lost on unload and already reported:
+    // a hosted write is passthrough, and its transport failure reaches the caller as indeterminate.
+    const client = new ConvexClient(hosted.url, { logger: false, unsavedChangesWarning: false });
     if (this.auth.fetchToken) client.setAuth(this.auth.fetchToken);
     this.hostedClient = client;
     return client;
@@ -1905,206 +1906,6 @@ class HostedTransportError extends Error {
     super(`Hosted transport failed: ${errorMessage(cause)}`, { cause });
     this.name = "ConvexEmbeddedHostedTransportError";
   }
-}
-
-export function startRemoteLoop(
-  remote: RemoteSurface,
-  runner: Runner,
-  ensureIdentity: () => Promise<void>,
-  emit: (event: DiagnosticEvent) => void,
-  rotateRetiredClient?: () => Promise<void>,
-  publishSettlements?: (settlements: readonly RemoteMutationSettlement[]) => void,
-): () => void {
-  if (!remote.pull) return () => undefined;
-  let stopped = false;
-  let running = false;
-  let wakePending = false;
-  let nextAllowedRunAt = 0;
-  const rotationBreaker = new RotationBreaker();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let microtaskPending = false;
-  let attempt = 0;
-  let consecutiveErrors = 0;
-  let pullDiagnostic: string | undefined;
-  const schedule = (delay: number) => {
-    if (stopped) return;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    if (delay <= 0) {
-      if (microtaskPending) return;
-      microtaskPending = true;
-      queueMicrotask(() => {
-        microtaskPending = false;
-        run();
-      });
-      return;
-    }
-    timer = setTimeout(run, delay);
-  };
-  const wake = () => {
-    if (stopped) return;
-    if (running) {
-      wakePending = true;
-      return;
-    }
-    schedule(Math.max(0, nextAllowedRunAt - getTimerTime()));
-  };
-  const scope = remote.scope;
-  const scopeWrite = scope?.write.bind(scope);
-  let scheduledScopeWrite:
-    | ((next: Parameters<NonNullable<typeof scopeWrite>>[0]) => Promise<void>)
-    | undefined;
-  if (scope && scopeWrite) {
-    scheduledScopeWrite = async (next) => {
-      await scopeWrite(next);
-      wake();
-    };
-    scope.write = scheduledScopeWrite;
-  }
-  const unsubscribeEvents = runner.subscribeEvents?.((event) => {
-    if (event.type === "data" && event.source === "local") wake();
-  });
-  const unsubscribeRemoteWake = runner.remote?.wake?.subscribe(wake);
-  const run = () => {
-    if (stopped || running || !remote.pull) return;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    running = true;
-    wakePending = false;
-    attempt += 1;
-    let nextDelay: number | undefined;
-    void ensureIdentity()
-      .then(() => remote.pull!(true))
-      .then((tick) => {
-        nextAllowedRunAt = 0;
-        consecutiveErrors = 0;
-        if (tick.pullSnapshots > 0) pullDiagnostic = undefined;
-        if (tick.pullDiagnostics > 0) {
-          pullDiagnostic = tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
-        }
-        if (!stopped) {
-          consumeRemoteTick(tick, runner, emit);
-        }
-        const publish = () => {
-          if (!stopped) publishSettlements?.(tick.settlements);
-        };
-        // The native actor owns websocket ingress after this bounded wake turn. JavaScript enters
-        // it again only for new local durable work or a changed authored-query scope.
-        const delay = wakePending ? 0 : undefined;
-        if (pullDiagnostic) {
-          emit({
-            at: getTimerTime(),
-            attempt,
-            error: pullDiagnostic,
-            ...(delay === undefined ? {} : { nextRunAt: getTimerTime() + delay }),
-            status: "error",
-            tick: toRemoteEventTick(tick),
-            type: "remote",
-          });
-          publish();
-          nextDelay = delay;
-          return;
-        }
-        if (tick.connected === false) {
-          emit({
-            at: getTimerTime(),
-            attempt,
-            status: "offline",
-            tick: toRemoteEventTick(tick),
-            type: "remote",
-          });
-          publish();
-          nextDelay = delay;
-          return;
-        }
-        if (tick.connected === true) {
-          emit({
-            at: getTimerTime(),
-            attempt,
-            status: remotePendingIsEmpty(tick.pending) ? "idle" : "connected",
-            tick: toRemoteEventTick(tick),
-            type: "remote",
-          });
-          publish();
-          nextDelay = delay;
-          return;
-        }
-        emit({
-          at: getTimerTime(),
-          attempt,
-          ...(delay === undefined ? {} : { nextRunAt: getTimerTime() + delay }),
-          status: remotePendingIsEmpty(tick.pending) ? "idle" : "tick",
-          tick: toRemoteEventTick(tick),
-          type: "remote",
-        });
-        publish();
-        nextDelay = delay;
-      })
-      .catch(async (error: unknown) => {
-        let failure = error;
-        if (rotateRetiredClient && errorMessage(error).startsWith(REMOTE_CLIENT_RETIRED_PREFIX)) {
-          const retired = errorMessage(new EmbeddedClientRetiredError());
-          if (rotationBreaker.record(getTimerTime())) {
-            stopped = true;
-            emit({ at: getTimerTime(), attempt, error: retired, status: "error", type: "remote" });
-            return;
-          }
-          emit({ at: getTimerTime(), attempt, error: retired, status: "error", type: "remote" });
-          try {
-            await rotateRetiredClient();
-            nextAllowedRunAt = 0;
-            consecutiveErrors = 0;
-            nextDelay = 0;
-            return;
-          } catch (rotationError) {
-            failure = rotationError;
-          }
-        }
-        consecutiveErrors += 1;
-        const delay = Math.min(
-          REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (consecutiveErrors - 1),
-          REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
-        );
-        nextAllowedRunAt = getTimerTime() + delay;
-        emit({
-          at: getTimerTime(),
-          attempt,
-          error: errorMessage(failure),
-          nextRunAt: getTimerTime() + delay,
-          status: "error",
-          type: "remote",
-        });
-        nextDelay = delay;
-      })
-      .finally(() => {
-        running = false;
-        if (wakePending) {
-          schedule(Math.max(0, nextAllowedRunAt - getTimerTime()));
-        } else if (nextDelay !== undefined) {
-          schedule(nextDelay);
-        }
-      });
-  };
-  emit({ at: getTimerTime(), attempt, status: "started", type: "remote" });
-  queueMicrotask(run);
-  return () => {
-    stopped = true;
-    if (timer !== undefined) clearTimeout(timer);
-    if (scope && scopeWrite && scope.write === scheduledScopeWrite) scope.write = scopeWrite;
-    unsubscribeEvents?.();
-    unsubscribeRemoteWake?.();
-    emit({ at: getTimerTime(), attempt, status: "closed", type: "remote" });
-  };
-}
-
-/** Project a native tick into the observability event shape. */
-function toRemoteEventTick(tick: RemoteTick): NonNullable<EmbeddedRemoteEvent["tick"]> {
-  const { settlements: _settlements, ...diagnostic } = tick;
-  return { ...diagnostic, retainedRevisions: diagnostic.retainedRevisions.length };
 }
 
 /** Report progress completed autonomously by the native remote actor. */

@@ -234,8 +234,14 @@ pub struct RemoteTick {
     pub pull_attempted: usize,
     pub push_accepted: usize,
     pub push_attempted: usize,
+    /// Server messages the transport delivered this tick. It counts transport frames only: rows a
+    /// page write applied are reported by `rows_applied`, `pull_changes_applied` and
+    /// `pull_snapshots`, never here.
     pub received: usize,
     pub reconnected: bool,
+    /// Durable replays the server applied and the local store settled this tick. It counts the
+    /// push lane's completed work only: a pull that sweeps projections out of a narrowed
+    /// membership set is reported by `rows_applied` and `pull_snapshots`, never here.
     pub pushed: usize,
     /// Replays the server rejected this tick; skipped so one poison record cannot wedge the pump.
     pub push_failed: usize,
@@ -255,10 +261,11 @@ pub struct RemoteTick {
     pub pull_changes_applied: usize,
     /// Complete membership snapshots committed this tick.
     pub pull_snapshots: usize,
-    /// Retained pull results this tick that failed to apply for a permanent (non-transient) reason —
-    /// an incompatible, corrupt, or unsatisfiable checkpoint manifest. Each is reported once and then
-    /// held without re-attempt until the live manifest changes, so one bad result cannot hot-loop the
-    /// one-shot pull lane (V5 "reports a diagnostic, and does not silently choose or delete either").
+    /// Subscriptions this tick that failed permanently (non-transiently) — a retained result whose
+    /// checkpoint manifest is incompatible, corrupt, or unsatisfiable, or a hosted cursor boundary
+    /// the deployment has evicted. Each is reported once and then held without re-attempt until the
+    /// input that produced it changes, so one bad subscription cannot hot-loop the one-shot pull lane
+    /// (V5 "reports a diagnostic, and does not silently choose or delete either").
     pub pull_diagnostics: usize,
     /// First permanent pull-application failure observed in this merged tick.
     pub pull_error: Option<String>,
@@ -275,7 +282,6 @@ pub struct RemoteTick {
 }
 
 impl RemoteTick {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_observable_progress(&self) -> bool {
         !self.changed_tables.is_empty()
             || self.connected.is_some()
@@ -430,6 +436,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["first", "second"]
         );
+    }
+
+    #[test]
+    fn the_latest_explicit_connectivity_transition_wins_a_merge() {
+        let mut tick = RemoteTick {
+            connected: Some(true),
+            ..RemoteTick::default()
+        };
+        tick.merge(RemoteTick {
+            connected: Some(false),
+            ..RemoteTick::default()
+        });
+        assert_eq!(tick.connected, Some(false));
+
+        // A default tick carries `None`, which is the absence of a transition rather than a
+        // transition to unknown: it must not erase the one already recorded.
+        tick.merge(RemoteTick::default());
+        assert_eq!(tick.connected, Some(false));
     }
 
     #[test]

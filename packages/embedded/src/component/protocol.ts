@@ -42,7 +42,7 @@ import {
   CURRENT_WIRE_CONTRACT_ID,
   isWireContractId,
 } from "../contract/wire";
-import { WIRE_BLOB_CHUNK_BYTES } from "../contract/generated";
+import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 import { checkpointRemove, readyCheckpointRead } from "./crdt/field";
 import { instantiateLoro } from "./crdt/loro";
 import { instantiateScalar } from "./crdt/scalar";
@@ -65,7 +65,7 @@ const MAX_PULL_CHECKPOINT_CHUNKS = 16;
 const MAX_CRDT_FIELDS_PER_ROW = 64;
 const SEED_PEER = "18446744073709551614";
 const MAX_MATERIALIZE_ROWS = 128;
-const MAX_MATERIALIZE_FIELDS = 128;
+const MAX_MATERIALIZE_FIELDS = 128; // Counted per row: N declared fields cap a table at 128/N rows.
 const CONVEX_TRANSACTION_BYTES = 16 * 1024 * 1024;
 // Keep one quarter for Convex document/query overhead and the materialized return value.
 const CRDT_SOURCE_BYTES = (CONVEX_TRANSACTION_BYTES * 3) / 4;
@@ -1232,7 +1232,7 @@ export const materialize = query({
     let requestedFields = 0;
     for (const request of requests.values()) requestedFields += request.fields.size;
     if (requestedFields > MAX_MATERIALIZE_FIELDS)
-      throw new Error("CRDT materialization exceeds its field bound.");
+      throw new Error("CRDT materialization exceeds its field bound; fields count per row.");
     let remainingEffects = MAX_MATERIALIZE_EFFECTS;
     let remainingBytes = MAX_MATERIALIZE_BYTES;
     const verifiers = verifierCache();
@@ -1709,7 +1709,7 @@ async function appendCursor(ctx: MutationCtx, field: CrdtField): Promise<string>
 
 const MAX_VERIFY_EFFECTS = MAX_MATERIALIZE_EFFECTS;
 const MAX_VERIFY_BYTES = MAX_MATERIALIZE_BYTES;
-const MAX_VERIFY_CHECKPOINT_CHUNKS = Math.floor(MAX_VERIFY_BYTES / WIRE_BLOB_CHUNK_BYTES);
+const MAX_VERIFY_CHECKPOINT_CHUNKS = WIRE_CHECKPOINT_MAX_BYTES / WIRE_BLOB_CHUNK_BYTES;
 
 async function effectVerify(
   ctx: MutationCtx,
@@ -1823,7 +1823,7 @@ function foldDue(base: VerifiedBase): boolean {
 /**
  * Fold the base `verifier` already holds into a checkpoint through `throughCursor`. The caller has
  * verified and committed the effect at that cursor, so the verifier is one import behind the log.
- * Returns the checkpoint bytes written, or `null` when the fold did not run.
+ * Returns the bytes written, or `null` when the fold did not run or outgrew the wire ceiling.
  */
 async function tailFold(
   ctx: MutationCtx,
@@ -1836,7 +1836,7 @@ async function tailFold(
 ): Promise<number | null> {
   if (!foldDue(base)) return null;
   verifier.import(effect.payload);
-  const snapshot = verifier.snapshot(budget.bytes);
+  const snapshot = verifier.snapshot(Math.min(budget.bytes, WIRE_CHECKPOINT_MAX_BYTES));
   if (!snapshot || snapshot.byteLength < 1) return null;
   const bytes = snapshot.byteLength;
   budget.bytes -= bytes;

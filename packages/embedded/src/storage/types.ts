@@ -900,6 +900,8 @@ export interface UploadSurface {
 export interface ScheduleSurface {
   write(job: ScheduledJob): Promise<void>;
   read(): Promise<ScheduledJob[]>;
+  /** The next instant a job is actionable, or `undefined` when none is. */
+  wake: { read(): Promise<number | undefined> };
   lease: { write(nowMs: number): Promise<ScheduledJob | undefined> };
   complete(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;
   fail(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;
@@ -949,6 +951,25 @@ export interface RemoteSurface {
     push(): Promise<RemoteDocPushWire>;
   };
   scope?: { write(scope: RemoteScope): Promise<void> };
+}
+
+/**
+ * Host end of the browser remote driver's ingress channel.
+ *
+ * Every method is synchronous and returns without waiting on the remote actor. The worker thread
+ * these run on is the thread the actor's store jobs run on, so ingress that waited on the actor
+ * would deadlock it: host to actor is a non-blocking offer, actor to host is a call the actor
+ * makes itself, never the reverse.
+ *
+ * @internal
+ */
+export interface RemoteTransportIngress {
+  /** Reports a socket close or protocol failure the actor must reconnect from. */
+  closed(reason: string): void;
+  /** Offers one socket frame, returning `false` when the channel is over its input limit. */
+  frame(message: string): boolean;
+  /** Delivers a wake the actor armed through {@link RemoteTransportHost.armWake}. */
+  wake(): void;
 }
 
 /** Identity and wire revision accepted by the selected Convex deployment. @internal */
@@ -1107,17 +1128,19 @@ export interface RemoteRuntimeIdentity {
 
 /** Internal raw transport host for the browser WASM remote driver. @internal */
 export interface RemoteTransportHost {
+  /**
+   * Asks the host to deliver a {@link RemoteTransportIngress.wake} once `delayMs` has elapsed.
+   * Advisory and fire-and-forget: the actor re-derives its own state when it wakes.
+   */
+  armWake(args: { delayMs: number }): void;
   close(): Promise<void>;
   connect(args: { url: string }): Promise<void>;
   monotonicMs(): number;
   nowMs(): number;
-  receive(args: {
-    timeoutMs: number;
-  }): Promise<
-    { kind: "closed"; reason?: string } | { kind: "message"; message: string } | { kind: "timeout" }
-  >;
   runStoreJob(): void;
   send(args: { message: string }): Promise<void>;
+  /** Bounds a foreground read: resolves once `timeoutMs` has elapsed, carrying no event. */
+  sleep(args: { timeoutMs: number }): Promise<void>;
   /**
    * Transfers a claimed pending upload's bytes to the upload URL minted by `embedded:upload`, then
    * returns the hosted storage id. The WASM remote driver invokes this during `drain_uploads` so

@@ -133,6 +133,7 @@ describe("Expo package surface", () => {
       "uploadDelete",
       "scheduleWrite",
       "scheduleRead",
+      "scheduleWakeRead",
       "scheduleLeaseWrite",
       "scheduleComplete",
       "scheduleFail",

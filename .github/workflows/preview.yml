@@ -276,6 +276,67 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # The browser gate lanes drive the built runtime in Chromium and WebKit. They are reported but not
+  # yet blocking: seven of their forty-two tests fail today, two from a hosted seed the product no
+  # longer accepts and five with no established cause. Until those are settled a blocking lane would
+  # stop every change, and a lane nobody may merge past is a lane somebody will delete. Reporting
+  # them is what the previous state could not do — no workflow ran either lane, and nothing
+  # installed WebKit, so the lane raised out of the provider and announced that it ran no tests.
+  browser:
+    name: Browser lanes
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: ./.github/actions/rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: browser
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 24.18.0
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
+
+      - name: Require a deployment
+        env:
+          DEMO_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: |
+          if [[ -z "$DEMO_URL" ]]; then
+            echo "The CONVEX_DEMO_URL secret is unset, so the browser gate lanes cannot run." >&2
+            exit 1
+          fi
+
+      - name: Build the runtime
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: |
+          vp run '@estifanos-sh/convex-embedded#build:ts'
+          vp run '@estifanos-sh/convex-embedded#wasm'
+
+      - name: Install Chromium and WebKit
+        run: vp exec playwright install --with-deps chromium webkit
+
+      - name: Run the browser and webkit lanes
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: vp run '@estifanos-sh/convex-embedded#test:browser'
+
   wasm:
     name: WASM
     runs-on: blacksmith-8vcpu-ubuntu-2404

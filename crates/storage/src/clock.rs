@@ -14,7 +14,7 @@ pub struct Clock {
 }
 
 impl Clock {
-    /// Create a clock seeded at `0` (matching the TS `createClock()` default).
+    /// Create a clock seeded at `0`.
     #[must_use]
     pub fn new() -> Self {
         Self { last: 0.0 }

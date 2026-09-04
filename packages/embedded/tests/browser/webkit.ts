@@ -20,6 +20,10 @@ interface ConnectionState {
 interface SmokeClient {
   close(): Promise<void>;
   connectionState(): ConnectionState;
+  mutation(
+    name: typeof createDocument,
+    args: { slug?: string; title?: string; updatedAt?: number },
+  ): Promise<{ _id: string }>;
   open(): Promise<void>;
   query(
     name: ReturnType<typeof makeFunctionReference>,
@@ -107,19 +111,29 @@ describe("webkit runtime smoke", () => {
     expect(queryError).toBeDefined();
   }, 40_000);
 
+  // The document has to pre-exist on the remote, and only an Embedded client can author the
+  // initial causal state of `documents.body`, so the seed is a replicated mutation from a separate
+  // client rather than a hosted insert, which the deployment refuses with `EMBEDDED_UNSUPPORTED`.
   test("initial pull delivers pre-existing documents from the remote", async () => {
     const url = __CONVEX_EMBEDDED_HOSTED_URL__?.trim();
     if (!url) throw new Error("Set VITE_CONVEX_URL before running the WebKit initial-pull gate.");
     const hosted = new ConvexHttpClient(url);
     const marker = `webkit-pull-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-    const created = await hosted.mutation(createDocument, {
+    const { ConvexEmbeddedClient } = await import("@estifanos-sh/convex-embedded/browser");
+    isolate("webkit-pull-author");
+    const author = new ConvexEmbeddedClient({ url }) as unknown as SmokeClient;
+    clients.add(author);
+    await author.open();
+    await author.mutation(createDocument, {
       slug: marker,
       title: marker,
       updatedAt: readTime(),
     });
+    const created = await replicated(hosted, marker);
+    await author.close();
+    clients.delete(author);
     try {
       isolate("webkit-pull");
-      const { ConvexEmbeddedClient } = await import("@estifanos-sh/convex-embedded/browser");
       const convex = new ConvexEmbeddedClient({ url }) as unknown as SmokeClient;
       clients.add(convex);
 
@@ -150,5 +164,18 @@ describe("webkit runtime smoke", () => {
     } finally {
       await hosted.mutation(removeDocument, { id: created._id });
     }
-  }, 45_000);
+  }, 90_000);
 });
+
+/** The seeded row's hosted identity, which only its author's push can mint. */
+async function replicated(hosted: ConvexHttpClient, marker: string): Promise<{ _id: string }> {
+  const deadline = getTimerTime() + 30_000;
+  while (getTimerTime() < deadline) {
+    const rows = (await hosted.query(listDocuments, { limit: 1, prefix: marker })) as Array<{
+      _id: string;
+    }>;
+    if (rows[0]) return rows[0];
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`The seeding Embedded client never replicated ${marker} to the deployment.`);
+}

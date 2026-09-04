@@ -1,6 +1,9 @@
 import { describe, expect, test } from "vitest";
 
-import type { DiagnosticEvent } from "../../src/runtime/events";
+import { observeWorkerRemoteTick, type WorkerState } from "../../src/browser/runtime";
+import { ReplicationLog } from "../../src/devtools/core/replication";
+import type { DiagnosticEvent, EmbeddedRemoteEvent } from "../../src/runtime/events";
+import type { RemoteTick } from "../../src/storage/types";
 
 describe("internal diagnostic events", () => {
   test("retain rich data only for private consumers", () => {
@@ -16,6 +19,102 @@ describe("internal diagnostic events", () => {
     expect(event).toMatchObject({
       changedTables: ["todos"],
       type: "data",
+    });
+  });
+});
+
+function remoteTick(overrides: Partial<RemoteTick>): RemoteTick {
+  return {
+    changedResults: [],
+    changedTables: [],
+    pullAttempted: 1,
+    pullChangesApplied: 0,
+    pullDiagnostics: 0,
+    pullSnapshots: 0,
+    pushAccepted: 0,
+    pushAttempted: 0,
+    pushConflicts: 0,
+    pushFailed: 0,
+    pushRebases: 0,
+    pushed: 0,
+    received: 0,
+    receiptsPushed: 0,
+    reconnected: false,
+    retainedRevisions: [],
+    rowsApplied: 0,
+    sent: 0,
+    settlements: [],
+    storeJobs: 0,
+    ...overrides,
+  };
+}
+
+describe("a browser remote status the network fence refuses", () => {
+  /**
+   * A status claim expires with the transport state it describes; the counters beside it record a
+   * turn that already ran and stay true. Discarding both together is how a burst that settled
+   * eight envelopes reads as one, so the refusal has to be narrowed to the claim.
+   */
+  test("still reports the counters that arrived with it", () => {
+    const events: DiagnosticEvent[] = [];
+    const state = {
+      emit: (event: DiagnosticEvent) => void events.push(event),
+      remoteConnected: true,
+      remoteEventGeneration: 0,
+      remoteEventSequence: 0,
+      remoteNetworkOnline: false,
+      runner: {
+        invalidate: () => undefined,
+        rerunResults: () => undefined,
+        subscribeEvents: () => () => undefined,
+      },
+      store: { remote: {} },
+    } as unknown as WorkerState;
+
+    observeWorkerRemoteTick(
+      state,
+      remoteTick({ pushAccepted: 8, receiptsPushed: 8, rowsApplied: 41 }),
+      0,
+    );
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        status: "offline",
+        tick: expect.objectContaining({ pushAccepted: 8, receiptsPushed: 8, rowsApplied: 41 }),
+        type: "remote",
+      }),
+    ]);
+  });
+
+  test("hands those counters to the devtools totals the replication tab sums", () => {
+    const log = new ReplicationLog();
+    const state = {
+      emit: (event: DiagnosticEvent) => {
+        if (event.type === "remote") log.record(event as EmbeddedRemoteEvent);
+      },
+      remoteConnected: true,
+      remoteEventGeneration: 0,
+      remoteEventSequence: 0,
+      remoteNetworkOnline: false,
+      runner: {
+        invalidate: () => undefined,
+        rerunResults: () => undefined,
+        subscribeEvents: () => () => undefined,
+      },
+      store: { remote: {} },
+    } as unknown as WorkerState;
+
+    observeWorkerRemoteTick(
+      state,
+      remoteTick({ pushAccepted: 8, receiptsPushed: 8, rowsApplied: 41 }),
+      0,
+    );
+
+    expect(log.read().totals).toMatchObject({
+      pushAccepted: 8,
+      receiptsPushed: 8,
+      rowsApplied: 41,
+      ticks: 1,
     });
   });
 });

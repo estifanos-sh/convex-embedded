@@ -314,7 +314,7 @@ describe("v5 server surface", () => {
     expect(componentQueries).toEqual(["materialize", "pull"]);
   });
 
-  test("does not reveal causal pages outside captured app-query membership", async () => {
+  test("reports a causal read outside captured app-query membership as stale", async () => {
     const embedded = defineEmbedded({ component, schema });
     const handler = (
       embedded.pull as unknown as {
@@ -360,7 +360,7 @@ describe("v5 server surface", () => {
           },
         },
       ),
-    ).rejects.toThrow("Embedded causal row is no longer authorized by the app query.");
+    ).resolves.toEqual({ kind: "stale" });
     expect(causalReads).toBe(0);
   });
 

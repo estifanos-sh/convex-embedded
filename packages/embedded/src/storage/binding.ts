@@ -1,4 +1,6 @@
-import { cloneTree, encode, freezeNormalizedTreeWithEstimate, reviveDoc } from "../runtime/codec";
+import { encode, reviveDoc } from "../runtime/codec";
+import { ReadCache, type ReadCacheStats } from "./cache";
+import { EMPTY_ENCODED_COL_KEYS, encodeColKeys } from "./keys";
 import { normalizeStorageError } from "../lib/error";
 import {
   assertNoPendingCommitTs,
@@ -13,6 +15,8 @@ import {
 } from "./migrations";
 import { remoteTickTables } from "../runtime/rev";
 import { isPendingCommitTsColumn } from "./types";
+
+export type { ReadCacheStats } from "./cache";
 import type {
   BlobSurface,
   Bound,
@@ -37,7 +41,6 @@ import type {
   FileSurface,
   IdMapping,
   IdSurface,
-  KeyPage,
   KeySurface,
   LedgerSurface,
   LocalSurface,
@@ -465,7 +468,6 @@ export interface StoreBinding {
     generation: bigint | number,
     cursorJson: string | undefined,
     pageSize: number,
-    upperJson?: string,
   ): Promise<string>;
   migrationRecordDispositionWrite(
     generation: bigint | number,
@@ -598,6 +600,7 @@ export interface StoreBinding {
   uploadDelete(localStorageId: string): Promise<void>;
   scheduleWrite(job: BindingScheduledJob): Promise<void>;
   scheduleRead(): Promise<BindingScheduledJob[]>;
+  scheduleWakeRead(): Promise<number | null | undefined>;
   scheduleLeaseWrite(nowMs: number): Promise<BindingScheduledJob | null | undefined>;
   scheduleComplete(
     jobId: string,
@@ -627,24 +630,6 @@ interface BindingRemoteDocPush {
   state: "blocked" | "settled" | "stale";
   tick: RemoteTick;
 }
-
-/** Internal read-cache diagnostics consumed by benchmarks. */
-export interface ReadCacheStats {
-  bytes: number;
-  countEntries: number;
-  docTableEpochs: Record<string, number>;
-  docEntries: number;
-  evictions: number;
-  globalEpoch: number;
-  hits: Record<ReadCacheKind, number>;
-  keyEntries: number;
-  misses: Record<ReadCacheKind, number>;
-  pageEntries: number;
-  queryTableEpochs: Record<string, number>;
-  unshareableReturns: number;
-}
-
-type ReadCacheKind = "count" | "doc" | "key" | "page";
 
 /**
  * Contract adapter that hides raw Rust binding values from the runtime.
@@ -681,6 +666,7 @@ export class StoreAdapter implements StorageBackend {
       } catch (error) {
         throw normalizeStorageError(error);
       }
+      this.adoptSchema(schema);
     },
     materialize: async (generation: bigint | number) => {
       if (!this.inner.migrationMaterializeStep) {
@@ -752,8 +738,10 @@ export class StoreAdapter implements StorageBackend {
         throw normalizeStorageError(error);
       }
     },
-    finalize: (schema: StoreSchema, generation: number) =>
-      finalizeStoreSetup(this.inner, schema, generation),
+    finalize: async (schema: StoreSchema, generation: number) => {
+      await finalizeStoreSetup(this.inner, schema, generation);
+      this.adoptSchema(schema);
+    },
   };
 
   private readonly inner: StoreBinding;
@@ -845,12 +833,12 @@ export class StoreAdapter implements StorageBackend {
 
   readonly doc: DocSurface = {
     read: async (table, id) => {
-      const key = this.readCache.docKey(table, id);
-      const cached = this.readCache.readDoc(key);
+      const slot = this.readCache.docSlot(table, id);
+      const cached = this.readCache.readDoc(slot);
       if (cached.found) return cached.value;
       const text = await this.inner.docRead(table, id);
       const doc = text ? parseDoc(text) : undefined;
-      return this.readCache.writeDoc(key, doc);
+      return this.readCache.writeDoc(slot, doc);
     },
     version: {
       read: async (table, id) => {
@@ -860,13 +848,13 @@ export class StoreAdapter implements StorageBackend {
     },
     page: {
       read: async (spec) => {
-        const key = this.readCache.pageKey(spec);
-        const cached = this.readCache.readPage(key);
+        const slot = this.readCache.pageSlot(spec);
+        const cached = this.readCache.readPage(slot);
         if (cached) return cached;
         const bindingSpec = this.toBindingReadSpec(spec);
         const page = await this.inner.docPageRead(bindingSpec);
         const docs = parseDocs(page.text);
-        return this.readCache.writePage(key, {
+        const read: DocPage = {
           docs,
           cursor: page.cursor ?? null,
           ...(page.versions === undefined ? {} : { versions: page.versions }),
@@ -875,18 +863,19 @@ export class StoreAdapter implements StorageBackend {
             : {
                 deviceFields: parseDeviceFields(page.localFieldsJson),
               }),
-        });
+        };
+        return this.readCache.writePage(slot, read, spec);
       },
     },
     count: {
       read: async (spec) => {
-        const key = this.readCache.countKey(spec);
-        const cached = this.readCache.readCount(key);
+        const slot = this.readCache.countSlot(spec);
+        const cached = this.readCache.readCount(slot);
         if (cached.found) return cached.value;
         const bindingSpec = this.toBindingCountSpec(spec);
         const n = await this.inner.docCountRead(bindingSpec);
         const count = n === null ? null : Number(n);
-        return this.readCache.writeCount(key, count);
+        return this.readCache.writeCount(slot, count);
       },
     },
     base: {
@@ -1025,13 +1014,13 @@ export class StoreAdapter implements StorageBackend {
   readonly key: KeySurface = {
     page: {
       read: async (spec) => {
-        const key = this.readCache.keyKey(spec);
-        const cached = this.readCache.readKey(key);
+        const slot = this.readCache.keySlot(spec);
+        const cached = this.readCache.readKey(slot);
         if (cached) return cached;
         const bindingSpec = this.toBindingReadSpec(spec);
         const page = await this.inner.keyPageRead(bindingSpec);
         const keys = JSON.parse(page.text) as { ids: string[]; cts: number[] };
-        return this.readCache.writeKey(key, {
+        return this.readCache.writeKey(slot, {
           ids: keys.ids,
           creationTimes: keys.cts,
           cursor: page.cursor ?? null,
@@ -1125,6 +1114,7 @@ export class StoreAdapter implements StorageBackend {
   readonly schedule: ScheduleSurface = {
     write: (job) => this.inner.scheduleWrite(toBindingScheduledJob(job)),
     read: async () => (await this.inner.scheduleRead()).map(fromBindingScheduledJob),
+    wake: { read: async () => (await this.inner.scheduleWakeRead()) ?? undefined },
     lease: {
       write: async (nowMs) => {
         const row = await this.inner.scheduleLeaseWrite(nowMs);
@@ -1147,7 +1137,16 @@ export class StoreAdapter implements StorageBackend {
 
   async setup(schema: StoreSchema): Promise<void> {
     await this.inner.setup(schema);
-    this.readCache.clear();
+    this.adoptSchema(schema);
+  }
+
+  /**
+   * Record the schema the store now indexes by, and drop everything read under the previous one.
+   * Page retention reads index definitions from here, so an entry outliving the schema its order
+   * key was built from would be compared under the wrong columns.
+   */
+  private adoptSchema(schema: StoreSchema): void {
+    this.readCache.adoptSchema(schema);
   }
 
   async commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult> {
@@ -1200,7 +1199,7 @@ export class StoreAdapter implements StorageBackend {
     const result = await this.inner.commit(bindingBatch, bindingOptions);
     const commit = fromBindingCommitResult(result);
     if (commit.commitTs !== undefined) resolveBatchCommitTs(batch, commit.commitTs);
-    this.applyCommitCaches(commit, batch);
+    this.readCache.applyCommit(commit.changedTables, batch);
     return commit;
   }
 
@@ -1288,7 +1287,7 @@ export class StoreAdapter implements StorageBackend {
         changes: [],
         commitSeq: safeCommitSeq(commitSeq),
       };
-      this.applyOneDocWriteCommitCaches(resultCommit, commit);
+      this.readCache.applyOneDocWrite(resultCommit.changedTables, commit);
       return resultCommit;
     }
     if (!this.inner.commitOneDocWrite) throw new Error("storage fast path is unavailable");
@@ -1310,7 +1309,7 @@ export class StoreAdapter implements StorageBackend {
       mutation.mutationIsFresh,
     );
     const resultCommit = fromBindingCommitResult(result);
-    this.applyOneDocWriteCommitCaches(resultCommit, commit);
+    this.readCache.applyOneDocWrite(resultCommit.changedTables, commit);
     return resultCommit;
   }
 
@@ -1379,46 +1378,6 @@ export class StoreAdapter implements StorageBackend {
     };
   }
 
-  private applyCommitCaches(commit: CommitResult, batch: WriteBatch): void {
-    if (this.readCache.hasQueryEntries()) {
-      if (isDataOnlyQueryCacheSafe(batch)) {
-        this.readCache.writePageDocs(batch.docWrites.map(docWriteToStoredDoc));
-      } else {
-        this.readCache.invalidateTableQueries(commit.changedTables);
-      }
-    }
-    const freshIds =
-      batch.freshIds && batch.freshIds.length > 0
-        ? new Set(batch.freshIds.map((row) => `${row.table}\0${row.id}`))
-        : undefined;
-    for (const deleteRow of batch.deletes) {
-      this.readCache.deleteDoc(this.readCache.docKey(deleteRow.table, deleteRow.id));
-    }
-    for (const docWrite of batch.docWrites) {
-      if (freshIds?.has(`${docWrite.table}\0${docWrite.id}`)) continue;
-      this.readCache.writeDoc(
-        this.readCache.docKey(docWrite.table, docWrite.id),
-        docWriteToStoredDoc(docWrite),
-      );
-    }
-  }
-
-  private applyOneDocWriteCommitCaches(commit: CommitResult, one: OneDocWriteCommit): void {
-    if (this.readCache.hasQueryEntries()) {
-      if (one.dataOnly === true) {
-        this.readCache.writePageDocs([docWriteToStoredDoc(one.docWrite)]);
-      } else {
-        this.readCache.invalidateTableQueries(commit.changedTables);
-      }
-    }
-    if (one.fresh !== true) {
-      this.readCache.writeDoc(
-        this.readCache.docKey(one.docWrite.table, one.docWrite.id),
-        docWriteToStoredDoc(one.docWrite),
-      );
-    }
-  }
-
   private async fromScheduleTransition(
     jobId: string,
     row: BindingScheduledJob | boolean | null | undefined,
@@ -1453,26 +1412,6 @@ export class StoreAdapter implements StorageBackend {
           },
     );
   }
-}
-
-function isDataOnlyQueryCacheSafe(batch: WriteBatch): boolean {
-  if ((batch.localFieldWrites?.length ?? 0) > 0) return false;
-  if ((batch.localFieldDeletes?.length ?? 0) > 0) return false;
-  if (batch.docWrites.length === 0 || batch.deletes.length > 0) return false;
-  if ((batch.crdtOps?.length ?? 0) > 0) return false;
-  if ((batch.freshIds?.length ?? 0) > 0) return false;
-  const dataOnlyIds = batch.dataOnlyIds ?? [];
-  if (dataOnlyIds.length !== batch.docWrites.length) return false;
-  const dataOnly = new Set(dataOnlyIds.map((row) => `${row.table}\0${row.id}`));
-  return batch.docWrites.every((docWrite) => dataOnly.has(`${docWrite.table}\0${docWrite.id}`));
-}
-
-function docWriteToStoredDoc(docWrite: WriteBatch["docWrites"][number]): StoredDoc {
-  return {
-    _creationTime: docWrite.creationTime,
-    _id: docWrite.id,
-    ...docWrite.data,
-  };
 }
 
 function fromBindingMutationRecord(record: BindingMutationRecord): MutationRecord {
@@ -1869,13 +1808,6 @@ function parseDoc(text: string): StoredDoc {
   assertNoPendingCommitTs(doc, "persisted storage document");
   return doc;
 }
-
-function cacheKey(value: unknown): string {
-  return JSON.stringify(value, (_key, child) =>
-    typeof child === "bigint" ? { $integer: child.toString() } : child,
-  );
-}
-
 function toBindingColValue(name: string, value: ColValue): BindingColValue {
   const tagged = toBindingValue(value, true) as BindingColValue;
   tagged.name = name;
@@ -1911,68 +1843,6 @@ function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
     delete write.pendingCommitTs;
   }
   delete batch.pendingCommitTs;
-}
-
-const EMPTY_ENCODED_COL_KEYS = new Uint8Array([0, 0, 0, 0]);
-const KEY_ENCODER = new TextEncoder();
-const SIGN_BIT = 1n << 63n;
-const U64_MASK = (1n << 64n) - 1n;
-const FLOAT_SCRATCH = new ArrayBuffer(8);
-const FLOAT_VIEW = new DataView(FLOAT_SCRATCH);
-
-function encodeColKeys(cols: ColValues): Uint8Array {
-  const entries = Array.isArray(cols) ? cols : Object.entries(cols);
-  const keys = entries.map(([, value]) => encodeColKey(value));
-  let total = 4;
-  for (const key of keys) total += 4 + key.length;
-  const out = new Uint8Array(total);
-  const view = new DataView(out.buffer);
-  let offset = 0;
-  view.setUint32(offset, keys.length, true);
-  offset += 4;
-  for (const key of keys) {
-    view.setUint32(offset, key.length, true);
-    offset += 4;
-    out.set(key, offset);
-    offset += key.length;
-  }
-  return out;
-}
-
-function encodeColKey(value: ColValue): Uint8Array {
-  if (isPendingCommitTsColumn(value)) {
-    throw new Error("commit timestamp columns require the generic storage commit path");
-  }
-  if (value === undefined) return new Uint8Array([0x00]);
-  if (value === null) return new Uint8Array([0x01]);
-  if (typeof value === "bigint") {
-    const out = new Uint8Array(9);
-    out[0] = 0x02;
-    writeU64BE(out, 1, BigInt.asUintN(64, value) ^ SIGN_BIT);
-    return out;
-  }
-  if (typeof value === "number") {
-    FLOAT_VIEW.setFloat64(0, value, false);
-    const bits = FLOAT_VIEW.getBigUint64(0, false);
-    const key = (bits & SIGN_BIT) !== 0n ? ~bits & U64_MASK : bits ^ SIGN_BIT;
-    const out = new Uint8Array(9);
-    out[0] = 0x03;
-    writeU64BE(out, 1, key);
-    return out;
-  }
-  if (typeof value === "boolean") return new Uint8Array([0x04, value ? 1 : 0]);
-  const text = KEY_ENCODER.encode(value);
-  const out = new Uint8Array(1 + text.length);
-  out[0] = 0x05;
-  out.set(text, 1);
-  return out;
-}
-
-function writeU64BE(out: Uint8Array, offset: number, value: bigint): void {
-  for (let index = 7; index >= 0; index -= 1) {
-    out[offset + index] = Number(value & 0xffn);
-    value >>= 8n;
-  }
 }
 
 /**
@@ -2011,230 +1881,4 @@ function parseCommitTs(value: string): bigint {
   } catch {
     throw new Error(`storage returned an invalid commit timestamp: ${value}`);
   }
-}
-
-const READ_CACHE_LIMIT_BYTES = 64 * 1024 * 1024;
-
-interface CachedValue<T> {
-  bytes: number;
-  shareable: boolean;
-  value: T;
-}
-
-interface CacheLookup<T> {
-  found: boolean;
-  value: T;
-}
-
-class ReadCache {
-  private bytes = 0;
-  private evictions = 0;
-  private globalEpoch = 0;
-  private readonly count = new Map<string, CachedValue<number | null>>();
-  private readonly doc = new Map<string, CachedValue<StoredDoc | undefined>>();
-  private readonly hits: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
-  private readonly key = new Map<string, CachedValue<KeyPage>>();
-  private readonly misses: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
-  private readonly page = new Map<string, CachedValue<DocPage>>();
-  private readonly docTableEpochs = new Map<string, number>();
-  private readonly queryTableEpochs = new Map<string, number>();
-  private unshareableReturns = 0;
-
-  docKey(table: string, id: string): string {
-    return `doc\0${this.globalEpoch}\0${this.docTableEpoch(table)}\0${table}\0${id}`;
-  }
-
-  pageKey(spec: ReadSpec): string {
-    return this.tableKey("page", spec.table, cacheKey(spec));
-  }
-
-  keyKey(spec: ReadSpec): string {
-    return this.tableKey("key", spec.table, cacheKey(spec));
-  }
-
-  countKey(spec: CountSpec): string {
-    return this.tableKey("count", spec.table, cacheKey(spec));
-  }
-
-  readDoc(key: string): CacheLookup<StoredDoc | undefined> {
-    return this.get(this.doc, key, "doc");
-  }
-
-  writeDoc(key: string, value: StoredDoc | undefined): StoredDoc | undefined {
-    return this.write(this.doc, key, value);
-  }
-
-  deleteDoc(key: string): void {
-    this.delete(this.doc, key);
-  }
-
-  readPage(key: string): DocPage | undefined {
-    const lookup = this.get(this.page, key, "page");
-    return lookup.found ? lookup.value : undefined;
-  }
-
-  writePage(key: string, value: DocPage): DocPage {
-    return this.write(this.page, key, value);
-  }
-
-  writePageDocs(rows: StoredDoc[]): void {
-    if (!rows.length || this.page.size === 0) return;
-    const byId = new Map(rows.map((row) => [row._id, row]));
-    const updates: [string, DocPage][] = [];
-    for (const [key, entry] of this.page) {
-      let changed = false;
-      const docs = entry.value.docs.map((doc) => {
-        const row = byId.get(doc._id);
-        if (!row) return doc;
-        changed = true;
-        return row;
-      });
-      if (changed) updates.push([key, { cursor: entry.value.cursor, docs }]);
-    }
-    for (const [key, page] of updates) this.write(this.page, key, page);
-  }
-
-  readKey(key: string): KeyPage | undefined {
-    const lookup = this.get(this.key, key, "key");
-    return lookup.found ? lookup.value : undefined;
-  }
-
-  writeKey(key: string, value: KeyPage): KeyPage {
-    return this.write(this.key, key, value);
-  }
-
-  readCount(key: string): CacheLookup<number | null> {
-    return this.get(this.count, key, "count");
-  }
-
-  writeCount(key: string, value: number | null): number | null {
-    return this.write(this.count, key, value);
-  }
-
-  hasQueryEntries(): boolean {
-    return this.count.size > 0 || this.key.size > 0 || this.page.size > 0;
-  }
-
-  invalidateTables(tables: Iterable<string>): void {
-    for (const table of new Set(tables)) {
-      this.docTableEpochs.set(table, this.docTableEpoch(table) + 1);
-      if (this.hasQueryEntries()) {
-        this.queryTableEpochs.set(table, this.queryTableEpoch(table) + 1);
-      }
-    }
-  }
-
-  invalidateTableQueries(tables: Iterable<string>): void {
-    if (!this.hasQueryEntries()) return;
-    for (const table of new Set(tables)) {
-      this.queryTableEpochs.set(table, this.queryTableEpoch(table) + 1);
-    }
-  }
-
-  clear(): void {
-    this.bytes = 0;
-    this.globalEpoch += 1;
-    this.count.clear();
-    this.doc.clear();
-    this.key.clear();
-    this.page.clear();
-    this.docTableEpochs.clear();
-    this.queryTableEpochs.clear();
-  }
-
-  stats(): ReadCacheStats {
-    return {
-      bytes: this.bytes,
-      countEntries: this.count.size,
-      docTableEpochs: Object.fromEntries(this.docTableEpochs),
-      docEntries: this.doc.size,
-      evictions: this.evictions,
-      globalEpoch: this.globalEpoch,
-      hits: { ...this.hits },
-      keyEntries: this.key.size,
-      misses: { ...this.misses },
-      pageEntries: this.page.size,
-      queryTableEpochs: Object.fromEntries(this.queryTableEpochs),
-      unshareableReturns: this.unshareableReturns,
-    };
-  }
-
-  private get<T>(
-    map: Map<string, CachedValue<T>>,
-    key: string,
-    kind: ReadCacheKind,
-  ): CacheLookup<T> {
-    const entry = map.get(key);
-    if (!entry) {
-      this.misses[kind] += 1;
-      return { found: false, value: undefined as T };
-    }
-    this.hits[kind] += 1;
-    map.delete(key);
-    map.set(key, entry);
-    if (entry.shareable) return { found: true, value: entry.value };
-    this.unshareableReturns += 1;
-    return { found: true, value: cloneTree(entry.value) };
-  }
-
-  private write<T>(map: Map<string, CachedValue<T>>, key: string, value: T): T {
-    this.delete(map, key);
-    const entry = freezeCached(value);
-    map.set(key, entry);
-    this.bytes += entry.bytes;
-    this.evict();
-    if (entry.shareable) return entry.value;
-    this.unshareableReturns += 1;
-    return cloneTree(entry.value);
-  }
-
-  private delete<T>(map: Map<string, CachedValue<T>>, key: string): void {
-    const existing = map.get(key);
-    if (!existing) return;
-    this.bytes -= existing.bytes;
-    map.delete(key);
-  }
-
-  private evict(): void {
-    while (this.bytes > READ_CACHE_LIMIT_BYTES) {
-      if (
-        this.evictOne(this.page) ||
-        this.evictOne(this.key) ||
-        this.evictOne(this.count) ||
-        this.evictOne(this.doc)
-      ) {
-        this.evictions += 1;
-      } else {
-        return;
-      }
-    }
-  }
-
-  private evictOne<T>(map: Map<string, CachedValue<T>>): boolean {
-    const first = map.keys().next();
-    if (first.done) return false;
-    this.delete(map, first.value);
-    return true;
-  }
-
-  private tableKey(kind: ReadCacheKind, table: string, key: string): string {
-    return `${kind}\0${this.globalEpoch}\0${this.queryTableEpoch(table)}\0${key}`;
-  }
-
-  private docTableEpoch(table: string): number {
-    return this.docTableEpochs.get(table) ?? 0;
-  }
-
-  private queryTableEpoch(table: string): number {
-    return this.queryTableEpochs.get(table) ?? 0;
-  }
-}
-
-function freezeCached<T>(value: T): CachedValue<T> {
-  const frozen = freezeNormalizedTreeWithEstimate(value);
-  return {
-    bytes: frozen.bytes,
-    shareable: frozen.shareable,
-    value,
-  };
 }

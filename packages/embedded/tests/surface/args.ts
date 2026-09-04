@@ -422,13 +422,13 @@ const skippedReasons = [
 ].sort();
 
 /**
- * Every reference this file cannot place, and why. Forty of eighty-four, in three groups.
+ * Every reference this file cannot place, and why. Thirty-nine of ninety, in three groups.
  *
  * @remarks
  * Seven are built from a generated `api` object rather than a string, so the call carries no target
- * to read. Twenty-two name a module this file cannot place: thirteen live on the hosted application
+ * to read. Twenty-one name a module this file cannot place: twelve live on the hosted application
  * deployment, a benchmark deployment, or the deployed remote fixture, none of which is a Convex
- * module directory a Vite project mounts — and two of those thirteen, `measure:materializeCost` and
+ * module directory a Vite project mounts — and two of those twelve, `measure:materializeCost` and
  * `measure:cursorRead`, name a module that exists nowhere in the tree at all; three are synthetic
  * names a server test uses to probe refusal paths; and six are handed to a stand-in runner that
  * never resolves them, which is the whole of `tests/unit` and is by design there. Eleven resolve to
@@ -441,7 +441,6 @@ const EXCLUDED = [
   "bench/harness/compaction.ts measure:materializeCost — no module namespace this file declares, mounts, or imports",
   "bench/harness/metal.ts rev:get — no module namespace this file declares, mounts, or imports",
   "bench/harness/paths.ts documents:read — no module namespace this file declares, mounts, or imports",
-  "bench/harness/paths.ts documents:write — no module namespace this file declares, mounts, or imports",
   "bench/harness/remote.ts documents:del — no module namespace this file declares, mounts, or imports",
   "bench/harness/remote.ts documents:write — no module namespace this file declares, mounts, or imports",
   "bench/runtime.bench.ts — the target is not a string literal",
@@ -457,6 +456,7 @@ const EXCLUDED = [
   "remote/production.ts auth:read — no module namespace this file declares, mounts, or imports",
   "remote/remote.ts mutation:settlement — no module namespace this file declares, mounts, or imports",
   "runtime/client.ts messages:send — the reference asserts no argument type",
+  "runtime/scope.ts messages:missing — no module namespace this file declares, mounts, or imports",
   "server/surface.ts documents:child — no module namespace this file declares, mounts, or imports",
   "server/surface.ts remote:forged — no module namespace this file declares, mounts, or imports",
   "testkit/remote.ts contract:read — no module namespace this file declares, mounts, or imports",

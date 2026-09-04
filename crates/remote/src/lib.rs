@@ -26,7 +26,10 @@ pub use chunk::{ChunkLimits, TransitionChunkDecoder};
 pub use client::RemoteClient;
 pub use config::RemoteFunction;
 pub use config::{ClientId, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming};
-pub use driver::{RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription};
+pub use driver::{
+    remote_command_channel, RemoteCommands, RemoteCursor, RemoteDriver, RemoteHandle, RemoteScope,
+    RemoteSubscription,
+};
 pub use error::RemoteError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::SystemRemoteClock;
@@ -35,7 +38,8 @@ pub use tick::{
     RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
 };
 pub use transport::{
-    ConnectRequest, RemoteTransport, SendRemoteTransport, ServerMessage, TransportEvent,
+    host_ingress, ConnectRequest, HostIngress, HostIngressReceiver, HostSignal, RemoteTransport,
+    SendRemoteTransport, ServerMessage, TransportEvent,
 };
 
 pub type ConvexArgs = BTreeMap<String, convex::Value>;

@@ -84,6 +84,32 @@ pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 /// Private monotonic browser-coordinator leadership fence. It is part of the first public store
 /// contract and remains durable even when a runtime revision does not allocate new terms.
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
+/// Prefix of the per-identity creation-time high-water mark, maintained on commit rather than
+/// recomputed, because the `MAX(creation_time_ms)` it replaces has no leading index and degrades
+/// into an `identity_key`-partition walk on every open. Suffixed with the identity key so the
+/// clock domain stays per-identity exactly as the scan it replaces was.
+///
+/// Deliberately absent from [`kernel_layout_manifest`]: the manifest is frozen, so listing a key
+/// changes `kernel_layout_hash` and rejects every store written before this build. Lazily created
+/// keys (`candidate_retire_state`, `payload_cleanup_*`) are unlisted for the same reason.
+pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
+/// Prefix of the per-identity commit-sequence high-water mark, maintained on commit rather than
+/// recomputed. [`max_commit_seq`] unions four aggregates, and the `embedded_mutations` term is the
+/// expensive one: that table's primary key is `(identity_key, mutation_id)`, so `commit_seq` is a
+/// payload column with no index leading on it and the aggregate must visit every mutation in the
+/// partition. Suffixed with the identity key so the sequence domain stays per-identity exactly as
+/// the scan it replaces was, and to match the per-identity `COMMIT_SEQ_CACHE` it makes durable.
+///
+/// Raise-only. A commit sequence feeds ordering, so an understated mark is a correctness fault —
+/// it would let a later commit claim a sequence an earlier one already holds — while an overstated
+/// one only skips a number. Every transition that cannot understate therefore raises, and the one
+/// transition that legitimately lowers it (`clear`, which deletes the rows in the same
+/// transaction) deletes the key rather than writing a smaller value.
+///
+/// Deliberately absent from [`kernel_layout_manifest`], for the same reason
+/// [`CREATION_TIME_FLOOR_PREFIX`] is: the manifest is frozen and hashed into `kernel_layout_hash`,
+/// so listing a key rejects every store written before this build.
+pub(crate) const COMMIT_SEQ_HIGH_PREFIX: &str = "commit_seq_high:";
 
 pub(crate) const CREATE_BOOTSTRAP: &str = "\
 CREATE TABLE IF NOT EXISTS __embedded_bootstrap (\
@@ -144,15 +170,6 @@ FROM __embedded_origin \
 WHERE generation = ? AND \
 (identity_key > ? OR (identity_key = ? AND kind > ?) OR \
 (identity_key = ? AND kind = ? AND record_key > ?)) \
-ORDER BY identity_key, kind, record_key LIMIT ?";
-pub(crate) const READ_ORIGIN_BOUNDED: &str = "\
-SELECT identity_key, kind, record_key, codec, flags, payload, payload_hash \
-FROM __embedded_origin \
-WHERE generation = ? AND \
-(identity_key > ? OR (identity_key = ? AND kind > ?) OR \
-(identity_key = ? AND kind = ? AND record_key > ?)) AND \
-(identity_key < ? OR (identity_key = ? AND kind < ?) OR \
-(identity_key = ? AND kind = ? AND record_key <= ?)) \
 ORDER BY identity_key, kind, record_key LIMIT ?";
 pub(crate) const READ_ORIGIN_ONE: &str = "\
 SELECT identity_key, kind, record_key, codec, flags, payload, payload_hash \
@@ -2212,7 +2229,46 @@ static READ_SCHEDULE: LazyLock<String> = LazyLock::new(|| {
     query
         .from(alias(SCHEDULES))
         .cond_where(all([eq(IDENTITY_KEY), eq(JOB_ID)]));
-    query.build(SqliteQueryBuilder).0
+    pin_pk_autoindex(&query.build(SqliteQueryBuilder).0, SCHEDULES)
+});
+
+/// Seeks the state partition the scheduler pump actually asks about, so its wake-time query costs
+/// what the actionable set costs rather than what the table has ever held. Terminal rows accumulate
+/// for the life of the store — nothing removes them, by design (see `schedule_wake_read`) — and
+/// without this index every `state` predicate degrades into an `identity_key`-partition walk.
+///
+/// Deliberately absent from [`generation_layout_manifest`], for the same reason
+/// [`CREATION_TIME_FLOOR_PREFIX`] is absent from [`kernel_layout_manifest`]: that manifest is hashed
+/// into `generation_layout_hash`, so listing this index would demand an epoch advance and reject
+/// every store written before this build. It is created idempotently on open and after each
+/// generation's manifest instead. Correctness never depends on it — every statement it accelerates
+/// returns the same rows without it — so a store that somehow misses it degrades in speed alone.
+static CREATE_SCHEDULES_STATE_INDEX: LazyLock<String> = LazyLock::new(|| {
+    Index::create()
+        .if_not_exists()
+        .name("ix__embedded_schedules__by_state_due")
+        .table(alias(SCHEDULES))
+        .col(alias(IDENTITY_KEY))
+        .col(alias(STATE))
+        .col(alias(DUE_TIME))
+        .col(alias(LEASE_UNTIL))
+        .to_string(SqliteQueryBuilder)
+});
+
+/// Earliest `due_time_ms` among this identity's rows in one state. The pump asks this instead of
+/// reading every row, so `CREATE_SCHEDULES_STATE_INDEX` can answer it from the state partition.
+static SCHEDULE_NEXT_STATE_DUE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT MIN(\"{DUE_TIME}\") FROM \"{SCHEDULES}\" WHERE \"{IDENTITY_KEY}\" = ? AND \"{STATE}\" = ?"
+    )
+});
+
+/// Earliest `lease_until_ms` among this identity's rows in one state, the companion to
+/// [`SCHEDULE_NEXT_STATE_DUE`] for leases that must be reclaimed once they expire.
+static SCHEDULE_NEXT_STATE_LEASE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT MIN(\"{LEASE_UNTIL}\") FROM \"{SCHEDULES}\" WHERE \"{IDENTITY_KEY}\" = ? AND \"{STATE}\" = ?"
+    )
 });
 static WRITE_SCHEDULE_STATE: LazyLock<String> = LazyLock::new(|| {
     let mut query = Query::update();
@@ -2898,6 +2954,18 @@ pub(crate) fn write_schedule_lease() -> &'static str {
     &SCHEDULE_LEASE_WRITE
 }
 
+pub(crate) fn create_schedules_state_index() -> &'static str {
+    &CREATE_SCHEDULES_STATE_INDEX
+}
+
+pub(crate) fn schedule_next_state_due() -> &'static str {
+    &SCHEDULE_NEXT_STATE_DUE
+}
+
+pub(crate) fn schedule_next_state_lease() -> &'static str {
+    &SCHEDULE_NEXT_STATE_LEASE
+}
+
 pub(crate) fn clear_schedules() -> &'static str {
     &CLEAR_SCHEDULES
 }
@@ -3191,7 +3259,7 @@ pub(crate) fn read_page_params(
     Ok(params)
 }
 
-/// The bound params for a count. Mirrors `countParams`.
+/// The bound params for a count.
 pub(crate) fn read_count_params(
     spec: &CountSpec,
     table: &TableDef,
@@ -3276,7 +3344,7 @@ fn push_value_hex(out: &mut String, value: &ColValue) {
     out.push('.');
 }
 
-/// Shape-keyed cache key for a count plan. Mirrors `countKey`.
+/// Shape-keyed cache key for a count plan.
 #[must_use]
 pub(crate) fn read_count_key(spec: &CountSpec) -> String {
     format!(
@@ -3771,7 +3839,7 @@ fn pin_index(sql: &str, from_table: &str, index: &str) -> String {
 
 /// Pin the composite-PK auto-index for a point read/delete keyed on a PK prefix of `table`.
 ///
-/// turso 0.6 otherwise mis-costs that auto-index against a FULL (non-partial) secondary index that
+/// turso 0.7 otherwise mis-costs that auto-index against a FULL (non-partial) secondary index that
 /// shares the PK's leading columns and seeks only the shared prefix, residual-filtering the remaining
 /// PK columns across the whole `identity_key` partition.
 ///

@@ -16,8 +16,6 @@ pub enum RemoteError {
     InvalidConfig(String),
     #[error("remote task failed: {0}")]
     Join(String),
-    #[error("no Tokio runtime is active")]
-    NoRuntime,
     #[error("remote client is not started")]
     NotStarted,
     #[error("remote checkpoint manifest became stale")]

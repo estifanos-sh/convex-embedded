@@ -11,7 +11,7 @@
 //! only the in-memory clock, never the database.
 
 #[cfg(target_arch = "wasm32")]
-use std::{future::Future, pin::Pin, time::Instant};
+use std::time::Instant;
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -21,8 +21,6 @@ use std::{
 };
 
 use convex::AuthenticationToken;
-#[cfg(target_arch = "wasm32")]
-use futures_channel::oneshot;
 #[cfg(target_arch = "wasm32")]
 use futures_util::future::{BoxFuture, FutureExt};
 #[cfg(target_arch = "wasm32")]
@@ -36,13 +34,13 @@ use napi_derive::napi;
 #[cfg(not(target_arch = "wasm32"))]
 use remote::RemoteClient;
 #[cfg(target_arch = "wasm32")]
-use remote::RemoteDriver;
+use remote::{remote_command_channel, RemoteCommands, RemoteDriver, RemoteHandle};
 use remote::RemoteStore;
 #[cfg(target_arch = "wasm32")]
 use remote::{
     transport::{ConnectRequest, TransportEvent},
     upload::{RemoteUploadFuture, RemoteUploadReceipt, RemoteUploadRequest, RemoteUploader},
-    RemoteClock, RemoteResult, RemoteTransport, TransitionChunkDecoder,
+    host_ingress, HostIngress, HostIngressReceiver, RemoteClock, RemoteResult, RemoteTransport,
 };
 use remote::{
     DeploymentUrl, RemoteAuth, RemoteConfig, RemoteCursor, RemoteError, RemoteScope,
@@ -563,15 +561,13 @@ pub struct JsRemoteSend {
 }
 
 #[napi(object)]
-pub struct JsRemoteReceive {
+pub struct JsRemoteSleep {
     pub timeout_ms: u32,
 }
 
 #[napi(object)]
-pub struct JsRemoteTransportEvent {
-    pub kind: String,
-    pub message: Option<String>,
-    pub reason: Option<String>,
+pub struct JsRemoteArmWake {
+    pub delay_ms: u32,
 }
 
 #[napi(object)]
@@ -686,8 +682,16 @@ struct Inner {
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone)]
 struct WasmRemoteHandle {
+    ingress: Arc<HostIngress>,
     state: Arc<Mutex<WasmRemoteState>>,
 }
+
+/// Frames the browser transport queues for the actor before it refuses more, and the bytes those
+/// frames may hold. Mirrors the limits the worker host used to enforce for itself.
+#[cfg(target_arch = "wasm32")]
+const REMOTE_INGRESS_FRAMES: usize = 128;
+#[cfg(target_arch = "wasm32")]
+const REMOTE_INGRESS_BYTES: usize = 32 * 1024 * 1024;
 
 #[cfg(target_arch = "wasm32")]
 type WasmRemoteDriver =
@@ -695,60 +699,12 @@ type WasmRemoteDriver =
 
 #[cfg(target_arch = "wasm32")]
 struct WasmRemoteState {
-    closing: bool,
+    /// The command stream the resident actor has not claimed yet. `remote_run` takes it once.
+    commands: Option<RemoteCommands>,
+    /// The driver until `remote_run` claims it; `None` once the actor owns it.
     driver: Option<WasmRemoteDriver>,
-    pending_scope: Option<RemoteScope>,
-    running: bool,
-    waiters: Vec<WasmRemoteWaiter>,
-}
-
-#[cfg(target_arch = "wasm32")]
-struct WasmRemoteDriverLoan {
-    driver: Option<WasmRemoteDriver>,
-    state: Arc<Mutex<WasmRemoteState>>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl WasmRemoteDriverLoan {
-    fn new(driver: WasmRemoteDriver, state: Arc<Mutex<WasmRemoteState>>) -> Self {
-        Self {
-            driver: Some(driver),
-            state,
-        }
-    }
-
-    fn driver_mut(&mut self) -> &mut WasmRemoteDriver {
-        self.driver
-            .as_mut()
-            .expect("Wasm remote driver loan is live until drop")
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Drop for WasmRemoteDriverLoan {
-    fn drop(&mut self) {
-        let Some(driver) = self.driver.take() else {
-            return;
-        };
-        let mut state = lock(&self.state);
-        state.driver = Some(driver);
-        state.running = false;
-        wake_next_wasm_remote_waiter(&mut state);
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-struct WasmRemoteWaiter {
-    kind: WasmRemoteWaiterKind,
-    sender: oneshot::Sender<()>,
-}
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WasmRemoteWaiterKind {
-    Background,
-    Close,
-    Foreground,
+    handle: Option<RemoteHandle>,
+    notify: Option<ThreadsafeFunction<JsRemoteTick, ErrorStrategy::Fatal>>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -913,23 +869,13 @@ impl Store {
         generation: i64,
         cursor_json: Option<String>,
         page_size: u32,
-        upper_json: Option<String>,
     ) -> napi::Result<String> {
         let cursor = cursor_json
             .as_deref()
             .map(origin_cursor_from_json)
             .transpose()?;
-        let upper = upper_json
-            .as_deref()
-            .map(origin_cursor_from_json)
-            .transpose()?;
         self.run(move |store| {
-            let page = store.origin_page_read_bounded(
-                generation,
-                cursor.as_ref(),
-                upper.as_ref(),
-                page_size as usize,
-            )?;
+            let page = store.origin_page_read(generation, cursor.as_ref(), page_size as usize)?;
             origin_page_json(&page)
         })
         .await
@@ -1625,6 +1571,11 @@ impl Store {
     }
 
     #[napi]
+    pub async fn schedule_wake_read(&self) -> napi::Result<Option<i64>> {
+        self.run(storage::EmbeddedStore::schedule_wake_read).await
+    }
+
+    #[napi]
     pub async fn schedule_lease_write(&self, now_ms: i64) -> napi::Result<Option<JsScheduledJob>> {
         self.run(move |store| {
             store
@@ -1898,23 +1849,13 @@ impl Store {
         generation: i64,
         cursor_json: Option<String>,
         page_size: u32,
-        upper_json: Option<String>,
     ) -> napi::Result<String> {
         let cursor = cursor_json
             .as_deref()
             .map(origin_cursor_from_json)
             .transpose()?;
-        let upper = upper_json
-            .as_deref()
-            .map(origin_cursor_from_json)
-            .transpose()?;
         self.run(|store| {
-            let page = store.origin_page_read_bounded(
-                generation,
-                cursor.as_ref(),
-                upper.as_ref(),
-                page_size as usize,
-            )?;
+            let page = store.origin_page_read(generation, cursor.as_ref(), page_size as usize)?;
             origin_page_json(&page)
         })
     }
@@ -2437,6 +2378,11 @@ impl Store {
     }
 
     #[napi]
+    pub fn schedule_wake_read(&self) -> napi::Result<Option<i64>> {
+        self.run(storage::EmbeddedStore::schedule_wake_read)
+    }
+
+    #[napi]
     pub fn schedule_lease_write(&self, now_ms: i64) -> napi::Result<Option<JsScheduledJob>> {
         self.run(|store| {
             store
@@ -2494,12 +2440,31 @@ impl Store {
         let transport = options.transport.take().ok_or_else(|| {
             napi::Error::from_reason("browser remote requires an internal transport")
         })?;
+        let notify = options
+            .notify
+            .take()
+            .map(|notify| {
+                notify.create_threadsafe_function::<
+                    JsRemoteTick,
+                    JsRemoteTick,
+                    _,
+                    ErrorStrategy::Fatal,
+                >(0, |ctx| Ok(vec![ctx.value]))
+            })
+            .transpose()?;
+        let arm_wake: JsFunction = transport.get_named_property("armWake")?;
         let close: JsFunction = transport.get_named_property("close")?;
         let connect: JsFunction = transport.get_named_property("connect")?;
-        let receive: JsFunction = transport.get_named_property("receive")?;
         let run_store_job: JsFunction = transport.get_named_property("runStoreJob")?;
         let send: JsFunction = transport.get_named_property("send")?;
+        let sleep: JsFunction = transport.get_named_property("sleep")?;
         let upload: JsFunction = transport.get_named_property("upload")?;
+        let arm_wake = arm_wake.create_threadsafe_function::<
+            JsRemoteArmWake,
+            JsRemoteArmWake,
+            _,
+            ErrorStrategy::Fatal,
+        >(0, |ctx| Ok(vec![ctx.value]))?;
         let close = close
             .create_threadsafe_function::<(), (), _, ErrorStrategy::Fatal>(0, |_| {
                 Ok(Vec::<()>::new())
@@ -2510,9 +2475,9 @@ impl Store {
             _,
             ErrorStrategy::Fatal,
         >(0, |ctx| Ok(vec![ctx.value]))?;
-        let receive = receive.create_threadsafe_function::<
-            JsRemoteReceive,
-            JsRemoteReceive,
+        let sleep = sleep.create_threadsafe_function::<
+            JsRemoteSleep,
+            JsRemoteSleep,
             _,
             ErrorStrategy::Fatal,
         >(0, |ctx| Ok(vec![ctx.value]))?;
@@ -2541,7 +2506,8 @@ impl Store {
                     Ok(Vec::<()>::new())
                 },
             )?;
-        let socket = NapiBrowserTransport::new(close, connect, receive, send);
+        let (ingress, signals) = host_ingress(REMOTE_INGRESS_FRAMES, REMOTE_INGRESS_BYTES);
+        let socket = NapiBrowserTransport::new(arm_wake, close, connect, send, signals, sleep);
         let clock = NapiRemoteClock::new();
         let uploader = NapiBrowserUploader::new(upload);
         let driver = RemoteDriver::open_with_store_and_uploader(
@@ -2551,8 +2517,40 @@ impl Store {
             clock,
             uploader,
         );
-        inner.remote = Some(start_wasm_remote_actor(driver));
+        inner.remote = Some(start_wasm_remote_actor(driver, ingress, notify));
         Ok(())
+    }
+
+    /// Run the browser remote driver as a resident actor for the store's lifetime.
+    ///
+    /// napi's wasm codegen already puts every `async fn` on its own thread with a `block_on`; this
+    /// one simply never returns until the actor is closed, so the driver stays alive across calls
+    /// instead of being rebuilt for each one.
+    #[napi]
+    pub async fn remote_run(&self) -> napi::Result<()> {
+        let remote = self.wasm_remote()?;
+        let (driver, commands, notify) = {
+            let mut state = lock(&remote.state);
+            let Some(commands) = state.commands.take() else {
+                return Err(napi::Error::from_reason(
+                    "browser remote actor is not resident",
+                ));
+            };
+            let Some(driver) = state.driver.take() else {
+                return Err(napi::Error::from_reason(
+                    "browser remote actor is already running",
+                ));
+            };
+            (driver, commands, state.notify.take())
+        };
+        driver
+            .run(commands, move |tick| {
+                if let Some(notify) = notify.as_ref() {
+                    notify.call(js_remote_tick(tick), ThreadsafeFunctionCallMode::NonBlocking);
+                }
+            })
+            .await
+            .map_err(map_remote_err)
     }
 
     #[napi]
@@ -2575,51 +2573,32 @@ impl Store {
 
     #[napi]
     pub async fn remote_pull(&self, local_progress: bool) -> napi::Result<JsRemoteTick> {
-        let remote = self.wasm_remote()?;
-        let interrupt = remote.clone();
-        run_wasm_remote(&remote, move |driver| {
-            Box::pin(async move {
-                driver
-                    .pull_ready_interruptible(local_progress, move || {
-                        wasm_remote_has_foreground_waiter(&interrupt)
-                    })
-                    .await
-            })
-        })
-        .await
-        .map(|(tick, _, _)| js_remote_tick(tick))
-        .map_err(map_remote_err)
+        self.wasm_handle()?
+            .pull_ready(local_progress)
+            .await
+            .map(js_remote_tick)
+            .map_err(map_remote_err)
     }
 
     #[napi]
     pub fn remote_identity(&self, env: Env) -> napi::Result<JsObject> {
-        let remote = self.wasm_remote()?;
+        let handle = self.wasm_handle()?;
         env.execute_tokio_future(
-            async move {
-                run_wasm_remote_foreground(&remote, move |driver| {
-                    Box::pin(async move { driver.identity().await })
-                })
-                .await
-                .map(|(identity, _, _)| identity)
-                .map_err(map_remote_err)
-            },
+            async move { handle.identity().await.map_err(map_remote_err) },
             |_, value| Ok(value),
         )
     }
 
     #[napi]
     pub fn remote_doc_push(&self, env: Env) -> napi::Result<JsObject> {
-        let remote = self.wasm_remote()?;
+        let handle = self.wasm_handle()?;
         env.execute_tokio_future(
             async move {
-                run_wasm_remote_foreground(&remote, move |driver| {
-                    Box::pin(async move { driver.doc_push().await })
-                })
-                .await
-                .map(|(pushed, actor_queue_ms, actor_queue_depth)| {
-                    js_remote_doc_push(pushed, actor_queue_ms, actor_queue_depth)
-                })
-                .map_err(map_remote_err)
+                handle
+                    .doc_push()
+                    .await
+                    .map(|pushed| js_remote_doc_push(pushed, 0, 0))
+                    .map_err(map_remote_err)
             },
             |_, value| Ok(value),
         )
@@ -2628,9 +2607,35 @@ impl Store {
     #[napi]
     pub fn remote_scope_write(&self, scope_json: String) -> napi::Result<()> {
         let scope = parse_remote_scope(&scope_json)?;
-        let remote = self.wasm_remote()?;
-        lock(&remote.state).pending_scope = Some(scope);
-        Ok(())
+        self.wasm_handle()?
+            .queue_scope_write(scope)
+            .map_err(map_remote_err)
+    }
+
+    /// Offers one socket frame to the remote actor, reporting whether the channel took it.
+    ///
+    /// The host calls this from the worker thread the actor's store jobs run on, so it may never
+    /// wait on the actor: ingress into the channel is non-blocking in this direction, and only the
+    /// actor ever calls back the other way. `false` is the host's cue to fail its own input.
+    #[napi]
+    #[must_use]
+    pub fn remote_transport_frame(&self, message: String) -> bool {
+        self.wasm_ingress()
+            .is_none_or(|ingress| ingress.frame(message))
+    }
+
+    #[napi]
+    pub fn remote_transport_closed(&self, reason: String) {
+        if let Some(ingress) = self.wasm_ingress() {
+            ingress.closed(reason);
+        }
+    }
+
+    #[napi]
+    pub fn remote_transport_wake(&self) {
+        if let Some(ingress) = self.wasm_ingress() {
+            ingress.wake();
+        }
     }
 
     #[napi]
@@ -2680,6 +2685,23 @@ impl Store {
             .as_ref()
             .and_then(|inner| inner.remote.as_ref().map(WasmRemoteHandle::clone))
             .ok_or_else(|| napi::Error::from_reason("remote client is not started"))
+    }
+
+    /// The command end of the resident actor, or the error a not-started remote reports.
+    #[cfg(target_arch = "wasm32")]
+    fn wasm_handle(&self) -> napi::Result<RemoteHandle> {
+        lock(&self.wasm_remote()?.state)
+            .handle
+            .clone()
+            .ok_or_else(|| napi::Error::from_reason("browser remote actor is closed"))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn wasm_ingress(&self) -> Option<Arc<HostIngress>> {
+        lock(&self.inner)
+            .as_ref()
+            .and_then(|inner| inner.remote.as_ref())
+            .map(|remote| Arc::clone(&remote.ingress))
     }
 
     /// Run database work off the JS thread: post a job to the storage thread and await it.
@@ -3194,28 +3216,45 @@ impl RemoteStore for WasmRemoteStore {
 
 #[cfg(target_arch = "wasm32")]
 struct NapiBrowserTransport {
+    arm_wake: ThreadsafeFunction<JsRemoteArmWake, ErrorStrategy::Fatal>,
     close: ThreadsafeFunction<(), ErrorStrategy::Fatal>,
     connect: ThreadsafeFunction<JsRemoteConnect, ErrorStrategy::Fatal>,
-    decoder: TransitionChunkDecoder,
-    receive: ThreadsafeFunction<JsRemoteReceive, ErrorStrategy::Fatal>,
     send: ThreadsafeFunction<JsRemoteSend, ErrorStrategy::Fatal>,
+    signals: HostIngressReceiver,
+    sleep: ThreadsafeFunction<JsRemoteSleep, ErrorStrategy::Fatal>,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl NapiBrowserTransport {
     fn new(
+        arm_wake: ThreadsafeFunction<JsRemoteArmWake, ErrorStrategy::Fatal>,
         close: ThreadsafeFunction<(), ErrorStrategy::Fatal>,
         connect: ThreadsafeFunction<JsRemoteConnect, ErrorStrategy::Fatal>,
-        receive: ThreadsafeFunction<JsRemoteReceive, ErrorStrategy::Fatal>,
         send: ThreadsafeFunction<JsRemoteSend, ErrorStrategy::Fatal>,
+        signals: HostIngressReceiver,
+        sleep: ThreadsafeFunction<JsRemoteSleep, ErrorStrategy::Fatal>,
     ) -> Self {
         Self {
+            arm_wake,
             close,
             connect,
-            decoder: TransitionChunkDecoder::new(),
-            receive,
             send,
+            signals,
+            sleep,
         }
+    }
+
+    async fn host_sleep(
+        sleep: ThreadsafeFunction<JsRemoteSleep, ErrorStrategy::Fatal>,
+        timeout_ms: u32,
+    ) -> RemoteResult<()> {
+        let promise: Promise<()> = sleep
+            .call_async(JsRemoteSleep { timeout_ms })
+            .await
+            .map_err(|e| RemoteError::Transport(e.to_string()))?;
+        promise
+            .await
+            .map_err(|e| RemoteError::Transport(e.to_string()))
     }
 
     async fn send_message(&self, message: convex_sync_types::ClientMessage) -> RemoteResult<()> {
@@ -3255,7 +3294,7 @@ impl RemoteTransport for NapiBrowserTransport {
             promise
                 .await
                 .map_err(|e| RemoteError::Transport(e.to_string()))?;
-            self.decoder.reset();
+            self.signals.reset();
             let connect = convex_sync_types::ClientMessage::Connect {
                 session_id: request.session_id,
                 connection_count: request.connection_count,
@@ -3272,46 +3311,41 @@ impl RemoteTransport for NapiBrowserTransport {
         async move { self.send_message(message).await }.boxed()
     }
 
+    /// The bounded foreground read: the same ingress channel, given up on once the host reports
+    /// that `timeout` has elapsed.
     fn receive(&mut self, timeout: Duration) -> Self::Receive<'_> {
+        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        let sleep = Self::host_sleep(self.sleep.clone(), timeout_ms);
         async move {
-            let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
-            let promise: Promise<JsRemoteTransportEvent> = self
-                .receive
-                .call_async(JsRemoteReceive { timeout_ms })
-                .await
-                .map_err(|e| RemoteError::Transport(e.to_string()))?;
-            let event = promise
-                .await
-                .map_err(|e| RemoteError::Transport(e.to_string()))?;
-            match event.kind.as_str() {
-                "message" => {
-                    let text = event.message.ok_or_else(|| {
-                        RemoteError::Protocol(
-                            "transport message event is missing message".to_owned(),
-                        )
-                    })?;
-                    Ok(self
-                        .decoder
-                        .accept(&text)?
-                        .map_or(TransportEvent::Timeout, TransportEvent::ServerMessage))
+            if let Some(event) = self.signals.try_next_event() {
+                return event;
+            }
+            let waited = std::pin::pin!(self.signals.next_event());
+            match futures_util::future::select(waited, std::pin::pin!(sleep)).await {
+                futures_util::future::Either::Left((event, _)) => event,
+                futures_util::future::Either::Right((slept, _)) => {
+                    slept.map(|()| TransportEvent::Timeout)
                 }
-                "timeout" => Ok(TransportEvent::Timeout),
-                "closed" => Ok(TransportEvent::Closed(
-                    event
-                        .reason
-                        .unwrap_or_else(|| "websocket closed".to_owned()),
-                )),
-                other => Err(RemoteError::Protocol(format!(
-                    "unknown transport event kind: {other}"
-                ))),
             }
         }
         .boxed()
     }
 
+    fn receive_wait(&mut self) -> Self::Receive<'_> {
+        async move { self.signals.next_event().await }.boxed()
+    }
+
+    fn arm_wake(&mut self, delay: Duration) {
+        let delay_ms = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
+        let _ = self.arm_wake.call(
+            JsRemoteArmWake { delay_ms },
+            ThreadsafeFunctionCallMode::NonBlocking,
+        );
+    }
+
     fn close(&mut self) -> Self::Close<'_> {
         async move {
-            self.decoder.reset();
+            self.signals.reset();
             let promise: Promise<()> = self
                 .close
                 .call_async(())
@@ -3401,176 +3435,38 @@ impl RemoteClock for NapiRemoteClock {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn start_wasm_remote_actor(driver: WasmRemoteDriver) -> WasmRemoteHandle {
+fn start_wasm_remote_actor(
+    driver: WasmRemoteDriver,
+    ingress: HostIngress,
+    notify: Option<ThreadsafeFunction<JsRemoteTick, ErrorStrategy::Fatal>>,
+) -> WasmRemoteHandle {
+    let (handle, commands) = remote_command_channel();
     WasmRemoteHandle {
+        ingress: Arc::new(ingress),
         state: Arc::new(Mutex::new(WasmRemoteState {
-            closing: false,
+            commands: Some(commands),
             driver: Some(driver),
-            pending_scope: None,
-            running: false,
-            waiters: Vec::new(),
+            handle: Some(handle),
+            notify,
         })),
     }
 }
 
-/// Run a single op on the browser remote driver, borrowing it exclusively for the round-trip.
-///
-/// Mirrors the `remote_pull` actor handshake: it serializes against concurrent pulls/ops via the
-/// `running` flag, restores the driver, and wakes any close waiters when the op finishes.
-#[cfg(target_arch = "wasm32")]
-async fn run_wasm_remote<F, R>(remote: &WasmRemoteHandle, op: F) -> RemoteResult<(R, u64, u32)>
-where
-    F: for<'a> FnOnce(
-        &'a mut WasmRemoteDriver,
-    ) -> Pin<Box<dyn Future<Output = RemoteResult<R>> + Send + 'a>>,
-{
-    run_wasm_remote_with_kind(remote, WasmRemoteWaiterKind::Background, op).await
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn run_wasm_remote_foreground<F, R>(
-    remote: &WasmRemoteHandle,
-    op: F,
-) -> RemoteResult<(R, u64, u32)>
-where
-    F: for<'a> FnOnce(
-        &'a mut WasmRemoteDriver,
-    ) -> Pin<Box<dyn Future<Output = RemoteResult<R>> + Send + 'a>>,
-{
-    run_wasm_remote_with_kind(remote, WasmRemoteWaiterKind::Foreground, op).await
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn run_wasm_remote_with_kind<F, R>(
-    remote: &WasmRemoteHandle,
-    kind: WasmRemoteWaiterKind,
-    op: F,
-) -> RemoteResult<(R, u64, u32)>
-where
-    F: for<'a> FnOnce(
-        &'a mut WasmRemoteDriver,
-    ) -> Pin<Box<dyn Future<Output = RemoteResult<R>> + Send + 'a>>,
-{
-    let queued_at = Instant::now();
-    let mut actor_queue_depth = 0;
-    let (driver, pending_scope) = loop {
-        let (driver, waiter) = {
-            let mut state = lock(&remote.state);
-            if state.closing {
-                return Err(RemoteError::Command("browser remote is closing".to_owned()));
-            }
-            if state.running {
-                let (tx, rx) = oneshot::channel();
-                actor_queue_depth = saturating_u32(state.waiters.len() + 1);
-                state.waiters.push(WasmRemoteWaiter { kind, sender: tx });
-                (None, Some(rx))
-            } else if let Some(driver) = state.driver.take() {
-                state.running = true;
-                let pending_scope = state.pending_scope.take();
-                (Some((driver, pending_scope)), None)
-            } else {
-                let (tx, rx) = oneshot::channel();
-                actor_queue_depth = saturating_u32(state.waiters.len() + 1);
-                state.waiters.push(WasmRemoteWaiter { kind, sender: tx });
-                (None, Some(rx))
-            }
-        };
-        if let Some(driver) = driver {
-            break driver;
-        }
-        let Some(waiter) = waiter else {
-            return Err(RemoteError::Command(
-                "browser remote driver unavailable".to_owned(),
-            ));
-        };
-        waiter
-            .await
-            .map_err(|_| RemoteError::Command("browser remote wait canceled".to_owned()))?;
-    };
-    let mut loan = WasmRemoteDriverLoan::new(driver, Arc::clone(&remote.state));
-    let actor_queue_ms = u64::try_from(queued_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-    if let Some(scope) = pending_scope {
-        loan.driver_mut().scope_write(scope)?;
-    }
-    let result = op(loan.driver_mut()).await;
-    drop(loan);
-    result.map(|value| (value, actor_queue_ms, actor_queue_depth))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn wake_next_wasm_remote_waiter(state: &mut WasmRemoteState) {
-    loop {
-        let Some(index) = state
-            .waiters
-            .iter()
-            .position(|waiter| waiter.kind == WasmRemoteWaiterKind::Close)
-            .or_else(|| {
-                state
-                    .waiters
-                    .iter()
-                    .position(|waiter| waiter.kind == WasmRemoteWaiterKind::Foreground)
-            })
-            .or_else(|| {
-                state
-                    .waiters
-                    .iter()
-                    .position(|waiter| waiter.kind == WasmRemoteWaiterKind::Background)
-            })
-        else {
-            return;
-        };
-        let waiter = state.waiters.swap_remove(index);
-        if waiter.sender.send(()).is_ok() {
-            return;
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn wasm_remote_has_foreground_waiter(remote: &WasmRemoteHandle) -> bool {
-    let state = lock(&remote.state);
-    state.waiters.iter().any(|waiter| {
-        matches!(
-            waiter.kind,
-            WasmRemoteWaiterKind::Close | WasmRemoteWaiterKind::Foreground
-        )
-    })
-}
-
 #[cfg(target_arch = "wasm32")]
 async fn close_wasm_remote(remote: WasmRemoteHandle) -> RemoteResult<()> {
-    loop {
-        let (driver, waiter) = {
-            let mut state = lock(&remote.state);
-            state.closing = true;
-            if let Some(driver) = state.driver.take() {
-                (Some(driver), None)
-            } else if state.running {
-                let (tx, rx) = oneshot::channel();
-                state.waiters.push(WasmRemoteWaiter {
-                    kind: WasmRemoteWaiterKind::Close,
-                    sender: tx,
-                });
-                (None, Some(rx))
-            } else {
-                return Ok(());
-            }
-        };
-        if let Some(mut driver) = driver {
-            let result = driver.close().await;
-            let waiters = {
-                let mut state = lock(&remote.state);
-                state.running = false;
-                std::mem::take(&mut state.waiters)
-            };
-            for waiter in waiters {
-                waiter.sender.send(()).ok();
-            }
-            return result;
-        }
-        if let Some(waiter) = waiter {
-            waiter.await.ok();
-        }
+    let (handle, driver) = {
+        let mut state = lock(&remote.state);
+        // A driver still in state is an actor that never claimed it: dropping the command stream
+        // retires the handle, and this close owns the driver itself.
+        (state.handle.take(), state.driver.take())
+    };
+    if let Some(mut driver) = driver {
+        lock(&remote.state).commands = None;
+        return driver.close().await;
+    }
+    match handle {
+        Some(handle) => handle.close().await,
+        None => Ok(()),
     }
 }
 

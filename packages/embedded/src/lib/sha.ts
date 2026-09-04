@@ -1,6 +1,10 @@
 /** Synchronous SHA-256 for build-time and runtime identity generation. @internal */
 export function sha256Text(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+  return sha256Bytes(new TextEncoder().encode(text));
+}
+
+/** Synchronous SHA-256 over bytes already encoded by the caller. @internal */
+export function sha256Bytes(bytes: Uint8Array): string {
   const bitLength = bytes.length * 8;
   const paddedLength = Math.ceil((bytes.length + 9) / 64) * 64;
   const padded = new Uint8Array(paddedLength);

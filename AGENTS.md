@@ -1802,10 +1802,18 @@ Every lane is one of three tiers, and the tier decides what a green result is al
   carries its own entry below. A quarantined lane is not in
   `ready` or CI, and it stays quarantined only while an entry here names what is wrong with it. <!-- law:quarantined-lanes -->
 
+A gate lane that drives a browser needs that browser installed by the workflow that runs it, and by
+`scripts/setup.ts` for the machine a person runs `ready` on. A lane whose browser is installed
+nowhere does not report red, it reports nothing: it raises out of the provider before its first
+test, which is the shape a lane takes when it has never run. <!-- law:gate-lane-browsers -->
+
 A lane that can silently execute fewer tests than it holds proves nothing, so the counts live in
-`packages/embedded/tests/testkit/lanes.ts` and the lane script fails a short run. A lane whose
-inputs are environmental checks them in `globalSetup`, before any test, so "this lane could not
-run" is a named failure and never a skip. <!-- law:lane-counts -->
+`packages/embedded/tests/testkit/lanes.ts` and the lane script fails a short run. A lane that wrote
+no report ran nothing and is counted as the shortest run there is, never as a pass. A lane script
+driving more than one lane runs every one of them, because a lane cancelled by an earlier lane's
+failure is a lane that cannot fail. A lane whose inputs are environmental checks them in
+`globalSetup`, before any test, so "this lane could not run" is a named failure and never a
+skip. <!-- law:lane-counts -->
 
 ### The custom-CRDT hosted reference corpus
 
@@ -1925,25 +1933,30 @@ anchor, nothing can scoop this up.
 
 ### The `demo` lane's failures — recorded 2026-08-31
 
-`demo` is currently red on six of its seven tests, and those are open product bugs, not lane bugs.
+**Superseded as a tally by the 2026-09-01 entry below; its refutations still hold.** `demo` is
+currently red on six of its seven tests, and those are open product bugs, not lane bugs.
 Two symptoms are recorded: `EMBEDDED_DESYNC` raised out of the retained-result read path, and a body
 that does not materialize for a client that did not author it. **The cause of the first is not
 established.** What follows is the evidence and the refutations, and it is deliberately short of a
 diagnosis; do not read a cause into it.
 
-Everything below about the lane's own behaviour comes from one artifact,
-`packages/embedded/tests/browser/.out/demo.jsonl`, and **that artifact is stale**: it is dated
-2026-08-29, before the current `src/runtime/cache.ts` and `src/schema/id.ts` (both 2026-08-31), and
-its recorded strings carry
-no `table/` segment, which is the pre-rewrite message format. Re-run the lane and regenerate it
-before citing any string from it; a quotation from that file is not a statement about the code as
-it stands.
+Everything below about the lane's own behaviour came from one artifact,
+`packages/embedded/tests/browser/.out/demo.jsonl`, which was already stale when this entry was
+written — dated 2026-08-29, before the then-current `src/runtime/cache.ts` and `src/schema/id.ts`
+(both 2026-08-31), with recorded strings carrying no `table/` segment, the pre-rewrite message
+format. **Corrected 2026-09-02: that file no longer exists.** One log holds one run, so the three
+demo runs of 2026-09-01 overwrote it; the file at that path today is the 09-01 artifact recorded
+under the entry two sections down — 23 lines, eight probes, every one `errors: []`, and not one
+`unmapped id` string anywhere in it. Nothing below can be re-checked against its own evidence, and
+nothing in the current file corroborates it. Treat the readings in the next paragraph as a record
+of what a since-destroyed artifact was read to say, not as a claim about the lane.
 
-What the artifact does show: every recorded failure carries the one signature
-`unmapped id ... at /1/_id`, and the id is always the document the _preceding_ test created, never
+What the 08-29 artifact was read to show: every recorded failure carried the one signature
+`unmapped id ... at /1/_id`, and the id was always the document the _preceding_ test created, never
 the page's own. Index 0 is the page's own row, whose twin its push settlement minted; index 1 is
-the first foreign row. It records one error string per probe, so how often the throw repeats
-within a run is not something that file answers.
+the first foreign row. It recorded one error string per probe, so how often the throw repeated
+within a run was not something that file answered. Re-establishing any of this means running the
+demo lane again and reading the artifact it writes; the 09-01 runs did not reproduce the signature.
 
 Two readings this entry previously recorded as fact are false, both established by probe against
 the real code:
@@ -1980,6 +1993,439 @@ the recovery `law:pull-desync-recovery` names runs only in the driver, on `Stora
 out of the pull page write. The read-path throw never reaches it, and the read path's own gate
 recovers nothing — see that law's registry entry. So a demo failure that looks recovered on its
 first appearance has had nothing repaired.
+
+### The `browser` and `webkit` lanes' first full run — recorded 2026-09-01
+
+Until this date `packages/embedded/scripts/browser.ts` drove its steps through `execFileSync`,
+which throws, so the first failing step cancelled every step after it. Step one was
+`tests/browser/runtime.ts`, which is red, so `tests/browser/memory.ts`, `tests/browser/stress.ts`,
+`tests/browser/protocol.ts`, the whole-project `browser` run, and the entire `webkit` lane had
+never executed from the lane script. At that date neither `preview.yml` nor `publish.yml` named
+either lane; `publish.yml` ran `stress.ts`, `memory.ts`, and three `-t`-filtered `runtime.ts` tests
+on a release only. Nothing anywhere installed the WebKit browser — both workflows installed
+`chromium` alone and `scripts/setup.ts` installed no browser at all — so before
+`playwright install webkit` was run by hand on 2026-09-01, the `webkit` lane raised
+`browserType.launchPersistentContext: Executable doesn't exist` out of the provider and reported
+`Tests no tests`, which is a lane reporting nothing rather than a lane reporting red.
+
+**Corrected 2026-09-02: the installation half of that is fixed and the CI half is fixed with a
+caveat.** `scripts/setup.ts` now runs `playwright install chromium webkit` and names
+`law:gate-lane-browsers` while doing it, so a machine that has run `vp run setup` has both. And
+`preview.yml` now carries a `browser` job that installs `chromium webkit` and runs
+`@estifanos-sh/convex-embedded#test:browser`, which is the lane script — so both lanes do run in
+CI on every push and pull request. The caveat is that the job is `continue-on-error: true`: CI
+reports the lanes but cannot fail on them, which is a deliberate state its own comment explains and
+not the same thing as a gate. `publish.yml` is unchanged and still runs the three filtered files on
+a release only. Nothing here re-measures the lane; only where it runs.
+
+Both lanes now run to completion, and the seven failures the first full run reported are now three.
+Four causes were established and fixed; two failures went away with them, and three failures remain,
+two of those with a cause established here and one without. Nothing below is pinned.
+
+**Two of the seven were the hosted seed, and are fixed.** `runtime.ts`'s "pushes the first CRDT edit
+of a document created by the hosted app" and `webkit.ts`'s "initial pull delivers pre-existing
+documents from the remote" both seeded through a hosted `documents:write`, which raises
+`EMBEDDED_UNSUPPORTED` — "a hosted insert cannot create the collaborative field documents.body" —
+the drift `law:remote-quarantine` records as the root of 25 of the `remote` lane's 36 failures. Both
+now seed through a replicated mutation from a separate Embedded client that pushes the row and
+closes before the client under test opens, and both `test.fails` pins are removed. The `runtime.ts`
+one is renamed to "pushes the first CRDT edit of a document created by another client", because a
+hosted app can no longer create such a document at all. Both pass unpinned in the lane run below.
+`embeddedRemoteDocumentCreate` and `createRootDocument` are removed with it — a harness command
+whose only possible outcome is `EMBEDDED_UNSUPPORTED` is not a seam worth keeping.
+
+**`documents:read` cannot serve more than 64 rows, and the protocol harness asked for 100.**
+`MAX_MATERIALIZE_FIELDS` in `packages/embedded/src/component/protocol.ts` is 128, and
+`QueryCapture.projectRows` (`src/server/query.ts`) hydrates every CRDT field the table declares for
+every row the handler read, in one `materialize` call per `take`. `documents` declares two — `title`
+and `body` — so the ceiling is 64 rows. Probed directly against the workspace deployment on
+2026-09-01: `limit: 64` succeeds, `limit: 65` throws `CRDT materialization exceeds its field bound`,
+and the deployment's own failure log names the chain `documents:read` → `QueryCapture.hydrate` →
+`protocol.materialize`. A watch's arguments are the pull scope the deployment re-runs under the
+`live` transport, so `installMetalDevicePage`'s `documents:read { limit: 100 }` made every pull for
+those pages throw server-side, and the page received nothing. This was invisible for as long as the
+shared `documents` table held fewer than 65 rows, and every failing run adds to it. The harness now
+scopes its list watch and its `rows()` read to `prefix: runId` — a scope it already filtered to
+client-side, so nothing observable changes — which bounds the pull by the run rather than by the
+deployment.
+
+Two things about that are worth carrying beyond the harness. `documents:read` caps `limit` at
+`MAX_DOCUMENTS = 1_024`, which is unreachable: the real ceiling is `MAX_MATERIALIZE_FIELDS` divided
+by the table's declared CRDT field count, and nothing states it where an application would read it.
+And the refusal was silent to the page — the observer's diagnostic showed empty `rows`, `idMappings`
+and `projections` with `errors: []` and no `status: "error"` remote event, so a pull scope the
+deployment refuses is indistinguishable from a deployment with nothing to send. The observer
+diagnostic now also carries `connection` and `remoteTickTotals` so the next reader can tell those
+apart.
+
+**`writeDraft` sent an argument the deployment refuses.** It called
+`documents:write { id, title }`, and `title` is create-only once a row exists — the same drift
+`law:metal-quarantine` already records for the metal lane. It now reads the current row and sends a
+full-replace splice. Both protocol tests reached this only after the scope fix; each fix moved the
+failure one stage later, which is what establishes that both were real and neither was the whole
+story.
+
+**The lane tallies, taken 2026-09-01 after all of the above.** `browser` runs 34 passed, 3 failed,
+6 skipped of the 43 it holds; `webkit` runs 3 passed, 2 failed of the 5 it holds. Both pinned tests
+now pass unpinned, and the follower-incarnation timeout is gone.
+
+Two cautions about measuring this. A concurrent edit to `packages/embedded/src/storage/binding.ts`
+briefly initialised `readonly schedule` with a spread that dereferenced `this.inner` before the
+field was assigned; `vp pack` baked
+`TypeError: Cannot read properties of undefined (reading 'scheduleNextDue')` into `dist/browser.mjs`
+and 35 of the browser lane's 37 tests failed on client open. A lane tally taken while any `src/`
+edit is in flight measures that edit, not the lane. And the deployment moves under the lane:
+`runtime.ts`'s "propagates a hosted delete across independent browser stores" failed at
+`expected undefined to match object { title: 'delete-me' }` in one mid-session run and passed in the
+lane run either side of it, on unchanged code. Treat a single red run of a replication test here as
+unreplicated until it is seen twice.
+
+**Three failures remain. Two have an established cause and one does not.**
+
+_Established — the deployment refuses every hosted authorship of a CRDT field, not just inserts._
+`protocol.ts`'s "reconnects an offline mutation…" fails on both engines at the conflict setup, where
+the harness makes the deployment's authoritative edit through a `ConvexHttpClient`. Sending
+`{ id, title }` is refused for being create-only; sending the splice instead is refused with
+`EMBEDDED_UNSUPPORTED` — "A direct hosted call to a mutation that executes a CRDT intent method
+fails unless it carries an Embedded-generated effect." The harness now sends the splice, so the
+failure names the real boundary rather than the shallow one. There is no hosted route to this test's
+premise: the conflicting authoritative edit has to come from a second Embedded client, exactly as
+the two seeds now do. The observer page is already an independent, online Embedded browser at that
+point in the flow and is the obvious writer — but see the next paragraph before assuming it is
+independent on both engines.
+
+_Established — on WebKit the "independent browser" is the same browser._
+`browserCommands` builds its second page with
+`const context = command.context.browser() ? await browser.newContext() : command.context`, and
+Playwright's `BrowserContext.browser()` returns `null` for a persistent context. `vite/webkit.ts`
+configures `playwright({ persistentContext: "node_modules/.cache/webkit-userdata" })`, so on WebKit
+both the device page and its observer land in one context: one origin, one Web Locks namespace, one
+OPFS, and one network state — `context.setOffline(true)` takes the observer offline together with
+the device it is supposed to be observing independently. On Chromium each gets a fresh context. That
+is what "the same test fails two different ways on two engines" comes to, and it is a property of
+the harness rather than of the product.
+
+_Established — one row leaving the app query's window failed the whole pull, and that is what
+`runtime.ts`'s "converges alternating CRDT edits across independent browser stores and reopen" was
+reporting._ It is not a CRDT defect and the direction that fails is not peer-to-peer. A lane run on
+2026-09-01 reproduced the recorded symptom exactly — `expected 'abcA' to be 'abcAB'`, `first.title`
+`"abcA"` against `second.title` `"abcAB"` — and the authoring replica's whole diagnostic stream
+carried one failure:
+
+```
+EMBEDDED_REPLICATION: Convex protocol error: embedded:pull failed: Server Error
+Uncaught Error: Embedded causal row is no longer authorized by the app query.
+    at disclosedCrdtRow (dist/server.mjs:487:12)
+```
+
+`durationMs: 7946`, `pullChangesApplied: 0`, `pullDiagnostics: 1`. Its `title` manifest read back
+`epoch: 0, acceptedCursor: "000000000000002", tail: 0, pending: 0, rejected: 0` — the create's seed
+plus its own `A`, exactly where its push settlement left it — while the peer's read
+`"000000000000003"`. So the peer's effect never arrived: it was not refused by the verifier, not
+merged and read back stale, and not overwritten. Run alone under a busier window the same test fails
+five stages _earlier_, at `expected undefined to be 'abc'`, with the same one error on both
+replicas.
+
+A CRDT history transfer is one hosted round trip per field, and each one re-runs the app query to
+authorize the row it addresses. `documents:read` with no `prefix` returns the newest 40 rows by
+`updatedAt`, the shared deployment held 100 documents on 2026-09-01, and the test's own create
+enters that window at rank 1 and evicts rank 40 while the transfer for all 40 rows × 2 fields is
+still in flight. `disclosedCrdtRow` then threw for the evicted row, which failed the entire pull —
+every other row the page carried included. Probed directly against the workspace deployment: the
+same `kind: "causal"` request under `documents:read { limit: 40 }` returns effects for a row inside
+that window and throws for a row outside it, deterministically, on the same field.
+
+That is why the failing stage moved. The refusal's probability is set by how full the window is and
+by when the run's own inserts land, not by which replica authored what, so at ~40 rows it struck
+after the `A` splice and at 100 rows it struck before the first import. It is the same property
+behind the "propagates a hosted delete" run that was red once and green either side.
+
+`disclosedCrdtRow` (`packages/embedded/src/server/query.ts`) now answers `stale` for the absent row
+as it already did for the undeclared field. The driver has held the recovery all along:
+`CausalResult::Stale` becomes `RemoteError::StaleCheckpoint`, which `prepare_pull_result` turns into
+a bounded restart that re-reads the live page and re-plans against the membership that now holds.
+`tests/server/surface.ts` pins the disposition and fails without the change; `driver.rs`'s
+`a_stale_causal_field_restarts_from_the_live_membership` pins the restart for a field with no
+checkpoint, which only the checkpoint branch had covered. The fix ships in `dist/server.mjs` and
+runs on the deployment, so the browser and webkit lanes measure it only after the workspace
+deployment is pushed — a lane tally taken before that push measures the old server.
+
+Two measurement notes. `crdtStorageDiagnostic` in `tests/browser/runtime.ts` asked the devtools
+snapshot for `storage.crdtHeads`, which is not a key it has, so the CRDT half of that test's failure
+dump was `undefined` on every previous reading; it now reads `crdt.fields`, which is where
+`acceptedCursor`, `epoch`, `tail`, and `pending` live. And two Node replicas driven against the same
+deployment through `src/node/client` converge on this exact sequence, because `open()` completes the
+initial history transfer before the create evicts anything — the browser test issues its create
+concurrently with that transfer, which is what puts it inside the race.
+
+_Not established — `pushAccepted` counts fewer settlements than `pushAttempted` dispatched._ Behind
+the refusal above, the same test has a second failure that only becomes visible once it converges.
+In two of four isolated runs on 2026-09-01 it reached `abcAB01234567` on both replicas and on the
+deployment, with `pushRebases` 0, and then failed at `expected 2 to be greater than or equal to 9`.
+The tick counters over the whole run read `pushAttempted 10, pushed 2, pushAccepted 2, pushFailed 0,
+pushConflicts 0, pushRebases 0` on the authoring replica and a correct `1 / 1` on the peer. The two
+count different units in the same direction: `push_attempted` increments once per envelope
+dispatched in `dispatch_ready_remote_pushes`, and the burst dispatched eight of them in one tick
+(`pending: { inflight: 8, mutations: 8 }`), so the expected reading is eight, not one. Three and a
+half seconds later a single tick reports `pushAccepted: 1` with `receiptsPushed: 8` and
+`storeJobs: 441`, and the durable queue is empty. So eight envelopes settled and one was counted.
+The candidate is a settlement path that drains the durable envelope without reaching the
+`PushOutcome::Applied` arm in `complete_remote_push` — `remote_settlement_write` skips a harvested
+result outright while `replay_lane.is_discarding()`, and an authoritative pull can settle the same
+envelope through `remote_settle_applied_unlocked` — but which one ran here is not established, and
+`push_attempted` never repeated, which a re-dispatch would have made it do. Do not pin it.
+
+**Corrected 2026-09-02: that reading did not hold, and both of its candidates are ruled out.**
+Commit `6873222` drove the same shape in a test and found that a small accepted count beside eight
+flushed receipts and an empty durable queue is the last tick of a burst draining — receipts
+accumulate as envelopes settle and leave in one batch — not eight settlements with seven lost. It
+rules out both candidates above: `remote_settlement_write` skipping a harvested result while
+discarding is ruled out by this entry's own evidence, since a discarded result leaves the envelope
+durable and forces the re-dispatch that `push_attempted` would have counted again, and the
+authoritative-pull path is ruled out by the test. Read the paragraph above as the observation that
+started that investigation, not as a live defect.
+
+Two further reasons not to re-derive anything from the recorded tally. `pushed` changed units in
+that same commit — it had been absorbing `apply.projection_deleted`, a pull-side quantity, into a
+push-named counter, so the recorded `pushed 2` is not a push count and cannot be compared against
+today's — and `received` was narrowed the same way in `28fa560`. Both now carry doc comments in
+`crates/remote/src/tick.rs` stating what they do and do not count. Re-measuring means a fresh
+browser-lane run reading `pushAttempted` / `pushAccepted` / `pushed` under the current definitions.
+
+_Not established — `webkit`'s "hidden and terminated owners release storage to convergent
+followers"._ On Chromium it now fails at "Timed out waiting for promoted follower mutation to reach
+Convex": the owner has been hidden, the follower has been promoted, and its title splice never
+reaches the deployment. On WebKit the same test fails at
+`ConvexEmbeddedClient worker request "route" timed out after 30000ms`. The shared-context fact above
+is a candidate for the WebKit half — three pages sharing one Web Locks namespace is a different
+handoff than three pages in one dedicated context — but nothing establishes it, and nothing explains
+the Chromium half. Do not pin it.
+
+`embedded store instance wedged on … lane`, which the first full run recorded twice and which no
+longer appears, is a disposition rather than a cause. `StoreRecovery.onSuspect`
+(`src/browser/recovery.ts`) reaches it two ways: a `push`/`pull`/`remote-start` lane whose transport
+has also been silent for the idle window gets one retry first, but a lane whose transport is _live_
+is declared a wedged store instance on the first suspect. `arm()` takes no generation while
+`progress()` and `transportActive()` both do, so a lane armed under one transport generation is
+judged against a later generation's liveness — the shape a remote-start wedge arriving twenty
+seconds after an offline window would have. That is a reading of the code, not a measurement.
+
+The first webkit run reloaded mid-flight: the project's `optimizeDeps.include` omitted
+`@tanstack/devtools`, so Vite optimized it after the run started and Vitest reported "Vite
+unexpectedly reloaded a test. This may cause tests to fail, lead to flaky behaviour or duplicated
+test runs." The entry has since been added, and the three failures above survived it unchanged.
+
+### The `demo` lane's environmental blocker, and what the lane measures without it — recorded 2026-09-01
+
+The entry above is superseded as a tally: `demo` runs 6 passed, 1 failed today, over three runs.
+Its refutations still stand; its "six of seven" does not.
+
+**None of the recorded six-of-seven was the blocker described here.** The blocker needs 65 live
+documents to exist at all, and the deployment did not hold that many until 2026-09-01. Counted by
+`_creationTime` over the surviving rows of `documents` on the workspace deployment: 29 by
+2026-08-28, 41 by 2026-08-30, 60 by 2026-08-31, 139 by 2026-09-01. The 08-31 entry was recorded
+against at most 60 rows, where the harness's `limit: 256` was served. Its own shape says the same
+thing independently: it reports one test green and two different symptoms across the six red, and
+under this blocker all seven die identically in `createDemoDocument` before any test logic runs.
+
+**What the blocker was.** `DemoDeployment.listDocuments` asked `documents:read` for `limit: 256`.
+`documents` declares two CRDT fields, `QueryCapture` hydrates every declared field of every row the
+handler read, and `MAX_MATERIALIZE_FIELDS` is 128 counted per row, so the query is bounded at 64
+rows however high `documents:read` lets `limit` go. Probed directly against the workspace
+deployment on 2026-09-01 at 139 documents: `limit: 64` returns 64 rows, `limit: 65` and `limit: 128`
+throw `CRDT materialization exceeds its field bound`, and `limit: 129` and above throw
+`CRDT materialization exceeds its row bound` — the row check runs first, which is why the symptom
+changed wording as the deployment grew rather than because a different thing broke. Every test
+called `createDemoDocument` first, so the lane reported seven failures in thirteen seconds.
+
+**The protocol harness's `prefix: runId` fix does not transfer.** `prefix` ranges over `slug`, and
+the demo app creates through `client.mutation(documents:write, {})`, which leaves `slug` at
+`"untitled"` for every document the demo has ever made; the title is a CRDT string and indexes
+nothing. The harness also cannot slug the row before it has resolved its id, and the id has to come
+from the deployment rather than from the page — `create` asserts `toBeHostedId` on it, which is the
+only check standing between a replicated read leaking a local id across the boundary and nobody
+noticing. So the read is bounded by ordering instead of by scope: `listDocuments` now asks for 40,
+which is the window the demo page itself watches through `documents:read {}`. Nothing the lane
+observes narrows. The lane only ever resolves a document it has just created, and both the create
+and every title splice stamp the `updatedAt` that window is ordered by, so the row is at rank 1
+while the harness is looking for it; a row outside that window is a row the page's own sidebar does
+not hold either, which the very next `selectDemoDocument` would fail on regardless.
+
+**The lane, run to completion three times on 2026-09-01 against a freshly built demo**, at 363s,
+246s, and 238s. `keeps a body typed right up to a reload`, `lands every keystroke of a
+multi-character title`, `accepts a second structural body write`, `settles every push applied and
+archives nothing`, and `keeps a fully deleted title empty` passed in all three. `keeps writing after
+a runtime restart takes over the store` failed in all three. `converges two clients on title and
+body` failed in the first run only, and that run was the slowest of the three by two minutes; by
+this section's own rule about a single red replication run, it is unreplicated. Its one failure was
+a `selectDemoDocument` timeout on the reader — `button.documentRowSelect[title="… converge"]` never
+became visible, so the row the writer created and the deployment stored had not reached the second
+page's list within 60s.
+
+**The one replicated failure is a same-store handoff losing a body, three times identically.**
+`keeps writing after a runtime restart` opens a leader and a successor in one browser context, so
+they share one origin and one local store. The leader types `Typed before the restart.` and closes;
+the successor then selects the document — `selectDemoDocument` succeeds, so the row and its CRDT
+`title` both reached it — and `readDemoBodyText` returns `''`. So the row crossed the handoff and
+`documents.body` did not. That is the "a body that does not materialize for a client that did not
+author it" symptom the 08-31 entry recorded, narrowed: it reproduces without a second client and
+without a second store, and it is characters a user typed not being there afterwards, which is the
+class this lane exists to catch. The deployment logged no failed execution across any of the three
+runs, so it is not a server-side refusal. The `EMBEDDED_DESYNC` symptom the 08-31 entry also
+recorded did not appear: every probe in `tests/browser/.out/demo.jsonl` reads `errors: []`,
+`local: ["ready"]`, `replication: ["starting", "online"]`, `clients: 1`, and every settlement
+`applied` with nothing retained. No cause is established here; do not pin one.
+
+Neither failing test wrote a probe record, because `expectNoLoss` is the only witness site and both
+failed before reaching it — so `onTestFailed` prints a witness that says nothing about the page that
+failed. That is a gap in the lane's diagnostics rather than a finding about the product.
+
+**The three bounds.** `MAX_MATERIALIZE_ROWS` and `MAX_MATERIALIZE_FIELDS` are not inconsistent with
+each other; they bound different costs. A row costs one `crdtFields` index query whatever it
+declares, and the row bound is what keeps a request for ten thousand rows of a table with no CRDT
+fields from issuing ten thousand of them. A field costs a checkpoint read and an effect scan, which
+is what the field bound counts, per row. So a table declaring F CRDT fields is bounded at 128/F
+rows, the row bound is reachable only at F of one or zero, and neither number should move: they
+guard a hosted function's execution budget and raising one to make a lane pass is how a deployment
+starts timing out under real load. The dishonest number was the advertised one. `MAX_DOCUMENTS` in
+`convex/documents.ts` read 1_024 — sixteen times what the component can serve for that table, and
+not a limit any call could ever reach. It now reads 64, derived in a comment from the field bound
+and the table's two declared fields. `documentLimit` clamps as it always did, so the change turns a
+whole-query refusal into the truncation a `limit` cap already promised. **It is a source change
+only; the owner deploys.**
+
+**The refusal is still silent to the page, and is recorded rather than fixed.** Against a direct
+HTTP call the refusal is loud — the harness read `documents:read failed …: Server Error` with the
+bound named. It is the watch path that swallows it: a watch's arguments are the pull scope the
+deployment re-runs, and a pull whose app query throws delivers nothing while the page's diagnostic
+shows empty rows with `errors: []` and no `status: "error"`, which is indistinguishable from a
+deployment with nothing to send. That swallowing is in the pull driver, not in the component, so
+nothing in `src/component/protocol.ts` can close it. What the component can cheaply do it now does:
+the field-bound message ends `; fields count per row`, and `MAX_MATERIALIZE_FIELDS` carries the
+ceiling formula as a trailing comment on its declaration, so the one fact that made 1_024 look
+reachable is stated at both places a reader arrives. Both are line-for-line replacements —
+`scripts/style.ts` holds `src/component/protocol.ts` to 2223 lines and its ratchet only shrinks, so
+a richer message naming the counts and the derived row ceiling could not be paid for there. Making the pull surface
+the refusal to the application is unstarted.
+
+Two neighbouring reads are still asking for more than the deployment can serve, and will start
+refusing the moment they run against a table over the ceiling:
+`tests/browser/harness/page.ts` watches and queries `documents:read` with `limit: queryLimit`
+(100 and up) and no `prefix` at lines 1183, 1373, and 1380. They belong to the browser lane and were
+left alone here.
+
+### Which fence in `emitWorkerRemoteEvent` can actually lose a counter — recorded 2026-09-01
+
+A diagnosis in circulation on 2026-09-01 held that `emitWorkerRemoteEvent`
+(`packages/embedded/src/browser/runtime.ts`) drops whole ticks unconditionally in two places — a
+generation fence and a network filter — that a dropped tick loses its counters permanently, and
+that this is what made a burst which settled eight envelopes read as one. **Neither fence can
+refuse an event that carries counters.** What follows is the reading and the probe that establish
+that, and it displaces nothing in the entry above about `pushAccepted`.
+
+**The network filter's three statuses are unreachable under its own condition.**
+`state.remoteNetworkOnline` is assigned in exactly one place, `writeWorkerRemoteNetwork`, whose
+`false` branch sets `state.remoteConnected = false` with it; `state.remoteConnected` is assigned
+`true` in exactly one place, `writeWorkerRemoteConnection`, which returns before that assignment
+while the network is off. So `remoteNetworkOnline === false` implies `remoteConnected !== true`,
+and every producer of the three refused statuses reads one of those flags first: `workerRemoteIsIdle`
+requires `remoteNetworkOnline !== false`, so `workerRemoteTickStatus` answers `starting` and can
+answer neither `tick` nor `idle`; `workerRemoteLoopStatus` answers `offline` before it can answer
+`connected`; the local-commit emit in `startWorkerRemoteLoop` picks `starting` on the same test; and
+`writeWorkerRemoteConnection` never reaches its `connected` emit. A probe agreed: a `console.error`
+on each of the two `return`s, run over the whole node suite (unit, storage, runtime, server,
+surface — 77 files), printed nothing.
+
+**The generation fence is a second copy of a fence its callers already apply.** Every caller that
+passes a tick has fenced on generation before calling — `observeWorkerRemoteTick` on its first line,
+and `startRemoteLoop`'s `stale()` (`src/runtime/replicate.ts`) before `consumeRemoteTick` and before
+every `emit`, with no `await` in between. It is not dead code: the retirement path awaits
+`rotateRetiredClient()`, which bumps the generation, and the failure emitted after that await is
+refused here. That event carries no tick.
+
+**A drop is not what separates `pushAttempted` from `pushAccepted`.** The two do arrive on different
+ticks by different routes — `pushAttempted` on the dispatch tick the loop receives as the `pull`
+return, `pushAccepted` seconds later on an actor `notify` — so a `notify` route that dropped ticks
+would be a coherent shape for that asymmetry. It is not what happened in the recorded run: the
+accepting tick was observed, reporting `pushAccepted: 1` alongside `receiptsPushed: 8`, and nothing
+in that run bumped the event generation. The candidate the entry above names, in
+`complete_remote_push`, still stands unpinned.
+
+**Corrected 2026-09-02: that last sentence contradicts `6873222`, which landed before this entry
+was written and ruled the candidate out.** Both this entry and that commit reach the same place from
+opposite ends — the commit rules out the settlement paths and points at a browser event fence, and
+this entry rules out the browser event fence — which together leave _no_ established mechanism and,
+more usefully, no established loss. The commit's account is that there was nothing to lose: the
+recorded tick was the tail of a draining burst. That is the reading to carry. Nothing here is
+pinned either way, and settling it means a fresh browser-lane run under the counter definitions
+`crates/remote/src/tick.rs` now documents.
+
+**The refusal now narrows to the claim.** A tick carries a status claim and an accounting record and
+the two have different lifetimes: offline, the claim is wrong, while the counters describe a turn
+that already ran. `emitWorkerRemoteEvent` therefore reports a refused status as `offline` when the
+event carries a tick, and still drops it outright when it carries none — a status claim with nothing
+beside it has nothing to salvage. The refused status itself is never emitted, so no stale
+`connected`/`tick`/`idle` becomes reachable, and because the filter is unreachable today the change
+moves no observable behaviour: it closes a latent loss rather than repairing an observed one. The
+generation fence is deliberately left as it is. A superseded incarnation's tick is refused whole and
+before it is applied, by `observeWorkerRemoteTick` rather than here — `tests/unit/remote.ts` pins
+that as "reaches neither the projection nor the event stream" — so from the fresh runtime's side
+there is no turn that happened and no counter to keep.
+
+Two tests in `tests/unit/events.ts` pin the surviving counters, one on the emitted event and one on
+`ReplicationLog`'s totals, which is the sum the devtools Replication tab renders; both fail without
+the change and report exactly the loss shape, `0` counters over `0` ticks. They reach the refusal by
+setting `remoteConnected: true` beside `remoteNetworkOnline: false` on a `WorkerState` double, which
+is a pairing the product cannot produce — `workerState` in `tests/unit/remote.ts` defaults
+`remoteConnected` to `true` and lets any test set the network flag alone, so the impossible pairing
+is one line away there too, and a test written on it certifies behaviour no client can reach.
+
+### The `browser` and `webkit` lanes cannot run at all today — recorded 2026-09-02
+
+Neither lane executed a test. `packages/embedded/scripts/browser.ts` calls `verifyDeployment()`
+before its first step, and the workspace deployment `harmless-gnat-134` answers the identity request
+with `EMBEDDED_PROTOCOL_MISMATCH`: it serves wire contract
+`sha256:30bebc0e…`, the value `src/contract/generated.ts` carried from `331c65c` through `454b91c`,
+while the client at `77240a8` offers only `sha256:27f06c74…`. `6628c88` moved the contract when it
+added `WIRE_CHECKPOINT_MAX_BYTES` to the hashed descriptor, and nothing has pushed the component
+since. So no tally taken after `6628c88` exists, and the last recorded one measures a client two
+commits older than the tree.
+
+Three things were checked so the next reader does not repeat them. `node scripts/contract.ts --check`
+exits 0, so the generated file matches the tree and the drift is the deployment's, not the
+checkout's. A `vp pack` at 16:54Z rewrote `dist/component` in full, and the deployment still answered
+the old contract twelve probes later over three minutes, so the running `convex dev` does not
+re-push this component on a `dist` change. And the top-level `.js` bundles in `dist` —
+`server.js`, `browser.js`, `expo/index.js` and their chunks — are orphans from the pre-`.mjs`
+naming, dated 2026-08-31 and still carrying `30bebc0e…`; `vp pack` does not clean `dist`, and only
+`dist/component/convex.config.js` is on an export path, so they mislead a reader grepping for a
+contract hash but are not what the deployment serves. Clearing the block needs a push of the
+component at this revision, which the owner does.
+
+**Established while the lanes were down — a hosted poll keyed on `title` through an argument that
+ranges over `slug`.** `documents:read`'s `prefix` walks `by_slug`, and its own doc comment says so:
+`title` is a CRDT string and cannot back an index. `MetalDeviceState.create(title)` sends
+`{ slug: title, title }`, so a row's slug is fixed at its first title, and `writeDraft` sends a
+`title` splice alone and never touches `slug`. Three hosted polls in
+`tests/browser/harness/commands.ts` asked for a row by a `prefix` equal to its _new_ title, which
+the slug can no longer match, so each was unsatisfiable by construction whatever the product did:
+`prefix: handoffTitle` and `prefix: terminatedTitle` in `embeddedOwnerHandoff`, and
+`prefix: authoritativeTitle` in `embeddedOfflineConflictReconnect`. The first is
+`Timed out waiting for promoted follower mutation to reach Convex`, the Chromium symptom this file
+already recorded for "hidden and terminated owners release storage to convergent followers" and did
+not explain. Probed against the deployment on 2026-09-02: of 64 rows every one had `slug !== title`,
+and for a sampled row `prefix: <its title>` returned 0 hits while `prefix: <its slug>` returned 1.
+All three now address the row by `id`, which `documents:read` serves exactly. This is a harness
+defect; it is unverified against a lane run, because no lane run is possible.
+
+The two remaining protocol failures are not addressed by that. "reconnects an offline mutation…"
+still has no hosted route to its premise, as this file records: the conflicting authoritative edit
+has to come from a second Embedded client, and the observer page is the only candidate, but
+`context.setOffline(true)` takes the observer offline with the device wherever they share a context
+— which on WebKit is always, because a persistent context has no second context to give. A
+per-page block, rather than a per-context one, is the shape that would let the observer stay online;
+it is a redesign of a delicate test and was not attempted without a lane to measure it against.
+The WebKit `worker request "route" timed out after 30000ms` half remains unestablished.
 
 <!-- convex-ai-start -->
 

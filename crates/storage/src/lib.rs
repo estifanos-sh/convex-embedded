@@ -49,8 +49,8 @@ pub(crate) fn log_open_phase(_phase: &str, _start: std::time::Instant) {}
 
 pub use contract::{
     CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID,
-    CURRENT_WIRE_CONTRACT_ID, WIRE_BLOB_CHUNK_BYTES, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH,
-    WIRE_ENDPOINT_UPLOAD,
+    CURRENT_WIRE_CONTRACT_ID, WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES, WIRE_ENDPOINT_PULL,
+    WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD,
 };
 pub use error::StorageError;
 pub use sql::{DEFAULT_READ_PAGE, READ_CAP};
@@ -73,8 +73,8 @@ pub use types::{
     RemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult, RemotePending,
     RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, RetainedRevision, RevFrontier, RevKey, RevLifecycle,
-    RevState, RevWriteResult, RevisionCandidate, RevisionCheckpoint, RevisionCheckpointOperation,
-    RevisionContent, RowChange, RowChangeOp, RowHead, RowKey, RuntimeWireIdentity, ScheduleRef,
+    RevState, RevisionCandidate, RevisionCheckpoint, RevisionCheckpointOperation, RevisionContent,
+    RowChange, RowChangeOp, RowHead, RowKey, RuntimeWireIdentity, ScheduleRef,
     ScheduledFunctionKind, ScheduledJob, ScheduledState, SettledCrdt, SettledInsert,
     SettledRevision, SettledSchedule, SettledUpload, StoreContract, StoreSchema, TableDef,
     TablePlacement, UploadLease, UploadLeaseWrite, UploadRef, WriteBatch,

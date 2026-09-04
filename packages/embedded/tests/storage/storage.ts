@@ -71,6 +71,12 @@ const cacheSchema: StoreSchema = {
       columns: [{ name: "kind" }],
       indexes: [{ name: "by_kind", fields: ["kind"] }],
     },
+    {
+      name: "ranked",
+      placement: "replicated",
+      columns: [{ name: "rank" }],
+      indexes: [{ name: "by_rank", fields: ["rank"] }],
+    },
   ],
 };
 
@@ -93,6 +99,23 @@ function issue(id: string, title: string, status: string): DocWrite {
     creationTime: getTimerTime(),
   };
 }
+
+function ranked(id: string, rank: number, creationTime = rank): DocWrite {
+  return {
+    table: "ranked",
+    id,
+    data: { label: `r${rank}`, rank },
+    cols: { rank },
+    creationTime,
+  };
+}
+
+const rankSpec = {
+  table: "ranked",
+  index: "by_rank",
+  order: "asc" as const,
+  pageSize: 2,
+};
 
 /** Drives the adapter over a partial binding: each test supplies only the methods it exercises. */
 function wrapBinding(inner: unknown): StoreAdapter {
@@ -499,6 +522,7 @@ describe("native storage details", () => {
     expect(Object.isFrozen(cachedPage)).toBe(true);
     expect(Object.isFrozen(cachedPage.docs[0])).toBe(true);
 
+    const settled = store.readCacheStats().queryTableEpochs.issues ?? 0;
     await store.commit({
       docWrites: [issue("a", "A3", "closed")],
       deletes: [],
@@ -512,15 +536,14 @@ describe("native storage details", () => {
     });
     expect(dataOnlyPage).not.toBe(page);
     expect(dataOnlyPage.docs[0]?.title).toBe("A3");
-    expect(store.readCacheStats().queryTableEpochs.issues).toBeUndefined();
+    expect(store.readCacheStats().queryTableEpochs.issues).toBe(settled);
 
     const stats = store.readCacheStats();
     expect(stats.hits.doc).toBeGreaterThanOrEqual(2);
     expect(stats.hits.page).toBeGreaterThanOrEqual(2);
     expect(stats.docTableEpochs.issues).toBeUndefined();
     expect(stats.docTableEpochs.notes).toBeUndefined();
-    expect(stats.queryTableEpochs.issues).toBeUndefined();
-    expect(stats.queryTableEpochs.notes).toBeUndefined();
+    expect(stats.queryTableEpochs.issues).toBe(settled);
 
     await store.commit({ docWrites: [issue("b", "B", "closed")], deletes: [] });
     const invalidatedPage = await store.doc.page.read({
@@ -530,7 +553,468 @@ describe("native storage details", () => {
       order: "asc",
     });
     expect(invalidatedPage).not.toBe(page);
-    expect(store.readCacheStats().queryTableEpochs.issues).toBe(1);
+    expect(store.readCacheStats().queryTableEpochs.issues).toBe(settled + 1);
+
+    await store.close();
+  });
+
+  test("refuses to cache a page whose read raced the commit that invalidated it", async () => {
+    let releasePage: ((page: { text: string; cursor: null }) => void) | undefined;
+    let pageReads = 0;
+    const store = wrapBinding({
+      clear: async () => undefined,
+      clockRead: () => 1,
+      close: async () => undefined,
+      commit: async () => ({ changedTables: ["issues"], changes: [], commitSeq: 1 }),
+      docPageRead: async () => {
+        pageReads += 1;
+        return await new Promise<{ text: string; cursor: null }>((resolve) => {
+          releasePage = resolve;
+        });
+      },
+      setup: async () => undefined,
+    });
+
+    const spec = {
+      table: "issues",
+      index: "by_status",
+      bounds: [{ kind: "eq" as const, value: "open" }],
+      order: "asc" as const,
+    };
+    const racing = store.doc.page.read(spec);
+    await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
+    releasePage!({
+      text: '[{"_id":"a","_creationTime":1,"status":"open","title":"stale"}]',
+      cursor: null,
+    });
+    expect((await racing).docs[0]?.title).toBe("stale");
+
+    const settled = store.doc.page.read(spec);
+    releasePage!({
+      text: '[{"_id":"a","_creationTime":1,"status":"open","title":"fresh"}]',
+      cursor: null,
+    });
+    expect(pageReads).toBe(2);
+    expect((await settled).docs[0]?.title).toBe("fresh");
+    expect(store.readCacheStats().pageEntries).toBe(1);
+
+    await store.close();
+  });
+
+  test("serves a cached page across a commit that inserts past its end", async () => {
+    const store = await open(tmp("native_read_cache_retain_after.db"));
+    await store.setup(cacheSchema);
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
+    });
+
+    const page = await store.doc.page.read(rankSpec);
+    expect(page.docs.map((doc) => doc.rank)).toEqual([1, 2]);
+    expect(page.cursor).not.toBeNull();
+
+    const before = store.readCacheStats();
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r9", 9, 9)],
+      freshIds: [{ table: "ranked", id: "r9" }],
+    });
+    const served = await store.doc.page.read(rankSpec);
+    const after = store.readCacheStats();
+
+    expect(served).toBe(page);
+    expect(after.hits.page).toBe(before.hits.page + 1);
+    expect(after.misses.page).toBe(before.misses.page);
+    expect(after.pagesRetained).toBe(before.pagesRetained + 1);
+
+    await store.close();
+  });
+
+  test("invalidates a page an inserted row lands inside", async () => {
+    const store = await open(tmp("native_read_cache_retain_inside.db"));
+    await store.setup(cacheSchema);
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
+    });
+    const page = await store.doc.page.read(rankSpec);
+
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r0", 0, 9)],
+      freshIds: [{ table: "ranked", id: "r0" }],
+    });
+    const reread = await store.doc.page.read(rankSpec);
+
+    expect(reread).not.toBe(page);
+    expect(reread.docs.map((doc) => doc.rank)).toEqual([0, 1]);
+
+    await store.close();
+  });
+
+  test("invalidates a page whose scan ended exactly at its own boundary", async () => {
+    const store = await open(tmp("native_read_cache_retain_exhausted.db"));
+    await store.setup(cacheSchema);
+    await store.commit({ deletes: [], docWrites: [ranked("r1", 1), ranked("r2", 2)] });
+
+    const page = await store.doc.page.read(rankSpec);
+    expect(page.docs.map((doc) => doc.rank)).toEqual([1, 2]);
+    expect(page.cursor).toBeNull();
+
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r9", 9, 9)],
+      freshIds: [{ table: "ranked", id: "r9" }],
+    });
+    const reread = await store.doc.page.read(rankSpec);
+
+    // The rows are unchanged; the cursor is not, and serving the cached `null` would tell the
+    // query layer the scan is over and drop the row that follows it.
+    expect(reread.docs.map((doc) => doc.rank)).toEqual([1, 2]);
+    expect(reread.cursor).not.toBeNull();
+
+    await store.close();
+  });
+
+  test("serves a short page whose bounds exclude the inserted row", async () => {
+    const store = await open(tmp("native_read_cache_retain_bounds.db"));
+    await store.setup(cacheSchema);
+    await store.commit({ deletes: [], docWrites: [issue("a", "A", "open")] });
+
+    const spec = {
+      table: "issues",
+      index: "by_status",
+      bounds: [{ kind: "eq" as const, value: "open" }],
+      order: "asc" as const,
+      pageSize: 4,
+    };
+    const page = await store.doc.page.read(spec);
+    expect(page.docs).toHaveLength(1);
+    expect(page.cursor).toBeNull();
+
+    const before = store.readCacheStats();
+    await store.commit({
+      deletes: [],
+      docWrites: [issue("b", "B", "closed")],
+      freshIds: [{ table: "issues", id: "b" }],
+    });
+    const served = await store.doc.page.read(spec);
+
+    expect(served).toBe(page);
+    expect(store.readCacheStats().pagesRetained).toBe(before.pagesRetained + 1);
+
+    await store.close();
+  });
+
+  test("invalidates a short page an in-bounds insert would extend", async () => {
+    const store = await open(tmp("native_read_cache_retain_short.db"));
+    await store.setup(cacheSchema);
+    await store.commit({ deletes: [], docWrites: [issue("a", "A", "open")] });
+
+    const spec = {
+      table: "issues",
+      index: "by_status",
+      bounds: [{ kind: "eq" as const, value: "open" }],
+      order: "asc" as const,
+      pageSize: 4,
+    };
+    const page = await store.doc.page.read(spec);
+
+    await store.commit({
+      deletes: [],
+      docWrites: [issue("b", "B", "open")],
+      freshIds: [{ table: "issues", id: "b" }],
+    });
+    const reread = await store.doc.page.read(spec);
+
+    expect(reread).not.toBe(page);
+    expect(reread.docs.map((doc) => doc._id)).toEqual(["a", "b"]);
+
+    await store.close();
+  });
+
+  test("serves a descending page across an insert that sorts below it", async () => {
+    const store = await open(tmp("native_read_cache_retain_desc.db"));
+    await store.setup(cacheSchema);
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
+    });
+
+    const spec = { ...rankSpec, order: "desc" as const };
+    const page = await store.doc.page.read(spec);
+    expect(page.docs.map((doc) => doc.rank)).toEqual([4, 3]);
+
+    const before = store.readCacheStats();
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r0", 0, 9)],
+      freshIds: [{ table: "ranked", id: "r0" }],
+    });
+    const served = await store.doc.page.read(spec);
+
+    expect(served).toBe(page);
+    expect(store.readCacheStats().pagesRetained).toBe(before.pagesRetained + 1);
+
+    await store.close();
+  });
+
+  test("invalidates a descending page an insert sorts to the head of", async () => {
+    const store = await open(tmp("native_read_cache_retain_desc_head.db"));
+    await store.setup(cacheSchema);
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
+    });
+
+    const spec = { ...rankSpec, order: "desc" as const };
+    const page = await store.doc.page.read(spec);
+
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r9", 9, 9)],
+      freshIds: [{ table: "ranked", id: "r9" }],
+    });
+    const reread = await store.doc.page.read(spec);
+
+    expect(reread).not.toBe(page);
+    expect(reread.docs.map((doc) => doc.rank)).toEqual([9, 4]);
+
+    await store.close();
+  });
+
+  test("invalidates a page when an order key moves across its boundary either way", async () => {
+    const store = await open(tmp("native_read_cache_retain_moved.db"));
+    await store.setup(cacheSchema);
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
+    });
+
+    const outward = await store.doc.page.read(rankSpec);
+    expect(outward.docs.map((doc) => doc._id)).toEqual(["r1", "r2"]);
+    await store.commit({ deletes: [], docWrites: [{ ...ranked("r2", 9, 2) }] });
+    const afterOutward = await store.doc.page.read(rankSpec);
+    expect(afterOutward).not.toBe(outward);
+    expect(afterOutward.docs.map((doc) => doc._id)).toEqual(["r1", "r3"]);
+
+    await store.commit({ deletes: [], docWrites: [{ ...ranked("r4", 0, 4) }] });
+    const afterInward = await store.doc.page.read(rankSpec);
+    expect(afterInward).not.toBe(afterOutward);
+    expect(afterInward.docs.map((doc) => doc._id)).toEqual(["r4", "r1"]);
+
+    await store.close();
+  });
+
+  test("invalidates a page for a commit that deletes beside its insert", async () => {
+    const store = await open(tmp("native_read_cache_retain_delete.db"));
+    await store.setup(cacheSchema);
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
+    });
+    const page = await store.doc.page.read(rankSpec);
+
+    await store.commit({
+      deletes: [{ table: "ranked", id: "r1" }],
+      docWrites: [ranked("r9", 9, 9)],
+      freshIds: [{ table: "ranked", id: "r9" }],
+    });
+    const reread = await store.doc.page.read(rankSpec);
+
+    expect(reread).not.toBe(page);
+    expect(reread.docs.map((doc) => doc._id)).toEqual(["r2", "r3"]);
+
+    await store.close();
+  });
+
+  test("orders an inserted string key by the store's collation, not by JS string order", async () => {
+    const store = await open(tmp("native_read_cache_retain_collation.db"));
+    await store.setup(cacheSchema);
+    // "\u{10000}" is a surrogate pair, so JS orders it below "\uFFFF" while the store — which
+    // compares UTF-8 bytes — orders it above. The inserted row lands inside the page under the
+    // store's order and after it under the JS one.
+    await store.commit({
+      deletes: [],
+      docWrites: [issue("a", "A", "\u{10000}"), issue("b", "B", "\u{10001}")],
+    });
+
+    const spec = { table: "issues", index: "by_status", order: "asc" as const, pageSize: 1 };
+    const page = await store.doc.page.read(spec);
+    expect(page.docs.map((doc) => doc.status)).toEqual(["\u{10000}"]);
+    expect(page.cursor).not.toBeNull();
+
+    await store.commit({
+      deletes: [],
+      docWrites: [issue("c", "C", "\uFFFF")],
+      freshIds: [{ table: "issues", id: "c" }],
+    });
+    const reread = await store.doc.page.read(spec);
+
+    expect(reread).not.toBe(page);
+    expect(reread.docs.map((doc) => doc.status)).toEqual(["\uFFFF"]);
+
+    await store.close();
+  });
+
+  test("refuses to cache a page whose read raced a commit that retained another page", async () => {
+    let releasePage: ((page: { text: string; cursor: string | null }) => void) | undefined;
+    let pageReads = 0;
+    const pages = [
+      { text: '[{"_id":"r1","_creationTime":1,"rank":1,"label":"r1"}]', cursor: "c" },
+      { text: '[{"_id":"r2","_creationTime":2,"rank":2,"label":"stale"}]', cursor: "c" },
+      { text: '[{"_id":"r2","_creationTime":2,"rank":2,"label":"fresh"}]', cursor: "c" },
+    ];
+    const store = wrapBinding({
+      clear: async () => undefined,
+      clockRead: () => 1,
+      close: async () => undefined,
+      commit: async () => ({ changedTables: ["ranked"], changes: [], commitSeq: 1 }),
+      docPageRead: async () => {
+        const index = pageReads++;
+        if (index === 0) return pages[0]!;
+        return await new Promise<{ text: string; cursor: string | null }>((resolve) => {
+          releasePage = resolve;
+        });
+      },
+      setup: async () => undefined,
+    });
+    await store.setup(cacheSchema);
+
+    const retained = { ...rankSpec, pageSize: 1 };
+    const racing = { ...rankSpec, pageSize: 1, bounds: [{ kind: "eq" as const, value: 2 }] };
+    const first = await store.doc.page.read(retained);
+
+    const inflight = store.doc.page.read(racing);
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r9", 9, 9)],
+      freshIds: [{ table: "ranked", id: "r9" }],
+    });
+    releasePage!(pages[1]!);
+    expect((await inflight).docs[0]?.label).toBe("stale");
+
+    // The retained page survived the commit; the answer that raced it did not become an entry.
+    expect(await store.doc.page.read(retained)).toBe(first);
+    const settled = store.doc.page.read(racing);
+    releasePage!(pages[2]!);
+    expect((await settled).docs[0]?.label).toBe("fresh");
+    expect(pageReads).toBe(3);
+
+    await store.close();
+  });
+
+  test("keeps a page filled only when the store also minted a cursor for it", async () => {
+    // The native store fetches one row past the page, so a live cursor there already implies a
+    // filled page. This stand-in produces the shape that backend cannot: a short page carrying a
+    // cursor, which the page-size half of the check is what refuses.
+    let pageReads = 0;
+    const store = wrapBinding({
+      clear: async () => undefined,
+      clockRead: () => 1,
+      close: async () => undefined,
+      commit: async () => ({ changedTables: ["ranked"], changes: [], commitSeq: 1 }),
+      docPageRead: async () => {
+        pageReads += 1;
+        return {
+          text: '[{"_id":"r1","_creationTime":1,"rank":1,"label":"r1"}]',
+          cursor: "c",
+        };
+      },
+      setup: async () => undefined,
+    });
+    await store.setup(cacheSchema);
+
+    await store.doc.page.read(rankSpec);
+    await store.commit({
+      deletes: [],
+      docWrites: [ranked("r9", 9, 9)],
+      freshIds: [{ table: "ranked", id: "r9" }],
+    });
+    await store.doc.page.read(rankSpec);
+
+    expect(pageReads).toBe(2);
+
+    await store.close();
+  });
+
+  test("keeps query cache entries bounded under repeated invalidation", async () => {
+    const store = await open(tmp("native_read_cache_bounded.db"));
+    await store.setup(cacheSchema);
+    await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
+
+    const spec = {
+      table: "issues",
+      index: "by_status",
+      bounds: [{ kind: "eq" as const, value: "open" }],
+      order: "asc" as const,
+    };
+    for (let round = 0; round < 200; round += 1) {
+      await store.doc.page.read(spec);
+      await store.commit({ docWrites: [issue("a", `A${round}`, "open")], deletes: [] });
+    }
+    await store.doc.page.read(spec);
+
+    const stats = store.readCacheStats();
+    expect(stats.pageEntries).toBe(1);
+    expect(stats.evictions).toBe(0);
+
+    await store.close();
+  });
+
+  test("serves a cached page a churning table can no longer evict", async () => {
+    const store = await open(tmp("native_read_cache_eviction.db"));
+    await store.setup(cacheSchema);
+    await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
+    const body = "x".repeat(200_000);
+    await store.commit({
+      deletes: [],
+      docWrites: Array.from({ length: 40 }, (_, index) => ({
+        table: "notes",
+        id: `bulk-${index}`,
+        data: { body, kind: "bulk" },
+        cols: { kind: "bulk" },
+        creationTime: index + 1,
+      })),
+    });
+
+    const issueSpec = {
+      table: "issues",
+      index: "by_status",
+      bounds: [{ kind: "eq" as const, value: "open" }],
+      order: "asc" as const,
+    };
+    const page = await store.doc.page.read(issueSpec);
+
+    for (let round = 0; round < 6; round += 1) {
+      await store.doc.page.read({
+        table: "notes",
+        index: "by_kind",
+        bounds: [{ kind: "eq", value: "bulk" }],
+        order: "asc",
+        pageSize: 40,
+      });
+      await store.commit({
+        deletes: [],
+        docWrites: [
+          {
+            table: "notes",
+            id: "churn",
+            data: { kind: "memo" },
+            cols: { kind: "memo" },
+            creationTime: 1,
+          },
+        ],
+      });
+    }
+
+    const before = store.readCacheStats();
+    const served = await store.doc.page.read(issueSpec);
+    const after = store.readCacheStats();
+    expect(served).toBe(page);
+    expect(after.hits.page).toBe(before.hits.page + 1);
+    expect(after.misses.page).toBe(before.misses.page);
+    expect(after.evictions).toBe(0);
 
     await store.close();
   });

@@ -1,5 +1,6 @@
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { convexToJson, v } from "convex/values";
+import type { GenericId } from "convex/values";
 import type { Value } from "convex/values";
 import { compareValues } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
@@ -49,6 +50,9 @@ const mutationProbe: { id?: string } = {};
 
 /** An id-shaped string the `authored` handler returns without ever reading a row under it. */
 const authoredRef = hostedId();
+
+/** A hosted `_storage` id: the application's own currency, since `_storage` is not replicated. */
+const storageRef = hostedId();
 
 const functions = {
   // Aggregates over the whole table: the `count()` is never covered by one watch's member set, so
@@ -144,6 +148,28 @@ const functions = {
         .withIndex("by_channel", (q) => q.eq("channel", channel))
         .count();
       return { mark: "local", ref: { _id: authoredRef } };
+    },
+  }),
+  // The demo's attachment list: a projected row beside a `v.id` naming a table no replica holds.
+  // `_storage` has no id map, so that position can never have a local twin, and the hosted id it
+  // carries is what the application already spends at the argument seam (`convex/files.ts` takes
+  // `v.id("_storage")` as an argument). A cold store returns `[]`, which the local `returns` check
+  // accepts, so the watch reaches its entry and the read seam sees the declared `_storage` id.
+  stored: query({
+    args: { channel: v.string() },
+    returns: v.array(
+      v.object({ _id: v.id("messages"), storageId: v.id("_storage"), title: v.string() }),
+    ),
+    handler: async (ctx, { channel }) => {
+      const rows = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", channel))
+        .collect();
+      return rows.map((row) => ({
+        _id: row._id,
+        storageId: storageRef as GenericId<"_storage">,
+        title: row.title,
+      }));
     },
   }),
   touch: mutation({
@@ -336,14 +362,23 @@ function encodeSkeleton(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(convexToJson(value as Value)));
 }
 
-function encodePaths(rows: Array<{ path: string; table: string; rowId: string }>): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(rows));
+type Member = { table: string; rowId: string };
+
+// The blob the pull page writes: the rows the skeleton splices by address, and the membership the
+// entry owns — every row the query read (`result_paths_encode`, `crates/storage/src/store/mod.rs`).
+// A projecting query addresses none of its rows, so membership is the only place their ids appear.
+function encodePaths(
+  rows: Array<{ path: string; table: string; rowId: string }>,
+  members: Member[] = [],
+): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({ rows, members }));
 }
 
 function makeEntry(
   key: string,
   skeleton: unknown,
   rows: Array<{ path: string; table: string; rowId: string }> = [],
+  members: Member[] = [],
 ): ResultEntry {
   return {
     key,
@@ -352,13 +387,15 @@ function makeEntry(
     schemaHash: "local",
     moduleHash: "local",
     skeleton: encodeSkeleton(skeleton),
-    paths: encodePaths(rows),
+    paths: encodePaths(rows, members),
     skeletonHash: "test",
     clock: 1,
   };
 }
 
 const localId = localIdForKey;
+
+const member = (rowId: string): Member => ({ table: "messages", rowId });
 
 // A pull page carrying only a rewritten result skeleton (no member/projection row): the tick reports
 // the membership-free change through `changedResults`, and nothing through `changedTables`.
@@ -455,10 +492,15 @@ async function inlineIdProbe(): Promise<{
   await waitFor(() => store.scope !== undefined, "scope not published");
   const key = store.scope!.subscriptions[0]!.resultCacheKey;
   await store.result.write(
-    makeEntry(key, [
-      { _id: own, channel: "live", title: "mine" },
-      { _id: foreign, channel: "live", title: "theirs" },
-    ]),
+    makeEntry(
+      key,
+      [
+        { _id: own, channel: "live", title: "mine" },
+        { _id: foreign, channel: "live", title: "theirs" },
+      ],
+      [],
+      [member(own), member(foreign)],
+    ),
   );
 
   // The demo sees three to six evaluations of one page, so a single re-serve would not distinguish
@@ -748,7 +790,14 @@ describe("retained-result cache read path", () => {
     expect(await nextUpdate(updates, 0)).toEqual([]);
     await waitFor(() => store.scope !== undefined, "scope not published");
     const key = store.scope!.subscriptions[0]!.resultCacheKey;
-    await store.result.write(makeEntry(key, [{ _id: "hostedGone", channel: "live", title: "s" }]));
+    await store.result.write(
+      makeEntry(
+        key,
+        [{ _id: "hostedGone", channel: "live", title: "s" }],
+        [],
+        [member("hostedGone")],
+      ),
+    );
     // The read path's report gate withholds the first failure, so the report is what the repeat on
     // the same page earns. Nothing is recovered between the two.
     for (let evaluation = 0; evaluation < 2; evaluation += 1) {
@@ -816,10 +865,15 @@ describe("retained-result cache read path", () => {
       }
     };
     const unresolvable = (skeletonHash: string): ResultEntry => ({
-      ...makeEntry(key, [
-        { _id: own, channel: "live", title: "mine" },
-        { _id: foreign, channel: "live", title: "theirs" },
-      ]),
+      ...makeEntry(
+        key,
+        [
+          { _id: own, channel: "live", title: "mine" },
+          { _id: foreign, channel: "live", title: "theirs" },
+        ],
+        [],
+        [member(own), member(foreign)],
+      ),
       skeletonHash,
     });
 
@@ -874,6 +928,37 @@ describe("retained-result cache read path", () => {
     off();
   });
 
+  test("law:id-seam-reads — a `v.id` naming a non-replicated table is served, not reported as a desync", async () => {
+    const store = new CacheStore();
+    const events: EmbeddedEvent[] = [];
+    const r = runner(store, events);
+    const row = localId("messages", "att");
+    const hosted = hostedId();
+    store.seedMapping(row, hosted);
+    const updates: unknown[] = [];
+    const off = r.onUpdate("cache:stored", { channel: "live" }, (value) => updates.push(value));
+
+    expect(await nextUpdate(updates, 0)).toEqual([]);
+    await waitFor(() => store.scope !== undefined, "scope not published");
+    const key = store.scope!.subscriptions[0]!.resultCacheKey;
+    await store.result.write(
+      makeEntry(key, [{ _id: hosted, storageId: storageRef, title: "one" }], [], [member(hosted)]),
+    );
+    for (let evaluation = 0; evaluation < 4; evaluation += 1) {
+      pullResultSkeleton(r, [key]);
+      r.invalidate(["messages"], "remote");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    // The replicated `_id` is published local; the `_storage` id crosses in the currency the
+    // application already holds, and no twin was ever owed for it, so nothing claims a desync.
+    expect(
+      events.filter((e) => e.type === "remote" && String(e.error).includes("EMBEDDED_DESYNC")),
+    ).toEqual([]);
+    expect(updates[1]).toEqual([{ _id: row, storageId: storageRef, title: "one" }]);
+    off();
+  });
+
   test("law:id-seam-reads — an id the seam cannot attribute to a row refuses the entry without claiming a desync", async () => {
     const store = new CacheStore();
     const events: EmbeddedEvent[] = [];
@@ -903,9 +988,9 @@ describe("retained-result cache read path", () => {
   });
 
   test("law:id-seam-reads — a row-shaped inline id with no local twin leaves the local compute to answer", async () => {
-    // The boundary the two predicates now share: `_id` beside a numeric `_creationTime` is the
-    // subtree `matchResult` itself weighed as a row, so its id must resolve. `cache:agg` declares no
-    // `returns`, so nothing names the table: the report says so instead of spelling one.
+    // `cache:agg` declares no `returns`, so nothing about the position names a table. The page
+    // membership does: the deployment shipped this row, so its missing twin is a page-commit
+    // violation, and the report spells the table membership named rather than inventing one.
     const store = new CacheStore();
     const events: EmbeddedEvent[] = [];
     const r = runner(store, events);
@@ -917,7 +1002,12 @@ describe("retained-result cache read path", () => {
     await waitFor(() => store.scope !== undefined, "scope not published");
     const key = store.scope!.subscriptions[0]!.resultCacheKey;
     await store.result.write(
-      makeEntry(key, { total: 42, label: "server", row: { _id: gone, _creationTime: 1 } }),
+      makeEntry(
+        key,
+        { total: 42, label: "server", row: { _id: gone, _creationTime: 1 } },
+        [],
+        [member(gone)],
+      ),
     );
     for (let evaluation = 0; evaluation < 2; evaluation += 1) {
       pullResultSkeleton(r, [key]);
@@ -931,7 +1021,7 @@ describe("retained-result cache read path", () => {
           (e) =>
             e.type === "remote" &&
             e.error ===
-              `EMBEDDED_DESYNC: retained result references an unmapped id no table names, ${gone} at /row/_id: storage invariant`,
+              `EMBEDDED_DESYNC: retained result references unmapped id messages/${gone} at /row/_id: storage invariant`,
         ),
       "expected a desync report",
     );
@@ -1261,6 +1351,7 @@ describe("retained-result cache read path", () => {
     await store.setup(storeSchema);
     const skeleton = { count: 9_007_199_254_740_993n, digest: new Uint8Array([7, 8, 9]).buffer };
     const rows = [{ path: "/latest", table: "messages", rowId: "hostedX" }];
+    const members = [member("hostedX")];
     const entry: ResultEntry = {
       key: "native-key",
       function: "cache:agg",
@@ -1268,7 +1359,7 @@ describe("retained-result cache read path", () => {
       schemaHash: "local",
       moduleHash: "local",
       skeleton: new TextEncoder().encode(JSON.stringify(convexToJson(skeleton as Value))),
-      paths: new TextEncoder().encode(JSON.stringify(rows)),
+      paths: encodePaths(rows, members),
       skeletonHash: "hash-1",
       clock: 3,
     };

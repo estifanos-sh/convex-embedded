@@ -205,19 +205,16 @@ async function runScheduledDue(
   }
 }
 
+/**
+ * Terminal jobs stay in the table forever by design, so deriving this from every row cost the
+ * store's whole scheduling history on each pump cycle, under the store's global lock. `wake.read`
+ * asks for the one timestamp the pump actually needs.
+ */
 async function nextSchedulerDelay(
   schedule: NonNullable<ServiceStore["schedule"]>,
 ): Promise<number | undefined> {
-  const now = getTimerTime();
-  let nextAt = Number.POSITIVE_INFINITY;
-  for (const job of await schedule.read()) {
-    if (job.state === "pending") {
-      nextAt = Math.min(nextAt, job.dueTime);
-    } else if (job.state === "running") {
-      nextAt = Math.min(nextAt, job.leaseUntil + 1);
-    }
-  }
-  return nextAt === Number.POSITIVE_INFINITY ? undefined : Math.max(0, nextAt - now);
+  const nextAt = await schedule.wake.read();
+  return nextAt === undefined ? undefined : Math.max(0, nextAt - getTimerTime());
 }
 
 function clampSchedulerDelay(delayMs: number): number {

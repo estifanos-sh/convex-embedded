@@ -64,7 +64,9 @@ for (const artifact of artifacts) {
 }
 
 const wasmOpt = resolveTool("wasm-opt");
-if (wasmOpt) {
+if (skipWasmOpt()) {
+  console.log("Skipping wasm-opt -Oz step: CONVEX_EMBEDDED_SKIP_WASM_OPT=1.");
+} else if (wasmOpt) {
   for (const artifact of artifacts)
     execFileSync(
       wasmOpt,
@@ -83,7 +85,7 @@ if (wasmOpt) {
       ],
       { cwd: repo, stdio: "inherit" },
     );
-} else if (!skipWasmOpt()) {
+} else {
   throw new Error(
     "Missing wasm-opt. Run `vp install` to install binaryen, or set " +
       "CONVEX_EMBEDDED_SKIP_WASM_OPT=1 for an explicitly unoptimized build.",

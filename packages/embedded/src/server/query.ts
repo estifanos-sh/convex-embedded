@@ -797,23 +797,25 @@ function memberKey(table: string, rowId: string): string {
 }
 
 /**
- * The row a follow-up CRDT read may address, or `undefined` when the field is not one the live
- * manifest would have advertised.
+ * The row a follow-up CRDT read may address, or `undefined` when this capture does not disclose
+ * that field of that row.
  *
  * @remarks
- * `crdtRead` builds the manifest from this same declared set, so a follow-up read that outruns it
- * is addressing state the schema no longer declares — dormant state, per `law:dropped-field-dormant`
- * — which the row gate alone cannot see. Absent field, not absent row: the caller is told `stale`
- * rather than refused, so a schema narrow landing mid-page resolves as version skew.
+ * A history transfer is many round trips against a membership the app query recomputes on each
+ * one, so the addressed row leaving that membership is an ordinary race rather than a violation: a
+ * page of the newest N rows loses its Nth row to any concurrent insert, including the puller's
+ * own. Both absences therefore resolve as `stale` — the field the schema no longer declares, per
+ * `law:dropped-field-dormant`, and the row the query no longer returns — because `stale` is the
+ * answer the driver can act on. It re-reads the live page and re-plans against the membership that
+ * now holds, where a refusal instead fails the whole pull lane and leaves the replica behind on
+ * every other row the page carried. Neither disposition reads an effect, so neither discloses one.
  */
 export function disclosedCrdtRow(
   rows: QueryRow[],
   args: { table: string; rowId: string; field: string },
-  kind: string,
 ): QueryRow | undefined {
   const row = rows.find((member) => member.table === args.table && member.rowId === args.rowId);
-  if (!row) throw new Error(`Embedded ${kind} row is no longer authorized by the app query.`);
-  return row.crdtFields.includes(args.field) ? row : undefined;
+  return row?.crdtFields.includes(args.field) ? row : undefined;
 }
 
 /**

@@ -18,6 +18,7 @@ await setup();
 
 async function setup(): Promise<void> {
   ensureEnvLocal();
+  ensureBrowsers();
 
   const resolved = deploymentUrl(repoRoot);
   if (resolved) {
@@ -46,6 +47,27 @@ function ensureEnvLocal(): void {
     : "";
   writeFileSync(envLocalPath, template);
   console.log(`Created ${envLocalPath} from .env.example.`);
+}
+
+/**
+ * Install the browsers the `browser` and `webkit` gate lanes drive (`law:gate-lane-browsers`).
+ *
+ * @remarks
+ * A missing browser does not fail its lane — Playwright raises out of the provider before any test
+ * is collected, so the lane reports that it ran nothing. That is why this is loud on failure rather
+ * than silent: a developer who never sees this message and never sees a red lane concludes the lane
+ * is green.
+ */
+function ensureBrowsers(): void {
+  const result = spawnSync("vp", ["exec", "playwright", "install", "chromium", "webkit"], {
+    cwd: repoRoot,
+    stdio: "inherit",
+  });
+  if (result.status === 0) return;
+  console.error(
+    "Could not install the Playwright browsers. The browser and webkit gate lanes will report " +
+      "that they ran no tests until you run `vp exec playwright install chromium webkit`.",
+  );
 }
 
 /** Persist an environment-provided URL to `.env.local` so later tooling reads it durably. */

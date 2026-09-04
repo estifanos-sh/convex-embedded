@@ -312,3 +312,107 @@ fn schedule_lease_write_does_not_steal_running_job_under_valid_lease() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn the_next_due_instant_ignores_terminal_jobs() {
+    let store =
+        EmbeddedStore::open(tmp_path("embedded_schedule_wake_read.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let job = |job_id: &str, due_time: i64, state: ScheduledState| ScheduledJob {
+        job_id: job_id.into(),
+        kind: ScheduledFunctionKind::Mutation,
+        name: "tasks:run".into(),
+        args: "{}".into(),
+        due_time,
+        state,
+        created_time: 80,
+        updated_time: 80,
+    };
+
+    assert_eq!(store.schedule_wake_read().unwrap(), None);
+
+    // A finished job never makes the pump wake, however early it was due.
+    store
+        .schedule_write(&job("job:done", 100, ScheduledState::Complete))
+        .unwrap();
+    store
+        .schedule_write(&job("job:failed", 101, ScheduledState::Failed))
+        .unwrap();
+    store
+        .schedule_write(&job("job:canceled", 102, ScheduledState::Canceled))
+        .unwrap();
+    assert_eq!(store.schedule_wake_read().unwrap(), None);
+
+    store
+        .schedule_write(&job("job:later", 900, ScheduledState::Pending))
+        .unwrap();
+    store
+        .schedule_write(&job("job:soon", 500, ScheduledState::Pending))
+        .unwrap();
+    assert_eq!(store.schedule_wake_read().unwrap(), Some(500));
+
+    // A running job is actionable one millisecond after its lease expires, which is exactly when
+    // `schedule_lease_read` will reclaim it.
+    store
+        .schedule_write(&job(
+            "job:running",
+            10,
+            ScheduledState::Running { lease_until: 300 },
+        ))
+        .unwrap();
+    assert_eq!(store.schedule_wake_read().unwrap(), Some(301));
+
+    // Finishing the pending jobs leaves only the lease, and finishing that leaves nothing.
+    for job_id in ["job:soon", "job:later"] {
+        store.schedule_complete(job_id, 600).unwrap();
+    }
+    assert_eq!(store.schedule_wake_read().unwrap(), Some(301));
+    store.schedule_complete("job:running", 600).unwrap();
+    assert_eq!(store.schedule_wake_read().unwrap(), None);
+}
+
+#[test]
+fn the_next_due_instant_matches_the_row_scan_it_replaces() {
+    let store = EmbeddedStore::open(
+        tmp_path("embedded_schedule_wake_read_parity.db")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    store.setup(&schema()).unwrap();
+    let states = [
+        ScheduledState::Complete,
+        ScheduledState::Failed,
+        ScheduledState::Canceled,
+        ScheduledState::Pending,
+        ScheduledState::Running { lease_until: 777 },
+    ];
+    for (i, state) in states.into_iter().enumerate() {
+        store
+            .schedule_write(&ScheduledJob {
+                job_id: format!("job:{i}"),
+                kind: ScheduledFunctionKind::Mutation,
+                name: "tasks:run".into(),
+                args: "{}".into(),
+                due_time: 400 + i as i64,
+                state,
+                created_time: 80,
+                updated_time: 80,
+            })
+            .unwrap();
+    }
+
+    // The scan the pump used to run, kept here as the reference definition of the answer.
+    let scanned = store
+        .schedule_read()
+        .unwrap()
+        .into_iter()
+        .filter_map(|job| match job.state {
+            ScheduledState::Pending => Some(job.due_time),
+            ScheduledState::Running { lease_until } => Some(lease_until + 1),
+            _ => None,
+        })
+        .min();
+    assert_eq!(scanned, Some(403));
+    assert_eq!(store.schedule_wake_read().unwrap(), scanned);
+}

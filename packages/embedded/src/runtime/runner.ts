@@ -1,12 +1,6 @@
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
-import type {
-  GenericValidator,
-  JSONValue,
-  PropertyValidators,
-  Value,
-  ValidatorJSON,
-} from "convex/values";
+import type { GenericValidator, PropertyValidators, Value, ValidatorJSON } from "convex/values";
 import type {
   CommitOptions,
   CrdtEffectPage,
@@ -57,7 +51,7 @@ import {
   normalizeCopy,
 } from "./codec";
 import { assertNoPendingCommitTs, hasPendingCommitTs, pendingCommitTsRead } from "./pending";
-import { pageCursorBoundary } from "./query";
+import { compareSubscription, hostedPullArgs, jsonPointerSlot } from "./subscription";
 import {
   createReadAuthority,
   gateDesyncReport,
@@ -184,7 +178,7 @@ export interface RunMutationOptions {
   /**
    * Client-captured call identity for mutation-replay push (contract §2). When present, the run
    * captures its read-set and id allocations and rides them, plus the run's HLC time, on the commit
-   * as the determinism envelope. The runner stamps `mutationTimeHlc` (the value the run consumed).
+   * as the determinism envelope. `pushEnvelopeTimeHlc` is the value the run consumed.
    */
   pushCall?: RunMutationPushCall;
   revisionReplay?: RevisionReplay;
@@ -742,6 +736,8 @@ export function createRunner(
   let pendingNotify = emptyPendingNotification();
   let remoteScopeKey: string | null = null;
   let remoteScopeVersion = 0;
+  let remoteScopePublish: Promise<void> | null = null;
+  let remoteScopeQueued = false;
   let wakeScheduler: SchedulerPump["wake"] = () => undefined;
   const cacheCounters = {
     cacheEntries: new Set<string>(),
@@ -1791,20 +1787,32 @@ export function createRunner(
     }
   };
 
+  const currentIdentityKey = async (): Promise<string> =>
+    (await store.identity?.read())?.identityKey ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
+
   // Cut 7 §1/§14: the ONE site the retained-result cache key is computed. Both the published scope
   // (below) and the read-path cache-serve lookup call this, so the S4a write key and the S4b lookup
   // key are the same computation over the same hosted `subscription.args` — drift is impossible.
   const subscriptionDescriptor = async (
     watcher: Watcher,
+    // Constant across one pass over the watchers, and a full FFI round trip under the store's
+    // global operation lock: a caller that descends over many watchers reads it once and threads it.
+    knownIdentity?: string,
   ): Promise<({ fn: string; resultCacheKey: string } & RemoteSubscription) | undefined> => {
     const resolved = resolveFunctionAddress(watcher.ref, rootScope);
     const watched = await resolveFunction(resolved.scope, resolved.name);
     if (watched.placement === "local") return undefined;
-    const subscription = await hostedPullArgs(store, watched, watcher.args);
+    const subscription = await hostedPullArgs(
+      store,
+      idPathsForArgs(watched, watcher.args),
+      watcher.args,
+    );
     if (subscription === undefined) return undefined;
     const fn = functionName(watcher.ref);
     const identity =
-      (await store.identity?.read())?.identityKey ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
+      knownIdentity ??
+      (await store.identity?.read())?.identityKey ??
+      EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     return {
       fn,
       ...subscription,
@@ -1818,16 +1826,40 @@ export function createRunner(
     };
   };
 
-  const publishRemoteScope = async (): Promise<void> => {
+  const emitRemoteError = (error: unknown): void => {
+    const at = getTimerTime();
+    emit({ at, attempt: 0, error: errorMessage(error), status: "error", type: "remote" });
+  };
+  // A descriptor is a function of one watcher alone, so one fault must settle that watcher and no
+  // other — and must still be reported, since a watcher dropped in silence never replicates again.
+  const describeWatcher = (watcher: Watcher, identity?: string) =>
+    subscriptionDescriptor(watcher, identity).catch((error: unknown) => {
+      emitRemoteError(error);
+      return undefined;
+    });
+
+  // A runtime with no hosting configured and no watcher claiming remote scope has nothing to say:
+  // its published scope is empty and stays empty, so the write is a no-op that can only fail
+  // ("remote client is not started") and report itself as a remote diagnostic. `remoteScopeKey`
+  // guards the retraction — once a non-empty scope has been published it must still be withdrawn.
+  const remoteScopeIsIdle = (): boolean =>
+    !remoteEnabled &&
+    remoteScopeKey === null &&
+    ![...watchers.values()].some((watcher) => watcher.remoteScope());
+
+  const publishRemoteScopeOnce = async (): Promise<void> => {
     const remote = store.remote;
-    if (remote?.scope === undefined) return;
+    if (remote?.scope === undefined || remoteScopeIsIdle()) return;
     const scopeWrite = remote.scope.write.bind(remote.scope);
     const version = ++remoteScopeVersion;
     try {
       // Every remote-scoped watcher owns one exact hosted query subscription. The server re-runs
       // each `fn(args)` under normal auth; local read tracking never substitutes for server scope.
       const scopeWatchers = [...watchers.values()].filter((watcher) => watcher.remoteScope());
-      const resolved = await Promise.all(scopeWatchers.map(subscriptionDescriptor));
+      const identity = await currentIdentityKey();
+      const resolved = await Promise.all(
+        scopeWatchers.map((watcher) => describeWatcher(watcher, identity)),
+      );
       if (version !== remoteScopeVersion) return;
       const unique = new Map<string, NonNullable<(typeof resolved)[number]>>();
       for (const subscription of resolved) {
@@ -1841,24 +1873,34 @@ export function createRunner(
       remoteScopeKey = key;
       await scopeWrite(scope).catch((error) => {
         if (remoteScopeKey === key) remoteScopeKey = previousKey;
-        emit({
-          at: getTimerTime(),
-          attempt: 0,
-          error: error instanceof Error ? error.message : String(error),
-          status: "error",
-          type: "remote",
-        });
+        emitRemoteError(error);
       });
     } catch (error) {
       if (version !== remoteScopeVersion) return;
-      emit({
-        at: getTimerTime(),
-        attempt: 0,
-        error: error instanceof Error ? error.message : String(error),
-        status: "error",
-        type: "remote",
-      });
+      emitRemoteError(error);
     }
+  };
+
+  // The scope is a function of live state, not of the rerun that asked for it, so W reruns in one
+  // turn need one pass over the watchers rather than W. Coalescing to a trailing pass keeps the
+  // "republish after every rerun" guarantee — the last pass observes every watcher's current hosted
+  // args — while collapsing the quadratic.
+  const publishRemoteScope = (): Promise<void> => {
+    if (remoteScopePublish) {
+      remoteScopeQueued = true;
+      return remoteScopePublish;
+    }
+    const drain = async (): Promise<void> => {
+      do {
+        remoteScopeQueued = false;
+        await publishRemoteScopeOnce();
+      } while (remoteScopeQueued);
+    };
+    const publish = drain().finally(() => {
+      if (remoteScopePublish === publish) remoteScopePublish = null;
+    });
+    remoteScopePublish = publish;
+    return publish;
   };
 
   // Cut 7 §4.2-4.6: the watch defers to its retained entry unless the local compute reproduced the
@@ -1878,7 +1920,7 @@ export function createRunner(
     if (watcher.coveredMemo !== undefined && !authority.foreign && authority.misses.size === 0) {
       return { value, cache: false };
     }
-    const key = (await subscriptionDescriptor(watcher))?.resultCacheKey;
+    const key = (await describeWatcher(watcher))?.resultCacheKey;
     const entry = key === undefined ? undefined : await store.result?.read(key);
     if (!entry) {
       if (authority.foreign || authority.misses.size > 0) {
@@ -2132,7 +2174,7 @@ export function createRunner(
       const detached = normalizeCopy(args) as Record<string, unknown>;
       const key = watchKey(functionName(ref), { ...detached, __auth: options.auth ?? null });
       const subscriber: Subscriber = { callback, onError };
-      const remoteScope = remoteScopePredicate(options.remoteScope);
+      const remoteScope = remoteScopePredicate(options.remoteScope, remoteEnabled);
       let watcher = watchers.get(key);
       if (watcher) {
         watcher.subscribers.add(subscriber);
@@ -2184,10 +2226,12 @@ export function createRunner(
     if (!keys.length) return;
     const wanted = new Set(keys);
     const remoteWatchers = [...watchers.values()].filter((watcher) => watcher.remoteScope());
+    if (!remoteWatchers.length) return;
+    const identity = await currentIdentityKey();
     await Promise.all(
       remoteWatchers.map(async (watcher) => {
         if (!watchers.has(watcher.key)) return;
-        const key = (await subscriptionDescriptor(watcher))?.resultCacheKey;
+        const key = (await describeWatcher(watcher, identity))?.resultCacheKey;
         if (key !== undefined && wanted.has(key)) rerun(watcher);
       }),
     );
@@ -2204,11 +2248,14 @@ export function createRunner(
       return;
     }
     try {
-      const key = (await subscriptionDescriptor(watcher))?.resultCacheKey;
+      const identity = await currentIdentityKey();
+      const key = (await subscriptionDescriptor(watcher, identity))?.resultCacheKey;
       if (key === undefined || watchers.has(watcher.key)) return;
       const live = await Promise.all(
         [...watchers.values()].map(async (other) =>
-          other.remoteScope() ? (await subscriptionDescriptor(other))?.resultCacheKey : undefined,
+          other.remoteScope()
+            ? (await subscriptionDescriptor(other, identity))?.resultCacheKey
+            : undefined,
         ),
       );
       if (live.includes(key)) return;
@@ -2691,120 +2738,21 @@ interface Watcher {
   readDocIds: Set<string>;
 }
 
-async function hostedPullArgs(
-  store: RuntimeStorageWriter,
-  fn: RunnableFunction,
-  args: Record<string, unknown>,
-): Promise<Pick<RemoteSubscription, "args" | "cursor"> | undefined> {
-  const encoded = convexToJson(args as Value);
-  for (const pointer of idPathsForArgs(fn, args)) {
-    const slot = jsonPointerSlot(encoded, pointer);
-    if (!slot || typeof slot.value !== "string") {
-      throw new Error(`Validator-derived query ID path is missing: ${pointer}`);
-    }
-    const localId = slot.value;
-    const table = tableFromId(localId);
-    if (!table) continue;
-    const mapping = await store.id.read(table, localId);
-    if (mapping?.mapping === "mapped") slot.write(mapping.convexId);
-    else if (mapping?.mapping === "deleted" && mapping.convexId !== undefined) {
-      slot.write(mapping.convexId);
-    } else return undefined;
-  }
-  const cursors = paginationCursors(args);
-  if (cursors.length > 1) {
-    throw new Error("A local-capable query may contain at most one pagination cursor.");
-  }
-  const cursor = cursors[0];
-  if (!cursor) return { args: encoded };
-  const localBoundary = pageCursorBoundary(cursor.value);
-  if (localBoundary === undefined) return undefined;
-  const table = tableFromId(localBoundary.rowId);
-  if (!table) throw new Error("Local pagination cursor boundary is not an Embedded document ID.");
-  const mapping = await store.id.read(table, localBoundary.rowId);
-  if (mapping?.mapping !== "mapped") return undefined;
-  const boundaryValues = await Promise.all(
-    localBoundary.values
-      // Offline and hosted inserts necessarily have different Convex creation times. The hosted
-      // row id locates the exact boundary row; user-controlled index fields still guard against
-      // resolving a cursor after that row has moved.
-      .filter((entry) => entry.field !== "_creationTime")
-      .map(async (entry) => {
-        if (!("value" in entry) || typeof entry.value !== "string") return entry;
-        const valueTable = tableFromId(entry.value);
-        if (!valueTable) return entry;
-        const valueMapping = await store.id.read(valueTable, entry.value);
-        return valueMapping?.mapping === "mapped"
-          ? { field: entry.field, value: valueMapping.convexId }
-          : entry;
-      }),
-  );
-  const slot = jsonPointerSlot(encoded, cursor.path);
-  if (!slot) throw new Error("Pagination cursor path is missing from encoded query arguments.");
-  slot.write(null);
-  return {
-    args: encoded,
-    cursor: {
-      path: cursor.path,
-      boundary: {
-        rowId: mapping.convexId,
-        values: boundaryValues.map((value) =>
-          value.field === "_id" ? { field: "_id", value: mapping.convexId } : value,
-        ),
-      },
-    },
-  };
-}
-
-function paginationCursors(value: unknown, path = ""): Array<{ path: string; value: string }> {
-  if (Array.isArray(value)) {
-    return value.flatMap((entry, index) => paginationCursors(entry, `${path}/${index}`));
-  }
-  if (value === null || typeof value !== "object") return [];
-  const record = value as Record<string, unknown>;
-  const found =
-    typeof record.cursor === "string" &&
-    record.cursor.startsWith("v1:") &&
-    typeof record.numItems === "number"
-      ? [{ path: `${path}/cursor`, value: record.cursor }]
-      : [];
-  return [
-    ...found,
-    ...Object.entries(record).flatMap(([key, entry]) =>
-      paginationCursors(entry, `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`),
-    ),
-  ];
-}
-
-function jsonPointerSlot(
-  value: unknown,
-  pointer: string,
-): { value: unknown; write(value: unknown): void } | undefined {
-  const parts = pointer
-    .split("/")
-    .slice(1)
-    .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
-  if (parts.length === 0) return undefined;
-  let parent = value;
-  for (const part of parts.slice(0, -1)) {
-    if (Array.isArray(parent)) parent = parent[Number(part)];
-    else if (parent !== null && typeof parent === "object") {
-      parent = (parent as Record<string, unknown>)[part];
-    } else return undefined;
-  }
-  const last = parts.at(-1)!;
-  if (Array.isArray(parent)) {
-    const index = Number(last);
-    return { value: parent[index], write: (value) => (parent[index] = value) };
-  }
-  if (parent === null || typeof parent !== "object") return undefined;
-  const record = parent as Record<string, unknown>;
-  return { value: record[last], write: (value) => (record[last] = value) };
-}
-
-function remoteScopePredicate(remoteScope: RunOptions["remoteScope"]): () => boolean {
+/**
+ * A watch is remote-scoped when its caller says so, and otherwise when this runtime was configured
+ * with hosting. Defaulting to the configured lane rather than to `true` keeps a client that never
+ * had a deployment URL out of the remote-scope machinery entirely: no server subscription to
+ * publish, no retained-result entries to consult, no read authority to install. A caller that
+ * multiplexes clients of both kinds over one runtime — the browser coordinator, whose leader may be
+ * opened by a local-only client and joined later by a hosted one — passes its own predicate and is
+ * unaffected by this default.
+ */
+function remoteScopePredicate(
+  remoteScope: RunOptions["remoteScope"],
+  hosted: boolean,
+): () => boolean {
   if (typeof remoteScope === "function") return remoteScope;
-  return () => remoteScope ?? true;
+  return () => remoteScope ?? hosted;
 }
 
 async function clearDeletes(
@@ -3530,13 +3478,4 @@ function collectVisibleDocIds(value: unknown): Set<string> {
   };
   walk(value);
   return out;
-}
-
-function compareSubscription(
-  left: { fn: string; args: JSONValue },
-  right: { fn: string; args: JSONValue },
-): number {
-  const leftKey = canonicalJson(left);
-  const rightKey = canonicalJson(right);
-  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
 }

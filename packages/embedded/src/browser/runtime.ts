@@ -10,6 +10,7 @@
  * @packageDocumentation
  */
 import type { ConvexModules } from "../runtime/client";
+import { startRemoteLoop } from "../runtime/replicate";
 import { openCandidate } from "../storage/candidate";
 import type {
   DiagnosticEventListener,
@@ -18,31 +19,29 @@ import type {
   EmbeddedRuntimeEvent,
   EmbeddedRuntimePhase,
 } from "../runtime/events";
-import { EMBEDDED_ERROR_CODES, EmbeddedClientRetiredError, errorMessage } from "../lib/error";
+import { EMBEDDED_ERROR_CODES, errorMessage } from "../lib/error";
 import { randomId } from "../lib/random";
 import { createRunner, type Runner } from "../runtime/runner";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import {
   consumeRemoteTick,
-  mergeRemoteTicks,
   remotePendingIsEmpty,
   remotePendingOwesPull,
   REMOTE_PULL_DIAGNOSTIC_ERROR,
   remoteTickHasLiveness,
-  remoteTickHasWork,
 } from "../runtime/rev";
 import type {
   RemoteStartOptions,
-  RemoteScope,
   RemotePending,
   RemoteMutationSettlement,
   RemoteTick,
   RemoteTransportHost,
+  RemoteTransportIngress,
   StoreSchema,
 } from "../storage/types";
-import { getElapsedTime, getTimerTime } from "../lib/time";
+import { getTimerTime } from "../lib/time";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "../runtime/retirement";
+import { isRemoteDeploymentMismatch, RotationBreaker } from "../runtime/retirement";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
 import { LaneWork, type StoreRecovery } from "./recovery";
 import { OpfsDirectory, registerTursoFiles } from "./opfs";
@@ -134,6 +133,16 @@ export interface WorkerState {
   recovery?: StoreRecovery;
   /** Bounds retired-client rotation churn; a tripped breaker surfaces the terminal retirement signal. */
   rotationBreaker?: RotationBreaker;
+  /**
+   * Pull-lane watchdog arm held while the resident actor owes pull work.
+   *
+   * Keyed on the `pending` the actor last reported rather than on a loop's in-flight flag: a
+   * resident actor armed for its lifetime would be declared wedged after {@link WATCHDOG_IDLE_MS}
+   * of legitimate quiet on a healthy idle connection.
+   */
+  remotePullWork?: LaneWork;
+  /** Permanent authoritative pull failure the resident actor last reported. */
+  remotePullDiagnostic?: string;
 }
 
 interface RemoteAuthPending {
@@ -146,18 +155,6 @@ interface RemoteAuthPending {
  * still-loading notice instead of a dead spinner. Pure observability: it changes no boot timing.
  */
 const STORAGE_WAIT_NOTICE_MS = 3_000;
-const REMOTE_DEPLOYMENT_MISMATCH_PREFIX = "remote deployment mismatch:";
-
-/**
- * A pull that only sent outbound work (a connect or subscription) leaves an unanswered server
- * response in flight. The loop is otherwise woken by the transport's `onmessage`, but an idle
- * worker whose event loop holds no pending timer can have that delivery suspended by the host.
- * While a response is outstanding the loop keeps a bounded timer pending instead of going fully
- * dormant, so the awaited transition is drained even when `onmessage` is throttled. A multi-step
- * checkpoint pull re-sends on the same tick it receives a chunk, so the timer stays armed until an
- * inbound tick queues no further outbound work.
- */
-const REMOTE_RESPONSE_KEEPALIVE_MS = 500;
 
 /** Sink for boot-lifecycle and degradation events surfaced during {@link initRuntime}. */
 export type RuntimeEventSink = (event: EmbeddedRuntimeEvent) => void;
@@ -210,15 +207,9 @@ function runtimeDegradation(
   };
 }
 
-function deploymentMismatchMessage(error: unknown): string | undefined {
-  const message = errorMessage(error);
-  return message.startsWith(REMOTE_DEPLOYMENT_MISMATCH_PREFIX) ? message : undefined;
-}
-
 function emitDeploymentMismatch(state: WorkerState, error: unknown): boolean {
-  const message = deploymentMismatchMessage(error);
-  if (!message) return false;
-  state.emit?.(runtimeDegradation("deployment-mismatch", { error: message }));
+  if (!isRemoteDeploymentMismatch(error)) return false;
+  state.emit?.(runtimeDegradation("deployment-mismatch", { error: errorMessage(error) }));
   return true;
 }
 
@@ -383,9 +374,16 @@ async function startWorkerRemote(
   const stale = () =>
     state.remoteEventGeneration !== eventGeneration ||
     (state.recovery?.remoteGeneration ?? 0) !== generation;
+  const ingress = state.store.remoteIngress;
+  if (!ingress) {
+    throw new Error(
+      "Browser remote replication requires a WASM artifact with transport ingress support.",
+    );
+  }
   const transport = createRemoteTransport(
     remote.operationTimeoutMs ?? 30_000,
     (phase, detail) => postDebug(debug, phase, detail, postResponse),
+    ingress,
     () => state.remoteWake?.(),
     (url, blob) => state.runner.handleUpload(url, blob),
     () => state.recovery?.transportActive(generation),
@@ -393,6 +391,11 @@ async function startWorkerRemote(
     (connected) => writeWorkerRemoteConnection(state, connected, eventGeneration),
   );
   state.remoteTransport = transport;
+  if (!state.store.remoteRun) {
+    throw new Error("Browser remote replication requires a WASM artifact that exports remoteRun.");
+  }
+  state.remotePullWork = new LaneWork(() => state.recovery, "pull");
+  state.remotePullDiagnostic = undefined;
   await state.store.remote.start({
     auth,
     clientId: remote.clientId,
@@ -402,9 +405,15 @@ async function startWorkerRemote(
     receiveTimeoutMs: remote.receiveTimeoutMs,
     schemaHash: remote.schemaHash,
     transport,
+    notify: (tick) => observeWorkerRemoteTick(state, tick, eventGeneration),
     url: remote.url,
   });
   if (stale()) return;
+  // The actor owns the driver until it is closed; its promise settling is the actor exiting.
+  void state.store.remoteRun().catch((error: unknown) => {
+    if (stale()) return;
+    emitWorkerRemoteError(state, error);
+  });
   if (!state.store.remote.identity) {
     throw new Error("Browser remote replication requires identity negotiation support.");
   }
@@ -482,12 +491,14 @@ function emitWorkerRemoteEvent(
 ): void {
   const generation = detail.generation ?? state.remoteEventGeneration ?? 0;
   if (generation !== (state.remoteEventGeneration ?? 0)) return;
-  if (
+  // A tick carries a status claim and an accounting record, and the two have different lifetimes.
+  // Offline, the claim is wrong and is refused; the counters describe a turn that already ran, so
+  // they are reported under the status the client is actually in rather than discarded with it.
+  const refused =
     state.remoteNetworkOnline === false &&
-    (status === "connected" || status === "tick" || status === "idle")
-  ) {
-    return;
-  }
+    (status === "connected" || status === "tick" || status === "idle");
+  if (refused && detail.tick === undefined) return;
+  const reported = refused ? "offline" : status;
   const sequence = (state.remoteEventSequence ?? 0) + 1;
   state.remoteEventSequence = sequence;
   const now = getTimerTime();
@@ -507,7 +518,7 @@ function emitWorkerRemoteEvent(
     foreground: detail.foreground,
     generation,
     nextRunAt: detail.nextRunIn === undefined ? undefined : now + detail.nextRunIn,
-    status,
+    status: reported,
     sequence,
     tick,
     type: "remote",
@@ -660,6 +671,8 @@ export function abandonWorkerRemote(state: WorkerState): void {
   state.remoteStartWake = undefined;
   state.remoteKey = undefined;
   state.remoteWake = undefined;
+  state.remotePullWork = undefined;
+  state.remotePullDiagnostic = undefined;
   rejectPendingRemoteAuth(state, new Error("Browser remote replication rebuilding."));
 }
 
@@ -738,6 +751,8 @@ export async function stopWorkerRemote(state: WorkerState): Promise<void> {
   state.remoteKey = undefined;
   state.remoteWake = undefined;
   state.remoteTransport = undefined;
+  state.remotePullWork = undefined;
+  state.remotePullDiagnostic = undefined;
   rejectPendingRemoteAuth(state, new Error("Browser remote replication closed."));
   await state.store.remote?.close().catch(() => undefined);
 }
@@ -789,66 +804,29 @@ export async function transferRemoteUpload(
   return { storageId };
 }
 
-export interface RemoteTransportLimits {
-  inboxBytes: number;
-  inboxCount: number;
-}
-
-export const REMOTE_TRANSPORT_LIMITS: RemoteTransportLimits = {
-  inboxBytes: 32 * 1024 * 1024,
-  inboxCount: 128,
-};
-
 const REMOTE_TRANSPORT_INPUT_ERROR = "websocket transport input limit exceeded";
-
-function utf8Bytes(value: string): number {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code <= 0x7f) bytes += 1;
-    else if (code <= 0x7ff) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      const low = value.charCodeAt(index + 1);
-      if (low >= 0xdc00 && low <= 0xdfff) index += 1;
-      bytes += low >= 0xdc00 && low <= 0xdfff ? 4 : 3;
-    } else bytes += 3;
-  }
-  return bytes;
-}
 
 export function createRemoteTransport(
   connectTimeoutMs: number,
   debug: (phase: string, detail?: unknown) => void,
+  ingress: RemoteTransportIngress,
   onWake: () => void = () => undefined,
   handleUpload: (url: string, blob: Blob) => Promise<{ storageId: string }>,
   onTransportActivity: () => void = () => undefined,
   onLaneProgress: () => void = () => undefined,
   onConnectionChange: (connected: boolean) => void = () => undefined,
-  limits: RemoteTransportLimits = REMOTE_TRANSPORT_LIMITS,
 ): RemoteTransportHost {
   let socket: WebSocket | undefined;
   let generation = 0;
   let pendingConnectReject: ((error: Error) => void) | undefined;
-  const inbox: Array<{ kind: "closed"; reason?: string } | { kind: "message"; message: string }> =
-    [];
-  let inboxBytes = 0;
-  const waiters: Array<() => void> = [];
 
-  const inboxClear = () => {
-    inbox.splice(0);
-    inboxBytes = 0;
-  };
-
-  const inboxRead = () => {
-    const event = inbox.shift();
-    if (event?.kind === "message") inboxBytes -= utf8Bytes(event.message);
-    return event;
+  const closed = (reason: string) => {
+    ingress.closed(reason);
+    onWake();
   };
 
   const failInput = (reason: string) => {
     debug("worker:remote:transport:protocol-error", { reason });
-    inboxClear();
-    inbox.push({ kind: "closed", reason });
     generation += 1;
     const current = socket;
     socket = undefined;
@@ -866,34 +844,16 @@ export function createRemoteTransport(
         // The socket is already unreachable, which is the state this path wanted.
       }
     }
-    wake();
+    closed(reason);
   };
 
-  const inboxWrite = (message: string): boolean => {
-    const bytes = utf8Bytes(message);
-    if (inbox.length >= limits.inboxCount || inboxBytes + bytes > limits.inboxBytes) {
-      failInput(REMOTE_TRANSPORT_INPUT_ERROR);
-      return false;
-    }
-    inbox.push({ kind: "message", message });
-    inboxBytes += bytes;
-    return true;
-  };
-
-  const wake = () => {
-    for (const waiter of waiters.splice(0)) waiter();
-    onWake();
-  };
-  const receiveInbox = () => {
-    // Arrival owns the wake. Reading an item is already part of the active Rust
-    // actor turn and must not manufacture a redundant follow-up pull.
-    return inboxRead();
-  };
   return {
+    armWake: ({ delayMs }) => {
+      setTimeout(() => ingress.wake(), delayMs);
+    },
     close: async () => {
       debug("worker:remote:transport:close");
       generation += 1;
-      inboxClear();
       const rejectPending = pendingConnectReject;
       pendingConnectReject = undefined;
       const current = socket;
@@ -907,8 +867,7 @@ export function createRemoteTransport(
         current.close();
       }
       rejectPending?.(new Error("websocket closed during connect"));
-      inbox.push({ kind: "closed", reason: "client closed" });
-      wake();
+      closed("client closed");
     },
     connect: ({ url }) =>
       new Promise<void>((resolve, reject) => {
@@ -926,7 +885,6 @@ export function createRemoteTransport(
           previous.close();
         }
         rejectPrevious?.(new Error("websocket connect superseded"));
-        inboxClear();
         const current = new WebSocket(url);
         let settled = false;
         const isCurrent = () => socket === current && generation === socketGeneration;
@@ -967,8 +925,7 @@ export function createRemoteTransport(
             rejectOnce(new Error("websocket error"));
             return;
           }
-          inbox.push({ kind: "closed", reason: "websocket error" });
-          wake();
+          closed("websocket error");
         };
         current.onclose = (event) => {
           if (!isCurrent()) return;
@@ -980,46 +937,20 @@ export function createRemoteTransport(
           });
           socket = undefined;
           rejectOnce(new Error(event.reason || `websocket closed with code ${event.code}`));
-          inbox.push({
-            kind: "closed",
-            reason: event.reason || `websocket closed with code ${event.code}`,
-          });
-          wake();
+          closed(event.reason || `websocket closed with code ${event.code}`);
         };
         current.onmessage = (event) => {
           if (!isCurrent()) return;
           if (typeof event.data === "string") {
             debug("worker:remote:transport:message", { bytes: event.data.length });
             onTransportActivity();
-            if (inboxWrite(event.data)) wake();
+            if (ingress.frame(event.data)) onWake();
+            else failInput(REMOTE_TRANSPORT_INPUT_ERROR);
           }
         };
       }),
     monotonicMs: getTimerTime,
     nowMs: getTimerTime,
-    receive: async ({ timeoutMs }) => {
-      const event = receiveInbox();
-      if (event) {
-        debug("worker:remote:transport:receive", { kind: event.kind });
-        return event;
-      }
-      return await new Promise((resolve) => {
-        let timer: ReturnType<typeof setTimeout>;
-        const done = () => {
-          clearTimeout(timer);
-          const next = receiveInbox() ?? { kind: "timeout" as const };
-          debug("worker:remote:transport:receive", { kind: next.kind });
-          resolve(next);
-        };
-        timer = setTimeout(() => {
-          const index = waiters.indexOf(done);
-          if (index >= 0) waiters.splice(index, 1);
-          debug("worker:remote:transport:receive", { kind: "timeout" });
-          resolve({ kind: "timeout" });
-        }, timeoutMs);
-        waiters.push(done);
-      });
-    },
     runStoreJob: () => undefined,
     send: async ({ message }) => {
       if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -1033,6 +964,10 @@ export function createRemoteTransport(
         throw Object.assign(new Error("websocket send failed"), { cause });
       }
     },
+    sleep: ({ timeoutMs }) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, timeoutMs);
+      }),
     upload: async ({ uploadUrl, bytes, contentType }) => {
       debug("worker:remote:transport:upload", { bytes: bytes.byteLength });
       onLaneProgress();
@@ -1057,6 +992,82 @@ export function handleWorkerRemoteAuthResult(
   }
 }
 
+/**
+ * Applies one resident-actor tick to the worker's own remote state.
+ *
+ * The actor's observer is the browser's only feed for what a returned tick used to carry: query
+ * projection, the authoritative `pending` snapshot, the permanent pull diagnostic, and watchdog
+ * liveness. Emitting is deliberately not here — a tick reaches the worker either as an actor
+ * observation or as a scheduled turn's result, and those carry different event shapes.
+ */
+function applyWorkerRemoteTick(state: WorkerState, tick: RemoteTick): void {
+  consumeWorkerRemoteTick(state, tick);
+  if (tick.pending !== undefined) state.remotePending = tick.pending;
+  if (tick.pullSnapshots > 0) state.remotePullDiagnostic = undefined;
+  if (tick.pullDiagnostics > 0) {
+    state.remotePullDiagnostic = tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
+  }
+  if (remoteTickHasLiveness(tick)) {
+    state.recovery?.progress(state.recovery.remoteGeneration, "pull");
+  }
+  syncWorkerRemotePullArm(state);
+  if (workerRemoteIsIdle(state)) state.recovery?.onRemoteIdle();
+}
+
+/** Applies and reports one tick the resident actor produced without being asked. @internal */
+export function observeWorkerRemoteTick(
+  state: WorkerState,
+  tick: RemoteTick,
+  eventGeneration: number,
+): void {
+  if (eventGeneration !== (state.remoteEventGeneration ?? 0)) return;
+  applyWorkerRemoteTick(state, tick);
+  emitWorkerRemoteEvent(state, workerRemoteTickStatus(state), {
+    generation: eventGeneration,
+    tick,
+    ...(state.remotePullDiagnostic === undefined
+      ? {}
+      : { error: new Error(state.remotePullDiagnostic) }),
+  });
+}
+
+function workerRemoteIsIdle(state: WorkerState): boolean {
+  return (
+    state.remoteConnected === true &&
+    state.remoteNetworkOnline !== false &&
+    remotePendingIsEmpty(state.remotePending)
+  );
+}
+
+function workerRemoteTickStatus(state: WorkerState): EmbeddedRemoteEvent["status"] {
+  if (state.remotePullDiagnostic !== undefined) return "error";
+  if (workerRemoteIsIdle(state)) return "idle";
+  return state.remoteConnected === true ? "tick" : "starting";
+}
+
+/**
+ * Holds the pull lane armed for exactly as long as the actor's own `pending` owes pull work.
+ *
+ * Keyed on observed `pending` rather than on a turn being in flight: a resident actor armed for
+ * its lifetime would be declared wedged after a legitimate quiet spell on a healthy idle
+ * connection, which is the one thing the owed-gating exists to prevent.
+ */
+function syncWorkerRemotePullArm(state: WorkerState): void {
+  state.remotePullWork?.sync(
+    state.remoteNetworkOnline !== false &&
+      remotePendingOwesPull(state.remotePending, state.remotePullDiagnostic),
+  );
+}
+
+/**
+ * Runs the browser's replication schedule on the shared loop.
+ *
+ * What the worker adds to that loop is the six things no other runtime has: network gating, the
+ * pull-lane watchdog and its turn bracket, event-generation fencing, the deployment-mismatch stop,
+ * retirement rotation, and the worker's own event shape.
+ *
+ * @internal
+ */
 export function startWorkerRemoteLoop(
   state: WorkerState,
   debug: (phase: string, detail?: unknown) => void = () => undefined,
@@ -1070,297 +1081,101 @@ export function startWorkerRemoteLoop(
   if (!remote.pull) {
     throw new Error("Browser remote replication requires a WASM artifact that exports remotePull.");
   }
-  const pull = remote.pull.bind(remote);
-  const push = remote.doc?.push.bind(remote.doc);
-  const generation = state.recovery?.remoteGeneration ?? 0;
-  const isCurrent = () => eventGeneration === (state.remoteEventGeneration ?? 0);
-  let attempt = 0;
-  let consecutiveErrors = 0;
-  let pullDiagnostic: string | undefined;
+  state.remotePullWork ??= new LaneWork(() => state.recovery, "pull");
   let stopped = false;
-  let running = false;
-  let wakePending = false;
-  let localProgressPending = true;
-  let awaitingResponse = false;
-  let nextAllowedRunAt = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let microtaskPending = false;
-  let immediateRetryPending = false;
-  const pullWork = new LaneWork(() => state.recovery, "pull");
-  const pullWorkOwed = () => remotePendingOwesPull(state.remotePending, pullDiagnostic);
-  const syncPullWorkArm = () =>
-    pullWork.sync(!stopped && state.remoteNetworkOnline !== false && (running || pullWorkOwed()));
-  const scope = remote.scope;
-  const scopeWrite = scope?.write.bind(scope);
-  let scheduledScopeWrite: ((next: RemoteScope) => Promise<void>) | undefined;
-  let pushPending: "backlog" | "row" | undefined = push ? "backlog" : undefined;
-  const emit = (status: EmbeddedRemoteEvent["status"], detail: RemoteEventDetail = {}) =>
-    emitWorkerRemoteEvent(state, status, { ...detail, attempt, generation: eventGeneration });
-  // A self-requeuing microtask never reaches a task checkpoint, starving the watchdog that bounds it.
-  const schedule = (delay: number, yieldToTasks = false) => {
-    if (stopped || state.remoteNetworkOnline === false) return;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    if (delay <= 0 && !yieldToTasks) {
-      if (microtaskPending) return;
-      microtaskPending = true;
-      queueMicrotask(() => {
-        microtaskPending = false;
-        run();
+  let torndown = false;
+  const teardown = (): void => {
+    if (torndown) return;
+    torndown = true;
+    stopped = true;
+    localStop?.();
+    state.remotePullWork?.sync(false);
+    if (state.remoteWake === remoteWake) state.remoteWake = undefined;
+  };
+  const control = startRemoteLoop(
+    remote,
+    state.runner,
+    async () => undefined,
+    (event, tick) => {
+      if (event.type !== "remote") return;
+      if (tick !== undefined) applyWorkerRemoteTick(state, tick);
+      emitWorkerRemoteEvent(state, workerRemoteLoopStatus(state, event), {
+        attempt: event.attempt,
+        error: event.error === undefined ? undefined : new Error(event.error),
+        generation: eventGeneration,
+        nextRunIn: event.nextRunAt === undefined ? undefined : event.nextRunAt - getTimerTime(),
+        tick,
       });
-      return;
-    }
-    timer = setTimeout(run, Math.max(0, delay));
-  };
-  const wake = () => {
+    },
+    async () => {
+      teardown();
+      onRetired();
+    },
+    undefined,
+    {
+      fresh: () => eventGeneration === (state.remoteEventGeneration ?? 0),
+      lifecycle: {
+        active: () => state.recovery?.onRemoteActive(),
+        settled: () => {
+          state.recovery?.onRemoteSettled();
+          syncWorkerRemotePullArm(state);
+        },
+      },
+      paused: () => stopped || state.remoteNetworkOnline === false,
+      terminal: (error) => {
+        if (!emitDeploymentMismatch(state, error)) return false;
+        teardown();
+        return true;
+      },
+    },
+  );
+  const remoteWake = (immediate = false): void => {
     if (stopped || state.remoteNetworkOnline === false) return;
-    if (running) {
-      wakePending = true;
-      return;
-    }
-    schedule(nextAllowedRunAt - getTimerTime());
-  };
-  if (scope && scopeWrite) {
-    scheduledScopeWrite = async (next) => {
-      state.remotePending = undefined;
-      emit(state.remoteConnected === true ? "tick" : "starting");
-      await scopeWrite(next);
-      wake();
-    };
-    scope.write = scheduledScopeWrite;
-  }
-  const eventStop = state.runner.subscribeEvents?.((event) => {
-    if (event.type !== "data" || event.source !== "local") return;
-    state.remotePending = undefined;
-    emit(state.remoteConnected === true ? "tick" : "starting");
-    if (event.changedTables.includes("_pending_uploads")) {
-      localProgressPending = true;
-      wake();
-    }
-    const row = event.docWrites[0] ?? event.deletes[0];
-    if (!push || row === undefined || event.commitSeq === undefined) return;
-    pushPending = "row";
-    wake();
-  });
-  const remoteWakeStop = state.runner.remote?.wake?.subscribe(() => {
-    localProgressPending = true;
-    pushPending ??= "backlog";
-    state.remotePending = undefined;
-    emit(state.remoteConnected === true ? "tick" : "starting");
-    wake();
-  });
-  const remoteWake = (immediate = false) => {
-    if (immediate) {
-      nextAllowedRunAt = 0;
-      consecutiveErrors = 0;
-      immediateRetryPending = true;
-    }
-    pushPending ??= push ? "backlog" : undefined;
-    wake();
+    control.wake(immediate);
   };
   state.remoteWake = remoteWake;
+  // A local commit means the actor's last `pending` snapshot predates durable work it has not
+  // reported yet, so the worker stops calling itself idle until the actor answers.
+  const localStop = state.runner.subscribeEvents?.((event) => {
+    if (event.type !== "data" || event.source !== "local") return;
+    state.remotePending = undefined;
+    syncWorkerRemotePullArm(state);
+    emitWorkerRemoteEvent(state, state.remoteConnected === true ? "tick" : "starting", {
+      generation: eventGeneration,
+    });
+  });
   if (state.remoteReconnectRequired) {
     state.remoteReconnectRequired = false;
     closeWorkerRemoteSocket(state);
     remoteWake(state.remoteNetworkOnline !== false);
   }
-  let torndown = false;
-  const teardown = () => {
-    if (torndown) return;
-    torndown = true;
-    stopped = true;
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    pullWork.sync(false);
-    if (scope && scopeWrite && scope.write === scheduledScopeWrite) scope.write = scopeWrite;
-    eventStop?.();
-    remoteWakeStop?.();
-    if (state.remoteWake === remoteWake) state.remoteWake = undefined;
-  };
-  const handleRetirement = (startedAt: number, error: unknown): boolean => {
-    if (!errorMessage(error).startsWith(REMOTE_CLIENT_RETIRED_PREFIX)) return false;
-    if (torndown) return true;
-    teardown();
-    emit("error", {
-      durationMs: getElapsedTime(startedAt),
-      error: new EmbeddedClientRetiredError(),
-    });
-    onRetired();
-    return true;
-  };
-  const run = () => {
-    syncPullWorkArm();
-    if (stopped || running || state.remoteNetworkOnline === false) return;
-    debug("worker:remote:loop:run");
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    running = true;
-    syncPullWorkArm();
-    wakePending = false;
-    const localProgress = localProgressPending;
-    localProgressPending = false;
-    attempt += 1;
-    const startedAt = getTimerTime();
-    state.recovery?.onRemoteActive();
-    let nextDelay: number | undefined;
-    let attemptedPush: typeof pushPending;
-    void (async () => {
-      let combined: RemoteTick | undefined;
-      let foreground: { actorQueueDepth: number; actorQueueMs: number } | undefined;
-      if (push && pushPending) {
-        attemptedPush = pushPending;
-        pushPending = undefined;
-        const disarmPush = state.recovery?.arm("push");
-        try {
-          const result = await push();
-          attemptedPush = undefined;
-          if (!isCurrent()) return undefined;
-          // A blocked foreground replay still owns durable work. Keep its backlog token, but do
-          // not poll it: transport ingress, a local wake, or an applied pull projection schedules
-          // the next attempt. Dropping the token here strands offline mutations after a rebase.
-          if (result.state !== "settled") pushPending ??= "backlog";
-          consumeWorkerRemoteTick(state, result.tick);
-          state.remotePending = result.tick.pending;
-          combined = result.tick;
-          foreground = {
-            actorQueueDepth: result.actorQueueDepth ?? 0,
-            actorQueueMs: result.actorQueueMs ?? 0,
-          };
-        } finally {
-          disarmPush?.();
-        }
-      }
-      const pulled = await pull(localProgress);
-      return {
-        foreground,
-        pulled,
-        tick: combined ? mergeRemoteTicks(combined, pulled) : pulled,
-      };
-    })()
-      .then((turn) => {
-        if (!turn) return;
-        immediateRetryPending = false;
-        const { foreground, pulled, tick } = turn;
-        if (!isCurrent()) return;
-        if (remoteTickHasLiveness(tick)) state.recovery?.progress(generation, "pull");
-        nextAllowedRunAt = 0;
-        consecutiveErrors = 0;
-        if (pulled.pullSnapshots > 0) pullDiagnostic = undefined;
-        if (pulled.pullDiagnostics > 0) {
-          pullDiagnostic = pulled.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
-        }
-        consumeWorkerRemoteTick(state, pulled);
-        state.remotePending = pulled.pending;
-        // A blocked push retains the shared backlog token until the actor reports its exact final
-        // pending snapshot. Clear only that retained token when every lane is drained. A concrete
-        // local row token installed while this turn was awaiting the actor must survive the older
-        // snapshot and will be handled by `wakePending` on the next turn.
-        if (pushPending === "backlog" && remotePendingIsEmpty(state.remotePending)) {
-          pushPending = undefined;
-        }
-        const active = remoteTickHasWork(tick);
-        // Transport bookkeeping is observable activity, not proof that another immediate actor
-        // turn can advance durable replay. In particular a received frame or an OPFS job count can
-        // otherwise turn a blocked mutation into an unbounded microtask poll. A completed pull
-        // projection is the local progress that can make a retained blocked push runnable now.
-        const pushUnblocked =
-          pushPending !== undefined &&
-          (tick.pullSnapshots > 0 || tick.pullChangesApplied > 0 || tick.rowsApplied > 0);
-        // A newly subscribed pull can send its query and consume the authoritative result in the
-        // same WASM actor turn. `pullAttempted` proves that result reached the projection lane, so
-        // it must clear the response fence even when the turn also reports outbound protocol
-        // messages. Otherwise an empty follow-up has nothing left to receive and the browser polls
-        // forever while connectionState remains `starting`.
-        if (remotePendingIsEmpty(state.remotePending)) awaitingResponse = false;
-        else if (pulled.pullAttempted > 0) awaitingResponse = false;
-        else if (pulled.sent > 0) awaitingResponse = true;
-        else if (active) awaitingResponse = false;
-        const idle =
-          state.remoteConnected === true &&
-          state.remoteNetworkOnline !== false &&
-          !awaitingResponse &&
-          !wakePending &&
-          pushPending === undefined &&
-          remotePendingIsEmpty(state.remotePending);
-        if (idle) state.recovery?.onRemoteIdle();
-        // Owed scope work is this turn continuing, not a poll; the keepalive answers a sent query.
-        const delay =
-          wakePending || pullWorkOwed()
-            ? 0
-            : awaitingResponse
-              ? REMOTE_RESPONSE_KEEPALIVE_MS
-              : pushUnblocked && !remotePendingIsEmpty(state.remotePending)
-                ? 0
-                : undefined;
-        if (pullDiagnostic) {
-          emit("error", {
-            durationMs: getElapsedTime(startedAt),
-            error: new Error(pullDiagnostic),
-            foreground,
-            nextRunIn: delay,
-            tick,
-          });
-          nextDelay = delay;
-          return;
-        }
-        emit(idle ? "idle" : state.remoteConnected === true ? "tick" : "starting", {
-          durationMs: getElapsedTime(startedAt),
-          foreground,
-          nextRunIn: delay,
-          tick,
-        });
-        nextDelay = delay;
-      })
-      .catch((error) => {
-        if (!isCurrent()) return;
-        localProgressPending ||= localProgress;
-        if (attemptedPush) pushPending ??= attemptedPush;
-        if (handleRetirement(startedAt, error)) return;
-        if (emitDeploymentMismatch(state, error)) {
-          stopped = true;
-          eventStop?.();
-          remoteWakeStop?.();
-          if (state.remoteWake === remoteWake) state.remoteWake = undefined;
-          emit("error", { durationMs: getElapsedTime(startedAt), error });
-          return;
-        }
-        if (state.remoteNetworkOnline === false) {
-          immediateRetryPending = false;
-          nextAllowedRunAt = 0;
-          consecutiveErrors = 0;
-          emit("offline", { durationMs: getElapsedTime(startedAt), error });
-          return;
-        }
-        const retryImmediately = immediateRetryPending;
-        immediateRetryPending = false;
-        consecutiveErrors += 1;
-        const delay = retryImmediately ? 0 : Math.min(5_000 * 2 ** (consecutiveErrors - 1), 60_000);
-        nextAllowedRunAt = getTimerTime() + delay;
-        emit("starting", { durationMs: getElapsedTime(startedAt), error, nextRunIn: delay });
-        nextDelay = delay;
-      })
-      .finally(() => {
-        running = false;
-        state.recovery?.onRemoteSettled();
-        syncPullWorkArm();
-        if (state.remoteNetworkOnline === false) return;
-        if (wakePending) schedule(nextAllowedRunAt - getTimerTime());
-        else if (nextDelay !== undefined) schedule(nextDelay, pullWorkOwed());
-      });
-  };
-  emit("started", { nextRunIn: 0 });
-  queueMicrotask(run);
   return () => {
     debug("worker:remote:loop:stop");
     teardown();
-    emit("closed");
+    control.stop();
   };
+}
+
+/**
+ * The worker's own reading of a shared-loop event.
+ *
+ * A thrown turn the loop will retry is `starting`, not `error`: the browser reports `error` only
+ * for a failure replication does not expect to recover from on its own. A tick-carrying error is
+ * the permanent authoritative pull diagnostic, which is exactly that.
+ */
+function workerRemoteLoopStatus(
+  state: WorkerState,
+  event: EmbeddedRemoteEvent,
+): EmbeddedRemoteEvent["status"] {
+  if (event.status === "error") {
+    return event.tick === undefined && event.nextRunAt !== undefined ? "starting" : "error";
+  }
+  if (event.status === "started" || event.status === "closed" || event.status === "offline") {
+    return event.status;
+  }
+  if (state.remoteNetworkOnline === false) return "offline";
+  if (state.remoteConnected !== true) return "starting";
+  return event.status === "connected" ? "tick" : event.status;
 }
 
 export function consumeWorkerRemoteTick(state: WorkerState, tick: RemoteTick): void {

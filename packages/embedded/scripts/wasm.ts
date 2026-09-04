@@ -65,7 +65,9 @@ if (!existsSync(artifact)) {
 }
 
 const wasmOpt = resolveTool("wasm-opt");
-if (wasmOpt) {
+if (skipWasmOpt()) {
+  console.log("Skipping wasm-opt -Oz step: CONVEX_EMBEDDED_SKIP_WASM_OPT=1.");
+} else if (wasmOpt) {
   execFileSync(
     wasmOpt,
     [
@@ -87,8 +89,6 @@ if (wasmOpt) {
     },
   );
   console.log(`Optimized WASM artifact with wasm-opt -Oz: ${artifact}`);
-} else if (skipWasmOpt()) {
-  console.log("Skipping wasm-opt -Oz step: CONVEX_EMBEDDED_SKIP_WASM_OPT=1.");
 } else {
   throw new Error(
     "Missing wasm-opt. Run `vp install` to install binaryen, or set " +

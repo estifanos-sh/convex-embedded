@@ -3628,7 +3628,7 @@ describe("runtime", () => {
       },
     };
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, storeSchema);
+    const r = createRunner({ messages }, store, storeSchema, { remote: true });
     await r.runMutation("messages:send", {
       body: "a",
       channel: "live",
@@ -3679,7 +3679,7 @@ describe("runtime", () => {
       },
     };
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, storeSchema);
+    const r = createRunner({ messages }, store, storeSchema, { remote: true });
     const stopLive = r.onUpdate("messages:list", { channel: "live" }, () => undefined);
     const stopOther = r.onUpdate("messages:list", { channel: "other" }, () => undefined);
     await waitFor(() => remoteScopes.at(-1)?.subscriptions.length === 2, "queries were collapsed");
@@ -3710,7 +3710,7 @@ describe("runtime", () => {
       },
     };
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, storeSchema);
+    const r = createRunner({ messages }, store, storeSchema, { remote: true });
     const localId = (await r.runMutation("messages:send", {
       body: "mapped",
       channel: "live",
@@ -3753,7 +3753,7 @@ describe("runtime", () => {
       },
     };
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, storeSchema);
+    const r = createRunner({ messages }, store, storeSchema, { remote: true });
     await r.runMutation("messages:send", { body: "a", channel: "pages" });
     await r.runMutation("messages:send", { body: "b", channel: "pages" });
     const first = (await r.runQuery("messages:page", {
@@ -3816,7 +3816,7 @@ describe("runtime", () => {
       },
     };
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, storeSchema);
+    const r = createRunner({ messages }, store, storeSchema, { remote: true });
     await r.runMutation("messages:send", {
       body: "local",
       channel: "live",

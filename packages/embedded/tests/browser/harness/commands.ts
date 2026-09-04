@@ -18,7 +18,6 @@ import {
   browserRemoteBenchOutPath,
   browserScaleBenchOutPath,
   browserStartupBenchOutPath,
-  createRootDocument,
   listRootDocuments,
 } from "../../bench/harness/paths.js";
 import { runBrowserRemoteBenchmark } from "../../bench/harness/remote.js";
@@ -188,14 +187,20 @@ export const browserCommands = {
       } catch (error) {
         const observerDiagnostic = await observerPage.evaluate(async () => {
           const state = (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
+            globalThis as typeof globalThis & {
+              __embeddedMetalState: MetalDeviceState & {
+                connectionState(): { local: string; remote: string };
+              };
+            }
           ).__embeddedMetalState;
           return {
+            connection: state.connectionState(),
             dirtyHeads: await state.dirtyHeads(),
             errors: state.errors,
             events: state.events.slice(-150),
             idMappings: await state.idMappings(),
             projections: await state.projections(),
+            remoteTickTotals: state.remoteTickTotals,
             rows: await state.rows(),
           };
         });
@@ -230,7 +235,12 @@ export const browserCommands = {
           `Supposedly offline edit reached Convex before conflict setup: ${hostedBeforeConflict?.title}`,
         );
       }
-      await hosted.mutation(update, { id: remoteId, title: authoritativeTitle });
+      // Hosted callers reach the CRDT title the same way every other writer does: `title` is
+      // create-only, and the check above has just proved the deployment still holds `initialTitle`.
+      await hosted.mutation(update, {
+        id: remoteId,
+        splices: [{ delete: initialTitle.length, index: 0, insert: authoritativeTitle }],
+      });
 
       const conflictReconnectStartedAt = getTimerTime();
       await context.setOffline(false);
@@ -292,7 +302,7 @@ export const browserCommands = {
       await waitForRemoteStatus(page, conflictEventStart, "idle");
       const conflictIdleMs = getTimerTime() - conflictReconnectStartedAt;
       const remoteRows = (await hosted.query(listRootDocuments, {
-        prefix: authoritativeTitle,
+        id: remoteId,
       })) as Array<{ title: string }>;
       if (!remoteRows.some((row) => row.title === authoritativeTitle)) {
         throw new Error("Offline replay overwrote the authoritative hosted revision.");
@@ -509,11 +519,9 @@ export const browserCommands = {
 
       await poll(async () => {
         const rows = (await hosted.query(listRootDocuments, {
-          prefix: handoffTitle,
+          id: remoteId,
         })) as unknown as Array<{ _id: string; title: string }>;
-        return rows.some((row) => row._id === remoteId && row.title === handoffTitle)
-          ? true
-          : undefined;
+        return rows.some((row) => row.title === handoffTitle) ? true : undefined;
       }, "promoted follower mutation to reach Convex");
       const temporaryStorage = await follower.evaluate(() =>
         (
@@ -620,11 +628,9 @@ export const browserCommands = {
       );
       await poll(async () => {
         const rows = (await hosted.query(listRootDocuments, {
-          prefix: terminatedTitle,
+          id: remoteId,
         })) as unknown as Array<{ _id: string; title: string }>;
-        return rows.some((row) => row._id === remoteId && row.title === terminatedTitle)
-          ? true
-          : undefined;
+        return rows.some((row) => row.title === terminatedTitle) ? true : undefined;
       }, "second promoted follower mutation to reach Convex");
       const secondReplacement = await poll(
         async () =>
@@ -819,15 +825,6 @@ export const browserCommands = {
     const client = new ConvexHttpClient(url);
     const rows = await client.query(listRootDocuments, { prefix: slug });
     return rows.some((row) => row.slug === slug);
-  },
-  embeddedRemoteDocumentCreate: async (
-    _commandContext: unknown,
-    url: string,
-    slug: string,
-    title: string,
-  ) => {
-    const client = new ConvexHttpClient(url);
-    return await client.mutation(createRootDocument, { slug, title });
   },
   embeddedMultiPageStress: async (commandContext: unknown, channel: string) => {
     const context = commandContext as PlaywrightCommandContext;

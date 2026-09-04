@@ -564,9 +564,13 @@ export const laws: readonly Law[] = [
       "law:id-seam-reads — an address with no local twin leaves the local compute to answer",
       "law:id-seam-reads — a row-shaped inline id with no local twin leaves the local compute to answer",
       "law:id-seam-reads — an id the seam cannot attribute to a row refuses the entry without claiming a desync",
+      "law:id-seam-reads — a `v.id` naming a non-replicated table publishes verbatim",
+      "law:id-seam-reads — a `v.id` naming a non-replicated table is served, not reported as a desync",
+      "law:id-seam-reads — a declared `v.id` the page never shipped is refused without a desync claim",
+      "law:id-seam-reads — an inline id the page shipped with no local twin is reported as a desync",
     ],
     uncovered:
-      "`localizeIds` still faults on a `v.id` position whose value came from an argument, which no pull can mint a twin for, where `law:id-seam-arguments` admits it verbatim. An unattributable id refuses the entry silently, so such a query is a permanent cache miss nothing reports. The `EMBEDDED_DESYNC` clause is asserted at no altitude.",
+      "The law reads a missing twin as one fault; the seam splits it on page membership, and nothing holds that reading against the prose. An id the page never shipped refuses silently, so such a query is a permanent cache miss nothing reports. `v.any()` hides id positions from every clause.",
   },
   {
     id: "id-seam-arguments",
@@ -597,9 +601,10 @@ export const laws: readonly Law[] = [
       "law:id-no-widening — a generated tree's ids are translated at the read seam or refused, never published hosted",
       "law:id-no-widening — a cache-served docField capability publishes the row's local id",
       "an id the seam cannot attribute to a row is refused rather than published",
+      "law:id-seam-reads — a `v.id` naming a non-replicated table publishes verbatim",
     ],
     uncovered:
-      "One of the three prohibitions, and only where something declares an id: a validator, a capability's own table, or `_id` itself. A hosted id at any other key crosses verbatim under `v.any()`. Nothing detects a widened `v.id()`, the one a static audit could hold, and nothing detects a dropped row offered as a resolution.",
+      "One of the three prohibitions, and only where something declares an id: a validator, a capability's own table, or `_id` itself. A hosted id at any other key crosses verbatim under `v.any()`, and one at a `v.id` naming a non-replicated table crosses by design. Nothing detects a widened `v.id()` or a dropped row.",
   },
   {
     id: "pull-acceptance",
@@ -749,6 +754,8 @@ export const laws: readonly Law[] = [
     covers: [
       "a desync pull diagnostic surfaces its own code as a replication error, not blocked",
       "StorageError::Desync",
+      "law:id-seam-reads — a declared `v.id` the page never shipped is refused without a desync claim",
+      "law:id-seam-reads — a `v.id` naming a non-replicated table is served, not reported as a desync",
     ],
     uncovered:
       'That the code arrives as `pullError` on the tick, rather than only as `replication: "error"` however it got there, is unpinned. Nothing refuses a future connection status spelled `desync`, which is the collapse the law names.',
@@ -760,9 +767,11 @@ export const laws: readonly Law[] = [
     covers: [
       "a projected page names the table, the id, and the position it could not resolve",
       "law:desync-disposition — a declared projected id with no local twin names its table",
+      "law:desync-message — a bare `_id` the page shipped names its table from membership",
+      "a projected id under no `returns` takes its table from the page membership",
     ],
     uncovered:
-      "The read path names the table only where `returns` or a `docField` capability declares the position. A row-shaped `_id` under neither names none, and nothing local can: the entry carries `paths`, which covers only rows the server matched whole, not the page membership that would name the rest.",
+      "The read path now names a table for every id it reports, because only a shipped id is reported and membership names it — but by example, not by refusal: nothing rejects a future report that omits the table, and no check compares the read path's wording against the Rust page-commit rejection the law names.",
   },
   {
     id: "file-naming",
@@ -781,9 +790,20 @@ export const laws: readonly Law[] = [
     id: "gate-lanes",
     class: "unchecked",
     checks: [],
-    covers: ["law:gate-lanes — `vp run ready` runs every gate lane"],
+    covers: [
+      "law:gate-lanes — `vp run ready` runs every gate lane",
+      "law:gate-lanes — CI runs every gate lane",
+    ],
     uncovered:
-      "That CI runs every gate lane is pinned rather than refused: no workflow names `webkit`, and `browser` escapes the pin only through filtered file runs. Nothing checks the tier's claim that a gate lane is green, or requires a lane added to `ready` to be added to the law.",
+      "Membership only, and in the weakest reading: a lane counts as run by CI when any workflow names it, however narrowly. Nothing checks the tier's claim that a gate lane is green — `browser` and `webkit` are both red today, and their job is `continue-on-error` — or requires a lane added to `ready` to be added to the law.",
+  },
+  {
+    id: "gate-lane-browsers",
+    class: "unchecked",
+    checks: [],
+    covers: ["law:gate-lane-browsers — every browser a gate lane drives is installed"],
+    uncovered:
+      "Only that each browser is installed somewhere in CI and by `scripts/setup.ts`, not by the workflow that runs the lane: the audit reads install commands, never which job holds the lane beside them. Nothing checks the law's other half, that a lane whose browser is missing reports nothing rather than red.",
   },
   {
     id: "durability-lanes",
@@ -810,14 +830,16 @@ export const laws: readonly Law[] = [
   },
   {
     id: "lane-counts",
-    class: "oracle",
-    checks: [
+    class: "unchecked",
+    checks: [],
+    covers: [
       "demo lane sentinel",
       "fails a run whose tests were rewritten to test.todo",
       "fails a run that skipped, filtered, or deleted tests",
+      "counts a lane that wrote no report as a lane that ran nothing",
     ],
-    reason:
-      "The sentinel and its own verdict are both pinned. Folding `laneTestCounts` into this registry so the count and the law share one home is deferred; `tests/testkit/lanes.ts` is under concurrent edit.",
+    uncovered:
+      "Nothing refuses a lane script that stops at its first failing lane: `scripts/browser.ts` runs both of the lanes it names, but no check would notice a third added after an early exit. Nothing compares a count against the tests a lane holds either, so a number lowered to match a shrunken lane passes.",
   },
   {
     id: "remote-fixture-safety",

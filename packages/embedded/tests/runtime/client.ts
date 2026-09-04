@@ -10,6 +10,8 @@ import { EmbeddedClient } from "../../src/runtime/client";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import type { LedgerReader } from "../../src/runtime/ledger";
+import type { DiagnosticEvent } from "../../src/runtime/events";
+import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
 import type { Runner } from "../../src/runtime/runner";
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -29,6 +31,7 @@ import { hashValue } from "../../src/lib/hash";
 import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule, openNativeStore } from "../testkit/native";
+import { withScriptedSocketServer } from "../testkit/socket";
 
 const schema = defineEmbeddedSchema({
   messages: replicatedTable({
@@ -1028,6 +1031,53 @@ describe("v5 embedded client local-first remote start", () => {
     }
   });
 
+  test("stops the replication loop on a deployment mismatch instead of retrying it", async () => {
+    const control = mismatchedRemote("pull");
+    const events: DiagnosticEvent[] = [];
+    let unsubscribe: (() => void) | undefined;
+    const { client, path } = await createRemoteClient(
+      "mismatch-pull",
+      control.remote,
+      (created) => {
+        unsubscribe = readDevtoolsBridge(created).subscribe((event) => events.push(event));
+      },
+    );
+    try {
+      await client.mutation(send, { channel: "general", body: "wake the loop" });
+      await waitUntil(() => control.pullCalls() >= 1, 12_000);
+      await waitUntil(() => client.connectionState().replication.status === "error");
+      const remoteEvents = events.flatMap((event) => (event.type === "remote" ? [event] : []));
+      expect(remoteEvents.filter((event) => event.status === "error")).not.toEqual([]);
+      expect(remoteEvents.filter((event) => event.nextRunAt !== undefined)).toEqual([]);
+    } finally {
+      unsubscribe?.();
+      await client.close();
+      rmSync(path, { force: true });
+    }
+  });
+
+  test(
+    "stops restarting a remote the deployment refuses on wire contract",
+    { timeout: 20_000 },
+    async () => {
+      const control = mismatchedRemote("start");
+      const { client, path } = await createRemoteClient("mismatch-start", control.remote);
+      try {
+        await waitUntil(() => client.connectionState().replication.status === "error");
+        expect(control.startCalls()).toBe(1);
+        // A retryable start would already have been re-attempted by the end of this wait.
+        await new Promise((resolve) =>
+          setTimeout(resolve, REMOTE_REPLICATE_ERROR_DELAY_MS + 2_000),
+        );
+        expect(control.startCalls()).toBe(1);
+        expect(client.connectionState().replication.status).toBe("error");
+      } finally {
+        await client.close();
+        rmSync(path, { force: true });
+      }
+    },
+  );
+
   test(
     "recovers replication after an initial start failure once connectivity returns",
     { timeout: 20_000 },
@@ -1047,6 +1097,36 @@ describe("v5 embedded client local-first remote start", () => {
       }
     },
   );
+});
+
+describe("v5 embedded client hosted transport", () => {
+  test("does not install an unload prompt on the page that embeds it", async () => {
+    await withScriptedSocketServer(async (server) => {
+      const registered: string[] = [];
+      // Node has no `window`, which is the only reason this defect never showed here: convex
+      // suppresses the prompt for itself when there is none. The page is what has to be supplied.
+      vi.stubGlobal("window", {
+        addEventListener: (type: string) => registered.push(type),
+        removeEventListener: () => undefined,
+      });
+      const client = new EmbeddedClient({
+        hosted: { url: server.url.replace("ws://", "http://") },
+        runner: { ...prebuiltRunner(true), route: async () => ({ execution: "hosted", args: {} }) },
+      });
+      let stop: (() => void) | undefined;
+      try {
+        await client.open();
+        stop = client.watchQuery(list, { channel: "general" }).onUpdate(() => undefined);
+        await server.connection(0);
+        expect(registered).toContain("online");
+        expect(registered).not.toContain("beforeunload");
+      } finally {
+        stop?.();
+        await client.close();
+        vi.unstubAllGlobals();
+      }
+    });
+  });
 });
 
 function prebuiltRunner(localConfigured: boolean): Runner {
@@ -1086,6 +1166,7 @@ async function createClient(name: string, local?: Record<string, () => Promise<u
 async function createRemoteClient(
   name: string,
   remote: RemoteSurface,
+  observe?: (client: EmbeddedClient) => void,
 ): Promise<{ client: EmbeddedClient; path: string }> {
   const path = join(tmpdir(), `convex-embedded-v5-remote-${name}-${crypto.randomUUID()}.sqlite3`);
   const store = await openNativeStore(nativeModule().Store, path, {
@@ -1099,6 +1180,7 @@ async function createRemoteClient(
     store,
     remote: { url: "http://remote.invalid" },
   });
+  observe?.(client);
   await client.open();
   return { client, path };
 }
@@ -1154,6 +1236,33 @@ function abortableRemote(): { remote: RemoteSurface; startCalls: () => number } 
     identity: async () => ({ identity: null, contractId: CURRENT_WIRE_CONTRACT_ID }),
   };
   return { remote, startCalls: () => calls };
+}
+
+function mismatchedRemote(refuse: "start" | "pull"): {
+  remote: RemoteSurface;
+  startCalls: () => number;
+  pullCalls: () => number;
+} {
+  const mismatch = () =>
+    new Error(
+      "remote deployment mismatch: embedded:pull failed: Embedded protocol 5 is not supported.",
+    );
+  let starts = 0;
+  let pulls = 0;
+  const remote: RemoteSurface = {
+    start: async () => {
+      starts += 1;
+      if (refuse === "start") throw mismatch();
+    },
+    close: async () => undefined,
+    pull: async () => {
+      pulls += 1;
+      throw mismatch();
+    },
+    scope: { write: async () => undefined },
+    identity: async () => ({ identity: null, contractId: CURRENT_WIRE_CONTRACT_ID }),
+  };
+  return { remote, startCalls: () => starts, pullCalls: () => pulls };
 }
 
 function recoverableRemote(firstError: unknown): {

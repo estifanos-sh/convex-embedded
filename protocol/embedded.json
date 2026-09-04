@@ -23,6 +23,7 @@
   "checkpoint": {
     "owner": "server",
     "compactor": "wasm",
-    "chunkBytes": 196608
+    "chunkBytes": 196608,
+    "maxBytes": 12582912
   }
 }

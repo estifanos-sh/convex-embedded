@@ -2,7 +2,9 @@ use std::sync::Mutex;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Write as _,
+    future::Future as _,
     sync::Arc,
+    task::Poll,
     time::Duration,
 };
 
@@ -16,9 +18,7 @@ use storage::{
     AuthoritativeRow, IdMappingContent, PendingUpload, PushEnvelope, PushOutcome, PushResponse,
     UploadLeaseWrite, CURRENT_WIRE_CONTRACT_ID,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use tokio::sync::mpsc;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::{
@@ -37,14 +37,19 @@ const RECEIVE_DRAIN_LIMIT: usize = 4;
 const REPLAY_INFLIGHT_LIMIT: usize = 64;
 const REMOTE_RECEIPT_LIMIT: usize = 64;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
-const MAX_CHECKPOINT_BYTES: usize = 8 * 1024 * 1024;
-const MAX_CHECKPOINT_CHUNK_BYTES: usize = 196_608;
-const MAX_CHECKPOINT_CHUNKS: usize = 43;
+/// A replica must accept every checkpoint the deployment is entitled to write, so this tracks the
+/// wire ceiling the server's fold clamps its export to and is never set below it. The fold rewrites
+/// one field's whole history into each checkpoint, so a checkpoint only grows; refusing one is
+/// therefore permanent, and it latches the entire pull lane rather than the single field. A bound
+/// below the ceiling would not delay that field's history, it would strand it.
+const MAX_CHECKPOINT_BYTES: usize = storage::WIRE_CHECKPOINT_MAX_BYTES;
+const MAX_CHECKPOINT_CHUNK_BYTES: usize = storage::WIRE_BLOB_CHUNK_BYTES;
+const MAX_CHECKPOINT_CHUNKS: usize = MAX_CHECKPOINT_BYTES.div_ceil(MAX_CHECKPOINT_CHUNK_BYTES);
 const MAX_CHECKPOINT_PAYLOADS: usize = 512;
+const _: () = assert!(MAX_CHECKPOINT_CHUNKS * MAX_CHECKPOINT_CHUNK_BYTES >= MAX_CHECKPOINT_BYTES);
 /// How many CRDT history pulls a single page may hold open at once. Serially a page costs one
 /// hosted round trip per field, so a fresh replica's first pull could not finish inside any tick.
 const MAX_CONCURRENT_HISTORY_REQUESTS: usize = 8;
-#[cfg(not(target_arch = "wasm32"))]
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +98,20 @@ pub struct RemoteScope {
     pub subscriptions: Vec<RemoteSubscription>,
 }
 
+/// What resolving one subscription's hosted cursor boundary produced.
+///
+/// `Missing` is a status, not a fault of the turn: the wire already reports it as `CursorPage.found`,
+/// and an evicted boundary is gone for good. Carrying it as a value rather than an error is what lets
+/// the pull settle this one subscription and leave every other subscription, the settlement write,
+/// and the push lane to finish the turn.
+enum CursorResolution {
+    Resolved {
+        pull_args: serde_json::Value,
+        cursor: Option<String>,
+    },
+    Missing,
+}
+
 fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<String> {
     serde_json::to_string(&(
         &subscription.pull_fn,
@@ -107,9 +126,12 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<St
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum RemoteCommand {
     PullOnce {
+        response: oneshot::Sender<RemoteResult<RemoteTick>>,
+    },
+    PullReady {
+        local_progress: bool,
         response: oneshot::Sender<RemoteResult<RemoteTick>>,
     },
     DocPush {
@@ -125,6 +147,93 @@ pub(crate) enum RemoteCommand {
     Close {
         response: oneshot::Sender<RemoteResult<()>>,
     },
+}
+
+const REMOTE_COMMAND_CAPACITY: usize = 64;
+
+/// Host end of a resident actor.
+///
+/// Every operation is a command the running driver serializes against its own socket work, so a
+/// host holding this never borrows the driver and never has to own an executor of its own.
+#[derive(Clone)]
+pub struct RemoteHandle {
+    commands: mpsc::Sender<RemoteCommand>,
+}
+
+/// The command stream a resident actor consumes, paired with the [`RemoteHandle`] that feeds it.
+pub struct RemoteCommands {
+    receiver: mpsc::Receiver<RemoteCommand>,
+}
+
+#[must_use]
+pub fn remote_command_channel() -> (RemoteHandle, RemoteCommands) {
+    let (sender, receiver) = mpsc::channel(REMOTE_COMMAND_CAPACITY);
+    (RemoteHandle { commands: sender }, RemoteCommands { receiver })
+}
+
+impl RemoteHandle {
+    pub async fn pull(&self) -> RemoteResult<RemoteTick> {
+        self.request(|response| RemoteCommand::PullOnce { response })
+            .await
+    }
+
+    /// Drain the ingress the host has already signalled, without waiting for convergence.
+    pub async fn pull_ready(&self, local_progress: bool) -> RemoteResult<RemoteTick> {
+        self.request(|response| RemoteCommand::PullReady {
+            local_progress,
+            response,
+        })
+        .await
+    }
+
+    pub async fn doc_push(&self) -> RemoteResult<RemoteDocPush> {
+        self.request(|response| RemoteCommand::DocPush { response })
+            .await
+    }
+
+    pub async fn identity(&self) -> RemoteResult<String> {
+        self.request(|response| RemoteCommand::Identity { response })
+            .await
+    }
+
+    pub async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
+        self.request(|response| RemoteCommand::ScopeWrite { scope, response })
+            .await
+    }
+
+    pub async fn close(&self) -> RemoteResult<()> {
+        self.request(|response| RemoteCommand::Close { response })
+            .await
+    }
+
+    /// Queue a scope write for a host with no executor of its own to await on.
+    ///
+    /// The scope is whole-state and last-write-wins, so the actor applying it a turn later is the
+    /// same observable result as awaiting it. A full queue is the one case the caller must see:
+    /// the write would otherwise be dropped and the subscription set would drift.
+    pub fn queue_scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
+        let (response, _) = oneshot::channel();
+        self.commands
+            .try_send(RemoteCommand::ScopeWrite { scope, response })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => {
+                    RemoteError::Command("remote command queue is full".to_owned())
+                }
+                mpsc::error::TrySendError::Closed(_) => RemoteError::Closed,
+            })
+    }
+
+    async fn request<T, B>(&self, build: B) -> RemoteResult<T>
+    where
+        B: FnOnce(oneshot::Sender<RemoteResult<T>>) -> RemoteCommand,
+    {
+        let (response, result) = oneshot::channel();
+        self.commands
+            .send(build(response))
+            .await
+            .map_err(|_| RemoteError::Closed)?;
+        result.await.map_err(|_| RemoteError::Closed)?
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -153,7 +262,15 @@ pub struct RemoteDriver<
     config: RemoteConfig,
     connection_count: u32,
     connected: bool,
+    /// Whether a [`RemoteTransport::arm_wake`] is outstanding. Arms are advisory and cheap to
+    /// duplicate, but a disconnected actor that re-armed on every command would leave one host
+    /// timer behind per command in a storm.
+    reconnect_wake_armed: bool,
     last_close_reason: String,
+    /// The `pending` the observer was last shown. The watchdog's lane arm hangs off `pending`, and
+    /// `has_observable_progress` deliberately ignores it, so an actor that settles its last work
+    /// quietly would otherwise leave a healthy idle client looking wedged.
+    last_observed_pending: Option<RemotePending>,
     pull_subscriptions: Vec<PullSubscription>,
     /// The CRDT history pulls the prefetch window currently holds open. Driver-owned rather than
     /// local to the window so a close or a scope clear can retire a window whose page was abandoned.
@@ -179,6 +296,11 @@ pub struct RemoteDriver<
     replay_rebase_retried: Option<(String, i64)>,
     scope: RemoteScope,
     scope_pending_removals: BTreeSet<String>,
+    /// Subscriptions whose hosted cursor boundary a full scan could not find. The boundary names a
+    /// row the deployment has already evicted, so re-scanning it every tick is 1024 `embedded:pull`
+    /// queries that can never converge. Held until the key leaves the scope, which is the only event
+    /// that can produce a different boundary.
+    cursor_boundary_missing: BTreeSet<String>,
     inflight_remote_push: VecDeque<InflightRemotePush>,
     store: S,
     transport: T,
@@ -321,7 +443,6 @@ struct PullSubscription {
 }
 
 struct PendingRemoteWrite {
-    crdt_changes: usize,
     pull_changes: usize,
     result: Option<FunctionResult>,
     subscription: String,
@@ -435,11 +556,9 @@ fn identity_args(contract_ids: &[&str]) -> ConvexArgs {
     ConvexArgs::from([("request".to_owned(), Value::Object(request))])
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 enum ActorEvent {
     Command(Option<RemoteCommand>),
     RemoteWrite(Result<storage::RemotePageWriteResult, storage::StorageError>),
-    Reconnect,
     Transport(RemoteResult<TransportEvent>),
 }
 
@@ -471,13 +590,8 @@ where
 {
     #[must_use]
     pub fn open_with_store(config: RemoteConfig, store: S, transport: T, clock: C) -> Self {
-        Self::open_with_store_and_uploader(
-            config,
-            store,
-            transport,
-            clock,
-            DefaultRemoteUploader::default(),
-        )
+        let uploader = DefaultRemoteUploader::new(config.timing.operation_timeout);
+        Self::open_with_store_and_uploader(config, store, transport, clock, uploader)
     }
 }
 
@@ -503,7 +617,9 @@ where
             config,
             connection_count: 0,
             connected: false,
+            reconnect_wake_armed: false,
             last_close_reason: "InitialConnect".to_owned(),
+            last_observed_pending: None,
             pull_subscriptions: Vec::new(),
             prefetch_inflight: BTreeMap::new(),
             #[cfg(test)]
@@ -518,6 +634,7 @@ where
             replay_rebase_retried: None,
             scope: RemoteScope::default(),
             scope_pending_removals: BTreeSet::new(),
+            cursor_boundary_missing: BTreeSet::new(),
             inflight_remote_push: VecDeque::new(),
             store,
             transport,
@@ -542,8 +659,20 @@ where
     /// Run one browser-owned background pull step.
     ///
     /// Browser/WASM enters this actor when the transport host reports queued websocket ingress.
-    /// It drains only that signaled ingress and never schedules a convergence poll.
-    pub async fn pull_ready_interruptible<F>(
+    /// It drains only that signaled ingress and never schedules a convergence poll. A resident
+    /// actor cannot afford the convergence wait [`pull_interruptible`] takes: a turn parked for
+    /// the operation timeout on one query result starves the actor's whole event loop, including
+    /// the socket ingress that result arrives on and every command behind it.
+    ///
+    /// `local_progress` is the caller's claim that something happened locally since the last turn
+    /// that could have queued an upload. `false` skips [`Self::drain_uploads`] entirely — the lane
+    /// takes an `embedded:upload` round trip plus the uploader's own transfer, so an actor turn woken
+    /// purely by socket ingress must not be made to wait on it. It is honoured only here: the plain
+    /// [`RemoteCommand::PullOnce`] command every non-browser host sends runs
+    /// [`Self::pull_with_receive_interruptible`], which is not a resident actor's event loop and so
+    /// drains uploads unconditionally. That is why the native and mobile bindings can discard the
+    /// flag without dropping upload work.
+    pub(crate) async fn pull_ready_interruptible<F>(
         &mut self,
         local_progress: bool,
         mut should_yield: F,
@@ -866,11 +995,14 @@ where
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the actor loop selects socket ingress, commands, deferred foreground work, and remote-write completion in one place"
-    )]
+    /// Run the driver as a resident actor until it is closed or its host drops every handle.
+    pub async fn run<F>(self, commands: RemoteCommands, observe: F) -> RemoteResult<()>
+    where
+        F: Fn(RemoteTick),
+    {
+        self.run_with_observer(commands.receiver, observe).await
+    }
+
     pub(crate) async fn run_with_observer<F>(
         mut self,
         mut commands: mpsc::Receiver<RemoteCommand>,
@@ -887,7 +1019,7 @@ where
                         return Ok(());
                     }
                     let tick = self.complete_actor_turn(RemoteTick::default()).await?;
-                    if tick.has_observable_progress() {
+                    if self.should_observe(&tick) {
                         observe(tick);
                     }
                     continue;
@@ -895,48 +1027,30 @@ where
             }
 
             // Work the driver owes itself has no command and no socket frame to wake it, and every
-            // path below ends in a `select!` that waits for one of those. Gated on `connected` so
-            // carried work cannot run against a socket that is down.
+            // path below ends in a wait for one of those. Gated on `connected` so carried work
+            // cannot run against a socket that is down.
             if self.remote_write_active.is_none()
                 && deferred_commands.is_empty()
                 && self.connected
                 && self.has_deferred_pull_work()
             {
                 if let Some(tick) = self.advance_deferred_pull_work().await? {
-                    if tick.has_observable_progress() {
+                    if self.should_observe(&tick) {
                         observe(tick);
                     }
                     continue;
                 }
             }
 
-            let event = if !self.connected {
-                if let Some(active) = self.remote_write_active.as_mut() {
-                    tokio::select! {
-                        applied = active.future.as_mut() => ActorEvent::RemoteWrite(applied),
-                        command = commands.recv() => ActorEvent::Command(command),
-                        () = tokio::time::sleep(RECONNECT_RETRY_DELAY) => ActorEvent::Reconnect,
-                    }
-                } else {
-                    tokio::select! {
-                        command = commands.recv() => ActorEvent::Command(command),
-                        () = tokio::time::sleep(RECONNECT_RETRY_DELAY) => ActorEvent::Reconnect,
-                    }
-                }
-            } else if let Some(active) = self.remote_write_active.as_mut() {
-                let transport = &mut self.transport;
-                tokio::select! {
-                    applied = active.future.as_mut() => ActorEvent::RemoteWrite(applied),
-                    command = commands.recv() => ActorEvent::Command(command),
-                    received = transport.receive_wait() => ActorEvent::Transport(received),
-                }
-            } else {
-                let transport = &mut self.transport;
-                tokio::select! {
-                    command = commands.recv() => ActorEvent::Command(command),
-                    received = transport.receive_wait() => ActorEvent::Transport(received),
-                }
-            };
+            // A disconnected actor has no socket ingress to wake it, so it asks the host for a
+            // wake instead. `receive_wait` stays valid while the socket is down, so the wake
+            // arrives on the same channel as everything else.
+            if !self.connected && !self.reconnect_wake_armed {
+                self.transport.arm_wake(RECONNECT_RETRY_DELAY);
+                self.reconnect_wake_armed = true;
+            }
+
+            let event = self.wait_for_actor_event(Some(&mut commands)).await;
             match event {
                 ActorEvent::Command(Some(command)) if self.remote_write_active.is_some() => {
                     match command {
@@ -954,31 +1068,38 @@ where
                         return Ok(());
                     }
                     let tick = self.complete_actor_turn(RemoteTick::default()).await?;
-                    if tick.has_observable_progress() {
+                    if self.should_observe(&tick) {
                         observe(tick);
                     }
                 }
                 ActorEvent::Command(None) => return Ok(()),
-                ActorEvent::Reconnect => match self.reconnect(self.last_close_reason.clone()).await
-                {
-                    Ok(true) => {
-                        let tick = self
-                            .complete_actor_turn(RemoteTick {
-                                connected: Some(true),
-                                reconnected: true,
-                                ..RemoteTick::default()
-                            })
-                            .await?;
-                        if tick.has_observable_progress() {
-                            observe(tick);
-                        }
+                // A wake carries no protocol meaning; the actor re-derives what it owes, which is
+                // why a spurious or superseded one is free.
+                ActorEvent::Transport(Ok(TransportEvent::Wake)) => {
+                    self.reconnect_wake_armed = false;
+                    if self.connected {
+                        continue;
                     }
-                    Ok(false) => observe(RemoteTick {
-                        connected: Some(false),
-                        ..RemoteTick::default()
-                    }),
-                    Err(error) => return Err(error),
-                },
+                    match self.reconnect(self.last_close_reason.clone()).await {
+                        Ok(true) => {
+                            let tick = self
+                                .complete_actor_turn(RemoteTick {
+                                    connected: Some(true),
+                                    reconnected: true,
+                                    ..RemoteTick::default()
+                                })
+                                .await?;
+                            if self.should_observe(&tick) {
+                                observe(tick);
+                            }
+                        }
+                        Ok(false) => observe(RemoteTick {
+                            connected: Some(false),
+                            ..RemoteTick::default()
+                        }),
+                        Err(error) => return Err(error),
+                    }
+                }
                 ActorEvent::RemoteWrite(applied) => {
                     let written = self.complete_remote_write(applied).await?;
                     let tick = if deferred_commands.is_empty() {
@@ -986,14 +1107,14 @@ where
                     } else {
                         self.complete_actor_io(written).await?
                     };
-                    if tick.has_observable_progress() {
+                    if self.should_observe(&tick) {
                         observe(tick);
                     }
                 }
                 ActorEvent::Transport(received) => {
                     let received = self.receive_event(received).await?;
                     let tick = self.complete_actor_turn(received).await?;
-                    if tick.has_observable_progress() {
+                    if self.should_observe(&tick) {
                         observe(tick);
                     }
                 }
@@ -1001,7 +1122,52 @@ where
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Wait for the next thing the actor must react to, in a fixed priority order.
+    ///
+    /// Hand-rolled rather than `select!` because every branch has to survive losing the race:
+    /// - the active remote write is a stored future that is re-polled, never rebuilt;
+    /// - `receive_wait` is polled ahead of commands so a host wait this turn issued is consumed by
+    ///   this turn, and its transport contract makes a dropped poll lose nothing either way;
+    /// - `poll_recv` leaves an unconsumed command on the channel when this future is dropped.
+    ///
+    /// `commands` is `None` for the nested remote-write drive, which must not consume commands
+    /// the actor loop owes an ordering to.
+    async fn wait_for_actor_event(
+        &mut self,
+        mut commands: Option<&mut mpsc::Receiver<RemoteCommand>>,
+    ) -> ActorEvent {
+        let mut active = self.remote_write_active.as_mut();
+        let receive = self.transport.receive_wait();
+        let mut receive = std::pin::pin!(receive);
+        std::future::poll_fn(move |cx| {
+            if let Some(active) = active.as_mut() {
+                if let Poll::Ready(applied) = active.future.as_mut().poll(cx) {
+                    return Poll::Ready(ActorEvent::RemoteWrite(applied));
+                }
+            }
+            if let Poll::Ready(received) = receive.as_mut().poll(cx) {
+                return Poll::Ready(ActorEvent::Transport(received));
+            }
+            match commands.as_mut() {
+                Some(commands) => commands.poll_recv(cx).map(ActorEvent::Command),
+                None => Poll::Pending,
+            }
+        })
+        .await
+    }
+
+    /// Whether the observer must see this tick.
+    ///
+    /// The second gate exists because a resident actor's observer is the host's only feed for
+    /// `pending`, which [`RemoteTick::has_observable_progress`] deliberately ignores.
+    fn should_observe(&mut self, tick: &RemoteTick) -> bool {
+        let pending_changed = tick.pending.is_some() && tick.pending != self.last_observed_pending;
+        if pending_changed {
+            self.last_observed_pending.clone_from(&tick.pending);
+        }
+        pending_changed || tick.has_observable_progress()
+    }
+
     fn has_deferred_pull_work(&self) -> bool {
         !self.remote_write_pending.is_empty()
     }
@@ -1009,10 +1175,9 @@ where
     /// Advances one round of the work the driver owes itself, or reports that it could not.
     ///
     /// `None` means nothing was started — the lane is paused, or an inflight push holds it — so the
-    /// caller must fall through to its `select!` and block on I/O instead of re-entering here.
-    /// Otherwise the round awaits the store write it started, selecting socket ingress alongside it,
+    /// caller must fall through to its wait and block on I/O instead of re-entering here.
+    /// Otherwise the round awaits the store write it started, racing socket ingress alongside it,
     /// and so cannot spin.
-    #[cfg(not(target_arch = "wasm32"))]
     async fn advance_deferred_pull_work(&mut self) -> RemoteResult<Option<RemoteTick>> {
         let mut tick = self.start_next_remote_write(WriteAdmission::Next);
         if self.remote_write_active.is_none() {
@@ -1022,7 +1187,6 @@ where
         Ok(Some(self.complete_actor_turn(tick).await?))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     async fn complete_actor_turn(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
         tick.merge(self.complete_actor_io(RemoteTick::default()).await?);
         tick.merge(
@@ -1033,7 +1197,6 @@ where
         Ok(tick)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     async fn complete_actor_io(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
         tick.sent += self.flush_outbound().await?;
         tick.merge(self.remote_settlement_write()?);
@@ -1042,7 +1205,6 @@ where
         Ok(tick)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     async fn run_command(
         &mut self,
         command: RemoteCommand,
@@ -1061,6 +1223,15 @@ where
                     },
                     Err(error) => Err(error),
                 };
+                response.send(result).ok();
+            }
+            RemoteCommand::PullReady {
+                local_progress,
+                response,
+            } => {
+                let result = self
+                    .pull_ready_interruptible(local_progress, || !commands.is_empty())
+                    .await;
                 response.send(result).ok();
             }
             RemoteCommand::DocPush { response } => {
@@ -1207,6 +1378,7 @@ where
                 }
             }
             TransportEvent::Timeout => {}
+            TransportEvent::Wake => self.reconnect_wake_armed = false,
             TransportEvent::Closed(reason) => {
                 tick.reconnected = self.reconnect(reason).await?;
                 tick.connected = Some(tick.reconnected);
@@ -1218,7 +1390,6 @@ where
         Ok(tick)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     async fn subscription_ready_write(&mut self) -> RemoteResult<RemoteTick> {
         let tables = self.schema_table_names()?;
         let mut tick = self.ensure_live_subscription(&tables, false).await?;
@@ -1227,19 +1398,10 @@ where
         Ok(tick)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     async fn drive_remote_write(&mut self, admission: WriteAdmission) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        while let Some(active) = self.remote_write_active.as_mut() {
-            let event = {
-                let transport = &mut self.transport;
-                tokio::select! {
-                    biased;
-                    applied = active.future.as_mut() => ActorEvent::RemoteWrite(applied),
-                    received = transport.receive_wait() => ActorEvent::Transport(received),
-                }
-            };
-            match event {
+        while self.remote_write_active.is_some() {
+            match self.wait_for_actor_event(None).await {
                 ActorEvent::Transport(received) => {
                     let received = self.receive_event(received).await?;
                     tick.merge(received);
@@ -1252,20 +1414,8 @@ where
                     tick.merge(self.queue_changed_subscription_results(admission).await?);
                     tick.sent += self.flush_outbound().await?;
                 }
-                ActorEvent::Command(_) | ActorEvent::Reconnect => unreachable!(),
+                ActorEvent::Command(_) => unreachable!(),
             }
-        }
-        Ok(tick)
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    async fn drive_remote_write(&mut self, admission: WriteAdmission) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
-        while let Some(active) = self.remote_write_active.as_mut() {
-            let applied = active.future.as_mut().await;
-            tick.merge(self.complete_remote_write(applied).await?);
-            tick.merge(self.queue_changed_subscription_results(admission).await?);
-            tick.sent += self.flush_outbound().await?;
         }
         Ok(tick)
     }
@@ -1506,15 +1656,41 @@ where
                 .pull_subscriptions
                 .iter()
                 .any(|active| active.key == key)
+                || self.cursor_boundary_missing.contains(&key)
             {
                 continue;
             }
             let (active, subscribed) = self.pull_subscribe(subscription, key.clone()).await?;
             tick.merge(subscribed);
+            let Some(active) = active else {
+                tick.merge(self.report_missing_cursor_boundary(key));
+                continue;
+            };
             added.push((key, active.subscriber_id));
             self.pull_subscriptions.push(active);
         }
         Ok((added, tick))
+    }
+
+    /// Settle one subscription whose hosted cursor boundary is gone, as a diagnostic on this tick
+    /// rather than a failure of it.
+    ///
+    /// The boundary cannot come back, so the subscription is held exactly as
+    /// [`Self::pull_result_already_failed`] holds a manifest that can never apply — reported once,
+    /// then silent. It is survivable for the same reason: the failure is scoped to the one
+    /// subscription whose args named the evicted boundary, and every other subscription, the
+    /// settlement write, and the push lane still have work this turn that is unaffected by it.
+    fn report_missing_cursor_boundary(&mut self, key: String) -> RemoteTick {
+        let error = RemoteError::Protocol(format!(
+            "hosted cursor boundary was not found for subscription {key}"
+        ));
+        self.cursor_boundary_missing.insert(key);
+        RemoteTick {
+            pull_attempted: 1,
+            pull_diagnostics: 1,
+            pull_error: Some(error.describe()),
+            ..RemoteTick::default()
+        }
     }
 
     fn remove_retired_subscriptions(&mut self) -> RemoteResult<RemoteTick> {
@@ -1526,6 +1702,8 @@ where
             .collect::<RemoteResult<BTreeSet<_>>>()?;
         self.scope_pending_removals
             .retain(|key| !desired.contains(key));
+        self.cursor_boundary_missing
+            .retain(|key| desired.contains(key));
         let tick = RemoteTick::default();
         for key in std::mem::take(&mut self.scope_pending_removals) {
             if self
@@ -1547,7 +1725,6 @@ where
             self.remote_write_pending.remove(&key);
             self.remote_write_order.retain(|queued| queued != &key);
             self.stage_remote_write(PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: None,
                 subscription: key,
@@ -1563,11 +1740,14 @@ where
         &mut self,
         subscription: RemoteSubscription,
         key: String,
-    ) -> RemoteResult<(PullSubscription, RemoteTick)> {
-        let (pull_args, cursor, mut tick) = self
+    ) -> RemoteResult<(Option<PullSubscription>, RemoteTick)> {
+        let (resolution, mut tick) = self
             .resolve_subscription_cursor(&subscription, &key)
             .await?;
-        let args = pull::args(&self.config.runtime, &subscription.pull_fn, &pull_args)?;
+        let CursorResolution::Resolved { pull_args, cursor } = resolution else {
+            return Ok((None, tick));
+        };
+        let args = pull::args(&self.config.runtime, &pull_args)?;
         tick.sent += self.ensure_connected().await?;
         let path = RemoteFunction::parse(&subscription.pull_fn)?.into_udf_path();
         let subscriber_id = self.base.subscribe(path, args);
@@ -1580,13 +1760,13 @@ where
             }
         }
         Ok((
-            PullSubscription {
+            Some(PullSubscription {
                 last_result: None,
                 last_failed_result: None,
                 key,
                 subscriber_id,
                 cursor,
-            },
+            }),
             tick,
         ))
     }
@@ -1595,9 +1775,15 @@ where
         &mut self,
         subscription: &RemoteSubscription,
         key: &str,
-    ) -> RemoteResult<(serde_json::Value, Option<String>, RemoteTick)> {
+    ) -> RemoteResult<(CursorResolution, RemoteTick)> {
         let Some(request) = &subscription.cursor else {
-            return Ok((subscription.pull_args.clone(), None, RemoteTick::default()));
+            return Ok((
+                CursorResolution::Resolved {
+                    pull_args: subscription.pull_args.clone(),
+                    cursor: None,
+                },
+                RemoteTick::default(),
+            ));
         };
         let mut tick = RemoteTick::default();
         let hosted = if let Some(cursor) = self.store.remote_cursor_read(key)? {
@@ -1631,11 +1817,10 @@ where
                 }
                 cursor = page.cursor;
             }
-            resolved.ok_or_else(|| {
-                RemoteError::Protocol(
-                    "EMBEDDED_CURSOR_RESOLUTION: hosted boundary was not found".to_owned(),
-                )
-            })?
+            let Some(resolved) = resolved else {
+                return Ok((CursorResolution::Missing, tick));
+            };
+            resolved
         };
         let mut args = subscription.pull_args.clone();
         json_pointer_write(
@@ -1643,7 +1828,13 @@ where
             &request.path,
             serde_json::Value::String(hosted.clone()),
         )?;
-        Ok((args, Some(hosted), tick))
+        Ok((
+            CursorResolution::Resolved {
+                pull_args: args,
+                cursor: Some(hosted),
+            },
+            tick,
+        ))
     }
 
     fn pull_changed_results(
@@ -2220,7 +2411,7 @@ where
 
     async fn push_after_remote_write_interruptible<F>(
         &mut self,
-        _should_yield: &mut F,
+        should_yield: &mut F,
     ) -> RemoteResult<RemoteTick>
     where
         F: FnMut() -> bool,
@@ -2231,6 +2422,12 @@ where
         }
         tick.merge(self.finish_active_remote_write_before_replay().await?);
         tick.merge(self.remote_settlement_write()?);
+        // Dispatch owns no state between the settlement write and itself: it re-derives the ready
+        // prefix from the durable queue every call, so a turn that stops here leaves the same work
+        // for the next one rather than half of it.
+        if should_yield() {
+            return Ok(tick);
+        }
         tick.merge(self.dispatch_ready_remote_pushes().await?);
         Ok(tick)
     }
@@ -3030,7 +3227,6 @@ where
             .transpose()?;
         let pull_changes = projections.len();
         Ok(PendingRemoteWrite {
-            crdt_changes: crdt_changes.len(),
             pull_changes,
             result: Some(result),
             subscription: subscription.to_owned(),
@@ -3228,7 +3424,6 @@ where
         tick.pull_snapshots += 1;
         let crdt_rows = apply.crdt.clone();
         tick.pull_changes_applied += active.pending.pull_changes;
-        tick.received += active.pending.crdt_changes;
         tick.rows_applied += apply.projection.committed.len();
         tick.retained_revisions.extend(apply.projection.reroots);
         for commit in &apply.projection.committed {
@@ -3248,7 +3443,6 @@ where
                 tick.changed_results.push(key);
             }
         }
-        tick.pushed += apply.projection_deleted;
         self.commit_remote_result(&active.pending);
         tick.merge(self.remove_retired_subscriptions()?);
         if active.pending.result.is_some() {
@@ -3979,9 +4173,6 @@ fn json_pointer_write(
     Ok(())
 }
 
-/// Replay args (`require_all_mapped`) block on ANY unmapped local id — shipping one writes a
-/// client-local id into shared state. Projections block only on `_storage` (a new doc's own id is
-/// legitimately unmapped until the server assigns it).
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(bytes);
@@ -4332,16 +4523,16 @@ mod tests {
     use tokio::sync::{mpsc, oneshot, Notify};
 
     use super::{
-        function_result_error, parse_identity_response, push_function_error_cause,
-        rejected_target_should_retain, rejected_write_targets, ActiveRemoteWrite,
-        AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind, PendingRemoteWrite,
-        PullSubscription, RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription,
-        RemoteWrite, ReplayLane, WriteAdmission,
+        ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind,
+        PendingRemoteWrite, PreparedCrdt, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
+        RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission, function_result_error,
+        parse_identity_response, push_function_error_cause, rejected_target_should_retain,
+        rejected_write_targets,
     };
     use crate::{
         config::{RemoteConfig, RemoteFunction},
-        transport::{ConnectRequest, RemoteTransport, TransportEvent},
         RemoteError, RemotePending, RemoteResult, RemoteTick, SystemRemoteClock,
+        transport::{ConnectRequest, HostIngressReceiver, RemoteTransport, TransportEvent, host_ingress},
     };
     use convex::{base_client::FunctionResult, ConvexError, Value};
     use storage::PushOutcome;
@@ -4529,6 +4720,9 @@ mod tests {
         query_results: VecDeque<Value>,
         sent: Vec<ClientMessage>,
         state_version: Option<StateVersion>,
+        /// Host waits this transport has issued. A wait is issued when `receive_wait` builds its
+        /// future, so a caller that drops the future without reading it loses the event.
+        waits_issued: usize,
     }
 
     struct TraceTransport {
@@ -4646,16 +4840,66 @@ mod tests {
         }
 
         fn receive_wait(&mut self) -> Self::Receive<'_> {
-            let event = self
-                .trace
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .events
-                .pop_front();
+            let event = {
+                let mut trace = self
+                    .trace
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                trace.waits_issued += 1;
+                trace.events.pop_front()
+            };
             match event {
                 Some(event) => future::ready(Ok(event)).boxed(),
                 None => future::pending().boxed(),
             }
+        }
+
+        /// Wakes immediately rather than after `delay`. An arm is advisory, and the actor arms
+        /// before it waits, so the wake is already queued by the time it looks.
+        fn arm_wake(&mut self, _delay: Duration) {
+            self.trace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .events
+                .push_back(TransportEvent::Wake);
+        }
+
+        fn close(&mut self) -> Self::Close<'_> {
+            future::ready(Ok(())).boxed()
+        }
+    }
+
+    /// The wasm transport's arrangement as a driver-level double: the host offers frames into a
+    /// Rust-owned channel, and `receive_wait` is exactly that channel's cancel-safe read.
+    struct IngressTransport {
+        signals: HostIngressReceiver,
+    }
+
+    impl RemoteTransport for IngressTransport {
+        type Connect<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+        type SendMessage<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+        type Receive<'a> = BoxFuture<'a, crate::RemoteResult<TransportEvent>>;
+        type Close<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+
+        fn connect(&mut self, _request: ConnectRequest) -> Self::Connect<'_> {
+            self.signals.reset();
+            future::ready(Ok(())).boxed()
+        }
+
+        fn send(&mut self, _message: ClientMessage) -> Self::SendMessage<'_> {
+            future::ready(Ok(())).boxed()
+        }
+
+        fn receive(&mut self, _timeout: Duration) -> Self::Receive<'_> {
+            let event = self
+                .signals
+                .try_next_event()
+                .unwrap_or(Ok(TransportEvent::Timeout));
+            future::ready(event).boxed()
+        }
+
+        fn receive_wait(&mut self) -> Self::Receive<'_> {
+            async move { self.signals.next_event().await }.boxed()
         }
 
         fn close(&mut self) -> Self::Close<'_> {
@@ -4672,10 +4916,6 @@ mod tests {
 
     fn empty_pull_result() -> storage::RemotePageWriteResult {
         storage::RemotePageWriteResult {
-            rev_write: storage::RevWriteResult {
-                duplicates: 0,
-                written: 0,
-            },
             projection: storage::AuthoritativeApplyResult {
                 committed: Vec::new(),
                 reroots: Vec::new(),
@@ -5129,7 +5369,7 @@ mod tests {
             cursor: None,
         };
         let old_key = super::remote_subscription_key(&old).unwrap();
-        let old_args = crate::pull::args(&driver.config.runtime, &old.pull_fn, &old.pull_args)
+        let old_args = crate::pull::args(&driver.config.runtime, &old.pull_args)
             .expect("old pull args should encode");
         let old_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
@@ -5482,7 +5722,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_pull_ready_reports_no_scope_after_the_initial_page_write() {
+    async fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
         let trace = Arc::new(Mutex::new(TransportTrace {
             query_results: VecDeque::from([Value::try_from(serde_json::json!({
                 "members": [],
@@ -5523,8 +5763,215 @@ mod tests {
         assert_eq!(tick.pending, Some(RemotePending::default()));
     }
 
+    /// A hosted cursor boundary the deployment has already evicted cannot be found by any number of
+    /// scan pages, and it is not coming back. That failure used to leave `resolve_subscription_cursor`
+    /// as an error, propagated by `?` through `pull_subscribe` and `subscribe_missing` out of the
+    /// pull — ahead of the ready-message drain — so one subscription's dead boundary took every other
+    /// subscription, the settlement write, and the whole push lane with it, on every tick forever.
+    /// This pins the neighbours: the surviving subscription still commits its page in the same turn
+    /// the dead one reports itself, and the dead one is not scanned again.
     #[tokio::test]
-    async fn browser_pull_ready_settles_and_acknowledges_the_final_replay() {
+    async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            query_results: VecDeque::from([
+                Value::try_from(serde_json::json!({
+                    "members": [],
+                    "changes": [],
+                    "crdt": [],
+                }))
+                .unwrap(),
+                Value::try_from(serde_json::json!({
+                    "found": false,
+                    "cursor": null,
+                    "isDone": true,
+                }))
+                .unwrap(),
+            ]),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            test_store("remote-vanished-cursor-boundary.db"),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let neighbour = RemoteSubscription {
+            pull_fn: "documents:list".to_owned(),
+            pull_args: serde_json::json!({}),
+            result_cache_key: None,
+            cursor: None,
+        };
+        let evicted = RemoteSubscription {
+            pull_fn: "documents:read".to_owned(),
+            pull_args: serde_json::json!({ "after": null }),
+            result_cache_key: None,
+            cursor: Some(super::RemoteCursor {
+                path: "/after".to_owned(),
+                boundary: serde_json::json!("documents|deadbeef"),
+            }),
+        };
+        let neighbour_key = super::remote_subscription_key(&neighbour).unwrap();
+        let evicted_key = super::remote_subscription_key(&evicted).unwrap();
+        driver
+            .scope_write(RemoteScope {
+                subscriptions: vec![neighbour, evicted],
+            })
+            .unwrap();
+
+        let tick = driver
+            .pull_ready_interruptible(false, || false)
+            .await
+            .expect("a dead boundary must not fail the turn every other lane shares");
+
+        assert_eq!(
+            tick.pull_snapshots, 1,
+            "the neighbouring subscription still commits its page in the same turn",
+        );
+        assert_eq!(
+            driver
+                .pull_subscriptions
+                .iter()
+                .map(|active| active.key.clone())
+                .collect::<Vec<_>>(),
+            vec![neighbour_key],
+            "only the subscription whose boundary vanished is left unsubscribed",
+        );
+        assert_eq!(tick.pull_diagnostics, 1);
+        let reported = tick.pull_error.expect("the dead boundary reports itself");
+        assert!(
+            reported.starts_with("EMBEDDED_REPLICATION: "),
+            "a replication fault no narrower registered code names settles under the residual: {reported}",
+        );
+        assert!(
+            reported.contains("hosted cursor boundary was not found"),
+            "the reason travels in the message: {reported}",
+        );
+        assert_eq!(
+            tick.pending.as_ref().map(|pending| pending.scope),
+            Some(1),
+            "the unresolved subscription stays owed, and only it",
+        );
+        assert!(driver.cursor_boundary_missing.contains(&evicted_key));
+        let scanned = pull_queries_issued(&trace);
+
+        let second = driver
+            .pull_ready_interruptible(false, || false)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            second.pull_diagnostics, 0,
+            "a boundary that is gone is reported once, not on every tick",
+        );
+        assert_eq!(second.pull_error, None);
+        assert_eq!(
+            pull_queries_issued(&trace),
+            scanned,
+            "a held boundary puts no further scan page on the wire",
+        );
+    }
+
+    /// `local_progress` is the only thing standing between a resident actor's ingress-driven turn and
+    /// the upload lane's round trip. `false` must skip [`RemoteDriver::drain_uploads`] outright — not
+    /// merely find nothing to do — so the branch is pinned against an upload the lane cannot possibly
+    /// complete: entering it is observable, skipping it is silent.
+    #[tokio::test]
+    async fn a_ready_pull_enters_the_upload_lane_only_on_local_progress() {
+        let store = test_store("remote-ready-pull-upload-lane.db");
+        store
+            .upload_write(&storage::PendingUpload {
+                local_storage_id: "_storage|11111111111111111111111111111111".to_owned(),
+                sha256: "0".repeat(64),
+                size: 4,
+                content_type: None,
+                lease: storage::UploadLease::Pending,
+                created_time: 0,
+                updated_time: 0,
+            })
+            .unwrap();
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            TraceTransport { trace },
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+
+        let skipped = driver
+            .pull_ready_interruptible(false, || false)
+            .await
+            .expect("no local progress means the upload lane is never entered");
+        assert_eq!(
+            skipped.pending.as_ref().map(|pending| pending.uploads),
+            Some(1),
+            "the queued upload is still owed, untouched",
+        );
+
+        let error = driver
+            .pull_ready_interruptible(true, || false)
+            .await
+            .expect_err("local progress enters the lane, which reaches this upload's missing bytes");
+        assert!(
+            error.to_string().contains("missing local blob bytes"),
+            "the lane got as far as reading the blob: {error}",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed() {
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            query_results: VecDeque::from([Value::try_from(serde_json::json!({
+                "members": [],
+                "changes": [],
+                "crdt": [],
+            }))
+            .unwrap()]),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            test_store("remote-resident-handle.db"),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let (handle, commands) = super::remote_command_channel();
+        let actor = tokio::spawn(driver.run(commands, |_| {}));
+
+        handle
+            .queue_scope_write(RemoteScope {
+                subscriptions: vec![RemoteSubscription {
+                    pull_fn: "documents:read".to_owned(),
+                    pull_args: serde_json::json!({}),
+                    result_cache_key: None,
+                    cursor: None,
+                }],
+            })
+            .unwrap();
+        let tick = handle.pull_ready(false).await.unwrap();
+        assert_eq!(tick.pull_snapshots, 1);
+        assert_eq!(tick.pending, Some(RemotePending::default()));
+
+        handle.close().await.unwrap();
+        actor.await.unwrap().unwrap();
+        assert!(matches!(handle.pull().await, Err(RemoteError::Closed)));
+    }
+
+    #[tokio::test]
+    async fn a_ready_pull_settles_and_acknowledges_the_final_replay() {
         let store = test_store("remote-browser-settlement-pending.db");
         store
             .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
@@ -5609,6 +6056,38 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(request_ids, vec![0, 1]);
+    }
+
+    #[tokio::test]
+    async fn a_queued_command_stops_the_push_phase_before_it_dispatches() {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport { trace };
+        let store = test_store("remote-push-yield.db");
+        store
+            .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+            .unwrap();
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            store,
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+
+        let yielded = driver
+            .push_after_remote_write_interruptible(&mut || true)
+            .await
+            .unwrap();
+
+        assert_eq!(yielded.push_attempted, 0);
+        assert!(driver.inflight_remote_push.is_empty());
+
+        let resumed = driver
+            .push_after_remote_write_interruptible(&mut || false)
+            .await
+            .unwrap();
+
+        assert_eq!(resumed.push_attempted, 1);
     }
 
     #[tokio::test]
@@ -6087,6 +6566,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_ready_pull_rescans_durable_pushes_without_a_foreground_push() {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let store = test_store("remote-ready-pull-rescans-pushes.db");
+        store
+            .remote_push_envelope_write(
+                "ready-rescan",
+                1,
+                &replay_envelope_json("ready-rescan", 1),
+                1,
+            )
+            .unwrap();
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+
+        let tick = driver
+            .pull_ready_interruptible(true, || false)
+            .await
+            .unwrap();
+
+        assert_eq!(tick.push_attempted, 1);
+        assert_eq!(driver.inflight_remote_push.len(), 1);
+        assert_eq!(
+            trace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sent
+                .iter()
+                .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
@@ -6100,7 +6621,6 @@ mod tests {
         driver.remote_write_active = Some(ActiveRemoteWrite {
             future: Box::pin(future::pending()),
             pending: PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::String("active".to_owned()))),
                 subscription: "watch".to_owned(),
@@ -6109,7 +6629,6 @@ mod tests {
         });
         for value in ["older", "newest"] {
             driver.stage_remote_write(PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::String(value.to_owned()))),
                 subscription: "watch".to_owned(),
@@ -6142,7 +6661,6 @@ mod tests {
         );
         for subscription in ["first", "second"] {
             driver.stage_remote_write(PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::String(
                     subscription.to_owned(),
@@ -6210,7 +6728,6 @@ mod tests {
         );
         driver.replay_lane = ReplayLane::RebaseWait;
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "watch".to_owned(),
@@ -6363,7 +6880,6 @@ mod tests {
             result,
         });
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "watch".to_owned(),
@@ -6388,7 +6904,6 @@ mod tests {
         driver.remote_write_active = Some(ActiveRemoteWrite {
             future: Box::pin(future::ready(Ok(empty_pull_result()))),
             pending: PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
                 subscription: "active".to_owned(),
@@ -6396,7 +6911,6 @@ mod tests {
             },
         });
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "queued".to_owned(),
@@ -6431,7 +6945,6 @@ mod tests {
                 Ok(empty_pull_result())
             }),
             pending: PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
                 subscription: "active".to_owned(),
@@ -6606,7 +7119,6 @@ mod tests {
                 Ok(empty_pull_result())
             }),
             pending: PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
                 subscription: "active".to_owned(),
@@ -6614,7 +7126,6 @@ mod tests {
             },
         });
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 0,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "queued".to_owned(),
@@ -6684,7 +7195,6 @@ mod tests {
         let actor_trace = Arc::clone(&driver.actor_trace);
         for subscription in ["first", "second"] {
             driver.stage_remote_write(PendingRemoteWrite {
-                crdt_changes: 0,
                 pull_changes: 0,
                 result: Some(FunctionResult::Value(Value::Null)),
                 subscription: subscription.to_owned(),
@@ -6721,6 +7231,157 @@ mod tests {
             .unwrap();
         closed.await.unwrap().unwrap();
         task.await.unwrap().unwrap();
+    }
+
+    /// A host wait is issued when `receive_wait` builds its future: the frame leaves the queue
+    /// there, so an actor that abandons that future in favour of a command has silently eaten it.
+    /// The storm keeps a command ready at every turn, so every turn is a race the frame must win.
+    #[tokio::test]
+    async fn every_issued_transport_wait_is_consumed_by_the_turn_that_issued_it() {
+        const FRAMES: usize = 16;
+
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            events: (0..FRAMES)
+                .map(|_| TransportEvent::ServerMessage(ServerMessage::Ping))
+                .collect(),
+            ..TransportTrace::default()
+        }));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            test_store("remote-cancel-safety.db"),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let actor_trace = Arc::clone(&driver.actor_trace);
+
+        let (commands, receiver) = mpsc::channel(FRAMES + 1);
+        let mut acknowledgements = Vec::new();
+        for _ in 0..FRAMES {
+            let (response, acked) = oneshot::channel();
+            acknowledgements.push(acked);
+            commands
+                .send(RemoteCommand::ScopeWrite {
+                    scope: RemoteScope::default(),
+                    response,
+                })
+                .await
+                .unwrap();
+        }
+        let (response, closed) = oneshot::channel();
+        commands
+            .send(RemoteCommand::Close { response })
+            .await
+            .unwrap();
+
+        let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+        closed.await.unwrap().unwrap();
+        task.await.unwrap().unwrap();
+
+        let delivered = actor_trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|step| **step == "ingress")
+            .count();
+        let issued = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .waits_issued;
+        assert_eq!(
+            delivered, FRAMES,
+            "{issued} host waits issued, {delivered} reached `receive_event`, \
+             {} dropped with a frame in hand",
+            FRAMES - delivered
+        );
+    }
+
+    /// The same property over the ingress channel the browser transport owns.
+    ///
+    /// Owed pull work is polled ahead of ingress, so a write that is already complete when the
+    /// turn begins takes the turn and abandons the wait that turn just issued. Every frame is on
+    /// the channel before any of that starts, and the command storm keeps a command ready behind
+    /// them, so a poll abandoned by either winner has to lose nothing.
+    #[tokio::test]
+    async fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
+        const FRAMES: usize = 16;
+
+        let (host, signals) = host_ingress(FRAMES, 1 << 20);
+        for _ in 0..FRAMES {
+            assert!(
+                host.frame(r#"{"type":"Ping"}"#.to_owned()),
+                "the ingress channel refused a frame it had budget for"
+            );
+        }
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            test_store("remote-ingress-cancel-safety.db"),
+            IngressTransport { signals },
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let actor_trace = Arc::clone(&driver.actor_trace);
+
+        for index in 0..FRAMES {
+            let subscription = format!("owed-{index}");
+            driver.stage_remote_write(PendingRemoteWrite {
+                pull_changes: 0,
+                result: Some(FunctionResult::Value(Value::Null)),
+                subscription: subscription.clone(),
+                write: empty_remote_write(&subscription),
+            });
+            driver.start_next_remote_write(WriteAdmission::Next);
+            // The browser store answers a write inline on the worker thread, so by the time the
+            // turn that races ingress begins, the write it is racing is already complete.
+            driver
+                .remote_write_active
+                .as_mut()
+                .expect("the staged write is active")
+                .future = Box::pin(future::ready(Ok(empty_pull_result())));
+            driver
+                .drive_remote_write(WriteAdmission::Next)
+                .await
+                .unwrap();
+        }
+
+        let (commands, receiver) = mpsc::channel(FRAMES + 1);
+        let mut acknowledgements = Vec::new();
+        for _ in 0..FRAMES {
+            let (response, acked) = oneshot::channel();
+            acknowledgements.push(acked);
+            commands
+                .send(RemoteCommand::ScopeWrite {
+                    scope: RemoteScope::default(),
+                    response,
+                })
+                .await
+                .unwrap();
+        }
+        let (response, closed) = oneshot::channel();
+        commands
+            .send(RemoteCommand::Close { response })
+            .await
+            .unwrap();
+
+        let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+        closed.await.unwrap().unwrap();
+        task.await.unwrap().unwrap();
+
+        let delivered = actor_trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|step| **step == "ingress")
+            .count();
+        assert_eq!(
+            delivered, FRAMES,
+            "{delivered} of {FRAMES} host frames reached `receive_event`, \
+             {} were dropped by a turn that abandoned its wait",
+            FRAMES - delivered
+        );
     }
 
     #[test]
@@ -7689,7 +8350,6 @@ mod tests {
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
 
         driver.stage_remote_write(PendingRemoteWrite {
-            crdt_changes: 1,
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: "documents:read:{}".to_owned(),
@@ -8073,12 +8733,7 @@ mod tests {
             RemoteFunction::parse(&descriptor.pull_fn)
                 .unwrap()
                 .into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &descriptor.pull_fn,
-                &descriptor.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &descriptor.pull_args).unwrap(),
         );
         driver.scope.subscriptions.push(descriptor.clone());
         driver.pull_subscriptions.push(PullSubscription {
@@ -8172,12 +8827,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -8341,12 +8991,7 @@ mod tests {
         let key = super::remote_subscription_key(&descriptor).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &descriptor.pull_fn,
-                &descriptor.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &descriptor.pull_args).unwrap(),
         );
         driver.scope.subscriptions.push(descriptor.clone());
         driver.pull_subscriptions.push(PullSubscription {
@@ -8375,8 +9020,11 @@ mod tests {
             .remote_write_pending
             .get(&key)
             .expect("the converged page still stages its membership");
-        assert_eq!(
-            staged.crdt_changes, 0,
+        let RemoteWrite::Page(page) = &staged.write else {
+            panic!("the converged result stages a page write");
+        };
+        assert!(
+            page.crdt.is_empty(),
             "a converged field stages no CRDT change",
         );
     }
@@ -8593,6 +9241,40 @@ mod tests {
         assert!(
             driver.prefetch_inflight.is_empty(),
             "no subscriber id outlives the aborted window",
+        );
+    }
+
+    /// A page's history costs one round trip per field against a membership the app query recomputes
+    /// on each one, so a page of the newest N rows loses its Nth row to any concurrent insert —
+    /// including the puller's own. That row's causal read answers `stale`, and the page must restart
+    /// against the membership that now holds. The checkpoint branch already had this; a field with
+    /// no checkpoint reaches the same restart through the same signal, and without it one evicted
+    /// row fails the whole pull and strands every other row the page carried.
+    #[tokio::test]
+    async fn a_stale_causal_field_restarts_from_the_live_membership() {
+        let mut query_results = (0..4).map(|_| causal_page(None, true)).collect::<VecDeque<_>>();
+        query_results[3] = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
+        let refreshed = documents_many_crdt_result(3);
+        query_results.push_back(refreshed.clone());
+        query_results.extend((0..3).map(|_| causal_page(None, true)));
+        let (mut driver, _trace) =
+            prefetch_driver("remote-stale-causal-restart.db", query_results);
+
+        let (page, prepared, result) = driver
+            .prepare_pull_result(
+                FunctionResult::Value(documents_many_crdt_result(4)),
+                "documents:read:{}",
+                &prefetch_descriptor(),
+            )
+            .await
+            .expect("an evicted row is a restart signal, not a pull failure");
+
+        assert_eq!(result, FunctionResult::Value(refreshed));
+        assert_eq!(page.members.len(), 3, "the restart adopts the live membership");
+        assert_eq!(
+            prepared.len(),
+            3,
+            "every field of the refreshed page resolved after the restart",
         );
     }
 
@@ -8852,12 +9534,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -8942,12 +9619,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -9033,12 +9705,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -9147,6 +9814,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_membership_exit_is_not_reported_as_a_push() {
+        let (mut driver, key) = undisclosed_member_driver("remote-exit-is-not-a-push.db");
+        let value = undisclosed_member_page();
+        let page = crate::pull::decode(value.clone()).unwrap();
+        let pending = driver
+            .prepare_remote_write(&page, Vec::new(), FunctionResult::Value(value), &key)
+            .unwrap();
+        driver.remote_write_active = Some(ActiveRemoteWrite {
+            future: Box::pin(async { Ok(empty_pull_result()) }),
+            pending,
+        });
+
+        let tick = driver
+            .complete_remote_write(Ok(storage::RemotePageWriteResult {
+                projection_deleted: 3,
+                ..empty_pull_result()
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(tick.pull_snapshots, 1);
+        assert_eq!(tick.push_accepted, 0);
+        assert_eq!(
+            tick.pushed, 0,
+            "projections swept out of a narrowed membership set are pull work, not pushes",
+        );
+    }
+
+    #[tokio::test]
+    async fn crdt_rows_a_page_applied_are_not_reported_as_received_messages() {
+        let (mut driver, key) = undisclosed_member_driver("remote-crdt-is-not-ingress.db");
+        let value = undisclosed_member_page();
+        let page = crate::pull::decode(value.clone()).unwrap();
+        let crdt = vec![PreparedCrdt {
+            change: Some(storage::RemoteCrdtChange {
+                table: "documents".to_owned(),
+                document_id: "srv1".to_owned(),
+                field: "body".to_owned(),
+                kind: storage::CrdtFieldKind::Text,
+                epoch: 0,
+                checkpoint: None,
+                effects: Vec::new(),
+                accepted_cursor: Some("cursor-1".to_owned()),
+            }),
+        }];
+        let pending = driver
+            .prepare_remote_write(&page, crdt, FunctionResult::Value(value), &key)
+            .unwrap();
+        driver.remote_write_active = Some(ActiveRemoteWrite {
+            future: Box::pin(async { Ok(empty_pull_result()) }),
+            pending,
+        });
+
+        let tick = driver
+            .complete_remote_write(Ok(empty_pull_result()))
+            .await
+            .unwrap();
+
+        assert_eq!(tick.pull_snapshots, 1);
+        assert_eq!(
+            tick.received, 0,
+            "CRDT rows a page write applied are not transport frames the driver received",
+        );
+    }
+
+    #[tokio::test]
     async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skeleton() {
         let store = documents_crdt_store("remote-point-get-first-pull.db");
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
@@ -9225,12 +9958,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
@@ -9342,12 +10070,7 @@ mod tests {
         let key = super::remote_subscription_key(&subscription).unwrap();
         let subscriber_id = driver.base.subscribe(
             crate::protocol::pull_function().unwrap().into_udf_path(),
-            crate::pull::args(
-                &driver.config.runtime,
-                &subscription.pull_fn,
-                &subscription.pull_args,
-            )
-            .unwrap(),
+            crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
         );
         driver.scope = RemoteScope {
             subscriptions: vec![subscription],
