@@ -109,6 +109,10 @@
       "sha256": "209b07f2d734e175cbd268d4dbd5000bb4805029a4752ab67e6f529bd1d9853e"
     },
     {
+      "path": "cases/sequence/concurrent-move-winner.json",
+      "sha256": "60dd1292584b3949ec07c92f417fe656b34017cea52551cc886b49c05820d28e"
+    },
+    {
       "path": "cases/sequence/concurrent-siblings.json",
       "sha256": "6627b434cf697d0952ca4612eaa9c38a5774afcf4556f11b03b13281589f0786"
     },
