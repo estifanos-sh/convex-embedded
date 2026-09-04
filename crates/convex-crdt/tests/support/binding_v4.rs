@@ -8,10 +8,16 @@ use std::{
     fmt::Write as _,
 };
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
+use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+
+use super::protocol_model::{CanonicalValue, ContainerKind};
 
 const POSITION_DOMAIN: &[u8] = b"convex-crdt/position/v1\0";
 const GROUP_TOKEN_DOMAIN: &[u8] = b"CCGI";
@@ -344,6 +350,10 @@ pub struct OwnerDepthCase {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OverflowCase {
     pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<usize>,
     pub outcome: String,
 }
 
@@ -351,6 +361,9 @@ pub struct OverflowCase {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RetentionCase {
     pub mode: String,
+    pub versions: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<usize>,
     pub floor: String,
 }
 
@@ -374,11 +387,252 @@ pub struct ChangeFixture {
     pub limits: ChangeLimits,
     pub actions: Vec<ChangeAction>,
     pub owner_depth_cases: Vec<OwnerDepthCase>,
+    pub item_encoding: ItemEncodingFixture,
     pub overflow_cases: Vec<OverflowCase>,
     pub retention_cases: Vec<RetentionCase>,
     pub lifecycle: Vec<String>,
     pub baseline: BaselineCase,
     pub author_result_before_callback: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ItemEncodingFixture {
+    pub actors: BTreeMap<String, String>,
+    pub vectors: Vec<ItemVector>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ItemVector {
+    pub name: String,
+    pub item: ChangeItem,
+    pub bytes_hex: String,
+    pub byte_length: usize,
+}
+
+macro_rules! literal_tag {
+    ($name:ident, $($variant:ident => $text:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+        pub enum $name {
+            $(#[serde(rename = $text)] $variant,)+
+        }
+    };
+}
+
+literal_tag!(ResetTag, Reset => "reset");
+literal_tag!(RegisterTag, Register => "register");
+literal_tag!(CountTag, Count => "count");
+literal_tag!(SetTag, Set => "set");
+literal_tag!(MapTag, Map => "map");
+literal_tag!(SequenceTag, Sequence => "sequence");
+literal_tag!(TextTag, Text => "text");
+literal_tag!(TextMarkTag, TextMark => "textMark");
+literal_tag!(TreeTag, Tree => "tree");
+literal_tag!(ContainerTag, Container => "container");
+literal_tag!(OriginSource, Authoring => "authoring", Import => "import");
+literal_tag!(OrdinaryKindTag, Ordinary => "ordinary");
+literal_tag!(VisibilityKindTag, Visibility => "visibility");
+literal_tag!(RecoveryTag, Recovery => "recovery");
+literal_tag!(RefusalRemoveTag, RefusalRemove => "refusalRemove");
+literal_tag!(RestoreTag, Restore => "restore");
+literal_tag!(BaselineTag, Baseline => "baseline");
+literal_tag!(ContainerStateTag, Active => "active", Dormant => "dormant");
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ChangeOrigin {
+    Visibility(VisibilityOrigin),
+    Ordinary(OrdinaryOrigin),
+    Recovery(RecoveryOrigin),
+    Restore(RestoreOrigin),
+    Baseline(BaselineOrigin),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrdinaryOrigin {
+    #[serde(rename = "type")]
+    pub source: OriginSource,
+    pub group_kind: OrdinaryKindTag,
+    pub group_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VisibilityOrigin {
+    #[serde(rename = "type")]
+    pub source: OriginSource,
+    pub group_kind: VisibilityKindTag,
+    pub group_id: String,
+    pub target_group_id: String,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryOrigin {
+    #[serde(rename = "type")]
+    pub tag: RecoveryTag,
+    pub group_id: String,
+    pub action: RefusalRemoveTag,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestoreOrigin {
+    #[serde(rename = "type")]
+    pub tag: RestoreTag,
+    pub previous_epoch: String,
+    pub epoch: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BaselineOrigin {
+    #[serde(rename = "type")]
+    pub tag: BaselineTag,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangeAddress {
+    pub kind: ContainerKind,
+    #[serde(rename = "ref")]
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegisterEntry {
+    pub operation_id: String,
+    pub value: CanonicalValue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MapEntry {
+    pub key: String,
+    pub operation_id: String,
+    pub value: CanonicalValue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SequenceEntry {
+    pub id: String,
+    pub position_id: String,
+    pub value: CanonicalValue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextRun {
+    pub text: String,
+    pub scalar_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextMarkEntry {
+    pub key: String,
+    pub operation_id: String,
+    pub value: CanonicalValue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreeEntry {
+    pub id: String,
+    pub parent_node_id: Option<String>,
+    pub position_id: String,
+    pub value: CanonicalValue,
+}
+
+macro_rules! change_struct {
+    ($name:ident, $tag:ident $(, $(#[$meta:meta])* $field:ident : $type:ty)*) => {
+        #[derive(Clone, Debug, Deserialize, Serialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        pub struct $name {
+            #[serde(rename = "type")]
+            pub tag: $tag,
+            pub version: String,
+            pub is_last: bool,
+            pub origin: ChangeOrigin,
+            pub container: ChangeAddress,
+            pub owners: Vec<ChangeAddress>,
+            $($(#[$meta])* pub $field: $type,)*
+        }
+    };
+}
+
+change_struct!(ResetChange, ResetTag);
+change_struct!(RegisterChange, RegisterTag, value: Option<RegisterEntry>);
+change_struct!(CountChange, CountTag, value: String);
+change_struct!(SetChange, SetTag, value: CanonicalValue, present: bool);
+change_struct!(MapChange, MapTag, key: String, value: Option<MapEntry>);
+change_struct!(
+    SequenceChange,
+    SequenceTag,
+    left: Option<String>,
+    right: Option<String>,
+    removed: Vec<String>,
+    values: Vec<SequenceEntry>
+);
+change_struct!(
+    TextChange,
+    TextTag,
+    left: Option<String>,
+    right: Option<String>,
+    removed: Vec<String>,
+    values: Vec<TextRun>
+);
+change_struct!(
+    TextMarkChange,
+    TextMarkTag,
+    key: String,
+    scalar_ids: Vec<String>,
+    value: Option<TextMarkEntry>
+);
+change_struct!(
+    TreeChange,
+    TreeTag,
+    node_id: String,
+    previous: Option<TreeEntry>,
+    value: Option<TreeEntry>
+);
+change_struct!(ContainerChange, ContainerTag, state: ContainerStateTag);
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum ChangeItem {
+    Reset(ResetChange),
+    Register(RegisterChange),
+    Count(CountChange),
+    Set(SetChange),
+    Map(MapChange),
+    Sequence(SequenceChange),
+    Text(TextChange),
+    TextMark(TextMarkChange),
+    Tree(TreeChange),
+    Container(ContainerChange),
+}
+
+impl ChangeItem {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Reset(_) => "reset",
+            Self::Register(_) => "register",
+            Self::Count(_) => "count",
+            Self::Set(_) => "set",
+            Self::Map(_) => "map",
+            Self::Sequence(_) => "sequence",
+            Self::Text(_) => "text",
+            Self::TextMark(_) => "textMark",
+            Self::Tree(_) => "tree",
+            Self::Container(_) => "container",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1421,21 +1675,581 @@ pub fn change_kinds(actions: &[ChangeAction]) -> BTreeSet<String> {
         .collect()
 }
 
-pub fn overflow_disposition(items: usize, bytes: usize, limits: &ChangeLimits) -> &'static str {
-    if items > limits.version_items || bytes > limits.version_bytes {
-        "reset"
-    } else {
-        "items"
+const MAX_VALUE_BYTES: usize = 196_608;
+const MAX_VALUE_DEPTH: usize = 16;
+const MAX_SCALAR_OFFSET: u64 = 32_767;
+const MAX_EXACT_COUNT_MAGNITUDE_BYTES: usize = 57;
+const MAX_INTEGER_MAGNITUDE_BYTES: usize = 32;
+
+pub type Actors = BTreeMap<String, String>;
+
+fn change_vu32(value: u32, output: &mut Vec<u8>) {
+    let mut rest = value;
+    loop {
+        let payload = (rest & 0x7f) as u8;
+        rest >>= 7;
+        if rest == 0 {
+            output.push(payload);
+            return;
+        }
+        output.push(payload | 0x80);
     }
 }
 
-pub fn retention_floor(versions: usize, bytes: usize, limits: &ChangeLimits) -> u64 {
-    if versions <= 1 {
-        1
-    } else if versions > limits.retained_versions || bytes > limits.retained_bytes {
-        2
+fn change_len(length: usize, output: &mut Vec<u8>) -> Result<(), String> {
+    change_vu32(
+        u32::try_from(length).map_err(|_| "length exceeds vu32".to_owned())?,
+        output,
+    );
+    Ok(())
+}
+
+fn change_string(value: &str, output: &mut Vec<u8>) -> Result<(), String> {
+    change_len(value.len(), output)?;
+    output.extend_from_slice(value.as_bytes());
+    Ok(())
+}
+
+fn change_decimal_u64(value: &str) -> Result<u64, String> {
+    let parsed = value
+        .parse::<u64>()
+        .map_err(|_| format!("{value} is not a u64"))?;
+    if parsed.to_string() != value {
+        return Err(format!("{value} is not canonical decimal"));
+    }
+    Ok(parsed)
+}
+
+fn change_actor(actors: &Actors, name: &str) -> Result<[u8; 16], String> {
+    let spelled = actors
+        .get(name)
+        .ok_or_else(|| format!("unknown actor {name}"))?;
+    decode_hex::<16>(spelled)
+}
+
+fn change_group_id(actors: &Actors, spec: &str) -> Result<[u8; 24], String> {
+    let (actor, counter) = spec
+        .rsplit_once(':')
+        .ok_or_else(|| format!("{spec} is not a group id"))?;
+    let mut bytes = [0_u8; 24];
+    bytes[..16].copy_from_slice(&change_actor(actors, actor)?);
+    bytes[16..].copy_from_slice(&change_decimal_u64(counter)?.to_be_bytes());
+    Ok(bytes)
+}
+
+fn change_operation_id(actors: &Actors, spec: &str) -> Result<[u8; 25], String> {
+    let (group, ordinal) = spec
+        .rsplit_once(':')
+        .ok_or_else(|| format!("{spec} is not an operation id"))?;
+    let ordinal = change_decimal_u64(ordinal)?;
+    let mut bytes = [0_u8; 25];
+    bytes[..24].copy_from_slice(&change_group_id(actors, group)?);
+    bytes[24] = u8::try_from(ordinal).map_err(|_| "operation ordinal exceeds u8".to_owned())?;
+    Ok(bytes)
+}
+
+fn change_scalar_id(actors: &Actors, spec: &str) -> Result<[u8; 27], String> {
+    let (operation, offset) = spec
+        .rsplit_once('/')
+        .ok_or_else(|| format!("{spec} is not a scalar id"))?;
+    let offset = change_decimal_u64(offset)?;
+    if offset > MAX_SCALAR_OFFSET {
+        return Err("scalar offset exceeds the v1 ceiling".to_owned());
+    }
+    let mut bytes = [0_u8; 27];
+    bytes[..25].copy_from_slice(&change_operation_id(actors, operation)?);
+    bytes[25..].copy_from_slice(
+        &u16::try_from(offset)
+            .map_err(|_| "scalar offset exceeds u16".to_owned())?
+            .to_be_bytes(),
+    );
+    Ok(bytes)
+}
+
+const fn change_kind_tag(kind: ContainerKind) -> u8 {
+    match kind {
+        ContainerKind::Register => 0,
+        ContainerKind::Count => 1,
+        ContainerKind::Set => 2,
+        ContainerKind::Map => 3,
+        ContainerKind::Sequence => 4,
+        ContainerKind::Text => 5,
+        ContainerKind::Tree => 6,
+    }
+}
+
+fn change_address(
+    address: &ChangeAddress,
+    actors: &Actors,
+    output: &mut Vec<u8>,
+) -> Result<(), String> {
+    match &address.reference {
+        None => output.push(0),
+        Some(operation) => {
+            output.push(1);
+            output.extend_from_slice(&change_operation_id(actors, operation)?);
+        }
+    }
+    output.push(change_kind_tag(address.kind));
+    Ok(())
+}
+
+fn change_origin(
+    origin: &ChangeOrigin,
+    actors: &Actors,
+    output: &mut Vec<u8>,
+) -> Result<(), String> {
+    match origin {
+        ChangeOrigin::Ordinary(origin) => {
+            output.push(match origin.source {
+                OriginSource::Authoring => 0x00,
+                OriginSource::Import => 0x02,
+            });
+            output.extend_from_slice(&change_group_id(actors, &origin.group_id)?);
+        }
+        ChangeOrigin::Visibility(origin) => {
+            output.push(match origin.source {
+                OriginSource::Authoring => 0x01,
+                OriginSource::Import => 0x03,
+            });
+            output.extend_from_slice(&change_group_id(actors, &origin.group_id)?);
+            output.extend_from_slice(&change_group_id(actors, &origin.target_group_id)?);
+            output.push(u8::from(origin.visible));
+        }
+        ChangeOrigin::Recovery(origin) => {
+            output.push(0x04);
+            output.extend_from_slice(&change_group_id(actors, &origin.group_id)?);
+        }
+        ChangeOrigin::Restore(origin) => {
+            output.push(0x05);
+            output.extend_from_slice(&change_decimal_u64(&origin.previous_epoch)?.to_be_bytes());
+            output.extend_from_slice(&change_decimal_u64(&origin.epoch)?.to_be_bytes());
+        }
+        ChangeOrigin::Baseline(_) => output.push(0x06),
+    }
+    Ok(())
+}
+
+fn change_integer(value: &str, output: &mut Vec<u8>) -> Result<(), String> {
+    let (negative, magnitude) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value),
+    };
+    if magnitude.is_empty()
+        || magnitude.bytes().any(|byte| !byte.is_ascii_digit())
+        || (magnitude.len() > 1 && magnitude.starts_with('0'))
+        || (negative && magnitude == "0")
+    {
+        return Err(format!("{value} is not a canonical integer"));
+    }
+    if magnitude == "0" {
+        output.push(0);
+        return Ok(());
+    }
+    let bytes = BigUint::parse_bytes(magnitude.as_bytes(), 10)
+        .ok_or_else(|| format!("{value} is not an integer"))?
+        .to_bytes_be();
+    if bytes.len() > MAX_INTEGER_MAGNITUDE_BYTES {
+        return Err("integer magnitude exceeds 32 bytes".to_owned());
+    }
+    let descriptor = u8::try_from(bytes.len()).expect("magnitude fits u8");
+    output.push(if negative {
+        descriptor | 0x80
     } else {
-        1
+        descriptor
+    });
+    output.extend_from_slice(&bytes);
+    Ok(())
+}
+
+fn change_exact_count(value: &str, output: &mut Vec<u8>) -> Result<(), String> {
+    let (sign, magnitude) = match value.strip_prefix('-') {
+        Some(rest) => (2_u8, rest),
+        None => (1_u8, value),
+    };
+    if magnitude.is_empty()
+        || magnitude.bytes().any(|byte| !byte.is_ascii_digit())
+        || (magnitude.len() > 1 && magnitude.starts_with('0'))
+        || (sign == 2 && magnitude == "0")
+    {
+        return Err(format!("{value} is not a canonical count"));
+    }
+    if magnitude == "0" {
+        output.extend_from_slice(&[0, 0]);
+        return Ok(());
+    }
+    let bytes = BigUint::parse_bytes(magnitude.as_bytes(), 10)
+        .ok_or_else(|| format!("{value} is not a count"))?
+        .to_bytes_be();
+    if bytes.len() > MAX_EXACT_COUNT_MAGNITUDE_BYTES {
+        return Err("count magnitude exceeds 57 bytes".to_owned());
+    }
+    output.push(sign);
+    change_len(bytes.len(), output)?;
+    output.extend_from_slice(&bytes);
+    Ok(())
+}
+
+fn change_value(
+    value: &CanonicalValue,
+    actors: &Actors,
+    depth: usize,
+    output: &mut Vec<u8>,
+) -> Result<(), String> {
+    let start = output.len();
+    match value {
+        CanonicalValue::Null => output.push(0),
+        CanonicalValue::Boolean { value: false } => output.push(1),
+        CanonicalValue::Boolean { value: true } => output.push(2),
+        CanonicalValue::String { value } => {
+            output.push(3);
+            change_string(value, output)?;
+        }
+        CanonicalValue::Integer { value } => {
+            output.push(4);
+            change_integer(value, output)?;
+        }
+        CanonicalValue::Float { bits } => {
+            if bits.len() != 16
+                || bits
+                    .bytes()
+                    .any(|byte| !matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err("float bits are not lowercase binary64 hex".to_owned());
+            }
+            let raw = u64::from_str_radix(bits, 16).map_err(|error| error.to_string())?;
+            let is_nan = raw & 0x7ff0_0000_0000_0000 == 0x7ff0_0000_0000_0000
+                && raw & 0x000f_ffff_ffff_ffff != 0;
+            if is_nan && raw != 0x7ff8_0000_0000_0000 {
+                return Err("float bits do not use the canonical NaN".to_owned());
+            }
+            output.push(5);
+            output.extend_from_slice(&raw.to_be_bytes());
+        }
+        CanonicalValue::Bytes { base64 } => {
+            let bytes = STANDARD.decode(base64).map_err(|error| error.to_string())?;
+            if STANDARD.encode(&bytes) != *base64 {
+                return Err("bytes are not canonical base64".to_owned());
+            }
+            output.push(6);
+            change_len(bytes.len(), output)?;
+            output.extend_from_slice(&bytes);
+        }
+        CanonicalValue::Container { container_id, .. } => {
+            output.push(7);
+            output.extend_from_slice(&change_operation_id(actors, container_id)?);
+        }
+        CanonicalValue::Array { items } => {
+            if depth >= MAX_VALUE_DEPTH {
+                return Err("value nesting exceeds 16 levels".to_owned());
+            }
+            if items.len() > 8192 {
+                return Err("array exceeds its item bound".to_owned());
+            }
+            output.push(8);
+            change_len(items.len(), output)?;
+            for item in items {
+                change_value(item, actors, depth + 1, output)?;
+            }
+        }
+        CanonicalValue::Object { entries } => {
+            if depth >= MAX_VALUE_DEPTH {
+                return Err("value nesting exceeds 16 levels".to_owned());
+            }
+            if entries.len() > 1024 {
+                return Err("object exceeds its entry bound".to_owned());
+            }
+            if !entries
+                .windows(2)
+                .all(|pair| pair[0].key.as_bytes() < pair[1].key.as_bytes())
+            {
+                return Err("object keys are duplicated or not sorted by UTF-8 bytes".to_owned());
+            }
+            output.push(9);
+            change_len(entries.len(), output)?;
+            for entry in entries {
+                if entry.key.len() > 1024 {
+                    return Err("object key exceeds 1024 UTF-8 bytes".to_owned());
+                }
+                change_string(&entry.key, output)?;
+                change_value(&entry.value, actors, depth + 1, output)?;
+            }
+        }
+    }
+    if output.len() - start > MAX_VALUE_BYTES {
+        return Err("encoded value exceeds its canonical maximum".to_owned());
+    }
+    Ok(())
+}
+
+fn change_nullable<T>(
+    value: Option<&T>,
+    output: &mut Vec<u8>,
+    encode: impl FnOnce(&T, &mut Vec<u8>) -> Result<(), String>,
+) -> Result<(), String> {
+    match value {
+        None => {
+            output.push(0);
+            Ok(())
+        }
+        Some(value) => {
+            output.push(1);
+            encode(value, output)
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive change-type payload matrix"
+)]
+pub fn encode_change_item(item: &ChangeItem, actors: &Actors) -> Result<Vec<u8>, String> {
+    macro_rules! common {
+        ($change:expr, $tag:expr) => {
+            (
+                $tag,
+                $change.version.as_str(),
+                $change.is_last,
+                &$change.origin,
+                &$change.container,
+                $change.owners.as_slice(),
+            )
+        };
+    }
+    let (tag, version, is_last, origin, container, owners) = match item {
+        ChangeItem::Reset(change) => common!(change, 0_u8),
+        ChangeItem::Register(change) => common!(change, 1),
+        ChangeItem::Count(change) => common!(change, 2),
+        ChangeItem::Set(change) => common!(change, 3),
+        ChangeItem::Map(change) => common!(change, 4),
+        ChangeItem::Sequence(change) => common!(change, 5),
+        ChangeItem::Text(change) => common!(change, 6),
+        ChangeItem::TextMark(change) => common!(change, 7),
+        ChangeItem::Tree(change) => common!(change, 8),
+        ChangeItem::Container(change) => common!(change, 9),
+    };
+    let mut output = Vec::new();
+    output.push(tag);
+    output.extend_from_slice(&change_decimal_u64(version)?.to_be_bytes());
+    output.push(u8::from(is_last));
+    change_origin(origin, actors, &mut output)?;
+    change_address(container, actors, &mut output)?;
+    output.push(u8::try_from(owners.len()).map_err(|_| "owner count exceeds u8".to_owned())?);
+    for owner in owners {
+        change_address(owner, actors, &mut output)?;
+    }
+    match item {
+        ChangeItem::Reset(_) => {}
+        ChangeItem::Register(change) => {
+            change_nullable(change.value.as_ref(), &mut output, |entry, output| {
+                output.extend_from_slice(&change_operation_id(actors, &entry.operation_id)?);
+                change_value(&entry.value, actors, 0, output)
+            })?;
+        }
+        ChangeItem::Count(change) => change_exact_count(&change.value, &mut output)?,
+        ChangeItem::Set(change) => {
+            change_value(&change.value, actors, 0, &mut output)?;
+            output.push(u8::from(change.present));
+        }
+        ChangeItem::Map(change) => {
+            change_string(&change.key, &mut output)?;
+            change_nullable(change.value.as_ref(), &mut output, |entry, output| {
+                change_string(&entry.key, output)?;
+                output.extend_from_slice(&change_operation_id(actors, &entry.operation_id)?);
+                change_value(&entry.value, actors, 0, output)
+            })?;
+        }
+        ChangeItem::Sequence(change) => {
+            change_nullable(change.left.as_ref(), &mut output, |id, output| {
+                output.extend_from_slice(&change_operation_id(actors, id)?);
+                Ok(())
+            })?;
+            change_nullable(change.right.as_ref(), &mut output, |id, output| {
+                output.extend_from_slice(&change_operation_id(actors, id)?);
+                Ok(())
+            })?;
+            change_len(change.removed.len(), &mut output)?;
+            for id in &change.removed {
+                output.extend_from_slice(&change_operation_id(actors, id)?);
+            }
+            change_len(change.values.len(), &mut output)?;
+            for entry in &change.values {
+                output.extend_from_slice(&change_operation_id(actors, &entry.id)?);
+                output.extend_from_slice(&change_operation_id(actors, &entry.position_id)?);
+                change_value(&entry.value, actors, 0, &mut output)?;
+            }
+        }
+        ChangeItem::Text(change) => {
+            change_nullable(change.left.as_ref(), &mut output, |id, output| {
+                output.extend_from_slice(&change_scalar_id(actors, id)?);
+                Ok(())
+            })?;
+            change_nullable(change.right.as_ref(), &mut output, |id, output| {
+                output.extend_from_slice(&change_scalar_id(actors, id)?);
+                Ok(())
+            })?;
+            change_len(change.removed.len(), &mut output)?;
+            for id in &change.removed {
+                output.extend_from_slice(&change_scalar_id(actors, id)?);
+            }
+            change_len(change.values.len(), &mut output)?;
+            for run in &change.values {
+                if run.text.chars().count() != run.scalar_ids.len() {
+                    return Err(
+                        "a text run's scalar ids must match its Unicode scalar count".to_owned(),
+                    );
+                }
+                change_string(&run.text, &mut output)?;
+                change_len(run.scalar_ids.len(), &mut output)?;
+                for id in &run.scalar_ids {
+                    output.extend_from_slice(&change_scalar_id(actors, id)?);
+                }
+            }
+        }
+        ChangeItem::TextMark(change) => {
+            change_string(&change.key, &mut output)?;
+            change_len(change.scalar_ids.len(), &mut output)?;
+            for id in &change.scalar_ids {
+                output.extend_from_slice(&change_scalar_id(actors, id)?);
+            }
+            change_nullable(change.value.as_ref(), &mut output, |entry, output| {
+                change_string(&entry.key, output)?;
+                output.extend_from_slice(&change_operation_id(actors, &entry.operation_id)?);
+                change_value(&entry.value, actors, 0, output)
+            })?;
+        }
+        ChangeItem::Tree(change) => {
+            let encode_entry = |entry: &TreeEntry, output: &mut Vec<u8>| -> Result<(), String> {
+                output.extend_from_slice(&change_operation_id(actors, &entry.id)?);
+                change_nullable(entry.parent_node_id.as_ref(), output, |id, output| {
+                    output.extend_from_slice(&change_operation_id(actors, id)?);
+                    Ok(())
+                })?;
+                output.extend_from_slice(&change_operation_id(actors, &entry.position_id)?);
+                change_value(&entry.value, actors, 0, output)
+            };
+            output.extend_from_slice(&change_operation_id(actors, &change.node_id)?);
+            change_nullable(change.previous.as_ref(), &mut output, encode_entry)?;
+            change_nullable(change.value.as_ref(), &mut output, encode_entry)?;
+        }
+        ChangeItem::Container(change) => output.push(match change.state {
+            ContainerStateTag::Active => 0,
+            ContainerStateTag::Dormant => 1,
+        }),
+    }
+    Ok(output)
+}
+
+pub fn measure_change_version(items: &[ChangeItem], actors: &Actors) -> Result<usize, String> {
+    items.iter().try_fold(0_usize, |total, item| {
+        Ok(total + encode_change_item(item, actors)?.len())
+    })
+}
+
+pub fn overflow_disposition(
+    items: &[ChangeItem],
+    actors: &Actors,
+    limits: &ChangeLimits,
+) -> Result<&'static str, String> {
+    let bytes = measure_change_version(items, actors)?;
+    Ok(
+        if items.len() > limits.version_items || bytes > limits.version_bytes {
+            "reset"
+        } else {
+            "items"
+        },
+    )
+}
+
+pub fn retention_floor(
+    versions: &[Vec<ChangeItem>],
+    actors: &Actors,
+    limits: &ChangeLimits,
+) -> Result<u64, String> {
+    let sizes = versions
+        .iter()
+        .map(|version| measure_change_version(version, actors))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut retained = 0_usize;
+    let mut bytes = 0_usize;
+    for size in sizes.iter().rev() {
+        if retained > 0
+            && (retained + 1 > limits.retained_versions || bytes + size > limits.retained_bytes)
+        {
+            break;
+        }
+        retained += 1;
+        bytes += size;
+    }
+    u64::try_from(sizes.len() - retained + 1).map_err(|error| error.to_string())
+}
+
+pub fn small_change_item() -> ChangeItem {
+    ChangeItem::Reset(ResetChange {
+        tag: ResetTag::Reset,
+        version: "1".to_owned(),
+        is_last: true,
+        origin: ChangeOrigin::Baseline(BaselineOrigin {
+            tag: BaselineTag::Baseline,
+        }),
+        container: ChangeAddress {
+            kind: ContainerKind::Map,
+            reference: None,
+        },
+        owners: Vec::new(),
+    })
+}
+
+fn change_pad_item(padding: usize) -> ChangeItem {
+    ChangeItem::Set(SetChange {
+        tag: SetTag::Set,
+        version: "1".to_owned(),
+        is_last: true,
+        origin: ChangeOrigin::Baseline(BaselineOrigin {
+            tag: BaselineTag::Baseline,
+        }),
+        container: ChangeAddress {
+            kind: ContainerKind::Set,
+            reference: None,
+        },
+        owners: Vec::new(),
+        value: CanonicalValue::String {
+            value: "x".repeat(padding),
+        },
+        present: true,
+    })
+}
+
+pub fn change_items_totaling(total: usize, actors: &Actors) -> Result<Vec<ChangeItem>, String> {
+    const CHUNK_PADDING: usize = 150_000;
+    let chunk_bytes = measure_change_version(&[change_pad_item(CHUNK_PADDING)], actors)?;
+    let mut items = Vec::new();
+    let mut remaining = total;
+    loop {
+        if remaining > chunk_bytes + 256 {
+            items.push(change_pad_item(CHUNK_PADDING));
+            remaining -= chunk_bytes;
+            continue;
+        }
+        let solved = (17..=19).rev().find_map(|framing| {
+            let padding = remaining.checked_sub(framing)?;
+            let item = change_pad_item(padding);
+            (encode_change_item(&item, actors).ok()?.len() == remaining).then_some(item)
+        });
+        if let Some(item) = solved {
+            items.push(item);
+            let measured = measure_change_version(&items, actors)?;
+            if measured != total {
+                return Err(format!("padded to {measured}, wanted {total}"));
+            }
+            return Ok(items);
+        }
+        let filler = small_change_item();
+        let filler_bytes = encode_change_item(&filler, actors)?.len();
+        remaining = remaining
+            .checked_sub(filler_bytes)
+            .ok_or_else(|| format!("cannot reach {total} bytes exactly"))?;
+        items.push(filler);
     }
 }
 

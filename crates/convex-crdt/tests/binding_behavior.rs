@@ -688,7 +688,7 @@ fn fixture_strictly_decodes_and_is_manifest_hashed() {
         .expect("behavior manifest entry");
     let bytes = fs::read(corpus().join(&behavior.path)).unwrap();
     assert_eq!(format!("{:x}", Sha256::digest(bytes)), behavior.sha256);
-    assert_eq!(fixture.format, "convex-crdt-binding/v4");
+    assert_eq!(fixture.format, "convex-crdt-binding/v5");
     fixture.surface.validate().unwrap();
     assert_eq!(strict.format, fixture.format);
     assert!(!fixture.name.is_empty());
@@ -1425,46 +1425,66 @@ fn binding_v4_change_limits_are_exact_and_derived() {
         };
         assert_eq!(actual, case.outcome);
     }
+    let actors = &change.item_encoding.actors;
     for case in &change.overflow_cases {
-        let payloads = match case.mode.as_str() {
-            "itemLimit" => vec!["x".to_owned(); change.limits.version_items],
-            "overItemLimit" => vec!["x".to_owned(); change.limits.version_items + 1],
-            "overByteLimit" => vec!["x".repeat(change.limits.version_bytes)],
-            _ => panic!("unknown overflow mode"),
+        let items = match (case.count, case.total_bytes) {
+            (Some(count), None) => vec![binding_v4::small_change_item(); count],
+            (None, Some(total)) => {
+                binding_v4::change_items_totaling(total, actors).expect("byte-exact items")
+            }
+            _ => panic!("overflow case must carry exactly one meter"),
         };
-        let bytes = payloads
-            .iter()
-            .map(|value| {
-                serde_json::to_vec(&serde_json::json!({ "value": value }))
-                    .unwrap()
-                    .len()
-            })
-            .sum();
+        let bytes = binding_v4::measure_change_version(&items, actors).expect("measured version");
+        if let Some(count) = case.count {
+            assert_eq!(items.len(), count, "{}", case.mode);
+            assert!(bytes <= change.limits.version_bytes, "{}", case.mode);
+        }
+        if let Some(total) = case.total_bytes {
+            assert_eq!(bytes, total, "{}", case.mode);
+            assert!(items.len() <= change.limits.version_items, "{}", case.mode);
+        }
         assert_eq!(
-            binding_v4::overflow_disposition(payloads.len(), bytes, &change.limits),
-            case.outcome
+            binding_v4::overflow_disposition(&items, actors, &change.limits).expect("disposition"),
+            case.outcome,
+            "{}",
+            case.mode
         );
     }
     for case in &change.retention_cases {
-        let version_bytes = match case.mode.as_str() {
-            "atBothLimits" => {
-                let mut bytes = vec![1; change.limits.retained_versions];
-                bytes[0] = change.limits.retained_bytes - (change.limits.retained_versions - 1);
-                bytes
+        let mut versions: Vec<Vec<binding_v4::ChangeItem>> = Vec::new();
+        match case.total_bytes {
+            None => {
+                versions.extend((0..case.versions).map(|_| vec![binding_v4::small_change_item()]));
             }
-            "overVersionLimit" => vec![1; change.limits.retained_versions + 1],
-            "overByteLimit" => vec![change.limits.retained_bytes, 1],
-            "singleOversizedVersion" => vec![change.limits.retained_bytes + 1],
-            _ => panic!("unknown retention mode"),
-        };
+            Some(total) => {
+                let small =
+                    binding_v4::measure_change_version(&[binding_v4::small_change_item()], actors)
+                        .expect("small item");
+                let mut remaining = total;
+                for _ in 1..case.versions {
+                    versions.push(vec![binding_v4::small_change_item()]);
+                    remaining -= small;
+                }
+                versions.push(
+                    binding_v4::change_items_totaling(remaining, actors).expect("byte-exact tail"),
+                );
+                let measured: usize = versions
+                    .iter()
+                    .map(|version| {
+                        binding_v4::measure_change_version(version, actors).expect("measured")
+                    })
+                    .sum();
+                assert_eq!(measured, total, "{}", case.mode);
+            }
+        }
+        assert_eq!(versions.len(), case.versions, "{}", case.mode);
         assert_eq!(
-            binding_v4::retention_floor(
-                version_bytes.len(),
-                version_bytes.iter().sum(),
-                &change.limits,
-            )
-            .to_string(),
-            case.floor
+            binding_v4::retention_floor(&versions, actors, &change.limits)
+                .expect("floor")
+                .to_string(),
+            case.floor,
+            "{}",
+            case.mode
         );
     }
     let dynamic = binding_v4::derive_changes(&change.actions[14], 15);
@@ -1472,6 +1492,72 @@ fn binding_v4_change_limits_are_exact_and_derived() {
     assert_eq!(dynamic[0].owners.len(), 3);
     assert_eq!(change.limits.page_items, 64);
     assert_eq!(change.limits.cursor_bytes, 256);
+}
+
+#[test]
+fn binding_v5_change_items_encode_to_their_golden_bytes() {
+    let fixture = fixture();
+    let encoding = &fixture.change.item_encoding;
+    assert_eq!(
+        encoding
+            .vectors
+            .iter()
+            .map(|vector| vector.item.type_name())
+            .collect::<Vec<_>>(),
+        [
+            "reset",
+            "register",
+            "count",
+            "set",
+            "map",
+            "sequence",
+            "text",
+            "textMark",
+            "tree",
+            "container"
+        ]
+    );
+    for vector in &encoding.vectors {
+        let bytes = binding_v4::encode_change_item(&vector.item, &encoding.actors)
+            .unwrap_or_else(|error| panic!("{} fails to encode: {error}", vector.name));
+        assert_eq!(
+            binding_v4::encode_hex(&bytes),
+            vector.bytes_hex,
+            "{}",
+            vector.name
+        );
+        assert_eq!(bytes.len(), vector.byte_length, "{}", vector.name);
+        assert_eq!(
+            vector.bytes_hex.len(),
+            vector.byte_length * 2,
+            "{}",
+            vector.name
+        );
+    }
+    let astral = encoding
+        .vectors
+        .iter()
+        .find(|vector| vector.name == "text-astral-runs")
+        .expect("astral vector");
+    let binding_v4::ChangeItem::Text(text) = &astral.item else {
+        panic!("astral vector is a text change");
+    };
+    let run = &text.values[0];
+    assert!(run.text.encode_utf16().count() > run.text.chars().count());
+    let deep = encoding
+        .vectors
+        .iter()
+        .find(|vector| vector.name == "container-owner-depth-64")
+        .expect("deep vector");
+    let binding_v4::ChangeItem::Container(container) = &deep.item else {
+        panic!("deep vector is a container change");
+    };
+    assert_eq!(container.owners.len(), 65);
+    for vector in [astral, deep] {
+        let proxy = serde_json::to_string(&vector.item).expect("proxy JSON");
+        assert_ne!(proxy.len(), vector.byte_length);
+        assert_ne!(proxy.chars().count(), vector.byte_length);
+    }
 }
 
 #[test]
