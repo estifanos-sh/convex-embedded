@@ -1062,6 +1062,29 @@ describe("candidate test-only binding recovery", () => {
     expect(() => recovery.author(next)).not.toThrow();
   });
 
+  it("orders causally incomparable refusals by descending group id, not by authoring order", () => {
+    const { groups, terminalIds, expected } = fixture.recovery.incomparableOrder;
+    const recovery = new TestBindingRecoverySubject(fixture.recovery.field, fixture.recovery.epoch);
+    for (const group of groups) recovery.author(group);
+    for (const id of terminalIds)
+      recovery.injectTerminal(id, fixture.recovery.terminalCodeSamples[0]!, fixture.recovery.terminalCause);
+
+    expect(recovery.status()).toMatchObject({ refused: groups.length });
+    expect(recovery.refusalList().map(({ id }) => id)).toEqual(expected);
+
+    // Every refusal still precedes the one it depends on, so the byte ordering never overrides
+    // the causal constraint that makes reverse-causal removal possible at all.
+    const position = new Map(expected.map((id, index) => [id, index]));
+    for (const group of groups)
+      for (const dependency of group.dependencies)
+        expect(position.get(group.id)!).toBeLessThan(position.get(dependency)!);
+
+    // The listed order is removable front-to-back; that is what an application relies on.
+    for (const id of expected)
+      expect(recovery.refusalRemove(recovery.groupId(id))).toBe(true);
+    expect(recovery.status()).toMatchObject({ refused: 0 });
+  });
+
   it("cascades terminal refusal, keeps status facts orthogonal, and removes reverse-causally", () => {
     const recovery = new TestBindingRecoverySubject(fixture.recovery.field, fixture.recovery.epoch);
     for (const group of fixture.recovery.groups) recovery.author(group);

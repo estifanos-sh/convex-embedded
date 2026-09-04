@@ -22,16 +22,59 @@
     "bundleRejected"
   ],
   "surface": {
-    "register": ["assign", "get"],
-    "count": ["add", "get"],
-    "set": ["add", "retract", "has", "list"],
-    "map": ["assign", "retract", "get", "list"],
-    "sequence": ["insert", "move", "retract", "get", "list"],
-    "text": ["insert", "retract", "get", "list"],
-    "textMark": ["assign", "retract", "get", "list"],
-    "tree": ["insert", "move", "retract", "get", "list"],
-    "position": ["capture", "locate"],
-    "forbiddenNamespaces": ["read"]
+    "register": [
+      "assign",
+      "get"
+    ],
+    "count": [
+      "add",
+      "get"
+    ],
+    "set": [
+      "add",
+      "retract",
+      "has",
+      "list"
+    ],
+    "map": [
+      "assign",
+      "retract",
+      "get",
+      "list"
+    ],
+    "sequence": [
+      "insert",
+      "move",
+      "retract",
+      "get",
+      "list"
+    ],
+    "text": [
+      "insert",
+      "retract",
+      "get",
+      "list"
+    ],
+    "textMark": [
+      "assign",
+      "retract",
+      "get",
+      "list"
+    ],
+    "tree": [
+      "insert",
+      "move",
+      "retract",
+      "get",
+      "list"
+    ],
+    "position": [
+      "capture",
+      "locate"
+    ],
+    "forbiddenNamespaces": [
+      "read"
+    ]
   },
   "name": "candidate package-private binding behavior",
   "sources": [
@@ -83,7 +126,11 @@
       "epoch": "1",
       "path": "cases/group/selective-visibility.json",
       "containerId": "blocks",
-      "delivery": ["alice:1", "bob:1", "alice:2"]
+      "delivery": [
+        "alice:1",
+        "bob:1",
+        "alice:2"
+      ]
     },
     {
       "id": "text",
@@ -123,13 +170,35 @@
   ],
   "expected": {
     "register": {
-      "entry": { "operationId": "bob:1:0", "value": { "type": "string", "value": "bob" } }
+      "entry": {
+        "operationId": "bob:1:0",
+        "value": {
+          "type": "string",
+          "value": "bob"
+        }
+      }
     },
-    "count": { "value": "1" },
-    "set": { "values": [{ "type": "string", "value": "red" }] },
+    "count": {
+      "value": "1"
+    },
+    "set": {
+      "values": [
+        {
+          "type": "string",
+          "value": "red"
+        }
+      ]
+    },
     "map": {
       "entries": [
-        { "key": "color", "operationId": "bob:1:0", "value": { "type": "string", "value": "blue" } }
+        {
+          "key": "color",
+          "operationId": "bob:1:0",
+          "value": {
+            "type": "string",
+            "value": "blue"
+          }
+        }
       ]
     },
     "sequence": {
@@ -137,41 +206,99 @@
         {
           "id": "alice:2:0",
           "positionId": "alice:2:0",
-          "value": { "type": "string", "value": "B" }
+          "value": {
+            "type": "string",
+            "value": "B"
+          }
         }
       ],
-      "captures": [null, "alice:2:0"],
+      "captures": [
+        null,
+        "alice:2:0"
+      ],
       "locates": [
-        ["alice:1:0", 0],
-        ["alice:2:0", 1],
-        ["alice:3:0", 1]
+        [
+          "alice:1:0",
+          0
+        ],
+        [
+          "alice:2:0",
+          1
+        ],
+        [
+          "alice:3:0",
+          1
+        ]
       ]
     },
     "hiddenSequence": {
       "entries": [],
-      "captures": [null],
+      "captures": [
+        null
+      ],
       "locates": [
-        ["alice:1:0", 0],
-        ["bob:1:0", 0]
+        [
+          "alice:1:0",
+          0
+        ],
+        [
+          "bob:1:0",
+          0
+        ]
       ]
     },
     "text": {
-      "runs": [{ "text": "Aé", "scalarIds": ["alice:1:0/0", "alice:1:0/2"] }],
+      "runs": [
+        {
+          "text": "A\u00e9",
+          "scalarIds": [
+            "alice:1:0/0",
+            "alice:1:0/2"
+          ]
+        }
+      ],
       "gets": [
-        { "id": "alice:1:0/0", "value": "A" },
-        { "id": "alice:1:0/2", "value": "é" }
+        {
+          "id": "alice:1:0/0",
+          "value": "A"
+        },
+        {
+          "id": "alice:1:0/2",
+          "value": "\u00e9"
+        }
       ],
       "absent": "alice:1:0/1",
-      "captures": [null, "alice:1:0/0", "alice:1:0/2"],
+      "captures": [
+        null,
+        "alice:1:0/0",
+        "alice:1:0/2"
+      ],
       "locates": [
-        ["alice:1:0/0", 1],
-        ["alice:1:0/1", 1],
-        ["alice:1:0/2", 2]
+        [
+          "alice:1:0/0",
+          1
+        ],
+        [
+          "alice:1:0/1",
+          1
+        ],
+        [
+          "alice:1:0/2",
+          2
+        ]
       ]
     },
     "marks": {
       "scalarId": "alice:1:0/0",
-      "entries": [{ "key": "comment", "operationId": "alice:2:1", "value": { "type": "null" } }]
+      "entries": [
+        {
+          "key": "comment",
+          "operationId": "alice:2:1",
+          "value": {
+            "type": "null"
+          }
+        }
+      ]
     },
     "tree": {
       "roots": [
@@ -179,13 +306,19 @@
           "id": "alice:2:0",
           "parentNodeId": null,
           "positionId": "alice:3:0",
-          "value": { "type": "string", "value": "A" }
+          "value": {
+            "type": "string",
+            "value": "A"
+          }
         },
         {
           "id": "alice:1:0",
           "parentNodeId": null,
           "positionId": "alice:1:0",
-          "value": { "type": "string", "value": "P" }
+          "value": {
+            "type": "string",
+            "value": "P"
+          }
         }
       ],
       "parent": "alice:1:0",
@@ -194,13 +327,25 @@
           "id": "alice:4:0",
           "parentNodeId": "alice:1:0",
           "positionId": "alice:4:0",
-          "value": { "type": "string", "value": "X" }
+          "value": {
+            "type": "string",
+            "value": "X"
+          }
         }
       ],
-      "captures": [null, "alice:4:0"],
+      "captures": [
+        null,
+        "alice:4:0"
+      ],
       "locates": [
-        ["alice:2:0", 0],
-        ["alice:4:0", 1]
+        [
+          "alice:2:0",
+          0
+        ],
+        [
+          "alice:4:0",
+          1
+        ]
       ]
     },
     "hiddenTree": {
@@ -210,9 +355,20 @@
       "locatedIndex": 0
     },
     "container": {
-      "active": { "id": "alice:1:0", "kind": "text", "state": "active" },
-      "dormant": { "id": "alice:2:0", "kind": "text", "state": "dormant" },
-      "unknown": { "id": "ghost:1:0", "kind": "text" }
+      "active": {
+        "id": "alice:1:0",
+        "kind": "text",
+        "state": "active"
+      },
+      "dormant": {
+        "id": "alice:2:0",
+        "kind": "text",
+        "state": "dormant"
+      },
+      "unknown": {
+        "id": "ghost:1:0",
+        "kind": "text"
+      }
     }
   },
   "recovery": {
@@ -220,17 +376,104 @@
     "epoch": "9",
     "actor": "local",
     "groups": [
-      { "id": "local:1", "dependencies": [], "bytes": "AQID", "value": "A" },
-      { "id": "local:2", "dependencies": ["local:1"], "bytes": "BAUG", "value": "B" },
-      { "id": "local:3", "dependencies": ["local:2"], "bytes": "BwgJ", "value": "C" },
-      { "id": "local:4", "dependencies": [], "bytes": "CgsM", "value": "D" }
+      {
+        "id": "local:1",
+        "dependencies": [],
+        "bytes": "AQID",
+        "value": "A"
+      },
+      {
+        "id": "local:2",
+        "dependencies": [
+          "local:1"
+        ],
+        "bytes": "BAUG",
+        "value": "B"
+      },
+      {
+        "id": "local:3",
+        "dependencies": [
+          "local:2"
+        ],
+        "bytes": "BwgJ",
+        "value": "C"
+      },
+      {
+        "id": "local:4",
+        "dependencies": [],
+        "bytes": "CgsM",
+        "value": "D"
+      }
     ],
-    "transientCause": { "code": "EMBEDDED_REPLICATION", "message": "worker stopped" },
-    "terminalCause": { "code": "APPLICATION_REFUSED", "message": "policy refused" },
-    "terminalCodeSamples": ["limitExceeded", "invalidGroup", "staleEpoch"],
-    "localWriteCause": { "message": "local commit failed" },
-    "refusalOrder": ["local:3", "local:2", "local:1"],
-    "materialized": ["A", "B", "C", "D"]
+    "transientCause": {
+      "code": "EMBEDDED_REPLICATION",
+      "message": "worker stopped"
+    },
+    "terminalCause": {
+      "code": "APPLICATION_REFUSED",
+      "message": "policy refused"
+    },
+    "terminalCodeSamples": [
+      "limitExceeded",
+      "invalidGroup",
+      "staleEpoch"
+    ],
+    "localWriteCause": {
+      "message": "local commit failed"
+    },
+    "refusalOrder": [
+      "local:3",
+      "local:2",
+      "local:1"
+    ],
+    "materialized": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "incomparableOrder": {
+      "groups": [
+        {
+          "id": "zz:1",
+          "dependencies": [],
+          "bytes": "EBER",
+          "value": "P"
+        },
+        {
+          "id": "zz:2",
+          "dependencies": [
+            "zz:1"
+          ],
+          "bytes": "EhMU",
+          "value": "Q"
+        },
+        {
+          "id": "aa:1",
+          "dependencies": [],
+          "bytes": "FRYX",
+          "value": "R"
+        },
+        {
+          "id": "aa:2",
+          "dependencies": [
+            "aa:1"
+          ],
+          "bytes": "GBka",
+          "value": "S"
+        }
+      ],
+      "terminalIds": [
+        "zz:1",
+        "aa:1"
+      ],
+      "expected": [
+        "zz:2",
+        "zz:1",
+        "aa:2",
+        "aa:1"
+      ]
+    }
   },
   "position": {
     "fieldLineageKeyHex": "edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0",
@@ -294,20 +537,67 @@
         "key": "cp1_Y29udmV4LWNyZHQvcG9zaXRpb24vdjEA7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACQAFAQE"
       }
     ],
-    "gapLengths": [0, 1, 2, 3],
+    "gapLengths": [
+      0,
+      1,
+      2,
+      3
+    ],
     "historicalAnchors": [
-      { "state": "visible", "visibleBefore": 2, "emits": true, "left": 3, "right": 2 },
-      { "state": "hidden", "visibleBefore": 1, "emits": false, "left": 1, "right": 1 },
-      { "state": "retracted", "visibleBefore": 3, "emits": false, "left": 3, "right": 3 },
-      { "state": "losing", "visibleBefore": 2, "emits": false, "left": 2, "right": 2 },
-      { "state": "moved", "visibleBefore": 1, "emits": false, "left": 1, "right": 1 },
-      { "state": "cycleSuppressed", "visibleBefore": 4, "emits": false, "left": 4, "right": 4 }
+      {
+        "state": "visible",
+        "visibleBefore": 2,
+        "emits": true,
+        "left": 3,
+        "right": 2
+      },
+      {
+        "state": "hidden",
+        "visibleBefore": 1,
+        "emits": false,
+        "left": 1,
+        "right": 1
+      },
+      {
+        "state": "retracted",
+        "visibleBefore": 3,
+        "emits": false,
+        "left": 3,
+        "right": 3
+      },
+      {
+        "state": "losing",
+        "visibleBefore": 2,
+        "emits": false,
+        "left": 2,
+        "right": 2
+      },
+      {
+        "state": "moved",
+        "visibleBefore": 1,
+        "emits": false,
+        "left": 1,
+        "right": 1
+      },
+      {
+        "state": "cycleSuppressed",
+        "visibleBefore": 4,
+        "emits": false,
+        "left": 4,
+        "right": 4
+      }
     ],
     "sameTokenTwice": {
       "capturedLeft": "operationA",
       "firstInserted": "operationB",
-      "leftPredecessors": ["operationA", "operationA"],
-      "rightPredecessors": ["operationA", "operationB"]
+      "leftPredecessors": [
+        "operationA",
+        "operationA"
+      ],
+      "rightPredecessors": [
+        "operationA",
+        "operationB"
+      ]
     },
     "viewport": {
       "visibleLength": "1000000",
@@ -382,9 +672,17 @@
       "continuationFirstIndex": "500064",
       "prefixItemsRead": 0,
       "exactIndexAboveJsSafe": "9007199254740993",
-      "invalidCases": ["staleEpoch", "crossParent", "cursorSelectorMismatch"]
+      "invalidCases": [
+        "staleEpoch",
+        "crossParent",
+        "cursorSelectorMismatch"
+      ]
     },
-    "persistence": ["checkpoint", "reopen", "futureSuffix"],
+    "persistence": [
+      "checkpoint",
+      "reopen",
+      "futureSuffix"
+    ],
     "invalidCases": [
       "empty",
       "unsupportedVersion",
@@ -411,7 +709,10 @@
   },
   "groupToken": {
     "format": "CCGI/v1",
-    "publicProperties": ["bytes", "key"],
+    "publicProperties": [
+      "bytes",
+      "key"
+    ],
     "fieldLineageKeyHex": "edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0",
     "otherLineageKeyHex": "2222222222222222222222222222222222222222222222222222222222222222",
     "sourceEpoch": "9",
@@ -422,7 +723,12 @@
     "restoredBytesHex": "4343474901edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000a111111111111111111111111111111110000000000000001",
     "sourceKey": "cg1_Q0NHSQHtuA4YUju0wMUroT10Lj6TLivHO38A44HLxAiPdnqzoAAAAAAAAAAJEREREREREREREREREREREQAAAAAAAAAB",
     "restoredKey": "cg1_Q0NHSQHtuA4YUju0wMUroT10Lj6TLivHO38A44HLxAiPdnqzoAAAAAAAAAAKEREREREREREREREREREREQAAAAAAAAAB",
-    "restoredIdentityKinds": ["sequence", "text", "tree", "container"],
+    "restoredIdentityKinds": [
+      "sequence",
+      "text",
+      "tree",
+      "container"
+    ],
     "restoredUses": [
       {
         "kind": "sequence",
@@ -460,7 +766,10 @@
   },
   "identityToken": {
     "format": "CCII/v1",
-    "publicProperties": ["bytes", "key"],
+    "publicProperties": [
+      "bytes",
+      "key"
+    ],
     "fieldLineageKeyHex": "edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0",
     "otherLineageKeyHex": "2222222222222222222222222222222222222222222222222222222222222222",
     "sourceEpoch": "9",
@@ -531,17 +840,53 @@
           "valueDigestHex": "2222222222222222222222222222222222222222222222222222222222222222"
         }
       ],
-      "expectedPages": [["alpha", "beta"], ["gamma"]]
+      "expectedPages": [
+        [
+          "alpha",
+          "beta"
+        ],
+        [
+          "gamma"
+        ]
+      ]
     },
     "map": {
-      "keys": ["", "𐀀", "a"],
-      "expectedPages": [["a", "𐀀"], [""]]
+      "keys": [
+        "\ue000",
+        "\ud800\udc00",
+        "a"
+      ],
+      "expectedPages": [
+        [
+          "a",
+          "\ud800\udc00"
+        ],
+        [
+          "\ue000"
+        ]
+      ]
     },
     "textMark": {
-      "keys": ["", "𐀀", "a"],
-      "expectedPages": [["a", ""], ["𐀀"]]
+      "keys": [
+        "\ue000",
+        "\ud800\udc00",
+        "a"
+      ],
+      "expectedPages": [
+        [
+          "a",
+          "\ue000"
+        ],
+        [
+          "\ud800\udc00"
+        ]
+      ]
     },
-    "mutants": ["javascriptUtf16", "insertionOrder", "cursorWithoutSelector"]
+    "mutants": [
+      "javascriptUtf16",
+      "insertionOrder",
+      "cursorWithoutSelector"
+    ]
   },
   "pageEncoding": {
     "maximumBytes": 262144,
@@ -577,16 +922,19 @@
       }
     ],
     "textRun": {
-      "text": "🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪🧪",
+      "text": "\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea",
       "pageScalars": 64,
       "expectedScalars": 64,
       "expectedUtf8Bytes": 256,
       "continuation": true
     },
-    "mutants": ["itemCountOnly", "postWriteOverfull"]
+    "mutants": [
+      "itemCountOnly",
+      "postWriteOverfull"
+    ]
   },
   "change": {
-    "fieldLineage": "binding/🧪",
+    "fieldLineage": "binding/\ud83e\uddea",
     "replicaId": "33333333333333333333333333333333",
     "cursorKey": "4444444444444444444444444444444444444444444444444444444444444444",
     "lineageHash": "d64e40ea7376e6cb2d04a74702049de9ef7280c79815a2b01ae39d24e97655de",
@@ -791,23 +1139,64 @@
       }
     ],
     "ownerDepthCases": [
-      { "depth": 0, "outcome": "accepted" },
-      { "depth": 64, "outcome": "accepted" },
-      { "depth": 65, "outcome": "limitExceeded" }
+      {
+        "depth": 0,
+        "outcome": "accepted"
+      },
+      {
+        "depth": 64,
+        "outcome": "accepted"
+      },
+      {
+        "depth": 65,
+        "outcome": "limitExceeded"
+      }
     ],
     "overflowCases": [
-      { "mode": "itemLimit", "outcome": "items" },
-      { "mode": "overItemLimit", "outcome": "reset" },
-      { "mode": "overByteLimit", "outcome": "reset" }
+      {
+        "mode": "itemLimit",
+        "outcome": "items"
+      },
+      {
+        "mode": "overItemLimit",
+        "outcome": "reset"
+      },
+      {
+        "mode": "overByteLimit",
+        "outcome": "reset"
+      }
     ],
     "retentionCases": [
-      { "mode": "atBothLimits", "floor": "1" },
-      { "mode": "overVersionLimit", "floor": "2" },
-      { "mode": "overByteLimit", "floor": "2" },
-      { "mode": "singleOversizedVersion", "floor": "1" }
+      {
+        "mode": "atBothLimits",
+        "floor": "1"
+      },
+      {
+        "mode": "overVersionLimit",
+        "floor": "2"
+      },
+      {
+        "mode": "overByteLimit",
+        "floor": "2"
+      },
+      {
+        "mode": "singleOversizedVersion",
+        "floor": "1"
+      }
     ],
-    "lifecycle": ["coalesced", "unsubscribed", "suspended", "reopen", "restore"],
-    "baseline": { "highWater": "7", "stableKeys": 130, "writesDuringScan": 4, "pageItems": 64 },
+    "lifecycle": [
+      "coalesced",
+      "unsubscribed",
+      "suspended",
+      "reopen",
+      "restore"
+    ],
+    "baseline": {
+      "highWater": "7",
+      "stableKeys": 130,
+      "writesDuringScan": 4,
+      "pageItems": 64
+    },
     "authorResultBeforeCallback": true
   }
 }

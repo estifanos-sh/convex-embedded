@@ -209,6 +209,11 @@ export type BindingFixture = Readonly<{
     localWriteCause: RecoveryCause;
     refusalOrder: readonly string[];
     materialized: readonly string[];
+    incomparableOrder: Readonly<{
+      groups: readonly RecoveryGroup[];
+      terminalIds: readonly string[];
+      expected: readonly string[];
+    }>;
   }>;
   position: PositionFixture;
   groupToken: GroupTokenFixture;
@@ -1762,6 +1767,7 @@ export function parseBindingFixture(input: unknown): BindingFixture {
       "localWriteCause",
       "refusalOrder",
       "materialized",
+      "incomparableOrder",
     ],
     "binding.recovery",
   );
@@ -1789,6 +1795,43 @@ export function parseBindingFixture(input: unknown): BindingFixture {
     throw new TypeError("binding.recovery.refusalOrder has duplicates");
   if (refusalOrder.some((id) => !groupIds.has(id)))
     throw new TypeError("binding.recovery.refusalOrder has unknown group");
+  const incomparableRaw = object(recovery.incomparableOrder, "binding.recovery.incomparableOrder");
+  exact(incomparableRaw, ["groups", "terminalIds", "expected"], "binding.recovery.incomparableOrder");
+  const incomparableGroups = array(
+    incomparableRaw.groups,
+    "binding.recovery.incomparableOrder.groups",
+    (input, path) => {
+      const group = object(input, path);
+      exact(group, ["id", "dependencies", "bytes", "value"], path);
+      return {
+        id: text(group.id, `${path}.id`),
+        dependencies: array(group.dependencies, `${path}.dependencies`, text),
+        bytes: text(group.bytes, `${path}.bytes`),
+        value: text(group.value, `${path}.value`),
+      };
+    },
+  );
+  const incomparableIds = new Set(incomparableGroups.map(({ id }) => id));
+  const incomparableTerminal = array(
+    incomparableRaw.terminalIds,
+    "binding.recovery.incomparableOrder.terminalIds",
+    text,
+  );
+  const incomparableExpected = array(
+    incomparableRaw.expected,
+    "binding.recovery.incomparableOrder.expected",
+    text,
+  );
+  if (new Set(incomparableExpected).size !== incomparableExpected.length)
+    throw new TypeError("binding.recovery.incomparableOrder.expected has duplicates");
+  for (const id of [...incomparableTerminal, ...incomparableExpected])
+    if (!incomparableIds.has(id))
+      throw new TypeError("binding.recovery.incomparableOrder names an unknown group");
+  // A fixture whose expectation matches authoring order backwards cannot tell a correct
+  // implementation from one sorting by insertion, which is the whole point of this section.
+  const reversedAuthoring = incomparableGroups.map(({ id }) => id).reverse();
+  if (incomparableExpected.every((id, index) => id === reversedAuthoring[index]))
+    throw new TypeError("binding.recovery.incomparableOrder.expected does not discriminate");
   const materialized = array(recovery.materialized, "binding.recovery.materialized", stringValue);
   const terminalCodeSamples = array(
     recovery.terminalCodeSamples,
@@ -1899,6 +1942,11 @@ export function parseBindingFixture(input: unknown): BindingFixture {
       localWriteCause: cause(recovery.localWriteCause, "binding.recovery.localWriteCause"),
       refusalOrder,
       materialized,
+      incomparableOrder: {
+        groups: incomparableGroups,
+        terminalIds: incomparableTerminal,
+        expected: incomparableExpected,
+      },
     },
     position: parsePositionFixture(value.position),
     groupToken: parseGroupTokenFixture(value.groupToken),

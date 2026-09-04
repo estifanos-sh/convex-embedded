@@ -29,6 +29,14 @@ struct Source {
     delivery: Option<Vec<String>>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IncomparableOrder {
+    groups: Vec<RecoveryGroup>,
+    terminal_ids: Vec<String>,
+    expected: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Recovery {
@@ -42,6 +50,7 @@ struct Recovery {
     local_write_cause: RecoveryCause,
     refusal_order: Vec<String>,
     materialized: Vec<String>,
+    incomparable_order: IncomparableOrder,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -284,6 +293,7 @@ struct StrictRecovery {
     local_write_cause: RecoveryCause,
     refusal_order: Vec<String>,
     materialized: Vec<String>,
+    incomparable_order: IncomparableOrder,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2750,6 +2760,46 @@ fn terminal_refusal_is_scoped_paginated_copy_isolated_and_reverse_causally_remov
     depends_on_discarded.dependencies = vec!["local:1".to_owned()];
     assert!(subject.author(depends_on_discarded).is_err());
     assert!(subject.author(next).is_ok());
+}
+
+#[test]
+fn incomparable_refusals_order_by_descending_group_id_not_authoring_order() {
+    let fixture = fixture();
+    let section = &fixture.recovery.incomparable_order;
+    let mut subject = RecoverySubject::new(
+        fixture.recovery.field.clone(),
+        fixture.recovery.epoch.clone(),
+    );
+    for group in &section.groups {
+        subject.author(group.clone()).unwrap();
+    }
+    for id in &section.terminal_ids {
+        subject
+            .inject_terminal(
+                id,
+                fixture.recovery.terminal_code_samples[0],
+                &fixture.recovery.terminal_cause,
+            )
+            .unwrap();
+    }
+
+    let listed = subject
+        .refusal_list(section.groups.len(), None)
+        .unwrap()
+        .page
+        .iter()
+        .map(|refusal| refusal.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(listed, section.expected);
+
+    // The byte ordering never overrides the causal constraint that makes reverse-causal
+    // removal possible: every refusal still precedes the one it depends on.
+    for group in &section.groups {
+        for dependency in &group.dependencies {
+            let at = |id: &str| listed.iter().position(|listed| listed == id).unwrap();
+            assert!(at(&group.id) < at(dependency));
+        }
+    }
 }
 
 fn terminal_subject(fixture: &Fixture) -> RecoverySubject {
