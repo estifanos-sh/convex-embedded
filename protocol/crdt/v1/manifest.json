@@ -280,7 +280,7 @@
   "productionCodec": [
     {
       "path": "production-codec/bundle.json",
-      "sha256": "0f89b98e57e070791fc738303e178ece1bb7a24dfe5a10f2be4e3242e0e639ab"
+      "sha256": "bbd9aeb84ec898771e9230ff6cc74229709e4044c407b298cce9816d484b4e17"
     },
     {
       "path": "production-codec/container-address.json",

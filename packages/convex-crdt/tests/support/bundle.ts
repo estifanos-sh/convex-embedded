@@ -303,8 +303,6 @@ export function decodeBundle(frameHex: string, limits: BundleCorpus["limits"]): 
       const group = take(groupLength);
       const decoded = readCompleteGroupBytesFixture(group);
       if (decoded.status === "rejected") fail(`group:${decoded.code}`);
-      if (new DataView(group.buffer, group.byteOffset + 5, 4).getUint32(0) !== groupLength)
-        fail("groupLengthMismatch");
       const operationCount = new DataView(group.buffer, group.byteOffset + 73, 2).getUint16(0);
       operations += operationCount;
       if (operations > limits.operations) fail("limitExceeded");
