@@ -109,6 +109,10 @@
       "sha256": "209b07f2d734e175cbd268d4dbd5000bb4805029a4752ab67e6f529bd1d9853e"
     },
     {
+      "path": "cases/sequence/concurrent-siblings.json",
+      "sha256": "6627b434cf697d0952ca4612eaa9c38a5774afcf4556f11b03b13281589f0786"
+    },
+    {
       "path": "cases/sequence/move-retract.json",
       "sha256": "34fbc1bb5e749ea3f1f1d56eed954a7d84d532796112a30b657c1f17bc4ac0d3"
     },
@@ -119,6 +123,10 @@
     {
       "path": "cases/set/add-wins.json",
       "sha256": "b38606f0f50b8192a70c95a044d702accd5e8ebb1d2ea52db042ba74a050a3f1"
+    },
+    {
+      "path": "cases/set/concurrent-retractors.json",
+      "sha256": "712e4f3362c0d283f90087c9a1e5fc29ba9aa044cad13c3cac04542772810d7d"
     },
     {
       "path": "cases/set/transitive-retraction.json",

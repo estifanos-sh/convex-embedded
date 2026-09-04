@@ -1,0 +1,160 @@
+{
+  "format": "convex-crdt-scenario/v1",
+  "law": "sequence.stable-placement",
+  "name": "concurrent runs at one anchor order by descending priority and never interleave",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "items",
+      "kind": "sequence"
+    }
+  ],
+  "groups": [
+    {
+      "id": "seed:1",
+      "actorId": "seed",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "sequenceInsert",
+          "id": "seed:1:0",
+          "containerId": "items",
+          "elementId": "seed:1:0",
+          "afterPositionId": null,
+          "value": {
+            "type": "string",
+            "value": "A"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [
+        "seed:1"
+      ],
+      "operations": [
+        {
+          "type": "sequenceInsert",
+          "id": "alice:1:0",
+          "containerId": "items",
+          "elementId": "alice:1:0",
+          "afterPositionId": "seed:1:0",
+          "value": {
+            "type": "string",
+            "value": "a1"
+          }
+        },
+        {
+          "type": "sequenceInsert",
+          "id": "alice:1:1",
+          "containerId": "items",
+          "elementId": "alice:1:1",
+          "afterPositionId": "alice:1:0",
+          "value": {
+            "type": "string",
+            "value": "a2"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [
+        "seed:1"
+      ],
+      "operations": [
+        {
+          "type": "sequenceInsert",
+          "id": "bob:1:0",
+          "containerId": "items",
+          "elementId": "bob:1:0",
+          "afterPositionId": "seed:1:0",
+          "value": {
+            "type": "string",
+            "value": "b1"
+          }
+        },
+        {
+          "type": "sequenceInsert",
+          "id": "bob:1:1",
+          "containerId": "items",
+          "elementId": "bob:1:1",
+          "afterPositionId": "bob:1:0",
+          "value": {
+            "type": "string",
+            "value": "b2"
+          }
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    [
+      "seed:1",
+      "alice:1",
+      "bob:1"
+    ],
+    [
+      "seed:1",
+      "bob:1",
+      "alice:1"
+    ],
+    [
+      "seed:1",
+      "bob:1",
+      "alice:1",
+      "bob:1"
+    ]
+  ],
+  "expected": {
+    "items": {
+      "kind": "sequence",
+      "elements": [
+        {
+          "id": "seed:1:0",
+          "value": {
+            "type": "string",
+            "value": "A"
+          }
+        },
+        {
+          "id": "bob:1:0",
+          "value": {
+            "type": "string",
+            "value": "b1"
+          }
+        },
+        {
+          "id": "bob:1:1",
+          "value": {
+            "type": "string",
+            "value": "b2"
+          }
+        },
+        {
+          "id": "alice:1:0",
+          "value": {
+            "type": "string",
+            "value": "a1"
+          }
+        },
+        {
+          "id": "alice:1:1",
+          "value": {
+            "type": "string",
+            "value": "a2"
+          }
+        }
+      ]
+    }
+  }
+}
