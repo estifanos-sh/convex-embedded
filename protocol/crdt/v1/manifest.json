@@ -157,6 +157,10 @@
       "sha256": "3e6a387b1674dd326317dc8c19324ed08891325723d764d812b845be38a232bf"
     },
     {
+      "path": "cases/tree/cycle-hidden-move.json",
+      "sha256": "28c0e988b256f2d4589e04b36a26f19815deec403a53d1bb83739e69e102e535"
+    },
+    {
       "path": "cases/tree/cycle.json",
       "sha256": "53bdb768abcf26c2e29056bca85bce9b2482e3fd57488c7d7c5c87ee31e6565b"
     },
