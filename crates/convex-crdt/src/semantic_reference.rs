@@ -759,6 +759,10 @@ fn classify(message: &str) -> Option<SemanticErrorCode> {
         || message.contains("without a live ownership root")
     {
         Some(SemanticErrorCode::TargetNotLive)
+    } else if message.contains("targets another visibility group") {
+        Some(SemanticErrorCode::ReferenceKindMismatch)
+    } else if message.contains("unknown groupId") || message.contains("unknown target") {
+        Some(SemanticErrorCode::UnknownReference)
     } else if message.contains("ownership cycle") {
         Some(SemanticErrorCode::OwnershipCycle)
     } else {

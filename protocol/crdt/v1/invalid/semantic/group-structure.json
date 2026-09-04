@@ -4,7 +4,12 @@
     {
       "name": "empty operation group",
       "epoch": "1",
-      "containers": [{ "id": "value", "kind": "register" }],
+      "containers": [
+        {
+          "id": "value",
+          "kind": "register"
+        }
+      ],
       "accepted": [
         {
           "id": "seed:1",
@@ -17,7 +22,10 @@
               "type": "registerAssign",
               "id": "seed:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "base" }
+              "value": {
+                "type": "string",
+                "value": "base"
+              }
             }
           ]
         }
@@ -28,7 +36,9 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": ["seed:1"],
+          "dependencyGroupIds": [
+            "seed:1"
+          ],
           "operations": []
         }
       ],
@@ -38,23 +48,35 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": ["seed:1"],
+          "dependencyGroupIds": [
+            "seed:1"
+          ],
           "operations": [
             {
               "type": "registerAssign",
               "id": "alice:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "corrected empty" }
+              "value": {
+                "type": "string",
+                "value": "corrected empty"
+              }
             }
           ]
         }
       ],
-      "expected": { "code": "emptyGroup" }
+      "expected": {
+        "code": "emptyGroup"
+      }
     },
     {
       "name": "visibility and authored operations share one group",
       "epoch": "1",
-      "containers": [{ "id": "value", "kind": "register" }],
+      "containers": [
+        {
+          "id": "value",
+          "kind": "register"
+        }
+      ],
       "accepted": [
         {
           "id": "alice:1",
@@ -67,7 +89,10 @@
               "type": "registerAssign",
               "id": "alice:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "base" }
+              "value": {
+                "type": "string",
+                "value": "base"
+              }
             }
           ]
         }
@@ -78,7 +103,9 @@
           "actorId": "alice",
           "counter": "2",
           "epoch": "1",
-          "dependencyGroupIds": ["alice:1"],
+          "dependencyGroupIds": [
+            "alice:1"
+          ],
           "operations": [
             {
               "type": "groupVisibilityAssign",
@@ -90,7 +117,10 @@
               "type": "registerAssign",
               "id": "alice:2:1",
               "containerId": "value",
-              "value": { "type": "string", "value": "x" }
+              "value": {
+                "type": "string",
+                "value": "x"
+              }
             }
           ]
         }
@@ -101,23 +131,35 @@
           "actorId": "alice",
           "counter": "2",
           "epoch": "1",
-          "dependencyGroupIds": ["alice:1"],
+          "dependencyGroupIds": [
+            "alice:1"
+          ],
           "operations": [
             {
               "type": "registerAssign",
               "id": "alice:2:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "corrected mixed" }
+              "value": {
+                "type": "string",
+                "value": "corrected mixed"
+              }
             }
           ]
         }
       ],
-      "expected": { "code": "mixedVisibilityGroup" }
+      "expected": {
+        "code": "mixedVisibilityGroup"
+      }
     },
     {
       "name": "group depends on itself",
       "epoch": "1",
-      "containers": [{ "id": "value", "kind": "register" }],
+      "containers": [
+        {
+          "id": "value",
+          "kind": "register"
+        }
+      ],
       "accepted": [
         {
           "id": "seed:1",
@@ -130,7 +172,10 @@
               "type": "registerAssign",
               "id": "seed:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "base" }
+              "value": {
+                "type": "string",
+                "value": "base"
+              }
             }
           ]
         }
@@ -141,13 +186,18 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": ["alice:1"],
+          "dependencyGroupIds": [
+            "alice:1"
+          ],
           "operations": [
             {
               "type": "registerAssign",
               "id": "alice:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "x" }
+              "value": {
+                "type": "string",
+                "value": "x"
+              }
             }
           ]
         }
@@ -158,23 +208,35 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": ["seed:1"],
+          "dependencyGroupIds": [
+            "seed:1"
+          ],
           "operations": [
             {
               "type": "registerAssign",
               "id": "alice:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "corrected self dependency" }
+              "value": {
+                "type": "string",
+                "value": "corrected self dependency"
+              }
             }
           ]
         }
       ],
-      "expected": { "code": "selfDependency" }
+      "expected": {
+        "code": "selfDependency"
+      }
     },
     {
       "name": "dependency graph contains a cycle",
       "epoch": "1",
-      "containers": [{ "id": "value", "kind": "register" }],
+      "containers": [
+        {
+          "id": "value",
+          "kind": "register"
+        }
+      ],
       "accepted": [
         {
           "id": "seed:1",
@@ -187,7 +249,10 @@
               "type": "registerAssign",
               "id": "seed:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "base" }
+              "value": {
+                "type": "string",
+                "value": "base"
+              }
             }
           ]
         }
@@ -198,13 +263,18 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": ["bob:1"],
+          "dependencyGroupIds": [
+            "bob:1"
+          ],
           "operations": [
             {
               "type": "registerAssign",
               "id": "alice:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "a" }
+              "value": {
+                "type": "string",
+                "value": "a"
+              }
             }
           ]
         },
@@ -213,13 +283,18 @@
           "actorId": "bob",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": ["alice:1"],
+          "dependencyGroupIds": [
+            "alice:1"
+          ],
           "operations": [
             {
               "type": "registerAssign",
               "id": "bob:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "b" }
+              "value": {
+                "type": "string",
+                "value": "b"
+              }
             }
           ]
         }
@@ -230,13 +305,18 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": ["seed:1"],
+          "dependencyGroupIds": [
+            "seed:1"
+          ],
           "operations": [
             {
               "type": "registerAssign",
               "id": "alice:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "corrected cycle a" }
+              "value": {
+                "type": "string",
+                "value": "corrected cycle a"
+              }
             }
           ]
         },
@@ -245,18 +325,227 @@
           "actorId": "bob",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": ["alice:1"],
+          "dependencyGroupIds": [
+            "alice:1"
+          ],
           "operations": [
             {
               "type": "registerAssign",
               "id": "bob:1:0",
               "containerId": "value",
-              "value": { "type": "string", "value": "corrected cycle b" }
+              "value": {
+                "type": "string",
+                "value": "corrected cycle b"
+              }
             }
           ]
         }
       ],
-      "expected": { "code": "dependencyCycle" }
+      "expected": {
+        "code": "dependencyCycle"
+      }
+    },
+    {
+      "name": "visibility targets another visibility group",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "value",
+          "kind": "register"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "seed:1:0",
+              "containerId": "value",
+              "value": {
+                "type": "string",
+                "value": "base"
+              }
+            }
+          ]
+        },
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [
+            "seed:1"
+          ],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:1:0",
+              "containerId": "value",
+              "value": {
+                "type": "string",
+                "value": "a"
+              }
+            }
+          ]
+        },
+        {
+          "id": "alice:2",
+          "actorId": "alice",
+          "counter": "2",
+          "epoch": "1",
+          "dependencyGroupIds": [
+            "alice:1"
+          ],
+          "operations": [
+            {
+              "type": "groupVisibilityAssign",
+              "id": "alice:2:0",
+              "groupId": "alice:1",
+              "visible": false
+            }
+          ]
+        }
+      ],
+      "attempt": [
+        {
+          "id": "alice:3",
+          "actorId": "alice",
+          "counter": "3",
+          "epoch": "1",
+          "dependencyGroupIds": [
+            "alice:2"
+          ],
+          "operations": [
+            {
+              "type": "groupVisibilityAssign",
+              "id": "alice:3:0",
+              "groupId": "alice:2",
+              "visible": false
+            }
+          ]
+        }
+      ],
+      "corrected": [
+        {
+          "id": "alice:3",
+          "actorId": "alice",
+          "counter": "3",
+          "epoch": "1",
+          "dependencyGroupIds": [
+            "alice:2"
+          ],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:3:0",
+              "containerId": "value",
+              "value": {
+                "type": "string",
+                "value": "corrected control target"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "code": "referenceKindMismatch"
+      }
+    },
+    {
+      "name": "visibility targets an unknown group",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "value",
+          "kind": "register"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "seed:1:0",
+              "containerId": "value",
+              "value": {
+                "type": "string",
+                "value": "base"
+              }
+            }
+          ]
+        },
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [
+            "seed:1"
+          ],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:1:0",
+              "containerId": "value",
+              "value": {
+                "type": "string",
+                "value": "a"
+              }
+            }
+          ]
+        }
+      ],
+      "attempt": [
+        {
+          "id": "alice:2",
+          "actorId": "alice",
+          "counter": "2",
+          "epoch": "1",
+          "dependencyGroupIds": [
+            "alice:1"
+          ],
+          "operations": [
+            {
+              "type": "groupVisibilityAssign",
+              "id": "alice:2:0",
+              "groupId": "alice:9",
+              "visible": false
+            }
+          ]
+        }
+      ],
+      "corrected": [
+        {
+          "id": "alice:2",
+          "actorId": "alice",
+          "counter": "2",
+          "epoch": "1",
+          "dependencyGroupIds": [
+            "alice:1"
+          ],
+          "operations": [
+            {
+              "type": "groupVisibilityAssign",
+              "id": "alice:2:0",
+              "groupId": "alice:1",
+              "visible": false
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "code": "unknownReference"
+      }
     }
   ]
 }

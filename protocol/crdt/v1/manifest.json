@@ -165,6 +165,10 @@
       "sha256": "77805376fbb2c57540e4b0b4aca63a094a3310e7ece9495b1f8ed62588c4e783"
     },
     {
+      "path": "cases/tree/move-retract.json",
+      "sha256": "7ca50efcdeff88c46e0d8ab2a0802fd6ab19b1b246003a12a96599ec703ec8fc"
+    },
+    {
       "path": "cases/tree/occupied-gap.json",
       "sha256": "00b2e62962305427668218f4a6503b607e7ac2fa734f6454c81e9dd11e8cfbbe"
     },
@@ -342,7 +346,7 @@
     },
     {
       "path": "invalid/semantic/group-structure.json",
-      "sha256": "841d2505f87332529cf4b1a58eb80ee26ed06343cb605f5c0f1878fc8ad0c265"
+      "sha256": "9aa89cf03ea4495becb95cc3aada35f3390b78bdab00052d88b02ca0ad14e314"
     }
   ]
 }
