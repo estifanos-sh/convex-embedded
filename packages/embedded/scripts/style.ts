@@ -727,6 +727,13 @@ function* lawCorpus(): Generator<{ file: string; source: string }> {
     resolve(repoDir, "crates/remote/src"),
     resolve(repoDir, "crates/storage/src"),
     resolve(repoDir, "crates/storage/tests"),
+    // The CRDT reference corpus is law evidence, and a registry blind to the package that executes
+    // those laws reports every one of them as unchecked. The `reference` class is what keeps that
+    // visibility from becoming a claim of gate-lane coverage.
+    resolve(repoDir, "packages/convex-crdt/src"),
+    resolve(repoDir, "packages/convex-crdt/tests"),
+    resolve(repoDir, "crates/convex-crdt/src"),
+    resolve(repoDir, "crates/convex-crdt/tests"),
   ];
   for (const root of roots) {
     for (const file of walk(root, isAuditedSource)) {

@@ -38,7 +38,22 @@
  * @internal
  */
 
-type LawClass = "prod" | "oracle" | "property" | "lint" | "surface" | "unchecked" | "prose";
+/**
+ * `reference` names a law the manifest-hashed CRDT corpus executes in independent TypeScript and
+ * Rust subjects. It is deliberately not `oracle`: no gate lane runs those subjects, and
+ * `law:crdt-native-component-corpus` forbids reporting a green reference subject as satisfying a
+ * deployment gate. It exists so such a law stops reading as `unchecked`, which understates it as
+ * badly as `oracle` would overstate it.
+ */
+type LawClass =
+  | "prod"
+  | "oracle"
+  | "reference"
+  | "property"
+  | "lint"
+  | "surface"
+  | "unchecked"
+  | "prose";
 
 interface Law {
   /** The `law:<id>` anchor this entry answers to, as written in `AGENTS.md`. */
