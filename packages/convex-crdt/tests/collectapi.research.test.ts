@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { convexToJson, jsonToConvex } from "convex/values";
+import { convexToJson, jsonToConvex, type Value } from "convex/values";
 
 /**
  * Executable pricing model for the explicit collection call COLLECTION.md §S settled and §16 left
@@ -45,7 +45,7 @@ const collectResult = {
   collected: { items: 1024, bytes: 4_194_304 },
 };
 
-function measureCrossingMicros(value: Record<string, unknown>, iterations: number): number {
+function measureCrossingMicros(value: Record<string, Value>, iterations: number): number {
   const start = performance.now();
   for (let index = 0; index < iterations; index += 1) {
     jsonToConvex(convexToJson(value));

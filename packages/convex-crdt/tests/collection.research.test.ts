@@ -21,7 +21,6 @@ type Gap = { kind: "gap"; footprint: Map<number, Interval[]>; absorbed: number }
 type Slot = Element | Gap;
 
 const isGap = (s: Slot): s is Gap => "kind" in s;
-const key = (id: Id) => `${id.actor}:${id.counter}`;
 
 /** §11: a run collapses only if its identity footprint fits the budget; otherwise it is retained. */
 function collect(slots: Slot[], budget: number): Slot[] {

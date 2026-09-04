@@ -11,12 +11,14 @@ const manifest = parseManifest(
 );
 const utf8 = new TextEncoder();
 const quarantinedCandidates = new Set([
-  "maintenance/checkpoint-causal-context.json",
   "maintenance/checkpoint-normalized-adversarial.json",
   "maintenance/checkpoint-normalized-canonical-output.json",
   "maintenance/checkpoint-normalized-source-free.json",
 ]);
 const capsulePaths = new Set(["maintenance/normalized-capsule-v1.json"]);
+const checkpointPaths = new Set(["maintenance/checkpoint-causal-context.json"]);
+const ownerOfMaintenancePath = (path: string): string =>
+  capsulePaths.has(path) ? "capsule" : checkpointPaths.has(path) ? "checkpoint" : "maintenance";
 
 function compareUtf8(left: string, right: string): number {
   const leftBytes = utf8.encode(left);
@@ -48,6 +50,7 @@ const sections: readonly [string, string, readonly ManifestFile[]][] = [
   ["identity", "identity", manifest.identity],
   ["maintenance", "maintenance", manifest.maintenance],
   ["capsule", "maintenance", manifest.capsule],
+  ["checkpoint", "maintenance", manifest.checkpoint],
   ["hosted", "hosted", manifest.hosted],
   ["codec", "codec", manifest.codec],
   ["production-codec", "production-codec", manifest.productionCodec],
@@ -61,7 +64,7 @@ describe("CRDT corpus manifest integrity", () => {
         readPaths(directory).filter(
           (path) =>
             !quarantinedCandidates.has(path) &&
-            (section === "capsule" ? capsulePaths.has(path) : !capsulePaths.has(path)),
+            (directory === "maintenance" ? ownerOfMaintenancePath(path) === section : true),
         ),
       );
     });

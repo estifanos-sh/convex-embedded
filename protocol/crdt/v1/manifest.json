@@ -105,6 +105,10 @@
       "sha256": "30e70ed9c3e7fd766fff010b6946d64e815ade9dab5dee8b6fd7b57208e879da"
     },
     {
+      "path": "cases/register/height-dominates.json",
+      "sha256": "209b07f2d734e175cbd268d4dbd5000bb4805029a4752ab67e6f529bd1d9853e"
+    },
+    {
       "path": "cases/sequence/move-retract.json",
       "sha256": "34fbc1bb5e749ea3f1f1d56eed954a7d84d532796112a30b657c1f17bc4ac0d3"
     },
@@ -229,6 +233,12 @@
     {
       "path": "maintenance/normalized-capsule-v1.json",
       "sha256": "a12efe70d0ed4c99bc39be3ef26e9b68aaca04824c5e2292a2ea1009e3405e3c"
+    }
+  ],
+  "checkpoint": [
+    {
+      "path": "maintenance/checkpoint-causal-context.json",
+      "sha256": "3d2281c55e514134098666dc2c03b9748a37b007621168b4b2311116c23f9290"
     }
   ],
   "hosted": [

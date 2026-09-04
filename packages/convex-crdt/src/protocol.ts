@@ -16,6 +16,7 @@ export interface Manifest {
   identity: ManifestFile[];
   maintenance: ManifestFile[];
   capsule: ManifestFile[];
+  checkpoint: ManifestFile[];
   hosted: ManifestFile[];
   codec: ManifestFile[];
   productionCodec: ManifestFile[];
@@ -559,6 +560,7 @@ export function parseManifest(input: unknown): Manifest {
       "identity",
       "maintenance",
       "capsule",
+      "checkpoint",
       "hosted",
       "codec",
       "productionCodec",
@@ -576,6 +578,7 @@ export function parseManifest(input: unknown): Manifest {
     identity: parseManifestFiles(value.identity, "manifest.identity", "identity"),
     maintenance: parseManifestFiles(value.maintenance, "manifest.maintenance", "maintenance"),
     capsule: parseManifestFiles(value.capsule, "manifest.capsule", "maintenance"),
+    checkpoint: parseManifestFiles(value.checkpoint, "manifest.checkpoint", "maintenance"),
     hosted: parseManifestFiles(value.hosted, "manifest.hosted", "hosted"),
     codec: parseManifestFiles(value.codec, "manifest.codec", "codec"),
     productionCodec: parseManifestFiles(

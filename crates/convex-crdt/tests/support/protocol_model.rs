@@ -42,6 +42,7 @@ pub struct Manifest {
     pub identity: Vec<ManifestFile>,
     pub maintenance: Vec<ManifestFile>,
     pub capsule: Vec<ManifestFile>,
+    pub checkpoint: Vec<ManifestFile>,
     pub hosted: Vec<ManifestFile>,
     pub codec: Vec<ManifestFile>,
     #[serde(rename = "productionCodec")]
@@ -73,6 +74,7 @@ impl Manifest {
         validate_manifest_files(&manifest.identity, "identity")?;
         validate_manifest_files(&manifest.maintenance, "maintenance")?;
         validate_manifest_files(&manifest.capsule, "maintenance")?;
+        validate_manifest_files(&manifest.checkpoint, "maintenance")?;
         validate_manifest_files(&manifest.hosted, "hosted")?;
         validate_manifest_files(&manifest.codec, "codec")?;
         validate_manifest_files(&manifest.production_codec, "production-codec")?;
