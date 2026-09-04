@@ -109,6 +109,10 @@
       "sha256": "209b07f2d734e175cbd268d4dbd5000bb4805029a4752ab67e6f529bd1d9853e"
     },
     {
+      "path": "cases/register/hidden-winner-falls-back.json",
+      "sha256": "077d882ffc2df97789475545032ef11dce96ff6307339fc4203614aab78e5280"
+    },
+    {
       "path": "cases/sequence/concurrent-move-winner.json",
       "sha256": "60dd1292584b3949ec07c92f417fe656b34017cea52551cc886b49c05820d28e"
     },
@@ -163,6 +167,10 @@
     {
       "path": "cases/tree/concurrent-move-winner.json",
       "sha256": "63d0b7b6ebdaab4ae6f5ab3b6f84c40959ac7d004f59bf53e696edd9d12b201a"
+    },
+    {
+      "path": "cases/tree/concurrent-siblings.json",
+      "sha256": "301da75e91165870341beb438c5ea6f2d7fb3bf8e42a46cdc3068d1153d61e78"
     },
     {
       "path": "cases/tree/cycle-hidden-move.json",
