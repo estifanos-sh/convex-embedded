@@ -232,6 +232,30 @@ class SilentStaleEpochMutant implements ConformanceSubject {
   }
 }
 
+// Orders register candidates by OperationId bytes alone, ignoring the causal height that leads the
+// priority key. Every case in the corpus except height-dominates resolves the same way under both.
+const idOnlyPriorityMutant: ScenarioEvaluator = (scenario, delivery) => {
+  const observation = structuredClone(evaluateReference(scenario, delivery));
+  const groups = new Map(scenario.groups.map((group) => [group.id, group]));
+  for (const container of scenario.containers) {
+    if (container.kind !== "register") continue;
+    let winner:
+      | Extract<Scenario["groups"][number]["operations"][number], { type: "registerAssign" }>
+      | undefined;
+    for (const groupId of delivery) {
+      for (const operation of groups.get(groupId)?.operations ?? []) {
+        if (operation.type !== "registerAssign" || operation.containerId !== container.id) continue;
+        if (winner === undefined || operation.id > winner.id) winner = operation;
+      }
+    }
+    observation[container.id] =
+      winner === undefined
+        ? { kind: "register", assigned: false }
+        : { kind: "register", assigned: true, value: winner.value };
+  }
+  return observation;
+};
+
 const arrivalOrderPriorityMutant: ScenarioEvaluator = (scenario, delivery) => {
   const observation = structuredClone(evaluateReference(scenario, delivery));
   const groups = new Map(scenario.groups.map((group) => [group.id, group]));
@@ -526,6 +550,21 @@ describe("CRDT semantic corpus mutant sensitivity", () => {
       step: 7,
       expected: { status: "rejected", code: "staleEpoch" },
       actual: { status: "applied", activated: [] },
+    });
+  });
+
+  it("register.priority kills id-only priority", () => {
+    const scenario = parseScenario(readJson("cases/register/height-dominates.json"));
+    expectScenarioKilledBy("register.priority", scenario, idOnlyPriorityMutant, {
+      delivery: 0,
+      expected: scenario.expected,
+      actual: {
+        status: {
+          kind: "register",
+          assigned: true,
+          value: { type: "string", value: "charlie" },
+        },
+      },
     });
   });
 
