@@ -33,6 +33,7 @@ import type {
 import componentSchema from "../component/schema";
 import {
   embeddedFieldMeta,
+  type EmbeddedCrdtMeta,
   type EmbeddedCrdtValidator,
   type EmbeddedFieldPlacement,
   type EmbeddedValidator,
@@ -1058,6 +1059,7 @@ function crdtFieldsForValidator(
   const meta = embeddedFieldMeta(validator);
   if (meta?.placement === "replicated" && prefix) {
     if (meta.crdt.kind === "loro") assertEmptyDocument(prefix, meta.crdt.projection);
+    assertNoStorageId(prefix, meta.crdt);
     const optional = (validator as { isOptional?: unknown }).isOptional === "optional";
     return [{ field: prefix, ...meta.crdt, ...(optional ? { optional: true as const } : {}) }];
   }
@@ -1079,6 +1081,27 @@ function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
   if (missing !== undefined) {
     throw new Error(
       `Collaborative document field ${field} declares a projection an empty document does not satisfy: ${missing} is required but absent`,
+    );
+  }
+}
+
+/**
+ * A collaborative field has no hosted-row representation, so the file reference counter — which
+ * diffs storage ids across a plain row's before and after images — can never see a reference
+ * declared inside one. The count stays at zero for a file the document still points at, and
+ * `file.remove` accepts it. Refuse the declaration where it is written rather than lose the bytes
+ * later; only `loro` and `set` can carry one, since `text` is a string and `count` a number.
+ */
+function assertNoStorageId(field: string, crdt: EmbeddedCrdtMeta): void {
+  const declared =
+    crdt.kind === "loro" ? crdt.projection : crdt.kind === "set" ? crdt.member : undefined;
+  if (declared === undefined) return;
+  const [path] = storageIdPathsForValidator(declared, field);
+  if (path !== undefined) {
+    throw new Error(
+      `Collaborative field ${field} declares a storage id at ${path}: a file referenced only from ` +
+        `collaborative state is never counted and can be removed while the document still points ` +
+        `at it. Hold the storage id in a plain replicated field.`,
     );
   }
 }

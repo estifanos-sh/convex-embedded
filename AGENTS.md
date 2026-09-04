@@ -98,7 +98,7 @@ nested because `mark` is a real subresource that also owns `assign` and
 `retract`. <!-- law:crdt-binding-observation-verbs -->
 
 Every unordered-container `list` has a canonical order. Set and map pages walk
-ascending `(SemanticRouteV1, semanticKey)` using the registered family tag and
+ascending `(SemanticRoute, semanticKey)` using the registered family tag and
 canonical semantic-key bytes; a route tie is resolved by the semantic-key bytes.
 Text-mark pages are scalar-local and walk mark keys by raw UTF-8 byte order
 through the scalar-major mark overlay. JavaScript insertion order and default
@@ -251,8 +251,8 @@ and the v1 offset ceiling. Structural construction never bypasses provenance or
 `scalarOutOfRange` validation. <!-- law:crdt-binding-identities -->
 
 Operation, container, element, node, and sequence/tree position wrappers carry
-`CausalIdentityTokenV1`, exactly `ASCII("CCII") || 01 || identityKind:u8 ||
-FieldLineageKeyV1[32] || epoch:u64_be || OperationIdV1[25]`, with kind tags one
+`CausalIdentityToken`, exactly `ASCII("CCII") || 01 || identityKind:u8 ||
+FieldLineageKey[32] || epoch:u64_be || OperationId[25]`, with kind tags one
 through five in that order. Every opaque identity is the copy-owned, structured-cloneable
 `{ bytes: ArrayBuffer, key }` wrapper; `bytes` contains the complete scoped binding token rather
 than raw protocol identity. Every wrapper exposes an immutable canonical
@@ -267,8 +267,8 @@ every wrapper argument. Restore preserves raw state identities but makes old
 wrappers stale; fresh reads rewrap them under the new epoch. <!-- law:crdt-identity-token -->
 
 The public `GroupId<Scope>` value is a copy-owned, structured-cloneable
-`GroupTokenV1`, exactly `ASCII("CCGI") || 01 || FieldLineageKeyV1[32] ||
-epoch:u64_be || GroupIdV1[24]`. Raw `GroupIdV1` stays internal; the binding
+`GroupToken`, exactly `ASCII("CCGI") || 01 || FieldLineageKey[32] ||
+epoch:u64_be || GroupId[24]`. Raw `GroupId` stays internal; the binding
 exports no constructor, decoder, or group-history listing escape hatch. Every
 argument reparses and runtime-validates field, epoch, ordinary-group kind, and
 membership in the current restored state. A persisted pre-restore wrapper is
@@ -292,7 +292,7 @@ operation. Malformed, cross-scope, unknown, physically unavailable, and
 wrong-parent tokens reject. Physical unavailability is corruption or explicit
 epoch/field removal, never active-epoch collection. Canonical token bytes are
 the exact `convex-crdt/position/v1\0` grammar
-in `protocol/crdt/v1/BINDING.md`: fixed `FieldLineageKeyV1`/epoch and root-or-dynamic
+in `protocol/crdt/v1/BINDING.md`: fixed `FieldLineageKey`/epoch and root-or-dynamic
 container address, kind tag, mandatory tree parent, affinity tag, and one
 kind-valid absolute or historical anchor. Left permits absolute start and right
 permits absolute end; the opposite pair is noncanonical. Production fixed-width
@@ -506,11 +506,11 @@ before epoch and reproduces its stored applied or rejected disposition, so an
 exact old-epoch retry reproduces its settlement while only
 an unseen old-epoch group is `staleEpoch`. Changing the algorithm, domain, or
 equality assumption requires a new fingerprint version. The same ratified
-SHA-256 collision assumption applies to the domain-separated `IdentityKeyV1`,
-`OuterOwnerV1`, and provisional-lineage digests: equal digests are normatively
+SHA-256 collision assumption applies to the domain-separated `IdentityKey`,
+`OuterOwner`, and provisional-lineage digests: equal digests are normatively
 equal preimages for their v1 identity domains. <!-- law:crdt-settlement-fingerprint -->
 
-Custom CRDT authoring is authenticated-only in v1. `IdentityKeyV1` is the
+Custom CRDT authoring is authenticated-only in v1. `IdentityKey` is the
 SHA-256 digest of `UTF8("convex-crdt/authenticated-identity/v1\0") ||
 tokenIdentifierLength:u32_be || UTF8(tokenIdentifier)`, where `tokenIdentifier`
 is taken directly from the current Convex authenticated identity and is at most
@@ -524,7 +524,7 @@ token identifier intentionally names another. <!-- law:crdt-authenticated-identi
 The native hosted kernel is an isolated packaged Convex component. Its
 application wrapper obtains the current authenticated identity, validates the
 application `v.id` plus table/row/field authorization, derives
-`IdentityKeyV1`, and passes that server-derived value through the
+`IdentityKey`, and passes that server-derived value through the
 package-controlled component call. The client never supplies it, and the
 component does not rely on inherited `ctx.auth`. Application document ids cross
 that boundary only as validated `{ table, rowId: string, field }` addresses;
@@ -542,7 +542,7 @@ The codec-one native component schema is the exact 15-table, 26-index contract e
 Every `crdtFields` row preserves `lineagePreimage` as the exact structured final
 `{ table, hostedRowId, field }` tuple or provisional raw `pf1` digest, and every provisional alias
 row preserves the same typed preimage beside its alias key. The component recomputes
-`FieldLineageKeyV1` before accepting either row; a matching digest without matching kind and exact
+`FieldLineageKey` before accepting either row; a matching digest without matching kind and exact
 body is a storage collision/invariant failure, never permission to trust a caller label or split a
 delimiter string.
 `crdtActorClocks` is the mutable causal-scope guard indexed by
@@ -554,7 +554,7 @@ restored`; a restored count-zero/null-through base remains discoverable through
 `ownerEpoch` and exact source `throughCommitTs`, and is indexed by both
 `(lineageKey, ownerEpoch, owner.kind, owner.ownerId)` and
 `(lineageKey, ownerEpoch, throughCommitTs)`; an active origin pins the reusable clock, state,
-page-directory, order-directory, and source settlement `NodeRefV1` values, never the raw semantic-
+page-directory, order-directory, and source settlement `NodeRef` values, never the raw semantic-
 root digest, and removing a source
 revision cannot remove those pins. Checkpoint and revision `retentionRoot`/`semanticRoot` values are
 raw 32-byte digests stored as canonical lowercase hex, not invented node families.
@@ -627,24 +627,24 @@ independently stored scalar—epoch, actor counter, causal height, and entry
 count—uses its fixed 16-character lowercase big-endian hex spelling; adapters
 translate it to raw `u64_be` canonical bytes. It must not be narrowed into
 Convex's signed int64. Resolved `CommitTs` remains the native signed int64 value
-accepted by `v.commitTs()`. `FieldLineageKeyV1` is
+accepted by `v.commitTs()`. `FieldLineageKey` is
 `SHA256(UTF8("convex-crdt/field-lineage-key/v1\0") || kind:u8 || bodyLength:u32_be || body)`.
 For `kind = 0` (final), `body` is the independently `u32_be`-length-framed UTF-8
 `table`, `hostedRowId`, and `field`. For `kind = 1` (provisional), `body` is the raw 32-byte `pf1`
 digest. Its external spelling is `fl1_<64 lowercase hex>`. Codec one has exactly two
-scope currencies: `CausalScopeV1 = FieldLineageKeyV1[32] || epoch:u64_be` and
-`StateScopeV1 = FieldLineageKeyV1[32]`. Groups, normalized capsules, feed entries,
+scope currencies: `CausalScope = FieldLineageKey[32] || epoch:u64_be` and
+`StateScope = FieldLineageKey[32]`. Groups, normalized capsules, feed entries,
 settlements, retention/full-fold wrappers, and causal-context digests consume
-`CausalScopeV1`. Immutable merge-state facts, family pages, state/page-directory
-roots, order/rank pages, and value nodes consume `StateScopeV1`; any fact that is
+`CausalScope`. Immutable merge-state facts, family pages, state/page-directory
+roots, order/rank pages, and value nodes consume `StateScope`; any fact that is
 genuinely epoch-sensitive must encode that origin explicitly rather than inheriting
 it from a page. Actor-clock leaf and branch nodes remain scope-free and are bound to
-a field epoch only by the `CausalContextRootV1` digest. No delimiter-separated
+a field epoch only by the `CausalContextRoot` digest. No delimiter-separated
 lineage spelling enters canonical bytes. <!-- law:crdt-scope-currencies -->
 
 The genesis digest is
-`SHA256(UTF8("convex-crdt/feed-prefix/genesis/v1\0") || CausalScopeV1)`. Each entry
-digest is `SHA256(UTF8("convex-crdt/feed-entry/v1\0") || CausalScopeV1 ||
+`SHA256(UTF8("convex-crdt/feed-prefix/genesis/v1\0") || CausalScope)`. Each entry
+digest is `SHA256(UTF8("convex-crdt/feed-entry/v1\0") || CausalScope ||
 committedAt:i64_be || outerOwnerRaw[32] || memberCount:u16_be || members)`, where
 each official-order member is `groupIdRaw[24] || disposition:u8 ||
 capsuleDigest[32]`; prefix step `N` is
@@ -659,8 +659,8 @@ creation times, physical hints, diagnostic causes, and transport cursors are
 excluded. An epoch with no restore origin has an empty genesis: null `throughCommitTs`, zero count,
 the genesis prefix digest, the lineage/epoch-bound sparse empty context, and codec-one state and
 directory node refs over canonical bytes
-`UTF8("convex-crdt/normalized-state-empty/v1\0") || StateScopeV1` and
-`UTF8("convex-crdt/page-directory-empty/v1\0") || StateScopeV1`. An empty hosted feed
+`UTF8("convex-crdt/normalized-state-empty/v1\0") || StateScope` and
+`UTF8("convex-crdt/page-directory-empty/v1\0") || StateScope`. An empty hosted feed
 has null `upperCommitTs` and materializes that genesis. A restored epoch also begins at null
 `throughCommitTs`, zero count, and its own genesis prefix digest, but its origin-aware base carries
 the restored context and merge state plus an empty current-epoch settlement root; zero feed entries
@@ -679,7 +679,7 @@ cannot reach its captured upper commit timestamp within its bound reports the
 internal catch-up outcome and must not publish a truncated value as current.
 <!-- law:crdt-feed-prefix -->
 
-`FeedPrefixV1.stateRoot` is the merge-state root. It and
+`FeedPrefix.stateRoot` is the merge-state root. It and
 `pageDirectoryRoot` commit only to the visibility and container-family facts
 needed for bounded reads and future applied merges. Terminal identity and
 rejection facts are committed separately by the checkpoint's `settlementRoot`;
@@ -699,7 +699,7 @@ and cursor-inclusive `semanticRoot` remain full-checkpoint oracles and must not
 be substituted for either feed-prefix merge-state root.
 <!-- law:crdt-normalized-root-split -->
 
-A selectable `FullFoldBaseV1` is the confirmed `FeedPrefixV1`, including its paired
+A selectable `FullFoldBase` is the confirmed `FeedPrefix`, including its paired
 `orderDirectoryRoot`, plus the complete clock-node reference
 and derived maximum height that witness its context root, the current-epoch settlement root, the
 canonical epoch-retention value and its root, and the composed semantic root. Epoch retention is the
@@ -715,42 +715,42 @@ Every custom field has exactly one reserved root address (`00`), so the retentio
 catalog. Let `RestoreOriginBytes` be the revision id as
 `byteLength:u16_be || UTF8(revId)`, then source epoch `u64_be`, nullable source commit timestamp,
 source entry count `u64_be`, source prefix digest, source context digest, source clock, state,
-page-directory, order-directory, and settlement `NodeRefV1` values, source maximum height `u64_be`,
+page-directory, order-directory, and settlement `NodeRef` values, source maximum height `u64_be`,
 source retention root, and source semantic root, in that order. The nullable source timestamp is `throughTag:u8`
 (`0 = null`, `1 = present`) followed by `i64_be` only when present.
 
 Settlement reuses codec-one immutable radix pages with `family = settlement`, history page kind,
-`semanticKey = groupId[24]`, a zero `PriorityKeyV1`, zero eligibility flags, and the complete
-packed settlement payload (the logical fact without page-owned `CausalScopeV1` and semantic-key
+`semanticKey = groupId[24]`, a zero `PriorityKey`, zero eligibility flags, and the complete
+packed settlement payload (the logical fact without page-owned `CausalScope` and semantic-key
 `groupId`). Facts are unique by group id. Settlement pages are routed by the same recursive
-`PageTreeNodeV1` grammar as other families. `SettlementRootV1` bytes are
-`UTF8("convex-crdt/settlement-root/v1\0") || CausalScopeV1 || factCount:u64_be ||
-NodeRefV1(settlementTreeRoot)`, and its own `NodeRefV1` family is `settlement`. The same 16 KiB target
+`PageTreeNode` grammar as other families. `SettlementRoot` bytes are
+`UTF8("convex-crdt/settlement-root/v1\0") || CausalScope || factCount:u64_be ||
+NodeRef(settlementTreeRoot)`, and its own `NodeRef` family is `settlement`. The same 16 KiB target
 and 32 KiB maximum apply; missing, extra, duplicate, or changed facts cannot reproduce the root.
 The roots are: <!-- law:crdt-full-fold-base-codec -->
 
 ```text
 RetentionRoot = SHA256(
-  UTF8("convex-crdt/epoch-retention/v1\0") || CausalScopeV1 || rootKind:u8 ||
+  UTF8("convex-crdt/epoch-retention/v1\0") || CausalScope || rootKind:u8 ||
   restoreTag:u8 || RestoreOriginBytes?
 )
 
 SemanticRoot = SHA256(
-  UTF8("convex-crdt/full-fold-base/v1\0") || CausalScopeV1 ||
+  UTF8("convex-crdt/full-fold-base/v1\0") || CausalScope ||
   throughTag:u8 || throughCommitTs:i64_be? || entryCount:u64_be || prefixDigest[32] ||
-  contextRoot[32] || NodeRefV1(clockRoot) || maximumHeight:u64_be ||
-  NodeRefV1(stateRoot) || NodeRefV1(pageDirectoryRoot) || NodeRefV1(orderDirectoryRoot) ||
-  NodeRefV1(settlementRoot) ||
+  contextRoot[32] || NodeRef(clockRoot) || maximumHeight:u64_be ||
+  NodeRef(stateRoot) || NodeRef(pageDirectoryRoot) || NodeRef(orderDirectoryRoot) ||
+  NodeRef(settlementRoot) ||
   RetentionRoot[32]
 )
 ```
 
 `orderDirectoryRoot` is a physical acceleration commitment to one exact feed prefix. Its
-`TransitionDigestV1` is `SHA256(UTF8("convex-crdt/order-transition/v1\0") ||
-GroupFingerprintV1[32])`; every page birth caused by one admitted group shares
-that digest and one group-wide split-ordinal stream. `PageIdV1` is
+`TransitionDigest` is `SHA256(UTF8("convex-crdt/order-transition/v1\0") ||
+GroupFingerprint[32])`; every page birth caused by one admitted group shares
+that digest and one group-wide split-ordinal stream. `PageId` is
 `SHA256(UTF8("convex-crdt/order-page-id/v1\0") ||
-StateScopeV1 || OrderIndexKeyV1[32] || leftPageId[32] || TransitionDigestV1 ||
+StateScope || OrderIndexKey[32] || leftPageId[32] || TransitionDigest ||
 splitOrdinal:u16_be)`. The per-group page-birth bound must reject before the
 ordinal could exceed `u16`. Restore births no pages. Epoch, receipt pagination/timing,
 checkpoint timing, local delivery order, and outer mutation batching are forbidden inputs, so every
@@ -761,40 +761,40 @@ operation-set/schedule-convergent merge-state authority.
 
 Production begins at canonical empty order genesis and evolves only by replaying the official
 atomic CGRP sequence from the previous published root. A bulk sorted-fact builder is a semantic or
-test oracle only; it cannot publish an `OrderRootV1`, replace an equal-cut root, or earn production
+test oracle only; it cannot publish an `OrderRoot`, replace an equal-cut root, or earn production
 byte-equivalence credit.
 
-The StateScope-bound `OrderDirectoryRootV1` is
-`UTF8("convex-crdt/order-directory-root/v1\0") || StateScopeV1 || indexCount:u64_be ||
-NodeRefV1(directoryTreeRoot)`. Its immutable binary Patricia leaves are
-`UTF8("convex-crdt/order-directory-page/v1\0") || StateScopeV1 || 0 || entryCount:vu32 ||
-(OrderIndexKeyV1[32] || NodeRefV1(OrderRootV1))*`, sorted by raw index-key bytes and capped at 64
-entries. Branches under the same page domain are `StateScopeV1 || 1 || prefixBits:u16_be ||
+The StateScope-bound `OrderDirectoryRoot` is
+`UTF8("convex-crdt/order-directory-root/v1\0") || StateScope || indexCount:u64_be ||
+NodeRef(directoryTreeRoot)`. Its immutable binary Patricia leaves are
+`UTF8("convex-crdt/order-directory-page/v1\0") || StateScope || 0 || entryCount:vu32 ||
+(OrderIndexKey[32] || NodeRef(OrderRoot))*`, sorted by raw index-key bytes and capped at 64
+entries. Branches under the same page domain are `StateScope || 1 || prefixBits:u16_be ||
 prefixByteLength:u8 || maskedPrefix || descendantCount:u64_be || leftCount:u64_be ||
-NodeRefV1(left) || rightCount:u64_be || NodeRefV1(right)`. A branch splits at the first differing key bit, has exactly two children, and the
+NodeRef(left) || rightCount:u64_be || NodeRef(right)`. A branch splits at the first differing key bit, has exactly two children, and the
 path is at most 256 branches plus one leaf; unused low prefix bits are zero. A flat lifetime
 directory, duplicate key, overfull leaf, inconsistent count/prefix, missing referenced root, or
 trailing byte is invalid. Root-pin removal therefore needs at most 64 child slots for a leaf, two
 for a branch, and one for the root. <!-- law:crdt-order-directory-codec -->
 
-Codec one order pages and metadata have closed byte grammars. `OrderPageV1` is
-`UTF8("convex-crdt/order-page/v1\0") || StateScopeV1 || OrderIndexKeyV1[32] || PageIdV1[32] ||
+Codec one order pages and metadata have closed byte grammars. `OrderPage` is
+`UTF8("convex-crdt/order-page/v1\0") || StateScope || OrderIndexKey[32] || PageId[32] ||
 pageTag:u8 || pageBody`. A leaf body is `itemCount:vu32 || (itemLength:vu32 || item)*`; item tags
-0/1 are sequence open/close with `PositionIdV1`, 2/3 are nonempty text slice with `ScalarIdV1`,
-checked `u16` scalar count, canonical visibility/UTF-8 and text close with `OperationIdV1`, and 4/5
-are tree-placement open/close with `PositionIdV1`. A branch body is `childCount:vu32 ||
-(PageIdV1[32] || NodeRefV1(OrderPageV1) || OrderMeasureV1)*`, with 2..64 unique children and exact
+0/1 are sequence open/close with `PositionId`, 2/3 are nonempty text slice with `ScalarId`,
+checked `u16` scalar count, canonical visibility/UTF-8 and text close with `OperationId`, and 4/5
+are tree-placement open/close with `PositionId`. A branch body is `childCount:vu32 ||
+(PageId[32] || NodeRef(OrderPage) || OrderMeasure)*`, with 2..64 unique children and exact
 decoded reference/measure agreement. <!-- law:crdt-order-page-codec -->
 
 All four order metadata maps use the immutable keyed B+ grammar. A root is
-`UTF8("convex-crdt/order-metadata-root/v1\0") || StateScopeV1 || OrderIndexKeyV1[32] ||
-mapKind:u8 || entryCount:u64_be || NodeRefV1(rootPage)`. A page repeats the domain
+`UTF8("convex-crdt/order-metadata-root/v1\0") || StateScope || OrderIndexKey[32] ||
+mapKind:u8 || entryCount:u64_be || NodeRef(rootPage)`. A page repeats the domain
 `convex-crdt/order-metadata-page/v1\0`, scope, index, and map kind; leaf tag zero carries at most 64
 strict-unique raw-key-sorted framed key/value rows, while branch tag one carries 2..64
 `firstKey || subtreeEntryCount || NodeRef` summaries. Empty is one empty leaf and 65 splits 32/33.
 Map kinds are locator/version/parent/child-index 0/1/2/3. Locator tuples, the cut-free
 `PageId -> NodeRef` version tuple, parent tuple, and
-`OrderKindV1 || AnchorV1 || bitwiseNOT(PriorityKeyV1) -> openPageId || closePageId` child tuple are
+`OrderKind || Anchor || bitwiseNOT(PriorityKey) -> openPageId || closePageId` child tuple are
 spelled completely in `DESIGN.md`. Root/child counts, first keys, global ordering, NodeRefs,
 scope/index/kind/family, nonzero causal actors, minimal lengths, checked sums, and exhaustion are
 strict; one point/predecessor lookup or insert/replace reads/COWs one path and an identical replace
@@ -819,8 +819,8 @@ sparse author-context publication, recomputes its clock root and maximum height,
 or present actor leaf with zero counter or height is invalid. Its stale-epoch member carries an
 old-epoch `CGRP/v1` and old-scope publication; the current processing cut records the terminal
 refusal without applying an order node. A restored count-zero base reuses the source clock
-`NodeRefV1` and the source `stateRoot`, `pageDirectoryRoot`, and `orderDirectoryRoot`
-byte-for-byte. It recomputes a distinct context digest under the new `CausalScopeV1`,
+`NodeRef` and the source `stateRoot`, `pageDirectoryRoot`, and `orderDirectoryRoot`
+byte-for-byte. It recomputes a distinct context digest under the new `CausalScope`,
 uses an empty new-scope settlement root, and verifies the complete source base rather
 than trusting a revision-supplied digest. Future applied groups copy on write from the
 lineage-scoped state/order roots. A nested restore selects another captured root triple
@@ -840,7 +840,7 @@ A native hosted read independently performs exactly one descending indexed
 greatest `crdtReplicaFields.confirmedPrefix` in the requested lineage/epoch. It
 chooses base `B` from the later checkpoint/confirmed-prefix candidate, or the epoch's origin-aware
 genesis when both are absent. Equal base timestamps must carry byte-identical complete
-`FullFoldBaseV1` values, not merely equal feed prefixes; a mismatch is a storage invariant failure. Fixed `U` is the
+`FullFoldBase` values, not merely equal feed prefixes; a mismatch is a storage invariant failure. Fixed `U` is the
 greater of the latest feed timestamp and `B.throughCommitTs`, and is null only
 when the feed and both prefix sources are absent. This definition remains exact
 when packing has removed every feed entry at or before `B`; such removal is
@@ -851,7 +851,7 @@ reference is not a base. The feed suffix is queried as `(B, U]` with
 extra row produces catch-up and no materialized result. Base selection and
 folding may not enumerate replicas, checkpoints, actors, normalized pages, or
 feed history at or before `B`. A retained context publication resolves its `contextRoot` only to
-the actor-clock `NodeRefV1` and derived maximum height; the context digest alone is never treated as
+the actor-clock `NodeRef` and derived maximum height; the context digest alone is never treated as
 a physical clock-node locator. It is causal-membership authority, not a historical materialized-
 state pin. Reference validity is proved from retained settlements against that clock and a merge
 applies to the current working state roots. Revisions, checkpoints, and active restore origins are
@@ -870,7 +870,7 @@ skipped, reordered, changed, or over-bound entry writes nothing.
 <!-- law:crdt-receipt-claim -->
 
 Receipt folding updates the persistent sparse actor clock from the retained old root. Physical
-`ClockPatriciaNodeV1` is either a leaf carrying `actor[16] || counter:u64_be || height:u64_be`, or a
+`ClockPatriciaNode` is either a leaf carrying `actor[16] || counter:u64_be || height:u64_be`, or a
 compressed branch carrying its canonical common-prefix bit length and masked bytes followed by two
 nonempty child references and each child's committed full-depth sparse hash and maximum height.
 Node refs bind the exact domain-separated bytes. Every newly published node is decoded to
@@ -888,7 +888,7 @@ Immutable state/page/order/value node bytes are content-addressed semantic data,
 is one lineage-owned logical-node version, never a shared refcounted singleton. Its noncanonical
 lifetime key is `(lineageKey, ownerEpoch, logicalNodeKey, fromCommitTs)`; closing it records the
 exclusive next commit timestamp and a replacement
-version or tombstone for that logical key. Canonical edges continue to carry `NodeRefV1`, not the
+version or tombstone for that logical key. Canonical edges continue to carry `NodeRef`, not the
 lifetime key. One field has one coalesced feed row per outer transaction, intermediate member state
 roots are never published or pinned, and the transaction folds all official members in memory
 before persisting only final logical-node versions. A member ordinal in the physical lifetime key
@@ -920,11 +920,11 @@ mutants for ignored pins, no reclamation, placeholder comparison, source lookup,
 and shared-refcount contention. Real Convex access counts remain an integration gate.
 <!-- law:crdt-physical-node-lifetimes -->
 
-`LogicalNodeKeyV1` is the closed lineage-local identity of that noncanonical physical slot. A root
+`LogicalNodeKey` is the closed lineage-local identity of that noncanonical physical slot. A root
 key is
 `SHA256(UTF8("convex-crdt/logical-node-root/v1\0") || scopeKind:u8 || scope || rootRole:u8)`.
-The only root pairs are `(scopeKind=1, CausalScopeV1, rootRole=0 clock | 4 settlement)` and
-`(scopeKind=0, StateScopeV1, rootRole=1 state | 2 pageDirectory | 3 orderDirectory)`.
+The only root pairs are `(scopeKind=1, CausalScope, rootRole=0 clock | 4 settlement)` and
+`(scopeKind=0, StateScope, rootRole=1 state | 2 pageDirectory | 3 orderDirectory)`.
 A child key is
 `SHA256(UTF8("convex-crdt/logical-node-child/v1\0") || parentLogicalNodeKey[32] ||
 edgeKind:u8 || selectorLength:u16_be || selector)` with exactly four edge kinds:
@@ -939,11 +939,11 @@ zeroMaskedPrefix || side:u8`, where `side` is zero or one;
 occurrencePath || chunkOrdinal:u32_be`.
 
 Lengths are byte lengths, every integer is minimal in the enclosing codec, and the decoder must
-consume the parent bytes completely while returning every child as `(EdgeSelectorV1, NodeRefV1)`.
-An array ordinal, page rank, physical component id, human label, or child `NodeRefV1` alone is never
-a selector. Thus two logical positions may carry byte-identical `NodeRefV1` values and still have
+consume the parent bytes completely while returning every child as `(EdgeSelector, NodeRef)`.
+An array ordinal, page rank, physical component id, human label, or child `NodeRef` alone is never
+a selector. Thus two logical positions may carry byte-identical `NodeRef` values and still have
 different logical keys, and removal by a non-unique content-ref lookup is forbidden. Every root pin
-stores and verifies its exact root `LogicalNodeKeyV1` in addition to the root ref.
+stores and verifies its exact root `LogicalNodeKey` in addition to the root ref.
 The non-unique `by_ref` lookup is qualified by `lineageKey` and may only find a byte-verified present
 copy for that lineage. A same-ref row owned by another lineage is not retention evidence. Exact
 interval lookup, pin safety, replacement, and removal use
@@ -956,12 +956,12 @@ proved safe.
 <!-- law:crdt-logical-node-key -->
 
 A private removal cursor is a canonical postorder stack of
-`{ logicalNodeKey[32], node: NodeRefV1, nextChild:u16 }`. On every reopen the component reads the
+`{ logicalNodeKey[32], node: NodeRef, nextChild:u16 }`. On every reopen the component reads the
 exact logical version covering the retiring cut, verifies/decodes its canonical bytes, re-derives
 each child's logical key from the decoded selector, and requires
 `nextChild <= decodedChildRefCount`; it never follows an arbitrary row returned by `by_ref`.
 Parents remain until every decoded child has been visited. The maximum stack is 528 frames: the
-registered 520-level family `PageTreeV1` route plus the root pin, state root, page directory, family
+registered 520-level family `PageTree` route plus the root pin, state root, page directory, family
 directory, family root, route root, value manifest, and terminal occurrence frames. The child
 ordinal is `u16` because codec-bounded leaves can expose more than 64 refs; each codec must reject a
 child count above 65,535. The fixture executes a 128-child node, an actual 528-frame chain, a
@@ -985,7 +985,7 @@ only a hash-work ceiling. Real Convex retry and meter behavior remains deploymen
 Hosted layout proof uses a source-free retained base and an instrumented store,
 not exposed in-memory collections. Pre-base feed entries and source group bodies
 are absent. The correct store surface is limited to point lookup, bounded indexed
-range, complete-`NodeRefV1` lookup, actor-path update, and bounded
+range, complete-`NodeRef` lookup, actor-path update, and bounded
 directory/page search. Every attempt derives
 `{ pointLookups, indexedRangeLookups, documentsRead, bytesRead,
 canonicalBytesDecoded, recordsDecoded, immutableNodesRead,
@@ -995,7 +995,7 @@ caller- or fixture-supplied metrics object is forbidden, as are correct-subject
 operations that scan all history, replicas, checkpoints, actors, or pages.
 <!-- law:crdt-hosted-access-meter -->
 
-Native clock and normalized-state nodes use semantic `NodeRefV1` values shaped
+Native clock and normalized-state nodes use semantic `NodeRef` values shaped
 by `(family, codec, canonicalLength, rootHash)`, canonically encoded as
 `family:u8 || codec:u16_be || canonicalLength:u32_be || rootHash[32]` with
 families `clock = 0`, `state = 1`, `directory = 2`, `settlement = 3`,
@@ -1007,7 +1007,7 @@ codec:u16_be || canonicalLength:u32_be || B)`. Every root, directory edge,
 child edge, and revision or active-origin pin stores that content identity, never a
 physical component document id. A physical id may accompany storage as a
 non-authoritative lookup hint, but it is excluded from canonical bytes and root
-identity; readers verify it against the complete `NodeRefV1` and, when it is
+identity; readers verify it against the complete `NodeRef` and, when it is
 missing or stale, use `take(1)` on a non-unique index over the complete
 `(family, codec, canonicalLength, rootHash)` tuple. Duplicate count can never
 make valid state unreadable. Physical ids are storage-local addresses only.
@@ -1018,20 +1018,20 @@ The complete-reference index is non-unique; admission must not read it to
 deduplicate a write and must not call `.unique()`. A reader recomputes the
 registered node-content hash and length from canonical bytes before accepting the
 selected physical row. A selected row whose bytes do not reproduce its complete
-`NodeRefV1` is an invariant failure, not permission to scan for a different
+`NodeRef` is an invariant failure, not permission to scan for a different
 copy. <!-- law:crdt-node-identity -->
 
-Codec-one normalized state uses immutable radix-partitioned family pages. `SemanticRouteV1` is
+Codec-one normalized state uses immutable radix-partitioned family pages. `SemanticRoute` is
 `SHA256(UTF8("convex-crdt/page-route/v1\0") || family:u8 || semanticKey)`. The partition key is
-`SemanticRouteV1 || bitwiseNOT(PriorityKeyV1)` for history and `SemanticRouteV1` for projection and
+`SemanticRoute || bitwiseNOT(PriorityKey)` for history and `SemanticRoute` for projection and
 aggregate pages. Complementing the priority makes ascending partition bytes preserve
 the canonical descending priority order while keeping every candidate for one semantic key
-contiguous. Records sort by `(SemanticRouteV1, semanticKey, PriorityKeyV1 descending)`, and a
-duplicate `(semanticKey, PriorityKeyV1)` is invalid. Exact `FamilyPageV1`, `StateRootV1`, and
-`PageDirectoryV1` byte grammars are registered in `protocol/crdt/v1/DESIGN.md`. Page scope is derived
+contiguous. Records sort by `(SemanticRoute, semanticKey, PriorityKey descending)`, and a
+duplicate `(semanticKey, PriorityKey)` is invalid. Exact `FamilyPage`, `StateRoot`, and
+`PageDirectory` byte grammars are registered in `protocol/crdt/v1/DESIGN.md`. Page scope is derived
 from the registered family: settlement pages consume
-`CausalScopeV1`, while merge-state history/projection/aggregate pages consume
-`StateScopeV1`; a decoder never accepts a caller-selected page scope. Partitioning begins at
+`CausalScope`, while merge-state history/projection/aggregate pages consume
+`StateScope`; a decoder never accepts a caller-selected page scope. Partitioning begins at
 partition-prefix zero and recursively splits an oversized page on the next of 520 history bits or
 256 projection/aggregate bits. Empty children are omitted, prefix padding bits are zero, and
 a single record or duplicate partition key may exceed the selected target but never the 32 KiB hard maximum. Values that would violate the
@@ -1054,12 +1054,12 @@ chunks; changing them is codec two. Real Convex measurements calibrate work boun
 the root shape. <!-- law:crdt-page-codec-v1 -->
 
 Canonical values in normalized state are the already-validated production `CrdtValue` bytes, never
-source operation/group bytes. `ValueDigestV1` is
-`SHA256(UTF8("convex-crdt/value-digest/v1\0") || StateScopeV1 || totalLength:u64_be || valueBytes)`.
-`ValueSlotV1` stores values through 1,024 bytes inline with that digest; larger values use a complete
-`NodeRefV1(value)` to `ValueManifestV1`. Manifests partition the complete encoded value, in byte
+source operation/group bytes. `ValueDigest` is
+`SHA256(UTF8("convex-crdt/value-digest/v1\0") || StateScope || totalLength:u64_be || valueBytes)`.
+`ValueSlot` stores values through 1,024 bytes inline with that digest; larger values use a complete
+`NodeRef(value)` to `ValueManifest`. Manifests partition the complete encoded value, in byte
 order, into nonempty 65,536-byte chunks with at most three chunks and a 196,608-byte total maximum.
-Each chunk and manifest repeats `StateScopeV1`, total/value identity, ordinal/count/length as
+Each chunk and manifest repeats `StateScope`, total/value identity, ordinal/count/length as
 applicable; the manifest count is minimal `vu32`; and each is accepted only after its complete
 value-family node reference reproduces. A full
 install verifies the whole digest; a later range read uses the verified manifest and reads only
@@ -1068,28 +1068,28 @@ lineage cannot reuse them as authority. <!-- law:crdt-value-codec-v1 -->
 
 The codec-one merge-family payload registry is closed for `visibility`, `container`, `register`,
 `count`, `set`, `map`, `sequence`, `text`, and `tree`. Tag `value = 14` is a cold content node
-family, never a merge-history family or `StateRootV1` entry. Semantic keys use only stable CRDT
-identities, UTF-8 key bytes, and scoped value digests. Register candidates carry `ValueSlotV1`;
+family, never a merge-history family or `StateRoot` entry. Semantic keys use only stable CRDT
+identities, UTF-8 key bytes, and scoped value digests. Register candidates carry `ValueSlot`;
 set/map/sequence/text/tree retractions retain the retractor identity and frozen coverage. Coverage
 through 4,096 identities packs inline or into deterministic 16-KiB chunks referenced by one slot;
 no giant fact is admitted. Sequence/tree inserts expand into separate value and placement facts.
 Text retains one operation and stable scalar-id interval while splitting UTF-8 only at scalar
 boundaries into deterministic 16-KiB fragments, so the 32,768-scalar limit never creates an
 oversized fact or per-scalar row. Count
-history carries the production signed-magnitude delta. Its aggregate uses `ExactCountV1 = sign:u8 ||
+history carries the production signed-magnitude delta. Its aggregate uses `ExactCount = sign:u8 ||
 magnitudeLength:vu32 || minimalMagnitude`, where zero is `00 00`, sign is one positive or two
 negative, and magnitude is at most 57 bytes. The bound is complete: fewer than `2^200` possible
 contributor operations times authored `|delta| < 2^256` gives `|sum| < 2^456`; 57 bytes are accepted
-and 58 rejected. Sequence/text/tree family facts name their registered `OrderIndexKeyV1`; ordered
+and 58 rejected. Sequence/text/tree family facts name their registered `OrderIndexKey`; ordered
 viewport authority remains the separately paired `orderDirectoryRoot`, not a duplicate fact-page
 rank structure. History PageTree nodes carry a hashed canonical summary. A single-key summary names
-the semantic key, eligible count, and greatest eligible complete `PriorityKeyV1`; it lets a 4,096-
+the semantic key, eligible count, and greatest eligible complete `PriorityKey`; it lets a 4,096-
 candidate hidden-leader fallback choose one bounded path. Page-kind-three retraction aggregates
 retain sorted active retractor identities per target, so hiding one retractor cannot revive a target
 still covered by another. <!-- law:crdt-family-payloads-v1 -->
 
 Text-mark codec one is a lineage-scoped immutable index, not a per-scalar table.
-`TextMarkIndexRootV1` binds `StateScopeV1`, the text container, the independent text order-index
+`TextMarkIndexRoot` binds `StateScope`, the text container, the independent text order-index
 and anchor-locator roots, and distinct history, eligible-projection, and
 expanding-boundary tree roots. Its domain-separated page/tree nodes carry sorted
 route/offset directories and framed interval records under the same 16/32 KiB
@@ -1108,12 +1108,12 @@ and Rust subjects. <!-- law:crdt-text-mark-index-v1 -->
 
 Point mark reads do not stab the canonical interval-history tree. Codec one pairs
 that history with a lineage-scoped lazy range overlay referenced by `orderDirectoryRoot`.
-`MarkKeyV1 = keyLength:vu32 || UTF8(key)` is ordered by raw UTF-8 bytes and is the
-pagination currency for `text.mark.list`. Stable `ScalarIdV1` first resolves
+`MarkKey = keyLength:vu32 || UTF8(key)` is ordered by raw UTF-8 bytes and is the
+pagination currency for `text.mark.list`. Stable `ScalarId` first resolves
 through the text rope's anchor locator; the query follows one canonical dyadic
 rope-cover path and k-way merges immutable mark-map pages. The accelerator domain
-is `convex-crdt/text-mark-accelerator/v1\0`; it binds `StateScopeV1`, the text
-container, independent `OrderIndexRootV1` and locator roots, plus overlay,
+is `convex-crdt/text-mark-accelerator/v1\0`; it binds `StateScope`, the text
+container, independent `OrderIndexRoot` and locator roots, plus overlay,
 visibility, and boundary roots. It never binds its parent `orderDirectoryRoot`.
 The subordinate domains are `convex-crdt/text-mark-{map-page,map-root,overlay-cover,
 overlay-root,visibility-page,visibility-root,boundary-root}/v1\0`. Candidate
@@ -1130,7 +1130,7 @@ favorable-alignment assumptions, stale summaries, and restore rebuilds independe
 in TypeScript and Rust.
 <!-- law:crdt-text-mark-overlay-v1 -->
 
-`NormalizedCapsuleV1` codec one is the exact closed byte grammar registered in
+`NormalizedCapsule` codec one is the exact closed byte grammar registered in
 `protocol/crdt/v1/CHECKPOINT.md`: its domain and scope precede the group id; delta tags are only
 rejected-none, applied-ordinary, and applied-visibility; ordinary records are independently length-
 framed and use only normalized tags `0x80..0x91`; and unknown tags, optional suffixes, trailing bytes,
@@ -1145,7 +1145,7 @@ encoder admits at most 65,536 aggregate encoded owner-path bytes and 589,824 com
 capsule bytes. It meters both incrementally, rejects the next byte as `limitExceeded` before a
 durable write, and never relies on the authored-body ceiling as a proxy. The manifest-listed exact
 fixture derives a conservative 564,909-byte maximum from all earlier meters, accepts the exact owner-
-path boundary, rejects the next owner-path and capsule byte, recomputes every `NodeRefV1`, and runs
+path boundary, rejects the next owner-path and capsule byte, recomputes every `NodeRef`, and runs
 independent TypeScript and Rust structural subjects.
 <!-- law:crdt-normalized-capsule-codec -->
 
@@ -1164,7 +1164,7 @@ canonical `CBND/v1` frame. Its 11-byte header is `ASCII("CBND") || 01 ||
 declaredBytes:u32_be || memberCount:u16_be`, followed by `1..256` members in
 official application order. Each member carries one structured final or
 provisional field lineage, `groupBytesLength:u32_be`, and one complete
-`CGRP/v1` byte string; the decoder derives `FieldLineageKeyV1` and `CausalScopeV1` and
+`CGRP/v1` byte string; the decoder derives `FieldLineageKey` and `CausalScope` and
 accepts neither from the caller. One frame admits at most 1 MiB of raw group
 bytes, 1,024 operations, 64 distinct lineage keys, and 1,379,083 total bytes.
 Each complete group is additionally capped at 262,144 bytes by codec-one
@@ -1209,15 +1209,15 @@ to later bounded native reads; abort publishes neither the overlay nor a partial
 group.
 <!-- law:crdt-native-projection -->
 
-The immutable outer owner of a hosted group settlement is `OuterOwnerV1`, the
+The immutable outer owner of a hosted group settlement is `OuterOwner`, the
 SHA-256 digest of `UTF8("convex-crdt/outer-owner/v1\0") || identityKeyRaw[32]
 || replayIdLength:u32_be || UTF8(replayId)`. Hosted code derives it from the
 authenticated server-derived identity and the stable authored `replayId`; its
 index spelling is `oo1_` plus 64 lowercase hex characters. `replayId` is at most
-128 UTF-8 bytes. In v1 `identityKeyRaw` is exactly the 32-byte `IdentityKeyV1`
+128 UTF-8 bytes. In v1 `identityKeyRaw` is exactly the 32-byte `IdentityKey`
 digest; unauthenticated custom-CRDT writes are refused.
 Outer-owner equivalence means equality of this authenticated identity and stable
-authored replay pair, represented by equal `OuterOwnerV1`, not equality of one
+authored replay pair, represented by equal `OuterOwner`, not equality of one
 physical mutation attempt or row. The server always recomputes the owner under
 current authentication and never accepts a claimed value. A Convex mutation-row
 id cannot be the owner. Removing its full settlement crosses
@@ -1303,6 +1303,13 @@ sequence, and final hosted row id are excluded from the derivation. <!-- law:crd
 
   A projection an empty document cannot satisfy is refused where it is declared,
   since every unwritten row of that table would otherwise be unreadable. <!-- law:doc-empty-projection -->
+
+  A storage id declared inside a collaborative field is refused the same way, and
+  for the mirror-image reason: the file reference counter diffs storage ids across
+  a plain row's before and after images, so a reference the row itself never holds
+  is never counted, stays at zero, and lets `file.remove` delete bytes the document
+  still points at. The supported route is a plain replicated field beside the
+  collaborative one. <!-- law:doc-no-storage-id -->
 
   A rejected write is not a verdict on what it carried. A terminated worker, a
   suspended runtime, and an indeterminate mutation all reject a write the store
@@ -1396,9 +1403,9 @@ performs a global duplicate scan. It cannot run outside a mutation the applicati
 
 The fold may remove at most one representation record. It is exactly one of: the
 checkpoint its own output supersedes, of the same field and epoch; one feed entry
-whose `committedAt` is at or before a retained, self-contained `FullFoldBaseV1`
+whose `committedAt` is at or before a retained, self-contained `FullFoldBase`
 for that field and epoch; or one of two verified byte-identical physical native
-node rows for the same `NodeRefV1`. It cannot combine choices. A checkpoint removal is skipped whenever a retained revision
+node rows for the same `NodeRef`. It cannot combine choices. A checkpoint removal is skipped whenever a retained revision
 references it or its blob is shared. A feed entry is removable only after every
 root named by the dominating base resolves, the base has no ahead members, the same transaction
 has point-read that exact feed row, and
@@ -1410,7 +1417,7 @@ that base and never advances an old positional cursor across a gap. A retained
 revision restores through its own complete base and is independent of feed-row
 presence. A node removal is allowed only when the
 same transaction has verified a second surviving copy; it cannot orphan a root,
-edge, or pin because those address `NodeRefV1`, not the physical row. Selection
+edge, or pin because those address `NodeRef`, not the physical row. Selection
 is deterministic within each choice; application code cannot select a row.
 Missing or unequal bytes, the last copy, a compaction conflict,
 or exhausted fold budget skips compaction and never refuses an otherwise-valid
@@ -1561,7 +1568,7 @@ Application refusal creates no
 field, mapping, actor, or group row, and a concurrent mapping collision aborts
 and rolls back the complete outer transaction. <!-- law:crdt-hosted-lineage -->
 
-Hosted actor binding is exactly `(field lineage, ActorId) -> IdentityKeyV1`.
+Hosted actor binding is exactly `(field lineage, ActorId) -> IdentityKey`.
 There is no hosted authoring session, device lease, or public actor setter.
 Exclusive writer locking, complete-state actor recovery, and counter reservation
 are local binding responsibilities. The host does not claim that two devices of

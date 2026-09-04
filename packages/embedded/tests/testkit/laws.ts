@@ -230,6 +230,13 @@ export const laws: readonly Law[] = [
       "`assertEmptyDocument` raises where the field is declared, so no schema carrying such a projection can be analyzed. The guard reimplements the runtime validator's question because the schema zone cannot import it; `tests/unit/placement.ts` pins the two readings against each other so they cannot drift.",
   },
   {
+    id: "doc-no-storage-id",
+    class: "prod",
+    checks: ["refuses a storage id inside a collaborative field, where nothing would count it"],
+    reason:
+      "`assertNoStorageId` raises where the field is declared, so no schema can carry a reference the counter cannot see. The check refuses the `doc` projection and the `set` member — the only two kinds whose value can hold an id — and pins the plain field beside them against `storageIdPaths`, so the guard cannot drift into refusing the one shape that works.",
+  },
+  {
     id: "doc-reoffer",
     class: "oracle",
     checks: [
