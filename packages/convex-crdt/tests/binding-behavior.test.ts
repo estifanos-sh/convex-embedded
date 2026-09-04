@@ -251,6 +251,15 @@ describe("candidate test-only binding reads", () => {
     expect(() =>
       tree.treePage({ parentNodeId: null, numItems: BINDING_MAX_PAGE_ITEMS, cursor: null }),
     ).not.toThrow();
+    // The bound is a closed integer range, so both ends and the shape of the value are refused;
+    // the guard existed but only its upper end was ever driven through a read.
+    expect(() => tree.treePage({ parentNodeId: null, numItems: 0, cursor: null })).toThrow("1..64");
+    expect(() => tree.treePage({ parentNodeId: null, numItems: -1, cursor: null })).toThrow("1..64");
+    expect(() => tree.treePage({ parentNodeId: null, numItems: 1.5, cursor: null })).toThrow("1..64");
+    expect(() =>
+      tree.treePage({ parentNodeId: null, numItems: Number.NaN, cursor: null }),
+    ).toThrow("1..64");
+    expect(() => tree.treePage({ parentNodeId: null, numItems: 1, cursor: null })).not.toThrow();
     expect(() =>
       tree.treePage({ parentNodeId: null, numItems: 1, cursor: "😀".repeat(64) }),
     ).toThrow("scope");
