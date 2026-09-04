@@ -125,6 +125,35 @@ These are findings, not reasons to weaken the replacement contract:
    a deleted ordinary-only or mixed mutation can later reproduce its whole result instead of
    executing again. Persistent CRDT group rows can reproduce only their own member disposition.
 
+9. **A cold pull open is dominated by per-field round trips, and this list was push-side only.**
+   The eight findings above are all push-side. Measured against the workspace deployment on
+   2026-09-03, a fresh replica opening one `documents:read { limit: 40 }` watch emitted its first
+   page tick at **12,785 ms** — `rows=40, snap=1`, nothing before it. The cause is that CRDT history
+   transfer is one hosted round trip per `(table, rowId, field, epoch, checkpointId, cursor)`, which
+   is exactly `CrdtRequestKey` in `crates/remote/src/driver.rs`, and
+   `MAX_CONCURRENT_HISTORY_REQUESTS` bounds the in-flight window at 8. A 40-row page of a table
+   declaring two collaborative fields is 80 requests in ten sequential waves. It is latency, not
+   server compute: `causalRead` does one `.unique()` on `crdtFields` and one bounded `.take()` on
+   `crdtPayloads`. Re-measure before relying on the figure — the `disclosedCrdtRow` fix landed in the
+   same window.
+
+   **The replacement removes the round trips rather than making them faster, and the distinction is
+   the whole point.** A hosted read captures its cut from three descending `take(1)` index queries
+   plus one bounded `(B, U]` range — and, per the hosted-read section of `DESIGN.md`, it does so
+   **in one query snapshot**. Forty rows with one collaborative field each is therefore forty
+   independent read cuts but **one round trip**: roughly 160 index queries inside a single query
+   function execution, not 40 network exchanges. A reader who assumes the bound is per round trip
+   will conclude the new design has the old shape of problem, and it does not.
+
+   What that trades, and it should be stated as a limit rather than discovered: the cost moves onto
+   the transaction's index-range budget. At four index queries per field read, a single query
+   transaction admits on the order of a thousand field reads before that budget binds — the same
+   *shape* of ceiling as `MAX_MATERIALIZE_FIELDS` and its 64-row consequence for a two-field table,
+   but roughly an order of magnitude larger and, unlike the current one, paid in one round trip. No
+   page-scoped or batched read form exists, and none is needed for this case; what would need one is
+   a read whose fields span more rows than a single transaction's budget allows.
+
+
 ## Direction in the recent history
 
 The changes from August 21 through August 31 converge on a stricter architecture rather than a
