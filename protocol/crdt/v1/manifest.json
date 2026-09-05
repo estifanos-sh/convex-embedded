@@ -165,8 +165,16 @@
       "sha256": "5ba9be417ab153b2bc330d517ba848b84ab499da73a51cf423a98232e5fc3537"
     },
     {
+      "path": "cases/text/marks-author-retraction.json",
+      "sha256": "c30a61a0e8c84f596c99435171e86fa4cd3185b591c80e1e2a924e93624278bf"
+    },
+    {
       "path": "cases/text/marks-concurrent-visibility.json",
       "sha256": "7384444537cf428079d0cb0d88f9e38662ca4bbad084862bb74d5b1aa51ebb0a"
+    },
+    {
+      "path": "cases/text/marks-document-start.json",
+      "sha256": "c3e41f6a02dd6082b7b4a5de810faf01d89b2f9d285d57ac88167f7d0bb0a922"
     },
     {
       "path": "cases/text/marks.json",
