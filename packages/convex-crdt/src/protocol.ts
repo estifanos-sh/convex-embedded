@@ -1450,6 +1450,13 @@ function validateReferences(
   ): void => {
     if (rootContainers.has(containerId)) return;
     const creator = reference(source, containerId, description);
+    // Unreachable here and reachable in Rust, which is a divergence rather than a floor. A
+    // container value naming a real non-create operation settles as unknownReference through the
+    // ownership pass above, whose condition is a disjunction over absent-creator, root-id, and
+    // wrong-kind; the Rust subject reaches its own kind check first and answers
+    // referenceKindMismatch. Both are registered codes, so which one is correct is a contract
+    // question: the named operation exists, so "unknown" is the less accurate of the two. No
+    // fixture pins this until that is settled, because a fixture would silently ratify one.
     if (creator.operation.type !== "containerCreate") {
       semanticFailure(
         "referenceKindMismatch",
@@ -1679,6 +1686,9 @@ function validateReferences(
       }
       cursor = ownership.get(cursor);
     }
+    // Shadowed by the owner validation: a chain that reaches no root needs a link whose owner
+    // operation is itself unpublished, and that link settles as ownerInvalid first. Probed with a
+    // container published only inside a second container that is published nowhere.
     if (cursor === undefined) {
       semanticFailure(
         "targetNotLive",
