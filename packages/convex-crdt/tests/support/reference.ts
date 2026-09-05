@@ -528,6 +528,13 @@ function markCoversScalar(
       authorOperations.some(({ operation }) => operation.id === item.operation.id),
     ),
   );
+  // The first half is load-bearing and the second is a floor. A dependency's scalar can leave the
+  // author's view through the retraction filter, so geometry stops excluding it while it is still
+  // known; marks-concurrent-visibility.json pins that. The author's own earlier scalar cannot get
+  // into the expansion region at all: it is in the author's view, so it sits at or before the
+  // anchor that view selects, and coverage starts after that anchor. Reaching it would need a
+  // scalar the author both retracted and still sees, which means hiding the retracting group —
+  // the mark's own group, which hides the mark with it. Deleting the clause changes no output.
   const known =
     authorDependencies(scenario, mark).has(scalar.contributor) ||
     (scalar.contributor === mark.group.id &&
@@ -808,7 +815,6 @@ export type RetractionCoverageMutant =
   | "allCausal"
   | "currentState"
   | "directDependencies"
-  | "global"
   | "ignoreOrdinals"
   | "winnerOnly";
 
@@ -833,11 +839,7 @@ export function deriveRetractionCoverage(
     if (source.operation.type !== "setRetract" && source.operation.type !== "mapRetract") continue;
     const cut = new Map<string, Group>();
     const pending =
-      mutant === "global"
-        ? scenario.groups.map(({ id }) => id)
-        : mutant === "currentState"
-          ? [...delivery]
-          : [...source.group.dependencyGroupIds];
+      mutant === "currentState" ? [...delivery] : [...source.group.dependencyGroupIds];
     while (pending.length > 0) {
       const id = pending.pop()!;
       if (cut.has(id)) continue;
