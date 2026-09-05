@@ -97,6 +97,10 @@
       "sha256": "c74bae0f540e8a940e83bf87733606277a42c613c4ba5ebeb5290fa476c485a5"
     },
     {
+      "path": "cases/map/retraction-selects-key.json",
+      "sha256": "e76a73f641cf60a2343ccd84b4ab6ba71d25a99af1f6d27957e8530923807c83"
+    },
+    {
       "path": "cases/register/all-canonical.json",
       "sha256": "4739b8d65f0162b1614a80059bde1029c9e8a9a05c7633fd4dc75ab2cd14423e"
     },
@@ -135,6 +139,10 @@
     {
       "path": "cases/set/concurrent-retractors.json",
       "sha256": "712e4f3362c0d283f90087c9a1e5fc29ba9aa044cad13c3cac04542772810d7d"
+    },
+    {
+      "path": "cases/set/retraction-selects-value.json",
+      "sha256": "291a2574c47a88ccb4dd5dab6243b60b31f38d39b075099a1b3ee5bd3d53471d"
     },
     {
       "path": "cases/set/transitive-retraction.json",
