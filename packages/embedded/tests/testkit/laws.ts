@@ -1049,8 +1049,13 @@ export const laws: readonly Law[] = [
     id: "crdt-binding-positions",
     class: "unchecked",
     checks: [],
-    reason:
-      "Position behavior is specified only by candidate cases. There is no gate-lane encoder, decoder, capture, locate, or authoring subject to refuse malformed and cross-scope tokens or prove historical-anchor behavior after moves, hiding, and suppression.",
+    covers: [
+      "position belongs to another field, epoch, container, or kind",
+      "carries capture indexes and locate results across the whole u64 order-measure range",
+      "anchor belongs to a different tree parentNodeId",
+    ],
+    uncovered:
+      "The reference corpus refuses cross-scope tokens and wrong-parent anchors and drives capture and locate across the whole u64 range as exact bigint. It is not a gate lane, and nothing parses the sealed 160-byte grammar: the subjects hold a position as a structured value, so unknown-tag, over-length, and trailing-byte rejection stay unrefused.",
   },
   {
     id: "crdt-binding-values",
