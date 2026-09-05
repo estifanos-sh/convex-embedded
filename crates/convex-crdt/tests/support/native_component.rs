@@ -4710,6 +4710,11 @@ impl NativeFeedSubject<'_> {
         let expected_state = feed_state_ref(&lineage, &state.working_state, NodeFamily::State)?;
         let roots_match = state.prefix.context_root == expected_context
             && state.prefix.state_root == expected_state;
+        // roots_match is an invariant assertion rather than a second gate: an empty ahead set means
+        // every member this replica published has come back through a receipt, and the receipt fold
+        // is what advances both the confirmed sets and the prefix, so the roots agree by
+        // construction. It fires only if those two ever disagree, which no fixture can arrange and
+        // a defect could.
         if !state.ahead.is_empty() || !roots_match {
             let ahead = state
                 .ahead
@@ -4752,6 +4757,10 @@ impl NativeFeedSubject<'_> {
         // The TypeScript subject sorts descending by entry count with a comparator that never
         // reports equality, so a tie keeps the earlier candidate; `max_by_key` on a reversed
         // iterator reproduces that, and the genesis prefix stands in when there is no candidate.
+        // The tie-break is unobservable rather than untested: candidates at equal entry counts
+        // describe the same feed cut, and law:crdt-native-schema-v1 requires equal base timestamps
+        // to carry byte-identical bases, so either choice folds the same tail. It is kept so the
+        // two subjects cannot drift apart if that ever stops holding.
         let base = bases
             .iter()
             .rev()
@@ -4914,6 +4923,11 @@ impl NativeFeedSubject<'_> {
                 .join("\0")
                 .as_bytes(),
         ]));
+        // The receipt-limit conjunct is a floor and cannot decide a case here: pull refuses a
+        // limit above the bound and takes at most that many, so a claim is already within it, and
+        // the count tamper that could push the claimed number past it fails the equality conjunct
+        // beside it for the same reason. It states the bound the host would enforce against a
+        // caller that did not go through this pull.
         let valid = claimed_count == claimed.len()
             && claimed_count <= self.receipt_limit
             && claimed_digest == derived
