@@ -463,7 +463,10 @@
           "page": "ordered",
           "tamper": "none"
         }
-      ]
+      ],
+      "expected": {
+        "traceHash": "3ca948618dda9e1c3794da1563ec0fa760c236848571bcffd6578dbe5e33db48"
+      }
     },
     {
       "name": "causal branch publication is not a feed resume base",
@@ -529,7 +532,10 @@
           "page": "joined",
           "tamper": "none"
         }
-      ]
+      ],
+      "expected": {
+        "traceHash": "24daba7c1ee802bc5fc95ca5f0ea09d47dad689a3765845646306f09d1d63818"
+      }
     },
     {
       "name": "rejected entry advances delivery while all-existing retry and private abort do not",
@@ -644,7 +650,10 @@
           "limit": 1,
           "page": "empty"
         }
-      ]
+      ],
+      "expected": {
+        "traceHash": "c3502b76129ac86002f2e089f43809f91e9e2820cfc26690450d4f0b48094801"
+      }
     },
     {
       "name": "fixed receipt upper excludes a later append",
@@ -717,7 +726,10 @@
           "page": "after-late",
           "tamper": "none"
         }
-      ]
+      ],
+      "expected": {
+        "traceHash": "9d305badb0abe570431d7b45f62050c92706481eccfde531ac325a199a809208"
+      }
     },
     {
       "name": "receipt tampering writes nothing before a valid receipt",
@@ -808,7 +820,10 @@
           "page": "page",
           "tamper": "none"
         }
-      ]
+      ],
+      "expected": {
+        "traceHash": "a2e5d990f4adaee60604700b44e6bf09c995a2f75a5f4c65a93df2e388aad30d"
+      }
     },
     {
       "name": "duplicate stale and lost receipts preserve confirmed progress",
@@ -907,7 +922,10 @@
           "page": "next",
           "tamper": "none"
         }
-      ]
+      ],
+      "expected": {
+        "traceHash": "c4faa0c4233600dff43af742b67463118d7f8e93b4af6648018857d2152c02d6"
+      }
     },
     {
       "name": "two ahead groups cannot leak into an earlier confirmed prefix",
@@ -1025,7 +1043,10 @@
           "replica": "writer",
           "checkpoint": "ready"
         }
-      ]
+      ],
+      "expected": {
+        "traceHash": "faa6b32f55bc2adb846ba5eca38ddaff06d2b9f8e632ccec33728677bf30aa70"
+      }
     },
     {
       "name": "hosted read catches up or reports the bound without truncation",
@@ -1114,7 +1135,10 @@
           "bound": 1,
           "read": "current"
         }
-      ]
+      ],
+      "expected": {
+        "traceHash": "439108bf47d8a5fae674c4165b430387495030358b16f09968e42f84605d7c36"
+      }
     }
   ],
   "storeCases": [

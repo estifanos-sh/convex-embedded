@@ -135,6 +135,7 @@ export type FeedCase = {
   fieldLineage: FieldLineage;
   epoch: string;
   operations: FeedOperation[];
+  expected: { traceHash: string };
 };
 
 export type NodeMutant = "uniqueIndex" | "scanPastCorrupt" | "deleteLast" | "doubleDelete";
@@ -1786,6 +1787,16 @@ export const deriveNodeTraceEncoding = (
   return { traceHex: Buffer.from(bytes).toString("hex"), traceHash: hashBytes(bytes) };
 };
 
+export const deriveFeedTraceEncoding = (
+  traces: readonly LogicalTrace[],
+): { traceHex: string; traceHash: string } => {
+  const bytes = new Uint8Array([
+    ...utf8("convex-crdt/hosted-feed-trace/v1\0"),
+    ...rawHex(hashBytes(utf8(JSON.stringify(canonicalJsonValue(traces))))),
+  ]);
+  return { traceHex: Buffer.from(bytes).toString("hex"), traceHash: hashBytes(bytes) };
+};
+
 export const deriveLayoutTraceEncoding = (
   trace: LayoutAcceptanceTrace,
 ): { traceHex: string; traceHash: string } => {
@@ -1840,13 +1851,20 @@ export function parseNativeComponentFixture(value: unknown): NativeComponentFixt
     vectors: parseVectors(input.vectors, "fixture.vectors"),
     feedCases: list(input.feedCases, "fixture.feedCases", (item, path) => {
       const parsed = record(item, path);
-      exact(parsed, ["name", "lineage", "fieldLineage", "epoch", "operations"], path);
+      exact(
+        parsed,
+        ["name", "lineage", "fieldLineage", "epoch", "operations", "expected"],
+        path,
+      );
+      const expected = record(parsed.expected, `${path}.expected`);
+      exact(expected, ["traceHash"], `${path}.expected`);
       return {
         name: string(parsed.name, `${path}.name`),
         lineage: string(parsed.lineage, `${path}.lineage`),
         fieldLineage: fieldLineage(parsed.fieldLineage, `${path}.fieldLineage`),
         epoch: decimal(parsed.epoch, U64_MAX, `${path}.epoch`),
         operations: list(parsed.operations, `${path}.operations`, parseFeedOperation),
+        expected: { traceHash: fixedHex(expected.traceHash, 32, `${path}.expected.traceHash`) },
       };
     }),
     nodeCases: list(input.nodeCases, "fixture.nodeCases", parseNodeCase),

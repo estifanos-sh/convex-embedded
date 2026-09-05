@@ -16,7 +16,13 @@
     reason = "the strict independent fixture decoder mirrors frozen wire shapes and keeps schema validation auditable as one closed pass"
 )]
 
-use std::{cmp::Ordering, cmp::Reverse, collections::BTreeMap, error::Error, fmt};
+use std::{
+    cmp::Ordering,
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -117,6 +123,38 @@ impl Fixture {
         self.vectors.validate()?;
         for case in &self.feed_cases {
             validate_lineage(&case.lineage)?;
+            // Executing the feed state machine here is what makes this a second subject rather
+            // than a second decoder: the trace it derives must reproduce the fixture's hash, so
+            // every entry digest, prefix fold, and context root is closed in both languages.
+            let mut subject = NativeFeedSubject::new(case, self.limits.receipt_entries);
+            subject.run()?;
+            if subject.traces.len() != case.operations.len() {
+                return Err(DecodeError::new(format!(
+                    "feed case {} traced {} of {} operations",
+                    case.name,
+                    subject.traces.len(),
+                    case.operations.len()
+                )));
+            }
+            if subject
+                .traces
+                .iter()
+                .any(|trace| trace.facts.contains_key("metrics"))
+            {
+                return Err(DecodeError::new(format!(
+                    "feed case {} derived a metric rather than an outcome",
+                    case.name
+                )));
+            }
+            let (_, derived) = derive_feed_trace_encoding(&subject.traces)?;
+            if derived != case.expected.trace_hash {
+                return Err(DecodeError::new(format!(
+                    "feed case {} derived trace hash {} but the fixture pins {}",
+                    case.name,
+                    derived.to_hex(),
+                    case.expected.trace_hash.to_hex()
+                )));
+            }
         }
         for case in &self.node_cases {
             case.validate()?;
@@ -365,6 +403,13 @@ pub struct FeedCase {
     pub field_lineage: FieldLineage,
     pub epoch: CanonicalU64,
     pub operations: Vec<FeedOperation>,
+    pub expected: FeedExpected,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeedExpected {
+    pub trace_hash: DigestHex,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2261,7 +2306,7 @@ pub enum Effect {
     None,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ReceiptTamper {
     None,
@@ -2445,6 +2490,29 @@ impl TerminalDisposition {
             Self::DependencyExcluded => 6,
             Self::InvalidGroup => 7,
             Self::BundleRejected => 8,
+        }
+    }
+}
+
+impl TryFrom<InputDisposition> for DurableSettlementDisposition {
+    type Error = DecodeError;
+
+    fn try_from(value: InputDisposition) -> Result<Self, Self::Error> {
+        match value {
+            InputDisposition::Applied => Ok(Self::Applied),
+            InputDisposition::StaleEpoch => Ok(Self::StaleEpoch),
+            InputDisposition::LimitExceeded => Ok(Self::LimitExceeded),
+            InputDisposition::DependencyRejected => Ok(Self::DependencyRejected),
+            InputDisposition::DependencyExcluded => Ok(Self::DependencyExcluded),
+            InputDisposition::InvalidGroup => Ok(Self::InvalidGroup),
+            InputDisposition::BundleRejected => Ok(Self::BundleRejected),
+            // identityConflict is classified before identity admission and dependencyCycle belongs
+            // only to the dependency-array oracle, so neither becomes a durable feed member.
+            InputDisposition::IdentityConflict
+            | InputDisposition::DependencyCycle
+            | InputDisposition::Duplicate => Err(DecodeError::new(
+                "disposition has no durable feed settlement byte",
+            )),
         }
     }
 }
@@ -4009,4 +4077,928 @@ pub(crate) fn execute_schema_restore_survival(
             .iter()
             .any(|field| field.rev_id == case.removed_revision_owner_id),
     })
+}
+
+/// The feed state machine, executed independently of the TypeScript subject. Both derive the same
+/// canonical trace and must reproduce the fixture's `expected.traceHash`; before this existed the
+/// Rust side decoded the eight feed cases and checked only their lineage strings, so every entry
+/// digest, prefix fold, and context root in this corpus was closed by one language.
+#[derive(Clone, Debug)]
+struct FeedEntryRecord {
+    storage_id: String,
+    bundle: String,
+    creation_time: u64,
+    committed_at: i64,
+    members: Vec<FeedMember>,
+    capsule_digests: Vec<String>,
+    digest: String,
+}
+
+#[derive(Clone, Debug)]
+struct ReplicaState {
+    prefix: FeedPrefix,
+    confirmed_context: BTreeSet<String>,
+    confirmed_state: BTreeSet<String>,
+    working_context: BTreeSet<String>,
+    working_state: BTreeSet<String>,
+    ahead: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+struct AdmissionState {
+    replica: String,
+    actor: String,
+    bundle: String,
+    members: Vec<FeedMember>,
+    creation_time: u64,
+    base_context: BTreeSet<String>,
+    base_state: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+struct PullPageState {
+    replica: String,
+    from: FeedPrefix,
+    entries: Vec<FeedEntryRecord>,
+    upper_commit_ts: Option<i64>,
+    claimed_digest: String,
+}
+
+pub struct NativeFeedSubject<'a> {
+    case: &'a FeedCase,
+    receipt_limit: usize,
+    pub traces: Vec<LogicalTrace>,
+    feed: Vec<FeedEntryRecord>,
+    checkpoints: BTreeMap<String, FeedPrefix>,
+    context_publications: BTreeSet<String>,
+    admissions: BTreeMap<String, AdmissionState>,
+    replicas: BTreeMap<String, ReplicaState>,
+    pages: BTreeMap<String, PullPageState>,
+    creation_clock: u64,
+    commit_clock: i64,
+}
+
+impl<'a> NativeFeedSubject<'a> {
+    pub fn new(case: &'a FeedCase, receipt_limit: usize) -> Self {
+        Self {
+            case,
+            receipt_limit,
+            traces: Vec::new(),
+            feed: Vec::new(),
+            checkpoints: BTreeMap::new(),
+            context_publications: BTreeSet::new(),
+            admissions: BTreeMap::new(),
+            replicas: BTreeMap::new(),
+            pages: BTreeMap::new(),
+            creation_clock: 0,
+            commit_clock: 0,
+        }
+    }
+
+    pub fn run(&mut self) -> Result<(), DecodeError> {
+        for operation in &self.case.operations {
+            self.execute(operation)?;
+        }
+        Ok(())
+    }
+
+    fn epoch(&self) -> u64 {
+        self.case.epoch.value()
+    }
+
+    fn replica_mut(&mut self, name: &str) -> Result<&mut ReplicaState, DecodeError> {
+        if !self.replicas.contains_key(name) {
+            let prefix = derive_genesis_prefix(&self.case.field_lineage, self.epoch())?;
+            self.replicas.insert(
+                name.to_owned(),
+                ReplicaState {
+                    prefix,
+                    confirmed_context: BTreeSet::new(),
+                    confirmed_state: BTreeSet::new(),
+                    working_context: BTreeSet::new(),
+                    working_state: BTreeSet::new(),
+                    ahead: BTreeSet::new(),
+                },
+            );
+        }
+        self.replicas
+            .get_mut(name)
+            .ok_or_else(|| DecodeError::new("replica vanished"))
+    }
+
+    fn trace(
+        &mut self,
+        operation: &str,
+        outcome: &str,
+        reads: Vec<String>,
+        writes: Vec<String>,
+        facts: serde_json::Map<String, serde_json::Value>,
+    ) {
+        self.traces.push(LogicalTrace {
+            operation: operation.to_owned(),
+            outcome: outcome.to_owned(),
+            reads,
+            writes,
+            facts,
+        });
+    }
+}
+
+fn label_raw(domain: &[u8], label: &str, length: usize) -> Vec<u8> {
+    sha256(&[domain, label.as_bytes()])[..length].to_vec()
+}
+
+fn canonical_ids(ids: &BTreeSet<String>) -> Vec<u8> {
+    ids.iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\0")
+        .into_bytes()
+}
+
+fn feed_capsule_digest(member: &FeedMember) -> String {
+    let effect = u8::from(member.effect == Effect::Value);
+    encode_hex(&sha256(&[
+        b"convex-crdt-test/capsule/v1\0",
+        &label_raw(b"convex-crdt-test/group-label/v1\0", &member.id, 24),
+        &[effect],
+    ]))
+}
+
+fn feed_entry_digest(
+    lineage: &FieldLineage,
+    epoch: u64,
+    entry: &FeedEntryRecord,
+) -> Result<String, DecodeError> {
+    let scope = scope_bytes(lineage, epoch)?;
+    let members = u16::try_from(entry.members.len())
+        .map_err(|_| DecodeError::new("feed entry member count exceeds u16"))?;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"convex-crdt/feed-entry/v1\0");
+    bytes.extend_from_slice(&scope);
+    bytes.extend_from_slice(&entry.committed_at.to_be_bytes());
+    bytes.extend_from_slice(&label_raw(
+        b"convex-crdt-test/outer-owner-label/v1\0",
+        &entry.bundle,
+        32,
+    ));
+    bytes.extend_from_slice(&members.to_be_bytes());
+    for (index, member) in entry.members.iter().enumerate() {
+        let disposition = DurableSettlementDisposition::try_from(member.disposition)?;
+        let capsule = entry
+            .capsule_digests
+            .get(index)
+            .ok_or_else(|| DecodeError::new("feed entry is missing a capsule digest"))?;
+        bytes.extend_from_slice(&label_raw(
+            b"convex-crdt-test/group-label/v1\0",
+            &member.id,
+            24,
+        ));
+        bytes.push(disposition.code());
+        bytes.extend_from_slice(&decode_hex(capsule).map_err(DecodeError::new)?);
+    }
+    Ok(encode_hex(&sha256(&[&bytes])))
+}
+
+fn feed_context_root(
+    lineage: &FieldLineage,
+    epoch: u64,
+    ids: &BTreeSet<String>,
+) -> Result<ContextRoot, DecodeError> {
+    let scope = scope_bytes(lineage, epoch)?;
+    if ids.is_empty() {
+        let empty_clock = sha256(&[&[0x02, 0x00]]);
+        return Ok(ContextRoot(sha256(&[
+            &[0x03],
+            b"convex-crdt-context/v1",
+            &scope,
+            &empty_clock,
+            &0_u64.to_be_bytes(),
+        ])));
+    }
+    Ok(ContextRoot(sha256(&[
+        b"convex-crdt-test/context-set/v1\0",
+        &scope,
+        &canonical_ids(ids),
+    ])))
+}
+
+fn feed_state_ref(
+    lineage: &FieldLineage,
+    ids: &BTreeSet<String>,
+    family: NodeFamily,
+) -> Result<NodeRef, DecodeError> {
+    let key = lineage_key_bytes(lineage)?;
+    let mut canonical = Vec::new();
+    if ids.is_empty() {
+        canonical.extend_from_slice(match family {
+            NodeFamily::State => b"convex-crdt/normalized-state-empty/v1\0".as_slice(),
+            _ => b"convex-crdt/page-directory-empty/v1\0".as_slice(),
+        });
+        canonical.extend_from_slice(&key);
+    } else {
+        canonical.extend_from_slice(match family {
+            NodeFamily::State => b"convex-crdt-test/normalized-state/v1\0".as_slice(),
+            _ => b"convex-crdt-test/page-directory/v1\0".as_slice(),
+        });
+        canonical.extend_from_slice(&key);
+        canonical.extend_from_slice(&canonical_ids(ids));
+    }
+    derive_node_ref(family, 1, &canonical)
+}
+
+fn feed_order_directory_ref(
+    lineage: &FieldLineage,
+    ids: &BTreeSet<String>,
+) -> Result<NodeRef, DecodeError> {
+    let key = lineage_key_bytes(lineage)?;
+    let mut canonical = Vec::new();
+    if ids.is_empty() {
+        canonical.extend_from_slice(b"convex-crdt/order-directory-empty/v1\0");
+        canonical.extend_from_slice(&key);
+    } else {
+        canonical.extend_from_slice(b"convex-crdt-test/order-directory/v1\0");
+        canonical.extend_from_slice(&key);
+        canonical.extend_from_slice(&canonical_ids(ids));
+    }
+    derive_node_ref(NodeFamily::Directory, 1, &canonical)
+}
+
+fn commit_value(value: Option<i64>) -> i64 {
+    value.unwrap_or(-1)
+}
+
+fn prefix_commit_value(prefix: &FeedPrefix) -> i64 {
+    prefix
+        .through_commit_ts
+        .as_ref()
+        .map_or(-1, CanonicalI64::value)
+}
+
+fn fold_feed_prefix(
+    base: &FeedPrefix,
+    context: &mut BTreeSet<String>,
+    state: &mut BTreeSet<String>,
+    entries: &[FeedEntryRecord],
+) -> Result<FeedPrefix, DecodeError> {
+    let mut digest = base.prefix_digest;
+    let mut through = prefix_commit_value(base);
+    let mut has_through = base.through_commit_ts.is_some();
+    for entry in entries {
+        if has_through && entry.committed_at <= through {
+            return Err(DecodeError::new(
+                "feed range is not strictly commit ordered",
+            ));
+        }
+        digest = DigestHex(sha256(&[
+            b"convex-crdt/feed-prefix/step/v1\0",
+            &digest.0,
+            &decode_hex(&entry.digest).map_err(DecodeError::new)?,
+        ]));
+        through = entry.committed_at;
+        has_through = true;
+        for member in &entry.members {
+            if member.disposition != InputDisposition::Applied {
+                continue;
+            }
+            context.insert(member.id.clone());
+            if member.effect == Effect::Value {
+                state.insert(member.id.clone());
+            }
+        }
+    }
+    let epoch = base.epoch.value();
+    let count = base.entry_count.value() + entries.len() as u64;
+    Ok(FeedPrefix {
+        lineage: base.lineage.clone(),
+        epoch: CanonicalU64 {
+            text: epoch.to_string(),
+            value: epoch,
+        },
+        through_commit_ts: has_through.then(|| canonical_i64(through)),
+        entry_count: CanonicalU64 {
+            text: count.to_string(),
+            value: count,
+        },
+        prefix_digest: digest,
+        context_root: feed_context_root(&base.lineage, epoch, context)?,
+        state_root: feed_state_ref(&base.lineage, state, NodeFamily::State)?,
+        page_directory_root: feed_state_ref(&base.lineage, state, NodeFamily::Directory)?,
+        order_directory_root: feed_order_directory_ref(&base.lineage, state)?,
+    })
+}
+
+pub fn derive_feed_trace_encoding(
+    traces: &[LogicalTrace],
+) -> Result<(Vec<u8>, DigestHex), DecodeError> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"convex-crdt/hosted-feed-trace/v1\0");
+    bytes.extend_from_slice(&canonical_json_digest(&traces)?);
+    let hash = DigestHex(sha256(&[&bytes]));
+    Ok((bytes, hash))
+}
+
+impl NativeFeedSubject<'_> {
+    fn execute(&mut self, operation: &FeedOperation) -> Result<(), DecodeError> {
+        match operation {
+            FeedOperation::BeginAdmission {
+                tx,
+                replica,
+                actor,
+                bundle,
+                members,
+            } => self.begin(tx, replica, actor, bundle, members),
+            FeedOperation::CommitAdmission { tx } => self.commit(tx),
+            FeedOperation::AbortAdmission { tx } => {
+                if self.admissions.remove(tx).is_none() {
+                    return Err(DecodeError::new(format!("unknown admission {tx}")));
+                }
+                let mut facts = serde_json::Map::new();
+                facts.insert("tx".to_owned(), tx.clone().into());
+                self.trace(
+                    "abortAdmission",
+                    "privateAbort",
+                    Vec::new(),
+                    Vec::new(),
+                    facts,
+                );
+                Ok(())
+            }
+            FeedOperation::Pull {
+                replica,
+                limit,
+                page,
+            } => self.pull(replica, *limit, page),
+            FeedOperation::Receipt {
+                replica,
+                page,
+                tamper,
+            } => self.receipt(replica, page, *tamper),
+            FeedOperation::DropPage { page } => {
+                self.pages.remove(page);
+                let mut facts = serde_json::Map::new();
+                facts.insert("page".to_owned(), page.clone().into());
+                self.trace("dropPage", "dropped", Vec::new(), Vec::new(), facts);
+                Ok(())
+            }
+            FeedOperation::Reopen { replica } => {
+                self.trace(
+                    "reopen",
+                    "reopened",
+                    vec![format!("replica:{replica}")],
+                    Vec::new(),
+                    serde_json::Map::new(),
+                );
+                Ok(())
+            }
+            FeedOperation::Checkpoint {
+                replica,
+                checkpoint,
+            } => self.checkpoint(replica, checkpoint),
+            FeedOperation::ResumeFromContext { group, .. } => {
+                let outcome = if self.context_publications.contains(group) {
+                    "invalidResumeBase"
+                } else {
+                    "unknownContext"
+                };
+                self.trace(
+                    "resumeFromContext",
+                    outcome,
+                    vec![format!("contextPublication:{group}")],
+                    Vec::new(),
+                    serde_json::Map::new(),
+                );
+                Ok(())
+            }
+            FeedOperation::HostedRead { bound, read } => self.hosted_read(*bound, read),
+        }
+    }
+
+    fn begin(
+        &mut self,
+        tx: &str,
+        replica: &str,
+        actor: &str,
+        bundle: &str,
+        members: &[FeedMember],
+    ) -> Result<(), DecodeError> {
+        if self.admissions.contains_key(tx) {
+            return Err(DecodeError::new(format!("duplicate transaction {tx}")));
+        }
+        let state = self.replica_mut(replica)?;
+        let base_context = state.working_context.clone();
+        let base_state = state.working_state.clone();
+        self.creation_clock += 1;
+        let creation_time = self.creation_clock;
+        self.admissions.insert(
+            tx.to_owned(),
+            AdmissionState {
+                replica: replica.to_owned(),
+                actor: actor.to_owned(),
+                bundle: bundle.to_owned(),
+                members: members.to_vec(),
+                creation_time,
+                base_context,
+                base_state,
+            },
+        );
+        let mut facts = serde_json::Map::new();
+        facts.insert("creationTime".to_owned(), creation_time.into());
+        let lineage = self.case.lineage.clone();
+        self.trace(
+            "beginAdmission",
+            "started",
+            vec![format!("field:{lineage}"), format!("actor:{actor}")],
+            Vec::new(),
+            facts,
+        );
+        Ok(())
+    }
+
+    fn commit(&mut self, tx: &str) -> Result<(), DecodeError> {
+        let admission = self
+            .admissions
+            .remove(tx)
+            .ok_or_else(|| DecodeError::new(format!("unknown admission {tx}")))?;
+        let terminal = admission
+            .members
+            .iter()
+            .filter(|member| member.disposition != InputDisposition::Duplicate)
+            .cloned()
+            .collect::<Vec<_>>();
+        if terminal.is_empty() {
+            let group = admission
+                .members
+                .first()
+                .map_or_else(|| "none".to_owned(), |member| member.id.clone());
+            let mut facts = serde_json::Map::new();
+            facts.insert("tx".to_owned(), tx.to_owned().into());
+            self.trace(
+                "commitAdmission",
+                "allExisting",
+                vec![format!("group:{group}")],
+                Vec::new(),
+                facts,
+            );
+            return Ok(());
+        }
+        self.commit_clock += 1;
+        let capsule_digests = terminal.iter().map(feed_capsule_digest).collect::<Vec<_>>();
+        let mut entry = FeedEntryRecord {
+            storage_id: format!("physical-feed:{}:{}", self.commit_clock, admission.bundle),
+            bundle: admission.bundle.clone(),
+            creation_time: admission.creation_time,
+            committed_at: self.commit_clock,
+            members: terminal.clone(),
+            capsule_digests,
+            digest: String::new(),
+        };
+        entry.digest = feed_entry_digest(&self.case.field_lineage, self.epoch(), &entry)?;
+        self.feed.push(entry.clone());
+
+        let epoch = self.epoch();
+        let lineage = self.case.field_lineage.clone();
+        let mut published_context = admission.base_context.clone();
+        let mut published_state = admission.base_state.clone();
+        {
+            let state = self.replica_mut(&admission.replica)?;
+            for member in &terminal {
+                if member.disposition != InputDisposition::Applied {
+                    continue;
+                }
+                state.working_context.insert(member.id.clone());
+                state.ahead.insert(member.id.clone());
+                if member.effect == Effect::Value {
+                    state.working_state.insert(member.id.clone());
+                }
+            }
+        }
+        for member in &terminal {
+            if member.disposition != InputDisposition::Applied {
+                continue;
+            }
+            published_context.insert(member.id.clone());
+            if member.effect == Effect::Value {
+                published_state.insert(member.id.clone());
+            }
+            // Both roots are derived so a mismatch in either shows up, matching the TypeScript
+            // subject; only the publication's existence is consulted by resumeFromContext.
+            feed_context_root(&lineage, epoch, &published_context)?;
+            feed_state_ref(&lineage, &published_state, NodeFamily::State)?;
+            self.context_publications.insert(member.id.clone());
+        }
+
+        let mut facts = serde_json::Map::new();
+        facts.insert("creationTime".to_owned(), entry.creation_time.into());
+        facts.insert(
+            "committedAt".to_owned(),
+            entry.committed_at.to_string().into(),
+        );
+        facts.insert("logicalEntryDigest".to_owned(), entry.digest.clone().into());
+        facts.insert(
+            "physicalStorageId".to_owned(),
+            entry.storage_id.clone().into(),
+        );
+        let mut writes = vec![
+            format!("actorGuard:{}", admission.actor),
+            format!("replica:{}", admission.replica),
+            format!("feed:{}", entry.committed_at),
+        ];
+        writes.extend(terminal.iter().map(|member| format!("group:{}", member.id)));
+        let case_lineage = self.case.lineage.clone();
+        self.trace(
+            "commitAdmission",
+            "committed",
+            vec![
+                format!("field:{case_lineage}"),
+                format!("actor:{}", admission.actor),
+            ],
+            writes,
+            facts,
+        );
+        Ok(())
+    }
+}
+
+impl NativeFeedSubject<'_> {
+    fn pull(&mut self, replica: &str, limit: usize, page: &str) -> Result<(), DecodeError> {
+        if limit > self.receipt_limit {
+            return Err(DecodeError::new("pull exceeds fixture receipt limit"));
+        }
+        let (from, floor) = {
+            let state = self.replica_mut(replica)?;
+            (state.prefix.clone(), prefix_commit_value(&state.prefix))
+        };
+        let entries = self
+            .feed
+            .iter()
+            .filter(|entry| entry.committed_at > floor)
+            .take(limit)
+            .cloned()
+            .collect::<Vec<_>>();
+        let upper = entries.last().map_or_else(
+            || from.through_commit_ts.as_ref().map(CanonicalI64::value),
+            |entry| Some(entry.committed_at),
+        );
+        let joined = entries
+            .iter()
+            .map(|entry| entry.digest.clone())
+            .collect::<Vec<_>>()
+            .join("\0");
+        let claimed_digest = encode_hex(&sha256(&[
+            b"convex-crdt-test/pull-page/v1\0",
+            joined.as_bytes(),
+        ]));
+        let outcome = if entries.is_empty() { "empty" } else { "page" };
+        let mut facts = serde_json::Map::new();
+        facts.insert("page".to_owned(), page.to_owned().into());
+        facts.insert(
+            "entries".to_owned(),
+            entries
+                .iter()
+                .map(|entry| serde_json::Value::from(entry.digest.clone()))
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        facts.insert(
+            "upperCommitTs".to_owned(),
+            upper.map_or(serde_json::Value::Null, |value| value.to_string().into()),
+        );
+        let range = from
+            .through_commit_ts
+            .as_ref()
+            .map_or_else(|| "null".to_owned(), |value| value.text().to_owned());
+        self.pages.insert(
+            page.to_owned(),
+            PullPageState {
+                replica: replica.to_owned(),
+                from,
+                entries,
+                upper_commit_ts: upper,
+                claimed_digest,
+            },
+        );
+        self.trace(
+            "pull",
+            outcome,
+            vec![format!("replica:{replica}"), format!("feedRange:>{range}")],
+            Vec::new(),
+            facts,
+        );
+        Ok(())
+    }
+
+    fn checkpoint(&mut self, replica: &str, checkpoint: &str) -> Result<(), DecodeError> {
+        let epoch = self.epoch();
+        let lineage = self.case.field_lineage.clone();
+        let state = self.replica_mut(replica)?;
+        let expected_context = feed_context_root(&lineage, epoch, &state.working_context)?;
+        let expected_state = feed_state_ref(&lineage, &state.working_state, NodeFamily::State)?;
+        let roots_match = state.prefix.context_root == expected_context
+            && state.prefix.state_root == expected_state;
+        if !state.ahead.is_empty() || !roots_match {
+            let ahead = state
+                .ahead
+                .iter()
+                .map(|id| serde_json::Value::from(id.clone()))
+                .collect::<Vec<_>>();
+            let mut facts = serde_json::Map::new();
+            facts.insert("ahead".to_owned(), ahead.into());
+            self.trace(
+                "checkpoint",
+                "blockedAhead",
+                vec![format!("replica:{replica}")],
+                Vec::new(),
+                facts,
+            );
+            return Ok(());
+        }
+        let prefix = state.prefix.clone();
+        let count = prefix.entry_count.text().to_owned();
+        self.checkpoints.insert(checkpoint.to_owned(), prefix);
+        let mut facts = serde_json::Map::new();
+        facts.insert("entryCount".to_owned(), count.into());
+        self.trace(
+            "checkpoint",
+            "published",
+            vec![format!("replica:{replica}")],
+            vec![format!("checkpoint:{checkpoint}")],
+            facts,
+        );
+        Ok(())
+    }
+
+    fn hosted_read(&mut self, bound: usize, read: &str) -> Result<(), DecodeError> {
+        let mut bases = self
+            .replicas
+            .values()
+            .map(|state| state.prefix.clone())
+            .collect::<Vec<_>>();
+        bases.extend(self.checkpoints.values().cloned());
+        // The TypeScript subject sorts descending by entry count with a comparator that never
+        // reports equality, so a tie keeps the earlier candidate; `max_by_key` on a reversed
+        // iterator reproduces that, and the genesis prefix stands in when there is no candidate.
+        let base = bases
+            .iter()
+            .rev()
+            .max_by_key(|prefix| prefix.entry_count.value())
+            .cloned()
+            .map_or_else(
+                || derive_genesis_prefix(&self.case.field_lineage, self.epoch()),
+                Ok,
+            )?;
+        let upper = self.feed.last().map(|entry| entry.committed_at);
+        let floor = prefix_commit_value(&base);
+        let ceiling = commit_value(upper);
+        let tail = self
+            .feed
+            .iter()
+            .filter(|entry| entry.committed_at > floor && entry.committed_at <= ceiling)
+            .count();
+        let current = tail <= bound;
+        let mut facts = serde_json::Map::new();
+        facts.insert("read".to_owned(), read.to_owned().into());
+        facts.insert(
+            "baseCount".to_owned(),
+            base.entry_count.text().to_owned().into(),
+        );
+        facts.insert(
+            "upperCommitTs".to_owned(),
+            upper.map_or(serde_json::Value::Null, |value| value.to_string().into()),
+        );
+        facts.insert("folded".to_owned(), if current { tail } else { 0 }.into());
+        let base_text = base
+            .through_commit_ts
+            .as_ref()
+            .map_or_else(|| "null".to_owned(), |value| value.text().to_owned());
+        let upper_text = upper.map_or_else(|| "null".to_owned(), |value| value.to_string());
+        self.trace(
+            "hostedRead",
+            if current { "current" } else { "catchUp" },
+            vec![format!("feedRange:>{base_text}<={upper_text}")],
+            Vec::new(),
+            facts,
+        );
+        Ok(())
+    }
+}
+
+impl NativeFeedSubject<'_> {
+    fn receipt(
+        &mut self,
+        replica: &str,
+        page: &str,
+        tamper: ReceiptTamper,
+    ) -> Result<(), DecodeError> {
+        let page_state = self
+            .pages
+            .get(page)
+            .cloned()
+            .ok_or_else(|| DecodeError::new(format!("unknown pull page {page}")))?;
+        if page_state.replica != replica {
+            return Err(DecodeError::new("pull page belongs to another replica"));
+        }
+        let current = self.replica_mut(replica)?.prefix.clone();
+
+        // The expected fold runs against the feed as the page's own base saw it, so a receipt that
+        // has already been applied is recognised as a duplicate rather than replayed.
+        let mut expected_context = BTreeSet::new();
+        let mut expected_state = BTreeSet::new();
+        let base_floor = prefix_commit_value(&page_state.from);
+        for entry in &self.feed {
+            if entry.committed_at > base_floor {
+                break;
+            }
+            for member in &entry.members {
+                if member.disposition != InputDisposition::Applied {
+                    continue;
+                }
+                expected_context.insert(member.id.clone());
+                if member.effect == Effect::Value {
+                    expected_state.insert(member.id.clone());
+                }
+            }
+        }
+        let expected = fold_feed_prefix(
+            &page_state.from,
+            &mut expected_context,
+            &mut expected_state,
+            &page_state.entries,
+        )?;
+        let mut facts = serde_json::Map::new();
+        if current.entry_count.value() == expected.entry_count.value()
+            && current.prefix_digest == expected.prefix_digest
+        {
+            facts.insert("page".to_owned(), page.to_owned().into());
+            self.trace(
+                "receipt",
+                "duplicate",
+                vec![format!("replica:{replica}")],
+                Vec::new(),
+                facts,
+            );
+            return Ok(());
+        }
+        if current.entry_count.value() != page_state.from.entry_count.value()
+            || current.prefix_digest != page_state.from.prefix_digest
+        {
+            facts.insert("page".to_owned(), page.to_owned().into());
+            self.trace(
+                "receipt",
+                "stale",
+                vec![format!("replica:{replica}")],
+                Vec::new(),
+                facts,
+            );
+            return Ok(());
+        }
+
+        let mut claimed = page_state.entries.clone();
+        let mut claimed_count = claimed.len();
+        let mut claimed_digest = page_state.claimed_digest.clone();
+        match tamper {
+            ReceiptTamper::None => {}
+            ReceiptTamper::SkipFirst => {
+                if !claimed.is_empty() {
+                    claimed.remove(0);
+                }
+            }
+            ReceiptTamper::Reorder => claimed.reverse(),
+            ReceiptTamper::Count => claimed_count += 1,
+            ReceiptTamper::Digest => claimed_digest = flip_last_hex(&claimed_digest),
+            ReceiptTamper::Capsule => {
+                if let Some(entry) = claimed.first_mut() {
+                    if let Some(digest) = entry.capsule_digests.first_mut() {
+                        *digest = flip_last_hex(digest);
+                    }
+                }
+            }
+        }
+
+        let floor = prefix_commit_value(&current);
+        let ceiling = commit_value(page_state.upper_commit_ts);
+        let server = self
+            .feed
+            .iter()
+            .filter(|entry| entry.committed_at > floor && entry.committed_at <= ceiling)
+            .take(claimed.len())
+            .cloned()
+            .collect::<Vec<_>>();
+        let derived = encode_hex(&sha256(&[
+            b"convex-crdt-test/pull-page/v1\0",
+            claimed
+                .iter()
+                .map(|entry| entry.digest.clone())
+                .collect::<Vec<_>>()
+                .join("\0")
+                .as_bytes(),
+        ]));
+        let valid = claimed_count == claimed.len()
+            && claimed_count <= self.receipt_limit
+            && claimed_digest == derived
+            && server.len() == claimed.len()
+            && server.iter().zip(claimed.iter()).all(|(entry, claim)| {
+                entry.digest == claim.digest
+                    && entry
+                        .capsule_digests
+                        .iter()
+                        .zip(claim.capsule_digests.iter())
+                        .all(|(left, right)| left == right)
+            });
+        if !valid {
+            let range = current
+                .through_commit_ts
+                .as_ref()
+                .map_or_else(|| "null".to_owned(), |value| value.text().to_owned());
+            facts.insert(
+                "tamper".to_owned(),
+                serde_json::to_value(tamper)
+                    .map_err(|error| DecodeError::new(format!("tamper: {error}")))?,
+            );
+            self.trace(
+                "receipt",
+                "tampered",
+                vec![format!("replica:{replica}"), format!("feedRange:>{range}")],
+                Vec::new(),
+                facts,
+            );
+            return Ok(());
+        }
+
+        let state = self.replica_mut(replica)?;
+        let mut confirmed_context = std::mem::take(&mut state.confirmed_context);
+        let mut confirmed_state = std::mem::take(&mut state.confirmed_state);
+        let folded = fold_feed_prefix(
+            &state.prefix,
+            &mut confirmed_context,
+            &mut confirmed_state,
+            &server,
+        )?;
+        state.confirmed_context = confirmed_context;
+        state.confirmed_state = confirmed_state;
+        state.prefix = folded;
+        for entry in &server {
+            for member in &entry.members {
+                if member.disposition != InputDisposition::Applied {
+                    continue;
+                }
+                state.working_context.insert(member.id.clone());
+                if member.effect == Effect::Value {
+                    state.working_state.insert(member.id.clone());
+                }
+                state.ahead.remove(&member.id);
+            }
+        }
+        let ahead = state
+            .ahead
+            .iter()
+            .map(|id| serde_json::Value::from(id.clone()))
+            .collect::<Vec<_>>();
+        let prefix = state.prefix.clone();
+        facts.insert(
+            "throughCommitTs".to_owned(),
+            prefix
+                .through_commit_ts
+                .as_ref()
+                .map_or(serde_json::Value::Null, |value| {
+                    value.text().to_owned().into()
+                }),
+        );
+        facts.insert(
+            "entryCount".to_owned(),
+            prefix.entry_count.text().to_owned().into(),
+        );
+        facts.insert(
+            "prefixDigest".to_owned(),
+            prefix.prefix_digest.to_hex().into(),
+        );
+        facts.insert(
+            "contextRoot".to_owned(),
+            prefix.context_root.to_text().into(),
+        );
+        facts.insert(
+            "stateRoot".to_owned(),
+            serde_json::to_value(&prefix.state_root)
+                .map_err(|error| DecodeError::new(format!("state root: {error}")))?,
+        );
+        facts.insert("ahead".to_owned(), ahead.into());
+        let upper = page_state
+            .upper_commit_ts
+            .map_or_else(|| "null".to_owned(), |value| value.to_string());
+        self.trace(
+            "receipt",
+            "advanced",
+            vec![format!("replica:{replica}"), format!("feedRange:<={upper}")],
+            vec![format!("replica:{replica}")],
+            facts,
+        );
+        Ok(())
+    }
+}
+
+fn flip_last_hex(value: &str) -> String {
+    let mut text = value.to_owned();
+    text.pop();
+    text.push('0');
+    text
 }

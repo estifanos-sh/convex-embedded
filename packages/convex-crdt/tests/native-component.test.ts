@@ -21,6 +21,7 @@ import {
   LAYOUT_MUTANTS,
   LAYOUT_ROW_KINDS,
   NativeFeedSubject,
+  deriveFeedTraceEncoding,
   NODE_FAMILIES,
   parseNativeComponentFixture,
   parseNativeSchema,
@@ -983,6 +984,9 @@ describe("component-native hosted reference contract", () => {
       expect(() => subject.run()).not.toThrow();
       expect(subject.traces).toHaveLength(testCase.operations.length);
       expect(subject.traces.every((trace) => !("metrics" in trace.facts))).toBe(true);
+      expect(deriveFeedTraceEncoding(subject.traces).traceHash).toBe(
+        testCase.expected.traceHash,
+      );
     }
   });
 
