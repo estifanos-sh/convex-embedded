@@ -30,8 +30,14 @@ fn schema() -> StoreSchema {
     }
 }
 
+/// Each call takes its own path. `iter_batched` constructs several stores
+/// before it runs an iteration, and a second `open` against a path this
+/// process already owns is refused by the ownership guard rather than
+/// returning a second handle.
 fn fresh() -> EmbeddedStore {
-    let name = format!("bench_doc_{}.db", std::process::id());
+    static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let ordinal = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("bench_doc_{}_{ordinal}.db", std::process::id());
     let path = std::env::temp_dir().join(&name);
     for suffix in ["", "-wal", "-shm"] {
         std::fs::remove_file(path.with_file_name(format!("{name}{suffix}"))).ok();
