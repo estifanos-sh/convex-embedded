@@ -86,7 +86,14 @@ export const DURABLE_SETTLEMENT_TAG: Readonly<Record<DurableSettlementDispositio
   bundleRejected: 6,
 };
 type Effect = "value" | "none";
-type ReceiptTamper = "none" | "skipFirst" | "reorder" | "count" | "digest" | "capsule";
+type ReceiptTamper =
+  | "none"
+  | "skipFirst"
+  | "reorder"
+  | "count"
+  | "digest"
+  | "capsule"
+  | "dropCapsule";
 
 export type FeedMember = {
   id: string;
@@ -743,7 +750,7 @@ const parseFeedOperation = (value: unknown, path: string): FeedOperation => {
         page: string(input.page, `${path}.page`),
         tamper: select(
           input.tamper,
-          ["none", "skipFirst", "reorder", "count", "digest", "capsule"],
+          ["none", "skipFirst", "reorder", "count", "digest", "capsule", "dropCapsule"],
           `${path}.tamper`,
         ),
       };
@@ -2249,6 +2256,10 @@ export class NativeFeedSubject {
     if (operation.tamper === "digest") claimedDigest = `${claimedDigest.slice(0, -1)}0`;
     if (operation.tamper === "capsule" && claimedEntries[0]?.capsuleDigests[0])
       claimedEntries[0].capsuleDigests[0] = `${claimedEntries[0].capsuleDigests[0].slice(0, -1)}0`;
+    // A claim that simply omits a member's capsule digest rather than altering one: the digests it
+    // keeps still match, so only comparing against the server's own list length refuses it.
+    if (operation.tamper === "dropCapsule" && claimedEntries[0])
+      claimedEntries[0].capsuleDigests = claimedEntries[0].capsuleDigests.slice(0, -1);
 
     const serverEntries = this.feed
       .filter(

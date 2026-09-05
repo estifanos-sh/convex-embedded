@@ -1077,18 +1077,24 @@ describe("component-native hosted reference contract", () => {
     expect(receipts.map((trace) => trace.facts.entryCount)).toEqual(["1", "2"]);
   });
 
-  it("rejects skip reorder count digest and capsule tampering with zero writes", () => {
-    const subject = feedSubject("receipt tampering writes nothing before a valid receipt");
+  it("rejects every tampered receipt with zero writes before a valid one advances", () => {
+    const name = "receipt tampering writes nothing before a valid receipt";
+    const testCase = fixture.feedCases.find((candidate) => candidate.name === name)!;
+    // Derived from the case rather than counted by hand, so adding a tamper extends the
+    // assertion instead of silently leaving the new one unchecked behind a fixed slice.
+    const tampers = testCase.operations.filter(
+      (operation) => operation.type === "receipt" && operation.tamper !== "none",
+    );
+    expect(tampers.length).toBeGreaterThan(1);
+    const subject = feedSubject(name);
     const receipts = subject.traces.filter((trace) => trace.operation === "receipt");
-    expect(receipts.slice(0, 5).map((trace) => trace.outcome)).toEqual([
-      "tampered",
-      "tampered",
-      "tampered",
-      "tampered",
-      "tampered",
-    ]);
-    expect(receipts.slice(0, 5).every((trace) => trace.writes.length === 0)).toBe(true);
-    expect(receipts[5]!.outcome).toBe("advanced");
+    expect(receipts.slice(0, tampers.length).map((trace) => trace.outcome)).toEqual(
+      tampers.map(() => "tampered"),
+    );
+    expect(receipts.slice(0, tampers.length).every((trace) => trace.writes.length === 0)).toBe(
+      true,
+    );
+    expect(receipts[tampers.length]!.outcome).toBe("advanced");
   });
 
   it("redelivers loss and makes duplicate and stale receipts monotonic no-ops", () => {

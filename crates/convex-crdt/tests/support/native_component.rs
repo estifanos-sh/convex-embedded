@@ -2315,6 +2315,7 @@ pub enum ReceiptTamper {
     Count,
     Digest,
     Capsule,
+    DropCapsule,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -4873,6 +4874,13 @@ impl NativeFeedSubject<'_> {
                     }
                 }
             }
+            // A claim that omits a member's capsule digest rather than altering one. The digests it
+            // keeps still match, so a zipped comparison would settle it valid.
+            ReceiptTamper::DropCapsule => {
+                if let Some(entry) = claimed.first_mut() {
+                    entry.capsule_digests.pop();
+                }
+            }
         }
 
         let floor = prefix_commit_value(&current);
@@ -4899,11 +4907,12 @@ impl NativeFeedSubject<'_> {
             && server.len() == claimed.len()
             && server.iter().zip(claimed.iter()).all(|(entry, claim)| {
                 entry.digest == claim.digest
-                    && entry
-                        .capsule_digests
-                        .iter()
-                        .zip(claim.capsule_digests.iter())
-                        .all(|(left, right)| left == right)
+                    // Indexed against the server's list rather than zipped: zip truncates to the
+                    // shorter side, so a claim that simply omits a member's capsule digest would
+                    // compare only the digests it kept and settle valid.
+                    && entry.capsule_digests.iter().enumerate().all(|(index, digest)| {
+                        claim.capsule_digests.get(index) == Some(digest)
+                    })
             });
         if !valid {
             let range = current
