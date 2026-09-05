@@ -44,6 +44,13 @@
  * `law:crdt-native-component-corpus` forbids reporting a green reference subject as satisfying a
  * deployment gate. It exists so such a law stops reading as `unchecked`, which understates it as
  * badly as `oracle` would overstate it.
+ *
+ * It has no members yet, and the reason is worth stating rather than leaving a reader to wonder
+ * whether the slot was forgotten. A class is the strongest checker that refuses *every* violation,
+ * and every CRDT law's residue today still includes that no production subject refuses it — the
+ * corpus is a reference contract and the kernel it describes is unbuilt. The first law whose whole
+ * remaining hole is "no gate lane runs this" earns the class; until then these entries are
+ * correctly `unchecked` beside a `covers` list or a reason.
  */
 type LawClass =
   | "prod"
