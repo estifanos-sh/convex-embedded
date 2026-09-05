@@ -583,11 +583,15 @@ fn validate_references(
                 if let Some(anchor) = after_position_id {
                     let target = require_reference(source, anchor, operations, &by_id)?;
                     require_same_container(source, target)?;
-                    if !matches!(
-                        target.operation,
-                        Operation::TreeInsert { .. } | Operation::TreeMove { .. }
-                    ) {
-                        return Err(SemanticErrorCode::ReferenceKindMismatch);
+                    let anchor_parent = match target.operation {
+                        Operation::TreeInsert { parent_node_id, .. }
+                        | Operation::TreeMove { parent_node_id, .. } => parent_node_id.as_deref(),
+                        _ => return Err(SemanticErrorCode::ReferenceKindMismatch),
+                    };
+                    // An anchor orders a placement among one parent's children, so an anchor under
+                    // a different parent names a position that does not exist in this sibling list.
+                    if anchor_parent != parent_node_id.as_deref() {
+                        return Err(SemanticErrorCode::CrossContainerReference);
                     }
                 }
                 if let Operation::TreeMove {
@@ -753,7 +757,7 @@ fn classify(message: &str) -> Option<SemanticErrorCode> {
         Some(SemanticErrorCode::RootOperationAlias)
     } else if message.contains("wrong container kind") {
         Some(SemanticErrorCode::ContainerKindMismatch)
-    } else if message.contains("noncausal") {
+    } else if message.contains("noncausal") || message.contains("does not causally precede") {
         Some(SemanticErrorCode::NoncausalReference)
     } else if message.contains("not live in its author view")
         || message.contains("without a live ownership root")

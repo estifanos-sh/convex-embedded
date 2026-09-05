@@ -16,9 +16,7 @@
         "actorId": "alice",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "ghost:1"
-        ],
+        "dependencyGroupIds": ["ghost:1"],
         "operations": [
           {
             "type": "registerAssign",
@@ -114,9 +112,7 @@
         "actorId": "bob",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "alice:1"
-        ],
+        "dependencyGroupIds": ["alice:1"],
         "operations": [
           {
             "type": "groupVisibilityAssign",
@@ -343,9 +339,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "setup:1"
-          ],
+          "dependencyGroupIds": ["setup:1"],
           "operations": [
             {
               "type": "sequenceInsert",
@@ -366,9 +360,7 @@
         "actorId": "bob",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "alice:1"
-        ],
+        "dependencyGroupIds": ["alice:1"],
         "operations": [
           {
             "type": "sequenceRetract",
@@ -425,9 +417,7 @@
         "actorId": "bob",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "alice:1"
-        ],
+        "dependencyGroupIds": ["alice:1"],
         "operations": [
           {
             "type": "sequenceRetract",
@@ -473,17 +463,13 @@
         "actorId": "bob",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "alice:1"
-        ],
+        "dependencyGroupIds": ["alice:1"],
         "operations": [
           {
             "type": "textRetract",
             "id": "bob:1:0",
             "containerId": "text",
-            "scalarIds": [
-              "alice:1:0/1"
-            ]
+            "scalarIds": ["alice:1:0/1"]
           }
         ]
       },
@@ -759,9 +745,7 @@
           "actorId": "alice",
           "counter": "2",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:1"
-          ],
+          "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
               "type": "containerCreate",
@@ -791,9 +775,7 @@
         "actorId": "charlie",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "alice:2"
-        ],
+        "dependencyGroupIds": ["alice:2"],
         "operations": [
           {
             "type": "textInsert",
@@ -844,9 +826,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "seed:1"
-          ],
+          "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
               "type": "treeRetract",
@@ -862,9 +842,7 @@
         "actorId": "bob",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "alice:1"
-        ],
+        "dependencyGroupIds": ["alice:1"],
         "operations": [
           {
             "type": "treeMove",
@@ -912,18 +890,13 @@
         "actorId": "bob",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "alice:1"
-        ],
+        "dependencyGroupIds": ["alice:1"],
         "operations": [
           {
             "type": "textMarkAssign",
             "id": "bob:1:0",
             "containerId": "body",
-            "scalarIds": [
-              "alice:1:0/0",
-              "alice:1:0/2"
-            ],
+            "scalarIds": ["alice:1:0/0", "alice:1:0/2"],
             "key": "bold",
             "value": {
               "type": "boolean",
@@ -989,9 +962,7 @@
         "actorId": "alice",
         "counter": "2",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "alice:1"
-        ],
+        "dependencyGroupIds": ["alice:1"],
         "operations": [
           {
             "type": "treeMove",
@@ -1071,9 +1042,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "setup:1"
-          ],
+          "dependencyGroupIds": ["setup:1"],
           "operations": [
             {
               "type": "textInsert",
@@ -1097,18 +1066,13 @@
         "actorId": "bob",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "alice:1"
-        ],
+        "dependencyGroupIds": ["alice:1"],
         "operations": [
           {
             "type": "textMarkAssign",
             "id": "bob:1:0",
             "containerId": "setup:1:0",
-            "scalarIds": [
-              "alice:1:0/0",
-              "alice:1:1/0"
-            ],
+            "scalarIds": ["alice:1:0/0", "alice:1:1/0"],
             "key": "bold",
             "value": {
               "type": "boolean",
@@ -1170,9 +1134,7 @@
         "actorId": "alice",
         "counter": "1",
         "epoch": "1",
-        "dependencyGroupIds": [
-          "setup:1"
-        ],
+        "dependencyGroupIds": ["setup:1"],
         "operations": [
           {
             "type": "mapAssign",
@@ -1189,6 +1151,87 @@
       },
       "expected": {
         "code": "ownerNotUnique"
+      }
+    },
+    {
+      "name": "tree placement anchors under a different parent",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "outline",
+          "kind": "tree"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "treeInsert",
+              "id": "alice:1:0",
+              "containerId": "outline",
+              "nodeId": "alice:1:0",
+              "parentNodeId": null,
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "R1"
+              }
+            },
+            {
+              "type": "treeInsert",
+              "id": "alice:1:1",
+              "containerId": "outline",
+              "nodeId": "alice:1:1",
+              "parentNodeId": null,
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "R2"
+              }
+            },
+            {
+              "type": "treeInsert",
+              "id": "alice:1:2",
+              "containerId": "outline",
+              "nodeId": "alice:1:2",
+              "parentNodeId": "alice:1:0",
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "under R1"
+              }
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:2",
+        "actorId": "alice",
+        "counter": "2",
+        "epoch": "1",
+        "dependencyGroupIds": ["alice:1"],
+        "operations": [
+          {
+            "type": "treeInsert",
+            "id": "alice:2:0",
+            "containerId": "outline",
+            "nodeId": "alice:2:0",
+            "parentNodeId": "alice:1:1",
+            "afterPositionId": "alice:1:2",
+            "value": {
+              "type": "string",
+              "value": "misanchored"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "code": "crossContainerReference"
       }
     }
   ]

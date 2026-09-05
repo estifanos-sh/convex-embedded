@@ -36,9 +36,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "seed:1"
-          ],
+          "dependencyGroupIds": ["seed:1"],
           "operations": []
         }
       ],
@@ -48,9 +46,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "seed:1"
-          ],
+          "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -103,9 +99,7 @@
           "actorId": "alice",
           "counter": "2",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:1"
-          ],
+          "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
               "type": "groupVisibilityAssign",
@@ -131,9 +125,7 @@
           "actorId": "alice",
           "counter": "2",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:1"
-          ],
+          "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -186,9 +178,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:1"
-          ],
+          "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -208,9 +198,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "seed:1"
-          ],
+          "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -263,9 +251,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "bob:1"
-          ],
+          "dependencyGroupIds": ["bob:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -283,9 +269,7 @@
           "actorId": "bob",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:1"
-          ],
+          "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -305,9 +289,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "seed:1"
-          ],
+          "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -325,9 +307,7 @@
           "actorId": "bob",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:1"
-          ],
+          "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -378,9 +358,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "seed:1"
-          ],
+          "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -398,9 +376,7 @@
           "actorId": "alice",
           "counter": "2",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:1"
-          ],
+          "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
               "type": "groupVisibilityAssign",
@@ -417,9 +393,7 @@
           "actorId": "alice",
           "counter": "3",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:2"
-          ],
+          "dependencyGroupIds": ["alice:2"],
           "operations": [
             {
               "type": "groupVisibilityAssign",
@@ -436,9 +410,7 @@
           "actorId": "alice",
           "counter": "3",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:2"
-          ],
+          "dependencyGroupIds": ["alice:2"],
           "operations": [
             {
               "type": "registerAssign",
@@ -489,9 +461,7 @@
           "actorId": "alice",
           "counter": "1",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "seed:1"
-          ],
+          "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
               "type": "registerAssign",
@@ -511,9 +481,7 @@
           "actorId": "alice",
           "counter": "2",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:1"
-          ],
+          "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
               "type": "groupVisibilityAssign",
@@ -530,9 +498,7 @@
           "actorId": "alice",
           "counter": "2",
           "epoch": "1",
-          "dependencyGroupIds": [
-            "alice:1"
-          ],
+          "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
               "type": "groupVisibilityAssign",
@@ -545,6 +511,109 @@
       ],
       "expected": {
         "code": "unknownReference"
+      }
+    },
+    {
+      "name": "visibility targets a later group of its own actor",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "value",
+          "kind": "register"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "alice:1",
+          "actorId": "alice",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:1:0",
+              "containerId": "value",
+              "value": {
+                "type": "string",
+                "value": "base"
+              }
+            }
+          ]
+        }
+      ],
+      "attempt": [
+        {
+          "id": "alice:2",
+          "actorId": "alice",
+          "counter": "2",
+          "epoch": "1",
+          "dependencyGroupIds": ["alice:1"],
+          "operations": [
+            {
+              "type": "groupVisibilityAssign",
+              "id": "alice:2:0",
+              "groupId": "alice:3",
+              "visible": false
+            }
+          ]
+        },
+        {
+          "id": "alice:3",
+          "actorId": "alice",
+          "counter": "3",
+          "epoch": "1",
+          "dependencyGroupIds": ["alice:2"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:3:0",
+              "containerId": "value",
+              "value": {
+                "type": "string",
+                "value": "later"
+              }
+            }
+          ]
+        }
+      ],
+      "corrected": [
+        {
+          "id": "alice:2",
+          "actorId": "alice",
+          "counter": "2",
+          "epoch": "1",
+          "dependencyGroupIds": ["alice:1"],
+          "operations": [
+            {
+              "type": "groupVisibilityAssign",
+              "id": "alice:2:0",
+              "groupId": "alice:1",
+              "visible": false
+            }
+          ]
+        },
+        {
+          "id": "alice:3",
+          "actorId": "alice",
+          "counter": "3",
+          "epoch": "1",
+          "dependencyGroupIds": ["alice:2"],
+          "operations": [
+            {
+              "type": "registerAssign",
+              "id": "alice:3:0",
+              "containerId": "value",
+              "value": {
+                "type": "string",
+                "value": "later"
+              }
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "code": "noncausalReference"
       }
     }
   ]
