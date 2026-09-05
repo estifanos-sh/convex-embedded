@@ -163,14 +163,15 @@ function valueReferencesAreActive(
   return true;
 }
 
-// Both clauses below are unreachable through an admissible scenario and are kept as a floor
-// rather than as live filtering: a container is published exactly once, in its creating group
-// (law:crdt-field-scope), so a value can only name a container whose activity its own winning
-// publication established, and an operation inside a container that lost its publication affects
-// only that container, which is never emitted. Removing either clause changes no fixture output.
-// The parser rules that make them unreachable — "exactly one matching owner reference" and "not
-// live in its author view" — are pinned in TypeScript and Rust; they, not this filter, are what
-// the guarantee rests on.
+// Both clauses below run and refuse operations during ordinary evaluation — instrumented, they
+// fire eight times across the case corpus and hundreds of times under schedule exhaustion — but
+// neither changes an observable result, so deleting either leaves the corpus green. The reason is
+// output neutrality rather than unreachability: an operation this filter drops belongs to a
+// container that is never emitted anyway, because a container is published exactly once in its
+// creating group (law:crdt-field-scope) and one that lost its publication is not reachable from a
+// root. So the filter decides nothing a reader can observe, and the parser rules that carry the
+// real guarantee — "exactly one matching owner reference" and "not live in its author view" — are
+// pinned in TypeScript and Rust.
 function operationReferencesAreActive(
   operation: Operation,
   activeContainers: ReadonlySet<string>,

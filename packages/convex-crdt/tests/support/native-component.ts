@@ -2081,15 +2081,23 @@ export class NativeFeedSubject {
       case "checkpoint":
         this.checkpoint(operation);
         break;
-      case "resumeFromContext":
+      case "resumeFromContext": {
+        // The publication's own roots are reported here, which is the only place they are read.
+        // A publication proves an author base and is never a resume base (law:crdt-feed-order), so
+        // naming what it published is what makes the refusal legible — and it puts the roots under
+        // the trace hash, where a wrong derivation shows up instead of being computed and dropped.
+        const publication = this.contextPublications.get(operation.group);
         this.trace(
           operation.type,
-          this.contextPublications.has(operation.group) ? "invalidResumeBase" : "unknownContext",
+          publication === undefined ? "unknownContext" : "invalidResumeBase",
           [`contextPublication:${operation.group}`],
           [],
-          {},
+          publication === undefined
+            ? {}
+            : { contextRoot: publication.contextRoot, stateRoot: publication.stateRoot },
         );
         break;
+      }
       case "hostedRead":
         this.hostedRead(operation);
         break;

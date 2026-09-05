@@ -4131,7 +4131,7 @@ pub struct NativeFeedSubject<'a> {
     pub traces: Vec<LogicalTrace>,
     feed: Vec<FeedEntryRecord>,
     checkpoints: BTreeMap<String, FeedPrefix>,
-    context_publications: BTreeSet<String>,
+    context_publications: BTreeMap<String, (ContextRoot, NodeRef)>,
     admissions: BTreeMap<String, AdmissionState>,
     replicas: BTreeMap<String, ReplicaState>,
     pages: BTreeMap<String, PullPageState>,
@@ -4147,7 +4147,7 @@ impl<'a> NativeFeedSubject<'a> {
             traces: Vec::new(),
             feed: Vec::new(),
             checkpoints: BTreeMap::new(),
-            context_publications: BTreeSet::new(),
+            context_publications: BTreeMap::new(),
             admissions: BTreeMap::new(),
             replicas: BTreeMap::new(),
             pages: BTreeMap::new(),
@@ -4457,7 +4457,19 @@ impl NativeFeedSubject<'_> {
                 checkpoint,
             } => self.checkpoint(replica, checkpoint),
             FeedOperation::ResumeFromContext { group, .. } => {
-                let outcome = if self.context_publications.contains(group) {
+                // A publication proves an author base and is never a resume base
+                // (law:crdt-feed-order), so the refusal names what it actually published.
+                let publication = self.context_publications.get(group).cloned();
+                let mut facts = serde_json::Map::new();
+                if let Some((context_root, state_root)) = &publication {
+                    facts.insert("contextRoot".to_owned(), context_root.to_text().into());
+                    facts.insert(
+                        "stateRoot".to_owned(),
+                        serde_json::to_value(state_root)
+                            .map_err(|error| DecodeError::new(format!("state root: {error}")))?,
+                    );
+                }
+                let outcome = if publication.is_some() {
                     "invalidResumeBase"
                 } else {
                     "unknownContext"
@@ -4467,7 +4479,7 @@ impl NativeFeedSubject<'_> {
                     outcome,
                     vec![format!("contextPublication:{group}")],
                     Vec::new(),
-                    serde_json::Map::new(),
+                    facts,
                 );
                 Ok(())
             }
@@ -4582,11 +4594,12 @@ impl NativeFeedSubject<'_> {
             if member.effect == Effect::Value {
                 published_state.insert(member.id.clone());
             }
-            // Both roots are derived so a mismatch in either shows up, matching the TypeScript
-            // subject; only the publication's existence is consulted by resumeFromContext.
-            feed_context_root(&lineage, epoch, &published_context)?;
-            feed_state_ref(&lineage, &published_state, NodeFamily::State)?;
-            self.context_publications.insert(member.id.clone());
+            // Retained rather than derived and dropped: resumeFromContext reports them, which is
+            // what puts them under the trace hash and makes a wrong derivation observable.
+            let context_root = feed_context_root(&lineage, epoch, &published_context)?;
+            let state_root = feed_state_ref(&lineage, &published_state, NodeFamily::State)?;
+            self.context_publications
+                .insert(member.id.clone(), (context_root, state_root));
         }
 
         let mut facts = serde_json::Map::new();
