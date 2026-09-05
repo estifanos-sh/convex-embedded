@@ -242,6 +242,15 @@ struct HiddenTreeExpected {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CycleTreeExpected {
+    parent: String,
+    children: Vec<TreeEntry>,
+    suppressed_position: String,
+    located_index: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ContainerRead {
     id: String,
@@ -277,7 +286,9 @@ struct StrictExpected {
     marks: MarksExpected,
     tree: TreeExpected,
     hidden_tree: HiddenTreeExpected,
+    cycle_tree: CycleTreeExpected,
     container: ContainerExpected,
+    prefix_container: ContainerExpected,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2188,7 +2199,9 @@ fn fixture_names_exact_read_shapes() {
             "marks",
             "tree",
             "hidden-tree",
-            "container"
+            "container",
+            "cycle-tree",
+            "prefix-container"
         ]
     );
     assert_eq!(
@@ -2202,11 +2215,18 @@ fn fixture_names_exact_read_shapes() {
             .as_slice()
         )
     );
-    assert!(strict
-        .sources
-        .iter()
-        .enumerate()
-        .all(|(index, source)| index == 6 || source.delivery.is_none()));
+    // Only the two sources that deliberately read a partial delivery carry one, and both name a
+    // prefix their fixture declares, which is what makes their materialized state differ from the
+    // whole scenario's.
+    assert_eq!(
+        strict
+            .sources
+            .iter()
+            .filter(|source| source.delivery.is_some())
+            .map(|source| source.id.as_str())
+            .collect::<Vec<_>>(),
+        ["hidden-sequence", "prefix-container"]
+    );
 
     assert_eq!(strict.expected.register.entry.operation_id, "bob:1:0");
     assert_eq!(strict.expected.count.value, "1");
@@ -2354,6 +2374,50 @@ fn scalar_collection_and_container_reads_match_v3_shapes() {
             )
             .unwrap(),
         None
+    );
+}
+
+/// A source pinned to a partial delivery must read the state that delivery produces, not the whole
+/// scenario's. Both containers exist under either reading, so nothing but the materialized state
+/// separates them, and the two sources' active and dormant ids are exact inverses.
+#[test]
+fn a_source_at_a_prefix_delivery_reads_that_prefix_state() {
+    let fixture = fixture();
+    let expected = strict_fixture().expected;
+    assert_eq!(
+        expected.prefix_container.active.id,
+        expected.container.dormant.id
+    );
+    assert_eq!(
+        expected.prefix_container.dormant.id,
+        expected.container.active.id
+    );
+    let at_prefix = source(&fixture, "prefix-container", 25);
+    assert_eq!(
+        at_prefix
+            .container_get(
+                &expected.prefix_container.active.id,
+                expected.prefix_container.active.kind
+            )
+            .unwrap(),
+        Some(binding::ContainerRead {
+            id: expected.prefix_container.active.id,
+            kind: expected.prefix_container.active.kind,
+            state: ContainerState::Active,
+        })
+    );
+    assert_eq!(
+        at_prefix
+            .container_get(
+                &expected.prefix_container.dormant.id,
+                expected.prefix_container.dormant.kind
+            )
+            .unwrap(),
+        Some(binding::ContainerRead {
+            id: expected.prefix_container.dormant.id,
+            kind: expected.prefix_container.dormant.kind,
+            state: ContainerState::Dormant,
+        })
     );
 }
 
@@ -2543,6 +2607,27 @@ fn tree_locates_losing_placements_under_historical_and_hidden_parents() {
             Some(hidden_parent.to_owned()),
             hidden_expected.located_index
         )
+    );
+
+    // A placement this subject's own selection calls the winner, under a parent the engine's
+    // cycle break moved it away from: locatable at its historical rank, contributing no visible
+    // item. Without that reconciliation a locate degrades into a naive placement count.
+    let cycle_expected = &strict.expected.cycle_tree;
+    let cycle_parent = cycle_expected.parent.as_str();
+    let mut cycle = source(&fixture, "cycle-tree", 4);
+    assert!(cycle
+        .tree_page(Some(cycle_parent), 8, None)
+        .unwrap()
+        .page
+        .is_empty());
+    let position = cycle.position(
+        PositionKind::Tree,
+        Some(cycle_expected.suppressed_position.clone()),
+        Some(cycle_parent.to_owned()),
+    );
+    assert_eq!(
+        cycle.tree_locate(&position).unwrap(),
+        (Some(cycle_parent.to_owned()), cycle_expected.located_index)
     );
 }
 

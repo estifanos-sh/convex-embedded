@@ -192,7 +192,18 @@ export type BindingFixture = Readonly<{
       losingPosition: string;
       locatedIndex: number;
     }>;
+    cycleTree: Readonly<{
+      parent: string;
+      children: readonly string[];
+      suppressedPosition: string;
+      locatedIndex: number;
+    }>;
     container: Readonly<{
+      active: ContainerExpected & { state: "active" };
+      dormant: ContainerExpected & { state: "dormant" };
+      unknown: ContainerExpected;
+    }>;
+    prefixContainer: Readonly<{
       active: ContainerExpected & { state: "active" };
       dormant: ContainerExpected & { state: "dormant" };
       unknown: ContainerExpected;
@@ -1991,7 +2002,9 @@ export function parseBindingFixture(input: unknown): BindingFixture {
       "marks",
       "tree",
       "hiddenTree",
+      "cycleTree",
       "container",
+      "prefixContainer",
     ],
     "binding.expected",
   );
@@ -2019,8 +2032,16 @@ export function parseBindingFixture(input: unknown): BindingFixture {
     ["parent", "children", "losingPosition", "locatedIndex"],
     "binding.expected.hiddenTree",
   );
+  const cycleTree = object(expected.cycleTree, "binding.expected.cycleTree");
+  exact(
+    cycleTree,
+    ["parent", "children", "suppressedPosition", "locatedIndex"],
+    "binding.expected.cycleTree",
+  );
   const container = object(expected.container, "binding.expected.container");
   exact(container, ["active", "dormant", "unknown"], "binding.expected.container");
+  const prefixContainer = object(expected.prefixContainer, "binding.expected.prefixContainer");
+  exact(prefixContainer, ["active", "dormant", "unknown"], "binding.expected.prefixContainer");
   const recovery = object(value.recovery, "binding.recovery");
   exact(
     recovery,
@@ -2189,6 +2210,15 @@ export function parseBindingFixture(input: unknown): BindingFixture {
         ),
         locatedIndex: index(hiddenTree.locatedIndex, "binding.expected.hiddenTree.locatedIndex"),
       },
+      cycleTree: {
+        parent: text(cycleTree.parent, "binding.expected.cycleTree.parent"),
+        children: array(cycleTree.children, "binding.expected.cycleTree.children", text),
+        suppressedPosition: text(
+          cycleTree.suppressedPosition,
+          "binding.expected.cycleTree.suppressedPosition",
+        ),
+        locatedIndex: index(cycleTree.locatedIndex, "binding.expected.cycleTree.locatedIndex"),
+      },
       container: {
         active: containerExpected(
           container.active,
@@ -2201,6 +2231,23 @@ export function parseBindingFixture(input: unknown): BindingFixture {
           true,
         ) as ContainerExpected & { state: "dormant" },
         unknown: containerExpected(container.unknown, "binding.expected.container.unknown", false),
+      },
+      prefixContainer: {
+        active: containerExpected(
+          prefixContainer.active,
+          "binding.expected.prefixContainer.active",
+          true,
+        ) as ContainerExpected & { state: "active" },
+        dormant: containerExpected(
+          prefixContainer.dormant,
+          "binding.expected.prefixContainer.dormant",
+          true,
+        ) as ContainerExpected & { state: "dormant" },
+        unknown: containerExpected(
+          prefixContainer.unknown,
+          "binding.expected.prefixContainer.unknown",
+          false,
+        ),
       },
     },
     recovery: {

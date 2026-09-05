@@ -22,59 +22,16 @@
     "bundleRejected"
   ],
   "surface": {
-    "register": [
-      "assign",
-      "get"
-    ],
-    "count": [
-      "add",
-      "get"
-    ],
-    "set": [
-      "add",
-      "retract",
-      "has",
-      "list"
-    ],
-    "map": [
-      "assign",
-      "retract",
-      "get",
-      "list"
-    ],
-    "sequence": [
-      "insert",
-      "move",
-      "retract",
-      "get",
-      "list"
-    ],
-    "text": [
-      "insert",
-      "retract",
-      "get",
-      "list"
-    ],
-    "textMark": [
-      "assign",
-      "retract",
-      "get",
-      "list"
-    ],
-    "tree": [
-      "insert",
-      "move",
-      "retract",
-      "get",
-      "list"
-    ],
-    "position": [
-      "capture",
-      "locate"
-    ],
-    "forbiddenNamespaces": [
-      "read"
-    ]
+    "register": ["assign", "get"],
+    "count": ["add", "get"],
+    "set": ["add", "retract", "has", "list"],
+    "map": ["assign", "retract", "get", "list"],
+    "sequence": ["insert", "move", "retract", "get", "list"],
+    "text": ["insert", "retract", "get", "list"],
+    "textMark": ["assign", "retract", "get", "list"],
+    "tree": ["insert", "move", "retract", "get", "list"],
+    "position": ["capture", "locate"],
+    "forbiddenNamespaces": ["read"]
   },
   "name": "candidate package-private binding behavior",
   "sources": [
@@ -126,11 +83,7 @@
       "epoch": "1",
       "path": "cases/group/selective-visibility.json",
       "containerId": "blocks",
-      "delivery": [
-        "alice:1",
-        "bob:1",
-        "alice:2"
-      ]
+      "delivery": ["alice:1", "bob:1", "alice:2"]
     },
     {
       "id": "text",
@@ -166,6 +119,21 @@
       "epoch": "1",
       "path": "cases/container/replacement.json",
       "containerId": "page"
+    },
+    {
+      "id": "cycle-tree",
+      "field": "cycle-tree-field",
+      "epoch": "1",
+      "path": "cases/tree/two-disjoint-cycles.json",
+      "containerId": "outline"
+    },
+    {
+      "id": "prefix-container",
+      "field": "prefix-container-field",
+      "epoch": "1",
+      "path": "cases/container/replacement.json",
+      "containerId": "page",
+      "delivery": ["alice:1", "bob:1", "alice:2"]
     }
   ],
   "expected": {
@@ -212,49 +180,26 @@
           }
         }
       ],
-      "captures": [
-        null,
-        "alice:2:0"
-      ],
+      "captures": [null, "alice:2:0"],
       "locates": [
-        [
-          "alice:1:0",
-          0
-        ],
-        [
-          "alice:2:0",
-          1
-        ],
-        [
-          "alice:3:0",
-          1
-        ]
+        ["alice:1:0", 0],
+        ["alice:2:0", 1],
+        ["alice:3:0", 1]
       ]
     },
     "hiddenSequence": {
       "entries": [],
-      "captures": [
-        null
-      ],
+      "captures": [null],
       "locates": [
-        [
-          "alice:1:0",
-          0
-        ],
-        [
-          "bob:1:0",
-          0
-        ]
+        ["alice:1:0", 0],
+        ["bob:1:0", 0]
       ]
     },
     "text": {
       "runs": [
         {
           "text": "A\u00e9",
-          "scalarIds": [
-            "alice:1:0/0",
-            "alice:1:0/2"
-          ]
+          "scalarIds": ["alice:1:0/0", "alice:1:0/2"]
         }
       ],
       "gets": [
@@ -268,24 +213,11 @@
         }
       ],
       "absent": "alice:1:0/1",
-      "captures": [
-        null,
-        "alice:1:0/0",
-        "alice:1:0/2"
-      ],
+      "captures": [null, "alice:1:0/0", "alice:1:0/2"],
       "locates": [
-        [
-          "alice:1:0/0",
-          1
-        ],
-        [
-          "alice:1:0/1",
-          1
-        ],
-        [
-          "alice:1:0/2",
-          2
-        ]
+        ["alice:1:0/0", 1],
+        ["alice:1:0/1", 1],
+        ["alice:1:0/2", 2]
       ]
     },
     "marks": {
@@ -333,19 +265,10 @@
           }
         }
       ],
-      "captures": [
-        null,
-        "alice:4:0"
-      ],
+      "captures": [null, "alice:4:0"],
       "locates": [
-        [
-          "alice:2:0",
-          0
-        ],
-        [
-          "alice:4:0",
-          1
-        ]
+        ["alice:2:0", 0],
+        ["alice:4:0", 1]
       ]
     },
     "hiddenTree": {
@@ -369,6 +292,28 @@
         "id": "ghost:1:0",
         "kind": "text"
       }
+    },
+    "cycleTree": {
+      "parent": "seed:1:1",
+      "children": [],
+      "suppressedPosition": "alice:1:0",
+      "locatedIndex": 0
+    },
+    "prefixContainer": {
+      "active": {
+        "id": "alice:2:0",
+        "kind": "text",
+        "state": "active"
+      },
+      "dormant": {
+        "id": "alice:1:0",
+        "kind": "text",
+        "state": "dormant"
+      },
+      "unknown": {
+        "id": "ghost:1:0",
+        "kind": "text"
+      }
     }
   },
   "recovery": {
@@ -384,17 +329,13 @@
       },
       {
         "id": "local:2",
-        "dependencies": [
-          "local:1"
-        ],
+        "dependencies": ["local:1"],
         "bytes": "BAUG",
         "value": "B"
       },
       {
         "id": "local:3",
-        "dependencies": [
-          "local:2"
-        ],
+        "dependencies": ["local:2"],
         "bytes": "BwgJ",
         "value": "C"
       },
@@ -413,25 +354,12 @@
       "code": "APPLICATION_REFUSED",
       "message": "policy refused"
     },
-    "terminalCodeSamples": [
-      "limitExceeded",
-      "invalidGroup",
-      "staleEpoch"
-    ],
+    "terminalCodeSamples": ["limitExceeded", "invalidGroup", "staleEpoch"],
     "localWriteCause": {
       "message": "local commit failed"
     },
-    "refusalOrder": [
-      "local:3",
-      "local:2",
-      "local:1"
-    ],
-    "materialized": [
-      "A",
-      "B",
-      "C",
-      "D"
-    ],
+    "refusalOrder": ["local:3", "local:2", "local:1"],
+    "materialized": ["A", "B", "C", "D"],
     "incomparableOrder": {
       "groups": [
         {
@@ -442,9 +370,7 @@
         },
         {
           "id": "zz:2",
-          "dependencies": [
-            "zz:1"
-          ],
+          "dependencies": ["zz:1"],
           "bytes": "EhMU",
           "value": "Q"
         },
@@ -456,23 +382,13 @@
         },
         {
           "id": "aa:2",
-          "dependencies": [
-            "aa:1"
-          ],
+          "dependencies": ["aa:1"],
           "bytes": "GBka",
           "value": "S"
         }
       ],
-      "terminalIds": [
-        "zz:1",
-        "aa:1"
-      ],
-      "expected": [
-        "zz:2",
-        "zz:1",
-        "aa:2",
-        "aa:1"
-      ]
+      "terminalIds": ["zz:1", "aa:1"],
+      "expected": ["zz:2", "zz:1", "aa:2", "aa:1"]
     }
   },
   "position": {
@@ -537,12 +453,7 @@
         "key": "cp1_Y29udmV4LWNyZHQvcG9zaXRpb24vdjEA7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACQAFAQE"
       }
     ],
-    "gapLengths": [
-      0,
-      1,
-      2,
-      3
-    ],
+    "gapLengths": [0, 1, 2, 3],
     "historicalAnchors": [
       {
         "state": "visible",
@@ -590,14 +501,8 @@
     "sameTokenTwice": {
       "capturedLeft": "operationA",
       "firstInserted": "operationB",
-      "leftPredecessors": [
-        "operationA",
-        "operationA"
-      ],
-      "rightPredecessors": [
-        "operationA",
-        "operationB"
-      ]
+      "leftPredecessors": ["operationA", "operationA"],
+      "rightPredecessors": ["operationA", "operationB"]
     },
     "viewport": {
       "visibleLength": "1000000",
@@ -672,17 +577,9 @@
       "continuationFirstIndex": "500064",
       "prefixItemsRead": 0,
       "exactIndexAboveJsSafe": "9007199254740993",
-      "invalidCases": [
-        "staleEpoch",
-        "crossParent",
-        "cursorSelectorMismatch"
-      ]
+      "invalidCases": ["staleEpoch", "crossParent", "cursorSelectorMismatch"]
     },
-    "persistence": [
-      "checkpoint",
-      "reopen",
-      "futureSuffix"
-    ],
+    "persistence": ["checkpoint", "reopen", "futureSuffix"],
     "invalidCases": [
       "empty",
       "unsupportedVersion",
@@ -709,10 +606,7 @@
   },
   "groupToken": {
     "format": "CCGI/v1",
-    "publicProperties": [
-      "bytes",
-      "key"
-    ],
+    "publicProperties": ["bytes", "key"],
     "fieldLineageKeyHex": "edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0",
     "otherLineageKeyHex": "2222222222222222222222222222222222222222222222222222222222222222",
     "sourceEpoch": "9",
@@ -723,12 +617,7 @@
     "restoredBytesHex": "4343474901edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000a111111111111111111111111111111110000000000000001",
     "sourceKey": "cg1_Q0NHSQHtuA4YUju0wMUroT10Lj6TLivHO38A44HLxAiPdnqzoAAAAAAAAAAJEREREREREREREREREREREQAAAAAAAAAB",
     "restoredKey": "cg1_Q0NHSQHtuA4YUju0wMUroT10Lj6TLivHO38A44HLxAiPdnqzoAAAAAAAAAAKEREREREREREREREREREREQAAAAAAAAAB",
-    "restoredIdentityKinds": [
-      "sequence",
-      "text",
-      "tree",
-      "container"
-    ],
+    "restoredIdentityKinds": ["sequence", "text", "tree", "container"],
     "restoredUses": [
       {
         "kind": "sequence",
@@ -766,10 +655,7 @@
   },
   "identityToken": {
     "format": "CCII/v1",
-    "publicProperties": [
-      "bytes",
-      "key"
-    ],
+    "publicProperties": ["bytes", "key"],
     "fieldLineageKeyHex": "edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0",
     "otherLineageKeyHex": "2222222222222222222222222222222222222222222222222222222222222222",
     "sourceEpoch": "9",
@@ -840,53 +726,17 @@
           "valueDigestHex": "2222222222222222222222222222222222222222222222222222222222222222"
         }
       ],
-      "expectedPages": [
-        [
-          "alpha",
-          "beta"
-        ],
-        [
-          "gamma"
-        ]
-      ]
+      "expectedPages": [["alpha", "beta"], ["gamma"]]
     },
     "map": {
-      "keys": [
-        "\ue000",
-        "\ud800\udc00",
-        "a"
-      ],
-      "expectedPages": [
-        [
-          "a",
-          "\ud800\udc00"
-        ],
-        [
-          "\ue000"
-        ]
-      ]
+      "keys": ["\ue000", "\ud800\udc00", "a"],
+      "expectedPages": [["a", "\ud800\udc00"], ["\ue000"]]
     },
     "textMark": {
-      "keys": [
-        "\ue000",
-        "\ud800\udc00",
-        "a"
-      ],
-      "expectedPages": [
-        [
-          "a",
-          "\ue000"
-        ],
-        [
-          "\ud800\udc00"
-        ]
-      ]
+      "keys": ["\ue000", "\ud800\udc00", "a"],
+      "expectedPages": [["a", "\ue000"], ["\ud800\udc00"]]
     },
-    "mutants": [
-      "javascriptUtf16",
-      "insertionOrder",
-      "cursorWithoutSelector"
-    ]
+    "mutants": ["javascriptUtf16", "insertionOrder", "cursorWithoutSelector"]
   },
   "pageEncoding": {
     "maximumBytes": 262144,
@@ -928,10 +778,7 @@
       "expectedUtf8Bytes": 256,
       "continuation": true
     },
-    "mutants": [
-      "itemCountOnly",
-      "postWriteOverfull"
-    ]
+    "mutants": ["itemCountOnly", "postWriteOverfull"]
   },
   "change": {
     "fieldLineage": "binding/\ud83e\uddea",
@@ -1334,9 +1181,7 @@
             ],
             "left": "alice:2:0",
             "right": null,
-            "removed": [
-              "bob:2:1"
-            ],
+            "removed": ["bob:2:1"],
             "values": [
               {
                 "id": "alice:6:0",
@@ -1370,19 +1215,11 @@
             "owners": [],
             "left": null,
             "right": "bob:4:0/2",
-            "removed": [
-              "bob:4:0/0",
-              "bob:4:0/1"
-            ],
+            "removed": ["bob:4:0/0", "bob:4:0/1"],
             "values": [
               {
                 "text": "a\ud83e\uddeab\ud800\udf48",
-                "scalarIds": [
-                  "bob:9:0/0",
-                  "bob:9:0/1",
-                  "bob:9:0/2",
-                  "bob:9:0/3"
-                ]
+                "scalarIds": ["bob:9:0/0", "bob:9:0/1", "bob:9:0/2", "bob:9:0/3"]
               }
             ]
           },
@@ -1406,9 +1243,7 @@
             },
             "owners": [],
             "key": "bold",
-            "scalarIds": [
-              "alice:6:1/0"
-            ],
+            "scalarIds": ["alice:6:1/0"],
             "value": null
           },
           "bytesHex": "07000000000000000d0104b0b0000000000000000000000000000b000000000000000600050004626f6c6401a11ce00000000000000000000000000a000000000000000601000000",
@@ -1793,13 +1628,7 @@
         "floor": "1"
       }
     ],
-    "lifecycle": [
-      "coalesced",
-      "unsubscribed",
-      "suspended",
-      "reopen",
-      "restore"
-    ],
+    "lifecycle": ["coalesced", "unsubscribed", "suspended", "reopen", "restore"],
     "baseline": {
       "highWater": "7",
       "stableKeys": 130,

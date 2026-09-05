@@ -158,6 +158,9 @@ pub struct ReadSubject {
     pub container_id: String,
     scenario: Scenario,
     delivery: Vec<String>,
+    // The state this delivery actually produces: a prefix names a partial delivery and its own
+    // expected, so a source pinned to that delivery must read it rather than the whole scenario's.
+    materialized: serde_json::Value,
     operations: Vec<Located>,
     cursors: HashMap<String, Cursor>,
     cursor_counter: usize,
@@ -183,12 +186,21 @@ impl ReadSubject {
         }
         let delivery = delivery.unwrap_or_else(|| scenario.deliveries[0].clone());
         let operations = locate(&scenario, &delivery)?;
+        let materialized = scenario
+            .prefixes
+            .iter()
+            .find(|candidate| candidate.delivery == delivery)
+            .map_or_else(
+                || scenario.expected.clone(),
+                |prefix| prefix.expected.clone(),
+            );
         Ok(Self {
             field,
             epoch,
             container_id,
             scenario,
             delivery,
+            materialized,
             operations,
             cursors: HashMap::new(),
             cursor_counter: 0,
@@ -444,7 +456,7 @@ impl ReadSubject {
         Ok(Some(ContainerRead {
             id: id.to_owned(),
             kind,
-            state: if self.scenario.expected.get(id).is_some() {
+            state: if self.materialized.get(id).is_some() {
                 ContainerState::Active
             } else {
                 ContainerState::Dormant
@@ -863,11 +875,13 @@ impl ReadSubject {
                 _ => None,
             })
             .collect::<HashMap<_, _>>();
+        let visible = self.materialized_children(parent);
         ordered(self.tree_placements(), parent)
             .into_iter()
             .filter_map(|placement| {
                 (selected.get(&placement.item_id) == Some(&placement.id)
                     && !hidden.contains(&placement.item_id)
+                    && visible.contains(&placement.item_id)
                     && origins[&placement.item_id].1)
                     .then(|| TreeEntry {
                         id: placement.item_id.clone(),
@@ -942,7 +956,44 @@ impl ReadSubject {
     }
 
     fn expected_container(&self) -> &serde_json::Value {
-        &self.scenario.expected[&self.container_id]
+        &self.materialized[&self.container_id]
+    }
+
+    /// The nodes the engine actually placed under `parent`. Selection alone is not enough: cycle
+    /// breaking can move a node away from the parent its own winning placement names, and a
+    /// placement that still resolves locally must then contribute no visible child.
+    fn materialized_children(&self, parent: Option<&str>) -> Vec<String> {
+        fn ids(nodes: &serde_json::Value) -> Vec<String> {
+            nodes
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|node| node.get("id")?.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        fn find<'a>(nodes: &'a serde_json::Value, parent: &str) -> Option<&'a serde_json::Value> {
+            for node in nodes.as_array()? {
+                if node.get("id").and_then(serde_json::Value::as_str) == Some(parent) {
+                    return node.get("children");
+                }
+                if let Some(children) = node.get("children") {
+                    if let Some(found) = find(children, parent) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        let Some(roots) = self.expected_container().get("roots") else {
+            return Vec::new();
+        };
+        match parent {
+            None => ids(roots),
+            Some(parent) => find(roots, parent).map(ids).unwrap_or_default(),
+        }
     }
 
     fn require_position(&self, position: &Position, kind: PositionKind) -> Result<(), String> {

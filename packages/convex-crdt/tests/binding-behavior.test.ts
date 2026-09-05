@@ -228,6 +228,23 @@ describe("candidate test-only binding reads", () => {
       });
     }
 
+    // A placement the binding's own selection calls the winner, under a parent the engine's
+    // cycle break moved it away from. It stays locatable at its historical rank and must
+    // contribute no visible item, which is the only thing separating locate from a naive count.
+    const cycle = subject("cycle-tree");
+    const cycleExpected = fixture.expected.cycleTree;
+    expect(
+      cycle.treePage({ parentNodeId: cycleExpected.parent, numItems: 8, cursor: null }).page,
+    ).toEqual([]);
+    expect(
+      cycle.treeLocate(
+        cycle.position("tree", cycleExpected.suppressedPosition, cycleExpected.parent),
+      ),
+    ).toEqual({
+      parentNodeId: cycleExpected.parent,
+      index: BigInt(cycleExpected.locatedIndex),
+    });
+
     const hidden = subject("hidden-tree");
     const hiddenExpected = fixture.expected.hiddenTree;
     expect(
@@ -361,6 +378,29 @@ describe("candidate test-only binding reads", () => {
     expect(
       binding.containerGet(binding.containerRef(expected.unknown.id, expected.unknown.kind)),
     ).toBeNull();
+
+    // The same fixture read at its prefix delivery, where the replacement has landed but the
+    // control that undoes it has not. Both containers exist either way, so only reading the state
+    // this delivery produces — rather than the whole scenario's — tells them apart, and the two
+    // sources' active and dormant ids are exact inverses.
+    const atPrefix = subject("prefix-container");
+    const prefixExpected = fixture.expected.prefixContainer;
+    expect(prefixExpected.active.id).toBe(expected.dormant.id);
+    expect(prefixExpected.dormant.id).toBe(expected.active.id);
+    expect(
+      atPrefix.containerGet(
+        atPrefix.containerRef(prefixExpected.active.id, prefixExpected.active.kind),
+      ),
+    ).toEqual({
+      state: "active",
+      id: prefixExpected.active.id,
+      kind: prefixExpected.active.kind,
+    });
+    expect(
+      atPrefix.containerGet(
+        atPrefix.containerRef(prefixExpected.dormant.id, prefixExpected.dormant.kind),
+      ),
+    ).toEqual({ state: "dormant" });
     expect(() =>
       binding.containerGet({
         ...binding.containerRef(expected.active.id, expected.active.kind),
