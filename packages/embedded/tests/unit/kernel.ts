@@ -18,13 +18,54 @@ const contract = JSON.parse(
 ) as {
   schema: {
     tables: { name: string; fields: [string, string][]; indexes: { name: string; fields: string[] }[] }[];
+    validators: Record<string, string>;
     expected: { tableCount: number; indexCount: number };
   };
 };
 
+/**
+ * The Convex validator kind a contract type must store through.
+ *
+ * Comparing field names alone would let a column flip from `v.string()` to `v.int64()` unnoticed,
+ * which is the whole reason the projection is written down. Refinements deliberately collapse here
+ * — every hex width, `u64Hex16`, and bounded string is one `string` — because that is exactly what
+ * the projection says, and what `law:crdt-native-schema-v1` warns the column does not prove.
+ */
+const expectedKind = (type: string): { kind: string; optional: boolean } => {
+  const optional = type.startsWith("optional(");
+  const inner = optional ? type.slice("optional(".length, -1) : type;
+  const named = contract.schema.validators[inner];
+  if (named !== undefined) return { kind: expectedKind(named).kind, optional };
+  const head = (prefix: string): boolean => inner.startsWith(prefix);
+  const kind =
+    head("union(") || head("enum(")
+      ? "union"
+      : head("object(")
+        ? "object"
+        : head("array(") || head("boundedArray(")
+          ? "array"
+          : head("id(")
+            ? "id"
+            : head("int64(") || head("u32(")
+              ? "int64"
+              : inner === "commitTs"
+                ? "commitTs"
+                : inner === "bytes"
+                  ? "bytes"
+                  : inner === "number"
+                    ? "float64"
+                    : inner === "any"
+                      ? "any"
+                      : "string";
+  return { kind, optional };
+};
+
 const tables = schema.tables as unknown as Record<
   string,
-  { validator: { fields: Record<string, unknown> }; indexes: { indexDescriptor: string; fields: string[] }[] }
+  {
+    validator: { fields: Record<string, { kind: string; isOptional: string }> };
+    indexes: { indexDescriptor: string; fields: string[] }[];
+  }
 >;
 
 describe("native component schema", () => {
@@ -39,6 +80,18 @@ describe("native component schema", () => {
       expect(Object.keys(tables[table.name]!.validator.fields).sort(), table.name).toEqual(
         table.fields.map(([field]) => field).sort(),
       );
+    }
+  });
+
+  it("stores every field through the validator its contract type projects to", () => {
+    for (const table of contract.schema.tables) {
+      for (const [field, type] of table.fields) {
+        const declared = tables[table.name]!.validator.fields[field]!;
+        expect(
+          { kind: declared.kind, optional: declared.isOptional === "optional" },
+          `${table.name}.${field} (${type})`,
+        ).toEqual(expectedKind(type));
+      }
     }
   });
 
