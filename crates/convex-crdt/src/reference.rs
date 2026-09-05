@@ -79,6 +79,7 @@ fn reachable_groups<'a>(scenario: &'a Scenario, delivery: &[String]) -> Vec<&'a 
         let mut changed = false;
         for group in &scenario.groups {
             if delivered.contains(group.id.as_str())
+                && group.epoch == scenario.epoch
                 && !reachable.contains(group.id.as_str())
                 && group
                     .dependency_group_ids
