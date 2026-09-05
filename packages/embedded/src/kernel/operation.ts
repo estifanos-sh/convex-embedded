@@ -13,7 +13,6 @@ import {
   readValue,
   Refusal,
   refuse,
-  type CrdtValue,
   type ValueMeter,
   type ValueRejection,
 } from "./value.js";
@@ -241,7 +240,7 @@ export function decodeOperation(bytes: Uint8Array): OperationResult {
     const type = OPERATION_TYPES[tag];
     if (type === undefined) refuse("unknownTag");
     readPayload(reader, type);
-    if (!reader.exhausted) refuse("trailingBytes" as ValueRejection);
+    if (!reader.exhausted) refuse("trailingBytes");
     return { status: "valid", type };
   } catch (error) {
     if (error instanceof Refusal) {

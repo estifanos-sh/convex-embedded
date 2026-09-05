@@ -66,17 +66,22 @@ export type ValueResult =
       readonly meter?: ValueMeter;
     };
 
-/** Thrown while decoding and caught at each codec's boundary, so refusals stay values. */
-export class Refusal extends Error {
+/**
+ * Thrown while decoding and caught at each codec's boundary, so refusals stay values.
+ *
+ * The code is left generic because each codec owns its own vocabulary — an operation can refuse a
+ * scalar offset the value codec has no word for — and the carrier has no reason to know them all.
+ */
+export class Refusal<Code extends string = string> extends Error {
   constructor(
-    readonly code: ValueRejection,
+    readonly code: Code,
     readonly meter?: ValueMeter,
   ) {
     super(code);
   }
 }
 
-export const refuse = (code: ValueRejection, meter?: ValueMeter): never => {
+export const refuse = <Code extends string>(code: Code, meter?: ValueMeter): never => {
   throw new Refusal(code, meter);
 };
 
