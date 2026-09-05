@@ -163,6 +163,14 @@ function valueReferencesAreActive(
   return true;
 }
 
+// Both clauses below are unreachable through an admissible scenario and are kept as a floor
+// rather than as live filtering: a container is published exactly once, in its creating group
+// (law:crdt-field-scope), so a value can only name a container whose activity its own winning
+// publication established, and an operation inside a container that lost its publication affects
+// only that container, which is never emitted. Removing either clause changes no fixture output.
+// The parser rules that make them unreachable — "exactly one matching owner reference" and "not
+// live in its author view" — are pinned in TypeScript and Rust; they, not this filter, are what
+// the guarantee rests on.
 function operationReferencesAreActive(
   operation: Operation,
   activeContainers: ReadonlySet<string>,

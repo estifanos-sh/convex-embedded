@@ -69,6 +69,14 @@
       "sha256": "6910295f77a8f2e45bbaab0d8e3f079553da565b58da70d3af997eb85b7deb01"
     },
     {
+      "path": "cases/group/dependency-withheld.json",
+      "sha256": "ce3b77512f09b3ac3a3ff364547afa61af00842cb82aeb0336e9faca92593b6f"
+    },
+    {
+      "path": "cases/group/foreign-epoch-withheld.json",
+      "sha256": "765a008ea0a17a62871a4b2b914945b81e3750d6964cddb2d765b313e4d3b638"
+    },
+    {
       "path": "cases/group/hidden-add-retraction.json",
       "sha256": "a46620f3267ed90e80fedc671d86a51c5c84ab276aa71a28bb4668da9b94ddf5"
     },
