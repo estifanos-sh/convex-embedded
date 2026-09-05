@@ -396,11 +396,11 @@
     },
     {
       "path": "invalid/semantic/cross-reference-and-authoring.json",
-      "sha256": "1f0245f4b739d0eaf06e11398597cdc4b9b3cf45010caf22f206985b4cb67418"
+      "sha256": "69ee7a17d128bab045c8fd98438b3ab31badcb9ca7de2d7ea8bcc334dcaafab5"
     },
     {
       "path": "invalid/semantic/group-structure.json",
-      "sha256": "575ea400893d94869a2db15dcce46eae2acaad0fa66c2a0d14614ea08cf3facc"
+      "sha256": "ce61f8f5331ec3d5b9782577ebe5e06efe3ac882cecf11922f342f964ce9be8e"
     }
   ]
 }
