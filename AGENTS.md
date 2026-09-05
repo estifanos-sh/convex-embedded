@@ -1192,6 +1192,37 @@ directly, `documents:read { slug }` returns `[]`. Two node replicas do not repro
 shape converges in 403ms without a reopen and 1011ms with one, so whatever this is lives in the
 browser host rather than in the shared driver. No cause is established; do not pin one.
 
+### Three of the browser lane's five failures are lane contention, not defects — recorded 2026-09-05
+
+After the artifact fell 7,878,270 to 5,301,915 bytes — eleven more gated turso subsystems, MVCC and
+its vendored skiplist deleted outright, `build-std` with `optimize_for_size`, and the napi binding's
+generic instantiations erased — the browser gate lanes were run to confirm the wasm path still
+works. Only the browser lanes exercise it: the 445 Rust and 1132 vitest tests all drive the _native_
+addon, which the binding macro compiles on a different `cfg` with `asyncness: [async]` and a storage
+thread, so a wasm-only break would pass every one of them.
+
+The lane reported browser 5 failed of 37 and webkit 2 of 5. **Three of the five reproduce nowhere
+but under the full lane.** Re-run individually against the same deployment and the same artifact,
+minutes later: `routes actions to the configured Convex deployment` passes in 2.50s against the 30s
+budget it had exhausted; `pushes root documents to the configured Convex deployment from browser
+remote` passes in 6.13s after failing with `worker request "mutation" timed out after 30000ms.
+Worker was terminated`; `propagates a hosted delete across independent browser stores` passes in
+22.84s. Two remain genuinely red and both are already recorded above: `reconnects an offline
+mutation…` on both engines, which has no hosted route to its premise, and `hidden and terminated
+owners release storage to convergent followers`.
+
+So the engine cuts are cleared — nothing in the artifact broke. What the run measures instead is the
+lane oversubscribing one shared deployment: several browser replicas opening at once, each paying
+the first-page cost this file records at 12.9s, against 30s test budgets. The `Worker was
+terminated` string is the harness reclaiming a worker after its own timeout, not a crash; the log
+carries no panic, no `RuntimeError`, no unreachable, and no out-of-bounds across the whole run.
+
+`law:durability-lanes` forbids retrying these into green, and that is right — a retry would mask the
+data-loss class the lane exists to catch. But a red count that includes three tests which pass alone
+is not a defect count, and reading it as one sends the next person after phantoms. Establishing
+which of the five are real means re-running each failure individually, as was done here. Nothing
+about the two surviving failures is changed by this entry.
+
 <!-- convex-ai-start -->
 
 This project uses [Convex](https://convex.dev) as its backend.
