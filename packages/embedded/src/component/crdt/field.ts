@@ -74,7 +74,6 @@ export async function readyCheckpointRead(
   return checkpoint;
 }
 
-/** Returns null when a retained revision pins the checkpoint. */
 export async function checkpointRemove(
   ctx: MutationCtx,
   checkpoint: Checkpoint,
@@ -91,7 +90,6 @@ export async function checkpointRemove(
     return deleteResult(1, true);
   }
 
-  // revisionStaging owns a blob for an in-flight capture exactly like a retained revision does.
   const [checkpoints, staged, revisions] = await Promise.all([
     ctx.db
       .query("crdtCheckpoints")
@@ -111,8 +109,6 @@ export async function checkpointRemove(
     return deleteResult(1, true);
   }
 
-  // The blob row goes before its first chunk: a paged removal must never commit a readable blob
-  // whose bytes it has already released, and a hash lookup can no longer adopt this one.
   const blob = await ctx.db.get(blobId);
   let deleted = 0;
   if (blob) {

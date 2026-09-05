@@ -1,15 +1,3 @@
-/**
- * Shared types and the platform-neutral embedded Convex client base.
- *
- * @remarks
- * Most applications import {@link ConvexEmbeddedClient} from
- * `@estifanos-sh/convex-embedded/browser` or from the separate
- * `@estifanos-sh/convex-embedded/node` entrypoint. This module holds the shared types and
- * base client implementation used by those public entrypoints and by internal
- * test runtimes.
- *
- * @packageDocumentation
- */
 import { convexToJson, type Value } from "convex/values";
 import { getFunctionName } from "convex/server";
 import type {
@@ -102,81 +90,18 @@ export type { ConvexEmbeddedSchema } from "../schema/define";
 export type { DocHandle, DocOptions, DocStatus, DocFieldCapability } from "../crdt/doc";
 export type { AuthTokenFetcher } from "convex/browser";
 
-/**
- * A watched query handle.
- *
- * @remarks
- * Watches are lazy. Calling {@link Watch.onUpdate} starts the underlying local
- * or hosted subscription, and the returned cleanup function stops that
- * subscription when the last listener is removed.
- *
- * @typeParam T - Return type of the watched Convex query.
- *
- * @example
- * ```ts
- * const watch = client.watchQuery(api.todos.list);
- * const unsubscribe = watch.onUpdate(() => {
- *   console.log(watch.localQueryResult());
- * });
- * ```
- *
- * @public
- */
 export interface Watch<T> {
-  /**
-   * Registers a callback that runs after the local query result changes.
-   *
-   * @param callback - Function invoked after the local query result changes.
-   * @returns A function that unsubscribes this callback.
-   */
   onUpdate(callback: () => void): () => void;
 
-  /**
-   * Returns the latest query result, or `undefined` while no result has been produced.
-   *
-   * @returns The most recent query result, or `undefined` before the first result.
-   * @throws The latest query error when the watched query is currently in an error state.
-   */
   localQueryResult(): T | undefined;
 
-  /**
-   * Returns the latest local query log lines when available.
-   *
-   * @returns Query log lines captured during the latest local execution.
-   */
   localQueryLogs(): string[] | undefined;
 }
 
-/**
- * Convex function modules keyed by module path.
- *
- * @remarks
- * Internal non-browser runtimes receive this map directly. The browser client
- * usually gets it from the Vite/unplugin adapter through the generated virtual
- * module.
- *
- * @public
- */
 export type ConvexModules = ModuleMap;
 
-/**
- * Device-only function modules keyed by namespaced local module id.
- *
- * @remarks
- * Bundler-driven runtimes receive this map from the generated virtual module. Node passes it
- * directly.
- *
- * @public
- */
 export type ConvexLocalModules = LocalModuleMap;
 
-/**
- * The only application code accepted by {@link EmbeddedClient.open}. It is an imported, stamped,
- * private local action with no arguments and a `null` result; arbitrary callbacks and hosted
- * function references are intentionally not representable here.
- *
- * @public
- */
 export type LocalSetupAction = LocalAction<"internal", any, any>;
 
 type ValidLocalSetup<Setup extends LocalSetupAction> = keyof LocalFunctionArgs<Setup> extends never
@@ -185,117 +110,59 @@ type ValidLocalSetup<Setup extends LocalSetupAction> = keyof LocalFunctionArgs<S
     : never
   : never;
 
-/** Arguments accepted by a device-only function at the app surface. @public */
 export type LocalArgs<Fn> =
   LocalFunctionArgs<Fn> extends Record<string, never>
     ? [args?: Record<string, never>]
     : [args: LocalFunctionArgs<Fn>];
 
-/**
- * Mutable authentication state shared by the app client and its remote driver.
- *
- * @internal
- */
 export interface EmbeddedAuthState {
   fetchToken?: AuthTokenFetcher;
   onChange?: (isAuthenticated: boolean) => void;
   identity: UserIdentity | null;
 }
 
-/**
- * Native Convex remote replication options.
- *
- * @remarks
- * Function paths are intentionally not configurable. Native remote replication
- * always uses the canonical `convex/embedded.ts` exports `pull` and `push`.
- *
- * @public
- */
 export interface ConvexEmbeddedRemoteOptions {
-  /** Convex deployment URL, such as `https://example.convex.cloud`. */
   url: string;
-  /** Receive timeout for one remote protocol tick. */
   receiveTimeoutMs?: number;
-  /** Operation timeout for remote query/mutation/action protocol work. */
   operationTimeoutMs?: number;
 }
 
-/**
- * Platform-neutral embedded client configuration.
- *
- * @remarks
- * Platform clients adapt this shape to browser WASM/OPFS storage or Node
- * native storage before constructing the shared client.
- *
- * @internal
- */
 interface EmbeddedClientBaseOptions {
-  /** Convex function modules executed by the local runtime. */
   modules: ConvexModules;
-  /** Device-only function modules imported when the runtime starts. */
   localModules?: ConvexLocalModules;
-  /** Build-stamped setup identities actually present in the loaded local registry. @internal */
   localSetupIdentities?: Readonly<Record<string, string>>;
-  /** Storage backend, or a promise for one, owned by the client. */
   store: StorageBackend | Promise<StorageBackend>;
-  /** Mutable auth state shared with the remote driver. */
   authState?: EmbeddedAuthState;
-  /** Optional native remote replication configuration. */
   remote?: ConvexEmbeddedRemoteOptions;
 }
 
-/** Platform-neutral embedded client configuration. @internal */
 export type EmbeddedClientOptions = EmbeddedClientBaseOptions &
   (
     | {
-        /** Live Convex schema analyzed while constructing the client. */
         schema: ConvexEmbeddedSchema;
         manifest?: never;
         moduleGraphHash?: never;
         storeSchema?: never;
       }
     | {
-        /** Trusted build-time function placement metadata. */
         manifest: RuntimeFunctionManifest;
-        /** Build-time hash of the complete device module graph. */
         moduleGraphHash: string;
         schema?: never;
-        /** Generated literal storage schema for native clients without a TS evaluator. */
         storeSchema: StoreSchema;
       }
   );
 
-/**
- * Platform-neutral embedded client configuration for a prebuilt runtime.
- *
- * @remarks
- * Browser clients use this form when a worker-backed runner owns the runtime
- * and storage lifecycle.
- *
- * @internal
- */
 export interface EmbeddedRuntimeClientOptions {
-  /** Optional cleanup hook invoked by {@link EmbeddedClient.close}. */
   close?: () => Promise<void> | void;
-  /**
-   * Synchronously available runner whose events are observed before {@link runner} resolves, so
-   * boot-lifecycle runtime events are observed before the client reports readiness.
-   */
   eagerRunner?: Runner;
-  /** Prebuilt runner used to execute Convex functions. */
   runner: Runner | Promise<Runner>;
-  /** Mutable auth state shared with the remote driver. */
   authState?: EmbeddedAuthState;
-  /** Hosted function transport owned by the shared client; replication remains worker-owned. */
   hosted?: ConvexEmbeddedRemoteOptions;
-  /** Whether the prebuilt runtime owns a configured remote replication lifecycle. */
   remoteConfigured?: boolean;
 }
 
-/** A platform adapter whose expensive runtime acquisition is deferred to `client.open()`. @internal */
 export interface DeferredEmbeddedClientOptions {
   authState?: EmbeddedAuthState;
-  /** Hosted configuration recorded before opening; no network work starts until `open()`. */
   hosted?: ConvexEmbeddedRemoteOptions;
   start(setup?: LocalSetupAction): Promise<EmbeddedClientOptions | EmbeddedRuntimeClientOptions>;
 }
@@ -303,17 +170,11 @@ export interface DeferredEmbeddedClientOptions {
 interface ClientState {
   close: () => Promise<void> | void;
   remote?: RemoteSurface;
-  /**
-   * Whether a remote was configured and started for this client. The storage backend always
-   * exposes a {@link RemoteSurface}, so presence of `remote` alone does not mean the client is
-   * replicating. Only configured remote options start the push/pull loop.
-   */
   remoteConfigured: boolean;
   runner: Runner;
   store?: StorageBackend;
 }
 
-/** The lifecycle of the device-local runtime. @public */
 export type EmbeddedLocalConnectionState =
   | { readonly status: "idle" }
   | { readonly status: "starting" }
@@ -321,18 +182,6 @@ export type EmbeddedLocalConnectionState =
   | { readonly status: "failed"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
-/**
- * The lifecycle of durable replication, distinct from hosted Convex requests.
- *
- * @remarks
- * `blocked` and `error` are deliberately separate causes. `blocked` means replication never ran
- * because the device-local runtime failed to open — the fault is local (storage, migration, wasm),
- * and `local.status` is `failed` with the same cause. `error` means replication itself failed while
- * the local runtime is usable. Rendering both as one "sync error" hides a local fault behind a
- * network-shaped label.
- *
- * @public
- */
 export type EmbeddedReplicationConnectionState =
   | { readonly status: "disabled" }
   | { readonly status: "starting" }
@@ -342,16 +191,13 @@ export type EmbeddedReplicationConnectionState =
   | { readonly status: "error"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
-/** Local and replication readiness reported by {@link EmbeddedClient.connectionState}. @public */
 export interface EmbeddedConnectionState {
   readonly local: EmbeddedLocalConnectionState;
   readonly replication: EmbeddedReplicationConnectionState;
 }
 
-/** Stable categories produced while the local runtime or replication driver changes state. @public */
 export type EmbeddedConnectionErrorCode = (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number];
 
-/** A serializable connection failure, present only in a failed/error state branch. @public */
 export interface EmbeddedConnectionError {
   readonly code: EmbeddedConnectionErrorCode;
   readonly message: string;
@@ -363,12 +209,6 @@ interface StateCell<T> {
   write(value: T): void;
 }
 
-/**
- * A state snapshot and subscription cell with Convex-style change notifications.
- *
- * Writes synchronously replace the current snapshot, structural duplicates are ignored, and a
- * microtask coalesces an arbitrary burst into one notification carrying the latest value.
- */
 function stateCell<T>(initial: T, equals: (left: T, right: T) => boolean): StateCell<T> {
   let value = initial;
   let queued = false;
@@ -475,10 +315,6 @@ function assertNever(value: never): never {
   throw new Error(`Unexpected embedded connection state: ${JSON.stringify(value)}`);
 }
 
-/**
- * State per watched query. `baseValue`/`baseError` come from the runtime and are published as the
- * current watched value/error.
- */
 interface QueryState<T = unknown> {
   args: Record<string, unknown>;
   baseError: unknown;
@@ -494,16 +330,6 @@ interface QueryState<T = unknown> {
   value: T | undefined;
 }
 
-/**
- * Platform-neutral embedded Convex client.
- *
- * @remarks
- * Convex functions execute in JavaScript; storage is supplied by a platform
- * backend. Applications should use the platform-specific
- * `ConvexEmbeddedClient` exports instead of constructing this base class.
- *
- * @internal
- */
 export class EmbeddedClient {
   private closed = false;
   private opened = false;
@@ -564,9 +390,6 @@ export class EmbeddedClient {
       runtime: (request) => this.runDevtoolsRequest(request),
       snapshot: () => this.devtoolsSnapshot(),
     });
-    // A prebuilt runner is an internal handoff from a worker/lifecycle owner that has already
-    // acquired its resources. Keep that test/adapter seam eager; all public platform clients use
-    // the deferred `start` form and remain inert until `open()`.
     if ("runner" in options) {
       this.opened = true;
       this.setLocalConnection({ status: "starting" });
@@ -588,7 +411,6 @@ export class EmbeddedClient {
     }
   }
 
-  /** Open an application-authorized structural Loro field as a durable real LoroDoc. */
   doc<
     Args extends Record<string, Value>,
     Projection extends Value,
@@ -607,15 +429,6 @@ export class EmbeddedClient {
     });
   }
 
-  /**
-   * Opens storage and starts the local runtime. Construction is inert: no worker, native store,
-   * scheduler, or remote connection is created before this call.
-   *
-   * @remarks
-   * An open failure is terminal for this client instance. Call {@link close}, construct a new
-   * client, and call `open()` with the same setup identity to resume a durable candidate. This
-   * avoids reusing a partially acquired platform runner after a failed initialization.
-   */
   open(): Promise<void>;
   open<Setup extends LocalSetupAction>(setup: ValidLocalSetup<Setup>): Promise<void>;
   open(setup?: LocalSetupAction): Promise<void> {
@@ -630,8 +443,6 @@ export class EmbeddedClient {
     }
     let identity: string;
     try {
-      // Validate the semantic setup identity before a platform adapter can acquire a worker,
-      // storage lease, or native handle. A rejected setup must leave this client unopened.
       identity = setupIdentity(setup);
       this.configureOpen(setup, identity);
     } catch (error) {
@@ -662,10 +473,8 @@ export class EmbeddedClient {
     return this.state.then(() => undefined);
   }
 
-  /** Platform adapters may snapshot a validated setup before deferred resources are acquired. */
   protected configureOpen(_setup: LocalSetupAction | undefined, _identity: string): void {}
 
-  /** Uses the normal Convex token fetcher for future hosted exchanges. */
   setAuth(fetchToken: AuthTokenFetcher, onChange?: (isAuthenticated: boolean) => void): void {
     this.ensureNotClosed();
     this.auth.fetchToken = fetchToken;
@@ -675,7 +484,6 @@ export class EmbeddedClient {
     if (this.opened) void this.refreshIdentity(generation);
   }
 
-  /** Immediately switches local execution to the unauthenticated partition. */
   clearAuth(): void {
     this.ensureNotClosed();
     this.auth.fetchToken = undefined;
@@ -687,18 +495,10 @@ export class EmbeddedClient {
     if (this.opened) this.identityReady = this.clearIdentity(generation);
   }
 
-  /** Returns the current local and replication readiness snapshot. */
   connectionState(): EmbeddedConnectionState {
     return this.connection.read();
   }
 
-  /**
-   * Calls `callback` after a structural local or replication state change.
-   *
-   * @remarks
-   * This is live-only, follows Convex's connection-state callback shape, and batches changes that
-   * occur in one microtask into a single callback with the latest snapshot.
-   */
   subscribeToConnectionState(
     callback: (connectionState: EmbeddedConnectionState) => void,
   ): () => void {
@@ -706,13 +506,6 @@ export class EmbeddedClient {
     return this.connection.subscribe(callback);
   }
 
-  /**
-   * Observes future terminal settlements after the native store durably writes them.
-   *
-   * @remarks
-   * This channel is live and non-replayable. It never reports internal rebase attempts or raw
-   * server rejection reasons.
-   */
   subscribeToMutationSettlements(
     callback: (settlement: EmbeddedMutationSettlement) => void,
   ): () => void {
@@ -726,21 +519,6 @@ export class EmbeddedClient {
     };
   }
 
-  /**
-   * Executes a Convex query against the embedded runtime.
-   *
-   * @typeParam Query - Convex query function reference type.
-   * @param query - Convex query function reference.
-   * @param args - Query arguments.
-   * @returns The query return value.
-   * @throws An error thrown by the query handler, argument validation, return
-   * validation, storage setup, or a closed client.
-   *
-   * @example
-   * ```ts
-   * const todos = await client.query(api.todos.list, {});
-   * ```
-   */
   query<Query extends FunctionReference<"query">>(
     query: Query,
     ...args: OptionalRestArgs<Query>
@@ -756,9 +534,6 @@ export class EmbeddedClient {
     const runner = await this.openRunner();
     const reference = toReference(query, runner.localConfigured);
     const normalized = toArgs(args[0]);
-    // A one-shot `query()` returns to its caller only — it never feeds the reactive cache. The
-    // watcher loop is the sole producer of `baseValue`/`baseError`, so a concurrent watched read
-    // cannot tear against this result. Mirrors Convex's `client.query()`.
     return await this.recordOperation("query", getFunctionName(reference), normalized, async () => {
       const cachedPlacement = this.cachedLocalRoute(reference, "query");
       const route = cachedPlacement
@@ -771,20 +546,6 @@ export class EmbeddedClient {
     });
   }
 
-  /**
-   * Executes a Convex mutation against the embedded runtime.
-   *
-   * @typeParam Mutation - Convex mutation function reference type.
-   * @param mutation - Convex mutation function reference.
-   * @param args - Mutation arguments.
-   * @returns The mutation return value.
-   * @throws An error thrown by the mutation handler, validation, storage commit, or a closed client.
-   *
-   * @example
-   * ```ts
-   * await client.mutation(api.todos.create, { text: "Write docs" });
-   * ```
-   */
   mutation<Mutation extends FunctionReference<"mutation">>(
     mutation: Mutation,
     ...args: OptionalRestArgs<Mutation>
@@ -800,20 +561,6 @@ export class EmbeddedClient {
     return await this.runMutation(mutation, args[0]);
   }
 
-  /**
-   * Executes a mutation and reports the replication mutation id it was allocated.
-   *
-   * @remarks
-   * {@link subscribeToMutationSettlements} is client-wide, so a caller that acts on a refusal —
-   * a structural Loro handle, which rewinds its document and discards what it held — has to be able
-   * to tell a settlement for a write it authored from one for a write another caller made through
-   * the same function. The mutation id is the only thing a settlement carries that can answer that.
-   * `onAuthored` runs before the mutation resolves and therefore before any settlement for it, and
-   * it does not run for a mutation that resolves locally, because such a mutation never replicates
-   * and never settles.
-   *
-   * @internal
-   */
   async mutationAuthored(
     mutation: FunctionReference<"mutation">,
     args: Record<string, Value>,
@@ -836,8 +583,6 @@ export class EmbeddedClient {
       getFunctionName(reference),
       normalized,
       async (observed) => {
-        // `recordOperation` took this one observation snapshot. Keep the runner hook tied to the
-        // same decision so an observer cannot see a record without timings (or vice versa).
         const onTiming = observed
           ? (value: RunMutationTiming) => {
               runnerTiming = value;
@@ -894,16 +639,6 @@ export class EmbeddedClient {
     return result;
   }
 
-  /**
-   * Executes a Convex action against the embedded runtime.
-   *
-   * @typeParam Action - Convex action function reference type.
-   * @param action - Convex action function reference.
-   * @param args - Action arguments.
-   * @returns The action return value.
-   * @throws An error thrown by the action handler, argument validation, return validation, or a
-   * closed client.
-   */
   async action<Action extends FunctionReference<"action">>(
     action: Action,
     ...args: OptionalRestArgs<Action>
@@ -919,19 +654,9 @@ export class EmbeddedClient {
     })) as FunctionReturnType<Action>;
   }
 
-  /**
-   * Handles a local embedded upload URL returned by `ctx.storage.generateUploadUrl()`.
-   *
-   * @param url - Local upload URL.
-   * @param blob - Blob body to store locally.
-   * @returns The local `_storage` id.
-   * @internal
-   */
   protected async handleUploadUrl(url: string, blob: Blob): Promise<{ storageId: string }> {
     const runner = await this.openRunner();
     const observed = this.devtools.hasListeners();
-    // Upload diagnostics are optional. In the normal application path, do not allocate an upload
-    // history row or take timing samples merely to discard them.
     if (!observed) return await runner.handleUpload(url, blob);
     const startedAt = getTimerTime();
     const startedTimerAt = getTimerTime();
@@ -965,29 +690,6 @@ export class EmbeddedClient {
     }
   }
 
-  /**
-   * Creates a watched query handle.
-   *
-   * @remarks
-   * The watch starts when a callback is registered with {@link Watch.onUpdate}.
-   * Call {@link Watch.localQueryResult} from the callback to read the latest
-   * result. Locally executable functions are watched against the embedded store;
-   * server-only functions are watched against the configured Convex deployment.
-   *
-   * @typeParam Query - Convex query function reference type.
-   * @param query - Convex query function reference.
-   * @param argsAndOptions - Query arguments followed by optional watch options.
-   * @returns A watch handle for reading local query state and registering update callbacks.
-   * @throws A synchronous error if the client has already been closed.
-   *
-   * @example
-   * ```ts
-   * const watch = client.watchQuery(api.todos.list);
-   * const stop = watch.onUpdate(() => {
-   *   render(watch.localQueryResult() ?? []);
-   * });
-   * ```
-   */
   watchQuery<Query extends FunctionReference<"query">>(
     query: Query,
     ...args: OptionalRestArgs<Query>
@@ -1014,15 +716,6 @@ export class EmbeddedClient {
     };
   }
 
-  /**
-   * Closes the embedded store and stops active watched queries.
-   *
-   * @remarks
-   * Closing is idempotent. After close begins, query and mutation calls reject
-   * or throw because the client no longer accepts work.
-   *
-   * @returns A promise that settles after storage/runtime cleanup has run.
-   */
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
@@ -1075,11 +768,10 @@ export class EmbeddedClient {
     return this.action(input.path as never, input.args as never);
   }
 
-  /** @internal */
   protected async __pullRemoteOnce(): Promise<RemoteTick | undefined> {
     const runner = await this.openRunner();
     const { remote } = await this.state;
-    if (!remote?.pull) return undefined;
+    if (!remote) return undefined;
     const tick = await remote.pull(true);
     this.processRemoteTick(tick, runner);
     return tick;
@@ -1114,8 +806,6 @@ export class EmbeddedClient {
         );
         if (this.closed) throw new EmbeddedClosedError();
         await this.readCachedIdentity(runner, this.authGeneration);
-        // Worker-backed runtimes execute candidate setup as part of their Init protocol before this
-        // runner resolves. Never execute it again against the now-published generation.
         if (options.remoteConfigured === true) {
           void this.refreshRunnerIdentity(runner, this.authGeneration);
         }
@@ -1128,18 +818,12 @@ export class EmbeddedClient {
       } catch (error) {
         try {
           await cleanup();
-        } catch {
-          // Preserve the initialization error while still making the best effort to release the
-          // runner owner that may have been acquired before it rejected.
-        }
+        } catch {}
         throw error;
       }
     }
 
     const baseSchema = options.storeSchema ?? toRuntimeStoreSchema(options.schema);
-    // This is persisted as a store-contract setup identity, not derived from executable source.
-    // It makes a changed imported setup graph create a new candidate without changing hosted schema
-    // identity or hashing `Function#toString()`.
     const schema =
       setup === undefined ? baseSchema : { ...baseSchema, setupHash: this.openIdentity ?? "" };
     const moduleGraphHash = options.moduleGraphHash ?? "direct-runtime";
@@ -1185,17 +869,12 @@ export class EmbeddedClient {
       throw error;
     }
     let stopRemoteLoop: (() => void) | undefined;
-    let remoteRetryTimer: ReturnType<typeof setTimeout> | undefined;
+    let remoteRetryTimer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
     let remoteStartAttempt = 0;
     try {
       const generation = this.authGeneration;
       await this.readCachedIdentity(runner, generation);
       if (options.remote) {
-        if (!store.remote) {
-          throw new Error(
-            "Native remote replication requires a storage backend with remote support.",
-          );
-        }
         const remote = store.remote;
         const startRemote = async () => {
           await remote.start({
@@ -1247,10 +926,9 @@ export class EmbeddedClient {
             await remote.close().catch(() => undefined);
             if (this.closed || remoteRetryTimer !== undefined) return;
             if (isRemoteDeploymentMismatch(error)) return;
-            remoteStartAttempt += 1;
             const delay = Math.min(
               REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
-              REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (remoteStartAttempt - 1),
+              REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** remoteStartAttempt++,
             );
             remoteRetryTimer = setTimeout(() => {
               remoteRetryTimer = undefined;
@@ -1259,6 +937,7 @@ export class EmbeddedClient {
               this.remoteStart = attemptRemoteStart();
               void this.remoteStart.catch(() => undefined);
             }, delay);
+            remoteRetryTimer.unref?.();
             return;
           }
           if (this.closed) return;
@@ -1269,7 +948,7 @@ export class EmbeddedClient {
         void this.remoteStart.catch(() => undefined);
       }
     } catch (error) {
-      await store.remote?.close().catch(() => undefined);
+      await store.remote.close().catch(() => undefined);
       await store.close();
       throw error;
     }
@@ -1280,7 +959,8 @@ export class EmbeddedClient {
           remoteRetryTimer = undefined;
         }
         stopRemoteLoop?.();
-        await store.remote?.close().catch(() => undefined);
+        runner.close?.();
+        await store.remote.close().catch(() => undefined);
         await this.remoteStart?.catch(() => undefined);
         await store.close();
       },
@@ -1306,9 +986,6 @@ export class EmbeddedClient {
       if (!active) return;
       active = false;
       state.callbacks.delete(callback);
-      // Only tear down if this exact state still occupies the key. If it was already evicted and a
-      // fresh state took its place (same key, new subscription), deleting here would orphan the
-      // newcomer.
       if (this.queries.get(state.key) !== state) return;
       if (!state.callbacks.size) {
         state.stop?.();
@@ -1327,8 +1004,6 @@ export class EmbeddedClient {
       if (state.stop) return;
       const { runner } = await this.state;
       if (this.closed || state.stop || !state.callbacks.size) return;
-      // A device-only function only carries its name once the runtime has imported the module it
-      // came from, so the watch resolves it here rather than in the synchronous `watchQuery` call.
       const reference = toReference(query, runner.localConfigured);
       state.name = getFunctionName(reference);
       const cachedPlacement = this.cachedLocalRoute(reference, "query");
@@ -1503,7 +1178,6 @@ export class EmbeddedClient {
     this.connection.write(connectionState(this.localConnection, this.replicationConnection));
   }
 
-  /** A runtime that never opened fails the local lifecycle and blocks a configured remote. */
   private failLocalStart(cause: unknown): void {
     const error = toConnectionError(cause, "EMBEDDED_RUNTIME");
     this.setLocalConnection({ error, status: "failed" });
@@ -1512,11 +1186,6 @@ export class EmbeddedClient {
     );
   }
 
-  /**
-   * Report that replication never ran because the local runtime failed. A configured remote that
-   * already reached the network owns its own `error`; overwriting it would relabel a real
-   * replication failure as a local one.
-   */
   private blockReplication(error: EmbeddedConnectionError): void {
     if (this.replicationConnection.status !== "starting") return;
     this.setReplicationConnection({ error, status: "blocked" });
@@ -1542,7 +1211,6 @@ export class EmbeddedClient {
     }
   }
 
-  /** Delivers a browser-worker settlement only when its paired remote event passed the fence. */
   private publishBrowserMutationSettlements(
     event: EmbeddedRemoteEvent,
     settlements: readonly RemoteMutationSettlement[],
@@ -1671,7 +1339,6 @@ export class EmbeddedClient {
       : { status: "online", sync: "pending" };
   }
 
-  /** The opened runtime, re-checking for a `close()` that landed while the state settled. */
   private async openRunner(): Promise<Runner> {
     this.ensureOpen();
     const { runner } = await this.state;
@@ -1777,10 +1444,6 @@ export class EmbeddedClient {
     if (this.hostedClient) return this.hostedClient;
     const hosted = this.hosted;
     if (!hosted) throw new EmbeddedOfflineError();
-    // A `ConvexClient` in a page installs a `beforeunload` prompt it never removes, not even on
-    // `close()`, so one hosted-routed operation would make the host page ask about unsaved changes
-    // for the rest of its life. What it would guard is already lost on unload and already reported:
-    // a hosted write is passthrough, and its transport failure reaches the caller as indeterminate.
     const client = new ConvexClient(hosted.url, { logger: false, unsavedChangesWarning: false });
     if (this.auth.fetchToken) client.setAuth(this.auth.fetchToken);
     this.hostedClient = client;
@@ -1860,7 +1523,6 @@ function isCanonicalLeaderEpoch(value: unknown): value is string {
   );
 }
 
-/** @internal */
 export function createEmbeddedAuthState(): EmbeddedAuthState {
   return { identity: null };
 }
@@ -1908,7 +1570,6 @@ class HostedTransportError extends Error {
   }
 }
 
-/** Report progress completed autonomously by the native remote actor. */
 function remoteTickEvent(tick: RemoteTick): EmbeddedRemoteEvent {
   if (tick.pullDiagnostics > 0) {
     return {
@@ -1957,12 +1618,6 @@ function toArgs(args: unknown): Record<string, unknown> {
   return normalized;
 }
 
-/**
- * The identity a watched query is tracked under. A stamped device-only registration keys on its
- * namespaced name, so separate copies of one registration share a single subscription. A copy the
- * runtime has not named yet keys on the value itself and stays stable across that transition; the
- * name still decides dispatch once {@link toReference} can read it.
- */
 function referenceKey(ref: unknown): string {
   if (!isLocalFunction(ref)) return getFunctionName(ref as FunctionReference<any>);
   const name = localReferenceName(ref);
@@ -1979,11 +1634,6 @@ function referenceKey(ref: unknown): string {
 const localWatchKeys = new WeakMap<object, string>();
 let nextLocalWatchKey = 0;
 
-/**
- * Dispatches a device-only function by the namespaced name it was stamped with. A page-bundle copy
- * carries that name from the bundler; a single-graph app holds the registration the runtime itself
- * stamped, so both reach the runtime identically. Convex references pass through untouched.
- */
 function toReference(ref: unknown, localConfigured: boolean): FunctionReference<any> {
   if (!isLocalFunction(ref)) return ref as FunctionReference<any>;
   const name = localReferenceName(ref);
@@ -2018,7 +1668,6 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
   return `${reference}\u0000${graphHash}`;
 }
 
-/** Verify that setup is the stamped registration loaded by this platform runtime. @internal */
 export function validateLoadedSetupIdentity(
   setup: LocalSetupAction | undefined,
   loaded: Readonly<Record<string, string>> | undefined,
@@ -2076,7 +1725,6 @@ function connectionErrorCode(error: unknown): EmbeddedConnectionErrorCode | unde
   if (error instanceof EmbeddedError && isNarrowerConnectionErrorCode(error.code))
     return error.code;
   const message = errorMessage(error);
-  // A per-tick lane summary is `code: message`; a native binding wraps its code in a marker.
   const code =
     /\[convex-embedded:(EMBEDDED_[A-Z_]+)\]/.exec(message)?.[1] ??
     /^(EMBEDDED_[A-Z_]+): /.exec(message)?.[1];

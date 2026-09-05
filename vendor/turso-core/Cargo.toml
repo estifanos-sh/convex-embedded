@@ -27,6 +27,14 @@ repository = "https://github.com/tursodatabase/turso"
 
 [features]
 allocation_metric = []
+regexp = ["dep:regex"]
+alter = []
+ddl-extras = []
+explain = []
+views = []
+mvcc = []
+sql-functions-full = []
+index-methods = []
 bench = []
 checksum = []
 cli_only = []
@@ -37,6 +45,14 @@ collate-locale = [
 codspeed = ["bench"]
 conn_raw_api = []
 default = [
+    "regexp",
+    "alter",
+    "ddl-extras",
+    "explain",
+    "views",
+    "mvcc",
+    "sql-functions-full",
+    "index-methods",
     "fs",
     "uuid",
     "time",
@@ -274,6 +290,7 @@ version = "4.1.1"
 
 [dependencies.regex]
 version = "1.11.1"
+optional = true
 
 [dependencies.roaring]
 version = "0.11.2"

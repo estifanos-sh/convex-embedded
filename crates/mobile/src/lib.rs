@@ -129,13 +129,13 @@ fn encoded_result(result: BridgeResult<Response>) -> Vec<u8> {
 fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     match request.operation.as_str() {
         "setup" => {
-            let (schema,): (model::Schema,) = wire::payload(request)?;
+            let (schema,): (storage::StoreSchema,) = wire::payload(request)?;
             let schema = convert::schema(schema)?;
             host.run(move |store| store.setup(&schema))?;
             Response::value(&())
         }
         "migrationBegin" => {
-            let (schema,): (model::Schema,) = wire::payload(request)?;
+            let (schema,): (storage::StoreSchema,) = wire::payload(request)?;
             let schema = convert::schema(schema)?;
             let candidate = host.run(move |store| store.migration_prepare(&schema))?;
             Response::value(&serde_json::to_string(&serde_json::json!({
@@ -160,7 +160,7 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             }))?)
         }
         "migrationBind" => {
-            let (schema, generation): (model::Schema, i64) = wire::payload(request)?;
+            let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
             let schema = convert::schema(schema)?;
             host.run(move |store| store.migration_bind_prepare(&schema, generation))?;
             Response::value(&())
@@ -230,13 +230,13 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             Response::value(&complete)
         }
         "migrationFinalizePrepare" => {
-            let (schema, generation): (model::Schema, i64) = wire::payload(request)?;
+            let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
             let schema = convert::schema(schema)?;
             host.run(move |store| store.migration_finalize_prepare(&schema, generation))?;
             Response::value(&())
         }
         "migrationCommit" => {
-            let (schema, generation): (model::Schema, i64) = wire::payload(request)?;
+            let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
             let schema = convert::schema(schema)?;
             host.run(move |store| store.migration_cutover(&schema, generation))?;
             Response::value(&())
@@ -271,7 +271,7 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             host.run(move |store| store.identity_write(&identity_key, identity_json.as_deref()))?;
             Response::value(&())
         }
-        "mutationWrite" | "mutationCacheRead" | "mutationCacheWrite" => {
+        "mutationCacheRead" | "mutationCacheWrite" => {
             let (call,): (model::MutationCall,) = wire::payload(request)?;
             let call = storage::MutationCall {
                 args: call.args,
@@ -280,7 +280,6 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             };
             let operation = request.operation.clone();
             let record = host.run(move |store| match operation.as_str() {
-                "mutationWrite" => store.mutation_write(&call),
                 "mutationCacheRead" => store.mutation_cache_read(&call),
                 _ => store.mutation_cache_write(&call),
             })?;
@@ -292,13 +291,12 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             Response::value(&())
         }
         "commit" => {
-            let (batch, options): (model::WriteBatch, Option<model::CommitOptions>) =
+            let (batch, options): (storage::WriteBatch, Option<model::CommitOptions>) =
                 wire::payload(request)?;
             let include_changes = options
                 .as_ref()
                 .and_then(|options| options.include_changes)
                 .unwrap_or(true);
-            let batch = convert::write_batch(batch)?;
             let options = convert::commit_options(options)?;
             let result = host.run(move |store| store.commit(batch, &options))?;
             Response::value(&commit_result(result, include_changes))
@@ -359,32 +357,27 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             effect_page_response(page)
         }
         "crdtMaterializeRead" => {
-            let (table, row_id, ops): (String, String, Option<Vec<model::CrdtOp>>) =
+            let (table, row_id, ops): (String, String, Option<Vec<storage::CrdtOp>>) =
                 wire::payload(request)?;
-            let ops = ops
-                .unwrap_or_default()
-                .into_iter()
-                .map(convert::crdt_op)
-                .collect::<BridgeResult<Vec<_>>>()?;
+            let ops = ops.unwrap_or_default();
             let values =
                 host.run(move |store| store.crdt_materialize_read(&table, &row_id, &ops))?;
             materialization_response(values)
         }
         "crdtValueRead" => {
-            let (table, row_id, field, ops): (String, String, String, Option<Vec<model::CrdtOp>>) =
-                wire::payload(request)?;
-            let ops = ops
-                .unwrap_or_default()
-                .into_iter()
-                .map(convert::crdt_op)
-                .collect::<BridgeResult<Vec<_>>>()?;
+            let (table, row_id, field, ops): (
+                String,
+                String,
+                String,
+                Option<Vec<storage::CrdtOp>>,
+            ) = wire::payload(request)?;
+            let ops = ops.unwrap_or_default();
             let value =
                 host.run(move |store| store.crdt_value_read(&table, &row_id, &field, &ops))?;
             Response::value(&value.map(|value| value.to_string()))
         }
         "docPageRead" | "keyPageRead" => {
-            let (spec,): (model::ReadSpec,) = wire::payload(request)?;
-            let spec = convert::read_spec(spec)?;
+            let (spec,): (storage::ReadSpec,) = wire::payload(request)?;
             let operation = request.operation.clone();
             let page = host.run(move |store| {
                 if operation == "docPageRead" {
@@ -403,8 +396,7 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             })
         }
         "docCountRead" => {
-            let (spec,): (model::CountSpec,) = wire::payload(request)?;
-            let spec = convert::count_spec(spec)?;
+            let (spec,): (storage::CountSpec,) = wire::payload(request)?;
             let count = host.run(move |store| store.doc_count_read(&spec))?;
             Response::value(&count)
         }
@@ -457,8 +449,7 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             Response::value(&row.and_then(|row| row.server_row))
         }
         "idWrite" => {
-            let (mapping,): (model::IdMapping,) = wire::payload(request)?;
-            let mapping = convert::id_mapping(mapping)?;
+            let (mapping,): (storage::IdMapping,) = wire::payload(request)?;
             host.run(move |store| store.id_write(&mapping))?;
             Response::value(&())
         }
@@ -561,8 +552,7 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             Response::value(&())
         }
         "scheduleWrite" => {
-            let (job,): (model::ScheduledJob,) = wire::payload(request)?;
-            let job = convert::scheduled_job(job)?;
+            let (job,): (storage::ScheduledJob,) = wire::payload(request)?;
             host.run(move |store| store.schedule_write(&job))?;
             Response::value(&())
         }
@@ -1132,6 +1122,7 @@ mod tests {
                         optional: false,
                     }],
                     local_fields: vec![],
+                    document: None,
                     indexes: vec![],
                 }],
             })

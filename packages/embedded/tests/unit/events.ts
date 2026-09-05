@@ -59,10 +59,10 @@ describe("a browser remote status the network fence refuses", () => {
     const events: DiagnosticEvent[] = [];
     const state = {
       emit: (event: DiagnosticEvent) => void events.push(event),
-      remoteConnected: true,
       remoteEventGeneration: 0,
       remoteEventSequence: 0,
       remoteNetworkOnline: false,
+      remoteSocket: { kind: "open" },
       runner: {
         invalidate: () => undefined,
         rerunResults: () => undefined,
@@ -92,10 +92,10 @@ describe("a browser remote status the network fence refuses", () => {
       emit: (event: DiagnosticEvent) => {
         if (event.type === "remote") log.record(event as EmbeddedRemoteEvent);
       },
-      remoteConnected: true,
       remoteEventGeneration: 0,
       remoteEventSequence: 0,
       remoteNetworkOnline: false,
+      remoteSocket: { kind: "open" },
       runner: {
         invalidate: () => undefined,
         rerunResults: () => undefined,
@@ -116,5 +116,38 @@ describe("a browser remote status the network fence refuses", () => {
       rowsApplied: 41,
       ticks: 1,
     });
+  });
+
+  /**
+   * `starting` is a claim about the transport too. A tick observed while the socket is down reads
+   * as `starting` from the worker's own status function, which never consults the network hint, so
+   * an offline device would report itself as reconnecting for the whole offline window and
+   * `connectionState().replication` would never rest at `offline`.
+   */
+  test("reports a disconnected tick as offline rather than starting", () => {
+    const events: DiagnosticEvent[] = [];
+    const state = {
+      emit: (event: DiagnosticEvent) => void events.push(event),
+      remoteEventGeneration: 0,
+      remoteEventSequence: 0,
+      remoteNetworkOnline: false,
+      remoteSocket: { kind: "idle" },
+      runner: {
+        invalidate: () => undefined,
+        rerunResults: () => undefined,
+        subscribeEvents: () => () => undefined,
+      },
+      store: { remote: {} },
+    } as unknown as WorkerState;
+
+    observeWorkerRemoteTick(state, remoteTick({ rowsApplied: 1 }), 0);
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        status: "offline",
+        tick: expect.objectContaining({ rowsApplied: 1 }),
+        type: "remote",
+      }),
+    ]);
   });
 });

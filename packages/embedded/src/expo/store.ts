@@ -6,7 +6,6 @@ import { decodeResponse, encodeRequest } from "./codec";
 import type { NativeStoreObject } from "./module";
 import { loadNativeModule } from "./native";
 
-/** Open the package-owned Expo native store. @internal */
 export async function openExpoStore(path: string): Promise<StoreAdapter> {
   const native = loadNativeModule();
   try {
@@ -17,7 +16,6 @@ export async function openExpoStore(path: string): Promise<StoreAdapter> {
   }
 }
 
-/** Full StoreBinding facade over the native binary request channel. @internal */
 export class ExpoStoreBinding implements StoreBinding {
   private closed = false;
   private remoteActive = false;
@@ -75,7 +73,6 @@ export class ExpoStoreBinding implements StoreBinding {
   identityRead: NonNullable<StoreBinding["identityRead"]> = () => this.invoke("identityRead", []);
   identityWrite: NonNullable<StoreBinding["identityWrite"]> = (identityKey, identityJson) =>
     this.invoke("identityWrite", [identityKey, identityJson]);
-  mutationWrite: StoreBinding["mutationWrite"] = (call) => this.invoke("mutationWrite", [call]);
   mutationCacheRead: NonNullable<StoreBinding["mutationCacheRead"]> = (call) =>
     this.invoke("mutationCacheRead", [call]);
   mutationCacheWrite: NonNullable<StoreBinding["mutationCacheWrite"]> = (call) =>
@@ -173,8 +170,6 @@ export class ExpoStoreBinding implements StoreBinding {
   };
   remoteClose: NonNullable<StoreBinding["remoteClose"]> = async () => {
     if (!this.remoteActive) return;
-    // Stop the event loop before asking Rust to wake the outstanding blocking `remoteNext` call.
-    // Otherwise an empty close wake can race into one more wait before the close promise resolves.
     this.remoteActive = false;
     this.remoteStop?.();
     this.remoteStop = undefined;

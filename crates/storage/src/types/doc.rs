@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Deserializer, Serialize};
 
 /// A value extracted for an indexed/queryable column or bound. User-extracted index columns are
 /// stored as the order-preserving byte key produced by [`ColValue::encode_key`] (see below);
@@ -92,6 +92,107 @@ impl ColValue {
     }
 }
 
+/// The wire form of a tagged scalar. At most one of `text`/`real`/`int`/`bool`/`commitTs` may be
+/// set; `undef` marks a Convex `undefined`; all absent is SQL `null`. `crates/node` resolves the
+/// identical shape out of the napi object in `to_value`, so a change here is a change there.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireScalar {
+    text: Option<String>,
+    #[serde(default, deserialize_with = "decode_real")]
+    real: Option<f64>,
+    int: Option<String>,
+    #[serde(rename = "bool")]
+    boolean: Option<bool>,
+    undef: Option<bool>,
+    commit_ts: Option<bool>,
+}
+
+impl WireScalar {
+    fn into_value(self) -> Result<ColValue, String> {
+        let count = usize::from(self.text.is_some())
+            + usize::from(self.real.is_some())
+            + usize::from(self.int.is_some())
+            + usize::from(self.boolean.is_some())
+            + usize::from(self.commit_ts.is_some());
+        if count > 1 || (count == 1 && self.undef == Some(true)) {
+            return Err("multiple scalar value tags set".to_owned());
+        }
+        match (
+            self.text,
+            self.real,
+            self.int,
+            self.boolean,
+            self.undef,
+            self.commit_ts,
+        ) {
+            (_, _, _, _, Some(true), _) => Ok(ColValue::Undefined),
+            (Some(value), None, None, None, _, None) => Ok(ColValue::Text(value)),
+            (None, Some(value), None, _, _, None) => Ok(ColValue::Real(value)),
+            (None, None, Some(value), None, _, None) => value
+                .parse()
+                .map(ColValue::Integer)
+                .map_err(|error| format!("invalid i64 value: {error}")),
+            (None, None, None, Some(value), _, None) => Ok(ColValue::Bool(value)),
+            (None, None, None, None, _, Some(true)) => Ok(ColValue::PendingCommitTs),
+            (None, None, None, None, _, None) => Ok(ColValue::Null),
+            (None, None, None, None, _, Some(false)) => {
+                Err("commitTs marker must be true".to_owned())
+            }
+            _ => Err("invalid scalar tags".to_owned()),
+        }
+    }
+}
+
+/// JSON text carries no NaN, no ±Infinity, and no −0, so a transport that spells its payload as
+/// JSON escapes such a double as `{"$float":"<16 hex>"}`. napi hands `crates/node` a real `f64`
+/// and escapes nothing; both paths land on the same [`ColValue::Real`].
+fn decode_real<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum WireReal {
+        Number(f64),
+        Bits {
+            #[serde(rename = "$float")]
+            bits: String,
+        },
+    }
+
+    match Option::<WireReal>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(WireReal::Number(value)) => Ok(Some(value)),
+        Some(WireReal::Bits { bits }) => {
+            if bits.len() != 16 || !bits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(de::Error::custom(
+                    "float marker must contain 16 hexadecimal digits",
+                ));
+            }
+            u64::from_str_radix(&bits, 16)
+                .map(f64::from_bits)
+                .map(Some)
+                .map_err(de::Error::custom)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ColValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        WireScalar::deserialize(deserializer)?
+            .into_value()
+            .map_err(de::Error::custom)
+    }
+}
+
+fn null_value() -> ColValue {
+    ColValue::Null
+}
+
 impl From<ColValue> for turso_core::Value {
     fn from(v: ColValue) -> Self {
         match v {
@@ -131,18 +232,24 @@ pub struct TableDef {
     pub name: String,
     pub placement: TablePlacement,
     pub columns: Vec<ColumnDef>,
-    #[serde(default, alias = "crdt_fields")]
+    #[serde(default)]
     pub crdt_fields: Vec<CrdtFieldDef>,
-    #[serde(default, alias = "local_fields")]
+    #[serde(default)]
     pub local_fields: Vec<LocalFieldDef>,
+    /// The table's document validator, as the `ValidatorJSON` the application declared. The store
+    /// never reads it, but it is part of the schema the candidate reports back: a setup workspace
+    /// is built from the stored source schema, and a table the target no longer declares has no
+    /// other copy of its validator to fall back on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<serde_json::Value>,
     pub indexes: Vec<IndexDef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum TablePlacement {
-    #[serde(rename = "replicated", alias = "Replicated")]
+    #[serde(rename = "replicated")]
     Replicated,
-    #[serde(rename = "device", alias = "Device")]
+    #[serde(rename = "device")]
     Device,
 }
 
@@ -150,6 +257,9 @@ pub enum TablePlacement {
 #[serde(rename_all = "camelCase")]
 pub struct LocalFieldDef {
     pub field: String,
+    /// The field's declared validator, carried for the same reason as [`TableDef::document`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validator: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -166,13 +276,13 @@ pub struct CrdtFieldDef {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum CrdtFieldKind {
-    #[serde(rename = "count", alias = "Count")]
+    #[serde(rename = "count")]
     Count,
-    #[serde(rename = "set", alias = "Set")]
+    #[serde(rename = "set")]
     Set,
-    #[serde(rename = "loro", alias = "Loro")]
+    #[serde(rename = "loro")]
     Loro,
-    #[serde(rename = "text", alias = "Text")]
+    #[serde(rename = "text")]
     Text,
 }
 
@@ -181,7 +291,6 @@ pub enum CrdtFieldKind {
 #[serde(rename_all = "camelCase")]
 pub struct StoreSchema {
     /// Canonical SHA-256 over the complete application schema, including validators.
-    #[serde(default)]
     pub hash: String,
     /// Build-stamped identity of the optional setup action passed to `open()`.
     #[serde(default)]
@@ -221,8 +330,56 @@ pub struct DocWrite {
     pub creation_time: f64,
 }
 
+impl<'de> Deserialize<'de> for DocWrite {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            table: String,
+            id: String,
+            data: String,
+            cols: Vec<WireColumn>,
+            creation_time: f64,
+        }
+
+        #[derive(Deserialize)]
+        struct WireColumn {
+            name: String,
+            #[serde(flatten)]
+            value: ColValue,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(DocWrite {
+            table: wire.table,
+            id: wire.id,
+            data: wire.data,
+            cols: wire
+                .cols
+                .into_iter()
+                .map(|column| (column.name, column.value))
+                .collect(),
+            creation_time: wire.creation_time,
+        })
+    }
+}
+
+/// A document write as the payload spells it. `pendingCommitTs` is not a member of the domain
+/// type: [`WriteBatch`] records the ordinals it marks, so the flag lives no longer than the
+/// payload does.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireDocWrite {
+    #[serde(flatten)]
+    write: DocWrite,
+    pending_commit_ts: Option<bool>,
+}
+
 /// A delete by id. Mirrors the TS `DeleteIn`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct DeleteIn {
     pub table: String,
     pub id: String,
@@ -247,6 +404,75 @@ pub struct WriteBatch {
     pub commit_ts_local_field_writes: Vec<usize>,
 }
 
+impl<'de> Deserialize<'de> for WriteBatch {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            doc_writes: Vec<WireDocWrite>,
+            deletes: Vec<DeleteIn>,
+            #[serde(default)]
+            local_field_writes: Vec<WireLocalFieldWrite>,
+            #[serde(default)]
+            local_field_deletes: Vec<LocalFieldDelete>,
+            #[serde(default)]
+            crdt_ops: Vec<CrdtOp>,
+            #[serde(default)]
+            crdt_restores: Vec<CrdtRestore>,
+            #[serde(default)]
+            fresh_ids: Vec<RowKey>,
+            #[serde(default)]
+            data_only_ids: Vec<RowKey>,
+            #[serde(default)]
+            id_mappings: Vec<IdMapping>,
+            #[serde(default)]
+            schedules: Vec<super::ScheduledJob>,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(WriteBatch {
+            commit_ts_doc_writes: commit_ts_ordinals(
+                wire.doc_writes.iter().map(|write| write.pending_commit_ts),
+            ),
+            commit_ts_local_field_writes: commit_ts_ordinals(
+                wire.local_field_writes
+                    .iter()
+                    .map(|write| write.pending_commit_ts),
+            ),
+            doc_writes: wire
+                .doc_writes
+                .into_iter()
+                .map(|write| write.write)
+                .collect(),
+            deletes: wire.deletes,
+            local_field_writes: wire
+                .local_field_writes
+                .into_iter()
+                .map(|write| write.write)
+                .collect(),
+            local_field_deletes: wire.local_field_deletes,
+            crdt_ops: wire.crdt_ops,
+            crdt_restores: wire.crdt_restores,
+            fresh_ids: wire.fresh_ids,
+            data_only_ids: wire.data_only_ids,
+            id_mappings: wire.id_mappings,
+            schedules: wire.schedules,
+        })
+    }
+}
+
+/// The payload ordinals whose values a commit must resolve a timestamp for. `crates/node` derives
+/// the same two vectors out of its napi objects in `to_write_batch`.
+fn commit_ts_ordinals(flags: impl Iterator<Item = Option<bool>>) -> Vec<usize> {
+    flags
+        .enumerate()
+        .filter_map(|(ordinal, flag)| (flag == Some(true)).then_some(ordinal))
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalFieldWrite {
     pub table: String,
@@ -255,7 +481,43 @@ pub struct LocalFieldWrite {
     pub value: serde_json::Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl<'de> Deserialize<'de> for LocalFieldWrite {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            table: String,
+            id: String,
+            field: String,
+            value_json: String,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(LocalFieldWrite {
+            table: wire.table,
+            id: wire.id,
+            field: wire.field,
+            value: serde_json::from_str(&wire.value_json).map_err(|error| {
+                de::Error::custom(format!("invalid device field JSON: {error}"))
+            })?,
+        })
+    }
+}
+
+/// A device field write as the payload spells it; `pendingCommitTs` is resolved the same way
+/// [`WireDocWrite`] resolves it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireLocalFieldWrite {
+    #[serde(flatten)]
+    write: LocalFieldWrite,
+    pending_commit_ts: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct LocalFieldDelete {
     pub table: String,
     pub id: String,
@@ -272,11 +534,112 @@ pub struct CrdtRestore {
     pub hash: Option<String>,
 }
 
+impl<'de> Deserialize<'de> for CrdtRestore {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // Stricter than every sibling shape here, and kept that way rather than resolved: the
+        // bridge has always refused an unrecognized member on a restore where `crates/node`
+        // ignores one, so `crates/fixtures/write.json` records the divergence instead.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Wire {
+            table: String,
+            id: String,
+            field: String,
+            kind: CrdtFieldKind,
+            #[serde(default)]
+            clear: bool,
+            bytes: Option<Vec<u8>>,
+            hash: Option<String>,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        if wire.clear && (wire.bytes.is_some() || wire.hash.is_some()) {
+            return Err(de::Error::custom(
+                "cleared CRDT restore cannot include checkpoint bytes",
+            ));
+        }
+        if !wire.clear && (wire.bytes.is_none() || wire.hash.is_none()) {
+            return Err(de::Error::custom(
+                "CRDT restore requires checkpoint bytes and hash",
+            ));
+        }
+        Ok(CrdtRestore {
+            row: RowKey {
+                table: wire.table,
+                document_id: wire.id,
+            },
+            field: wire.field,
+            kind: wire.kind,
+            clear: wire.clear,
+            bytes: wire.bytes,
+            hash: wire.hash,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrdtOp {
     pub row: RowKey,
     pub field: String,
     pub operation: CrdtOperation,
+}
+
+impl<'de> Deserialize<'de> for CrdtOp {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            #[serde(flatten)]
+            row: RowKey,
+            field: String,
+            kind: String,
+            delta: Option<f64>,
+            update: Option<Vec<u8>>,
+            value_json: Option<String>,
+            index: Option<i64>,
+            delete: Option<i64>,
+            insert: Option<String>,
+        }
+
+        fn required<T, E: de::Error>(value: Option<T>, missing: &str) -> Result<T, E> {
+            value.ok_or_else(|| E::custom(missing))
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        let operation = match wire.kind.as_str() {
+            "count.add" => CrdtOperation::CountAdd {
+                delta: required(wire.delta, "count.add missing delta")?,
+            },
+            "loro.apply" => CrdtOperation::LoroApply {
+                update: required(wire.update, "loro.apply missing update")?,
+            },
+            "set.add" => CrdtOperation::SetAdd {
+                value_json: required(wire.value_json, "set.add missing valueJson")?,
+            },
+            "set.delete" => CrdtOperation::SetDelete {
+                value_json: required(wire.value_json, "set.delete missing valueJson")?,
+            },
+            "text.splice" => CrdtOperation::TextSplice {
+                index: required(wire.index, "text.splice missing index")?,
+                delete: required(wire.delete, "text.splice missing delete")?,
+                insert: required(wire.insert, "text.splice missing insert")?,
+            },
+            other => {
+                return Err(de::Error::custom(format!("invalid CRDT op kind {other}")));
+            }
+        };
+        Ok(CrdtOp {
+            row: wire.row,
+            field: wire.field,
+            operation,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -346,6 +709,35 @@ pub struct IdMapping {
     pub updated_time: i64,
 }
 
+impl<'de> Deserialize<'de> for IdMapping {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            table: String,
+            local_id: String,
+            convex_id: Option<String>,
+            state: String,
+            created_time: i64,
+            updated_time: i64,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        let mapping = IdMappingContent::decode(&wire.state, wire.convex_id)
+            .ok_or_else(|| de::Error::custom(format!("invalid id mapping state {}", wire.state)))?;
+        Ok(IdMapping {
+            table: wire.table,
+            local_id: wire.local_id,
+            mapping,
+            created_time: wire.created_time,
+            updated_time: wire.updated_time,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdMappingContent {
     Local,
@@ -391,9 +783,10 @@ impl IdMapping {
 }
 
 /// Row identity for one projected Loro document.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 pub struct RowKey {
     pub table: String,
+    #[serde(rename = "id")]
     pub document_id: String,
 }
 
@@ -414,24 +807,41 @@ pub struct DirtyHeadDebug {
 }
 
 /// A per-column bound for a scan/count. Mirrors the TS `Bound` union.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind")]
 pub enum Bound {
+    #[serde(rename = "eq")]
     Eq {
+        #[serde(default = "null_value")]
         value: ColValue,
     },
+    #[serde(rename = "range", rename_all = "camelCase")]
     Range {
         lower: Option<ColValue>,
+        #[serde(default, deserialize_with = "decode_flag")]
         lower_inclusive: bool,
         upper: Option<ColValue>,
+        #[serde(default, deserialize_with = "decode_flag")]
         upper_inclusive: bool,
     },
 }
 
+/// An optional wire boolean. A JavaScript optional reaches the payload as an omitted member or as
+/// `null` depending on how it was encoded, and both mean `false` to the store.
+fn decode_flag<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
+}
+
 /// Scan ordering. Mirrors the TS `"asc" | "desc"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 pub enum Order {
     #[default]
+    #[serde(rename = "asc")]
     Asc,
+    #[serde(rename = "desc")]
     Desc,
 }
 
@@ -445,7 +855,8 @@ pub enum Order {
 /// (`index columns…, creation_time_ms, id`). Cursors are stable under inserts and deletes outside
 /// the visited prefix; a row whose key columns are patched mid-pagination may be seen twice or
 /// skipped, matching Convex pagination semantics.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReadSpec {
     pub table: String,
     pub index: Option<String>,
@@ -462,9 +873,32 @@ pub struct ReadSpec {
 }
 
 /// A count request. Mirrors the TS `CountSpec`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CountSpec {
     pub table: String,
     pub index: Option<String>,
     pub bounds: Option<Vec<Bound>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ColValue;
+
+    /// The shared fixture pins what both bindings do with a well-formed marker. This pins the one
+    /// thing only the escaped path can get wrong: a marker that is not exactly sixteen hexadecimal
+    /// digits names no double, and must be refused rather than read as some other one.
+    #[test]
+    fn a_float_marker_carries_its_bits_and_a_malformed_one_is_refused() {
+        let value: ColValue = serde_json::from_str(r#"{"real":{"$float":"7ff8000000000000"}}"#)
+            .expect("a marker of sixteen hexadecimal digits decodes");
+        assert!(matches!(value, ColValue::Real(real) if real.is_nan()));
+
+        for marker in ["7ff800000000000", "7ff80000000000000", "7ff800000000000z"] {
+            let payload = format!(r#"{{"real":{{"$float":"{marker}"}}}}"#);
+            let error = serde_json::from_str::<ColValue>(&payload)
+                .expect_err("a malformed marker is refused");
+            assert!(error.to_string().contains("16 hexadecimal digits"));
+        }
+    }
 }

@@ -105,9 +105,7 @@ type Lifecycle =
   | { lifecycle: "closed" };
 
 interface LeaderDiscovery {
-  /** Consecutive retryable attach rejections in the current discovery round. */
   attachRejections?: number;
-  /** Backoff timer scheduled after a retryable attach rejection, tracked so it can be cancelled. */
   attachBackoff?: Timer;
   leaderBeacon?: Timer;
   recoveryTimer?: Timer;
@@ -117,9 +115,7 @@ const MAX_ATTACH_BACKOFF_EXPONENT = 16;
 interface RuntimeResources {
   control?: Mailbox<ControlMessage>;
   localClient: LeaderClient;
-  /** Highest durable term observed for this physical browser store. */
   leaderFence?: string;
-  /** Random session paired with the highest durable term. */
   leaderEpoch?: string;
   ownership: RuntimeOwnership;
   storageLease?: { release: Deferred; released: Deferred };
@@ -226,14 +222,6 @@ const peerHandlers = new Map<number, PeerHandler>([
   [PeerOp.Response, (runtime, message) => runtime.handlePeerResponse(message as never)],
 ]);
 
-/**
- * Starts the package-owned browser runtime worker.
- *
- * One dedicated worker is created per `ConvexEmbeddedClient`. Web Locks elect one storage leader;
- * followers proxy over direct BroadcastChannel peer channels and never open OPFS/Turso.
- *
- * @internal
- */
 export function createConvexEmbeddedCoordinatedWorkerFromMessage(): void {
   const state = workerCoordinatorState();
   workerGlobal().onmessage = (event) => {
@@ -271,11 +259,6 @@ export function createConvexEmbeddedCoordinatedWorkerFromMessage(): void {
   };
 }
 
-/**
- * Creates the browser runtime coordinator used by the package-owned dedicated worker.
- *
- * @internal
- */
 export function createCoordinatorRuntime(
   init: InitRequest,
   envOverrides: CoordinatorEnvOverrides = {},
@@ -540,8 +523,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
 
   handleRejected(message: Extract<PeerMessage, { op: typeof PeerOp.Rejected }>): void {
     const attach = this.state.resources.ownership;
-    // Ignore a late rejection from a previous attach target — only the current attempt's leader
-    // epoch may cancel the current pending attach (mirrors `handleAttached`).
     if (!this.acceptPeerFence(message.leaderFence, message.leaderEpoch)) return;
     if (
       attach.ownership !== "attaching" ||
@@ -749,9 +730,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     const runtime = await this.env.openRuntime(this.init, (response) => this.postLocal(response));
     let leader: LeaderRuntime | undefined;
     try {
-      // The term is durable store state. Allocate it only after this worker owns the page lock and
-      // has physically opened the candidate, but before any leader object can publish or run remote
-      // work. A random epoch remains an opaque session token only.
       const leaderFence = await this.writeLeaderFence(runtime);
       const leaderEpoch = this.env.randomId("leader");
       const adopted = this.adoptLeaderFence(leaderFence, leaderEpoch);
@@ -767,8 +745,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
         storagePath: this.state.address.storagePath,
       });
       if (this.isClosedOrClosing()) return leader;
-      // This control broadcast is an ownership barrier, deliberately free of remote settlements.
-      // Followers record the higher durable term before this leader can replay remote work.
       this.state.resources.ownership = {
         epoch: leader.epoch,
         fence: leader.fence,
@@ -831,7 +807,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     }
   }
 
-  /** Release a physical runtime that failed before a LeaderRuntime could take responsibility. */
   private async closeUnownedRuntime(runtime: import("../runtime").WorkerState): Promise<void> {
     runtime.closed = true;
     runtime.remoteStop?.();
@@ -847,7 +822,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     }
   }
 
-  /** Allocate and validate one durable store term without widening the public storage surface. */
   private async writeLeaderFence(runtime: import("../runtime").WorkerState): Promise<string> {
     const allocator = (
       runtime.store as unknown as {
@@ -864,10 +838,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     return fence;
   }
 
-  /**
-   * Record the highest durable term seen on the control/peer channels. Equal terms must name the
-   * same random session; otherwise accepting either side could reattach a split brain.
-   */
   private adoptLeaderFence(
     leaderFence: string,
     leaderEpoch: string,
@@ -888,7 +858,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     return this.state.resources.leaderEpoch === leaderEpoch ? "same" : "conflict";
   }
 
-  /** Drop lower-term traffic; terminate instead of accepting two sessions at one durable term. */
   private acceptPeerFence(leaderFence: string, leaderEpoch: string): boolean {
     const result = this.adoptLeaderFence(leaderFence, leaderEpoch);
     if (result === "conflict") {
@@ -902,7 +871,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     return result !== "stale";
   }
 
-  /** Admit a peer message only from the leader that owns this follower transport. */
   private isCurrentFollower(leaderFence: string, leaderEpoch: string): boolean {
     return (
       this.acceptPeerFence(leaderFence, leaderEpoch) &&
@@ -925,7 +893,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     await acquired.promise;
   }
 
-  /** Opens OPFS only after the page context grants this worker origin-wide ownership. */
   private acceptStorageOwnership(): Promise<void> {
     if (this.storagePromotion) return this.storagePromotion;
     if (this.isClosedOrClosing()) {
@@ -968,15 +935,11 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     return opened.promise;
   }
 
-  /** A dead store instance closes its page-granted OPFS ownership without changing durable data. */
   private releaseDeadInstance(error: unknown): void {
     const terminal = error instanceof Error ? error : new Error(String(error));
     this.postDebug("worker:coordination:store-instance-dead", {
       error: terminal.message,
     });
-    // The OPFS Web Lock is held by the page, not this worker. Tell the proxy to dispose the runner
-    // (whose onDispose releases that lock) before beginning the worker-side shutdown. Either side
-    // completing is sufficient to prevent a dead store from continuing to accept requests.
     this.postLocal({ error: serializeError(terminal), op: WorkerEvent.Terminal });
     void this.shutdown();
   }
@@ -1058,7 +1021,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     this.postLocal({ detail, op: WorkerEvent.Debug, phase });
   }
 
-  /** The init result is the runtime's device-only module configuration, for the client's errors. */
   private postInitSuccess(localConfigured: boolean | undefined): void {
     const lifecycle = this.state.lifecycle;
     if (lifecycle.lifecycle !== "starting") return;
@@ -1124,7 +1086,6 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     return mailbox;
   }
 
-  /** The leader replies on this worker's own channel, so these mailboxes never listen. */
   private openSendOnlyMailbox<T>(name: string): Mailbox<T> {
     return new Mailbox<T>(name, this.env.channels.open(name), { listen: false });
   }
@@ -1201,7 +1162,6 @@ function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {
 }
 
 function postDefault(message: WorkerResponse): void {
-  // Responses may contain user ArrayBuffers; structured clone preserves sender ownership.
   workerGlobal().postMessage?.(message);
 }
 

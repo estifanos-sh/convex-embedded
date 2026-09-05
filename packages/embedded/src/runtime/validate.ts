@@ -3,17 +3,6 @@ import { assertValueWalk, equals, fromJson, isNormalized, isSimpleObject } from 
 import { isPendingCommitTs } from "./pending";
 import { tableFromId } from "./doc";
 
-/**
- * Validators are implemented as check functions returning the first error message (or
- * `undefined` on success), so union dispatch is a plain loop instead of thrown-Error control
- * flow. The public functions throw on a returned message.
- */
-
-/**
- * Validates an object against Convex property validators.
- *
- * @internal
- */
 export function validateFields(
   value: Record<string, unknown>,
   fields: PropertyValidators,
@@ -22,20 +11,10 @@ export function validateFields(
   raise(checkFields(value, fields, path));
 }
 
-/**
- * Validates a value against a runtime Convex validator.
- *
- * @internal
- */
 export function validateValue(value: unknown, validator: GenericValidator, path: string): void {
   raise(checkValue(value, validator, path));
 }
 
-/**
- * Validates a value against Convex's exported JSON validator shape.
- *
- * @internal
- */
 export function validateJson(value: unknown, validator: ValidatorJSON, path: string): void {
   raise(checkJson(value, validator, path));
 }
@@ -147,8 +126,6 @@ const checkValueByKind = {
 } satisfies RuntimeValidatorHandlers;
 
 function checkJson(value: unknown, validator: ValidatorJSON, path: string): string | undefined {
-  // Without this the handlers below report an absent required field as a type mismatch, which
-  // reads identically to a value of the wrong type but has a completely different cause.
   if (value === undefined) return absentError(path);
   return checkJsonByType[validator.type](value, validator as never, path);
 }
@@ -254,7 +231,6 @@ function checkJsonFields(
   return undefined;
 }
 
-/** `v.any()` only requires a representable Convex value; branded values short-circuit. */
 function checkAnyValue(value: unknown, path: string): string | undefined {
   if (isNormalized(value)) return undefined;
   try {
@@ -286,7 +262,6 @@ function absentError(path: string): string {
   return `${path} is required but absent`;
 }
 
-/** Names what actually arrived, so a wrong type is never mistaken for a missing field. */
 function received(value: unknown): string {
   return `; received ${describeType(value)}`;
 }

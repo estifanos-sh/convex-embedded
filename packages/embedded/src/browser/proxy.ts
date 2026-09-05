@@ -107,12 +107,6 @@ const workerEventHandlers = new Map<number, WorkerEventHandler>([
   [WorkerEvent.Terminal, (runner, message) => runner.handleTerminal(message)],
 ]);
 
-/**
- * Raised when a mutation was accepted by the browser runtime but the client lost transport before
- * observing the final result.
- *
- * @internal
- */
 export class IndeterminateMutationError extends Error {
   constructor(message = "Mutation was accepted but its final result is indeterminate.") {
     super(message);
@@ -120,13 +114,7 @@ export class IndeterminateMutationError extends Error {
   }
 }
 
-/**
- * Main-thread proxy for a worker-owned embedded runtime.
- *
- * @internal
- */
 export class WorkerRunner implements Runner {
-  /** Reported by the worker once initialization settles; false until then. */
   localConfigured = false;
   private readonly clientId = randomId("client");
   private closed = false;
@@ -161,9 +149,6 @@ export class WorkerRunner implements Runner {
     this.closeTimeoutMs = init?.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
     this.onDispose = init?.onDispose;
     this.requestTimeoutMs = init?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    // Opening an existing store may include WAL recovery and pre-release format replacement.
-    // Initialization can legitimately take longer than an ordinary operation, and killing the
-    // worker at the generic request deadline only makes it repeat that work on every reload.
     this.initTimeoutMs = init?.initTimeoutMs ?? init?.requestTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
     this.remoteAuth = init?.remoteAuth;
     this.worker.addEventListener("message", this.onMessage);
@@ -281,7 +266,6 @@ export class WorkerRunner implements Runner {
     },
   };
 
-  /** Main-thread storage ownership hand-off. @internal */
   readonly storage = {
     owner: {
       write: async () => {
@@ -423,7 +407,6 @@ export class WorkerRunner implements Runner {
     };
   }
 
-  /** Internal transport for exact durable settlement vectors from the worker. */
   subscribeRemoteSettlements(
     listener: (
       event: EmbeddedRemoteEvent,
@@ -525,7 +508,6 @@ export class WorkerRunner implements Runner {
       );
       graceful = true;
     } catch {
-      // A lost close response means the worker may be wedged, so disposal below still terminates it.
     } finally {
       this.dispose(new Error("ConvexEmbeddedClient has already been closed."), {
         terminate: !graceful,
@@ -533,7 +515,6 @@ export class WorkerRunner implements Runner {
     }
   }
 
-  /** Immediately terminates the worker so page teardown cannot strand its storage ownership. */
   terminate(): void {
     this.dispose(new Error("ConvexEmbeddedClient worker was terminated during page teardown."));
   }
@@ -545,12 +526,7 @@ export class WorkerRunner implements Runner {
       onAccepted?(this: void, mutationId: string): void;
       onTiming?(this: void, timing: RunMutationTiming): void;
       timeoutMs?: number;
-      /**
-       * What a timeout means: `"fatal"` (default) treats a lost response as a wedged worker
-       * and disposes the runner; `"reject"` fails only this request.
-       */
       timeoutPolicy?: "fatal" | "reject";
-      /** Buffers moved into the worker for one-way ownership transfers. */
       transfer?: object[];
     } = {},
   ): Promise<T> {
@@ -573,9 +549,6 @@ export class WorkerRunner implements Runner {
       this.pending.set(message.id, pending);
       pending.timer = this.requestTimeout(message.id);
       try {
-        // Query/mutation args remain caller-owned after the send. Upload bytes are the one safe
-        // transfer point: the caller has already materialized a Blob body and no longer needs the
-        // ArrayBuffer after the runtime owns it.
         this.worker.postMessage(message, options.transfer);
       } catch (error) {
         if (pending.timer !== undefined) clearTimeout(pending.timer);
@@ -691,8 +664,6 @@ export class WorkerRunner implements Runner {
       const id = message.id;
       const pending = this.pending.get(id);
       if (!pending || pending.op !== WorkerCommand.Mutation) return;
-      // A cross-epoch ledger replay can re-deliver MutationAccepted for an already-accepted
-      // mutation; the accepted-result timer is already armed and onAccepted already fired.
       if (pending.accepted) return;
       if (pending.timer !== undefined) clearTimeout(pending.timer);
       pending.accepted = true;

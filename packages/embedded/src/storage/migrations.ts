@@ -39,22 +39,17 @@ interface Candidate {
   sourceSchema: StoreSchema;
 }
 
-/** Prepared, unpublished store generation used by candidate setup. @internal */
 export interface StoreSetupCandidate {
   readonly activeGeneration: number;
   readonly generation: number;
-  /** Stale unpublished generation that must be retired before preparing this target. */
   readonly cleanupGeneration?: number;
   readonly required: boolean;
   readonly resumed: boolean;
   readonly setupComplete: boolean;
-  /** Contract currently published before this setup attempt. */
   readonly sourceSchema: StoreSchema;
-  /** Generations already retired before this open; cleanup is restartable. */
   readonly retiredGenerations: readonly number[];
 }
 
-/** Create or resume an unpublished generation without exposing raw records to application code. */
 export async function prepareStoreSetup(
   binding: MigrationBinding,
   schema: StoreSchema,
@@ -78,7 +73,6 @@ export async function prepareStoreSetup(
   };
 }
 
-/** Atomically publish a prepared candidate using the target schema, never the setup workspace. */
 export async function finalizeStoreSetup(
   binding: MigrationBinding,
   schema: StoreSchema,
@@ -91,13 +85,6 @@ export async function finalizeStoreSetup(
   }
 }
 
-/**
- * Validate every application record while the unpublished generation is bound to the target
- * schema. Storage codecs establish that a record is readable; this phase establishes that its
- * application payload is valid for the release that is about to become active.
- *
- * @internal
- */
 export async function validateStoreSetup(
   store: RuntimeStorage,
   schema: StoreSchema,
@@ -141,13 +128,6 @@ interface OriginPageJson {
 
 type LocalFieldOrigin = { table: string; id: string; field: string; value: unknown };
 
-/**
- * Decide queue compatibility with the complete TypeScript validators before Rust materializes the
- * target generation. Threshold collection and Rust disposition both advance in durable bounded
- * pages, including the package-owned records derived from each causal suffix.
- *
- * @internal
- */
 export async function applyQueuedMutationPolicy(
   binding: MigrationBinding,
   schema: StoreSchema,
@@ -159,7 +139,6 @@ export async function applyQueuedMutationPolicy(
   }
 }
 
-/** Advance one durable, bounded validator/policy page. @internal */
 export async function applyQueuedMutationPolicyStep(
   binding: MigrationBinding,
   schema: StoreSchema,
@@ -255,10 +234,6 @@ function isQueuedEnvelopeCompatible(
       return false;
     }
   }
-  // Membership is deliberately not re-checked here. `candidate_crdt_kind_assert` runs during the
-  // repository copy, before this policy, and is the one place a real kind change is refused; a
-  // field the target stops declaring is dormant, not incompatible, so quarantining the envelope
-  // that carries the row would destroy the row the dormant state is waiting for.
   for (const effect of arrayObjects(envelope.crdt)) {
     if (replicated(effect.table) === undefined) return false;
   }
@@ -274,13 +249,6 @@ function isQueuedEnvelopeCompatible(
   return true;
 }
 
-/**
- * A queued after-image carries the row's wire projection, so the collaborative and device-only
- * fields the document validator declares are absent by construction. Relax those paths to optional
- * rather than removing them: absent stays fine, and a value the projection still carries — the
- * plain seed of a field the target now declares CRDT — is checked against the target's own
- * validator instead of being rejected as an undeclared field.
- */
 function wireDocumentValidator(table: TableDef): ValidatorJSON {
   const document = table.document as ValidatorJSON;
   const relaxed = [
@@ -319,12 +287,6 @@ function arrayObjects(value: unknown): Array<Record<string, unknown>> {
   );
 }
 
-/**
- * Validate local-field origins independently of document pages. A clean replicated projection can
- * be absent while its device overlay remains authoritative; page sidecars therefore cannot be the
- * only validation source. Removed fields and invalid orphan overlays are retained dormant rather
- * than discarded or allowed to surface under an incompatible target contract.
- */
 async function validateOriginatedLocalFields(
   store: RuntimeStorage,
   schema: StoreSchema,
@@ -358,16 +320,12 @@ async function validateOriginatedLocalFields(
       }
 
       const doc = await store.doc.read(origin.table, origin.id);
-      if (doc !== undefined) {
-        // The page-sidecar pass above already validated this materialized overlay and gives the app
-        // a normal ctx.db migration path if it is incompatible.
+      if (doc !== undefined || field.validator === undefined) {
         continue;
       }
       try {
         validateJson(origin.value, field.validator, `${origin.table}.${origin.field}`);
       } catch (error) {
-        // The durable disposition is the only record of why this overlay was retained, so it
-        // carries the validator's own reason rather than the generic target-contract one.
         await quarantineOrigin(
           binding,
           generation,
@@ -423,12 +381,10 @@ function validateTargetDoc(
     }
   }
   if (localFields === undefined) return;
-  const validators = new Map(
-    (table.localFields ?? []).map((field) => [field.field, field.validator]),
-  );
+  const declared = new Map((table.localFields ?? []).map((field) => [field.field, field]));
   for (const [field, value] of Object.entries(localFields)) {
-    const validator = validators.get(field);
-    if (validator === undefined) {
+    const local = declared.get(field);
+    if (local === undefined) {
       throw targetDocError(
         table,
         doc._id,
@@ -436,23 +392,15 @@ function validateTargetDoc(
         `${table.name}.${field} is not a declared local field`,
       );
     }
+    if (local.validator === undefined) continue;
     try {
-      validateJson(value, validator, `${table.name}.${field}`);
+      validateJson(value, local.validator, `${table.name}.${field}`);
     } catch (error) {
       throw targetDocError(table, doc._id, generation, errorMessage(error), error);
     }
   }
 }
 
-/**
- * A schema validation failure on a hydrated row names the row and, when one exists, the candidate
- * generation it came from. The validator alone reports only a field path and an expected type,
- * which is the same text whether one row is wrong or the whole candidate was hydrated empty.
- *
- * The remedy it offers has to be one the application can actually take. A replicated row is never
- * written by `setup` — `law:setup-device-only` refuses that action a replicated mutation — so
- * pointing at the setup action would send the reader to code that cannot be the cause.
- */
 function targetDocError(
   table: TableDef,
   id: string,
@@ -482,7 +430,6 @@ function targetDocRemedy(table: TableDef, detail: string): string {
   return `Fix the setup action that writes ${table.name} so every hydrated row satisfies the target schema`;
 }
 
-/** `documents.note` must not match a failure reported for `documents.noteBody`. */
 function detailNamesField(detail: string, path: string): boolean {
   if (!detail.startsWith(path)) return false;
   const next = detail.charAt(path.length);

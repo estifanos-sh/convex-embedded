@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
 import { EMBEDDED_STORE_EPOCH } from "../../src/storage/abi";
+import { EMBEDDED_ERROR_CODES, EmbeddedError, isEmbeddedError } from "../../src/lib/error";
 import { EmbeddedClient } from "../../src/runtime/client";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import {
@@ -302,6 +303,40 @@ describe("browser page lifecycle", () => {
     expect(terminated).toBe(0);
     await runtime.close();
   });
+
+  test("refuses a suspended and a closed facade under registered error codes", async () => {
+    const runner = {
+      close: async () => undefined,
+      onUpdate: () => () => undefined,
+      remote: {
+        identity: { read: async () => undefined },
+        network: { write: async () => undefined },
+        scope: { write: async () => undefined },
+      },
+      runQuery: async () => undefined,
+      subscribeEvents: () => () => undefined,
+    } as unknown as WorkerRunner;
+    const runtime = new BrowserLifecycleRunner(() => ({
+      close: () => undefined,
+      closeNow: () => undefined,
+      eagerRunner: runner,
+      runner,
+    }));
+
+    runtime.suspend();
+    const suspended: unknown = await runtime
+      .runQuery("documents:read" as never)
+      .catch((error: unknown) => error);
+    expect(isEmbeddedError(suspended)).toBe(true);
+    expect((suspended as EmbeddedError).code).toBe("EMBEDDED_RUNTIME");
+    expect((suspended as EmbeddedError).code in EMBEDDED_ERROR_CODES).toBe(true);
+
+    await runtime.close();
+    const closed: unknown = await runtime
+      .runQuery("documents:read" as never)
+      .catch((error: unknown) => error);
+    expect(isEmbeddedError(closed, "EMBEDDED_CLOSED")).toBe(true);
+  });
 });
 
 describe("browser storage ownership", () => {
@@ -438,6 +473,42 @@ describe("browser storage ownership", () => {
 });
 
 describe("local browser runtime cache", () => {
+  test("constructing a client touches no origin storage until open allocates the id", async () => {
+    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    const local = defineLocal(defineEmbeddedSchema({}));
+    const stale = local.internalAction({
+      args: {},
+      returns: v.null(),
+      handler: () => null,
+    });
+    stampLocal("local/setup", "stale-modules", { stale });
+    const touches: string[] = [];
+    const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => {
+          touches.push(`get ${key}`);
+          return null;
+        },
+        setItem: (key: string, value: string) => {
+          touches.push(`set ${key}=${value}`);
+        },
+      },
+    });
+    const client = new ConvexEmbeddedClient();
+    try {
+      expect(touches).toEqual([]);
+      // The id is deferred, not dropped: the first `open()` still allocates it for this origin.
+      await expect(client.open(stale)).rejects.toThrow("loaded browser module graph");
+      expect(touches).toContain("set convex-embedded.storageId=origin");
+    } finally {
+      await client.close();
+      if (storageDescriptor) Object.defineProperty(globalThis, "localStorage", storageDescriptor);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
   test("rejects a setup from another graph before creating a worker", async () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const local = defineLocal(defineEmbeddedSchema({}));

@@ -2841,7 +2841,15 @@ impl Connection {
             }
         }
 
+        // Without the mvcc feature nothing can ever install an MvStore, but the compiler cannot
+        // see that through the runtime field; return a compile-time None so every
+        // `if let Some(mv_store)` arm is dead code, matching `mv_store_for_db`.
+        #[cfg(not(feature = "mvcc"))]
+        {
+            either::Right::<&Option<Arc<MvStore>>, _>(TransparentWrapper(None))
+        }
         // Never use MV store for bootstrapping - we read state directly from sqlite_schema in the DB file.
+        #[cfg(feature = "mvcc")]
         if !self.is_mvcc_bootstrap_connection() {
             either::Left(self.db.get_mv_store())
         } else {
@@ -4540,10 +4548,16 @@ impl Connection {
     }
 
     pub(crate) fn get_mv_tx_id(&self) -> Option<u64> {
+        #[cfg(not(feature = "mvcc"))]
+        return None;
+        #[cfg(feature = "mvcc")]
         self.mv_tx.read().map(|(tx_id, _)| tx_id)
     }
 
     pub(crate) fn get_mv_tx(&self) -> Option<(u64, TransactionMode)> {
+        #[cfg(not(feature = "mvcc"))]
+        return None;
+        #[cfg(feature = "mvcc")]
         *self.mv_tx.read()
     }
 
@@ -4556,6 +4570,12 @@ impl Connection {
     /// Get MVCC transaction ID for a specific database.
     /// Uses fast path for main DB, O(1) HashMap lookup for attached DBs.
     pub(crate) fn get_mv_tx_id_for_db(&self, db: usize) -> Option<u64> {
+        #[cfg(not(feature = "mvcc"))]
+        {
+            let _ = db;
+            return None;
+        }
+        #[cfg(feature = "mvcc")]
         if db == crate::MAIN_DB_ID {
             self.get_mv_tx_id()
         } else {
@@ -4568,6 +4588,12 @@ impl Connection {
 
     /// Get MVCC transaction ID and mode for a specific database.
     pub(crate) fn get_mv_tx_for_db(&self, db: usize) -> Option<(u64, TransactionMode)> {
+        #[cfg(not(feature = "mvcc"))]
+        {
+            let _ = db;
+            return None;
+        }
+        #[cfg(feature = "mvcc")]
         if db == crate::MAIN_DB_ID {
             self.get_mv_tx()
         } else {
@@ -4810,6 +4836,12 @@ impl Connection {
     /// Get the MvStore for a specific database.
     /// Returns None for databases without MVCC or for bootstrap connections.
     pub(crate) fn mv_store_for_db(&self, db: usize) -> Option<Arc<MvStore>> {
+        #[cfg(not(feature = "mvcc"))]
+        {
+            let _ = db;
+            return None;
+        }
+        #[cfg(feature = "mvcc")]
         if self.is_mvcc_bootstrap_connection() {
             return None;
         }

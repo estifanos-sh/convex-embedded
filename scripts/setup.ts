@@ -5,10 +5,13 @@ import { fileURLToPath } from "node:url";
 
 import { deploymentUrl, requireDeploymentUrl } from "../config/deployment.ts";
 import { parseEnvFile, repoRoot, rootEnvFile } from "../config/read.ts";
+import { reportMobileToolchain } from "./preflight.ts";
+import { workspaceVp } from "../config/build.ts";
 
 const args = process.argv.slice(2);
 const assumeYes = args.includes("--yes");
 const link = args.includes("--link");
+const mobile = args.includes("--mobile");
 const interactive = Boolean(process.stdin.isTTY) && !process.env.CI && !assumeYes;
 
 const envLocalPath = fileURLToPath(rootEnvFile);
@@ -19,6 +22,8 @@ await setup();
 async function setup(): Promise<void> {
   ensureEnvLocal();
   ensureBrowsers();
+  // Before the deployment work, so the report survives a run that goes on to prompt or to exit.
+  if (mobile) reportMobileToolchain();
 
   const resolved = deploymentUrl(repoRoot);
   if (resolved) {
@@ -59,7 +64,7 @@ function ensureEnvLocal(): void {
  * is green.
  */
 function ensureBrowsers(): void {
-  const result = spawnSync("vp", ["exec", "playwright", "install", "chromium", "webkit"], {
+  const result = spawnSync(workspaceVp(), ["exec", "playwright", "install", "chromium", "webkit"], {
     cwd: repoRoot,
     stdio: "inherit",
   });
@@ -100,7 +105,7 @@ async function promptForUrl(): Promise<void> {
 /** Opt-in `--link`: let the Convex CLI provision a dev deployment once and exit. */
 function provisionWithConvex(): void {
   console.log("Provisioning a Convex dev deployment with `convex dev --once --configure`...");
-  const result = spawnSync("vpx", ["convex", "dev", "--once", "--configure"], {
+  const result = spawnSync(workspaceVp(), ["exec", "convex", "dev", "--once", "--configure"], {
     cwd: repoRoot,
     stdio: "inherit",
   });
@@ -140,6 +145,11 @@ function printNextSteps(url: string): void {
   console.log("  vp test                   # run the unit/storage/runtime/server/surface suites");
   console.log("  vp run dev:browser:vite   # run the browser demo");
   console.log("  vp run dev:expo           # run the Expo demo");
+  console.log("");
+  console.log(
+    "Building the iOS or Android artifacts needs a toolchain this setup does not configure. " +
+      "Run `vp run setup:mobile` to report what is missing before a build finds out for you.",
+  );
   console.log("");
   console.log(
     "Remote authorization tests also need CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY in " +

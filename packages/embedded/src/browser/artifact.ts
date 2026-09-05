@@ -1,13 +1,3 @@
-/**
- * Browser WASM artifact loading internals for embedded Convex storage.
- *
- * @remarks
- * These exports support tests and the browser runtime. Applications normally
- * use `@estifanos-sh/convex-embedded/browser` and let the package load its bundled WASM
- * artifact.
- *
- * @packageDocumentation
- */
 import {
   getDefaultContext,
   instantiateNapiModule,
@@ -26,12 +16,6 @@ type BrowserWorker = {
   terminate?(): void;
 };
 
-/**
- * Tracks the emnapi async-work pthreads spawned for one store instance so store-instance recovery
- * can terminate the whole pool before grafting a fresh instance into the retained runtime.
- *
- * @internal
- */
 export class PthreadRegistry {
   private readonly workers = new Set<BrowserWorker>();
 
@@ -70,52 +54,22 @@ interface WasmInstance {
   exports: Record<string, unknown>;
 }
 
-/**
- * Browser WASM artifact source.
- *
- * @remarks
- * This type exists for tests and custom loaders. Production browser clients
- * usually rely on the packaged WASM artifact discovered from `import.meta.url`.
- *
- * @internal
- */
 export type WasmSource =
   | StorageArtifactModule
   | Promise<StorageArtifactModule>
   | (() => StorageArtifactModule | Promise<StorageArtifactModule>)
   | {
-      /** Raw WASM bytes to instantiate instead of fetching the packaged artifact. */
       bytes?: ArrayBuffer | Uint8Array;
-      /** Worker factory used by napi-rs during WASM initialization. */
       worker?: () => BrowserWorker;
     };
 
-/**
- * Options for loading the browser Rust/WASM storage artifact.
- *
- * @internal
- */
 export interface LoadWasmOptions {
-  /** Optional debug sink for worker initialization phases. */
   debug?: (phase: string, detail?: unknown) => void;
-  /**
-   * Initial shared-memory size in 64KiB pages. Defaults to the artifact's declared minimum plus
-   * headroom; shared memory grows on demand up to the 512 MiB maximum.
-   */
   initialMemoryPages?: number;
-  /** Optional OPFS directory bridge used by the WASM imports. */
   opfs?: OpfsDirectory;
-  /** Optional registry that collects spawned pthreads so recovery can terminate the pool. */
   registry?: PthreadRegistry;
 }
 
-/**
- * Thrown when the shared linear memory backing the store cannot be reserved because the device
- * memory budget is exhausted. Surfaces through the runtime's boot-error path with an actionable
- * message instead of the raw engine `RangeError`.
- *
- * @internal
- */
 export class EmbeddedInsufficientMemoryError extends EmbeddedError {
   constructor(cause?: unknown) {
     super(
@@ -127,18 +81,6 @@ export class EmbeddedInsufficientMemoryError extends EmbeddedError {
   }
 }
 
-/**
- * Loads and validates the browser Rust/WASM storage artifact.
- *
- * @param source - Optional explicit module, loader, bytes, or worker override.
- * @param loadOptions - Internal loader diagnostics and OPFS bridge options.
- * @returns A validated WASM storage module.
- * @throws If cross-origin isolation is unavailable, the packaged artifact
- * cannot be fetched, WASM instantiation fails, or the artifact API is
- * incompatible.
- *
- * @internal
- */
 export async function loadWasmModule(
   source: WasmSource | undefined,
   loadOptions: LoadWasmOptions = {},
@@ -161,23 +103,10 @@ export async function loadWasmModule(
   return validateStorageArtifact(napiModule.exports, "browser WASM artifact");
 }
 
-/** Headroom on top of the artifact's declared memory minimum: thread stacks and early heap. */
 const MEMORY_HEADROOM_PAGES = 256;
 
-/**
- * Reviewed memory-import minimum (64KiB pages) of the packaged storage artifact. Sizes the shared
- * memory on the streaming path, where module bytes are never buffered for parsing. An artifact whose
- * minimum grows past this fails loudly at instantiation, which the browser runtime test exercises
- * against the real artifact.
- */
 const PACKAGED_ARTIFACT_MEMORY_PAGES = 1009;
 
-/**
- * Shared linear memory ceiling: 512 MiB. A shared memory cannot relocate when it grows, and engines
- * may reserve its whole `maximum` at construction. A client store's working set is tens of MB, so
- * 512 MiB is ample while keeping the reservation inside constrained device budgets. Raise uniformly
- * if a real workload needs it — never fork by platform.
- */
 const MAX_MEMORY_PAGES = 8192;
 
 async function instantiateStorageModule(
@@ -212,11 +141,6 @@ async function instantiateStorageModule(
       asyncWorkPoolSize: 4,
       context,
       onCreateWorker: trackedWorker,
-      // Without this emnapi takes its `!_reuseWorker` branch: every thread spawn allocates a
-      // worker, instantiates the whole storage artifact into it, and terminates it when the
-      // thread exits, so a remote turn pays a full module instantiation per async work item.
-      // Size 0 keeps the pool lazy — nothing is preallocated and `shouldPreloadWorkers` stays
-      // false, so instantiation still resolves without waiting on a pool.
       reuseWorker: true,
       wasi,
       beforeInit({ instance }: { instance: WasmInstance }) {
@@ -311,14 +235,6 @@ const IMPORT_KIND_TABLE = 0x01;
 const IMPORT_KIND_MEMORY = 0x02;
 const IMPORT_KIND_GLOBAL = 0x03;
 
-/**
- * Reads the artifact's declared minimum memory size (in pages) from its import section: the
- * 8-byte header, then each section until the import section, then each import entry (two
- * length-prefixed names, a kind byte, and the kind's payload) until the memory import's limits.
- * `WebAssembly.Module.imports()` does not expose limits, so this walks the binary directly.
- * Returns `undefined` on any parse surprise; the caller then refuses to guess unless an explicit
- * reviewed memory size was provided.
- */
 function declaredMemoryPages(wasm: ArrayBuffer | Uint8Array): number | undefined {
   try {
     const bytes = wasm instanceof Uint8Array ? wasm : new Uint8Array(wasm);

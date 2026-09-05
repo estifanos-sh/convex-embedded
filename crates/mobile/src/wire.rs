@@ -457,10 +457,10 @@ mod tests {
             json: r#"{"real":{"$float":"fff0000000000000"}}"#.to_owned(),
             buffers: Vec::new(),
         };
-        let value: crate::model::Scalar = payload(&request).expect("float marker should decode");
-        assert_eq!(
-            value.real.expect("real").to_bits(),
-            f64::NEG_INFINITY.to_bits()
-        );
+        let value: storage::ColValue = payload(&request).expect("float marker should decode");
+        let storage::ColValue::Real(real) = value else {
+            panic!("float marker should decode as a real");
+        };
+        assert_eq!(real.to_bits(), f64::NEG_INFINITY.to_bits());
     }
 }

@@ -1,10 +1,5 @@
-/** Corruption-safe text-write helpers used by the text-field convergence loop. */
 import { hashValue } from "../lib/hash";
 
-/**
- * Minimal splice turning `before` into `after`: a code-point prefix/suffix diff reported in the
- * UTF-16 `index`/`delete` units the engine's `text.splice` expects. Undefined when the strings match.
- */
 export function diff(
   before: string,
   after: string,
@@ -34,7 +29,6 @@ export function diff(
   };
 }
 
-/** SHA-256 fingerprint of a whole text value, used as a splice's whole-base precondition. */
 export async function base(value: string): Promise<string> {
   return hashValue(value);
 }

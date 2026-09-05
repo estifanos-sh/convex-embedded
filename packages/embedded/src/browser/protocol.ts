@@ -6,11 +6,6 @@ import type { RunnerDevtoolsRequest, RunMutationTiming } from "../runtime/runner
 import type { DiagnosticEvent } from "../runtime/events";
 import type { RemoteMutationSettlement } from "../storage/types";
 
-/**
- * Minimal worker shape used by the browser embedded runtime.
- *
- * @internal
- */
 export type EmbeddedWorker = {
   addEventListener(type: "message", callback: (event: { data: unknown }) => void): void;
   addEventListener(type: "error" | "messageerror", callback: (event: unknown) => void): void;
@@ -22,18 +17,8 @@ export type EmbeddedWorker = {
   terminate?(): void;
 };
 
-/**
- * Browser worker source used by internal tests.
- *
- * @internal
- */
 export type EmbeddedWorkerSource = EmbeddedWorker | (() => EmbeddedWorker);
 
-/**
- * Runtime identity shared by browser clients and the elected browser runtime leader.
- *
- * @internal
- */
 export interface RuntimeIdentity {
   moduleGraphHash: string;
   packageVersion: string;
@@ -77,7 +62,6 @@ export const WorkerEvent = {
   Event: 6,
   AuthTokenRequest: 7,
   WatchPatched: 8,
-  /** The worker-owned store is terminal; the page must dispose its runner and storage lease. */
   Terminal: 9,
 } as const;
 
@@ -131,15 +115,10 @@ export type WorkerRequest =
       auth?: unknown;
       clientId?: string;
       id: number;
-      /**
-       * Durable idempotency key, baked into the request when it is first constructed so ledger
-       * replays after a leader change reuse the same key and the store dedups across epochs.
-       */
       mutationId: string;
       mutationIsFresh?: boolean;
       name: string;
       op: typeof WorkerCommand.Mutation;
-      /** Stable random source for deterministic hosted replay across leader changes. */
       rngSeed: string;
     }
   | {
@@ -256,7 +235,6 @@ export type WorkerResponse =
   | {
       event: DiagnosticEvent;
       op: typeof WorkerEvent.Event;
-      /** Exact durable settlements paired with this diagnostic event; internal worker transport. */
       settlements?: RemoteMutationSettlement[];
     }
   | {

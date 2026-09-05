@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { benchDefaults } from "../../../config/bench.ts";
 import { benchEnv, benchValue } from "./benchargs.ts";
+import { workspaceVp } from "../../../config/build.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(packageDir, "../..");
@@ -48,7 +49,7 @@ if (args.includes("--metal-reconnect-volume")) {
   env.EMBEDDED_METAL_BENCH_RECONNECT_VOLUME = "1";
   buildBrowserArtifacts(env);
   const result = spawnSync(
-    "vp",
+    workspaceVp(),
     [
       "test",
       "run",
@@ -72,7 +73,7 @@ if (args.includes("--metal-scale")) {
   env.EMBEDDED_METAL_BENCH_SCALE = "1";
   buildBrowserArtifacts(env);
   const result = spawnSync(
-    "vp",
+    workspaceVp(),
     [
       "test",
       "run",
@@ -96,7 +97,7 @@ if (args.includes("--browser-scale")) {
   env.EMBEDDED_BROWSER_BENCH_SCALE = "1";
   buildBrowserArtifacts(env);
   const result = spawnSync(
-    "vp",
+    workspaceVp(),
     [
       "test",
       "run",
@@ -120,7 +121,7 @@ if (args.includes("--browser-startup")) {
   env.EMBEDDED_BROWSER_BENCH_STARTUP = "1";
   buildBrowserArtifacts(env);
   const result = spawnSync(
-    "vp",
+    workspaceVp(),
     [
       "test",
       "run",
@@ -144,7 +145,7 @@ if (args.includes("--browser-remote")) {
   env.EMBEDDED_BROWSER_BENCH_REMOTE = "1";
   buildBrowserArtifacts(env);
   const result = spawnSync(
-    "vp",
+    workspaceVp(),
     [
       "test",
       "run",
@@ -168,7 +169,7 @@ if (args.includes("--browser")) {
   env.EMBEDDED_BROWSER_BENCH = "1";
   buildBrowserArtifacts(env);
   const result = spawnSync(
-    "vp",
+    workspaceVp(),
     [
       "test",
       "run",
@@ -205,9 +206,9 @@ if (args.includes("--scale-stress")) {
 
 if (args.includes("--scale")) {
   env.EMBEDDED_BENCH_SCALE = "1";
-  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
+  run(workspaceVp(), ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
   const result = spawnSync(
-    "vp",
+    workspaceVp(),
     [
       "test",
       "run",
@@ -227,7 +228,7 @@ if (args.includes("--scale")) {
 }
 
 if (usesNativeLayers(args)) {
-  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
+  run(workspaceVp(), ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
 }
 
 process.exit(runNodeBench(env));
@@ -286,7 +287,7 @@ function runNodeBench(env: NodeJS.ProcessEnv): number {
         ? resolve(packageDir, trialOutPath(out, trial, trials))
         : join(scratch, `trial-${trial}.json`);
       const status = spawnSync(
-        "vp",
+        workspaceVp(),
         [
           "test",
           "bench",
@@ -306,7 +307,7 @@ function runNodeBench(env: NodeJS.ProcessEnv): number {
     const coldEnv = { ...env };
     if (out) coldEnv.EMBEDDED_BENCH_OUT = out.replace(/(\.json)?$/, ".cold.json");
     const cold = spawnSync(
-      "vp",
+      workspaceVp(),
       [
         "test",
         "run",
@@ -479,19 +480,19 @@ function runNodeScaleMatrix(env: NodeJS.ProcessEnv, manual: boolean): void {
         { clients: 50, durationMs: 5_000, revs: 1_000_000, timeoutMs: 300_000 },
       ]
     : quickScaleCases(2_000, 300_000);
-  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
+  run(workspaceVp(), ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
   for (const entry of cases) {
     runScaleCase(env, entry, "scale");
   }
 }
 
 function runNodeScaleGoalMatrix(env: NodeJS.ProcessEnv): void {
-  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
+  run(workspaceVp(), ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
   runAdaptiveScaleCases(env, goalScaleCases(5_000, 300_000), "scale");
 }
 
 function runNodeScaleStressMatrix(env: NodeJS.ProcessEnv, manual: boolean): void {
-  run("vp", ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
+  run(workspaceVp(), ["run", "@estifanos-sh/convex-embedded#native"], repoRoot);
   for (const entry of stressScaleCases(2_000, 300_000, manual)) {
     runScaleCase(env, entry, "scale");
   }
@@ -674,7 +675,7 @@ function runScaleCase(
   if (entry.skipRevList === true) {
     args.push("--skip-rev-list");
   }
-  run("vp", args, packageDir);
+  run(workspaceVp(), args, packageDir);
   return resolve(packageDir, out);
 }
 
@@ -762,7 +763,7 @@ function run(command: string, args: string[], cwd: string): void {
 
 function buildBrowserArtifacts(env: NodeJS.ProcessEnv): void {
   if (env.CONVEX_EMBEDDED_BENCH_SKIP_BROWSER_BUILD === "1") return;
-  run("vp", ["pack"], packageDir);
+  run(workspaceVp(), ["pack"], packageDir);
   run("node", ["scripts/wasm.ts"], packageDir);
 }
 

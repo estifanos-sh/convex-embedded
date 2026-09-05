@@ -1972,6 +1972,14 @@ impl Program {
         mv_store: Option<&Arc<MvStore>>,
         rollback: bool,
     ) -> Result<IOResult<()>> {
+        // Callers thread `mv_store` in as a parameter, which hides the compile-time None of
+        // `mv_store_for_db` from the optimizer and keeps the whole MVCC commit state machine
+        // linked. Shadow it so `commit_txn_mvcc` is statically dead without the feature.
+        #[cfg(not(feature = "mvcc"))]
+        let mv_store: Option<&Arc<MvStore>> = {
+            let _ = mv_store;
+            None
+        };
         // Apply view deltas with I/O handling
         match self.apply_view_deltas(program_state, rollback, &pager)? {
             IOResult::IO(io) => return Ok(IOResult::IO(io)),

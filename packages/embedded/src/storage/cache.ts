@@ -17,7 +17,6 @@ import type {
   WriteBatch,
 } from "./types";
 
-/** Internal read-cache diagnostics consumed by benchmarks. */
 export interface ReadCacheStats {
   bytes: number;
   countEntries: number;
@@ -36,7 +35,6 @@ export interface ReadCacheStats {
 
 type ReadCacheKind = "count" | "doc" | "key" | "page";
 
-/** Canonical text for a read spec, with bigint bounds tagged so they cannot collide with text. */
 function cacheKey(value: unknown): string {
   return JSON.stringify(value, (_key, child) =>
     typeof child === "bigint" ? { $integer: child.toString() } : child,
@@ -58,21 +56,13 @@ interface CacheLookup<T> {
   value: T;
 }
 
-/** One committed row in the shape {@link ReadCache.writePageDocs} needs: the doc and its table. */
 interface CachedDocWrite {
   doc: StoredDoc;
   table: string;
 }
 
-/**
- * One column of an order key, in the store's order-preserving encoding
- * (`ColValue::encode_key` / `encodeColKey`). `memcmp` over two of these is Convex order, so the
- * cache collates exactly as the SQLite B-tree does rather than by JS `<`, which would order
- * strings by UTF-16 code unit instead of UTF-8 bytes.
- */
 export type EncodedKey = Uint8Array;
 
-/** One positional bound over an index column, with its values already encoded. */
 export type RetentionBound =
   | { kind: "eq"; value: EncodedKey }
   | {
@@ -83,24 +73,8 @@ export type RetentionBound =
       upperInclusive?: boolean;
     };
 
-/**
- * What a cached page must carry to prove that a later insert cannot have changed it.
- *
- * `columns` mirrors the store's own order columns — the index's columns with
- * {@link CREATION_TIME_COLUMN} appended when the index does not already name it — but stops
- * short of the trailing {@link ID_COLUMN}. Every comparison below demands a strict decision, and
- * a tie through creation time is reported as "cannot prove". That keeps the cache independent of
- * how the store collates `id`, at the cost of a conservative miss the monotonic creation clock
- * cannot actually produce locally.
- */
 export interface PageRetention {
   bounds: RetentionBound[];
-  /**
-   * The page filled and the store minted a cursor. Both halves matter: a page that did not fill
-   * is open at the top and would absorb a later row, and a filled page with no cursor ended the
-   * scan exactly at its boundary — serving its `cursor: null` after an insert would tell the
-   * query layer the scan is over and silently drop the new row.
-   */
   closed: boolean;
   columns: string[];
   lastKey: EncodedKey[] | undefined;
@@ -108,17 +82,10 @@ export interface PageRetention {
   schema: string;
 }
 
-/**
- * The store's creation-time order column. It is the one physical column an order key reaches
- * that is never an extracted document field: the store binds it as a native `REAL`, and every
- * Convex index carries it implicitly as its final column.
- */
 export const CREATION_TIME_COLUMN = "creation_time_ms";
 
-/** The store's row-identity order column, which no order key here reaches. */
 export const ID_COLUMN = "id";
 
-/** A freshly inserted row: its extracted index columns by physical name, plus its creation time. */
 export interface InsertedRow {
   cols: ReadonlyMap<string, EncodedKey>;
   creationTime: EncodedKey;
@@ -133,7 +100,6 @@ function compareEncoded(left: EncodedKey, right: EncodedKey): number {
   return left.length - right.length;
 }
 
-/** Lexicographic over the order columns. `0` means the keys tie, which never proves anything. */
 function compareOrderKeys(left: readonly EncodedKey[], right: readonly EncodedKey[]): number {
   const shared = Math.min(left.length, right.length);
   for (let index = 0; index < shared; index += 1) {
@@ -157,12 +123,6 @@ function orderKeyOf(retention: PageRetention, row: InsertedRow): EncodedKey[] | 
   return key;
 }
 
-/**
- * Whether the row falls outside the spec's bounds. Bounds are positional over the index columns
- * and exact on this backend, so a row that fails one is not in the query's result set at any
- * page or cursor position. An absent inclusivity flag is read as inclusive: claiming a boundary
- * row is outside when the store would include it is the one direction that serves stale data.
- */
 function outsideBounds(retention: PageRetention, key: readonly EncodedKey[]): boolean {
   for (let index = 0; index < retention.bounds.length; index += 1) {
     const bound = retention.bounds[index]!;
@@ -184,7 +144,6 @@ function outsideBounds(retention: PageRetention, key: readonly EncodedKey[]): bo
   return false;
 }
 
-/** Whether this one insert provably leaves the page byte-identical. */
 function insertMissesPage(retention: PageRetention, row: InsertedRow): boolean {
   const key = orderKeyOf(retention, row);
   if (!key) return false;
@@ -206,20 +165,11 @@ function isDataOnlyQueryCacheSafe(batch: WriteBatch): boolean {
   return batch.docWrites.every((docWrite) => dataOnly.has(`${docWrite.table}\0${docWrite.id}`));
 }
 
-/**
- * The store's order columns for a spec, stopping before the trailing `id`. `undefined` refuses
- * retention: an unknown index has no order, and neither has an index this cannot map onto the
- * columns the store actually sorts by.
- */
 function retentionColumns(table: TableDef, index: string | undefined): string[] | undefined {
-  // An extracted column sharing a system order column's name would be compared here as an
-  // order-key blob while the store binds it as a native value.
   if (table.columns.some((column) => isSystemOrderColumn(column.name))) return undefined;
   if (index === undefined) return [CREATION_TIME_COLUMN];
   const def = table.indexes.find((entry) => entry.name === index);
   if (!def) return undefined;
-  // Without explicit columns the store treats the Convex field paths as physical column names,
-  // which is only a faithful order for a schema that names no system field among them.
   if (!def.columns && def.fields.some((field) => field.startsWith("_"))) return undefined;
   const columns = def.columns ?? def.fields;
   if (columns.some((column) => column === ID_COLUMN)) return undefined;
@@ -230,11 +180,6 @@ function isSystemOrderColumn(name: string): boolean {
   return name === CREATION_TIME_COLUMN || name === ID_COLUMN;
 }
 
-/**
- * A creation time only orders the same way here as it does in the store while it is a finite
- * number: the store binds that column as a native `REAL`, and only over finite values does the
- * float order key agree with numeric comparison.
- */
 function nativeOrderValue(value: ColValue): boolean {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -277,7 +222,6 @@ function retentionBounds(
   return out;
 }
 
-/** The order key of a page's last row, one value per column in {@link retentionColumns} order. */
 function rowOrderKey(table: TableDef, columns: string[], doc: StoredDoc): EncodedKey[] | undefined {
   let entries;
   try {
@@ -311,11 +255,6 @@ function insertedRow(docWrite: DocWrite): InsertedRow | undefined {
   return { cols, creationTime: encoded[entries.length]! };
 }
 
-/**
- * One order-preserving key per value, sliced out of the frame {@link encodeColKeys} builds. Going
- * through that encoder rather than reimplementing it is what keeps the cache's collation and the
- * store's the same encoding rather than two that agree today.
- */
 function encodedOrderKey(values: ColValue[]): EncodedKey[] | undefined {
   for (const value of values) if (isPendingCommitTsColumn(value)) return undefined;
   const frame = encodeColKeys(values.map((value, index) => [String(index), value]));
@@ -339,11 +278,6 @@ function docWriteToStoredDoc(docWrite: WriteBatch["docWrites"][number]): StoredD
   };
 }
 
-/**
- * The address of one cache entry plus the invalidation generation the lookup observed. A read
- * forms its slot before awaiting storage and presents the same slot when the answer arrives, so a
- * commit that landed mid-read shows up as a moved generation.
- */
 interface CacheSlot {
   generation: number;
   global: number;
@@ -352,11 +286,6 @@ interface CacheSlot {
   table: string;
 }
 
-/**
- * One kind of cache entry, addressed by key and also indexed by table so invalidation and the
- * data-only page walk reach only the tables they concern. `entries` is in LRU order, which is what
- * eviction and the `touch` on a hit maintain.
- */
 class CacheStore<T> {
   private readonly entries = new Map<string, CachedValue<T>>();
   private readonly byTable = new Map<string, Map<string, CachedValue<T>>>();
@@ -420,11 +349,6 @@ export class ReadCache {
   private pagesRetained = 0;
   private schema: StoreSchema | undefined;
 
-  /**
-   * Record the schema the store now indexes by, and drop everything read under the previous one.
-   * Page retention reads index definitions from here, so an entry outliving the schema its order
-   * key was built from would be compared under the wrong columns.
-   */
   adoptSchema(schema: StoreSchema): void {
     this.clear();
     this.schema = schema;
@@ -500,8 +424,6 @@ export class ReadCache {
           updates.push([key, { cursor: entry.value.cursor, docs }, entry.retention]);
         }
       }
-      // This path only ever runs for writes that left every indexed column alone, so the order
-      // key the retention was built from still describes the rewritten page.
       for (const [key, page, retention] of updates) {
         this.write(this.page, this.querySlot("page", table, key), page, retention);
       }
@@ -579,16 +501,6 @@ export class ReadCache {
     for (const table of new Set(tables)) this.invalidateQueries(table);
   }
 
-  /**
-   * Table invalidation narrowed to the rows a commit of fresh inserts can actually reach. A page
-   * survives only when every inserted row is provably absent from it: outside the spec's bounds,
-   * or past the end of a page that already filled. Counts and key pages are dropped outright —
-   * an insert moves a count, and one policy is enough.
-   *
-   * The table's query generation still moves for every commit, retention or not. That generation
-   * is not what a lookup consults; it is the guard {@link stale} applies to an answer that raced
-   * the commit. Keeping more entries resident makes that race window matter more, not less.
-   */
   invalidateQueriesForInserts(table: string, rows: InsertedRow[], schema: string): void {
     this.queryTableEpochs.set(table, this.queryTableEpoch(table) + 1);
     this.dropTable(this.count, table);
@@ -640,11 +552,6 @@ export class ReadCache {
     };
   }
 
-  /**
-   * What a cached page of `spec` needs to survive a later insert. Absent whenever the answer
-   * cannot be derived exactly — no recorded schema, an unknown table or index, an index this
-   * cannot map onto the store's order columns, or a page whose size the spec left implicit.
-   */
   private pageRetention(spec: ReadSpec, page: DocPage): PageRetention | undefined {
     const schema = this.schema;
     if (!schema) return undefined;
@@ -652,7 +559,6 @@ export class ReadCache {
     if (!table) return undefined;
     const columns = retentionColumns(table, spec.index);
     if (!columns) return undefined;
-    // With no index the store retargets bounds at the `id` column, which this key does not model.
     if (spec.index === undefined && (spec.bounds?.length ?? 0) > 0) return undefined;
     const bounds = retentionBounds(spec.bounds, columns);
     if (!bounds) return undefined;
@@ -668,11 +574,6 @@ export class ReadCache {
     };
   }
 
-  /**
-   * The commit's fresh rows grouped by table, or `undefined` when anything else in the batch
-   * could have moved a page. A delete carries no columns and an update carries only its new
-   * ones, so neither can be bounded away from a cached page from both sides.
-   */
   private insertOnlyRows(batch: WriteBatch): Map<string, InsertedRow[]> | undefined {
     if (!this.schema) return undefined;
     if (batch.deletes.length > 0) return undefined;
@@ -712,13 +613,6 @@ export class ReadCache {
     return { generation: this.queryTableEpoch(table), global: this.globalEpoch, key, kind, table };
   }
 
-  /**
-   * Invalidation deletes the table's entries rather than retiring the keys that address them. A
-   * generation that only moved would leave every superseded entry resident and unreachable: it
-   * would hold its bytes until the byte cap evicted it and would still be walked by
-   * {@link writePageDocs}. The generation survives as the guard {@link stale} reads, which is the
-   * one thing the retired key bought — an answer that raced this invalidation must not be stored.
-   */
   private invalidateQueries(table: string): void {
     this.queryTableEpochs.set(table, this.queryTableEpoch(table) + 1);
     this.dropTable(this.count, table);

@@ -58,11 +58,11 @@ const rawTimeAllowedFiles = new Set([
  * the threshold at all.
  */
 const oversizeAllowance = new Map([
-  ["packages/embedded/src/runtime/runner.ts", 3481],
-  ["packages/embedded/src/server/define.ts", 3150],
-  ["packages/embedded/src/runtime/client.ts", 2144],
-  ["packages/embedded/src/storage/binding.ts", 1884],
-  ["packages/embedded/src/component/protocol.ts", 2223],
+  ["packages/embedded/src/runtime/runner.ts", 3209],
+  ["packages/embedded/src/server/define.ts", 3049],
+  ["packages/embedded/src/runtime/client.ts", 1792],
+  ["packages/embedded/src/storage/binding.ts", 1723],
+  ["packages/embedded/src/component/protocol.ts", 2116],
 ]);
 
 /** Above this, a module owes an entry in {@link oversizeAllowance}. */

@@ -1,14 +1,3 @@
-/**
-
- * Browser worker runtime entrypoint for embedded Convex.
- *
- * @remarks
- * This module is used by the package-owned worker runtime. Applications should
- * construct `ConvexEmbeddedClient` from
- * `@estifanos-sh/convex-embedded/browser` instead.
- *
- * @packageDocumentation
- */
 import type { ConvexModules } from "../runtime/client";
 import { startRemoteLoop } from "../runtime/replicate";
 import { openCandidate } from "../storage/candidate";
@@ -63,85 +52,51 @@ declare const self: {
 };
 
 /**
- * Runtime state owned by an embedded browser worker.
- *
- * @internal
+ * One value for the socket lifecycle, so a teardown assigns a whole state instead of clearing a
+ * subset of flags. `remoteNetworkOnline` stays outside it because a device property outlives any
+ * one connection, and `refusedSocket` names a socket left standing by the transport that holds it.
  */
+export type RemoteSocketState =
+  | { kind: "idle" }
+  | { kind: "open" }
+  | { kind: "invalidated"; refusedSocket: boolean };
+
 export interface WorkerState {
-  /** Runtime event cleanup callback. */
   eventStop?: () => void;
-  /** Runtime event sink used by runner and remote lifecycle events. */
   emit?: DiagnosticEventListener;
-  /** Exact terminal settlement vectors paired with browser remote diagnostics. */
   emitRemote?: (
     event: EmbeddedRemoteEvent,
     settlements: readonly RemoteMutationSettlement[],
   ) => void;
-  /** OPFS bridge used by the Rust/WASM storage imports. */
   opfs: OpfsDirectory;
-  /** Local Convex function runner. */
   runner: Runner;
-  /** Stops the worker-owned remote replication scheduler. */
   remoteStop?: () => void;
-  /** Wakes the worker-owned remote replication scheduler, optionally clearing retry backoff. */
   remoteWake?: (immediate?: boolean) => void;
-  /** Resets remote replication so identity negotiation runs before another pull or push. */
   remoteReset?: () => Promise<void>;
-  /** Resolves after the configured remote client has started. */
   remoteReady?: Promise<void>;
-  /** Clears startup backoff or marks the active startup for an immediate retry. */
   remoteStartWake?: () => void;
   remoteStartImmediate?: boolean;
-  /** Consecutive failed remote starts used to bound reconnect backoff. */
   remoteStartAttempt?: number;
-  /** Deferred remote startup timer, if remote was configured during init. */
   remoteStartTimer?: ReturnType<typeof setTimeout>;
-  /** Canonical remote configuration key owned by this worker runtime. */
   remoteKey?: string;
-  /** Live remote transport; retained so a rebuild/offline suspect can close its socket synchronously. */
   remoteTransport?: RemoteTransportHost;
-  /** Whether the live transport currently owns an open WebSocket. */
-  remoteConnected?: boolean;
-  /** Current remote event incarnation and its next ordered sequence. */
+  remoteSocket?: RemoteSocketState;
   remoteEventGeneration?: number;
   remoteEventSequence?: number;
-  /** Last authoritative work snapshot returned by the remote actor. */
   remotePending?: RemotePending;
-  /** Latest fenced snapshot replayed to clients that attach after startup. */
   remoteEvent?: EmbeddedRemoteEvent;
-  /** Last browser reachability hint; false invalidates readiness and the current socket. */
   remoteNetworkOnline?: boolean;
-  /** A network loss invalidated the socket before the remote actor could actively replace it. */
-  remoteReconnectRequired?: boolean;
-  /** Auth token requests awaiting a main-thread response. */
   remoteAuthPending?: Map<number, RemoteAuthPending>;
-  /** Monotonic for the whole worker lifetime so retired auth responses cannot alias a fresh start. */
   remoteAuthRequestId?: number;
-  /** True after close begins, so delayed remote startup cannot reopen work. */
   closed?: boolean;
-  /** True once the instance is abandoned dead; close must not await its store/remote operations. */
   abandoned?: boolean;
-  /** WASM-backed embedded store. */
   store: WasmStore;
-  /** Active watch cleanup callbacks keyed by watch ID. */
   stops: Map<number, () => void>;
-  /** Loaded storage binding contract for artifact freshness diagnostics. */
   storageBindingId?: string;
-  /** emnapi pthread pool for the live store instance; recovery terminates it before a graft. */
   pthreads?: PthreadRegistry;
-  /** Store-instance recovery controller; when present, lane ops are watchdog-covered. */
   recovery?: StoreRecovery;
-  /** Bounds retired-client rotation churn; a tripped breaker surfaces the terminal retirement signal. */
   rotationBreaker?: RotationBreaker;
-  /**
-   * Pull-lane watchdog arm held while the resident actor owes pull work.
-   *
-   * Keyed on the `pending` the actor last reported rather than on a loop's in-flight flag: a
-   * resident actor armed for its lifetime would be declared wedged after {@link WATCHDOG_IDLE_MS}
-   * of legitimate quiet on a healthy idle connection.
-   */
   remotePullWork?: LaneWork;
-  /** Permanent authoritative pull failure the resident actor last reported. */
   remotePullDiagnostic?: string;
 }
 
@@ -150,13 +105,8 @@ interface RemoteAuthPending {
   resolve(token: string | null): void;
 }
 
-/**
- * A store open/replay slower than this emits a `slow-open` degradation so a UI can show a
- * still-loading notice instead of a dead spinner. Pure observability: it changes no boot timing.
- */
 const STORAGE_WAIT_NOTICE_MS = 3_000;
 
-/** Sink for boot-lifecycle and degradation events surfaced during {@link initRuntime}. */
 export type RuntimeEventSink = (event: EmbeddedRuntimeEvent) => void;
 
 const RUNTIME_PHASE_BY_DEBUG: Record<string, EmbeddedRuntimePhase> = {
@@ -213,16 +163,6 @@ function emitDeploymentMismatch(state: WorkerState, error: unknown): boolean {
   return true;
 }
 
-/**
- * Initializes the package-owned worker from an internal init message.
- *
- * @param request - Internal worker initialization request.
- * @param postResponse - Response sink for debug and initialization result messages.
- * @returns Worker state after the generated bundle, WASM artifact, and store are ready.
- * @throws If generated virtual modules, WASM loading, OPFS registration, or store setup fails.
- *
- * @internal
- */
 export async function initFromMessage(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>,
   postResponse: (message: WorkerResponse) => void = post,
@@ -409,7 +349,6 @@ async function startWorkerRemote(
     url: remote.url,
   });
   if (stale()) return;
-  // The actor owns the driver until it is closed; its promise settling is the actor exiting.
   void state.store.remoteRun().catch((error: unknown) => {
     if (stale()) return;
     emitWorkerRemoteError(state, error);
@@ -439,13 +378,6 @@ async function startWorkerRemote(
   );
 }
 
-/**
- * Rotates a retired client incarnation: tears the current remote down, mints a fresh clientId, and
- * restarts the remote so a fresh complete pull re-establishes accepted heads. Unresolved local work
- * survives teardown as dirty rows in the retained store and re-pushes under the new author.
- *
- * @internal
- */
 export async function rotateRetiredClient(
   state: WorkerState,
   remote: NonNullable<Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>["remote"]>,
@@ -491,12 +423,9 @@ function emitWorkerRemoteEvent(
 ): void {
   const generation = detail.generation ?? state.remoteEventGeneration ?? 0;
   if (generation !== (state.remoteEventGeneration ?? 0)) return;
-  // A tick carries a status claim and an accounting record, and the two have different lifetimes.
-  // Offline, the claim is wrong and is refused; the counters describe a turn that already ran, so
-  // they are reported under the status the client is actually in rather than discarded with it.
   const refused =
     state.remoteNetworkOnline === false &&
-    (status === "connected" || status === "tick" || status === "idle");
+    (status === "connected" || status === "tick" || status === "idle" || status === "starting");
   if (refused && detail.tick === undefined) return;
   const reported = refused ? "offline" : status;
   const sequence = (state.remoteEventSequence ?? 0) + 1;
@@ -532,7 +461,6 @@ function emitWorkerRemoteEvent(
   }
 }
 
-/** Emits a recovery error through the same generation/sequence fence as transport state. */
 export function emitWorkerRemoteError(state: WorkerState, error: unknown): void {
   emitWorkerRemoteEvent(state, "error", { error });
 }
@@ -576,9 +504,8 @@ export function ensureWorkerRemoteStarted(
     const eventGeneration = (state.remoteEventGeneration ?? 0) + 1;
     state.remoteEventGeneration = eventGeneration;
     state.remoteEventSequence = 0;
-    state.remoteConnected = false;
+    state.remoteSocket = { kind: "idle" };
     state.remoteNetworkOnline ??= true;
-    state.remoteReconnectRequired = false;
     state.remotePending = undefined;
     const recoveryGeneration = state.recovery?.remoteGeneration ?? 0;
     const stale = () =>
@@ -640,14 +567,6 @@ function scheduleWorkerRemoteStart(
   return delayMs;
 }
 
-/**
- * Synchronously tears down the remote replication loop of a suspect instance without touching its
- * store: the loop stop clears timers and unsubscribes only, and the wedged `store.remote.close()`
- * is deliberately never awaited (spec §2 — never await a suspect promise). Remote fields are reset
- * so a later {@link ensureWorkerRemoteStarted} starts a fresh loop.
- *
- * @internal
- */
 export function abandonWorkerRemote(state: WorkerState): void {
   if (state.remoteStartTimer !== undefined) {
     clearTimeout(state.remoteStartTimer);
@@ -661,9 +580,8 @@ export function abandonWorkerRemote(state: WorkerState): void {
   stop?.();
   state.remoteEventGeneration = (state.remoteEventGeneration ?? 0) + 1;
   state.remoteEventSequence = 0;
-  state.remoteConnected = false;
+  state.remoteSocket = { kind: "idle" };
   state.remotePending = undefined;
-  state.remoteReconnectRequired = false;
   state.remoteReady = undefined;
   state.remoteReset = undefined;
   state.remoteStartAttempt = 0;
@@ -676,24 +594,24 @@ export function abandonWorkerRemote(state: WorkerState): void {
   rejectPendingRemoteAuth(state, new Error("Browser remote replication rebuilding."));
 }
 
-/**
- * Synchronously closes the live remote socket while leaving the replication loop running, so a
- * hung receive settles and the loop reconnects on its own backoff. Used by the recovery
- * controller's offline (transport-suspect) verdict: the store is healthy, only the network is down.
- *
- * @internal
- */
 export function closeWorkerRemoteSocket(state: WorkerState): void {
   void state.remoteTransport?.close();
 }
 
-/** Invalidates a suspect socket immediately; only a fresh socket callback can confirm reconnection. */
+function remoteSocketIsOpen(state: WorkerState): boolean {
+  return state.remoteSocket?.kind === "open";
+}
+
+function remoteSocketRefused(state: WorkerState): boolean {
+  const socket = state.remoteSocket;
+  return socket?.kind === "invalidated" && socket.refusedSocket;
+}
+
 export function writeWorkerRemoteNetwork(state: WorkerState, online: boolean): void {
   const wasOnline = state.remoteNetworkOnline;
   state.remoteNetworkOnline = online;
   if (!online) {
-    state.remoteConnected = false;
-    state.remoteReconnectRequired = true;
+    state.remoteSocket = { kind: "invalidated", refusedSocket: remoteSocketRefused(state) };
     if (
       wasOnline !== false &&
       state.remoteWake !== undefined &&
@@ -705,12 +623,15 @@ export function writeWorkerRemoteNetwork(state: WorkerState, online: boolean): v
     state.remoteWake?.(false);
     return;
   }
+  if (remoteSocketRefused(state)) {
+    state.remoteSocket = { kind: "invalidated", refusedSocket: false };
+    closeWorkerRemoteSocket(state);
+  }
   emitWorkerRemoteEvent(state, "starting");
   if (state.remoteWake) state.remoteWake(true);
   else state.remoteStartWake?.();
 }
 
-/** Applies one generation-fenced socket state transition from the transport host. @internal */
 export function writeWorkerRemoteConnection(
   state: WorkerState,
   connected: boolean,
@@ -718,16 +639,16 @@ export function writeWorkerRemoteConnection(
 ): void {
   if (generation !== state.remoteEventGeneration) return;
   if (connected && state.remoteNetworkOnline === false) {
-    state.remoteConnected = false;
-    if (state.remoteReconnectRequired !== true) {
-      state.remoteReconnectRequired = true;
+    if (state.remoteSocket?.kind !== "invalidated") {
+      state.remoteSocket = { kind: "invalidated", refusedSocket: false };
       closeWorkerRemoteSocket(state);
+      return;
     }
+    state.remoteSocket = { kind: "invalidated", refusedSocket: true };
     return;
   }
-  if (state.remoteConnected === connected) return;
-  state.remoteConnected = connected;
-  if (connected) state.remoteReconnectRequired = false;
+  if (remoteSocketIsOpen(state) === connected) return;
+  state.remoteSocket = connected ? { kind: "open" } : { kind: "idle" };
   emitWorkerRemoteEvent(state, connected ? "connected" : "offline", { generation });
 }
 
@@ -741,9 +662,8 @@ export async function stopWorkerRemote(state: WorkerState): Promise<void> {
   stop?.();
   state.remoteEventGeneration = (state.remoteEventGeneration ?? 0) + 1;
   state.remoteEventSequence = 0;
-  state.remoteConnected = false;
+  state.remoteSocket = { kind: "idle" };
   state.remotePending = undefined;
-  state.remoteReconnectRequired = false;
   state.remoteReady = undefined;
   state.remoteStartAttempt = 0;
   state.remoteStartImmediate = false;
@@ -757,15 +677,6 @@ export async function stopWorkerRemote(state: WorkerState): Promise<void> {
   await state.store.remote?.close().catch(() => undefined);
 }
 
-/**
- * Transfers a claimed pending upload's bytes during `drain_uploads`. `embedded:upload` mints the
- * upload URL: in a fully local runtime it is an embedded token route handled in-process, while
- * against a live Convex deployment it is a real storage URL that must be POSTed over the network.
- * Routing by URL shape lets in-browser replication complete uploads to either target — the remote
- * branch mirrors the native HttpRemoteUploader (POST bytes, parse `storageId` from the JSON body).
- *
- * @internal
- */
 export async function transferRemoteUpload(
   args: { uploadUrl: string; bytes: Uint8Array; contentType?: string },
   handleUpload: (url: string, blob: Blob) => Promise<{ storageId: string }>,
@@ -836,13 +747,9 @@ export function createRemoteTransport(
       current.onerror = null;
       current.onmessage = null;
       current.onopen = null;
-      // WebSocket.close only accepts 1000 or 3000-4999; a reserved code such as 1009 throws
-      // InvalidAccessError, which would escape failInput and leave the socket never woken.
       try {
         current.close(4009, "invalid server message");
-      } catch {
-        // The socket is already unreachable, which is the state this path wanted.
-      }
+      } catch {}
     }
     closed(reason);
   };
@@ -992,14 +899,6 @@ export function handleWorkerRemoteAuthResult(
   }
 }
 
-/**
- * Applies one resident-actor tick to the worker's own remote state.
- *
- * The actor's observer is the browser's only feed for what a returned tick used to carry: query
- * projection, the authoritative `pending` snapshot, the permanent pull diagnostic, and watchdog
- * liveness. Emitting is deliberately not here — a tick reaches the worker either as an actor
- * observation or as a scheduled turn's result, and those carry different event shapes.
- */
 function applyWorkerRemoteTick(state: WorkerState, tick: RemoteTick): void {
   consumeWorkerRemoteTick(state, tick);
   if (tick.pending !== undefined) state.remotePending = tick.pending;
@@ -1014,7 +913,6 @@ function applyWorkerRemoteTick(state: WorkerState, tick: RemoteTick): void {
   if (workerRemoteIsIdle(state)) state.recovery?.onRemoteIdle();
 }
 
-/** Applies and reports one tick the resident actor produced without being asked. @internal */
 export function observeWorkerRemoteTick(
   state: WorkerState,
   tick: RemoteTick,
@@ -1033,7 +931,7 @@ export function observeWorkerRemoteTick(
 
 function workerRemoteIsIdle(state: WorkerState): boolean {
   return (
-    state.remoteConnected === true &&
+    remoteSocketIsOpen(state) &&
     state.remoteNetworkOnline !== false &&
     remotePendingIsEmpty(state.remotePending)
   );
@@ -1042,16 +940,9 @@ function workerRemoteIsIdle(state: WorkerState): boolean {
 function workerRemoteTickStatus(state: WorkerState): EmbeddedRemoteEvent["status"] {
   if (state.remotePullDiagnostic !== undefined) return "error";
   if (workerRemoteIsIdle(state)) return "idle";
-  return state.remoteConnected === true ? "tick" : "starting";
+  return remoteSocketIsOpen(state) ? "tick" : "starting";
 }
 
-/**
- * Holds the pull lane armed for exactly as long as the actor's own `pending` owes pull work.
- *
- * Keyed on observed `pending` rather than on a turn being in flight: a resident actor armed for
- * its lifetime would be declared wedged after a legitimate quiet spell on a healthy idle
- * connection, which is the one thing the owed-gating exists to prevent.
- */
 function syncWorkerRemotePullArm(state: WorkerState): void {
   state.remotePullWork?.sync(
     state.remoteNetworkOnline !== false &&
@@ -1059,15 +950,6 @@ function syncWorkerRemotePullArm(state: WorkerState): void {
   );
 }
 
-/**
- * Runs the browser's replication schedule on the shared loop.
- *
- * What the worker adds to that loop is the six things no other runtime has: network gating, the
- * pull-lane watchdog and its turn bracket, event-generation fencing, the deployment-mismatch stop,
- * retirement rotation, and the worker's own event shape.
- *
- * @internal
- */
 export function startWorkerRemoteLoop(
   state: WorkerState,
   debug: (phase: string, detail?: unknown) => void = () => undefined,
@@ -1134,18 +1016,16 @@ export function startWorkerRemoteLoop(
     control.wake(immediate);
   };
   state.remoteWake = remoteWake;
-  // A local commit means the actor's last `pending` snapshot predates durable work it has not
-  // reported yet, so the worker stops calling itself idle until the actor answers.
   const localStop = state.runner.subscribeEvents?.((event) => {
     if (event.type !== "data" || event.source !== "local") return;
     state.remotePending = undefined;
     syncWorkerRemotePullArm(state);
-    emitWorkerRemoteEvent(state, state.remoteConnected === true ? "tick" : "starting", {
+    emitWorkerRemoteEvent(state, remoteSocketIsOpen(state) ? "tick" : "starting", {
       generation: eventGeneration,
     });
   });
-  if (state.remoteReconnectRequired) {
-    state.remoteReconnectRequired = false;
+  if (state.remoteSocket?.kind === "invalidated") {
+    state.remoteSocket = { kind: "idle" };
     closeWorkerRemoteSocket(state);
     remoteWake(state.remoteNetworkOnline !== false);
   }
@@ -1156,13 +1036,6 @@ export function startWorkerRemoteLoop(
   };
 }
 
-/**
- * The worker's own reading of a shared-loop event.
- *
- * A thrown turn the loop will retry is `starting`, not `error`: the browser reports `error` only
- * for a failure replication does not expect to recover from on its own. A tick-carrying error is
- * the permanent authoritative pull diagnostic, which is exactly that.
- */
 function workerRemoteLoopStatus(
   state: WorkerState,
   event: EmbeddedRemoteEvent,
@@ -1174,7 +1047,7 @@ function workerRemoteLoopStatus(
     return event.status;
   }
   if (state.remoteNetworkOnline === false) return "offline";
-  if (state.remoteConnected !== true) return "starting";
+  if (!remoteSocketIsOpen(state)) return "starting";
   return event.status === "connected" ? "tick" : event.status;
 }
 
@@ -1182,15 +1055,6 @@ export function consumeWorkerRemoteTick(state: WorkerState, tick: RemoteTick): v
   consumeRemoteTick(tick, state.runner, (event) => state.emit?.(event));
 }
 
-/**
- * Creates the worker runtime from already-resolved modules and storage schema.
- *
- * @param options - Modules, storage path, setup schema, store schema, and diagnostics.
- * @returns Worker state containing the OPFS bridge, store, runner, and active watches.
- * @throws If OPFS registration, WASM loading, store opening, or schema setup fails.
- *
- * @internal
- */
 export async function initRuntime(options: {
   debug?: boolean;
   emit?: DiagnosticEventListener;
@@ -1313,15 +1177,6 @@ export async function initRuntime(options: {
   }
 }
 
-/**
- * Constructs a fresh physical store instance over the given OPFS bridge: WASM re-instantiation,
- * OPFS re-registration, WAL replay, and a truncating checkpoint. Contract preparation and
- * candidate publication belong to {@link initRuntime}; recovery can therefore replace the
- * physical instance without accidentally running application setup twice. The caller owns the
- * {@link OpfsDirectory} lifecycle.
- *
- * @internal
- */
 export async function openStoreInstance(
   opfs: OpfsDirectory,
   options: {
@@ -1387,7 +1242,6 @@ function isTemporaryStoragePath(path: string): boolean {
   return path.startsWith(":memory:");
 }
 
-/** Distinguishes unavailable storage from a live-owner conflict that must fail closed. @internal */
 export function isUnavailableOpfsError(error: unknown): boolean {
   const name =
     typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
@@ -1429,12 +1283,6 @@ function describeError(error: unknown): unknown {
   return String(error);
 }
 
-/**
- * A store-open failure that means the on-disk bytes are not a readable current-format store: a
- * corrupt header or a file that is not a database at all. These are the turso `LimboError::Corrupt`
- * and `NotADB` messages the Rust storage layer surfaces verbatim across the wasm boundary. A
- * same-format integrity failure discovered after a clean open does not match, so it stays fail-closed.
- */
 function isUnreadableStoreError(error: unknown): boolean {
   const message = errorMessage(error);
   return message.includes("Corrupt database") || message.includes("File is not a database");

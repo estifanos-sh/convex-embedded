@@ -3,10 +3,8 @@ import type { UserIdentity } from "convex/server";
 import type { GenericValidator, ObjectType, PropertyValidators, Validator } from "convex/values";
 import type { DatabaseReader, DatabaseWriter } from "./database";
 
-/** Where an authored Embedded function is allowed to execute. @internal */
 export type FunctionPlacement = "replicated" | "remote" | "local";
 
-/** Query context passed to locally executable query handlers. @internal */
 export interface QueryCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
   db: DatabaseReader<DM>;
@@ -15,7 +13,6 @@ export interface QueryCtx<DM extends GenericDataModel> {
   storage: Record<string, unknown>;
 }
 
-/** Mutation context passed to locally executable mutation handlers. @internal */
 export interface MutationCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
   db: DatabaseWriter<DM>;
@@ -27,7 +24,6 @@ export interface MutationCtx<DM extends GenericDataModel> {
   storage: Record<string, unknown>;
 }
 
-/** Action context used by runtime registrations. Local actions deliberately lack durable services. @internal */
 export interface ActionCtx<_DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
   meta: Record<string, never>;
@@ -38,13 +34,11 @@ export interface ActionCtx<_DM extends GenericDataModel> {
   storage: Record<string, unknown>;
 }
 
-/** Function reference accepted by the Embedded runner. @internal */
 export type FunctionReference =
   | string
   | { kind: "query" | "mutation" | "action"; placement: "local" }
   | import("convex/server").FunctionReference<"query" | "mutation" | "action", any, any, any, any>;
 
-/** Public/internal visibility for runtime functions. @internal */
 export type FunctionVisibility = "public" | "internal";
 
 interface RegisteredBase {
@@ -54,26 +48,22 @@ interface RegisteredBase {
   visibility?: FunctionVisibility;
 }
 
-/** Runtime representation of a query. @internal */
 export interface RegisteredQuery extends RegisteredBase {
   kind: "query";
   handler: (ctx: QueryCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
 }
 
-/** Runtime representation of a mutation. @internal */
 export interface RegisteredMutation extends RegisteredBase {
   kind: "mutation";
   handler: (ctx: MutationCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
 }
 
-/** Runtime representation of an action. @internal */
 export interface RegisteredAction extends RegisteredBase {
   kind: "action";
   placement: "remote" | "local";
   handler: (ctx: ActionCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
 }
 
-/** Runtime function definition accepted by the local runner. @internal */
 export type RegisteredFunction = RegisteredQuery | RegisteredMutation | RegisteredAction;
 
 interface QueryDefinition<DM extends GenericDataModel, Args extends PropertyValidators, Output> {
@@ -109,7 +99,6 @@ interface MutationBuilder<DM extends GenericDataModel> {
   ): RegisteredMutation;
 }
 
-/** Placement-first registration helpers used by generated modules and runtime tests. @internal */
 export interface Functions<DM extends GenericDataModel> {
   replicated: { query: QueryBuilder<DM>; mutation: MutationBuilder<DM> };
   remote: {
@@ -121,7 +110,6 @@ export interface Functions<DM extends GenericDataModel> {
   };
 }
 
-/** Creates explicit placement registration helpers. @internal */
 export function defineFunctions<DM extends GenericDataModel>(): Functions<DM> {
   const query =
     (placement: FunctionPlacement): QueryBuilder<DM> =>

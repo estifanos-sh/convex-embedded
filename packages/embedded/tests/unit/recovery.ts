@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   WAL_WRITE_IDLE_MS,
+  LaneWork,
   StoreRecovery,
   Watchdog,
   WATCHDOG_IDLE_MS,
@@ -233,6 +234,25 @@ describe("StoreRecovery", () => {
     expect(calls).toEqual(["degraded", "dead"]);
     expect(calls).not.toContain("close-socket");
     recovery.dispose();
+  });
+
+  test("an armed lane cannot revive the poller a wedged instance disposed", async () => {
+    const timer = new FakeTimer();
+    const { calls, host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, { timer, walWriteIdleMs: 10_000_000 });
+
+    recovery.arm("pull");
+    timer.advance(WATCHDOG_IDLE_MS - 1);
+    recovery.transportActive();
+    timer.advance(1);
+    await drainMicrotasks();
+
+    expect(calls).toContain("dead");
+    expect(timer.activeIntervals).toBe(0);
+
+    new LaneWork(() => recovery, "pull").sync(true);
+
+    expect(timer.activeIntervals).toBe(0);
   });
 
   test("an offline transport-silent lane is still supervised after reconnect interruption", async () => {

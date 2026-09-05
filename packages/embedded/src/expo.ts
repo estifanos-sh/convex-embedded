@@ -1,8 +1,3 @@
-/**
- * Expo native client entrypoint for embedded Convex.
- *
- * @packageDocumentation
- */
 import "./expo/crypto";
 
 export { ConvexEmbeddedClient } from "./expo/client";

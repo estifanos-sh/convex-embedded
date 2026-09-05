@@ -20,6 +20,7 @@ fn schema() -> StoreSchema {
                 field: None,
             }],
             crdt_fields: vec![],
+            document: None,
             indexes: vec![IndexDef {
                 name: "by_v".into(),
                 fields: vec!["v".into()],

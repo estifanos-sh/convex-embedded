@@ -64,6 +64,13 @@ const modules = {
     args: {},
     handler: async (ctx) => (await ctx.auth.getUserIdentity())?.tokenIdentifier ?? null,
   }),
+  scheduleLater: mutation({
+    args: { delayMs: v.number() },
+    handler: (ctx, args) =>
+      (
+        ctx.scheduler as { runAfter(ms: number, ref: string, args: unknown): Promise<string> }
+      ).runAfter(args.delayMs, "messages:send", { body: "scheduled", channel: "teardown" }),
+  }),
 };
 
 const send = makeFunctionReference<"mutation", { channel: string; body: string }, string>(
@@ -75,6 +82,9 @@ const list = makeFunctionReference<"query", { channel: string }, Array<{ body: s
 );
 const identityRead = makeFunctionReference<"query", Record<string, never>, string | null>(
   "messages:identity",
+);
+const scheduleLater = makeFunctionReference<"mutation", { delayMs: number }, string>(
+  "messages:scheduleLater",
 );
 
 const device = defineLocal(schema);
@@ -785,6 +795,36 @@ describe("v5 embedded client", () => {
       rmSync(path, { force: true });
     }
   });
+
+  /**
+   * The pump's own timer outlives the store it leases against, and its failure path re-arms
+   * unconditionally, so the symptom is a lease issued against a closed store rather than a process
+   * that will not exit — node unrefs the timer.
+   */
+  test("issues no scheduler lease after close", async () => {
+    const path = join(tmpdir(), `convex-embedded-v5-pump-stop-${crypto.randomUUID()}.sqlite3`);
+    const counts = { lease: 0 };
+    const client = new ConvexEmbeddedClient({
+      schema,
+      modules: { messages: modules },
+      path,
+      native: leaseCountingNative(counts),
+    });
+    try {
+      await client.open();
+      await client.mutation(scheduleLater, { delayMs: 200 });
+      await client.close();
+      const atClose = counts.lease;
+
+      // Two 1 s retry periods, so the window separates a pump that re-arms after every failed
+      // lease from one that attempted a single late lease and then went quiet.
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      expect(counts.lease - atClose).toBe(0);
+    } finally {
+      await client.close();
+      rmSync(path, { force: true });
+    }
+  });
 });
 
 describe("v5 embedded client device-only functions", () => {
@@ -1018,6 +1058,88 @@ describe("v5 embedded client local-first remote start", () => {
     }
   });
 
+  test("holds no live host timer once close resolves on a retrying replication start", async () => {
+    const timers = spyHostTimers();
+    const control = failingRemote();
+    let path: string | undefined;
+    try {
+      const created = await createRemoteClient("retry-timer", control.remote);
+      path = created.path;
+      await waitUntil(() => created.client.connectionState().replication.status === "error");
+      await waitUntil(() =>
+        timers.live().some((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
+      );
+      expect(control.startCalls()).toBe(1);
+      await created.client.close();
+      expect(timers.live()).toEqual([]);
+    } finally {
+      timers.restore();
+      if (path !== undefined) rmSync(path, { force: true });
+    }
+  });
+
+  test("an armed replication retry timer does not hold the host process open", async () => {
+    const timers = spyHostTimers();
+    const control = failingRemote();
+    let path: string | undefined;
+    let client: EmbeddedClient | undefined;
+    try {
+      const created = await createRemoteClient("retry-timer-unref", control.remote);
+      path = created.path;
+      client = created.client;
+      await waitUntil(() => created.client.connectionState().replication.status === "error");
+      await waitUntil(() =>
+        timers.live().some((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
+      );
+      // The client is still open and the backoff still pending: a process with nothing else to do
+      // must be free to exit rather than wait out a delay that reaches a full minute.
+      expect(
+        timers.live().filter((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
+      ).toEqual([{ delayMs: REMOTE_REPLICATE_ERROR_DELAY_MS, holdsProcess: false }]);
+    } finally {
+      await client?.close();
+      timers.restore();
+      if (path !== undefined) rmSync(path, { force: true });
+    }
+  });
+
+  test("does not resolve close while a remote start is still in flight", async () => {
+    const control = notifyingRemote();
+    const events: DiagnosticEvent[] = [];
+    let unsubscribe: (() => void) | undefined;
+    const { client, path } = await createRemoteClient(
+      "close-awaits-start",
+      control.remote,
+      (created) => {
+        unsubscribe = readDevtoolsBridge(created).subscribe((event) => events.push(event));
+      },
+    );
+    try {
+      await waitUntil(() => control.startCalls() === 1);
+      let closedAtEvents: number | undefined;
+      const closing = client.close();
+      void closing.then(() => {
+        closedAtEvents = events.length;
+      });
+      await settleHost();
+      expect(control.startSettled()).toBe(false);
+      expect(closedAtEvents).toBeUndefined();
+
+      const beforeRelease = events.length;
+      control.resolveStart();
+      await closing;
+      expect(control.startSettled()).toBe(true);
+      // The start's own `notify` reaches `processRemoteTick`, which has no closed guard, so a
+      // close that stopped awaiting it would report replication activity for a closed client.
+      expect(closedAtEvents).toBeGreaterThan(beforeRelease);
+      await settleHost();
+      expect(events.length).toBe(closedAtEvents);
+    } finally {
+      unsubscribe?.();
+      rmSync(path, { force: true });
+    }
+  });
+
   test("closing after the remote start already rejected does not throw", async () => {
     const control = pendingRemote();
     const { client, path } = await createRemoteClient("reject-then-close", control.remote);
@@ -1150,6 +1272,39 @@ function devtoolsQueries(client: EmbeddedClient): Array<{ key: string; name: str
   return snapshot.queries.map((query) => ({ key: query.key, name: query.name }));
 }
 
+/**
+ * The packaged artifact with one method of the real binding counted.
+ *
+ * @remarks
+ * The real addon, the real store, one own property shadowing one prototype method — a scheduler
+ * lease is only observable where it is issued, and a substitute binding would answer for a store
+ * that was never closed (`law:fake-parity`).
+ */
+function leaseCountingNative(counts: { lease: number }): unknown {
+  const native = nativeModule();
+  return {
+    bindingContractId: () => native.bindingContractId(),
+    contractId: () => native.contractId(),
+    Store: {
+      open: async (path: string, selectorKey?: string, defaultIdentityKey?: string) => {
+        const binding = (await native.Store.open(path, selectorKey, defaultIdentityKey)) as {
+          scheduleLeaseWrite(nowMs: number): Promise<unknown>;
+        };
+        const issue = binding.scheduleLeaseWrite.bind(binding);
+        Object.defineProperty(binding, "scheduleLeaseWrite", {
+          configurable: true,
+          value: (nowMs: number) => {
+            counts.lease += 1;
+            return issue(nowMs);
+          },
+          writable: true,
+        });
+        return binding;
+      },
+    },
+  };
+}
+
 async function createClient(name: string, local?: Record<string, () => Promise<unknown>>) {
   const path = join(tmpdir(), `convex-embedded-v5-${name}-${crypto.randomUUID()}.sqlite3`);
   const options = { schema, local, modules: { messages: modules }, path };
@@ -1185,6 +1340,18 @@ async function createRemoteClient(
   return { client, path };
 }
 
+function fakeRemote(overrides: Partial<RemoteSurface>): RemoteSurface {
+  return {
+    start: async () => undefined,
+    close: async () => undefined,
+    pull: async () => emptyTick(),
+    doc: { push: async () => ({ state: "settled" as const, tick: emptyTick() }) },
+    scope: { write: async () => undefined },
+    identity: async () => ({ identity: null, contractId: CURRENT_WIRE_CONTRACT_ID }),
+    ...overrides,
+  };
+}
+
 function pendingRemote(): {
   remote: RemoteSurface;
   resolveStart: () => void;
@@ -1198,16 +1365,12 @@ function pendingRemote(): {
     rejectGate = reject;
   });
   let calls = 0;
-  const remote: RemoteSurface = {
+  const remote = fakeRemote({
     start: async () => {
       calls += 1;
       await gate;
     },
-    close: async () => undefined,
-    pull: async () => emptyTick(),
-    scope: { write: async () => undefined },
-    identity: async () => ({ identity: null, contractId: CURRENT_WIRE_CONTRACT_ID }),
-  };
+  });
   return {
     remote,
     resolveStart: () => resolveGate(),
@@ -1223,7 +1386,7 @@ function abortableRemote(): { remote: RemoteSurface; startCalls: () => number } 
     abort = reject;
   });
   gate.catch(() => undefined);
-  const remote: RemoteSurface = {
+  const remote = fakeRemote({
     start: async () => {
       calls += 1;
       await gate;
@@ -1231,11 +1394,103 @@ function abortableRemote(): { remote: RemoteSurface; startCalls: () => number } 
     close: async () => {
       abort(new Error("remote transport closed"));
     },
-    pull: async () => emptyTick(),
-    scope: { write: async () => undefined },
-    identity: async () => ({ identity: null, contractId: CURRENT_WIRE_CONTRACT_ID }),
-  };
+  });
   return { remote, startCalls: () => calls };
+}
+
+/**
+ * The retry timer the replication start arms is a host timer, so nothing but the host can report
+ * whether it outlived the client. Wrapping the two globals is the only observation that survives a
+ * `close()` that was supposed to have cleared it (`law:real-over-fake`).
+ */
+function spyHostTimers(): {
+  live: () => Array<{ delayMs: number; holdsProcess: boolean }>;
+  restore: () => void;
+} {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const armed = new Map<unknown, number>();
+  globalThis.setTimeout = ((
+    handler: (...args: unknown[]) => void,
+    delayMs?: number,
+    ...args: unknown[]
+  ) => {
+    const handle: unknown = realSetTimeout(
+      (...called: unknown[]) => {
+        armed.delete(handle);
+        handler(...called);
+      },
+      delayMs,
+      ...args,
+    );
+    armed.set(handle, delayMs ?? 0);
+    return handle;
+  }) as typeof globalThis.setTimeout;
+  globalThis.clearTimeout = ((handle: unknown) => {
+    armed.delete(handle);
+    realClearTimeout(handle as Parameters<typeof globalThis.clearTimeout>[0]);
+  }) as typeof globalThis.clearTimeout;
+  return {
+    // `hasRef()` is the host's own answer to "would this timer keep the process alive"; an
+    // `unref`'d timer stays armed and reports false, which is the whole distinction under test.
+    live: () =>
+      [...armed].map(([handle, delayMs]) => ({
+        delayMs,
+        holdsProcess: (handle as { hasRef?(): boolean }).hasRef?.() !== false,
+      })),
+    restore: () => {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    },
+  };
+}
+
+/** A remote whose start never succeeds, so the client stays in its replication retry backoff. */
+function failingRemote(): { remote: RemoteSurface; startCalls: () => number } {
+  let calls = 0;
+  const remote = fakeRemote({
+    start: async () => {
+      calls += 1;
+      throw new Error("replication start refused");
+    },
+  });
+  return { remote, startCalls: () => calls };
+}
+
+/** A remote whose start parks until released and then reports one tick through `notify`. */
+function notifyingRemote(): {
+  remote: RemoteSurface;
+  resolveStart: () => void;
+  startCalls: () => number;
+  startSettled: () => boolean;
+} {
+  let resolveGate!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resolveGate = resolve;
+  });
+  let calls = 0;
+  let settled = false;
+  const remote = fakeRemote({
+    start: async (options) => {
+      calls += 1;
+      await gate;
+      options.notify?.(emptyTick());
+      settled = true;
+    },
+  });
+  return {
+    remote,
+    resolveStart: () => resolveGate(),
+    startCalls: () => calls,
+    startSettled: () => settled,
+  };
+}
+
+/** Drains the host's microtask and macrotask queues so a promise that can settle already has. */
+async function settleHost(): Promise<void> {
+  for (let turn = 0; turn < 5; turn += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }
 
 function mismatchedRemote(refuse: "start" | "pull"): {
@@ -1249,19 +1504,16 @@ function mismatchedRemote(refuse: "start" | "pull"): {
     );
   let starts = 0;
   let pulls = 0;
-  const remote: RemoteSurface = {
+  const remote = fakeRemote({
     start: async () => {
       starts += 1;
       if (refuse === "start") throw mismatch();
     },
-    close: async () => undefined,
     pull: async () => {
       pulls += 1;
       throw mismatch();
     },
-    scope: { write: async () => undefined },
-    identity: async () => ({ identity: null, contractId: CURRENT_WIRE_CONTRACT_ID }),
-  };
+  });
   return { remote, startCalls: () => starts, pullCalls: () => pulls };
 }
 
@@ -1273,7 +1525,7 @@ function recoverableRemote(firstError: unknown): {
   let starts = 0;
   let pulls = 0;
   let pending: unknown = firstError;
-  const remote: RemoteSurface = {
+  const remote = fakeRemote({
     start: async () => {
       starts += 1;
       if (pending !== undefined) {
@@ -1282,14 +1534,11 @@ function recoverableRemote(firstError: unknown): {
         throw error;
       }
     },
-    close: async () => undefined,
     pull: async () => {
       pulls += 1;
       return emptyTick();
     },
-    scope: { write: async () => undefined },
-    identity: async () => ({ identity: null, contractId: CURRENT_WIRE_CONTRACT_ID }),
-  };
+  });
   return { remote, startCalls: () => starts, pullCalls: () => pulls };
 }
 

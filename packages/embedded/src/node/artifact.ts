@@ -9,23 +9,25 @@ import { validateStorageArtifact, type StorageArtifactModule } from "../storage/
 const require = createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url));
 
-/**
- * Prebuilt addons ship as one optional dependency per Node target rather than inside this package,
- * so an install downloads a single addon instead of every supported platform's.
- */
 const platformPackagePrefix = "@estifanos-sh/convex-embedded-";
 
-/**
- * Loads and validates the platform native storage artifact.
- *
- * @internal
- */
 export function loadNativeModule(): StorageArtifactModule {
   const explicit = process.env.CONVEX_EMBEDDED_NATIVE;
   const unsupported = nativePlatformUnsupported();
   if (!explicit && unsupported) throw new Error(unsupported);
   const candidates = nativeArtifactCandidates();
   const failures: string[] = [];
+
+  if (explicit) {
+    if (!existsSync(explicit)) {
+      throw new Error(`CONVEX_EMBEDDED_NATIVE names no artifact at ${explicit}`);
+    }
+    const loaded = validateStorageArtifact(require(explicit), explicit);
+    if (process.env.CONVEX_EMBEDDED_NATIVE_TRACE === "1") {
+      console.error(`Loaded native artifact: ${explicit}`);
+    }
+    return loaded;
+  }
 
   for (const candidate of candidates) {
     if (!existsSync(candidate)) continue;
@@ -47,17 +49,9 @@ export function loadNativeModule(): StorageArtifactModule {
 }
 
 /**
- * Every path a load may hand to `require`, in order.
- *
- * @remarks
- * Each entry is a place a build actually writes the addon to: this platform's optional dependency,
- * `dist/native/<target>` beside the published entrypoint, and the same directory reached from the
- * source tree. `require` loads the addon in place — the file macOS holds a code-signature
- * validation for is the file every later process opens, so the second open of a 21 MB addon costs
- * milliseconds instead of the near-second a path it has never seen costs. A loader that copies,
- * renames, or otherwise moves the addon per open forfeits that.
- *
- * @internal
+ * `require` loads the addon in place: the file macOS holds a code-signature validation for is the
+ * file every later process opens, so a loader that copies, renames, or otherwise moves the addon
+ * per open forfeits that and pays a near-second revalidation on a 21 MB artifact.
  */
 export function nativeArtifactCandidates(): string[] {
   const explicit = process.env.CONVEX_EMBEDDED_NATIVE;
@@ -74,12 +68,6 @@ export function nativeArtifactCandidates(): string[] {
   ]);
 }
 
-/**
- * Locate the addon installed by this platform's optional dependency.
- *
- * A miss is ordinary: package managers skip optional dependencies whose `os`, `cpu`, or `libc`
- * do not match, and a workspace checkout has none of them installed at all.
- */
 function platformPackageArtifact(target: string): string | undefined {
   const name = `${platformPackagePrefix}${target}`;
   for (const specifier of [`${name}/convex-embedded.node`, name]) {
@@ -92,7 +80,6 @@ function platformPackageArtifact(target: string): string | undefined {
   return undefined;
 }
 
-/** Return the actionable reason a Node target lacks a package-owned native artifact. @internal */
 export function nativePlatformUnsupported(
   platform = process.platform,
   arch = process.arch,

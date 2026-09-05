@@ -1,14 +1,3 @@
-/**
- * Lexical scanning of authored TypeScript sources for the bundler.
- *
- * @remarks
- * Every reader here works on text alone: it masks what is not code, then reads declarations,
- * export names, and directives out of what is left. Nothing in this module knows about Convex
- * modules, placements, or the project graph.
- *
- * @packageDocumentation
- */
-
 const LOCAL_NAMED_EXPORT = /export\s+(?:async\s+)?(?:function\s*\*?|class)\s+([$A-Z_a-z][$\w]*)/g;
 export const LOCAL_VARIABLE_EXPORT = /export\s+(?:const|let|var)\s+/g;
 const LOCAL_EXPORT_LIST = /export\s+(type\s+)?\{([^}]*)\}(\s*from\b)?/g;
@@ -167,10 +156,6 @@ export function maskCommentsAndStrings(source: string): string {
   return output;
 }
 
-/**
- * Whether a `/` opens a regex literal rather than a division, from the last significant token.
- * JSX closes (`</`, `/>`) keep `<` and `}` out of the operand-position set.
- */
 function startsRegexLiteral(previous: string, word: string): boolean {
   if (word !== "") return REGEX_PRECEDING_KEYWORDS.has(word);
   return previous === "" || REGEX_PRECEDING_OPERATORS.includes(previous);
@@ -228,7 +213,6 @@ function skipTrivia(source: string, start: number): number {
   return offset;
 }
 
-/** Bindings introduced by one declarator target: an identifier or a destructuring pattern. */
 function readBoundNames(target: string): string[] {
   if (IDENTIFIER.test(target)) return RESERVED_BINDINGS.has(target) ? [] : [target];
   if (!target.startsWith("{") && !target.startsWith("[")) return [];
@@ -273,7 +257,6 @@ export function splitTopLevel(text: string): string[] {
   return parts;
 }
 
-/** Blanks `declare` blocks and statements, whose bindings never exist at runtime. */
 export function maskAmbientDeclarations(code: string): string {
   let output = code;
   for (const match of code.matchAll(AMBIENT_DECLARATION)) {
@@ -295,13 +278,6 @@ export function maskAmbientDeclarations(code: string): string {
   return output;
 }
 
-/**
- * Named exports of a device module as `[exported, binding]` pairs, in the order the appended stamp
- * call lists them. Anything that is not an identifier-named local binding is skipped: the worker
- * registry stamps whatever it loads, so a missed name never becomes an error.
- *
- * @internal
- */
 export function readLocalExportNames(source: string): Array<[string, string]> {
   const code = maskAmbientDeclarations(maskCommentsAndStrings(source));
   const names = new Map<string, string>();
@@ -325,8 +301,6 @@ export function readLocalExportNames(source: string): Array<[string, string]> {
       if (trimmed === "" || /^type\s/.test(trimmed)) continue;
       const alias = LOCAL_EXPORT_ALIAS.exec(trimmed);
       const exported = alias?.[2] ?? trimmed;
-      // A named re-export is read from the source module namespace by the generated facade, so
-      // its public name is the only stable binding available at this stage.
       const binding = match[3] === undefined ? (alias?.[1] ?? trimmed) : exported;
       if (exported === "default" || !IDENTIFIER.test(exported) || !IDENTIFIER.test(binding)) {
         continue;

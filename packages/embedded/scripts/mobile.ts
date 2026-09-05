@@ -18,11 +18,10 @@ import { fileURLToPath } from "node:url";
 import {
   androidAbis,
   androidNdk,
-  androidNdkVersion,
-  cargoNdkVersion,
   cargoTargetDir,
   iosTargetTriples,
   mobileSlices,
+  verifyAndroidToolchain,
 } from "../../../config/build.ts";
 import {
   CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
@@ -359,17 +358,6 @@ function verifyHeader(): void {
   const headerText = readFileSync(header, "utf8");
   for (const symbol of cSymbols) {
     if (!headerText.includes(symbol)) throw new Error(`Mobile C header is missing ${symbol}`);
-  }
-}
-
-function verifyAndroidToolchain(ndk = androidNdk()): void {
-  const version = execText("cargo", ["ndk", "--version"]);
-  if (!version.includes(cargoNdkVersion)) {
-    throw new Error(`cargo-ndk ${cargoNdkVersion} is required; received ${version.trim()}`);
-  }
-  const properties = readFileSync(resolve(ndk, "source.properties"), "utf8");
-  if (!properties.includes(`Pkg.Revision = ${androidNdkVersion}`)) {
-    throw new Error(`Android NDK ${androidNdkVersion} is required.`);
   }
 }
 

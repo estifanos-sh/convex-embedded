@@ -93,12 +93,16 @@ pub struct JsTable {
     pub columns: Vec<JsColumn>,
     pub crdt_fields: Option<Vec<JsCrdtField>>,
     pub local_fields: Option<Vec<JsLocalField>>,
+    /// The declared `ValidatorJSON` for the table's document. The store never reads it; it is
+    /// carried so the schema a candidate reports back is the schema TypeScript declared.
+    pub document: Option<serde_json::Value>,
     pub indexes: Vec<JsIndex>,
 }
 
 #[napi(object)]
 pub struct JsLocalField {
     pub field: String,
+    pub validator: Option<serde_json::Value>,
 }
 
 #[napi(object)]
@@ -785,8 +789,685 @@ pub struct Store {
     inner: Arc<Mutex<Option<Inner>>>,
 }
 
+/// The database methods whose two binding surfaces differ only in how the storage job is
+/// awaited: the native form posts it to the dedicated storage thread and awaits the result, the
+/// wasm form runs it inline on the calling worker. Both are emitted from this one body so a
+/// change to a method cannot reach one surface without the other. A method whose two forms
+/// differ in anything else — a different transport, a different receiver, a different argument
+/// list — stays hand-written in the per-target blocks below.
+macro_rules! store_shared_impl {
+    (
+        cfg: $cfg:meta,
+        asyncness: [$($asyncness:tt)*],
+        awaiting: [$($awaiting:tt)*],
+        capture: [$($capture:tt)*],
+    ) => {
+        #[$cfg]
+        #[napi]
+        #[allow(clippy::needless_pass_by_value)]
+        impl Store {
+            #[napi]
+            pub $($asyncness)* fn leader_fence_write(&self) -> napi::Result<String> {
+                self.run(storage::EmbeddedStore::leader_fence_write)$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn setup(&self, schema: JsSchema) -> napi::Result<()> {
+                let schema = to_schema(schema)?;
+                self.run($($capture)* |store| store.setup(&schema))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_begin(&self, schema: JsSchema) -> napi::Result<String> {
+                let schema = to_schema(schema)?;
+                self.run($($capture)* |store| {
+                    let candidate = store.migration_prepare(&schema)?;
+                    migration_candidate_json(&candidate)
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_copy_step(&self, generation: i64) -> napi::Result<String> {
+                self.run($($capture)* |store| migration_step_json(store.migration_copy_step(generation)?))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_bind(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
+                let schema = to_schema(schema)?;
+                self.run($($capture)* |store| store.migration_bind_prepare(&schema, generation))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_materialize_step(&self, generation: i64) -> napi::Result<String> {
+                self.run($($capture)* |store| migration_step_json(store.migration_materialize_step(generation)?))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_setup_complete(&self, generation: i64) -> napi::Result<()> {
+                self.run($($capture)* |store| store.migration_setup_complete(generation))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn origin_page_read(
+                &self,
+                generation: i64,
+                cursor_json: Option<String>,
+                page_size: u32,
+            ) -> napi::Result<String> {
+                let cursor = cursor_json
+                    .as_deref()
+                    .map(origin_cursor_from_json)
+                    .transpose()?;
+                self.run($($capture)* |store| {
+                    let page = store.origin_page_read(generation, cursor.as_ref(), page_size as usize)?;
+                    origin_page_json(&page)
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            #[allow(clippy::too_many_arguments)]
+            pub $($asyncness)* fn migration_record_disposition_write(
+                &self,
+                generation: i64,
+                identity_key: String,
+                kind: i64,
+                record_key: Uint8Array,
+                migration_id: String,
+                reason: String,
+                discard: bool,
+            ) -> napi::Result<()> {
+                self.run($($capture)* |store| {
+                    store.migration_record_disposition_write(
+                        generation,
+                        &identity_key,
+                        kind,
+                        record_key.as_ref(),
+                        &migration_id,
+                        &reason,
+                        discard,
+                    )
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_queue_policy_state_read(&self, generation: i64) -> napi::Result<String> {
+                self.run($($capture)* |store| store.migration_queue_policy_state_read(generation))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_queue_policy_write(
+                &self,
+                generation: i64,
+                policy_json: String,
+            ) -> napi::Result<bool> {
+                self.run($($capture)* |store| store.migration_queue_policy_write(generation, &policy_json))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_finalize_prepare(
+                &self,
+                schema: JsSchema,
+                generation: i64,
+            ) -> napi::Result<()> {
+                let schema = to_schema(schema)?;
+                self.run($($capture)* |store| store.migration_finalize_prepare(&schema, generation))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_commit(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
+                let schema = to_schema(schema)?;
+                self.run($($capture)* |store| store.migration_cutover(&schema, generation))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_retire_step(&self, generation: i64) -> napi::Result<String> {
+                self.run($($capture)* |store| migration_step_json(store.migration_retire_step(generation)?))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn migration_retire(&self, generation: i64) -> napi::Result<()> {
+                self.run($($capture)* |store| store.migration_retire(generation))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn identity_read(&self) -> napi::Result<String> {
+                self.run(|store| {
+                    let (identity_key, identity) = store.identity_read()?;
+                    serde_json::to_string(&serde_json::json!({
+                        "identity": identity
+                            .as_deref()
+                            .map(serde_json::from_str::<serde_json::Value>)
+                            .transpose()
+                            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?
+                            .unwrap_or(serde_json::Value::Null),
+                        "identityKey": identity_key,
+                    }))
+                    .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn identity_write(
+                &self,
+                identity_key: String,
+                identity_json: Option<String>,
+            ) -> napi::Result<()> {
+                self.run($($capture)* |store| store.identity_write(&identity_key, identity_json.as_deref()))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn mutation_cache_read(
+                &self,
+                call: JsMutationCall,
+            ) -> napi::Result<JsMutationRecord> {
+                let call = to_mutation_call(call);
+                self.run($($capture)* |store| store.mutation_cache_read(&call).map(js_mutation_record))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn mutation_cache_write(
+                &self,
+                call: JsMutationCall,
+            ) -> napi::Result<JsMutationRecord> {
+                let call = to_mutation_call(call);
+                self.run($($capture)* |store| store.mutation_cache_write(&call).map(js_mutation_record))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn mutation_fail(&self, mutation_id: String, error: String) -> napi::Result<()> {
+                self.run($($capture)* |store| store.mutation_fail(&mutation_id, &error))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn commit(
+                &self,
+                batch: JsWriteBatch,
+                options: Option<JsCommitOptions>,
+            ) -> napi::Result<JsCommitResult> {
+                let batch = to_write_batch(batch)?;
+                let include_changes = commit_include_changes(options.as_ref());
+                let options = to_commit_options(options)?;
+                self.run($($capture)* |store| {
+                    store
+                        .commit(batch, &options)
+                        .map(|result| js_commit_result(result, include_changes))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn doc_read(&self, table: String, id: String) -> napi::Result<Option<String>> {
+                self.run($($capture)* |store| store.doc_read(&table, &id))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn local_fields_read(&self, table: String, id: String) -> napi::Result<String> {
+                self.run($($capture)* |store| {
+                    serde_json::to_string(&store.local_fields_read(&table, &id)?).map_err(|error| {
+                        StorageError::Decode {
+                            expected: "device fields JSON",
+                            index: 0,
+                            got: error.to_string(),
+                        }
+                    })
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn doc_version_read(&self, table: String, id: String) -> napi::Result<Option<i64>> {
+                self.run($($capture)* |store| store.doc_version_read(&table, &id))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_manifest_read(
+                &self,
+                field: JsCrdtFieldRef,
+            ) -> napi::Result<Option<JsCrdtManifest>> {
+                self.run($($capture)* |store| {
+                    store
+                        .crdt_manifest_read(&field.table, &field.row_id, &field.field)
+                        .map(|value| value.map(js_crdt_manifest))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_checkpoint_read(
+                &self,
+                field: JsCrdtCheckpointRef,
+            ) -> napi::Result<Option<JsCrdtCheckpoint>> {
+                self.run($($capture)* |store| {
+                    store
+                        .crdt_checkpoint_read(&field.table, &field.row_id, &field.field, field.epoch)
+                        .map(|value| value.map(js_crdt_checkpoint))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_effect_read(
+                &self,
+                field: JsCrdtEffectRef,
+            ) -> napi::Result<Option<JsCrdtEffect>> {
+                self.run($($capture)* |store| {
+                    store
+                        .crdt_effect_read(&field.table, &field.row_id, &field.field, &field.effect_id)
+                        .map(|value| value.map(js_crdt_effect))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_effect_page_read(
+                &self,
+                request: JsCrdtEffectPageRead,
+            ) -> napi::Result<JsCrdtEffectPage> {
+                let limit = usize::try_from(request.limit)
+                    .map_err(|_| napi::Error::from_reason("CRDT effect page limit must be nonnegative"))?;
+                let cursor = request.cursor.map(js_crdt_effect_cursor_into);
+                self.run($($capture)* |store| {
+                    store
+                        .crdt_effect_page_read_after(
+                            &request.table,
+                            &request.row_id,
+                            &request.field,
+                            request.epoch,
+                            cursor.as_ref(),
+                            limit,
+                        )
+                        .map(js_crdt_effect_page)
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_materialize_read(
+                &self,
+                table: String,
+                row_id: String,
+                ops: Option<Vec<JsCrdtOp>>,
+            ) -> napi::Result<Vec<JsCrdtMaterialization>> {
+                let ops = ops
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(to_crdt_op)
+                    .collect::<napi::Result<Vec<_>>>()?;
+                self.run($($capture)* |store| store.crdt_materialize_read(&table, &row_id, &ops))
+                    $($awaiting)*
+                    .map(|values| values.into_iter().map(js_crdt_materialization).collect())
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_value_read(
+                &self,
+                table: String,
+                row_id: String,
+                field: String,
+                ops: Option<Vec<JsCrdtOp>>,
+            ) -> napi::Result<Option<String>> {
+                let ops = ops
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(to_crdt_op)
+                    .collect::<napi::Result<Vec<_>>>()?;
+                self.run($($capture)* |store| store.crdt_value_read(&table, &row_id, &field, &ops))
+                    $($awaiting)*
+                    .and_then(crdt_value_json)
+            }
+
+            #[napi]
+            pub $($asyncness)* fn doc_page_read(&self, spec: JsReadSpec) -> napi::Result<JsPage> {
+                let spec = to_read_spec(spec)?;
+                self.run($($capture)* |store| store.doc_page_read(&spec).map(js_page))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn key_page_read(&self, spec: JsReadSpec) -> napi::Result<JsPage> {
+                let spec = to_read_spec(spec)?;
+                self.run($($capture)* |store| store.key_page_read(&spec).map(js_page))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn doc_count_read(&self, spec: JsCountSpec) -> napi::Result<Option<i64>> {
+                let spec = to_count_spec(spec)?;
+                self.run($($capture)* |store| store.doc_count_read(&spec))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn ledger_delete(&self, up_to_seq: i64) -> napi::Result<JsDeleteResult> {
+                self.run($($capture)* |store| store.ledger_delete(up_to_seq).map(js_delete_result))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn blob_read(&self, key: String) -> napi::Result<Option<Uint8Array>> {
+                let bytes = self.run($($capture)* |store| store.blob_read(&key))$($awaiting)*?;
+                Ok(bytes.map(Uint8Array::from))
+            }
+
+            #[napi]
+            pub $($asyncness)* fn blob_write(&self, key: String, bytes: Uint8Array) -> napi::Result<()> {
+                let bytes = bytes.to_vec();
+                self.run($($capture)* |store| store.blob_write(&key, bytes))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn blob_delete(&self, key: String) -> napi::Result<()> {
+                self.run($($capture)* |store| store.blob_delete(&key))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn result_read(&self, key: String) -> napi::Result<Option<JsResultEntry>> {
+                self.run($($capture)* |store| {
+                    store
+                        .result_read(&key)
+                        .map(|entry| entry.map(js_result_entry))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn result_write(&self, entry: JsResultEntry) -> napi::Result<bool> {
+                let entry = to_result_entry(entry);
+                self.run($($capture)* |store| store.result_write(&entry))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn result_delete(&self, key: String) -> napi::Result<()> {
+                self.run($($capture)* |store| store.result_delete(&key))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn doc_base_read(&self, table: String, id: String) -> napi::Result<Option<String>> {
+                self.run($($capture)* |store| store.remote_doc_read(&table, &id).map(base_row_of))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn id_write(&self, mapping: JsIdMapping) -> napi::Result<()> {
+                let mapping = to_id_mapping(mapping)?;
+                self.run($($capture)* |store| store.id_write(&mapping))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn id_read(
+                &self,
+                table: String,
+                local_id: String,
+            ) -> napi::Result<Option<JsIdMapping>> {
+                self.run($($capture)* |store| {
+                    store
+                        .id_read(&table, &local_id)
+                        .map(|m| m.map(js_id_mapping))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn id_page_read(&self, table: String) -> napi::Result<Vec<JsIdMapping>> {
+                self.run($($capture)* |store| {
+                    store
+                        .id_page_read(&table)
+                        .map(|rows| rows.into_iter().map(js_id_mapping).collect())
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn dirty_heads_debug_read(&self) -> napi::Result<Vec<JsDirtyHeadDebug>> {
+                self.run($($capture)* |store| {
+                    store
+                        .dirty_heads_debug_read()
+                        .map(|rows| rows.into_iter().map(js_dirty_head_debug).collect())
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn remote_doc_debug_read(
+                &self,
+                table: String,
+                local_id: String,
+            ) -> napi::Result<Option<JsRemoteDocDebug>> {
+                self.run($($capture)* |store| {
+                    store
+                        .remote_doc_read(&table, &local_id)
+                        .map(|row| row.map(js_remote_doc_debug))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn remote_cursor_debug_read(
+                &self,
+                subscription: String,
+            ) -> napi::Result<Option<String>> {
+                self.run($($capture)* |store| store.remote_cursor_read(&subscription))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn remote_member_debug_read(&self, subscription: String) -> napi::Result<String> {
+                self.run($($capture)* |store| {
+                    let members = store.remote_member_read(&subscription)?;
+                    serde_json::to_string(
+                        &members
+                            .iter()
+                            .map(|member| {
+                                serde_json::json!({
+                                    "table": member.table,
+                                    "serverDocumentId": member.server_document_id,
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn id_delete(&self, table: String, local_id: String) -> napi::Result<()> {
+                self.run($($capture)* |store| store.id_delete(&table, &local_id))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn file_meta_write(&self, metadata: JsFileMetadata) -> napi::Result<()> {
+                let metadata = to_file_metadata(metadata);
+                self.run($($capture)* |store| store.file_meta_write(&metadata))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn file_read(&self, storage_id: String) -> napi::Result<Option<JsFileMetadata>> {
+                self.run($($capture)* |store| {
+                    store
+                        .file_read(&storage_id)
+                        .map(|m| m.map(js_file_metadata))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn file_delete(&self, storage_id: String) -> napi::Result<()> {
+                self.run($($capture)* |store| store.file_delete(&storage_id))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn file_write(&self, input: JsFileStore) -> napi::Result<()> {
+                let input = to_file_store(input);
+                self.run($($capture)* |store| store.file_write(&input))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn upload_write(&self, upload: JsPendingUpload) -> napi::Result<()> {
+                let upload = to_pending_upload(upload)?;
+                self.run($($capture)* |store| store.upload_write(&upload))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn upload_read(&self) -> napi::Result<Vec<JsPendingUpload>> {
+                self.run($($capture)* |store| {
+                    store
+                        .upload_read()
+                        .map(|rows| rows.into_iter().map(js_pending_upload).collect())
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn upload_lease_write(
+                &self,
+                args: JsUploadLeaseWrite,
+            ) -> napi::Result<Option<JsPendingUpload>> {
+                let args = to_upload_lease_write(args)?;
+                self.run($($capture)* |store| {
+                    store
+                        .upload_lease_write(args)
+                        .map(|row| row.map(js_pending_upload))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn upload_complete(
+                &self,
+                local_storage_id: String,
+                owner: String,
+                convex_id: String,
+                now_ms: i64,
+            ) -> napi::Result<bool> {
+                self.run($($capture)* |store| store.upload_complete(&local_storage_id, &owner, &convex_id, now_ms))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn upload_delete(&self, local_storage_id: String) -> napi::Result<()> {
+                self.run($($capture)* |store| store.upload_delete(&local_storage_id))
+                    $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn schedule_write(&self, job: JsScheduledJob) -> napi::Result<()> {
+                let job = to_scheduled_job(job)?;
+                self.run($($capture)* |store| store.schedule_write(&job))$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn schedule_read(&self) -> napi::Result<Vec<JsScheduledJob>> {
+                self.run($($capture)* |store| {
+                    store
+                        .schedule_read()
+                        .map(|rows| rows.into_iter().map(js_scheduled_job).collect())
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn schedule_wake_read(&self) -> napi::Result<Option<i64>> {
+                self.run(storage::EmbeddedStore::schedule_wake_read)$($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn schedule_lease_write(&self, now_ms: i64) -> napi::Result<Option<JsScheduledJob>> {
+                self.run($($capture)* |store| {
+                    store
+                        .schedule_lease_write(now_ms)
+                        .map(|row| row.map(js_scheduled_job))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn schedule_complete(
+                &self,
+                job_id: String,
+                now_ms: i64,
+            ) -> napi::Result<Option<JsScheduledJob>> {
+                self.run($($capture)* |store| {
+                    store
+                        .schedule_complete(&job_id, now_ms)
+                        .map(|row| row.map(js_scheduled_job))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn schedule_fail(
+                &self,
+                job_id: String,
+                now_ms: i64,
+            ) -> napi::Result<Option<JsScheduledJob>> {
+                self.run($($capture)* |store| {
+                    store
+                        .schedule_fail(&job_id, now_ms)
+                        .map(|row| row.map(js_scheduled_job))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn schedule_cancel(
+                &self,
+                job_id: String,
+                now_ms: i64,
+            ) -> napi::Result<Option<JsScheduledJob>> {
+                self.run($($capture)* |store| {
+                    store
+                        .schedule_cancel(&job_id, now_ms)
+                        .map(|row| row.map(js_scheduled_job))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn clear(&self) -> napi::Result<()> {
+                self.run(EmbeddedStore::clear)$($awaiting)*
+            }
+        }
+    };
+}
+
+store_shared_impl! {
+    cfg: cfg(not(target_arch = "wasm32")),
+    asyncness: [async],
+    awaiting: [.await],
+    capture: [move],
+}
+
+store_shared_impl! {
+    cfg: cfg(target_arch = "wasm32"),
+    asyncness: [],
+    awaiting: [],
+    capture: [],
+}
+
 /// Native surface: every database method is `async` and posts a job to the dedicated storage
-/// thread, so `SQLite` I/O never runs on the JS event loop and calls stay FIFO.
+/// thread, so `SQLite` I/O never runs on the JS event loop and calls stay FIFO. Only the methods
+/// `store_shared_impl!` cannot emit are written here; the rest of the surface comes from it.
 #[cfg(not(target_arch = "wasm32"))]
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
@@ -813,328 +1494,13 @@ impl Store {
     }
 
     #[napi]
-    pub async fn leader_fence_write(&self) -> napi::Result<String> {
-        self.run(storage::EmbeddedStore::leader_fence_write).await
-    }
-
-    #[napi]
-    pub async fn setup(&self, schema: JsSchema) -> napi::Result<()> {
-        let schema = to_schema(schema)?;
-        self.run(move |store| store.setup(&schema)).await
-    }
-
-    #[napi]
-    pub async fn migration_begin(&self, schema: JsSchema) -> napi::Result<String> {
-        let schema = to_schema(schema)?;
-        self.run(move |store| {
-            let candidate = store.migration_prepare(&schema)?;
-            migration_candidate_json(&candidate)
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn migration_copy_step(&self, generation: i64) -> napi::Result<String> {
-        self.run(move |store| migration_step_json(store.migration_copy_step(generation)?))
-            .await
-    }
-
-    #[napi]
-    pub async fn migration_bind(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
-        let schema = to_schema(schema)?;
-        self.run(move |store| store.migration_bind_prepare(&schema, generation))
-            .await
-    }
-
-    #[napi]
-    pub async fn migration_materialize_step(&self, generation: i64) -> napi::Result<String> {
-        self.run(move |store| migration_step_json(store.migration_materialize_step(generation)?))
-            .await
-    }
-
-    #[napi]
     pub async fn migration_unbind(&self) -> napi::Result<()> {
         self.run(storage::EmbeddedStore::migration_unbind).await
     }
 
     #[napi]
-    pub async fn migration_setup_complete(&self, generation: i64) -> napi::Result<()> {
-        self.run(move |store| store.migration_setup_complete(generation))
-            .await
-    }
-
-    #[napi]
-    pub async fn origin_page_read(
-        &self,
-        generation: i64,
-        cursor_json: Option<String>,
-        page_size: u32,
-    ) -> napi::Result<String> {
-        let cursor = cursor_json
-            .as_deref()
-            .map(origin_cursor_from_json)
-            .transpose()?;
-        self.run(move |store| {
-            let page = store.origin_page_read(generation, cursor.as_ref(), page_size as usize)?;
-            origin_page_json(&page)
-        })
-        .await
-    }
-
-    #[napi]
     #[allow(clippy::too_many_arguments)]
-    pub async fn migration_record_disposition_write(
-        &self,
-        generation: i64,
-        identity_key: String,
-        kind: i64,
-        record_key: Uint8Array,
-        migration_id: String,
-        reason: String,
-        discard: bool,
-    ) -> napi::Result<()> {
-        self.run(move |store| {
-            store.migration_record_disposition_write(
-                generation,
-                &identity_key,
-                kind,
-                record_key.as_ref(),
-                &migration_id,
-                &reason,
-                discard,
-            )
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn migration_queue_policy_state_read(&self, generation: i64) -> napi::Result<String> {
-        self.run(move |store| store.migration_queue_policy_state_read(generation))
-            .await
-    }
-
-    #[napi]
-    pub async fn migration_queue_policy_write(
-        &self,
-        generation: i64,
-        policy_json: String,
-    ) -> napi::Result<bool> {
-        self.run(move |store| store.migration_queue_policy_write(generation, &policy_json))
-            .await
-    }
-
-    #[napi]
-    pub async fn migration_finalize_prepare(
-        &self,
-        schema: JsSchema,
-        generation: i64,
-    ) -> napi::Result<()> {
-        let schema = to_schema(schema)?;
-        self.run(move |store| store.migration_finalize_prepare(&schema, generation))
-            .await
-    }
-
-    #[napi]
-    pub async fn migration_commit(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
-        let schema = to_schema(schema)?;
-        self.run(move |store| store.migration_cutover(&schema, generation))
-            .await
-    }
-
-    #[napi]
-    pub async fn migration_retire_step(&self, generation: i64) -> napi::Result<String> {
-        self.run(move |store| migration_step_json(store.migration_retire_step(generation)?))
-            .await
-    }
-
-    #[napi]
-    pub async fn migration_retire(&self, generation: i64) -> napi::Result<()> {
-        self.run(move |store| store.migration_retire(generation))
-            .await
-    }
-
-    #[napi]
-    pub async fn identity_read(&self) -> napi::Result<String> {
-        self.run(|store| {
-            let (identity_key, identity) = store.identity_read()?;
-            serde_json::to_string(&serde_json::json!({
-                "identity": identity
-                    .as_deref()
-                    .map(serde_json::from_str::<serde_json::Value>)
-                    .transpose()
-                    .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?
-                    .unwrap_or(serde_json::Value::Null),
-                "identityKey": identity_key,
-            }))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn identity_write(
-        &self,
-        identity_key: String,
-        identity_json: Option<String>,
-    ) -> napi::Result<()> {
-        self.run(move |store| store.identity_write(&identity_key, identity_json.as_deref()))
-            .await
-    }
-
-    #[napi]
-    pub async fn mutation_write(&self, call: JsMutationCall) -> napi::Result<JsMutationRecord> {
-        let call = to_mutation_call(call);
-        self.run(move |store| store.mutation_write(&call).map(js_mutation_record))
-            .await
-    }
-
-    #[napi]
-    pub async fn mutation_cache_read(
-        &self,
-        call: JsMutationCall,
-    ) -> napi::Result<JsMutationRecord> {
-        let call = to_mutation_call(call);
-        self.run(move |store| store.mutation_cache_read(&call).map(js_mutation_record))
-            .await
-    }
-
-    #[napi]
-    pub async fn mutation_cache_write(
-        &self,
-        call: JsMutationCall,
-    ) -> napi::Result<JsMutationRecord> {
-        let call = to_mutation_call(call);
-        self.run(move |store| store.mutation_cache_write(&call).map(js_mutation_record))
-            .await
-    }
-
-    #[napi]
-    pub async fn mutation_fail(&self, mutation_id: String, error: String) -> napi::Result<()> {
-        self.run(move |store| store.mutation_fail(&mutation_id, &error))
-            .await
-    }
-
-    #[napi]
-    pub async fn commit(
-        &self,
-        batch: JsWriteBatch,
-        options: Option<JsCommitOptions>,
-    ) -> napi::Result<JsCommitResult> {
-        let batch = to_write_batch(batch)?;
-        let include_changes = commit_include_changes(options.as_ref());
-        let options = to_commit_options(options)?;
-        self.run(move |store| {
-            store
-                .commit(batch, &options)
-                .map(|result| js_commit_result(result, include_changes))
-        })
-        .await
-    }
-
-    #[napi]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn commit_one_doc_write(
-        &self,
-        table: String,
-        id: String,
-        data: String,
-        cols: Vec<JsColValue>,
-        creation_time: f64,
-        source: Option<String>,
-        mutation_id: Option<String>,
-        mutation_name: Option<String>,
-        mutation_args: Option<String>,
-        mutation_result: Option<String>,
-        include_changes: Option<bool>,
-        fresh: Option<bool>,
-        data_only: Option<bool>,
-        mutation_is_fresh: Option<bool>,
-    ) -> napi::Result<JsCommitResult> {
-        let cols = cols
-            .into_iter()
-            .map(to_col)
-            .collect::<napi::Result<Vec<_>>>()?;
-        let doc_write = DocWrite {
-            table,
-            id,
-            data,
-            cols,
-            creation_time,
-        };
-        let include_changes = include_changes.unwrap_or(true);
-        let options = decode_commit_options(
-            source.as_deref(),
-            mutation_id,
-            mutation_name,
-            mutation_args,
-            mutation_result,
-            None,
-            None,
-            mutation_is_fresh,
-            Some(include_changes),
-        )?;
-        let fresh = fresh.unwrap_or(false);
-        let data_only = data_only.unwrap_or(false);
-        self.run(move |store| {
-            store
-                .commit_one_doc_write(doc_write, &options, fresh, data_only)
-                .map(|result| js_commit_result(result, include_changes))
-        })
-        .await
-    }
-
-    #[napi]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn commit_one_doc_write_encoded(
-        &self,
-        table: String,
-        id: String,
-        data: String,
-        encoded_cols: Uint8Array,
-        creation_time: f64,
-        source: Option<String>,
-        mutation_id: Option<String>,
-        mutation_name: Option<String>,
-        mutation_args: Option<String>,
-        mutation_result: Option<String>,
-        fresh: Option<bool>,
-        data_only: Option<bool>,
-        mutation_is_fresh: Option<bool>,
-    ) -> napi::Result<i64> {
-        let encoded_cols = decode_encoded_col_keys(&encoded_cols)?;
-        let options = decode_commit_options(
-            source.as_deref(),
-            mutation_id,
-            mutation_name,
-            mutation_args,
-            mutation_result,
-            None,
-            None,
-            mutation_is_fresh,
-            Some(false),
-        )?;
-        let fresh = fresh.unwrap_or(false);
-        let data_only = data_only.unwrap_or(false);
-        self.run(move |store| {
-            store
-                .commit_one_doc_write_encoded(
-                    table,
-                    id,
-                    data,
-                    encoded_cols,
-                    creation_time,
-                    &options,
-                    fresh,
-                    data_only,
-                )
-                .map(|result| result.commit_seq)
-        })
-        .await
-    }
-
-    #[napi]
-    #[allow(clippy::too_many_arguments)]
-    pub fn commit_one_doc_write_encoded_deferred(
+    pub fn commit_one_doc_write_encoded(
         &self,
         env: Env,
         table: String,
@@ -1193,443 +1559,8 @@ impl Store {
     }
 
     #[napi]
-    pub async fn doc_read(&self, table: String, id: String) -> napi::Result<Option<String>> {
-        self.run(move |store| store.doc_read(&table, &id)).await
-    }
-
-    #[napi]
-    pub async fn local_fields_read(&self, table: String, id: String) -> napi::Result<String> {
-        self.run(move |store| {
-            serde_json::to_string(&store.local_fields_read(&table, &id)?).map_err(|error| {
-                StorageError::Decode {
-                    expected: "device fields JSON",
-                    index: 0,
-                    got: error.to_string(),
-                }
-            })
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn doc_version_read(&self, table: String, id: String) -> napi::Result<Option<i64>> {
-        self.run(move |store| store.doc_version_read(&table, &id))
-            .await
-    }
-
-    #[napi]
-    pub async fn crdt_manifest_read(
-        &self,
-        field: JsCrdtFieldRef,
-    ) -> napi::Result<Option<JsCrdtManifest>> {
-        self.run(move |store| {
-            store
-                .crdt_manifest_read(&field.table, &field.row_id, &field.field)
-                .map(|value| value.map(js_crdt_manifest))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn crdt_checkpoint_read(
-        &self,
-        field: JsCrdtCheckpointRef,
-    ) -> napi::Result<Option<JsCrdtCheckpoint>> {
-        self.run(move |store| {
-            store
-                .crdt_checkpoint_read(&field.table, &field.row_id, &field.field, field.epoch)
-                .map(|value| value.map(js_crdt_checkpoint))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn crdt_effect_read(
-        &self,
-        field: JsCrdtEffectRef,
-    ) -> napi::Result<Option<JsCrdtEffect>> {
-        self.run(move |store| {
-            store
-                .crdt_effect_read(&field.table, &field.row_id, &field.field, &field.effect_id)
-                .map(|value| value.map(js_crdt_effect))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn crdt_effect_page_read(
-        &self,
-        request: JsCrdtEffectPageRead,
-    ) -> napi::Result<JsCrdtEffectPage> {
-        let limit = usize::try_from(request.limit)
-            .map_err(|_| napi::Error::from_reason("CRDT effect page limit must be nonnegative"))?;
-        let cursor = request.cursor.map(js_crdt_effect_cursor_into);
-        self.run(move |store| {
-            store
-                .crdt_effect_page_read_after(
-                    &request.table,
-                    &request.row_id,
-                    &request.field,
-                    request.epoch,
-                    cursor.as_ref(),
-                    limit,
-                )
-                .map(js_crdt_effect_page)
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn crdt_materialize_read(
-        &self,
-        table: String,
-        row_id: String,
-        ops: Option<Vec<JsCrdtOp>>,
-    ) -> napi::Result<Vec<JsCrdtMaterialization>> {
-        let ops = ops
-            .unwrap_or_default()
-            .into_iter()
-            .map(to_crdt_op)
-            .collect::<napi::Result<Vec<_>>>()?;
-        self.run(move |store| store.crdt_materialize_read(&table, &row_id, &ops))
-            .await
-            .map(|values| values.into_iter().map(js_crdt_materialization).collect())
-    }
-
-    #[napi]
-    pub async fn crdt_value_read(
-        &self,
-        table: String,
-        row_id: String,
-        field: String,
-        ops: Option<Vec<JsCrdtOp>>,
-    ) -> napi::Result<Option<String>> {
-        let ops = ops
-            .unwrap_or_default()
-            .into_iter()
-            .map(to_crdt_op)
-            .collect::<napi::Result<Vec<_>>>()?;
-        self.run(move |store| store.crdt_value_read(&table, &row_id, &field, &ops))
-            .await
-            .and_then(crdt_value_json)
-    }
-
-    #[napi]
-    pub async fn doc_page_read(&self, spec: JsReadSpec) -> napi::Result<JsPage> {
-        let spec = to_read_spec(spec)?;
-        self.run(move |store| store.doc_page_read(&spec).map(js_page))
-            .await
-    }
-
-    #[napi]
-    pub async fn key_page_read(&self, spec: JsReadSpec) -> napi::Result<JsPage> {
-        let spec = to_read_spec(spec)?;
-        self.run(move |store| store.key_page_read(&spec).map(js_page))
-            .await
-    }
-
-    #[napi]
-    pub async fn doc_count_read(&self, spec: JsCountSpec) -> napi::Result<Option<i64>> {
-        let spec = to_count_spec(spec)?;
-        self.run(move |store| store.doc_count_read(&spec)).await
-    }
-
-    #[napi]
-    pub async fn ledger_delete(&self, up_to_seq: i64) -> napi::Result<JsDeleteResult> {
-        self.run(move |store| store.ledger_delete(up_to_seq).map(js_delete_result))
-            .await
-    }
-
-    #[napi]
     pub async fn wal_write(&self) -> napi::Result<()> {
         self.run(storage::EmbeddedStore::wal_write).await
-    }
-
-    #[napi]
-    pub async fn blob_read(&self, key: String) -> napi::Result<Option<Uint8Array>> {
-        let bytes = self.run(move |store| store.blob_read(&key)).await?;
-        Ok(bytes.map(Uint8Array::from))
-    }
-
-    #[napi]
-    pub async fn blob_write(&self, key: String, bytes: Uint8Array) -> napi::Result<()> {
-        let bytes = bytes.to_vec();
-        self.run(move |store| store.blob_write(&key, bytes)).await
-    }
-
-    #[napi]
-    pub async fn blob_delete(&self, key: String) -> napi::Result<()> {
-        self.run(move |store| store.blob_delete(&key)).await
-    }
-
-    #[napi]
-    pub async fn result_read(&self, key: String) -> napi::Result<Option<JsResultEntry>> {
-        self.run(move |store| {
-            store
-                .result_read(&key)
-                .map(|entry| entry.map(js_result_entry))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn result_write(&self, entry: JsResultEntry) -> napi::Result<bool> {
-        let entry = to_result_entry(entry);
-        self.run(move |store| store.result_write(&entry)).await
-    }
-
-    #[napi]
-    pub async fn result_delete(&self, key: String) -> napi::Result<()> {
-        self.run(move |store| store.result_delete(&key)).await
-    }
-
-    #[napi]
-    pub async fn doc_base_read(&self, table: String, id: String) -> napi::Result<Option<String>> {
-        self.run(move |store| store.remote_doc_read(&table, &id).map(base_row_of))
-            .await
-    }
-
-    #[napi]
-    pub async fn id_write(&self, mapping: JsIdMapping) -> napi::Result<()> {
-        let mapping = to_id_mapping(mapping)?;
-        self.run(move |store| store.id_write(&mapping)).await
-    }
-
-    #[napi]
-    pub async fn id_read(
-        &self,
-        table: String,
-        local_id: String,
-    ) -> napi::Result<Option<JsIdMapping>> {
-        self.run(move |store| {
-            store
-                .id_read(&table, &local_id)
-                .map(|m| m.map(js_id_mapping))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn id_page_read(&self, table: String) -> napi::Result<Vec<JsIdMapping>> {
-        self.run(move |store| {
-            store
-                .id_page_read(&table)
-                .map(|rows| rows.into_iter().map(js_id_mapping).collect())
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn dirty_heads_debug_read(&self) -> napi::Result<Vec<JsDirtyHeadDebug>> {
-        self.run(move |store| {
-            store
-                .dirty_heads_debug_read()
-                .map(|rows| rows.into_iter().map(js_dirty_head_debug).collect())
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn remote_doc_debug_read(
-        &self,
-        table: String,
-        local_id: String,
-    ) -> napi::Result<Option<JsRemoteDocDebug>> {
-        self.run(move |store| {
-            store
-                .remote_doc_read(&table, &local_id)
-                .map(|row| row.map(js_remote_doc_debug))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn remote_cursor_debug_read(
-        &self,
-        subscription: String,
-    ) -> napi::Result<Option<String>> {
-        self.run(move |store| store.remote_cursor_read(&subscription))
-            .await
-    }
-
-    #[napi]
-    pub async fn remote_member_debug_read(&self, subscription: String) -> napi::Result<String> {
-        self.run(move |store| {
-            let members = store.remote_member_read(&subscription)?;
-            serde_json::to_string(
-                &members
-                    .iter()
-                    .map(|member| {
-                        serde_json::json!({
-                            "table": member.table,
-                            "serverDocumentId": member.server_document_id,
-                        })
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn id_delete(&self, table: String, local_id: String) -> napi::Result<()> {
-        self.run(move |store| store.id_delete(&table, &local_id))
-            .await
-    }
-
-    #[napi]
-    pub async fn file_meta_write(&self, metadata: JsFileMetadata) -> napi::Result<()> {
-        let metadata = to_file_metadata(metadata);
-        self.run(move |store| store.file_meta_write(&metadata))
-            .await
-    }
-
-    #[napi]
-    pub async fn file_read(&self, storage_id: String) -> napi::Result<Option<JsFileMetadata>> {
-        self.run(move |store| {
-            store
-                .file_read(&storage_id)
-                .map(|m| m.map(js_file_metadata))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn file_delete(&self, storage_id: String) -> napi::Result<()> {
-        self.run(move |store| store.file_delete(&storage_id)).await
-    }
-
-    #[napi]
-    pub async fn file_write(&self, input: JsFileStore) -> napi::Result<()> {
-        let input = to_file_store(input);
-        self.run(move |store| store.file_write(&input)).await
-    }
-
-    #[napi]
-    pub async fn upload_write(&self, upload: JsPendingUpload) -> napi::Result<()> {
-        let upload = to_pending_upload(upload)?;
-        self.run(move |store| store.upload_write(&upload)).await
-    }
-
-    #[napi]
-    pub async fn upload_read(&self) -> napi::Result<Vec<JsPendingUpload>> {
-        self.run(move |store| {
-            store
-                .upload_read()
-                .map(|rows| rows.into_iter().map(js_pending_upload).collect())
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn upload_lease_write(
-        &self,
-        args: JsUploadLeaseWrite,
-    ) -> napi::Result<Option<JsPendingUpload>> {
-        let args = to_upload_lease_write(args)?;
-        self.run(move |store| {
-            store
-                .upload_lease_write(args)
-                .map(|row| row.map(js_pending_upload))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn upload_complete(
-        &self,
-        local_storage_id: String,
-        owner: String,
-        convex_id: String,
-        now_ms: i64,
-    ) -> napi::Result<bool> {
-        self.run(move |store| store.upload_complete(&local_storage_id, &owner, &convex_id, now_ms))
-            .await
-    }
-
-    #[napi]
-    pub async fn upload_delete(&self, local_storage_id: String) -> napi::Result<()> {
-        self.run(move |store| store.upload_delete(&local_storage_id))
-            .await
-    }
-
-    #[napi]
-    pub async fn schedule_write(&self, job: JsScheduledJob) -> napi::Result<()> {
-        let job = to_scheduled_job(job)?;
-        self.run(move |store| store.schedule_write(&job)).await
-    }
-
-    #[napi]
-    pub async fn schedule_read(&self) -> napi::Result<Vec<JsScheduledJob>> {
-        self.run(move |store| {
-            store
-                .schedule_read()
-                .map(|rows| rows.into_iter().map(js_scheduled_job).collect())
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn schedule_wake_read(&self) -> napi::Result<Option<i64>> {
-        self.run(storage::EmbeddedStore::schedule_wake_read).await
-    }
-
-    #[napi]
-    pub async fn schedule_lease_write(&self, now_ms: i64) -> napi::Result<Option<JsScheduledJob>> {
-        self.run(move |store| {
-            store
-                .schedule_lease_write(now_ms)
-                .map(|row| row.map(js_scheduled_job))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn schedule_complete(
-        &self,
-        job_id: String,
-        now_ms: i64,
-    ) -> napi::Result<Option<JsScheduledJob>> {
-        self.run(move |store| {
-            store
-                .schedule_complete(&job_id, now_ms)
-                .map(|row| row.map(js_scheduled_job))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn schedule_fail(
-        &self,
-        job_id: String,
-        now_ms: i64,
-    ) -> napi::Result<Option<JsScheduledJob>> {
-        self.run(move |store| {
-            store
-                .schedule_fail(&job_id, now_ms)
-                .map(|row| row.map(js_scheduled_job))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn schedule_cancel(
-        &self,
-        job_id: String,
-        now_ms: i64,
-    ) -> napi::Result<Option<JsScheduledJob>> {
-        self.run(move |store| {
-            store
-                .schedule_cancel(&job_id, now_ms)
-                .map(|row| row.map(js_scheduled_job))
-        })
-        .await
-    }
-
-    #[napi]
-    pub async fn clear(&self) -> napi::Result<()> {
-        self.run(EmbeddedStore::clear).await
     }
 
     #[napi]
@@ -1764,7 +1695,8 @@ impl Store {
 /// Wasm surface: the OPFS runtime worker that instantiated the module is the dedicated storage
 /// thread — its sync-access handles are unreachable from napi's async-work child threads, so
 /// every method is synchronous and runs inline on the calling worker. The TS adapter awaits
-/// plain values the same as Promises.
+/// plain values the same as Promises. Only the methods `store_shared_impl!` cannot emit are
+/// written here; the rest of the surface comes from it.
 #[cfg(target_arch = "wasm32")]
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
@@ -1798,201 +1730,13 @@ impl Store {
     }
 
     #[napi]
-    pub fn leader_fence_write(&self) -> napi::Result<String> {
-        self.run(storage::EmbeddedStore::leader_fence_write)
-    }
-
-    #[napi]
-    pub fn setup(&self, schema: JsSchema) -> napi::Result<()> {
-        let schema = to_schema(schema)?;
-        self.run(|store| store.setup(&schema))
-    }
-
-    #[napi]
-    pub fn migration_begin(&self, schema: JsSchema) -> napi::Result<String> {
-        let schema = to_schema(schema)?;
-        self.run(|store| {
-            let candidate = store.migration_prepare(&schema)?;
-            migration_candidate_json(&candidate)
-        })
-    }
-
-    #[napi]
-    pub fn migration_copy_step(&self, generation: i64) -> napi::Result<String> {
-        self.run(|store| migration_step_json(store.migration_copy_step(generation)?))
-    }
-
-    #[napi]
-    pub fn migration_bind(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
-        let schema = to_schema(schema)?;
-        self.run(|store| store.migration_bind_prepare(&schema, generation))
-    }
-
-    #[napi]
-    pub fn migration_materialize_step(&self, generation: i64) -> napi::Result<String> {
-        self.run(|store| migration_step_json(store.migration_materialize_step(generation)?))
-    }
-
-    #[napi]
     pub fn migration_unbind(&self) -> napi::Result<()> {
         self.run(|store| store.migration_unbind())
     }
 
     #[napi]
-    pub fn migration_setup_complete(&self, generation: i64) -> napi::Result<()> {
-        self.run(|store| store.migration_setup_complete(generation))
-    }
-
-    #[napi]
-    pub fn origin_page_read(
-        &self,
-        generation: i64,
-        cursor_json: Option<String>,
-        page_size: u32,
-    ) -> napi::Result<String> {
-        let cursor = cursor_json
-            .as_deref()
-            .map(origin_cursor_from_json)
-            .transpose()?;
-        self.run(|store| {
-            let page = store.origin_page_read(generation, cursor.as_ref(), page_size as usize)?;
-            origin_page_json(&page)
-        })
-    }
-
-    #[napi]
-    #[allow(clippy::too_many_arguments)]
-    pub fn migration_record_disposition_write(
-        &self,
-        generation: i64,
-        identity_key: String,
-        kind: i64,
-        record_key: Uint8Array,
-        migration_id: String,
-        reason: String,
-        discard: bool,
-    ) -> napi::Result<()> {
-        self.run(|store| {
-            store.migration_record_disposition_write(
-                generation,
-                &identity_key,
-                kind,
-                record_key.as_ref(),
-                &migration_id,
-                &reason,
-                discard,
-            )
-        })
-    }
-
-    #[napi]
-    pub fn migration_queue_policy_state_read(&self, generation: i64) -> napi::Result<String> {
-        self.run(|store| store.migration_queue_policy_state_read(generation))
-    }
-
-    #[napi]
-    pub fn migration_queue_policy_write(
-        &self,
-        generation: i64,
-        policy_json: String,
-    ) -> napi::Result<bool> {
-        self.run(|store| store.migration_queue_policy_write(generation, &policy_json))
-    }
-
-    #[napi]
-    pub fn migration_finalize_prepare(
-        &self,
-        schema: JsSchema,
-        generation: i64,
-    ) -> napi::Result<()> {
-        let schema = to_schema(schema)?;
-        self.run(|store| store.migration_finalize_prepare(&schema, generation))
-    }
-
-    #[napi]
-    pub fn migration_commit(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
-        let schema = to_schema(schema)?;
-        self.run(|store| store.migration_cutover(&schema, generation))
-    }
-
-    #[napi]
-    pub fn migration_retire_step(&self, generation: i64) -> napi::Result<String> {
-        self.run(|store| migration_step_json(store.migration_retire_step(generation)?))
-    }
-
-    #[napi]
-    pub fn migration_retire(&self, generation: i64) -> napi::Result<()> {
-        self.run(|store| store.migration_retire(generation))
-    }
-
-    #[napi]
-    pub fn identity_read(&self) -> napi::Result<String> {
-        self.run(|store| {
-            let (identity_key, identity) = store.identity_read()?;
-            serde_json::to_string(&serde_json::json!({
-                "identity": identity
-                    .as_deref()
-                    .map(serde_json::from_str::<serde_json::Value>)
-                    .transpose()
-                    .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?
-                    .unwrap_or(serde_json::Value::Null),
-                "identityKey": identity_key,
-            }))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-        })
-    }
-
-    #[napi]
-    pub fn identity_write(
-        &self,
-        identity_key: String,
-        identity_json: Option<String>,
-    ) -> napi::Result<()> {
-        self.run(|store| store.identity_write(&identity_key, identity_json.as_deref()))
-    }
-
-    #[napi]
     pub fn wal_write(&self) -> napi::Result<()> {
         self.run(|store| store.wal_write())
-    }
-
-    #[napi]
-    pub fn mutation_write(&self, call: JsMutationCall) -> napi::Result<JsMutationRecord> {
-        let call = to_mutation_call(call);
-        self.run(|store| store.mutation_write(&call).map(js_mutation_record))
-    }
-
-    #[napi]
-    pub fn mutation_cache_read(&self, call: JsMutationCall) -> napi::Result<JsMutationRecord> {
-        let call = to_mutation_call(call);
-        self.run(|store| store.mutation_cache_read(&call).map(js_mutation_record))
-    }
-
-    #[napi]
-    pub fn mutation_cache_write(&self, call: JsMutationCall) -> napi::Result<JsMutationRecord> {
-        let call = to_mutation_call(call);
-        self.run(|store| store.mutation_cache_write(&call).map(js_mutation_record))
-    }
-
-    #[napi]
-    pub fn mutation_fail(&self, mutation_id: String, error: String) -> napi::Result<()> {
-        self.run(|store| store.mutation_fail(&mutation_id, &error))
-    }
-
-    #[napi]
-    pub fn commit(
-        &self,
-        batch: JsWriteBatch,
-        options: Option<JsCommitOptions>,
-    ) -> napi::Result<JsCommitResult> {
-        let batch = to_write_batch(batch)?;
-        let include_changes = commit_include_changes(options.as_ref());
-        let options = to_commit_options(options)?;
-        self.run(|store| {
-            store
-                .commit(batch, &options)
-                .map(|result| js_commit_result(result, include_changes))
-        })
     }
 
     #[napi]
@@ -2039,400 +1783,6 @@ impl Store {
                 )
                 .map(|result| result.commit_seq)
         })
-    }
-
-    #[napi]
-    pub fn doc_read(&self, table: String, id: String) -> napi::Result<Option<String>> {
-        self.run(|store| store.doc_read(&table, &id))
-    }
-
-    #[napi]
-    pub fn local_fields_read(&self, table: String, id: String) -> napi::Result<String> {
-        self.run(|store| {
-            serde_json::to_string(&store.local_fields_read(&table, &id)?).map_err(|error| {
-                StorageError::Decode {
-                    expected: "device fields JSON",
-                    index: 0,
-                    got: error.to_string(),
-                }
-            })
-        })
-    }
-
-    #[napi]
-    pub fn doc_version_read(&self, table: String, id: String) -> napi::Result<Option<i64>> {
-        self.run(|store| store.doc_version_read(&table, &id))
-    }
-
-    #[napi]
-    pub fn crdt_manifest_read(
-        &self,
-        field: JsCrdtFieldRef,
-    ) -> napi::Result<Option<JsCrdtManifest>> {
-        self.run(|store| {
-            store
-                .crdt_manifest_read(&field.table, &field.row_id, &field.field)
-                .map(|value| value.map(js_crdt_manifest))
-        })
-    }
-
-    #[napi]
-    pub fn crdt_checkpoint_read(
-        &self,
-        field: JsCrdtCheckpointRef,
-    ) -> napi::Result<Option<JsCrdtCheckpoint>> {
-        self.run(|store| {
-            store
-                .crdt_checkpoint_read(&field.table, &field.row_id, &field.field, field.epoch)
-                .map(|value| value.map(js_crdt_checkpoint))
-        })
-    }
-
-    #[napi]
-    pub fn crdt_effect_read(&self, field: JsCrdtEffectRef) -> napi::Result<Option<JsCrdtEffect>> {
-        self.run(|store| {
-            store
-                .crdt_effect_read(&field.table, &field.row_id, &field.field, &field.effect_id)
-                .map(|value| value.map(js_crdt_effect))
-        })
-    }
-
-    #[napi]
-    pub fn crdt_effect_page_read(
-        &self,
-        request: JsCrdtEffectPageRead,
-    ) -> napi::Result<JsCrdtEffectPage> {
-        let limit = usize::try_from(request.limit)
-            .map_err(|_| napi::Error::from_reason("CRDT effect page limit must be nonnegative"))?;
-        let cursor = request.cursor.map(js_crdt_effect_cursor_into);
-        self.run(|store| {
-            store
-                .crdt_effect_page_read_after(
-                    &request.table,
-                    &request.row_id,
-                    &request.field,
-                    request.epoch,
-                    cursor.as_ref(),
-                    limit,
-                )
-                .map(js_crdt_effect_page)
-        })
-    }
-
-    #[napi]
-    pub fn crdt_materialize_read(
-        &self,
-        table: String,
-        row_id: String,
-        ops: Option<Vec<JsCrdtOp>>,
-    ) -> napi::Result<Vec<JsCrdtMaterialization>> {
-        let ops = ops
-            .unwrap_or_default()
-            .into_iter()
-            .map(to_crdt_op)
-            .collect::<napi::Result<Vec<_>>>()?;
-        self.run(|store| store.crdt_materialize_read(&table, &row_id, &ops))
-            .map(|values| values.into_iter().map(js_crdt_materialization).collect())
-    }
-
-    #[napi]
-    pub fn crdt_value_read(
-        &self,
-        table: String,
-        row_id: String,
-        field: String,
-        ops: Option<Vec<JsCrdtOp>>,
-    ) -> napi::Result<Option<String>> {
-        let ops = ops
-            .unwrap_or_default()
-            .into_iter()
-            .map(to_crdt_op)
-            .collect::<napi::Result<Vec<_>>>()?;
-        self.run(|store| store.crdt_value_read(&table, &row_id, &field, &ops))
-            .and_then(crdt_value_json)
-    }
-
-    #[napi]
-    pub fn doc_page_read(&self, spec: JsReadSpec) -> napi::Result<JsPage> {
-        let spec = to_read_spec(spec)?;
-        self.run(|store| store.doc_page_read(&spec).map(js_page))
-    }
-
-    #[napi]
-    pub fn key_page_read(&self, spec: JsReadSpec) -> napi::Result<JsPage> {
-        let spec = to_read_spec(spec)?;
-        self.run(|store| store.key_page_read(&spec).map(js_page))
-    }
-
-    #[napi]
-    pub fn doc_count_read(&self, spec: JsCountSpec) -> napi::Result<Option<i64>> {
-        let spec = to_count_spec(spec)?;
-        self.run(|store| store.doc_count_read(&spec))
-    }
-
-    #[napi]
-    pub fn ledger_delete(&self, up_to_seq: i64) -> napi::Result<JsDeleteResult> {
-        self.run(|store| store.ledger_delete(up_to_seq).map(js_delete_result))
-    }
-
-    #[napi]
-    pub fn blob_read(&self, key: String) -> napi::Result<Option<Uint8Array>> {
-        let bytes = self.run(|store| store.blob_read(&key))?;
-        Ok(bytes.map(Uint8Array::from))
-    }
-
-    #[napi]
-    pub fn blob_write(&self, key: String, bytes: Uint8Array) -> napi::Result<()> {
-        let bytes = bytes.to_vec();
-        self.run(|store| store.blob_write(&key, bytes))
-    }
-
-    #[napi]
-    pub fn blob_delete(&self, key: String) -> napi::Result<()> {
-        self.run(|store| store.blob_delete(&key))
-    }
-
-    #[napi]
-    pub fn result_read(&self, key: String) -> napi::Result<Option<JsResultEntry>> {
-        self.run(|store| {
-            store
-                .result_read(&key)
-                .map(|entry| entry.map(js_result_entry))
-        })
-    }
-
-    #[napi]
-    pub fn result_write(&self, entry: JsResultEntry) -> napi::Result<bool> {
-        let entry = to_result_entry(entry);
-        self.run(|store| store.result_write(&entry))
-    }
-
-    #[napi]
-    pub fn result_delete(&self, key: String) -> napi::Result<()> {
-        self.run(|store| store.result_delete(&key))
-    }
-
-    #[napi]
-    pub fn doc_base_read(&self, table: String, id: String) -> napi::Result<Option<String>> {
-        self.run(|store| store.remote_doc_read(&table, &id).map(base_row_of))
-    }
-
-    #[napi]
-    pub fn id_write(&self, mapping: JsIdMapping) -> napi::Result<()> {
-        let mapping = to_id_mapping(mapping)?;
-        self.run(|store| store.id_write(&mapping))
-    }
-
-    #[napi]
-    pub fn id_read(&self, table: String, local_id: String) -> napi::Result<Option<JsIdMapping>> {
-        self.run(|store| {
-            store
-                .id_read(&table, &local_id)
-                .map(|m| m.map(js_id_mapping))
-        })
-    }
-
-    #[napi]
-    pub fn id_page_read(&self, table: String) -> napi::Result<Vec<JsIdMapping>> {
-        self.run(|store| {
-            store
-                .id_page_read(&table)
-                .map(|rows| rows.into_iter().map(js_id_mapping).collect())
-        })
-    }
-
-    #[napi]
-    pub fn dirty_heads_debug_read(&self) -> napi::Result<Vec<JsDirtyHeadDebug>> {
-        self.run(|store| {
-            store
-                .dirty_heads_debug_read()
-                .map(|rows| rows.into_iter().map(js_dirty_head_debug).collect())
-        })
-    }
-
-    #[napi]
-    pub fn remote_doc_debug_read(
-        &self,
-        table: String,
-        local_id: String,
-    ) -> napi::Result<Option<JsRemoteDocDebug>> {
-        self.run(|store| {
-            store
-                .remote_doc_read(&table, &local_id)
-                .map(|row| row.map(js_remote_doc_debug))
-        })
-    }
-
-    #[napi]
-    pub fn remote_cursor_debug_read(&self, subscription: String) -> napi::Result<Option<String>> {
-        self.run(|store| store.remote_cursor_read(&subscription))
-    }
-
-    #[napi]
-    pub fn remote_member_debug_read(&self, subscription: String) -> napi::Result<String> {
-        self.run(|store| {
-            let members = store.remote_member_read(&subscription)?;
-            serde_json::to_string(
-                &members
-                    .iter()
-                    .map(|member| {
-                        serde_json::json!({
-                            "table": member.table,
-                            "serverDocumentId": member.server_document_id,
-                        })
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-        })
-    }
-
-    #[napi]
-    pub fn id_delete(&self, table: String, local_id: String) -> napi::Result<()> {
-        self.run(|store| store.id_delete(&table, &local_id))
-    }
-
-    #[napi]
-    pub fn file_meta_write(&self, metadata: JsFileMetadata) -> napi::Result<()> {
-        let metadata = to_file_metadata(metadata);
-        self.run(|store| store.file_meta_write(&metadata))
-    }
-
-    #[napi]
-    pub fn file_read(&self, storage_id: String) -> napi::Result<Option<JsFileMetadata>> {
-        self.run(|store| {
-            store
-                .file_read(&storage_id)
-                .map(|m| m.map(js_file_metadata))
-        })
-    }
-
-    #[napi]
-    pub fn file_delete(&self, storage_id: String) -> napi::Result<()> {
-        self.run(|store| store.file_delete(&storage_id))
-    }
-
-    #[napi]
-    pub fn file_write(&self, input: JsFileStore) -> napi::Result<()> {
-        let input = to_file_store(input);
-        self.run(|store| store.file_write(&input))
-    }
-
-    #[napi]
-    pub fn upload_write(&self, upload: JsPendingUpload) -> napi::Result<()> {
-        let upload = to_pending_upload(upload)?;
-        self.run(|store| store.upload_write(&upload))
-    }
-
-    #[napi]
-    pub fn upload_read(&self) -> napi::Result<Vec<JsPendingUpload>> {
-        self.run(|store| {
-            store
-                .upload_read()
-                .map(|rows| rows.into_iter().map(js_pending_upload).collect())
-        })
-    }
-
-    #[napi]
-    pub fn upload_lease_write(
-        &self,
-        args: JsUploadLeaseWrite,
-    ) -> napi::Result<Option<JsPendingUpload>> {
-        let args = to_upload_lease_write(args)?;
-        self.run(|store| {
-            store
-                .upload_lease_write(args)
-                .map(|row| row.map(js_pending_upload))
-        })
-    }
-
-    #[napi]
-    pub fn upload_complete(
-        &self,
-        local_storage_id: String,
-        owner: String,
-        convex_id: String,
-        now_ms: i64,
-    ) -> napi::Result<bool> {
-        self.run(|store| store.upload_complete(&local_storage_id, &owner, &convex_id, now_ms))
-    }
-
-    #[napi]
-    pub fn upload_delete(&self, local_storage_id: String) -> napi::Result<()> {
-        self.run(|store| store.upload_delete(&local_storage_id))
-    }
-
-    #[napi]
-    pub fn schedule_write(&self, job: JsScheduledJob) -> napi::Result<()> {
-        let job = to_scheduled_job(job)?;
-        self.run(|store| store.schedule_write(&job))
-    }
-
-    #[napi]
-    pub fn schedule_read(&self) -> napi::Result<Vec<JsScheduledJob>> {
-        self.run(|store| {
-            store
-                .schedule_read()
-                .map(|rows| rows.into_iter().map(js_scheduled_job).collect())
-        })
-    }
-
-    #[napi]
-    pub fn schedule_wake_read(&self) -> napi::Result<Option<i64>> {
-        self.run(storage::EmbeddedStore::schedule_wake_read)
-    }
-
-    #[napi]
-    pub fn schedule_lease_write(&self, now_ms: i64) -> napi::Result<Option<JsScheduledJob>> {
-        self.run(|store| {
-            store
-                .schedule_lease_write(now_ms)
-                .map(|row| row.map(js_scheduled_job))
-        })
-    }
-
-    #[napi]
-    pub fn schedule_complete(
-        &self,
-        job_id: String,
-        now_ms: i64,
-    ) -> napi::Result<Option<JsScheduledJob>> {
-        self.run(|store| {
-            store
-                .schedule_complete(&job_id, now_ms)
-                .map(|row| row.map(js_scheduled_job))
-        })
-    }
-
-    #[napi]
-    pub fn schedule_fail(
-        &self,
-        job_id: String,
-        now_ms: i64,
-    ) -> napi::Result<Option<JsScheduledJob>> {
-        self.run(|store| {
-            store
-                .schedule_fail(&job_id, now_ms)
-                .map(|row| row.map(js_scheduled_job))
-        })
-    }
-
-    #[napi]
-    pub fn schedule_cancel(
-        &self,
-        job_id: String,
-        now_ms: i64,
-    ) -> napi::Result<Option<JsScheduledJob>> {
-        self.run(|store| {
-            store
-                .schedule_cancel(&job_id, now_ms)
-                .map(|row| row.map(js_scheduled_job))
-        })
-    }
-
-    #[napi]
-    pub fn clear(&self) -> napi::Result<()> {
-        self.run(EmbeddedStore::clear)
     }
 
     #[napi]
@@ -3655,8 +3005,12 @@ fn to_schema(schema: JsSchema) -> napi::Result<StoreSchema> {
                 .local_fields
                 .unwrap_or_default()
                 .into_iter()
-                .map(|field| LocalFieldDef { field: field.field })
+                .map(|field| LocalFieldDef {
+                    field: field.field,
+                    validator: field.validator,
+                })
                 .collect(),
+            document: t.document,
             indexes: t
                 .indexes
                 .into_iter()
@@ -4659,11 +4013,42 @@ fn parse_remote_scope(scope_json: &str) -> napi::Result<RemoteScope> {
 
 #[cfg(test)]
 mod tests {
+    use napi::bindgen_prelude::Uint8Array;
     use storage::{
         AuthoritativeRow, ColValue, ColumnDef, CommitOptions, DocWrite, EmbeddedStore, IndexDef,
         Order, ReadSpec, RevLifecycle, RowKey, StorageError, StoreSchema, TableDef, TablePlacement,
         WriteBatch,
     };
+
+    /// A `JsWriteBatch` carries `Uint8Array`, whose drop glue references the N-API C ABI, so
+    /// merely calling `to_write_batch` from a unit test fails to link against a test binary that
+    /// embeds no Node runtime. These satisfy the linker and nothing else. Every one of them is
+    /// unreachable — `Uint8Array::new` keeps its bytes in an owned `Vec` and holds no JS reference,
+    /// so the drop path that would call one is never taken — and each panics rather than returning
+    /// a status a caller could mistake for a real N-API call.
+    macro_rules! unlinked_napi {
+        ($($symbol:ident),* $(,)?) => {
+            $(
+                #[no_mangle]
+                extern "C" fn $symbol() -> i32 {
+                    unreachable!("the test binary embeds no Node runtime");
+                }
+            )*
+        };
+    }
+
+    unlinked_napi!(
+        napi_call_threadsafe_function,
+        napi_create_error,
+        napi_create_string_utf8,
+        napi_delete_reference,
+        napi_get_and_clear_last_exception,
+        napi_get_reference_value,
+        napi_is_error,
+        napi_is_exception_pending,
+        napi_reference_unref,
+        napi_throw,
+    );
 
     #[test]
     fn prebaseline_storage_error_keeps_its_cross_binding_marker() {
@@ -4736,6 +4121,7 @@ mod tests {
                     field: None,
                 }],
                 crdt_fields: Vec::new(),
+                document: None,
                 indexes: vec![IndexDef {
                     name: "by_status".into(),
                     fields: vec!["status".into()],
@@ -4952,5 +4338,407 @@ mod tests {
         let js = super::js_remote_tick(remote::RemoteTick::default());
 
         assert!(js.settlements.is_empty());
+    }
+
+    /// The same files `crates/mobile` deserializes, decoded here into the objects napi hands the
+    /// `to_*` converters. Building them from that JSON rather than from a second set of literals is
+    /// what makes the two sides comparable at all: one file, two converter families, and every
+    /// `Option` resolved as napi resolves an absent or null JS property. `law:fake-parity`.
+    const SCHEMA_FIXTURE: &str = include_str!("../../fixtures/schema.json");
+    const SCALAR_FIXTURE: &str = include_str!("../../fixtures/scalar.json");
+    const READ_FIXTURE: &str = include_str!("../../fixtures/read.json");
+    const WRITE_FIXTURE: &str = include_str!("../../fixtures/write.json");
+
+    #[test]
+    fn resolves_every_shared_schema_fixture_case_to_its_recorded_golden() {
+        compare(SCHEMA_FIXTURE, |case| {
+            outcome(js_schema(&case["schema"]).and_then(super::to_schema))
+        });
+    }
+
+    #[test]
+    fn resolves_every_shared_scalar_fixture_case_to_its_recorded_golden() {
+        compare(SCALAR_FIXTURE, |case| {
+            outcome(super::to_value(js_scalar(&case["scalar"])))
+        });
+    }
+
+    #[test]
+    fn resolves_every_shared_read_fixture_case_to_its_recorded_golden() {
+        compare(READ_FIXTURE, |case| {
+            let spec = &case["spec"];
+            match case["kind"].as_str().expect("case declares a shape") {
+                "read" => outcome(js_read_spec(spec).and_then(super::to_read_spec)),
+                _ => outcome(js_count_spec(spec).and_then(super::to_count_spec)),
+            }
+        });
+    }
+
+    #[test]
+    fn resolves_every_shared_write_fixture_case_to_its_recorded_golden() {
+        compare(WRITE_FIXTURE, |case| {
+            outcome(js_write_batch(&case["batch"]).and_then(super::to_write_batch))
+        });
+    }
+
+    fn compare(fixture: &str, resolve: impl Fn(&serde_json::Value) -> (&'static str, String)) {
+        let fixture: serde_json::Value = serde_json::from_str(fixture).expect("fixture parses");
+        let cases = fixture["cases"].as_array().expect("fixture declares cases");
+        assert!(!cases.is_empty());
+        // Every case is compared before anything is asserted: a differential fixture that stops at
+        // its first divergence reports one drift and hides the rest.
+        let mut drift = Vec::new();
+        for case in cases {
+            let name = case["name"].as_str().expect("case declares a name");
+            let expected = &case["node"];
+            let (key, actual) = resolve(case);
+            if expected[key].as_str() != Some(actual.as_str()) {
+                drift.push(format!(
+                    "{name}\n  recorded {expected}\n  actual   {{\"{key}\": {actual:?}}}"
+                ));
+            }
+        }
+        assert!(drift.is_empty(), "\n{}", drift.join("\n"));
+    }
+
+    fn outcome<T: std::fmt::Debug>(result: napi::Result<T>) -> (&'static str, String) {
+        match result {
+            Ok(value) => ("value", format!("{value:?}")),
+            Err(error) => ("error", error.reason),
+        }
+    }
+
+    fn js_scalar(value: &serde_json::Value) -> super::JsScalar {
+        super::JsScalar {
+            text: optional_text(value, "text"),
+            real: optional_real(value, "real"),
+            int: optional_text(value, "int"),
+            r#bool: optional_bool(value, "bool"),
+            undef: optional_bool(value, "undef"),
+            commit_ts: optional_bool(value, "commitTs"),
+        }
+    }
+
+    fn js_bound(value: &serde_json::Value) -> super::JsBound {
+        super::JsBound {
+            kind: value
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .expect("bound declares a kind")
+                .to_owned(),
+            value: value.get("value").map(js_scalar),
+            lower: value.get("lower").map(js_scalar),
+            lower_inclusive: optional_bool(value, "lowerInclusive"),
+            upper: value.get("upper").map(js_scalar),
+            upper_inclusive: optional_bool(value, "upperInclusive"),
+        }
+    }
+
+    fn js_bounds(value: &serde_json::Value) -> Option<Vec<super::JsBound>> {
+        optional_list(value, "bounds").map(|bounds| bounds.iter().map(js_bound).collect::<Vec<_>>())
+    }
+
+    fn js_read_spec(value: &serde_json::Value) -> napi::Result<super::JsReadSpec> {
+        Ok(super::JsReadSpec {
+            table: text(value, "table")?,
+            index: optional_text(value, "index"),
+            bounds: js_bounds(value),
+            order: text(value, "order")?,
+            page_size: value
+                .get("pageSize")
+                .and_then(serde_json::Value::as_u64)
+                .map(|size| size as u32),
+            cursor: optional_text(value, "cursor"),
+            resume_after_key: optional_list(value, "resumeAfterKey")
+                .map(|values| values.iter().map(js_scalar).collect()),
+        })
+    }
+
+    fn js_count_spec(value: &serde_json::Value) -> napi::Result<super::JsCountSpec> {
+        Ok(super::JsCountSpec {
+            table: text(value, "table")?,
+            index: optional_text(value, "index"),
+            bounds: js_bounds(value),
+        })
+    }
+
+    fn js_write_batch(value: &serde_json::Value) -> napi::Result<super::JsWriteBatch> {
+        Ok(super::JsWriteBatch {
+            doc_writes: map(list(value, "docWrites")?, js_doc_write)?,
+            deletes: map(list(value, "deletes")?, js_delete)?,
+            local_field_writes: optional_map(value, "localFieldWrites", js_local_field_write)?,
+            local_field_deletes: optional_map(value, "localFieldDeletes", js_local_field_delete)?,
+            crdt_ops: optional_map(value, "crdtOps", js_crdt_op)?,
+            crdt_restores: optional_map(value, "crdtRestores", js_crdt_restore)?,
+            fresh_ids: optional_map(value, "freshIds", js_delete)?,
+            data_only_ids: optional_map(value, "dataOnlyIds", js_delete)?,
+            id_mappings: optional_map(value, "idMappings", js_id_mapping)?,
+            schedules: optional_map(value, "schedules", js_scheduled_job)?,
+        })
+    }
+
+    fn js_doc_write(value: &serde_json::Value) -> napi::Result<super::JsDocWrite> {
+        Ok(super::JsDocWrite {
+            table: text(value, "table")?,
+            id: text(value, "id")?,
+            data: text(value, "data")?,
+            cols: map(list(value, "cols")?, js_col_value)?,
+            creation_time: real(value, "creationTime")?,
+            pending_commit_ts: optional_bool(value, "pendingCommitTs"),
+        })
+    }
+
+    fn js_col_value(value: &serde_json::Value) -> napi::Result<super::JsColValue> {
+        Ok(super::JsColValue {
+            name: text(value, "name")?,
+            text: optional_text(value, "text"),
+            real: optional_real(value, "real"),
+            int: optional_text(value, "int"),
+            r#bool: optional_bool(value, "bool"),
+            undef: optional_bool(value, "undef"),
+            commit_ts: optional_bool(value, "commitTs"),
+        })
+    }
+
+    fn js_delete(value: &serde_json::Value) -> napi::Result<super::JsDelete> {
+        Ok(super::JsDelete {
+            table: text(value, "table")?,
+            id: text(value, "id")?,
+        })
+    }
+
+    fn js_local_field_write(value: &serde_json::Value) -> napi::Result<super::JsLocalFieldWrite> {
+        Ok(super::JsLocalFieldWrite {
+            table: text(value, "table")?,
+            id: text(value, "id")?,
+            field: text(value, "field")?,
+            value_json: text(value, "valueJson")?,
+            pending_commit_ts: optional_bool(value, "pendingCommitTs"),
+        })
+    }
+
+    fn js_local_field_delete(value: &serde_json::Value) -> napi::Result<super::JsLocalFieldDelete> {
+        Ok(super::JsLocalFieldDelete {
+            table: text(value, "table")?,
+            id: text(value, "id")?,
+            field: text(value, "field")?,
+        })
+    }
+
+    fn js_crdt_op(value: &serde_json::Value) -> napi::Result<super::JsCrdtOp> {
+        Ok(super::JsCrdtOp {
+            table: text(value, "table")?,
+            id: text(value, "id")?,
+            field: text(value, "field")?,
+            kind: text(value, "kind")?,
+            delta: optional_real(value, "delta"),
+            update: optional_bytes(value, "update"),
+            value_json: optional_text(value, "valueJson"),
+            index: optional_integer(value, "index"),
+            delete: optional_integer(value, "delete"),
+            insert: optional_text(value, "insert"),
+        })
+    }
+
+    fn js_crdt_restore(value: &serde_json::Value) -> napi::Result<super::JsCrdtRestore> {
+        Ok(super::JsCrdtRestore {
+            table: text(value, "table")?,
+            id: text(value, "id")?,
+            field: text(value, "field")?,
+            kind: text(value, "kind")?,
+            clear: optional_bool(value, "clear"),
+            bytes: optional_bytes(value, "bytes"),
+            hash: optional_text(value, "hash"),
+        })
+    }
+
+    fn js_id_mapping(value: &serde_json::Value) -> napi::Result<super::JsIdMapping> {
+        Ok(super::JsIdMapping {
+            table: text(value, "table")?,
+            local_id: text(value, "localId")?,
+            convex_id: optional_text(value, "convexId"),
+            state: text(value, "state")?,
+            created_time: integer(value, "createdTime")?,
+            updated_time: integer(value, "updatedTime")?,
+        })
+    }
+
+    fn js_scheduled_job(value: &serde_json::Value) -> napi::Result<super::JsScheduledJob> {
+        Ok(super::JsScheduledJob {
+            job_id: text(value, "jobId")?,
+            kind: text(value, "kind")?,
+            name: text(value, "name")?,
+            args: text(value, "args")?,
+            due_time: integer(value, "dueTime")?,
+            state: text(value, "state")?,
+            lease_until: optional_integer(value, "leaseUntil"),
+            created_time: integer(value, "createdTime")?,
+            updated_time: integer(value, "updatedTime")?,
+        })
+    }
+
+    fn js_schema(value: &serde_json::Value) -> napi::Result<super::JsSchema> {
+        Ok(super::JsSchema {
+            hash: text(value, "hash")?,
+            setup_hash: optional_text(value, "setupHash"),
+            tables: map(list(value, "tables")?, js_table)?,
+        })
+    }
+
+    fn js_table(value: &serde_json::Value) -> napi::Result<super::JsTable> {
+        Ok(super::JsTable {
+            name: text(value, "name")?,
+            placement: text(value, "placement")?,
+            columns: map(list(value, "columns")?, js_column)?,
+            crdt_fields: optional_list(value, "crdtFields")
+                .map(|values| map(values, js_crdt_field))
+                .transpose()?,
+            local_fields: optional_list(value, "localFields")
+                .map(|values| map(values, js_local_field))
+                .transpose()?,
+            document: optional_json(value, "document"),
+            indexes: map(list(value, "indexes")?, js_index)?,
+        })
+    }
+
+    fn js_column(value: &serde_json::Value) -> napi::Result<super::JsColumn> {
+        Ok(super::JsColumn {
+            name: text(value, "name")?,
+            field: optional_text(value, "field"),
+        })
+    }
+
+    fn js_local_field(value: &serde_json::Value) -> napi::Result<super::JsLocalField> {
+        Ok(super::JsLocalField {
+            field: text(value, "field")?,
+            validator: optional_json(value, "validator"),
+        })
+    }
+
+    fn js_crdt_field(value: &serde_json::Value) -> napi::Result<super::JsCrdtField> {
+        Ok(super::JsCrdtField {
+            field: text(value, "field")?,
+            kind: text(value, "kind")?,
+            optional: value.get("optional").and_then(serde_json::Value::as_bool),
+        })
+    }
+
+    fn js_index(value: &serde_json::Value) -> napi::Result<super::JsIndex> {
+        Ok(super::JsIndex {
+            name: text(value, "name")?,
+            fields: list(value, "fields")?.iter().map(as_text).collect(),
+            columns: optional_list(value, "columns")
+                .map(|values| values.iter().map(as_text).collect()),
+        })
+    }
+
+    fn map<T>(
+        values: &[serde_json::Value],
+        build: fn(&serde_json::Value) -> napi::Result<T>,
+    ) -> napi::Result<Vec<T>> {
+        values.iter().map(build).collect()
+    }
+
+    fn as_text(value: &serde_json::Value) -> String {
+        value.as_str().expect("string element").to_owned()
+    }
+
+    /// A required napi property. An absent one is the refusal `#[napi(object)]` generates rather
+    /// than a fixture-authoring mistake, so it is returned instead of panicking: it is the only
+    /// way the node side can record what it does with a payload that omits a required field.
+    fn text(value: &serde_json::Value, key: &str) -> napi::Result<String> {
+        match value.get(key) {
+            Some(found) => Ok(found.as_str().expect("string field").to_owned()),
+            None => Err(napi::Error::from_reason(format!("Missing field `{key}`"))),
+        }
+    }
+
+    fn optional_text(value: &serde_json::Value, key: &str) -> Option<String> {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    }
+
+    /// napi resolves an absent property and an explicit `null` alike to `None`.
+    fn optional_json(value: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+        value.get(key).filter(|value| !value.is_null()).cloned()
+    }
+
+    fn list<'a>(value: &'a serde_json::Value, key: &str) -> napi::Result<&'a [serde_json::Value]> {
+        match value.get(key) {
+            Some(found) => Ok(found.as_array().expect("array field").as_slice()),
+            None => Err(napi::Error::from_reason(format!("Missing field `{key}`"))),
+        }
+    }
+
+    fn optional_list<'a>(
+        value: &'a serde_json::Value,
+        key: &str,
+    ) -> Option<&'a [serde_json::Value]> {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+    }
+
+    fn optional_map<T>(
+        value: &serde_json::Value,
+        key: &str,
+        build: fn(&serde_json::Value) -> napi::Result<T>,
+    ) -> napi::Result<Option<Vec<T>>> {
+        optional_list(value, key)
+            .map(|values| map(values, build))
+            .transpose()
+    }
+
+    fn optional_bool(value: &serde_json::Value, key: &str) -> Option<bool> {
+        value.get(key).and_then(serde_json::Value::as_bool)
+    }
+
+    fn optional_integer(value: &serde_json::Value, key: &str) -> Option<i64> {
+        value.get(key).and_then(serde_json::Value::as_i64)
+    }
+
+    fn integer(value: &serde_json::Value, key: &str) -> napi::Result<i64> {
+        optional_integer(value, key)
+            .ok_or_else(|| napi::Error::from_reason(format!("Missing field `{key}`")))
+    }
+
+    fn real(value: &serde_json::Value, key: &str) -> napi::Result<f64> {
+        optional_real(value, key)
+            .ok_or_else(|| napi::Error::from_reason(format!("Missing field `{key}`")))
+    }
+
+    /// JSON text cannot spell NaN, ±Infinity, or −0, so the fixture escapes such a double as
+    /// `{"$float":"<16 hex>"}` — the same escape the mobile transport carries, because both sides
+    /// read the file as JSON. The difference the fixture exists to hold is which side unescapes:
+    /// `crates/mobile` deserializes the marker in product code, while napi hands this binding a
+    /// real `f64`, so the harness resolves it here. Both must land on the same `ColValue::Real`.
+    fn optional_real(value: &serde_json::Value, key: &str) -> Option<f64> {
+        match value.get(key)? {
+            serde_json::Value::Number(number) => number.as_f64(),
+            serde_json::Value::Object(marker) => {
+                let bits = marker
+                    .get("$float")
+                    .and_then(serde_json::Value::as_str)
+                    .expect("float marker");
+                Some(f64::from_bits(
+                    u64::from_str_radix(bits, 16).expect("16 hexadecimal digits"),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn optional_bytes(value: &serde_json::Value, key: &str) -> Option<Uint8Array> {
+        optional_list(value, key).map(|bytes| {
+            Uint8Array::new(
+                bytes
+                    .iter()
+                    .map(|byte| byte.as_u64().expect("byte") as u8)
+                    .collect(),
+            )
+        })
     }
 }

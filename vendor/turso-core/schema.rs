@@ -1900,6 +1900,15 @@ impl Schema {
         dbsp_state_roots: HashMap<String, i64>,
         dbsp_state_index_roots: HashMap<String, i64>,
     ) -> Result<()> {
+        #[cfg(not(feature = "views"))]
+        {
+            let _ = (&dbsp_state_roots, &dbsp_state_index_roots);
+            if !materialized_view_info.is_empty() {
+                crate::bail_parse_error!("materialized views are not supported in this build");
+            }
+            return Ok(());
+        }
+        #[cfg(feature = "views")]
         for (view_name, (sql, main_root)) in materialized_view_info {
             // Look up the DBSP state root for this view
             // If missing, it means version mismatch - skip this view

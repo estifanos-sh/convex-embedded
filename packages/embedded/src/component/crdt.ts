@@ -107,8 +107,6 @@ export const remove = mutation({
       )
       .unique();
     if (!field) return deleteResult(0, true);
-    // An epoch below the field's is superseded state that no live read or merge can reach, so it is
-    // removable while the field stays active. The current epoch still requires a detached field.
     const historical = args.expectedEpoch < field.epoch;
     if (!historical && (!field.detached || field.epoch !== args.expectedEpoch)) {
       throw new Error("Only the expected detached CRDT epoch can be removed.");

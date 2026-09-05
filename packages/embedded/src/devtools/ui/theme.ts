@@ -1,14 +1,5 @@
 /// <reference lib="dom" />
 
-/**
- * Convex-dashboard inspired token shim for the embedded devtools.
- *
- * The real dashboard pulls these values from the shared design-system package.
- * Embedded keeps a small local shim so devtools stay dependency-light and work
- * inside package consumers without importing the full dashboard stack.
- *
- * @internal
- */
 export const themeText = `
 .ce-root{
   --ce-font-sans:"GT America","Inter Variable",Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;

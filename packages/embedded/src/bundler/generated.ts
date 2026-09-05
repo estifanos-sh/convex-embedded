@@ -18,18 +18,12 @@ export interface EmbeddedGeneratedIdentity {
   schemaSourceHash: string;
 }
 
-/** The placement-aware device schema every bundler adapter inlines into its registry. */
 export function toEmbeddedGeneratedSchema(
   analysis: EmbeddedSchemaAnalysis,
 ): EmbeddedGeneratedSchema {
   return { ...analysis, runtimeStoreSchema: withEmbeddedComponentTables(analysis.storeSchema) };
 }
 
-/**
- * Renders the checked-in Embedded contract: identity hashes, the function manifest enforced by
- * deployment, and the app-bound local function builders. The device storage schema stays out of
- * the contract and is inlined by the virtual registry instead.
- */
 export function renderEmbeddedGenerated(bundle: EmbeddedBundleResult): string {
   const identity: EmbeddedGeneratedIdentity = {
     formatVersion: EMBEDDED_GENERATED_FORMAT_VERSION,

@@ -252,6 +252,18 @@ async function captureRaised(body: () => Promise<void>): Promise<string[]> {
   return raised;
 }
 
+/**
+ * How a binding method is spelled where the Rust declares it.
+ *
+ * @remarks
+ * The shared `impl Store` macro carries an asyncness slot between `pub` and `fn`, because the same
+ * method is `async` for the native binding and synchronous for the wasm one. A pattern anchored on
+ * those two tokens being adjacent sees none of the methods the macro declares.
+ */
+function declaresRustMethod(source: string, snakeName: string): boolean {
+  return new RegExp(String.raw`pub (async |\$\(\$asyncness\)\* )?fn ${snakeName}\b`).test(source);
+}
+
 describe("the devtools surface and the binding were read", () => {
   test("the view union, the snapshot sections, the storage methods, and the binding are present", () => {
     expect(literals(devtoolsClosure, "EmbeddedDevtoolsView").length).toBeGreaterThanOrEqual(7);
@@ -260,7 +272,7 @@ describe("the devtools surface and the binding were read", () => {
     );
     expect(STORAGE_METHODS.length).toBeGreaterThanOrEqual(30);
     expect(BINDING_METHODS).toEqual(expect.arrayContaining(["docRead", "remotePull"]));
-    expect(BINDING_SOURCE).toContain("pub fn doc_read");
+    expect(declaresRustMethod(BINDING_SOURCE, "doc_read")).toBe(true);
   });
 });
 
@@ -422,13 +434,45 @@ describe("the storage FFI seam", () => {
 
   test("law:ffi-flattening — the Rust source declares the snake_case twin of every binding method", () => {
     const absent = BINDING_METHODS.filter(
-      (name) => !new RegExp(`pub (async )?fn ${snake(name)}\\b`).test(BINDING_SOURCE),
+      (name) => !declaresRustMethod(BINDING_SOURCE, snake(name)),
     );
     expect(absent).toEqual([]);
   });
 
+  /**
+   * `mutation.write` has no binding twin: the adapter composes it from `mutationCacheWrite` and
+   * `mutationCacheRead`, which is why `mutationWrite` left the FFI. The second assertion is what
+   * keeps this a named exception rather than a relaxed rule — restoring the twin makes the entry
+   * itself go red, so the list cannot outlive the reason for it.
+   */
+  const COMPOSED_STORAGE_METHODS = ["mutation.write", "commitOneDocWrite"];
+
   test("law:ffi-flattening — every storage method flattens to its binding spelling", () => {
-    const drifted = STORAGE_METHODS.filter((path) => !BINDING_METHODS.includes(flatten(path)));
+    const drifted = STORAGE_METHODS.filter(
+      (path) =>
+        !COMPOSED_STORAGE_METHODS.includes(path) && !BINDING_METHODS.includes(flatten(path)),
+    );
     expect(drifted).toEqual([]);
+    const twinned = COMPOSED_STORAGE_METHODS.filter((path) =>
+      BINDING_METHODS.includes(flatten(path)),
+    );
+    expect(twinned).toEqual([]);
+  });
+
+  /**
+   * The one-row commit shortcut has exactly one spelling per compilation target — the native
+   * surface and the wasm surface — and no second variant of it. A variant is not reachable by
+   * being declared: the runner takes the shortcut only under `changes: "omit"`, so a full-result
+   * spelling has no caller, and two spellings that make the same store call differ only in how
+   * they hand the result back to JavaScript. Either one rots without a test being able to say so.
+   */
+  test("the one-row commit shortcut is one Rust declaration per binding target", () => {
+    const declared = [
+      ...BINDING_SOURCE.matchAll(
+        /pub (?:async |\$\(\$asyncness\)\* )?fn (commit_one_doc_write\w*)/g,
+      ),
+    ].map(([, name]) => name!);
+    expect(new Set(declared)).toEqual(new Set(["commit_one_doc_write_encoded"]));
+    expect(declared).toHaveLength(2);
   });
 });

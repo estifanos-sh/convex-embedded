@@ -244,11 +244,14 @@ impl Database {
     /// to register these once-per-connection, and the connection can just extend its symbol table
     pub fn register_global_builtin_extensions(&self) -> Result<(), String> {
         {
+            #[allow(unused_mut)]
             let mut syms = self.builtin_syms.write();
+            #[cfg(feature = "index-methods")]
             syms.index_methods.insert(
                 TOY_VECTOR_SPARSE_IVF_INDEX_METHOD_NAME.to_string(),
                 Arc::new(VectorSparseInvertedIndexMethod),
             );
+            #[cfg(feature = "index-methods")]
             syms.index_methods.insert(
                 BACKING_BTREE_INDEX_METHOD_NAME.to_string(),
                 Arc::new(BackingBtreeIndexMethod),
@@ -289,6 +292,7 @@ impl Database {
         crate::time::register_extension(&mut ext_api);
         #[cfg(feature = "percentile")]
         crate::percentile::register_extension(&mut ext_api);
+        #[cfg(feature = "regexp")]
         crate::regexp::register_extension(&mut ext_api);
         #[cfg(feature = "fs")]
         {

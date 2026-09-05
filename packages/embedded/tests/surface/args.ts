@@ -446,7 +446,6 @@ const EXCLUDED = [
   "bench/runtime.bench.ts — the target is not a string literal",
   "bench/scale.ts — the target is not a string literal",
   "browser/harness/commands.ts documents:del — the reference asserts no argument type",
-  "browser/harness/commands.ts documents:write — the reference asserts no argument type",
   "browser/harness/commands.ts rev:list — the reference asserts no argument type",
   "browser/harness/page.ts documents:del — the reference asserts no argument type",
   "browser/harness/page.ts documents:read — the reference asserts no argument type",

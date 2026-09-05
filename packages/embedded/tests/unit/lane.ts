@@ -107,6 +107,7 @@ function runLane(
     env: {
       ...process.env,
       LANE_STUB_EXIT: String(exit),
+      CONVEX_EMBEDDED_VP: stub,
       LANE_STUB_REPORT: JSON.stringify(report),
       PATH: `${dirname(stub)}:${process.env.PATH ?? ""}`,
     },

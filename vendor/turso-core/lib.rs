@@ -67,6 +67,7 @@ mod percentile;
 mod pragma;
 mod progress;
 mod pseudo;
+#[cfg(feature = "regexp")]
 mod regexp;
 #[cfg(feature = "series")]
 mod series;
@@ -1852,7 +1853,17 @@ impl Database {
 
                     // Determine if we should open in MVCC mode based on the database header version
                     // MVCC is controlled only by the database header (set via PRAGMA journal_mode)
+                    #[cfg(feature = "mvcc")]
                     let open_mv_store = matches!(read_version, Version::Mvcc);
+                    #[cfg(not(feature = "mvcc"))]
+                    let open_mv_store = {
+                        if matches!(read_version, Version::Mvcc) {
+                            return Err(LimboError::InvalidArgument(
+                                "database uses MVCC, unsupported in this build".to_string(),
+                            ));
+                        }
+                        false
+                    };
 
                     // MVCC has no cross-process coordination: commit
                     // serialization, the logical-log append offset, and
@@ -2021,6 +2032,7 @@ impl Database {
                     pager.clear_page_cache(true);
                     pager.set_schema_cookie(None);
 
+                    #[cfg(feature = "mvcc")]
                     if open_mv_store {
                         let canonical_path = self.get_database_canonical_path();
                         let enc_ctx = pager.io_ctx.read().encryption_context().cloned();
@@ -2035,6 +2047,8 @@ impl Database {
                         )?;
                         self.mv_store.store(Some(mv_store));
                     }
+                    #[cfg(not(feature = "mvcc"))]
+                    let _ = open_mv_store;
 
                     return Ok(IOResult::Done(Arc::new(*pager)));
                 }
@@ -2919,8 +2933,24 @@ impl Database {
         }
     }
 
+    #[cfg(feature = "mvcc")]
     pub fn get_mv_store(&self) -> impl Deref<Target = Option<Arc<MvStore>>> {
         self.mv_store.load()
+    }
+
+    /// Without the `mvcc` feature no code path ever stores an `MvStore`, so this returns a
+    /// compile-time `None`. That lets LLVM drop every `if let Some(mv_store) = ...` body in the
+    /// pager, cursor and VDBE paths instead of keeping them behind a runtime check.
+    #[cfg(not(feature = "mvcc"))]
+    pub fn get_mv_store(&self) -> impl Deref<Target = Option<Arc<MvStore>>> {
+        struct Never(Option<Arc<MvStore>>);
+        impl Deref for Never {
+            type Target = Option<Arc<MvStore>>;
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+        Never(None)
     }
 
     pub fn experimental_views_enabled(&self) -> bool {
@@ -2969,6 +2999,9 @@ impl Database {
 
     /// check if database is currently in MVCC mode
     pub fn mvcc_enabled(&self) -> bool {
+        #[cfg(not(feature = "mvcc"))]
+        return false;
+        #[cfg(feature = "mvcc")]
         self.mv_store.load().is_some()
     }
 

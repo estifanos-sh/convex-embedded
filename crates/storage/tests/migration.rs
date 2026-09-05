@@ -19,6 +19,7 @@ fn schema(hash: char) -> StoreSchema {
                 columns: vec![],
                 crdt_fields: vec![],
                 local_fields: vec![],
+                document: None,
                 indexes: vec![],
             },
             TableDef {
@@ -27,6 +28,7 @@ fn schema(hash: char) -> StoreSchema {
                 columns: vec![],
                 crdt_fields: vec![],
                 local_fields: vec![],
+                document: None,
                 indexes: vec![],
             },
         ],
@@ -2160,4 +2162,84 @@ fn a_corrupt_content_addressed_payload_cannot_cut_over() {
         .unwrap();
     assert!(error.to_string().contains("payload checksum mismatch"));
     assert_eq!(store.blob_read("file").unwrap(), Some(vec![1, 2, 3]));
+}
+
+fn wire_schema(hash: char, setup_hash: &str, drop_legacy: bool) -> StoreSchema {
+    let string = serde_json::json!({ "type": "string" });
+    let document = |field: &str| {
+        serde_json::json!({
+            "type": "object",
+            "value": { field: { "fieldType": string, "optional": false } },
+        })
+    };
+    let mut tables = vec![serde_json::json!({
+        "name": "issues",
+        "placement": "replicated",
+        "columns": [],
+        "crdtFields": [],
+        "localFields": if drop_legacy {
+            serde_json::json!([])
+        } else {
+            serde_json::json!([{ "field": "draft", "validator": string }])
+        },
+        "document": document("value"),
+        "indexes": [],
+    })];
+    if !drop_legacy {
+        tables.insert(
+            0,
+            serde_json::json!({
+                "name": "preferences",
+                "placement": "device",
+                "columns": [],
+                "crdtFields": [],
+                "localFields": [],
+                "document": document("value"),
+                "indexes": [],
+            }),
+        );
+    }
+    serde_json::from_value(serde_json::json!({
+        "hash": hash.to_string().repeat(64),
+        "setupHash": setup_hash,
+        "tables": tables,
+    }))
+    .unwrap()
+}
+
+/// The wire schema TypeScript sends carries a per-table `document` validator and a per-local-field
+/// `validator`; the candidate reports the stored source schema back, and the setup workspace is
+/// built from that report. A table or local field the target no longer declares has no target copy
+/// to fall back on, so anything this round trip drops is unrecoverable on the TypeScript side.
+#[test]
+fn migration_source_schema_carries_document_and_local_field_validators() {
+    let path = tmp_path("migration_source_schema_validators.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    store.setup(&wire_schema('0', "", false)).unwrap();
+
+    let target = wire_schema('1', "setup:drop-legacy", true);
+    let candidate = store.migration_begin(&target).unwrap();
+    assert!(candidate.required);
+    let source = serde_json::to_value(&candidate.source_schema).unwrap();
+    let table = |name: &str| {
+        source["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|table| table["name"] == name)
+            .unwrap()
+            .clone()
+    };
+
+    assert_eq!(
+        table("preferences")["document"],
+        serde_json::json!({
+            "type": "object",
+            "value": { "value": { "fieldType": { "type": "string" }, "optional": false } },
+        }),
+    );
+    assert_eq!(
+        table("issues")["localFields"],
+        serde_json::json!([{ "field": "draft", "validator": { "type": "string" } }]),
+    );
 }

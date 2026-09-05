@@ -16,6 +16,7 @@ import {
   type ReplicatedDataModel,
 } from "../../src/schema/define";
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
+import { setupWorkspaceSchema } from "../../src/storage/workspace";
 import { getTimerTime } from "../../src/lib/time";
 import { e } from "../../src/schema/values";
 import { nativeModule, openNativeStore } from "../testkit/native";
@@ -64,6 +65,36 @@ test("device writer merges and stages local fields without touching the wire row
   await expect(
     writer.db.patch("documents" as never, id as never, { expanded: "not boolean" } as never),
   ).rejects.toThrow(/documents\.expanded/);
+});
+
+test("setup patches a local field the source manifest recorded without a validator", async () => {
+  const legacy: StoreSchema = {
+    hash: "1".repeat(64),
+    tables: [
+      {
+        name: "documents",
+        placement: "replicated",
+        columns: [],
+        indexes: [],
+        localFields: [{ field: "expanded" }],
+      },
+    ],
+  };
+  const workspace = setupWorkspaceSchema(legacy, {
+    ...schema,
+    tables: schema.tables.filter((table) => table.name !== "documents"),
+  });
+  const writer = createWriter(fakeStore(), toSchema(workspace), undefined, "device");
+  const id = "documents|00000000000040008000000000000001";
+
+  await writer.db.patch("documents" as never, id as never, { expanded: false } as never);
+
+  expect(writer.toBatch().localFieldWrites).toEqual([
+    { table: "documents", id, field: "expanded", value: false },
+  ]);
+  await expect(
+    writer.db.patch("documents" as never, id as never, { title: "forbidden" } as never),
+  ).rejects.toThrow(/cannot write replicated field documents\.title/);
 });
 
 test("device writer uses ordinary document batches for local tables", async () => {
@@ -333,6 +364,9 @@ describe("device-only function modules", () => {
             return { identity: null, identityKey, contractId: "sha256:test-contract" };
           },
           start: async () => undefined,
+          pull: () => Promise.reject(new Error("placement remote does not pull")),
+          doc: { push: () => Promise.reject(new Error("placement remote does not push")) },
+          scope: { write: async () => undefined },
         },
       } as RuntimeStorageWriter;
       const runner = createRunner({}, store, deviceStoreSchema, {

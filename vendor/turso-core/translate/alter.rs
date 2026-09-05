@@ -836,6 +836,7 @@ fn emit_add_column_check_validation(
     Ok(())
 }
 
+#[cfg(feature = "alter")]
 pub fn translate_alter_table(
     alter: ast::AlterTable,
     resolver: &Resolver,

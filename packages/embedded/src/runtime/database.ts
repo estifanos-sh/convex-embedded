@@ -43,27 +43,12 @@ import {
 } from "./doc";
 import { assertNoPendingCommitTs, commitTsPlaceholder, hasPendingCommitTs } from "./pending";
 
-/**
- * Runtime lookup map for storage table definitions.
- *
- * @internal
- */
 export type Schema = Map<string, TableDef>;
 
-/**
- * Converts a storage schema array into a runtime lookup map.
- *
- * @internal
- */
 export function toSchema(schema: StoreSchema): Schema {
   return new Map(schema.tables.map((t) => [t.name, t]));
 }
 
-/**
- * Local implementation of Convex's database reader surface.
- *
- * @internal
- */
 export interface DatabaseReader<DM extends GenericDataModel> {
   get<T extends TableNamesInDataModel<DM>>(table: T, id: Id<T>): Promise<Doc<DM, T> | null>;
   get<T extends TableNamesInDataModel<DM>>(id: Id<T>): Promise<Doc<DM, T> | null>;
@@ -78,13 +63,7 @@ export interface DatabaseReader<DM extends GenericDataModel> {
   };
 }
 
-/**
- * Local implementation of Convex's database writer surface.
- *
- * @internal
- */
 export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseReader<DM> {
-  /** Values assigned atomically by the durable transaction. */
   vars: { readonly commitTs: import("convex/values").CommitTsPlaceholder };
   count: {
     add<T extends TableNamesInDataModel<DM>>(
@@ -95,10 +74,6 @@ export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseRea
     ): Promise<void>;
   };
   doc: {
-    /**
-     * Import one opaque update emitted by the application-owned LoroDoc. The projection is
-     * recomputed from the field's own causal state, so the update is the whole write.
-     */
     apply<T extends TableNamesInDataModel<DM>>(
       table: T,
       id: Id<T>,
@@ -184,7 +159,10 @@ function assertLocalFieldPatch(def: TableDef, partial: Record<string, unknown>):
   }
   for (const [field, value] of Object.entries(partial)) {
     if (value === undefined) continue;
-    validateJson(value, local.get(field)!.validator, `${def.name}.${field}`);
+    const validator = local.get(field)?.validator;
+    // Absent only for a field the target dropped; a throw here fails a store that must open.
+    if (validator === undefined) continue;
+    validateJson(value, validator, `${def.name}.${field}`);
   }
 }
 
@@ -271,11 +249,6 @@ async function crdtReadWitnesses(
   );
 }
 
-/**
- * Creates a database reader bound to runtime storage.
- *
- * @internal
- */
 export function createReader<DM extends GenericDataModel>(
   store: RuntimeStorageReader & Partial<{ file: FileSurface }>,
   schema: Schema,
@@ -350,11 +323,6 @@ export function createReader<DM extends GenericDataModel>(
   return reader;
 }
 
-/**
- * Creates a staged database writer and exposes the resulting write batch.
- *
- * @internal
- */
 export function createWriter<DM extends GenericDataModel>(
   store: RuntimeStorageWriter & Partial<{ file: FileSurface }>,
   schema: Schema,
@@ -406,7 +374,6 @@ export function createWriter<DM extends GenericDataModel>(
     string,
     { table: string; rowId: string; deleted: boolean; value?: Record<string, unknown> }
   >();
-  // Updated at each staging transition so the ordinary commit path never rescans payload trees.
   let pendingCommitTsCount = 0;
 
   const tableUpserts = (
@@ -552,8 +519,6 @@ export function createWriter<DM extends GenericDataModel>(
           kind: "loro.apply",
           update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
         } as const;
-        // The projection is derived, never carried: the store folds this update into the field's
-        // own causal state so the value staged here is the value the durable field will hold.
         const projection = await store.crdt.value.read(table, id, field, [...crdtOps, op]);
         stage(def, id, dataOf(withValueAtPath(current, field, projection)), current._creationTime, {
           crdtOnly: true,
@@ -906,8 +871,6 @@ export function createWriter<DM extends GenericDataModel>(
     if (!entries || entries.size !== 1) return undefined;
     const entry = [...entries.values()][0];
     if (!entry) return undefined;
-    // The encoded shortcut has no typed pending-column representation. Preserve it for the
-    // common path, but route commit timestamps through the generic transaction allocator.
     if (entry.input.pendingCommitTs === true) return undefined;
     const fresh =
       freshIds.length === 0
@@ -1132,18 +1095,12 @@ function systemReader<DM extends GenericDataModel>(
   };
 }
 
-/**
- * Resolves a hosted Convex id to its local id for `table`, honoring both mapped and deleted
- * mappings, or `undefined` when the row was never disclosed locally.
- *
- * @internal
- */
 export async function hostedToLocal(
   store: RuntimeStorageReader,
   table: string,
   hostedId: string,
 ): Promise<string | undefined> {
-  for (const mapping of (await store.id?.page.read(table)) ?? []) {
+  for (const mapping of await store.id.page.read(table)) {
     const convexId =
       mapping.mapping === "mapped" || mapping.mapping === "deleted" ? mapping.convexId : undefined;
     if (convexId === hostedId) return mapping.localId;

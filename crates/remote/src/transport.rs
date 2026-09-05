@@ -20,7 +20,6 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, protocol::Message, Error as WebSocketError},
     MaybeTlsStream, WebSocketStream,
 };
-use url::Url;
 
 use crate::chunk::TransitionChunkDecoder;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,7 +30,7 @@ pub type ServerMessage = convex_sync_types::ServerMessage<ProtocolValue>;
 
 #[derive(Debug, Clone)]
 pub struct ConnectRequest {
-    pub sync_url: Url,
+    pub sync_url: String,
     pub client_id: ClientId,
     pub session_id: SessionId,
     pub connection_count: u32,
@@ -379,7 +378,9 @@ impl RemoteTransport for WebSocketTransport {
 
     fn connect(&mut self, request: ConnectRequest) -> Self::Connect<'_> {
         async move {
-            let mut ws_request = (&request.sync_url)
+            let mut ws_request = request
+                .sync_url
+                .as_str()
                 .into_client_request()
                 .map_err(|e| RemoteError::Transport(e.to_string()))?;
             ws_request.headers_mut().insert(
@@ -487,7 +488,6 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::{accept_async, tungstenite::protocol::Message};
-    use url::Url;
 
     use super::{
         host_ingress, ConnectRequest, RemoteTransport, ServerMessage, TransportEvent,
@@ -525,7 +525,7 @@ mod tests {
 
     /// A real websocket server whose replies each connection's script writes, closing the
     /// connection once its script runs out.
-    async fn scripted_server(scripts: Vec<Vec<String>>) -> Url {
+    async fn scripted_server(scripts: Vec<Vec<String>>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -549,10 +549,10 @@ mod tests {
                 }
             }
         });
-        Url::parse(&format!("ws://127.0.0.1:{port}")).unwrap()
+        format!("ws://127.0.0.1:{port}")
     }
 
-    fn connect_request(sync_url: Url) -> ConnectRequest {
+    fn connect_request(sync_url: String) -> ConnectRequest {
         ConnectRequest {
             sync_url,
             client_id: ClientId::default(),

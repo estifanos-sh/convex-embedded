@@ -326,7 +326,7 @@ export const restore = mutation({
       if (!bytes) throw new Error("Revision CRDT state is unavailable.");
       const hash = await bytesHash(bytes);
       let field = await fieldRead(ctx, args.table, args.rowId, link.field);
-      const existing = field !== undefined;
+      const existing = field !== null;
       if (!field) {
         const id = await ctx.db.insert("crdtFields", {
           key: JSON.stringify([args.table, args.rowId, link.field]),
@@ -372,8 +372,6 @@ export const restore = mutation({
         await ctx.db.patch("revisions", row._id, { status: "retained" });
         prior = row;
       }
-    // Only a walk that proves the prior lineage misses this revision may record the new edge; an
-    // exhausted walk keeps the revision's own parent, which cannot close a cycle.
     const parentRevId =
       prior && (await revisionLineage(ctx, prior.parentRevId, target.revId)) === "unreached"
         ? prior.revId
@@ -393,9 +391,6 @@ export const remove = mutation({
       .unique();
     if (row && (row.table !== args.table || row.rowId !== args.rowId)) return deleteResult(0, true);
     if (row?.status === "active") throw new Error("The active revision cannot be removed.");
-    // A CRDT link is only reachable through its revision, so the revision goes before the first
-    // byte is released: a later page can never strand a readable revision on freed bytes. The links
-    // outlive it as the removal's own resume handle, and a retry drains them without it.
     let removed = 0;
     if (row) {
       await ctx.db.delete("revisions", row._id);
@@ -448,8 +443,6 @@ async function removeRevisionLink(
     await ctx.db.delete("revisionCrdt", link._id);
     return deleteResult(1, true);
   }
-  // The blob row goes before its first chunk so a paged removal never commits a readable blob whose
-  // bytes it has already released.
   const blob = await ctx.db.get(link.blobId);
   if (blob) await ctx.db.delete("blobs", blob._id);
   const chunks = await ctx.db
@@ -587,11 +580,6 @@ async function value(ctx: QueryCtx, row: any) {
     ),
   };
 }
-/**
- * Walks the retained lineage from `parentRevId`, stopping at `targetRevId`, a repeat, or
- * `MAX_LINEAGE` ancestors. A walk that runs out of budget answers `"unknown"` rather than scanning a
- * chain long enough to exceed the transaction's document limit.
- */
 async function revisionLineage(
   ctx: QueryCtx | MutationCtx,
   parentRevId: string | undefined,

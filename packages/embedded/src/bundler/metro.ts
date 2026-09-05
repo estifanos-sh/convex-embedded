@@ -1,23 +1,3 @@
-/**
- * Metro adapter for embedded Convex application modules.
- *
- * @remarks
- * Metro does not expose virtual modules, so this adapter materializes the
- * generated registry in its project cache and resolves the virtual imports to
- * those files. The returned promise can be exported directly from
- * `metro.config.js`.
- *
- * @example
- * ```ts
- * import { getDefaultConfig } from "expo/metro-config";
- * import { withConvexEmbedded } from "@estifanos-sh/convex-embedded/metro";
- * import schema from "./convex/schema";
- *
- * export default withConvexEmbedded(getDefaultConfig(__dirname), { schema });
- * ```
- *
- * @packageDocumentation
- */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -33,13 +13,9 @@ import {
 } from "./virtual";
 import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "../schema/define";
 
-/** Options for {@link withConvexEmbedded}. @public */
 export interface ConvexEmbeddedMetroOptions extends Omit<EmbeddedBundleInput, "analysis" | "root"> {
-  /** Disable generation and return the original Metro configuration unchanged. */
   disabled?: boolean;
-  /** Project root. Defaults to Metro's `projectRoot`, then `process.cwd()`. */
   root?: string;
-  /** Live schema the registry inlines and the generated contract is written from. */
   schema: ConvexEmbeddedSchema;
 }
 
@@ -70,17 +46,6 @@ interface MetroResolution {
   filePath?: string;
 }
 
-/**
- * Adds embedded Convex module generation and resolution to a Metro config.
- *
- * @remarks
- * Existing resolver customizations are preserved and receive every unrelated
- * request. Encoded source requests are limited to the files discovered in the
- * Convex module graph. Restart Metro after changing the schema or any device
- * function source so its registry and identity are regenerated.
- *
- * @public
- */
 export async function withConvexEmbedded<Config extends object>(
   config: Config,
   options: ConvexEmbeddedMetroOptions,
@@ -187,13 +152,6 @@ export async function withConvexEmbedded<Config extends object>(
   } as Config;
 }
 
-/**
- * Metro resolves the literal filename in a relative import. TypeScript's ESM
- * convention deliberately writes `.js` in source imports that compile to
- * JavaScript, while this adapter serves the original TypeScript graph. Map
- * only those requests whose TypeScript target was already admitted to the
- * embedded graph; unrelated imports stay entirely under Metro's resolver.
- */
 function resolveSourceImport(
   context: MetroResolverContext,
   moduleName: string,

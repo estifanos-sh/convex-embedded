@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { laneSkipCounts, laneTestCounts } from "../tests/testkit/lanes.ts";
 import { verifyDeployment } from "./deployment.ts";
 import { laneShortfall, readLaneTally } from "./lane.ts";
+import { workspaceVp } from "../../../config/build.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const testConfig = ["--config", "vite/tests.ts"];
@@ -28,7 +29,7 @@ const reportDir = mkdtempSync(join(tmpdir(), "embedded-browser-"));
 const failures: string[] = [];
 
 await verifyDeployment();
-build("vp", ["pack"]);
+build(workspaceVp(), ["pack"]);
 build("node", ["scripts/wasm.ts"]);
 
 runLane("browser", laneTestCounts.browser, laneSkipCounts.browser, ["--project", "browser"]);
@@ -51,7 +52,7 @@ function runLane(lane: string, held: number, skips: number, project: string[]): 
   let exited = false;
   try {
     execFileSync(
-      "vp",
+      workspaceVp(),
       [
         "test",
         "run",

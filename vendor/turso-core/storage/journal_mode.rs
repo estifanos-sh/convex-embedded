@@ -71,6 +71,23 @@ pub fn open_mv_store(
     allocator: DynAllocator,
     experimental_mvcc_passive_checkpoint: bool,
 ) -> Result<Arc<MvStore>> {
+    #[cfg(not(feature = "mvcc"))]
+    {
+        let _ = (
+            io,
+            db_path,
+            flags,
+            durable_storage,
+            encryption_ctx,
+            allocator,
+            experimental_mvcc_passive_checkpoint,
+        );
+        return Err(LimboError::InvalidArgument(
+            "MVCC is not supported in this build".to_string(),
+        ));
+    }
+    #[cfg(feature = "mvcc")]
+    {
     // `encryption_ctx` encrypts database pages, but a custom DurableStorage
     // writes the MVCC log itself. If the database is encrypted, the custom
     // storage must also have an encryption context so the log is not plaintext
@@ -106,4 +123,5 @@ pub fn open_mv_store(
         allocator,
         experimental_mvcc_passive_checkpoint,
     )?))
+    }
 }

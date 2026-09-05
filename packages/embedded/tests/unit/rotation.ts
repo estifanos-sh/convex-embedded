@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 
 import { startRemoteLoop } from "../../src/runtime/replicate";
+import { RotationBreaker } from "../../src/runtime/retirement";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
@@ -45,19 +46,29 @@ const emptyPending = {
   uploads: 0,
 } as const;
 
+/** Every real `RemoteSurface` is one `StoreAdapter` object literal, so a fake omits no member. */
+function loopRemote(pull: RemoteSurface["pull"]): RemoteSurface {
+  return {
+    start: async () => undefined,
+    close: async () => undefined,
+    pull,
+    doc: { push: () => Promise.reject(new Error("loop remote does not push")) },
+    identity: () => Promise.reject(new Error("loop remote has no identity")),
+    scope: { write: async () => undefined },
+  };
+}
+
 describe("node remote loop status", () => {
   test("reports idle when a productive native turn drains every pending lane", async () => {
     const events: EmbeddedEvent[] = [];
-    const remote = {
-      pull: async () => ({
-        ...emptyTick(),
-        pending: emptyPending,
-        pullAttempted: 1,
-        pullSnapshots: 1,
-        received: 1,
-        rowsApplied: 3,
-      }),
-    } as unknown as RemoteSurface;
+    const remote = loopRemote(async () => ({
+      ...emptyTick(),
+      pending: emptyPending,
+      pullAttempted: 1,
+      pullSnapshots: 1,
+      received: 1,
+      rowsApplied: 3,
+    }));
 
     const { stop } = startRemoteLoop(remote, idleRunner, noopIdentity, (event) =>
       events.push(event),
@@ -82,13 +93,11 @@ describe("node remote loop client retirement", () => {
     let retired = true;
     let pulls = 0;
     let rotations = 0;
-    const remote = {
-      pull: async () => {
-        pulls += 1;
-        if (retired) throw new Error(RETIRED_MESSAGE);
-        return emptyTick();
-      },
-    } as unknown as RemoteSurface;
+    const remote = loopRemote(async () => {
+      pulls += 1;
+      if (retired) throw new Error(RETIRED_MESSAGE);
+      return emptyTick();
+    });
 
     const { stop } = startRemoteLoop(
       remote,
@@ -120,11 +129,9 @@ describe("node remote loop client retirement", () => {
   test("trips the breaker on the fourth rapid retirement and stops rotating", async () => {
     const events: EmbeddedEvent[] = [];
     let rotations = 0;
-    const remote = {
-      pull: async () => {
-        throw new Error(RETIRED_MESSAGE);
-      },
-    } as unknown as RemoteSurface;
+    const remote = loopRemote(async () => {
+      throw new Error(RETIRED_MESSAGE);
+    });
 
     const { stop } = startRemoteLoop(
       remote,
@@ -155,5 +162,22 @@ describe("node remote loop client retirement", () => {
         event.error.includes("retired"),
     );
     expect(retirementSignals.length).toBe(4);
+  });
+});
+
+describe("rotation breaker window", () => {
+  test("trips on a fourth retirement inside the window and never on spaced ones", () => {
+    const rapid = new RotationBreaker();
+    expect([0, 1, 2, 3].map((now) => rapid.record(now))).toEqual([false, false, false, true]);
+
+    // Spaced beyond the window: the loop rotates for as long as the server keeps retiring it,
+    // which is only true while `record` prunes what has left the window.
+    const spaced = new RotationBreaker();
+    expect([0, 4e5, 8e5, 1.2e6].map((now) => spaced.record(now))).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
   });
 });

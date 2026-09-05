@@ -1,10 +1,5 @@
 /// <reference lib="dom" />
 
-/**
- * Embedded devtools package entrypoint.
- *
- * @packageDocumentation
- */
 import { TanStackDevtoolsCore } from "@tanstack/devtools";
 import type { EmbeddedClient } from "./runtime/client";
 import { createEmbeddedDevtoolsSource } from "./devtools/core/source";
@@ -24,14 +19,6 @@ export type {
   MountedEmbeddedDevtools,
 } from "./devtools/types";
 
-/**
- * Mounts the embedded devtools panel for an embedded client.
- *
- * @param client - Embedded client to inspect.
- * @param options - Mount position, default-open state, and optional source override.
- * @returns A handle that unmounts the devtools.
- * @public
- */
 export function mountEmbeddedDevtools(
   client: EmbeddedClient,
   options: MountEmbeddedDevtoolsOptions = {},

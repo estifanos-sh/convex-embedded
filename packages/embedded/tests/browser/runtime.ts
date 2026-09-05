@@ -40,9 +40,11 @@ const spliceDocumentTitle = makeFunctionReference<
   DocumentRow
 >("documents:write");
 const removeDocument = makeFunctionReference<"mutation", { id: string }, null>("documents:del");
-const listDocuments = makeFunctionReference<"query", { limit?: number }, DocumentRow[]>(
-  "documents:read",
-);
+const listDocuments = makeFunctionReference<
+  "query",
+  { limit?: number; prefix?: string },
+  DocumentRow[]
+>("documents:read");
 const getDocument = makeFunctionReference<"query", { id: string }, DocumentRow[]>("documents:read");
 const generateUploadUrl = makeFunctionReference<"mutation", Record<string, never>, string>(
   "files:generateUploadUrl",
@@ -73,7 +75,10 @@ interface DocumentClient extends RuntimeClient {
     args: { id: string; splices: { delete: number; index: number; insert: string }[] },
   ): Promise<DocumentRow>;
   mutation(name: typeof removeDocument, args: { id: string }): Promise<null>;
-  query(name: typeof listDocuments, args: { limit?: number }): Promise<DocumentRow[]>;
+  query(
+    name: typeof listDocuments,
+    args: { limit?: number; prefix?: string },
+  ): Promise<DocumentRow[]>;
   watchQuery(
     name: typeof getDocument,
     args: { id: string },
@@ -83,7 +88,7 @@ interface DocumentClient extends RuntimeClient {
   };
   watchQuery(
     name: typeof listDocuments,
-    args: { limit?: number },
+    args: { limit?: number; prefix?: string },
   ): {
     localQueryResult(): DocumentRow[] | undefined;
     onUpdate(onUpdate: () => void, onError?: (error: unknown) => void): () => void;
@@ -954,12 +959,12 @@ describe("browser runtime", () => {
     subscribeDiagnostics(convex, (event) => {
       if (event.type === "remote") remoteEvents.push(event);
     });
-    const stop = convex.watchQuery(listDocuments, {}).onUpdate(() => undefined);
+    const stop = convex.watchQuery(listDocuments, { prefix: text }).onUpdate(() => undefined);
 
     try {
-      let remote = await convex.query(listDocuments, {});
+      let remote = await convex.query(listDocuments, { prefix: text });
       await waitForWithin(async () => {
-        remote = await convex.query(listDocuments, {});
+        remote = await convex.query(listDocuments, { prefix: text });
         expect(remote.some((row) => row.slug === text && row.title === "abc")).toBe(true);
       }, 15_000);
       const document = remote.find((row) => row.slug === text);
@@ -1010,12 +1015,17 @@ describe("browser runtime", () => {
     subscribeDiagnostics(second, (event) => {
       if (event.type === "remote") secondRemoteEvents.push(event);
     });
+    // Scoped to this run's slug, which both reads below already filter to. Unscoped,
+    // `documents:read` returns the newest 40 rows of a deployment every browser run adds to, and a
+    // fresh replica's first page costs one hosted round trip per CRDT field per row before it can
+    // report anything — 12.9s against the workspace deployment on 2026-09-03, measured from a node
+    // replica, against the 15s budget each wait below gets.
     const watches = [first, second].map((client) => {
-      const watch = client.watchQuery(listDocuments, { limit: 40 });
+      const watch = client.watchQuery(listDocuments, { prefix: runId });
       return watch.onUpdate(() => undefined);
     });
     const read = async (client: DocumentClient) =>
-      (await client.query(listDocuments, { limit: 40 })).find((row) => row.slug === runId);
+      (await client.query(listDocuments, { prefix: runId })).find((row) => row.slug === runId);
     const waitForTitle = async (client: DocumentClient, title: string) => {
       await waitForWithin(async () => expect((await read(client))?.title).toBe(title), 15_000);
     };
@@ -1082,8 +1092,17 @@ describe("browser runtime", () => {
       clients.delete(second);
       first = await open(storageIds[0]!);
       second = await open(storageIds[1]!);
+      // The reopened clients are different instances, so the subscriptions above stop feeding the
+      // arrays this test's failure dump reads. Without these the delete stage below has no
+      // diagnostic at all.
+      subscribeDiagnostics(first, (event) => {
+        if (event.type === "remote") firstRemoteEvents.push(event);
+      });
+      subscribeDiagnostics(second, (event) => {
+        if (event.type === "remote") secondRemoteEvents.push(event);
+      });
       const reopenedWatches = [first, second].map((client) => {
-        const watch = client.watchQuery(listDocuments, { limit: 40 });
+        const watch = client.watchQuery(listDocuments, { prefix: runId });
         return watch.onUpdate(() => undefined);
       });
       watches.push(...reopenedWatches);
@@ -1140,10 +1159,10 @@ describe("browser runtime", () => {
       if (event.type === "remote") remoteEvents.push(event);
     });
     const watches = [first, second].map((client) =>
-      client.watchQuery(listDocuments, { limit: 40 }).onUpdate(() => undefined),
+      client.watchQuery(listDocuments, { prefix: runId }).onUpdate(() => undefined),
     );
     const read = async (client: DocumentClient) =>
-      (await client.query(listDocuments, { limit: 40 })).find((row) => row.slug === runId);
+      (await client.query(listDocuments, { prefix: runId })).find((row) => row.slug === runId);
 
     try {
       const created = await first.mutation(createDocument, {

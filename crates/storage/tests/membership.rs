@@ -148,9 +148,7 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
 
     let mut target = active.clone();
     target.hash = "1".repeat(64);
-    target.tables[0].local_fields.push(LocalFieldDef {
-        field: "migrated".into(),
-    });
+    target.tables[0].local_fields.push(LocalFieldDef { field: "migrated".into(), validator: None });
     let upgrade_started = std::time::Instant::now();
     let candidate = store.migration_begin(&target).unwrap();
     let mut policy = r#"{"collectComplete":true,"thresholds":[]}"#.to_owned();
@@ -195,6 +193,7 @@ fn crdt_schema() -> StoreSchema {
                 kind: CrdtFieldKind::Text,
                 optional: false,
             }],
+            document: None,
             indexes: vec![IndexDef {
                 name: "by_status".into(),
                 fields: vec!["status".into()],
@@ -452,6 +451,7 @@ fn dropped_crdt_schema() -> StoreSchema {
                 field: None,
             }],
             crdt_fields: vec![],
+            document: None,
             indexes: vec![IndexDef {
                 name: "by_status".into(),
                 fields: vec!["status".into()],
@@ -2077,4 +2077,37 @@ fn a_projected_row_the_retained_result_inlines_keeps_its_projection() {
         "a row the retained entry inlines is not reclaimable"
     );
     assert_eq!(rows(&store).len(), 2);
+}
+
+#[test]
+fn clear_removes_durable_subscription_memberships() {
+    let store = EmbeddedStore::open(tmp_path("membership_clear.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+
+    store
+        .remote_page_write(&snapshot(
+            "issues:list:{}",
+            vec![member(SERVER_ID)],
+            vec![projection(SERVER_ID, "kept", 1.0, 1)],
+            "list:1",
+            1,
+        ))
+        .unwrap();
+    assert_eq!(store.remote_member_read("issues:list:{}").unwrap().len(), 1);
+    assert_eq!(rows(&store).len(), 1);
+
+    store.clear().unwrap();
+
+    assert!(rows(&store).is_empty(), "clear removed the document rows");
+    assert!(
+        store
+            .remote_member_read("issues:list:{}")
+            .unwrap()
+            .is_empty(),
+        "clear left durable membership edges behind"
+    );
+    assert!(
+        store.remote_subscription_read().unwrap().is_empty(),
+        "clear left the subscription reachable through its surviving memberships"
+    );
 }

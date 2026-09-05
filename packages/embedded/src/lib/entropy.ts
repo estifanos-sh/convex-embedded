@@ -25,10 +25,6 @@ function rejectFill(message: string, name: string): never {
   throw error;
 }
 
-/**
- * One seeded word stream feeds every source in call order, so a `Math.random`-only run keeps the
- * exact word sequence it always had while `randomUUID`/`getRandomValues` take whole words for bytes.
- */
 export function seedEntropy(seed: string): EntropyStream {
   let state = 2_166_136_261;
   for (let index = 0; index < seed.length; index += 1) {
@@ -71,7 +67,6 @@ export function seedEntropy(seed: string): EntropyStream {
   return { random: () => word() / 4_294_967_296, uuid, fill };
 }
 
-/** Shims the clock and entropy globals for one mutation run, identically local and on replay. */
 export async function withEntropy<T>(
   mutationTime: number,
   seed: string,

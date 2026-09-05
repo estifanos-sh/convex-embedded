@@ -8,7 +8,6 @@ interface CryptoTarget {
   crypto?: Crypto;
 }
 
-/** Install the Web Crypto subset used by the embedded runtime on Hermes. @internal */
 export function installExpoCrypto(target: CryptoTarget, provider: CryptoProvider): void {
   const current = target.crypto as unknown as
     | {

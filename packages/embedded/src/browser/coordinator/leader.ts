@@ -31,7 +31,6 @@ import { clientId, localClientKey } from "./state";
 export interface ClientState {
   activeMutations: number;
   id: string;
-  /** Mutable so a follower re-attach can re-point an existing client at its new channel. */
   post: (response: WorkerResponse) => void;
   remoteConfigured: boolean;
   watches: Map<number, string>;
@@ -44,7 +43,6 @@ interface RunningMutation {
   timing?: RunMutationTiming;
 }
 
-/** Hooks the coordinator wires so recovery can close the remote socket and release the lease. */
 export interface LeaderRecoveryHooks {
   closeRemoteSocket(): void;
   onDeadInstance(error: Error): void;
@@ -59,16 +57,13 @@ export interface FollowerHandle {
 
 export interface LeaderState {
   clients: Map<string, ClientState>;
-  /** Sticky root error after a dead-instance trip; new local ops fast-fail with it. */
   deadError?: Error;
   eventStop?: () => void;
   followers: Map<string, FollowerHandle>;
   identity: import("../protocol").RuntimeIdentity;
   leaderEpoch: string;
-  /** Durable, canonical ownership term allocated by this physical store instance. */
   leaderFence: string;
   mutations: Map<string, RunningMutation>;
-  /** Serializes a last-client remote stop with a concurrently attaching remote client. */
   remoteIdleStop?: Promise<void>;
   recoveryHooks?: LeaderRecoveryHooks;
   runtime: WorkerState;
@@ -147,10 +142,6 @@ export class LeaderRuntime {
     return handleLeaderRequest(this.state, client, request);
   }
 
-  /**
-   * Installs the store-instance recovery controller: a progress-based watchdog over the store's
-   * lanes plus checkpoint pacing. The coordinator supplies the remote-loop and lease hooks it owns.
-   */
   enableRecovery(hooks: LeaderRecoveryHooks): StoreRecovery {
     this.state.recoveryHooks = hooks;
     const host: RecoveryHost = {
@@ -202,6 +193,7 @@ interface SharedWatch {
   error: SerializedError | undefined;
   hasValue: boolean;
   name: string;
+  retiring?: boolean;
   stop: StopOnUpdate;
   subscribers: Map<string, WatchSubscriber>;
   value: unknown;
@@ -479,8 +471,6 @@ export async function closeLeader(leader: LeaderState): Promise<void> {
   for (const stop of leader.runtime.stops.values()) stop();
   leader.runtime.stops.clear();
   try {
-    // A dead abandoned instance is wedged; its store/remote close would hang, so it is skipped and
-    // only the pthread pool and OPFS handles are reclaimed.
     if (!leader.runtime.abandoned) {
       await leader.runtime.store.remote?.close().catch(() => undefined);
       await leader.runtime.store.close();
@@ -632,8 +622,6 @@ async function handleMutation(
     if (running) {
       client.post({ id: request.id, mutationId, op: WorkerEvent.MutationAccepted });
     } else {
-      // A rebuild rejects `running.promise` externally, so the wrapper carries `reject`; the raw
-      // runMutation may later settle the abandoned instance harmlessly (the wrapper is already done).
       let rejectRunning!: (error: unknown) => void;
       const entry: RunningMutation = {
         promise: new Promise<unknown>((resolve, reject) => {
@@ -777,15 +765,11 @@ function stopClientWatch(leader: LeaderState, client: ClientState, watchId: numb
   watch.subscribers.delete(subscriberKey);
   if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) writeRemoteScope(leader);
   if (watch.subscribers.size) return;
+  watch.retiring = hadRemoteSubscriber;
   watch.stop();
   leader.watches.delete(key);
 }
 
-/**
- * Subscribes a shared watch against the current runner, wiring its value and error fan-out. Used on
- * first subscribe and re-used verbatim by the rebuild graft to re-establish the watch on the fresh
- * runner (spec §2 — every leader.watches entry's onUpdate re-established and re-fanned).
- */
 function startSharedWatch(leader: LeaderState, watch: SharedWatch): StopOnUpdate {
   return leader.runtime.runner.onUpdate(
     watch.name,
@@ -809,16 +793,13 @@ function startSharedWatch(leader: LeaderState, watch: SharedWatch): StopOnUpdate
         });
       }
     },
-    { auth: watch.auth as never, remoteScope: () => hasRemoteSubscriber(watch.subscribers) },
+    {
+      auth: watch.auth as never,
+      remoteScope: () => hasRemoteSubscriber(watch.subscribers) || watch.retiring === true,
+    },
   );
 }
 
-/**
- * Fan a single watch value out to every subscriber, computing the array-rows patch once per
- * distinct delivered state instead of once per subscriber. Subscribers sitting in the same
- * delivered state share one patch (the result depends only on `deliveredValue`, `value`, and
- * `info.changedDocIds`); subscribers in a different state still get their own correct patch.
- */
 function fanoutWatchValue(
   subscribers: ReadonlyMap<string, WatchSubscriber>,
   value: unknown,
@@ -1039,8 +1020,6 @@ function stopRemoteIfIdle(leader: LeaderState): void {
   }
   const stopping = import("../runtime")
     .then(({ stopWorkerRemote }) => {
-      // A client may attach while the runtime chunk is loading. Re-check at the destructive edge;
-      // otherwise that late attachment inherits a runtime whose remote actor was just stopped.
       if (hasRemoteClient(leader)) return;
       return stopWorkerRemote(leader.runtime);
     })

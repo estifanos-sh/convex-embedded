@@ -17,6 +17,7 @@ import {
   useEditorChange,
 } from "@blocknote/react";
 import type { FunctionReference } from "convex/server";
+import type { VersionVector } from "loro-crdt";
 import { updateLoroToPmState, type LoroDocType } from "loro-prosemirror";
 import {
   ArrowLeft,
@@ -59,11 +60,13 @@ import {
   debounceEditorCommits,
   loroBodyExtension,
   openBodyDocument,
+  replayEditStash,
   type BodyHandle,
   type CommitWindow,
 } from "./lib/body";
 import { client } from "./lib/client";
 import { readQuery, type QueryState } from "./lib/query";
+import { writeEditStash } from "./lib/stash";
 
 const createDocumentMutation = api.documents.write;
 const getDocument = api.documents.read;
@@ -1193,6 +1196,8 @@ function useBodyDocument(
   const handleRef = useRef<BodyHandle | null>(null);
   const commitsRef = useRef<CommitWindow | null>(null);
   const previousDocRef = useRef<LoroDocType | null>(null);
+  const liveDocRef = useRef<LoroDocType | null>(null);
+  const durableVersionRef = useRef<VersionVector | null>(null);
   const generationRef = useRef(0);
 
   useEffect(() => {
@@ -1221,11 +1226,21 @@ function useBodyDocument(
           commitsRef.current?.release();
           commitsRef.current = debounceEditorCommits(doc);
           epoch += 1;
+          liveDocRef.current = doc;
+          // Everything this session goes on to author is what a closing tab has to stash, so the
+          // mark is taken before it authors anything — from the document durable state just gave
+          // it, or from the replacement a rewind just installed.
+          durableVersionRef.current = doc.oplogVersion();
           // Only a reopen carries edits forward. A rewind replaces the document precisely because
           // the operations it held were refused, and replaying them would undo that decision.
           const previous = previousDocRef.current;
           if (epoch === 0 && previous !== null && previous !== doc) {
             void carryPendingEdits(previous, doc, documentId).catch((error: unknown) =>
+              onError(errorMessage(error)),
+            );
+          }
+          if (epoch === 0) {
+            void replayEditStash(doc, documentId).catch((error: unknown) =>
               onError(errorMessage(error)),
             );
           }
@@ -1257,10 +1272,35 @@ function useBodyDocument(
       stopStatus();
       commitsRef.current?.release();
       commitsRef.current = null;
+      liveDocRef.current = null;
+      durableVersionRef.current = null;
       handleRef.current = null;
       void opened?.close().catch(() => undefined);
     };
   }, [documentId, onError, reopenNonce]);
+
+  // The last synchronous moment this document has. A flush here would only start the chain that
+  // makes an edit durable — a commit, the handle's write, a postMessage, a store transaction — and
+  // the tab is destroyed before the first of those returns, so what is still being held is written
+  // somewhere a synchronous turn can reach instead, to be offered again on the next load.
+  useEffect(() => {
+    if (documentId === null) return;
+    const stash = (): void => {
+      const doc = liveDocRef.current;
+      const durable = durableVersionRef.current;
+      if (doc === null || durable === null) return;
+      writeEditStash(documentId, doc, durable);
+    };
+    const onVisibility = (): void => {
+      if (document.visibilityState === "hidden") stash();
+    };
+    window.addEventListener("pagehide", stash);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", stash);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [documentId]);
 
   const flushCommits = useCallback(() => commitsRef.current?.flush(), []);
   const flush = useCallback(async () => {

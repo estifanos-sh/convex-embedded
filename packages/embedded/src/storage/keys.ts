@@ -1,17 +1,5 @@
 import { isPendingCommitTsColumn, type ColValue, type ColValues } from "./types";
 
-/**
- * The order key encoding for index columns, and the frame the commit path ships it in.
- *
- * @remarks
- * `decode_encoded_col_keys` in `crates/node/src/lib.rs` is the reader for this frame: a
- * little-endian `u32` column count, then each key as a little-endian `u32` length followed by its
- * bytes. The store compares those bytes directly, so the encoding has to place the collation in
- * the bytes themselves — a leading type tag orders the types against each other, and the numeric
- * tags fold sign and float bits into unsigned big-endian so that byte order is value order.
- */
-
-/** The frame for a column list of length zero, which the data-only commit path ships unchanged. */
 export const EMPTY_ENCODED_COL_KEYS = new Uint8Array([0, 0, 0, 0]);
 
 const KEY_ENCODER = new TextEncoder();

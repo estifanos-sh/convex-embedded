@@ -31,7 +31,6 @@ function count(): EmbeddedValue<Validator<number>, "replicated", true> {
   }) as unknown as EmbeddedValue<Validator<number>, "replicated", true>;
 }
 
-/** A structural Loro document whose materialized value is validated by `projection`. */
 function doc<T extends Validator<any, "required", any>>(
   projection: T,
 ): EmbeddedValue<T, "replicated", true> {
@@ -66,7 +65,6 @@ function local<T extends Validator<any, any, any>>(member: T): EmbeddedValue<T, 
   >;
 }
 
-/** Embedded-aware value constructors and field placement annotations. */
 export const e: Readonly<{
   count: typeof count;
   local: typeof local;

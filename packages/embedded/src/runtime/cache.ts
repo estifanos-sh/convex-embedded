@@ -6,53 +6,21 @@ import { pointerPart, validatorIdReferences } from "../schema/id";
 import { fromJson } from "./codec";
 import { isLocalIdShape, tableFromId } from "./doc";
 
-/**
- * One entry in a retained result's `resultRows`: the RFC-6901 pointer into the skeleton, the row's
- * table, and its HOSTED id (resolved to a local id through the existing id map at reconstruction).
- *
- * @internal
- */
 export interface ResultRow {
   path: string;
   table: string;
   rowId: string;
 }
 
-/**
- * Decodes the stored skeleton bytes (Cut 7 §3): canonical Convex-value JSON produced by the S3 apply,
- * decoded through the same value codec used for row fields so Int64/Bytes leaves survive.
- *
- * @internal
- */
 export function decodeSkeleton(bytes: Uint8Array): unknown {
   return fromJson(JSON.parse(new TextDecoder().decode(bytes)) as JSONValue);
 }
 
-/**
- * A retained entry's `paths` blob: the rows the skeleton splices back by address, and the page
- * membership the entry owns — every row the query read, as `QueryCapture.read()` recorded it,
- * keyed by hosted id and naming the table it shipped under.
- *
- * @internal
- */
 interface ResultPaths {
   rows: ResultRow[];
   members: ReadonlyMap<string, string>;
 }
 
-/**
- * Decodes the stored `resultRows` bytes: `{rows,members}`, or a bare array of `{path,table,rowId}`
- * from an entry written before the store recorded the membership it also owns. Only the addressed
- * rows splice; `members` names nothing in the skeleton — it is the shipped set, so it says which
- * ids the deployment owed this replica a twin for.
- *
- * A bare array claims no membership. That degrades every unresolvable id in it to the silent
- * refusal, which is safe, and it heals on the next pull page for the subscription: the write gate
- * compares the stored blob as well as the skeleton hash (`crates/storage/src/store/mod.rs`), so an
- * entry whose ownership widened without changing its skeleton is still rewritten.
- *
- * @internal
- */
 function decodeResultPaths(bytes: Uint8Array): ResultPaths {
   const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
   const fields = (Array.isArray(parsed) ? undefined : parsed) as
@@ -79,38 +47,15 @@ function decodeResultPaths(bytes: Uint8Array): ResultPaths {
   };
 }
 
-/** The addressed rows alone, for the callers that splice or cover-check but never attribute. @internal */
 export function decodePaths(bytes: Uint8Array): ResultRow[] {
   return decodeResultPaths(bytes).rows;
 }
 
-/**
- * What {@link reconstruct} needs to spend an entry's wire ids as local ones: every replicated table
- * whose id map may hold a twin, and the watched function's `returns` validator when it declares one,
- * which is the only thing that names a `v.id` position that is not a document `_id`. `tables` is
- * also what makes a `v.id` claimable at all: a table with no id map has no twin to spend.
- *
- * @internal
- */
 export interface IdScope {
   tables: readonly string[];
   returns?: unknown;
 }
 
-/**
- * Reconstructs a retained result's authored value against local row state (Cut 7 §4.3). Each
- * `resultRow` resolves its hosted id to a local id, then splices at its pointer: a present row (clean
- * or dirty-edited) contributes its current local projection; a locally dirty-deleted row contributes
- * its durably retained last accepted base. An absent, non-dirty-deleted referenced row is a storage
- * invariant fault — the entry can only reference rows that shipped, and stopping a watch deletes its
- * entry with its edges, so no reference can dangle while the entry exists.
- *
- * Splicing covers only the subtrees the server matched whole. Every id the splice leaves standing is
- * localized afterwards, so the value that leaves here is in the application's currency (AGENTS.md,
- * "Id currency across the replication boundary").
- *
- * @internal
- */
 export async function reconstruct(
   entry: ResultEntry,
   store: RuntimeStorageReader,
@@ -123,7 +68,7 @@ export async function reconstruct(
     const loaded = localByTable.get(table);
     if (loaded !== undefined) return loaded;
     const reverse = new Map<string, string>();
-    for (const mapping of (await store.id?.page.read(table)) ?? []) {
+    for (const mapping of await store.id.page.read(table)) {
       const convexId =
         mapping.mapping === "mapped" || mapping.mapping === "deleted"
           ? mapping.convexId
@@ -147,43 +92,8 @@ export async function reconstruct(
   return await localizeIds(root, scope, members, readTable);
 }
 
-/**
- * A hosted id in the retained skeleton that the deployment never shipped a row for.
- *
- * @remarks
- * `law:desync-disposition` reserves `EMBEDDED_DESYNC` for a replica that cannot resolve what the
- * deployment disclosed to it. An id the page never shipped was never disclosed, so no twin was ever
- * owed and no pull can mint one: reporting a desync for it claims a replication fault that did not
- * happen, and the report would repeat for the life of the entry. The entry is still refused — an
- * untranslated hosted id must not reach the application — so this separates what the read path says
- * about a refusal from whether it refuses.
- *
- * @internal
- */
 export class UnattributableIdError extends Error {}
 
-/**
- * Resolves every hosted id the row splice left in the value, in two dispositions.
- *
- * @remarks
- * Three things mark a position as carrying a document id: the `returns` validator's `v.id`
- * positions, a `docField` capability's own `table` beside its `rowId`, and `matchResult`'s row
- * predicate — an `_id` key, the shape the server itself weighs as a row. A `v.id` naming a table
- * outside {@link IdScope.tables} is dropped instead: only a replicated table has an id map, so such
- * a position can have no twin by construction, and the hosted id is already the application's
- * currency there — `map_id_paths_to_hosted` (`crates/remote/src/driver.rs`) passes the same value
- * through verbatim at the argument seam.
- *
- * Which disposition a missing twin gets is not read off how the position was named. It is read off
- * the page membership the entry owns: `law:id-seam-reads`'s premise, that a pull ships every row
- * its query read, holds for rows the handler *read*, not for a `v.id` echoed from an argument or
- * lifted out of a document field. A hosted id the page shipped and this replica cannot resolve is
- * the storage-invariant fault, and membership names the table `law:desync-message` asks for. A
- * hosted id the page never shipped raises {@link UnattributableIdError} instead: nothing was
- * disclosed under it, so there is no missing twin to name and no disclosure to repair. Both
- * refusals refuse — an id the seam cannot spend is never published, which is the widening
- * `law:id-no-widening` forbids.
- */
 async function localizeIds(
   root: unknown,
   scope: IdScope,
@@ -227,7 +137,6 @@ async function localizeIds(
   return value;
 }
 
-/** Every position in a decoded skeleton whose value the seam reads as a document id. */
 function collectIdPositions(root: unknown): Set<string> {
   const positions = new Set<string>();
   const walk = (value: unknown, pointer: string): void => {
@@ -272,12 +181,6 @@ async function resolveReferencedRow(
   );
 }
 
-/**
- * Splices `value` into `root` at an RFC-6901 JSON Pointer [RFC-6901]. Navigates the skeleton it
- * decoded (never a live structure); the empty pointer replaces the whole value.
- *
- * @internal
- */
 export function splicePointer(root: unknown, pointer: string, value: unknown): unknown {
   if (pointer === "") return value;
   const parts = pointer
@@ -296,17 +199,6 @@ export function splicePointer(root: unknown, pointer: string, value: unknown): u
   return root;
 }
 
-/**
- * Read-authority accumulator for a local watch evaluation (Cut 7 §4.1/§4.5). It records the raw read
- * signals; the watch's disclosure — the rows the retained entry captured — decides authority after
- * the compute (a disclosure derived from an answer can never validate that answer). `foreign` is the
- * unconditional part: a full-table scan, an unindexed range, a count, or a point read that missed with
- * no resolvable id. A point read that missed a known local id records that id in {@link misses}; the
- * read path clears it only when the disclosure names that id as a locally dirty-deleted member (so a
- * dirty-deleted row keeps answering `null` locally instead of being resurrected by a cache-serve).
- *
- * @internal
- */
 export interface ReadAuthority {
   foreign: boolean;
   readonly misses: ReadonlySet<string>;
@@ -315,7 +207,6 @@ export interface ReadAuthority {
   readCount(): void;
 }
 
-/** Builds a fresh {@link ReadAuthority} for one watch evaluation. @internal */
 export function createReadAuthority(): ReadAuthority {
   const misses = new Set<string>();
   const authority: ReadAuthority = {
@@ -336,15 +227,6 @@ export function createReadAuthority(): ReadAuthority {
   return authority;
 }
 
-/**
- * A retained entry's disclosure as local state (Cut 7 §4.2): the members it captured resolved to
- * local ids, the subset that resolve to a locally dirty-deleted row, a count of members with no local
- * twin (a device that cannot reproduce them), and clause C — whether every `_id`-bearing object in
- * the decoded skeleton is covered by a member path (an uncovered one is a server projection this
- * device cannot reconstruct).
- *
- * @internal
- */
 export interface Disclosure {
   members: Set<string>;
   deletedMembers: Set<string>;
@@ -352,33 +234,11 @@ export interface Disclosure {
   covered: boolean;
 }
 
-/**
- * The per-watch memory the retained-result read path keeps across evaluations: `coveredMemo` is the
- * clause-C memo {@link readDisclosure} classifies, and `unresolved` is {@link gateDesyncReport}'s
- * state — the entry whose reconstruction threw, and whether that throw has been reported.
- *
- * @internal
- */
 export interface ReadMemo {
   coveredMemo: string | undefined;
   unresolved?: { key: string; skeletonHash: string; reported: boolean };
 }
 
-/**
- * Does this reconstruction failure get reported? A once-per-`(key, skeletonHash)` gate, nothing more.
- *
- * @remarks
- * This recovers nothing, and is not the machine `law:pull-desync-recovery` names. That law's
- * recovery is `recover_remote_page_desync` in `crates/remote/src/driver.rs`, which clears the
- * subscription's in-memory pull acceptance and re-stages the delivered result — the only route that
- * reaches a page write, and so the only route that can mint a missing twin. The read path holds no
- * pull acceptance and triggers no page write; all it drops is the clause-C memo, which forces the
- * next evaluation to re-derive against the store but changes nothing the store holds. So a first
- * failure here is silent because the gate withholds it, not because anything was repaired, and only
- * a repeat on the same entry page is reported. A reconstruction that succeeds clears the memo.
- *
- * @internal
- */
 export function gateDesyncReport(memo: ReadMemo, entry: ResultEntry): boolean {
   const seen = memo.unresolved;
   if (seen !== undefined && seen.key === entry.key && seen.skeletonHash === entry.skeletonHash) {
@@ -391,7 +251,6 @@ export function gateDesyncReport(memo: ReadMemo, entry: ResultEntry): boolean {
   return false;
 }
 
-/** Reads an entry's {@link Disclosure} against local id state. @internal */
 export async function readDisclosure(
   entry: ResultEntry,
   store: RuntimeStorageReader,
@@ -404,7 +263,7 @@ export async function readDisclosure(
   for (const row of rows) {
     if (!localByTable.has(row.table)) {
       const reverse = new Map<string, { localId: string; deleted: boolean }>();
-      for (const mapping of (await store.id?.page.read(row.table)) ?? []) {
+      for (const mapping of await store.id.page.read(row.table)) {
         const convexId =
           mapping.mapping === "mapped" || mapping.mapping === "deleted"
             ? mapping.convexId
@@ -429,26 +288,8 @@ export async function readDisclosure(
   return { members, deletedMembers, unmapped, covered: coversSkeleton(entry, rows) };
 }
 
-/**
- * CRDT field names per table, omitted from the optimism compare. A clean row's retained base and
- * materialized doc can disagree byte-for-byte on a CRDT field: the server never materializes one, so
- * the base's copy is patched in — and dropped again on a projection re-pull — independently of the
- * doc's (`crates/storage/src/store/mod.rs`). Comparing them would read a clean row as false optimism.
- *
- * @internal
- */
 export type CrdtFieldsByTable = ReadonlyMap<string, ReadonlySet<string>>;
 
-/**
- * Clause B (Cut 7 §4.5): does the watch's local output agree with its disclosure, both as local ids?
- * The two directions share one predicate. Completeness — every disclosed member appears in the output,
- * or is an optimistic row whose pending local edit moved it out of range (a dirty delete or a dirty
- * field edit); an unmapped member can never appear, so any breaks agreement. Soundness — every output
- * id is a disclosed member, a local-only row (no hosted mapping), or a row with a pending local edit; a
- * clean mapped row the server did not disclose means the entry is stale and the watch must defer.
- *
- * @internal
- */
 export async function outputAgrees(
   disclosure: Disclosure,
   outputIds: ReadonlySet<string>,
@@ -471,17 +312,6 @@ export async function outputAgrees(
   return true;
 }
 
-/**
- * Clause C variant for an uncovered projection (Cut 7 §4.5): the entry carries a server projection
- * this device cannot reconstruct, so the local compute may stand in for it only when it holds optimism
- * the entry would erase — a local-only or dirty-edited output row, or a disclosed member the device
- * dirty-deleted (dropped from the projection). A fully-clean projection holds none and yields to the
- * entry, so a server change to an unprojected field still re-discloses (no server-update loss). The
- * pure-projection dirty-delete case (paths=∅ ⇒ no disclosed members) is unreachable here and defers,
- * exactly as it did before this clause: a member-free projection has no dirty-deleted member to find.
- *
- * @internal
- */
 export async function hasLocalOptimism(
   disclosure: Disclosure,
   outputIds: ReadonlySet<string>,
@@ -495,22 +325,13 @@ export async function hasLocalOptimism(
   return false;
 }
 
-/**
- * Does a mapped output/member row carry a pending local edit the server has not re-disclosed? A row
- * with no hosted mapping (a local-only create) or no retained base is optimistic outright. Otherwise
- * the current materialized doc is compared to its last accepted base over app-plain fields only:
- * {@link hashDocument} drops `_id`/`_creationTime` — the base carries the HOSTED id, the doc its local
- * twin (`crates/remote/src/codec.rs`) — and {@link CrdtFieldsByTable} omits the table's CRDT fields,
- * whose base and doc bytes can diverge for a clean row. Without the strip, every clean mapped row reads
- * as optimistic and the watch serves stale local state forever instead of the newer server entry.
- */
 async function isOptimisticRow(
   store: RuntimeStorageReader,
   table: string,
   id: string,
   crdtFields: CrdtFieldsByTable,
 ): Promise<boolean> {
-  const mapping = await store.id?.read(table, id);
+  const mapping = await store.id.read(table, id);
   if (mapping === undefined || mapping.mapping === "local") return true;
   const base = await store.doc.base?.read(table, id);
   if (base === undefined) return true;

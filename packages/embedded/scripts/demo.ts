@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { laneSkipCounts, laneTestCounts } from "../tests/testkit/lanes.ts";
 import { laneShortfall, readLaneTally } from "./lane.ts";
+import { workspaceVp } from "../../../config/build.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const reportDir = mkdtempSync(join(tmpdir(), "embedded-demo-"));
@@ -22,7 +23,7 @@ const reportFile = join(reportDir, "demo.json");
 let failed = false;
 try {
   execFileSync(
-    "vp",
+    workspaceVp(),
     [
       "test",
       "run",

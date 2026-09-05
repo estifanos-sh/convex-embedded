@@ -16,7 +16,7 @@ anyhow = "1"
 base64 = "0.13"
 convex = { version = "=0.10.4", default-features = false }
 convex_sync_types = "=0.10.4"
-napi = { version = "2", features = ["napi6", "async"] }
+napi = { version = "2", features = ["napi6", "async", "serde-json"] }
 napi-derive = "2"
 remote = { path = "../remote" }
 serde_json = "1"

@@ -1,13 +1,3 @@
-/**
- * Convergence helpers for text fields stored through an embedded client.
- *
- * @remarks
- * A positional splice computed from a stale UI baseline misapplies under a concurrent pull. These
- * {@link createTextField} coalesces UI edits into guarded splices, rebases once after a concurrent
- * update, and exposes an explicit lifecycle for pending writes.
- *
- * @packageDocumentation
- */
 export { createTextField } from "./crdt/text";
 export type { TextFieldOptions, TextFieldWriter } from "./crdt/text";
 

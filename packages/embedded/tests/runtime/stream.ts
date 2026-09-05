@@ -16,6 +16,10 @@ const appSchema = defineSchema({
     flag: v.optional(v.union(v.null(), v.string())),
     n: v.number(),
   }).index("by_flag", ["flag"]),
+  ranged: defineTable({
+    label: v.string(),
+    x: v.optional(v.union(v.null(), v.number())),
+  }).index("by_x", ["x"]),
 });
 type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;
 const { query, mutation } = defineFunctions<DataModel>().replicated;
@@ -121,6 +125,33 @@ const items = {
         .count();
       return { all, filtered };
     },
+  }),
+};
+
+const ranged = {
+  seed: mutation({
+    args: {},
+    handler: async (ctx) => {
+      await ctx.db.insert("ranged", { label: "absent" });
+      await ctx.db.insert("ranged", { label: "null", x: null });
+      await ctx.db.insert("ranged", { label: "one", x: 1 });
+    },
+  }),
+  aboveUndefined: query({
+    args: {},
+    handler: (ctx) =>
+      ctx.db
+        .query("ranged")
+        .withIndex("by_x", (q) => q.gt("x", undefined))
+        .collect(),
+  }),
+  countAboveUndefined: query({
+    args: {},
+    handler: (ctx) =>
+      ctx.db
+        .query("ranged")
+        .withIndex("by_x", (q) => q.gt("x", undefined))
+        .count(),
   }),
 };
 
@@ -243,6 +274,20 @@ describe("streaming query engine", () => {
     expect(counts.filtered).toBe(2);
   });
 
+  // A range endpoint of `undefined` is indistinguishable on the wire from "no endpoint"
+  // (`Bound::Range { lower: Option<ColValue> }`), so pushing it down would widen `gt(undefined)`
+  // into the whole index and admit the row whose field is absent.
+  test("an undefined range endpoint excludes the absent row from both collect and count", async () => {
+    const r = await runner("stream_gt_undefined.db");
+    await r.runMutation("ranged:seed", {});
+    const rows = (await r.runQuery("ranged:aboveUndefined", {})) as { label: string }[];
+    const count = await r.runQuery("ranged:countAboveUndefined", {});
+    expect({ count, labels: rows.map((doc) => doc.label) }).toEqual({
+      count: 2,
+      labels: ["null", "one"],
+    });
+  });
+
   test("mutating a doc returned from a staged read does not corrupt the commit", async () => {
     const r = await runner("stream_alias.db");
     const id = (await r.runMutation("items:mutateReadAlias", {})) as string;
@@ -261,7 +306,7 @@ async function runner(name: string): Promise<Runner> {
   const storeSchema = toStoreSchema(appSchema);
   const store = await openNativeStore(nativeModule().Store, tmp(name));
   await store.setup(storeSchema);
-  return createRunner({ items }, store, storeSchema);
+  return createRunner({ items, ranged }, store, storeSchema);
 }
 
 function tmp(name: string): string {

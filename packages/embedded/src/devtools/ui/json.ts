@@ -126,7 +126,6 @@ const jsonEditorTheme = EditorView.theme(
   { dark: true },
 );
 
-/** Renders a read-only tree; {@link jsonEditor} is the editable counterpart. */
 export function jsonViewer(value: unknown): HTMLElement {
   const text = stringify(value);
   const ids = extractIds(value);

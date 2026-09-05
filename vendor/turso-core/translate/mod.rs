@@ -55,6 +55,7 @@ use crate::translate::emitter::Resolver;
 use crate::vdbe::builder::{ProgramBuilder, ProgramBuilderOpts, QueryMode};
 use crate::vdbe::Program;
 use crate::{bail_parse_error, Connection, Result, SymbolTable};
+#[cfg(feature = "alter")]
 use alter::translate_alter_table;
 use analyze::translate_analyze;
 use index::{translate_create_index, translate_drop_index, translate_optimize, translate_reindex};
@@ -182,12 +183,24 @@ pub fn translate_inner(
 
     match stmt {
         ast::Stmt::AlterTable(alter) => {
+            #[cfg(feature = "alter")]
             translate_alter_table(alter, resolver, program, connection, input)?;
+            #[cfg(not(feature = "alter"))]
+            {
+                let _ = alter;
+                crate::bail_parse_error!("ALTER TABLE is not supported in this build");
+            }
         }
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::Analyze { name } => translate_analyze(name, resolver, program)?,
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::Analyze { .. } => crate::bail_parse_error!("Analyze is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::Attach { expr, db_name, key } => {
             attach::translate_attach(&expr, resolver, &db_name, &key, program, connection.clone())?;
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::Attach { .. } => crate::bail_parse_error!("Attach is not supported in this build"),
         ast::Stmt::Begin { typ, name } => translate_tx_begin(typ, name, resolver, program)?,
         ast::Stmt::Commit { name } => {
             translate_tx_commit(name, resolver.schema(), resolver, program)?
@@ -209,6 +222,7 @@ pub fn translate_inner(
             program,
             connection,
         )?,
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::CreateTrigger {
             temporary,
             if_not_exists,
@@ -245,6 +259,9 @@ pub fn translate_inner(
                 when_clause.as_deref(),
             )?
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::CreateTrigger { .. } => crate::bail_parse_error!("CreateTrigger is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::CreateView {
             view_name,
             select,
@@ -259,6 +276,9 @@ pub fn translate_inner(
             if_not_exists,
             program,
         )?,
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::CreateView { .. } => crate::bail_parse_error!("CreateView is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::CreateMaterializedView {
             view_name,
             select,
@@ -272,9 +292,14 @@ pub fn translate_inner(
             connection.clone(),
             program,
         )?,
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::CreateMaterializedView { .. } => crate::bail_parse_error!("CreateMaterializedView is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::CreateVirtualTable(vtab) => {
             translate_create_virtual_table(vtab, resolver, program, connection)?
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::CreateVirtualTable (_) => crate::bail_parse_error!("CreateVirtualTable is not supported in this build"),
         ast::Stmt::Delete {
             tbl_name,
             where_clause,
@@ -304,25 +329,37 @@ pub fn translate_inner(
                 connection,
             )?
         }
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::Detach { name } => {
             attach::translate_detach(&name, resolver, program, connection.clone())?
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::Detach { .. } => crate::bail_parse_error!("Detach is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::DropIndex {
             if_exists,
             idx_name,
         } => translate_drop_index(&idx_name, resolver, if_exists, program)?,
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::DropIndex { .. } => crate::bail_parse_error!("DropIndex is not supported in this build"),
         ast::Stmt::DropTable {
             if_exists,
             tbl_name,
         } => translate_drop_table(tbl_name, resolver, if_exists, program, connection)?,
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::DropTrigger {
             if_exists,
             trigger_name,
         } => trigger::translate_drop_trigger(resolver, &trigger_name, if_exists, program)?,
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::DropTrigger { .. } => crate::bail_parse_error!("DropTrigger is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::DropView {
             if_exists,
             view_name,
         } => view::translate_drop_view(resolver, &view_name, if_exists, program)?,
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::DropView { .. } => crate::bail_parse_error!("DropView is not supported in this build"),
         ast::Stmt::CreateType {
             if_not_exists,
             type_name,
@@ -333,6 +370,7 @@ pub fn translate_inner(
             }
             schema::translate_create_type(&type_name, &body, if_not_exists, resolver, program)?
         }
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::CreateDomain {
             if_not_exists,
             domain_name,
@@ -355,6 +393,9 @@ pub fn translate_inner(
                 program,
             )?
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::CreateDomain { .. } => crate::bail_parse_error!("CreateDomain is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::DropType {
             if_exists,
             type_name,
@@ -364,6 +405,9 @@ pub fn translate_inner(
             }
             schema::translate_drop_type(&type_name, if_exists, false, resolver, program)?
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::DropType { .. } => crate::bail_parse_error!("DropType is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::DropDomain {
             if_exists,
             domain_name,
@@ -373,19 +417,33 @@ pub fn translate_inner(
             }
             schema::translate_drop_type(&domain_name, if_exists, true, resolver, program)?
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::DropDomain { .. } => crate::bail_parse_error!("DropDomain is not supported in this build"),
         ast::Stmt::Pragma { .. } => {
             bail_parse_error!("PRAGMA statement cannot be evaluated in a nested context")
         }
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::Reindex { name } => translate_reindex(name, resolver, program, connection)?,
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::Reindex { .. } => crate::bail_parse_error!("Reindex is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::Optimize { idx_name } => {
             translate_optimize(idx_name, resolver, program, connection)?
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::Optimize { .. } => crate::bail_parse_error!("Optimize is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::Release { name } => translate_release(program, name)?,
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::Release { .. } => crate::bail_parse_error!("Release is not supported in this build"),
         ast::Stmt::Rollback {
             tx_name,
             savepoint_name,
         } => translate_rollback(program, tx_name, savepoint_name)?,
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::Savepoint { name } => translate_savepoint(program, name)?,
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::Savepoint { .. } => crate::bail_parse_error!("Savepoint is not supported in this build"),
         ast::Stmt::Select(select) => {
             translate_select(
                 select,
@@ -403,9 +461,12 @@ pub fn translate_inner(
             }
             translate_update(update, resolver, program, connection)?
         }
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::Vacuum { name, into } => {
             vacuum::translate_vacuum(program, name.as_ref(), into.as_deref(), connection.clone())?
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::Vacuum { .. } => crate::bail_parse_error!("Vacuum is not supported in this build"),
         ast::Stmt::Insert {
             with,
             or_conflict,
@@ -424,6 +485,7 @@ pub fn translate_inner(
             program,
             connection,
         )?,
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::CreateSequence {
             if_not_exists,
             seq_name,
@@ -445,12 +507,17 @@ pub fn translate_inner(
                 program,
             )?;
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::CreateSequence { .. } => crate::bail_parse_error!("CreateSequence is not supported in this build"),
+        #[cfg(feature = "ddl-extras")]
         ast::Stmt::DropSequence {
             if_exists,
             seq_name,
         } => {
             sequence::translate_drop_sequence(&seq_name, if_exists, resolver, program)?;
         }
+        #[cfg(not(feature = "ddl-extras"))]
+        ast::Stmt::DropSequence { .. } => crate::bail_parse_error!("DropSequence is not supported in this build"),
     };
 
     // Indicate write operations so that in the epilogue we can emit the correct type of transaction

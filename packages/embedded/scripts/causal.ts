@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { benchValue } from "./benchargs.ts";
+import { workspaceVp } from "../../../config/build.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -25,7 +26,7 @@ for (const [flag, name] of flags) {
 }
 
 const result = spawnSync(
-  "vp",
+  workspaceVp(),
   [
     "test",
     "run",

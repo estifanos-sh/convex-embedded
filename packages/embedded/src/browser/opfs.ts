@@ -33,17 +33,11 @@ declare const self: unknown;
 
 const ACCESS_HANDLE_RETRY_BASE_MS = 10;
 const ACCESS_HANDLE_RETRY_MAX_MS = 250;
-/** Shared reclaim budget for the database, WAL, and SHM inside the 15s worker init deadline. */
 export const OPFS_ACCESS_HANDLE_RETRY_BUDGET_MS = 5_000;
 
 type OpfsDebug = (phase: string, detail?: unknown) => void;
 type OpfsRoot = () => Promise<DirectoryHandle>;
 
-/**
- * OPFS file registry used by the Rust Turso IO bridge.
- *
- * @internal
- */
 export class OpfsDirectory {
   private nextHandle = 0;
   private readonly byHandle = new Map<number, SyncAccessHandle>();
@@ -141,13 +135,6 @@ export class OpfsDirectory {
   }
 }
 
-/**
- * Asks the browser to mark this origin's storage persistent so OPFS is exempt from discretionary
- * idle-origin eviction. The result is advisory, so this is fire-and-forget and never blocks or
- * fails store open.
- *
- * @internal
- */
 export function requestStoragePersistence(debug?: OpfsDebug): void {
   if (typeof navigator === "undefined" || typeof navigator.storage?.persist !== "function") return;
   void navigator.storage
@@ -192,9 +179,6 @@ async function createSyncAccessHandleWithRetry(
       return sync;
     } catch (error) {
       if (!isRetryableAccessHandleError(error)) throw error;
-      // A dead predecessor's exclusive handle can outlive its page lock until the browser reclaims
-      // it. Engines may report this race as NoModificationAllowedError or the generic UnknownError.
-      // The storage-owner lock already serializes live owners, so back off for a bounded interval.
       const waitedMs = now() - startedAt;
       if (now() >= deadline) {
         throw Object.assign(
@@ -254,11 +238,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * Registers the database, WAL, and SHM files Turso opens for a database path.
- *
- * @internal
- */
 export async function registerTursoFiles(opfs: OpfsDirectory, path: string): Promise<void> {
   try {
     await opfs.registerFile(path);
@@ -270,16 +249,7 @@ export async function registerTursoFiles(opfs: OpfsDirectory, path: string): Pro
   }
 }
 
-/**
- * Clears the database, WAL, and SHM files for a storage path back to empty so a fresh
- * current-format store can be created in their place. The OPFS sync-access handles are owned by
- * this JS registry (the Rust IO bridge can only look them up, never re-register), so a store whose
- * physical bytes an incompatible build left unreadable is reset here rather than in Rust. Truncating
- * the WAL alongside the database matters: a leftover WAL from the old format would re-corrupt the
- * fresh database on replay.
- *
- * @internal
- */
+/** @internal */
 export async function resetTursoFiles(opfs: OpfsDirectory, path: string): Promise<void> {
   opfs.closeAll();
   await registerTursoFiles(opfs, path);
@@ -288,11 +258,6 @@ export async function resetTursoFiles(opfs: OpfsDirectory, path: string): Promis
   }
 }
 
-/**
- * Creates the wasm imports consumed by the Rust OPFS `IO` implementation.
- *
- * @internal
- */
 export function opfsImports(
   opfs: OpfsDirectory,
   memory: { buffer: ArrayBufferLike },
@@ -358,13 +323,6 @@ export function opfsImports(
   };
 }
 
-/**
- * Creates failing OPFS wasm imports for instances that must not touch storage, such as the napi
- * async-work child threads. `opfs_is_dedicated_worker` reports false so the Rust bridge rejects
- * any I/O attempted outside the owner worker.
- *
- * @internal
- */
 export function opfsStubImports(): Record<string, unknown> {
   return {
     opfs_is_dedicated_worker: () => false,
@@ -386,7 +344,6 @@ function getBytes(memory: { buffer: ArrayBufferLike }, ptr: number, len: number)
 
 function getString(memory: { buffer: ArrayBufferLike }, ptr: number, len: number): string {
   const shared = getBytes(memory, ptr, len);
-  // TextDecoder may keep temporary state, so path strings copy out of WASM memory first.
   const copy = new Uint8Array(shared.length);
   copy.set(shared);
   return new TextDecoder("utf-8").decode(copy);

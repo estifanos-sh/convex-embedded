@@ -1,27 +1,3 @@
-/**
- * Node client entrypoint for embedded Convex.
- *
- * @remarks
- * Import from `@estifanos-sh/convex-embedded/node` when running Convex functions in a
- * Node process with the Rust/NAPI storage backend.
- *
- * @example
- * ```ts
- * import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
- * import { api } from "../convex/_generated/api";
- * import schema from "../convex/schema";
- *
- * const client = new ConvexEmbeddedClient({
- *   schema,
- *   modules: {},
- *   path: ".convex-embedded/db.sqlite3",
- * });
- * await client.open();
- * await client.query(api.todos.list, {});
- * ```
- *
- * @packageDocumentation
- */
 export { ConvexEmbeddedClient } from "./node/client";
 export {
   EMBEDDED_ERROR_CODES,

@@ -1,56 +1,22 @@
-/**
- * Framework-agnostic convergence loop for a single embedded text field.
- *
- * @remarks
- * {@link createTextField} generalizes the rebase-once editor loop the demos hand-rolled. Every write
- * diffs the live local value against the latest desired value and carries the whole-base fingerprint
- * the engine enforces; a stale-base or out-of-range rejection rebases once against a fresh read; the
- * authoritative return value is adopted as the new baseline so the field self-heals toward
- * convergence without ever dropping a pending edit.
- *
- * @packageDocumentation
- */
 import { isSpliceRangeError, isStaleTextBaseError } from "./intent";
 import { getScheduler } from "../lib/time";
 import { base, diff } from "./diff";
 
-/** Inputs {@link createTextField} needs to persist one text field on the caller's behalf. */
 export interface TextFieldOptions<R> {
-  /**
-   * The live local value of the field, re-read on every write so a diff never uses a stale mirror.
-   * It seeds the initial baseline, but only {@link TextFieldWriter.queue} and
-   * {@link TextFieldWriter.adopt} make a value authoritative; a read that moves on its own is
-   * never written back.
-   */
   read: () => string;
-  /** Persist one splice under its whole-base fingerprint; resolves once the write has applied. */
   write: (splice: { index: number; delete: number; insert: string }, base: string) => Promise<R>;
-  /** Pull the field's authoritative value out of the write's return, adopted as the next baseline. */
   extract: (result: R) => string;
-  /** Trailing debounce before a write, in milliseconds. */
   delayMs?: number;
-  /** Longest a pending edit waits before a write is forced, in milliseconds. */
   maxLatencyMs?: number;
 }
 
-/** Handle for driving one field's convergence loop. */
 export interface TextFieldWriter {
-  /** Record the latest desired value and re-arm the write debounce. */
   queue(desired: string): void;
-  /**
-   * Write any pending edit now instead of waiting for the debounce. A field with no queued edit
-   * writes nothing, so flushing at teardown can never turn an unobserved `read` into a splice.
-   */
   flush(): void;
-  /** Resolve once the field has converged on the desired value; rejects if a write finally failed. */
   settle(): Promise<void>;
-  /** Abandon pending work and detach timers; in-flight writes are ignored once they resolve. */
   close(): void;
-  /** Adopt an externally arrived authoritative value as the new baseline, rebasing any pending edit. */
   adopt(authoritative: string): void;
-  /** Whether the desired value differs from the last adopted baseline. */
   readonly isDirty: boolean;
-  /** Whether a write is in flight or scheduled. */
   readonly isSettling: boolean;
 }
 
@@ -87,8 +53,6 @@ export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWrite
     if (closed) return;
     cancelTrailing?.();
     cancelTrailing = getScheduler().wait(delayMs, flush);
-    // The ceiling is armed once per coalescing window: re-arming it on every keystroke would
-    // let an unbroken typing run defer the write indefinitely.
     cancelMax ??= getScheduler().wait(maxLatencyMs, flush);
   }
 
@@ -133,9 +97,6 @@ export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWrite
   }
 
   function beginWrite(): void {
-    // Only an authored edit may become a splice. `read` moving on its own — a value hydrating
-    // after construction, a replication pull — leaves desired at the baseline, and diffing the
-    // arrived value against it would delete the whole field nobody edited.
     if (desired === baseline) {
       settleClean();
       return;

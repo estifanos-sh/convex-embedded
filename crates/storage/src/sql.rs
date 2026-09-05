@@ -164,6 +164,10 @@ pub(crate) fn write_origins(count: usize) -> String {
 pub(crate) const DELETE_ORIGIN: &str = "\
 DELETE FROM __embedded_origin \
 WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?";
+/// Deliberately unscoped by generation. A candidate carries a copy of every source record, and a
+/// retired generation's records outlive it until its cleanup runs, so a clear that named one
+/// generation would leave the identity's replay source standing in the others.
+pub(crate) const CLEAR_ORIGIN: &str = "DELETE FROM __embedded_origin WHERE identity_key = ?";
 pub(crate) const READ_ORIGIN: &str = "\
 SELECT identity_key, kind, record_key, codec, flags, payload, payload_hash \
 FROM __embedded_origin \
@@ -277,6 +281,7 @@ pub(crate) fn generation_contract_manifest() -> Vec<String> {
         ],
         crdt_fields: Vec::new(),
         local_fields: Vec::new(),
+        document: None,
         indexes: Vec::new(),
     };
     manifest.push(generation_sql(&create_doc_table(&probe), 1).into_owned());
@@ -961,6 +966,8 @@ static UPDATE_REV_META: LazyLock<String> = LazyLock::new(|| {
     query.build(SqliteQueryBuilder).0
 });
 static CLEAR_REVS: LazyLock<String> = LazyLock::new(|| delete_where(REVS, [eq(IDENTITY_KEY)]));
+static CLEAR_REV_LOG: LazyLock<String> =
+    LazyLock::new(|| delete_where(REV_LOG, [eq(IDENTITY_KEY)]));
 
 static CREATE_DIRTY_HEADS_SEQ_INDEX: LazyLock<String> = LazyLock::new(|| {
     Index::create()
@@ -1615,6 +1622,8 @@ static READ_MEMBERSHIP_RANGE: LazyLock<String> = LazyLock::new(|| {
 });
 static DELETE_SUBSCRIPTION_MEMBERSHIP: LazyLock<String> =
     LazyLock::new(|| delete_where(MEMBERSHIPS, [eq(IDENTITY_KEY), eq(SUBSCRIPTION)]));
+static CLEAR_MEMBERSHIPS: LazyLock<String> =
+    LazyLock::new(|| delete_where(MEMBERSHIPS, [eq(IDENTITY_KEY)]));
 static MEMBERSHIP_HAS_ROW: LazyLock<String> = LazyLock::new(|| {
     select_where(
         MEMBERSHIPS,
@@ -1734,6 +1743,8 @@ static READ_RESULT_STALE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 static DELETE_RESULT: LazyLock<String> = LazyLock::new(|| delete_where(RESULTS, [eq(KEY)]));
+// `RESULTS` spells its identity column `identity`, not `identity_key`, and holds the same value.
+static CLEAR_RESULTS: LazyLock<String> = LazyLock::new(|| delete_where(RESULTS, [eq(IDENTITY)]));
 
 static CREATE_PEERS: LazyLock<String> = LazyLock::new(|| {
     strict(
@@ -2511,6 +2522,10 @@ pub(crate) fn clear_revs() -> &'static str {
     &CLEAR_REVS
 }
 
+pub(crate) fn clear_rev_log() -> &'static str {
+    &CLEAR_REV_LOG
+}
+
 pub(crate) fn clear_peers() -> &'static str {
     &CLEAR_PEERS
 }
@@ -2726,6 +2741,10 @@ pub(crate) fn membership_has_row() -> &'static str {
     &MEMBERSHIP_HAS_ROW
 }
 
+pub(crate) fn clear_memberships() -> &'static str {
+    &CLEAR_MEMBERSHIPS
+}
+
 pub(crate) fn read_membership_subscriptions_for_row() -> &'static str {
     &READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW
 }
@@ -2760,6 +2779,10 @@ pub(crate) fn result_stale_read() -> &'static str {
 
 pub(crate) fn delete_result() -> &'static str {
     &DELETE_RESULT
+}
+
+pub(crate) fn clear_results() -> &'static str {
+    &CLEAR_RESULTS
 }
 
 pub(crate) fn read_projection_by_server() -> &'static str {

@@ -1,13 +1,3 @@
-/**
- * Retained replication telemetry for the devtools Replication tab.
- *
- * The runtime emits `type: "remote"` diagnostics continuously and keeps no history; a panel that
- * only rendered the latest event would show the steady state and hide every transition worth
- * debugging. This module retains a bounded window of those events and derives the states that
- * actually diagnose a replication defect.
- *
- * @packageDocumentation
- */
 import type {
   EmbeddedConflict,
   EmbeddedConflictEvent,
@@ -15,10 +5,8 @@ import type {
   EmbeddedRemoteStatus,
 } from "../../runtime/events";
 
-/** Per-tick counters carried by a remote event. @public */
 export type EmbeddedDevtoolsReplicationTick = NonNullable<EmbeddedRemoteEvent["tick"]>;
 
-/** One retained remote replication event. @public */
 export interface EmbeddedDevtoolsReplicationEvent {
   at: number;
   attempt: number;
@@ -28,7 +16,6 @@ export interface EmbeddedDevtoolsReplicationEvent {
   incarnation?: string;
   leaderFence?: string;
   nextRunAt?: number;
-  /** Monotonic devtools-local ordinal; the runtime `sequence` resets per generation. */
   ordinal: number;
   sequence?: number;
   status: EmbeddedRemoteStatus;
@@ -36,7 +23,6 @@ export interface EmbeddedDevtoolsReplicationEvent {
   tick?: EmbeddedDevtoolsReplicationTick;
 }
 
-/** Tick counters summed across the retained window. @public */
 export interface EmbeddedDevtoolsReplicationTotals {
   pullAttempted: number;
   pullChangesApplied: number;
@@ -57,7 +43,6 @@ export interface EmbeddedDevtoolsReplicationTotals {
   ticks: number;
 }
 
-/** A diagnosed replication state, not a raw counter. @public */
 export type EmbeddedDevtoolsReplicationAlertKind =
   | "push-accepted-then-failed"
   | "push-rebasing"
@@ -66,37 +51,27 @@ export type EmbeddedDevtoolsReplicationAlertKind =
   | "pull-blocked"
   | "remote-error";
 
-/** One diagnosed replication state derived from the retained window. @public */
 export interface EmbeddedDevtoolsReplicationAlert {
-  /** When the evidence for this alert was last observed. */
   at: number;
-  /** Supporting count: retained revisions, rebases, pinned mutations, or pinned tick runs. */
   count: number;
-  /** Verbatim error text the event carried, when it carried one. */
   detail?: string;
   kind: EmbeddedDevtoolsReplicationAlertKind;
   severity: "alarm" | "warn";
   title: string;
 }
 
-/** Replication state rendered by the Replication tab. @public */
 export interface EmbeddedDevtoolsReplication {
   alerts: EmbeddedDevtoolsReplicationAlert[];
-  /** Retained revisions reported by `conflict` events, newest first. */
   conflicts: Array<EmbeddedConflict & { at: number }>;
-  /** Retained remote events, newest first. */
   events: EmbeddedDevtoolsReplicationEvent[];
-  /** The most recent event carrying tick counters, if any. */
   latest?: EmbeddedDevtoolsReplicationEvent;
   totals: EmbeddedDevtoolsReplicationTotals;
 }
 
 const RETAINED_EVENTS = 200;
 const RETAINED_CONFLICTS = 100;
-/** A lane is "pinned" once this many consecutive pending reports still carry queued mutations. */
 const PINNED_TICKS = 3;
 
-/** Bounded retention over the remote diagnostics channel. @internal */
 export class ReplicationLog {
   private readonly events: EmbeddedDevtoolsReplicationEvent[] = [];
   private readonly conflicts: Array<EmbeddedConflict & { at: number }> = [];
@@ -147,7 +122,6 @@ export class ReplicationLog {
   }
 }
 
-/** Replication state before any remote event has arrived. @internal */
 export function emptyReplication(): EmbeddedDevtoolsReplication {
   return { alerts: [], conflicts: [], events: [], totals: emptyTotals() };
 }
@@ -174,7 +148,6 @@ function emptyTotals(): EmbeddedDevtoolsReplicationTotals {
   };
 }
 
-/** Sum every tick counter across the retained window. @internal */
 export function replicationTotals(
   events: readonly EmbeddedDevtoolsReplicationEvent[],
 ): EmbeddedDevtoolsReplicationTotals {
@@ -203,24 +176,12 @@ export function replicationTotals(
   return totals;
 }
 
-/**
- * Diagnose the retained window.
- *
- * @remarks
- * `events` is newest-first. Every alert below stands for a defect shape that was read out of raw
- * telemetry dumps by hand before this panel existed; the counters they derive from are individually
- * unalarming, which is exactly why they need naming.
- *
- * @internal
- */
 export function replicationAlerts(
   events: readonly EmbeddedDevtoolsReplicationEvent[],
 ): EmbeddedDevtoolsReplicationAlert[] {
   const alerts: EmbeddedDevtoolsReplicationAlert[] = [];
   const totals = replicationTotals(events);
 
-  // A push the server accepted and a later push that failed is not two independent counters: the
-  // accepted work is already durable upstream while the lane behind it is now stalled.
   let accepted = false;
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
@@ -289,8 +250,6 @@ export function replicationAlerts(
     });
   }
 
-  // A newer healthy tick means the driver recovered; only an unrecovered failure is an alert. A
-  // pull-diagnostic failure already reported itself above under its own cause.
   const failureIndex = events.findIndex(
     (event) => event.status === "error" && (event.tick?.pullDiagnostics ?? 0) === 0,
   );
@@ -312,7 +271,6 @@ export function replicationAlerts(
   return alerts;
 }
 
-/** A durable mutation lane that never drains across consecutive pending reports. */
 function pinnedLane(
   events: readonly EmbeddedDevtoolsReplicationEvent[],
 ): EmbeddedDevtoolsReplicationAlert | undefined {

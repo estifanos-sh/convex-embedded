@@ -3,7 +3,6 @@ import type { RunnerMode } from "../runtime/mode";
 import type { StorageBackend, StoreSchema } from "./types";
 import { setupWorkspaceSchema } from "./workspace";
 
-/** Private candidate controls implemented by every production storage adapter. */
 export interface CandidateSurface {
   prepare(schema: StoreSchema): Promise<StoreSetupCandidate>;
   copy(generation: number): Promise<CandidateStep>;
@@ -19,9 +18,7 @@ export interface CandidateSurface {
 }
 
 export interface CandidateStep {
-  /** True only after the phase completion marker has committed. */
   readonly done: boolean;
-  /** Semantic records committed by this step. */
   readonly records: number;
 }
 
@@ -29,7 +26,6 @@ export interface CandidateSetup<R> {
   run(runner: R): Promise<void>;
 }
 
-/** Complete, named runner construction contract for one candidate phase. */
 export interface CandidateRunnerSpec {
   readonly mode: RunnerMode;
   readonly remote: boolean;
@@ -37,21 +33,13 @@ export interface CandidateRunnerSpec {
 }
 
 export interface CandidateDependencies<R> {
-  /** Private release-test seam invoked only after a phase has durably advanced. */
   checkpoint?: (phase: CandidatePhase) => Promise<void>;
-  /** Construct a runner against the generation currently selected by storage. */
   createRunner(spec: CandidateRunnerSpec): R;
-  /** Wait until local function modules are usable before setup or publication completes. */
   localReady(runner: R): Promise<unknown>;
-  /** Runtime schema used after the exact target contract is published. */
   runnerSchema: StoreSchema;
-  /** Optional app-authored compatibility phase. */
   setup?: CandidateSetup<R>;
-  /** Store-contract schema, including the setup graph identity. */
   targetSchema: StoreSchema;
-  /** Called while bounded copy/materialization work is making progress. */
   progress?: () => void;
-  /** Final runner may use the remote lane; setup never can. */
   remote: boolean;
 }
 
@@ -79,10 +67,6 @@ export interface CandidateOpenResult<R> {
   readonly runner: R;
 }
 
-/**
- * Run the one private production startup protocol shared by direct Node/Expo and browser workers.
- * The caller owns store/runner closure on failure and shutdown.
- */
 export async function openCandidate<R>(
   store: StorageBackend,
   dependencies: CandidateDependencies<R>,

@@ -25,12 +25,24 @@ export interface SchedulerService {
 
 export interface SchedulerPump {
   wake(delayMs?: number): void;
+  stop(): void;
 }
 
 type SchedulerTimer = ReturnType<typeof setTimeout> & { unref?(): void };
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
 const SCHEDULER_RETRY_MS = 1_000;
+
+const scheduleAnchors = new WeakMap<RuntimeStorageWriter, { absolute: number; timer: number }>();
+
+function scheduleTime(store: RuntimeStorageWriter): number {
+  let anchor = scheduleAnchors.get(store);
+  if (anchor === undefined) {
+    anchor = { absolute: store.clock.read(), timer: getTimerTime() };
+    scheduleAnchors.set(store, anchor);
+  }
+  return Math.trunc(anchor.absolute + (getTimerTime() - anchor.timer));
+}
 
 function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
   const normalized = normalizeCopy(args) as Record<string, unknown>;
@@ -62,7 +74,7 @@ export function createSchedulerService(
     if (!calls) {
       throw new Error("Convex embedded scheduler cannot run from this context.");
     }
-    const now = getTimerTime();
+    const now = scheduleTime(store);
     const kind = await calls.kind(ref);
     if (kind === "action" && !remoteActionRuntime) {
       throw new EmbeddedUnsupportedError(
@@ -74,7 +86,7 @@ export function createSchedulerService(
       kind,
       name: functionName(ref),
       args: encode(scheduleArgs(args)),
-      dueTime: absolute ? delayOrTime : now + delayOrTime,
+      dueTime: Math.trunc(absolute ? delayOrTime : now + delayOrTime),
       state: "pending",
       createdTime: now,
       updatedTime: now,
@@ -83,13 +95,13 @@ export function createSchedulerService(
     const apply = async () => {
       await schedule.write(job);
       emitSchedulerUpsert(emit, job);
-      wake(Math.max(0, job.dueTime - getTimerTime()));
+      wake(Math.max(0, job.dueTime - scheduleTime(store)));
     };
     if (pending && pendingRows) {
       pendingRows.push(job);
       pending.push(async () => {
         emitSchedulerUpsert(emit, job);
-        wake(Math.max(0, job.dueTime - getTimerTime()));
+        wake(Math.max(0, job.dueTime - scheduleTime(store)));
       });
     } else if (pending) {
       pending.push(apply);
@@ -109,7 +121,7 @@ export function createSchedulerService(
         throw new Error("Convex embedded runtime storage backend does not support scheduler.");
       }
       const apply = async () => {
-        const job = await schedule.cancel(jobId, getTimerTime());
+        const job = await schedule.cancel(jobId, scheduleTime(store));
         if (job) emitSchedulerUpsert(emit, job);
         wake(0);
       };
@@ -125,13 +137,15 @@ export function createSchedulerPump(
   emit: DiagnosticEventListener,
 ): SchedulerPump {
   const service = fullStore(store);
-  if (!service.schedule) return { wake: () => undefined };
+  if (!service.schedule) return { stop: () => undefined, wake: () => undefined };
   let running = false;
   let dirty = false;
+  let stopped = false;
   let timer: SchedulerTimer | undefined;
   let timerAt = Number.POSITIVE_INFINITY;
 
   const schedule = (delayMs: number): void => {
+    if (stopped) return;
     const delay = clampSchedulerDelay(delayMs);
     const target = getTimerTime() + delay;
     if (timer !== undefined && timerAt <= target) return;
@@ -154,9 +168,10 @@ export function createSchedulerPump(
     try {
       do {
         dirty = false;
-        await runScheduledDue(store, calls, emit);
-      } while (dirty);
-      const nextDelay = await nextSchedulerDelay(service.schedule!);
+        await runScheduledDue(store, calls, emit, () => stopped);
+      } while (dirty && !stopped);
+      if (stopped) return;
+      const nextDelay = await nextSchedulerDelay(store, service.schedule!);
       if (nextDelay !== undefined) schedule(nextDelay);
     } catch {
       schedule(SCHEDULER_RETRY_MS);
@@ -167,6 +182,12 @@ export function createSchedulerPump(
   };
 
   return {
+    stop(): void {
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+      timerAt = Number.POSITIVE_INFINITY;
+    },
     wake(delayMs = 0): void {
       if (running) {
         dirty = true;
@@ -181,11 +202,13 @@ async function runScheduledDue(
   store: RuntimeStorageWriter,
   calls: RuntimeCalls,
   emit: DiagnosticEventListener,
+  stopped: () => boolean,
 ): Promise<void> {
   const service = fullStore(store);
   if (!service.schedule) return;
   for (;;) {
-    const job = await service.schedule.lease.write(getTimerTime());
+    if (stopped()) return;
+    const job = await service.schedule.lease.write(scheduleTime(store));
     if (!job) break;
     emitSchedulerUpsert(emit, job);
     try {
@@ -196,25 +219,21 @@ async function runScheduledDue(
       } else {
         throw new Error("scheduled action runner is unavailable");
       }
-      const completed = await service.schedule.complete(job.jobId, getTimerTime());
+      const completed = await service.schedule.complete(job.jobId, scheduleTime(store));
       if (completed) emitSchedulerUpsert(emit, completed);
     } catch {
-      const failed = await service.schedule.fail(job.jobId, getTimerTime());
+      const failed = await service.schedule.fail(job.jobId, scheduleTime(store));
       if (failed) emitSchedulerUpsert(emit, failed);
     }
   }
 }
 
-/**
- * Terminal jobs stay in the table forever by design, so deriving this from every row cost the
- * store's whole scheduling history on each pump cycle, under the store's global lock. `wake.read`
- * asks for the one timestamp the pump actually needs.
- */
 async function nextSchedulerDelay(
+  store: RuntimeStorageWriter,
   schedule: NonNullable<ServiceStore["schedule"]>,
 ): Promise<number | undefined> {
   const nextAt = await schedule.wake.read();
-  return nextAt === undefined ? undefined : Math.max(0, nextAt - getTimerTime());
+  return nextAt === undefined ? undefined : Math.max(0, nextAt - scheduleTime(store));
 }
 
 function clampSchedulerDelay(delayMs: number): number {

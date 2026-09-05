@@ -3,11 +3,6 @@ import type { JSONValue, Value } from "convex/values";
 import { hasPendingCommitTs, isPendingCommitTs, markPendingTree } from "./pending";
 import { isPendingCommitTsColumn } from "../storage/types";
 
-/**
- * Values already normalized and validated by {@link normalizeCopy}. Downstream stages trust the
- * brand and skip re-normalizing. A mark is only meaningful within the pipeline that produced it
- * (args → validate → handler; result → validate → encode → commit).
- */
 const normalized = new WeakSet<object>();
 const shareableNormalized = new WeakSet<object>();
 
@@ -27,52 +22,24 @@ function assertWellFormed(value: string, path: string): void {
   }
 }
 
-/**
- * Result of freezing a normalized tree for safe sharing.
- *
- * @internal
- */
 export interface FrozenNormalizedTree {
   bytes: number;
   shareable: boolean;
 }
 
-/**
- * Encodes a Convex value to JSON text. Values branded by {@link normalizeCopy} skip the
- * normalization pass.
- *
- * @internal
- */
 export function encode(value: unknown): string {
   const ready = isNormalized(value) ? value : normalizeCopy(value);
   return JSON.stringify(convexToJson(ready as Value));
 }
 
-/**
- * Decodes JSON text into a Convex value.
- *
- * @internal
- */
 export function decode(value: string): unknown {
   return fromJson(JSON.parse(value) as JSONValue);
 }
 
-/**
- * Converts Convex JSON into a runtime value.
- *
- * @internal
- */
 export function fromJson(value: JSONValue): unknown {
   return jsonToConvex(value);
 }
 
-/**
- * Serializes a failed-mutation error so a replay can reconstruct it. A {@link ConvexError} keeps
- * its `data` (encoded as a Convex value); any other error keeps its `name` and `message`. The
- * result is a JSON string stored alongside the mutation ledger entry. Never throws.
- *
- * @internal
- */
 export function encodeError(error: unknown): string {
   if (error instanceof ConvexError) {
     try {
@@ -80,9 +47,7 @@ export function encodeError(error: unknown): string {
         data: convexToJson(normalizeCopy(error.data) as Value),
         kind: "convex",
       });
-    } catch {
-      // The data was not a representable Convex value — fall through to the message form.
-    }
+    } catch {}
   }
   if (error instanceof Error) {
     return JSON.stringify({ kind: "error", message: error.message, name: error.name });
@@ -90,12 +55,6 @@ export function encodeError(error: unknown): string {
   return JSON.stringify({ kind: "error", message: String(error), name: "Error" });
 }
 
-/**
- * Reconstructs an error previously serialized by {@link encodeError}. Plain-string payloads
- * (or anything that is not our JSON shape) decode to a plain `Error` carrying that text.
- *
- * @internal
- */
 export function decodeError(encoded: string): Error {
   let parsed: { data?: JSONValue; kind?: string; message?: string; name?: string };
   try {
@@ -111,13 +70,6 @@ export function decodeError(encoded: string): Error {
   return error;
 }
 
-/**
- * Whether a value was produced (and branded) by {@link normalizeCopy}. Primitives need no
- * normalization so they always count as normalized, except bigints, which stay unbranded so
- * range validation still runs on them.
- *
- * @internal
- */
 export function isNormalized(value: unknown): boolean {
   if (value === null) return true;
   if (isPendingCommitTs(value)) return true;
@@ -125,39 +77,17 @@ export function isNormalized(value: unknown): boolean {
   return normalized.has(value);
 }
 
-/**
- * The single normalization point of the runtime: one validating, normalizing structural
- * deep-copy. In one walk it (a) copies into fresh objects/arrays/buffers so caller-held
- * references cannot alias runtime state, (b) normalizes (strips `undefined` object fields,
- * converts views to detached `ArrayBuffer`s, maps top-level `undefined` to `null`), and
- * (c) enforces the Convex value constraints `convexToJson` would (supported types only, i64
- * range, field-name rules). The result is branded so downstream stages run zero extra passes.
- *
- * @internal
- */
 export function normalizeCopy(value: unknown): unknown {
   if (isShareableNormalized(value)) return value;
   const out = normalizeCopyInner(value, true, "value", 0);
   return markNormalized(out);
 }
 
-/**
- * Brands a value as normalized. Only for values structurally guaranteed to satisfy
- * {@link normalizeCopy}'s invariants (its own results, or deep copies of them).
- *
- * @internal
- */
 function markNormalized<T>(value: T): T {
   if (typeof value === "object" && value !== null) normalized.add(value);
   return value;
 }
 
-/**
- * Marks and freezes a normalized tree so it can be safely shared with user code without a
- * defensive copy. Returns false for mutable byte buffers, which must still be cloned at the edge.
- *
- * @internal
- */
 export function freezeNormalizedTree(value: unknown): boolean {
   if (value === null || typeof value !== "object") return true;
   if (isPendingCommitTs(value)) return true;
@@ -179,62 +109,69 @@ export function freezeNormalizedTree(value: unknown): boolean {
 }
 
 /**
- * Freezes, brands, and estimates a normalized tree in one walk.
- *
- * @internal
+ * Tracks whether the subtree currently being walked is free of binary, which is
+ * the only thing `shareable` has ever meant. It is a module-level accumulator
+ * rather than a returned field because the walk visits every node of every
+ * cached row, and returning a record per node made the allocation — not the
+ * freeze — the dominant cost of caching a page. Each frame saves and restores
+ * it so an object holding binary cannot mark its siblings unshareable.
  */
+let subtreeShareable = true;
+
 export function freezeNormalizedTreeWithEstimate(value: unknown): FrozenNormalizedTree {
-  if (value === undefined || value === null) return { bytes: 16, shareable: true };
+  subtreeShareable = true;
+  const bytes = estimateFrozenBytes(value);
+  return { bytes, shareable: subtreeShareable };
+}
+
+function estimateFrozenBytes(value: unknown): number {
+  if (value === undefined || value === null) return 16;
   switch (typeof value) {
     case "boolean":
-      return { bytes: 8, shareable: true };
+      return 8;
     case "bigint":
-      return { bytes: 16, shareable: true };
+      return 16;
     case "number":
-      return { bytes: 8, shareable: true };
+      return 8;
     case "string":
-      return { bytes: 24 + value.length * 2, shareable: true };
+      return 24 + value.length * 2;
     case "object":
       break;
     default:
-      return { bytes: 16, shareable: true };
+      return 16;
   }
-  if (isPendingCommitTs(value)) return { bytes: 16, shareable: true };
+  if (isPendingCommitTs(value)) return 16;
   if (value instanceof ArrayBuffer) {
     markNormalized(value);
-    return { bytes: 24 + value.byteLength, shareable: false };
+    subtreeShareable = false;
+    return 24 + value.byteLength;
   }
   if (ArrayBuffer.isView(value)) {
     markNormalized(value);
-    return { bytes: 24 + value.byteLength, shareable: false };
+    subtreeShareable = false;
+    return 24 + value.byteLength;
   }
-  return freezeNormalizedObjectWithEstimate(value);
+  return freezeNormalizedObjectWithEstimate(value as object);
 }
 
-function freezeNormalizedObjectWithEstimate(value: object): FrozenNormalizedTree {
+function freezeNormalizedObjectWithEstimate(value: object): number {
   markNormalized(value);
-  let shareable = true;
+  const enclosing = subtreeShareable;
+  subtreeShareable = true;
   let bytes: number;
   if (Array.isArray(value)) {
     bytes = 32 + value.length * 8;
-    for (const entry of value) {
-      const result = freezeNormalizedTreeWithEstimate(entry);
-      bytes += result.bytes;
-      if (!result.shareable) shareable = false;
-    }
+    for (const entry of value) bytes += estimateFrozenBytes(entry);
   } else {
     bytes = 48;
-    for (const [key, entry] of Object.entries(value)) {
-      const result = freezeNormalizedTreeWithEstimate(entry);
-      bytes += 24 + key.length * 2 + result.bytes;
-      if (!result.shareable) shareable = false;
+    for (const key of Object.keys(value)) {
+      bytes += 24 + key.length * 2 + estimateFrozenBytes((value as Record<string, unknown>)[key]);
     }
   }
   Object.freeze(value);
-  if (shareable) {
-    shareableNormalized.add(value);
-  }
-  return { bytes, shareable };
+  if (subtreeShareable) shareableNormalized.add(value);
+  subtreeShareable = enclosing && subtreeShareable;
+  return bytes;
 }
 
 function isShareableNormalized(value: unknown): boolean {
@@ -270,7 +207,6 @@ function normalizeCopyInner(
   if (depth > MAX_NESTING_DEPTH) {
     throw new Error(`${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`);
   }
-  // Byte values cross async storage/runtime boundaries, so detach from caller-owned buffers.
   if (value instanceof ArrayBuffer) return markNormalized(value.slice(0));
   if (ArrayBuffer.isView(value)) {
     return markNormalized(
@@ -310,12 +246,6 @@ function normalizeCopyInner(
   return markPendingTree(markNormalized(out), pending);
 }
 
-/**
- * Walks a value asserting it satisfies the Convex value constraints, allocating nothing.
- * Branded values short-circuit.
- *
- * @internal
- */
 export function assertValueWalk(value: unknown, path: string): void {
   if (isNormalized(value)) return;
   assertValueInner(value, true, path, 0);
@@ -395,15 +325,6 @@ function assertFieldName(key: string, path: string): void {
   }
 }
 
-/**
- * Revives one backend document in place after the page-level `JSON.parse`: every single-key
- * `$…` object is a Convex special form (`$integer`, `$bytes`, `$float` — user field names can
- * never start with `$`), and conversion of those leaves is delegated to `jsonToConvex`.
- * Everything else mutates in place: no copy, no per-document parse. Runs eagerly per page —
- * guards and predicates compare Convex values, so lazy revival would be a correctness hazard.
- *
- * @internal
- */
 export function reviveDoc(doc: Record<string, unknown>): void {
   let pending = false;
   for (const key of Object.keys(doc)) {
@@ -439,12 +360,6 @@ function reviveValue(value: unknown): unknown {
   return markPendingTree(record, pending);
 }
 
-/**
- * Plain structural deep copy of an already-normalized tree (no validation, no stripping).
- * Used when handing staged documents to user code so mutation cannot reach staged state.
- *
- * @internal
- */
 export function cloneTree<T>(value: T): T {
   return markNormalized(cloneTreeInner(value)) as T;
 }
@@ -467,35 +382,17 @@ function cloneTreeInner(value: unknown): unknown {
   return markPendingTree(markNormalized(out), pending);
 }
 
-/**
- * Normalizes, validates, and copies a Convex object value through {@link normalizeCopy}.
- *
- * @internal
- */
 export function normalizeObject(value: Record<string, unknown>): Record<string, unknown> {
   const out = normalizeCopy(value);
   if (!isSimpleObject(out)) throw new Error("expected a Convex object");
   return out;
 }
 
-/**
- * Compares two Convex values for equality.
- *
- * @internal
- */
 export function equals(a: unknown, b: unknown): boolean {
   return compare(a, b) === 0;
 }
 
-/**
- * Orders two Convex values using Convex comparison semantics.
- *
- * @internal
- */
 export function compare(a: unknown, b: unknown): number {
-  // A pending commit timestamp is a logical transaction value, not the physical MAX_INT64 key
-  // used to seek SQLite. Give it a stable virtual position immediately before literal MAX_INT64:
-  // this preserves bigint type ordering while ensuring an equality read cannot alias the literal.
   const aPending = isPendingCommitTs(a) || isPendingCommitTsColumn(a as never);
   const bPending = isPendingCommitTs(b) || isPendingCommitTsColumn(b as never);
   const maxInt64 = (1n << 63n) - 1n;
@@ -511,14 +408,6 @@ export function compare(a: unknown, b: unknown): number {
   return compareValues(a as Value | undefined, b as Value | undefined);
 }
 
-/**
- * Matches Convex's `isSimpleObject`: a plain object with a null prototype, `Object.prototype`, or
- * (for cross-realm values, e.g. another Node `vm` context) a prototype whose constructor is named
- * `"Object"`. Null-safe, and excludes arrays, `ArrayBuffer`s, and typed arrays — those are distinct
- * Convex value kinds with their own handling.
- *
- * @internal
- */
 export function isSimpleObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null) return false;
   const prototype = Object.getPrototypeOf(value) as { constructor?: { name?: string } } | null;

@@ -32,10 +32,15 @@ import type {
   BindingWriteBatch,
   StoreBinding,
 } from "../../src/storage/binding";
+import { encodeColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
 import type { RunMutationOptions, RunMutationTiming } from "../../src/runtime/runner";
 import type { StorageArtifactModule } from "../../src/storage/artifact";
-import { freezeNormalizedTreeWithEstimate, reviveDoc } from "../../src/runtime/codec";
+import {
+  freezeNormalizedTree,
+  freezeNormalizedTreeWithEstimate,
+  reviveDoc,
+} from "../../src/runtime/codec";
 
 type MutationTimingPhase = Exclude<keyof RunMutationTiming, "mutationId">;
 type NativeStoreFactory = StorageArtifactModule["Store"];
@@ -690,6 +695,25 @@ function registerBindingScenarios(): void {
     });
   });
 
+  benchScenario("js.page.parse_revive_freeze_plain1000", async () => {
+    const { harness, samples } = await bindingTextSamples();
+    let sequence = 0;
+    return bindingCase(harness, () => {
+      const docs = parseReviveDocs(samples[sequence++ % samples.length]!);
+      freezeNormalizedTree({ cursor: null, docs });
+      return docs.length;
+    });
+  });
+
+  benchScenario("js.page.walk_only1000", async () => {
+    const { harness, samples } = await bindingTextSamples();
+    let sequence = 0;
+    return bindingCase(harness, () => {
+      const docs = parseReviveDocs(samples[sequence++ % samples.length]!);
+      return walkTouchingEveryNode({ cursor: null, docs });
+    });
+  });
+
   benchScenario("binding.docCountRead", async () => {
     const harness = await createBindingBenchHarness({ seedRows: options.rows });
     return bindingCase(harness, () =>
@@ -808,35 +832,12 @@ function registerBindingScenarios(): void {
     });
   });
 
-  benchScenario("binding.commit.insert.one_doc_write_sync", async () => {
-    const harness = await createBindingBenchHarness({ seedRows: 0 });
-    const batches = bindingInsertBatches(harness.channel);
-    let sequence = 0;
-    return bindingCase(harness, () =>
-      bindingCommitOneDocWrite(harness, batches[sequence++ % batches.length]!, {
-        source: "local",
-      }),
-    );
-  });
-
   benchScenario("binding.commit.insert.inline", async () => {
     const harness = await createBindingBenchHarness({ seedRows: 0 });
-    const batches = bindingInsertBatches(harness.channel);
+    const writes = bindingInsertOneDocWrites(harness.channel);
     let sequence = 0;
     return bindingCase(harness, () =>
-      bindingCommitOneDocWrite(harness, batches[sequence++ % batches.length]!, {
-        source: "local",
-      }),
-    );
-  });
-
-  benchScenario("binding.commit.insert.inline.no_changes", async () => {
-    const harness = await createBindingBenchHarness({ seedRows: 0 });
-    const batches = bindingInsertBatches(harness.channel);
-    let sequence = 0;
-    return bindingCase(harness, () =>
-      bindingCommitOneDocWrite(harness, batches[sequence++ % batches.length]!, {
-        includeChanges: false,
+      bindingCommitOneDocWrite(harness, writes[sequence++ % writes.length]!, {
         source: "local",
       }),
     );
@@ -895,7 +896,7 @@ function registerBindingInlineMutationScenarios(): void {
     const name = `binding.commit.insert.inline.with_id${variant.suffix}`;
     benchScenario(name, async () => {
       const harness = await createBindingBenchHarness({ seedRows: 0 });
-      const batches = bindingInsertBatches(harness.channel);
+      const writes = bindingInsertOneDocWrites(harness.channel);
       const metadata = Array.from({ length: totalIterations }, (_, index) => ({
         args: `{"body":"message ${index}","channel":"${harness.channel}","sequence":${index}}`,
         id: `bench-commit-precomputed:${index}`,
@@ -905,8 +906,7 @@ function registerBindingInlineMutationScenarios(): void {
       return bindingCase(harness, () => {
         const index = sequence++;
         const item = metadata[index % metadata.length]!;
-        return bindingCommitOneDocWrite(harness, batches[index % batches.length]!, {
-          includeChanges: false,
+        return bindingCommitOneDocWrite(harness, writes[index % writes.length]!, {
           mutationArgs:
             variant.args === "precomputed"
               ? item.args
@@ -923,12 +923,11 @@ function registerBindingInlineMutationScenarios(): void {
 
   benchScenario("binding.commit.insert.inline.with_id.lookup", async () => {
     const harness = await createBindingBenchHarness({ seedRows: 0 });
-    const batches = bindingInsertBatches(harness.channel);
+    const writes = bindingInsertOneDocWrites(harness.channel);
     let sequence = 0;
     return bindingCase(harness, () => {
       const index = sequence++;
-      return bindingCommitOneDocWrite(harness, batches[index % batches.length]!, {
-        includeChanges: false,
+      return bindingCommitOneDocWrite(harness, writes[index % writes.length]!, {
         mutationArgs: `{"body":"message ${index}","channel":"${harness.channel}","sequence":${index}}`,
         mutationId: `bench-commit-lookup:${index}`,
         mutationName: "messages:send",
@@ -1109,30 +1108,60 @@ function bindingCommit(
   return harness.binding.commit(batch, commitOptions);
 }
 
+interface BindingOneDocWrite {
+  batch: BindingWriteBatch;
+  encodedCols: Uint8Array;
+}
+
+/** One insert per iteration, each carrying the encoded index keys the one-row shortcut takes. */
+function bindingInsertOneDocWrites(channel: string): BindingOneDocWrite[] {
+  return bindingInsertBatches(channel).map((batch, sequence) => ({
+    batch,
+    encodedCols: encodeColKeys({ idx_channel: channel, idx_sequence: sequence }),
+  }));
+}
+
 function bindingCommitOneDocWrite(
   harness: BindingBenchHarness,
-  batch: BindingWriteBatch,
+  write: BindingOneDocWrite,
   commitOptions: BindingCommitOptions,
 ) {
-  const docWrite = batch.docWrites[0]!;
-  return harness.binding.commitOneDocWrite
-    ? harness.binding.commitOneDocWrite(
-        docWrite.table,
-        docWrite.id,
-        docWrite.data,
-        docWrite.cols,
-        docWrite.creationTime,
-        commitOptions.source,
-        commitOptions.mutationId,
-        commitOptions.mutationName,
-        commitOptions.mutationArgs,
-        commitOptions.mutationResult,
-        commitOptions.includeChanges,
-        batch.freshIds.length === 1,
-        batch.dataOnlyIds?.length === 1,
-        commitOptions.mutationIsFresh,
-      )
-    : bindingCommit(harness, batch, commitOptions);
+  const docWrite = write.batch.docWrites[0]!;
+  return harness.binding.commitOneDocWriteEncoded!(
+    docWrite.table,
+    docWrite.id,
+    docWrite.data,
+    write.encodedCols,
+    docWrite.creationTime,
+    commitOptions.source,
+    commitOptions.mutationId,
+    commitOptions.mutationName,
+    commitOptions.mutationArgs,
+    commitOptions.mutationResult,
+    write.batch.freshIds.length === 1,
+    write.batch.dataOnlyIds?.length === 1,
+    commitOptions.mutationIsFresh,
+  );
+}
+
+/**
+ * The same traversal `freezeNormalizedTree` performs, minus `Object.freeze` and
+ * the shareable bookkeeping. Subtracting this from the freeze scenarios says
+ * how much of their cost is the walk — which folding into `reviveDoc` could
+ * remove — and how much is the freeze itself, which folding cannot.
+ */
+function walkTouchingEveryNode(value: unknown): number {
+  if (value === null || typeof value !== "object") return 1;
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return 1;
+  let seen = 1;
+  if (Array.isArray(value)) {
+    for (const entry of value) seen += walkTouchingEveryNode(entry);
+  } else {
+    for (const key of Object.keys(value)) {
+      seen += walkTouchingEveryNode((value as Record<string, unknown>)[key]);
+    }
+  }
+  return seen;
 }
 
 function parseReviveDocs(text: string): Record<string, unknown>[] {

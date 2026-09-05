@@ -12,15 +12,6 @@ import type { FunctionVisibility } from "../runtime/functions";
 export const EMBEDDED_LOCAL_REFERENCE = "__embeddedLocalReference";
 export const EMBEDDED_LOCAL_GRAPH_HASH = "__embeddedLocalGraphHash";
 
-/**
- * Builds the immutable application-facing view of one generated local module.
- *
- * The runner may still consume an unwrapped module while opening an old direct runtime, but an
- * app import always receives a distinct frozen registration. That prevents a second bundle (or a
- * re-export evaluated later) from changing the setup reference carried by an already-open client.
- *
- * @internal
- */
 export function createLocalFacade<T extends Record<string, unknown>>(
   moduleId: string,
   graphHash: string,
@@ -35,7 +26,6 @@ export function createLocalFacade<T extends Record<string, unknown>>(
   return Object.freeze(facade) as T;
 }
 
-/** Shared local-registration marker used by generated module transforms and runtimes. */
 export function isLocalFunction(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" &&
@@ -44,19 +34,12 @@ export function isLocalFunction(value: unknown): value is Record<string, unknown
   );
 }
 
-/** Read the namespaced dispatch name attached by the generated module transform. */
 export function localReferenceName(value: unknown): string | undefined {
   if (!isLocalFunction(value)) return undefined;
   const name = value[EMBEDDED_LOCAL_REFERENCE];
   return typeof name === "string" ? name : undefined;
 }
 
-/**
- * Name every local registration exported from one device module.
- *
- * The optional graph hash makes setup registrations build-specific. Runtimes that load a direct
- * Node module omit it, but still share the same reference marker implementation.
- */
 export function stampLocal(moduleId: string, exports: Record<string, unknown>): void;
 export function stampLocal(
   moduleId: string,
@@ -76,9 +59,6 @@ export function stampLocal(
     const reference = `${moduleId}:${name}`;
     const existing = localReferenceName(value);
     if (existing !== undefined && Object.isFrozen(value)) {
-      // A generated immutable facade has already carried the only valid identity. The runner's
-      // fallback registration pass is intentionally a no-op in that case. Direct modules can expose
-      // one registration under two aliases; those continue to register under both table keys.
       if (graphHash !== undefined && existing !== reference) {
         throw new Error(`Embedded local export ${reference} conflicts with immutable ${existing}.`);
       }
@@ -100,7 +80,6 @@ export function stampLocal(
   }
 }
 
-/** Build device-only functions for the generated, schema-bound local contract. */
 export function defineLocal<Schema extends EmbeddedSchemaDefinition>(
   schema: Schema,
 ): LocalBuilders<DeviceDataModel<Schema>> {

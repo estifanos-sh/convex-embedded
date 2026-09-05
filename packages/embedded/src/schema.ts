@@ -1,4 +1,3 @@
-/** Public schema-definition surface for Embedded Convex. */
 export {
   defineEmbeddedSchema,
   replicatedTable,

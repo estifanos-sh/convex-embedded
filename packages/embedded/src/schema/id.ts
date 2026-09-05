@@ -1,29 +1,5 @@
-/**
- * The one walk behind all three id translation seams (`law:id-seams`): given a validator and a
- * value it names every position the validator declares to be a document id, so a read can publish
- * the local twin, an admission can substitute it, and a replay can compare it.
- *
- * @remarks
- * The dispatch is closed over the validator kinds `convex/values` can produce, in both spellings: a
- * `Validator` instance spells `kind` and its exported JSON spells `type`, and the two disagree on
- * three names (`float64`/`number`, `int64`/`bigint`, and the JSON side's `ObjectFieldType` wrapper).
- * A kind this module does not classify raises rather than contributing nothing, because a silent
- * empty result is invisible at every seam at once and reads a hosted id straight through to the
- * application — the widening `law:id-no-widening` forbids. Every seam survives the raise as a
- * visible fault: the read falls back to the local compute and the tick reports `EMBEDDED_DESYNC`,
- * the argument seam refuses admission before the handler runs, and the result seam fails the
- * mutation rather than letting an untranslated id cross.
- *
- * `v.any()` is terminal, and that is a limit of validator-driven translation rather than a
- * guarantee: a value under `v.any()` may hold ids no validator describes and no walk can find them.
- *
- * @internal
- */
-
-/** Kinds whose value can hold an id position; the walk descends into each. @internal */
 const CARRIES_IDS = ["array", "id", "object", "record", "union"] as const;
 
-/** Kinds that hold no id position, in both the instance and the exported-JSON spelling. @internal */
 const TERMINAL = [
   "any",
   "bigint",
@@ -38,12 +14,6 @@ const TERMINAL = [
   "string",
 ] as const;
 
-/**
- * The closed enumeration the walk dispatches on. Published so a test can hold that it is total
- * against `convex/values` rather than trusting the switch to have kept up.
- *
- * @internal
- */
 export const validatorIdKinds: {
   readonly carriesIds: readonly string[];
   readonly terminal: readonly string[];
@@ -91,8 +61,6 @@ function collect(
   const kind = shape.kind ?? shape.type;
   if (kind === undefined) {
     if (!isObject(validator)) throw fault("a validator naming no kind", path);
-    // A `PropertyValidators` args record spells its fields as its own keys and wraps them in no
-    // validator of its own.
     if (isObject(value)) {
       for (const [field, child] of Object.entries(validator)) {
         collect(child, value[field], `${path}/${pointerPart(field)}`, references);
@@ -102,8 +70,6 @@ function collect(
   }
   switch (kind) {
     case "id": {
-      // Convex spells `tableName` on every `v.id`, in both forms. Without one there is no table to
-      // look a twin up in, and the reference minted here would name a table that cannot exist.
       const table = shape.tableName;
       if (typeof table !== "string" || table === "") {
         throw fault("a v.id validator naming no table", path);
@@ -125,10 +91,6 @@ function collect(
       return;
     }
     case "record": {
-      // A record's keys are dynamic, so the walk takes them from the value the way `array` takes
-      // its indices. A key that is itself an id has no pointer to translate at — it is the pointer
-      // segment — and every seam reads and splices values at pointers, so the declaration is
-      // refused rather than walked past.
       if (declaresId(shape.key ?? shape.keys, path)) {
         throw fault("a v.record whose keys are v.id, which no seam can translate", path);
       }
@@ -151,7 +113,6 @@ function collect(
   }
 }
 
-/** Whether a record's key declaration reaches a `v.id`; keys admit only strings, ids and unions. */
 function declaresId(validator: unknown, path: string): boolean {
   if (validator === null || validator === undefined) return false;
   const shape = validator as ValidatorShape;

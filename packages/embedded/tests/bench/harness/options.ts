@@ -222,8 +222,8 @@ export function replaceMetalRevisionVolume(options: {
       );
     }
     const imported = spawnSync(
-      "vpx",
-      ["convex", "import", "--component", "embedded", "--replace", "--yes", input],
+      "vp",
+      ["exec", "convex", "import", "--component", "embedded", "--replace", "--yes", input],
       { cwd: metalFixtureDir, encoding: "utf8" },
     );
     if (imported.status !== 0) {

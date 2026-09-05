@@ -1,7 +1,6 @@
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 
-/** Native Expo SharedObject contract. @internal */
 export interface NativeStoreObject {
   call(request: Uint8Array): Promise<Uint8Array>;
   clockRead(): number;
@@ -9,7 +8,6 @@ export interface NativeStoreObject {
   release(): void;
 }
 
-/** Autolinked Expo module contract. @internal */
 export interface NativeModule {
   bridgeContractId(): string;
   storageBindingContractId(): string;
@@ -17,7 +15,6 @@ export interface NativeModule {
   open(path: string, selectorKey: string, defaultIdentityKey: string): Promise<NativeStoreObject>;
 }
 
-/** Create a lazy, ABI-checking native-module loader. @internal */
 export function createNativeModuleLoader(resolve: () => NativeModule | null): () => NativeModule {
   let loaded: NativeModule | undefined;
   return () => {

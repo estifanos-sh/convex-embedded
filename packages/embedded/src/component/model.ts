@@ -7,14 +7,6 @@ export const crdtKindValidator = v.union(
   v.literal("set"),
 );
 
-/**
- * The kind an application reads, where `doc` is what `crdtKindValidator` stores as `loro`.
- *
- * @remarks
- * The stored token is durable data — it is a column of four component tables, a local SQLite
- * value, and a push-wire discriminator — so it cannot be renamed without migrating every
- * deployment and every device. The vendor is translated away at the read instead.
- */
 export const publicCrdtKindValidator = v.union(
   v.literal("text"),
   v.literal("count"),
@@ -22,7 +14,6 @@ export const publicCrdtKindValidator = v.union(
   v.literal("set"),
 );
 
-/** Translates one stored kind into the vocabulary an application reads. */
 export function publicCrdtKind(kind: "text" | "count" | "loro" | "set") {
   return kind === "loro" ? ("doc" as const) : kind;
 }
@@ -104,7 +95,6 @@ export const settlementValidator = v.union(
   v.object({ ...settlementFields, outcome: v.literal("rebase"), error: v.any() }),
 );
 
-/** The authoritative image a settlement carries for one change: the row, keyed by its plain hash. */
 export function authoritativeChange(
   change:
     | { op: "put"; table: string; rowId: string; fields: unknown; contentHash: string }
@@ -171,11 +161,6 @@ export const resultRowValidator = v.object({
   rowId: v.string(),
 });
 
-/**
- * Checkpoint identity on the wire is `(epoch, throughCursor)`: an in-push fold rewrites a field's
- * checkpoint within one epoch, so a reader that drops `epoch` cannot tell a fold from a reroot.
- * Every endpoint that names a checkpoint manifest shares this validator so the shapes cannot drift.
- */
 export const crdtCheckpointManifestValidator = v.object({
   id: v.string(),
   epoch: v.number(),

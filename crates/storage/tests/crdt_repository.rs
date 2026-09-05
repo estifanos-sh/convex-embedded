@@ -63,6 +63,7 @@ fn document_store(path: &std::path::Path, kind: CrdtFieldKind) -> EmbeddedStore 
                     optional: false,
                 }],
                 local_fields: Vec::new(),
+                document: None,
                 indexes: Vec::new(),
             }],
         })
@@ -692,6 +693,7 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
                 optional: false,
             }],
             local_fields: Vec::new(),
+            document: None,
             indexes: Vec::new(),
         }],
     };
@@ -1440,6 +1442,7 @@ fn document_target(hash: char, kind: CrdtFieldKind) -> StoreSchema {
                 optional: false,
             }],
             local_fields: Vec::new(),
+            document: None,
             indexes: Vec::new(),
         }],
     }

@@ -143,6 +143,33 @@ describe("browser demo durability", () => {
     await expectNoLoss(page, id);
   }, 240_000);
 
+  test("keeps a body typed right up to a tab close", async () => {
+    const context = await newContext();
+    const title = titleFor("tabclose");
+    const page = await openDemoPage(context, host);
+    const id = await create(page, title);
+
+    await writeDemoBody(page, "Typed before the close. ");
+    await waitForDurableBody(deployment, id);
+
+    // A reload keeps the tab; this kills it, which is the shape a person's close has and the only
+    // one that leaves no turn of the event loop after the last keystroke. Nothing is waited for
+    // between the two lines on purpose: the question is whether the characters were durable when
+    // the tab died, not whether they became durable while the test was being polite.
+    const marker = "Typed as the tab closed.";
+    await writeDemoBody(page, marker);
+    await page.close();
+
+    // The successor shares the context, so it opens the same origin's store. It cannot have got
+    // these characters from the deployment: a device that did not author a body never materializes
+    // one, so text visible here came from local durable storage and nowhere else.
+    const reopened = await openDemoPage(context, host);
+    await selectDemoDocument(reopened, title);
+
+    expect(await waitForBodyText(reopened, marker)).toContain(marker);
+    await expectNoLoss(reopened, id);
+  }, 300_000);
+
   test("lands every keystroke of a multi-character title", async () => {
     const page = await openPage();
     const id = await create(page, titleFor("title"));

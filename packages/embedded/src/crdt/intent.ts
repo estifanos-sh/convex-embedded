@@ -20,7 +20,6 @@ function isLowSurrogate(unit: number): boolean {
   return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
-/** A UTF-16 offset splits a surrogate pair when it lands between a high and its low unit. */
 function splitsSurrogatePair(text: string, offset: number): boolean {
   return (
     offset > 0 &&
@@ -59,11 +58,6 @@ export function assertFiniteDelta(table: string, field: string, delta: number): 
   }
 }
 
-/**
- * The value a field of each kind materializes while it holds no causal state. Every side derives
- * this from its own schema and none of them ships it over the wire, so it must agree with the
- * Rust `crdt_doc_value` of a fresh `LoroDoc`, which `tests/unit/verifier.ts` pins.
- */
 export function emptyCrdtValue(kind: EmbeddedCrdtKind): unknown {
   switch (kind) {
     case "text":
@@ -77,11 +71,6 @@ export function emptyCrdtValue(kind: EmbeddedCrdtKind): unknown {
   }
 }
 
-/**
- * Fill in the empty value of every required collaborative field the materializer returned nothing
- * for. `values` carries only fields that hold causal state, and a required field that holds none
- * still has a value the application declared it always has.
- */
 export function withEmptyCrdtValues(
   required: ReadonlyMap<string, EmbeddedCrdtKind> | undefined,
   values: Record<string, unknown>,
@@ -165,12 +154,6 @@ export function validateTextSplice(
   return source;
 }
 
-/**
- * The positional intent one validated `text.splice` denotes. The app expresses `index` and `delete`
- * in the UTF-16 units of its own string; the causal engine addresses text by Unicode scalar. Both
- * the authoring runtime and the hosted replay derive the intent through here against the same
- * source text, so the replay authorizes the very intent the client carried.
- */
 export function textSpliceIntent(
   source: string,
   change: { delete: number; index: number; insert: string },
@@ -183,7 +166,6 @@ export function textSpliceIntent(
   };
 }
 
-/** Count Unicode scalars in a boundary-aligned substring, the position unit the causal engine expects. */
 function codePointLength(text: string): number {
   let count = 0;
   for (let i = 0; i < text.length; i += 1) {
@@ -193,7 +175,6 @@ function codePointLength(text: string): number {
   return count;
 }
 
-/** A positional {@link validateTextSplice} was computed against a value that has since changed. */
 export class StaleTextBaseError extends Error {
   constructor(message: string) {
     super(message);
@@ -201,11 +182,6 @@ export class StaleTextBaseError extends Error {
   }
 }
 
-/**
- * Whole-base precondition for a positional splice. `base` is the {@link hashValue} fingerprint of the
- * entire pre-splice value the edit was computed against; an undefined `base` is the raw-primitive
- * escape hatch that opts a caller out of the check.
- */
 export async function assertTextBase(
   table: string,
   field: string,
@@ -220,7 +196,6 @@ export async function assertTextBase(
   }
 }
 
-/** True when `error` is a {@link StaleTextBaseError}, including one rehydrated across the wire. */
 export function isStaleTextBaseError(error: unknown): boolean {
   return (
     error instanceof StaleTextBaseError ||
@@ -230,7 +205,6 @@ export function isStaleTextBaseError(error: unknown): boolean {
   );
 }
 
-/** True when `error` is the out-of-range failure {@link validateTextSplice} raises for a moved value. */
 export function isSpliceRangeError(error: unknown): boolean {
   return (
     error instanceof Error && error.message.includes("change range is outside the current value")

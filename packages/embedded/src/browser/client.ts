@@ -1,13 +1,3 @@
-/**
- * Browser implementation of the embedded Convex client.
- *
- * @remarks
- * This module is re-exported by `@estifanos-sh/convex-embedded/browser`. Prefer that
- * package entrypoint in application code so the generated virtual modules are
- * initialized before the client starts.
- *
- * @packageDocumentation
- */
 import {
   createEmbeddedAuthState,
   EmbeddedClient,
@@ -46,26 +36,9 @@ export type {
 } from "../runtime/client";
 export type { ConvexEmbeddedSchema } from "../schema/define";
 
-/**
- * Configuration for {@link ConvexEmbeddedClient}.
- *
- * @remarks
- * Browser configuration is currently supplied by the Vite/unplugin adapter and
- * the packaged worker runtime. This options object is intentionally reserved
- * so future browser options can be added without changing the constructor
- * shape.
- *
- * @public
- */
 export interface ConvexEmbeddedClientOptions {
-  /** Convex deployment URL. Omit it for a local-only runtime. */
   url?: string;
 
-  /**
-   * Reserved for future browser configuration.
-   *
-   * @internal
-   */
   readonly __convexEmbeddedClientOptionsBrand?: never;
 }
 
@@ -79,53 +52,17 @@ interface CachedBrowserRuntime {
 
 const localRuntimeCache = new Map<string, CachedBrowserRuntime>();
 const LOCAL_RUNTIME_IDLE_CLOSE_MS = 1_000;
-/** OPFS reclaim uses a shared 5s sub-budget, leaving the rest for WASM and store setup. */
 const BROWSER_WORKER_INIT_TIMEOUT_MS = 15_000;
 let browserLocalModules: LocalModuleMap | undefined;
 
-/** Installs the generated local registry used to reject stale setup references before a worker. */
 export function setBrowserLocalModules(modules: LocalModuleMap | undefined): void {
   browserLocalModules = modules;
 }
 
-/**
- * Embedded Convex client for browsers.
- *
- * @remarks
- * Convex functions execute in JavaScript inside a module worker; storage is
- * provided by the Rust/WASM backend using OPFS. The browser build requires
- * Dedicated Worker support, cross-origin isolation for WASM shared memory, and
- * the embedded Vite/unplugin adapter so the worker can import the generated
- * Convex schema and modules.
- *
- * @example
- * ```ts
- * import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
- * import { api } from "../convex/_generated/api";
- *
- * const client = new ConvexEmbeddedClient();
- * await client.open();
- * const todos = await client.query(api.todos.list, {});
- * ```
- *
- * @public
- */
 export class ConvexEmbeddedClient extends EmbeddedClient {
   private readonly setSetup: (setup: { graphHash: string; reference: string } | undefined) => void;
-  /**
-   * Creates a browser embedded client backed by the package-owned worker.
-   *
-   * @param options - Browser client options.
-   * @throws If Dedicated Worker support is unavailable. Worker initialization
-   * may also fail asynchronously if the Vite/unplugin adapter, cross-origin
-   * isolation, WASM artifact, schema, or module graph cannot be loaded.
-   */
   constructor(options: ConvexEmbeddedClientOptions = {}) {
     const authState = createEmbeddedAuthState();
-    // These are pure bundle/environment reads; ownership, worker creation, event handlers, and
-    // persistence requests are all deferred until the validated first `open()`.
-    const baseIdentity = createRuntimeIdentity();
-    const storagePath = browserStoragePath();
     let browserSetup: { graphHash: string; reference: string } | undefined;
     super({
       authState,
@@ -134,8 +71,9 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
         if (browserSetup !== undefined) await validateBrowserSetupReference(browserSetup);
         assertDedicatedWorkerSupport();
         requestStoragePersistence();
+        const storagePath = browserStoragePath();
         const identity: RuntimeIdentity = {
-          ...baseIdentity,
+          ...createRuntimeIdentity(),
           ...(browserSetup === undefined
             ? {}
             : {
@@ -177,8 +115,6 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
 
   protected override configureOpen(setup: LocalSetupAction | undefined): void {
     if (setup === undefined) return;
-    // `EmbeddedClient` has already checked kind, visibility, and branded identity before this
-    // hook runs, so this cannot mutate future browser configuration for a rejected call.
     const graphHash = localGraphHash(setup)!;
     if (graphHash !== createRuntimeIdentity().moduleGraphHash) {
       throw new Error(
@@ -285,7 +221,6 @@ interface BrowserStorageOwnership {
   close(): void;
 }
 
-/** Keeps the origin-wide storage lease in the page lifecycle, never in a worker lifecycle. */
 export function createBrowserStorageOwnership(
   identity: RuntimeIdentity,
   locks: PageLockManager | undefined = (globalThis as { navigator?: { locks?: PageLockManager } })
@@ -423,9 +358,6 @@ function cachedLocalBrowserRuntime(
         throw error;
       },
     );
-    // A client can close before EmbeddedClient.init reaches its first runner read. The cache still
-    // owns this derived readiness promise and must observe its rejection while preserving it for a
-    // later query or initialization waiter.
     void created.ready.catch(() => undefined);
     cached = created;
     localRuntimeCache.set(key, created);
@@ -501,18 +433,14 @@ function assertDedicatedWorkerSupport(): void {
 
 interface BrowserNetworkGlobal {
   addEventListener?: (type: "online" | "offline", callback: () => void) => void;
-  /** Test seam only; reachability is deliberately never inferred with HTTP. */
   fetch?: typeof fetch;
   navigator?: { onLine?: boolean };
   removeEventListener?: (type: "online" | "offline", callback: () => void) => void;
 }
 
-/** Re-reads the offline hint while damped, so a flip with no `online` event still recovers. */
 const OFFLINE_HINT_PROBE_MS = 5_000;
-/** Longest an unconfirmed offline hint may suppress replication before the socket takes over. */
 const OFFLINE_HINT_RELEASE_MS = 60_000;
 
-/** Forwards browser hints as retry nudges; the worker-owned socket remains authoritative. @internal */
 export function installBrowserNetworkLifecycle(
   _remoteUrl: string,
   write: (online: boolean) => void,
@@ -524,12 +452,6 @@ export function installBrowserNetworkLifecycle(
   ) {
     return () => undefined;
   }
-  // `navigator.onLine === false` is a hint, not authority: it reads false on fully connected
-  // machines, and the `online` event that would clear it only fires on a transition the browser
-  // believes it made. Damping must therefore always expire on its own, or one false negative
-  // strands replication for the lifetime of the page. Suppression stays worthwhile for a genuinely
-  // offline device, so it is bounded rather than removed; past the bound the socket and its own
-  // backoff decide.
   let damped = false;
   let probe: ReturnType<typeof setInterval> | undefined;
   let release: ReturnType<typeof setTimeout> | undefined;

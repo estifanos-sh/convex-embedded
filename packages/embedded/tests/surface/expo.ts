@@ -88,7 +88,6 @@ describe("Expo package surface", () => {
       "migrationRetireStep",
       "identityRead",
       "identityWrite",
-      "mutationWrite",
       "mutationCacheRead",
       "mutationCacheWrite",
       "mutationFail",

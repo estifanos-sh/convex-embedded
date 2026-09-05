@@ -2,7 +2,6 @@ import type { EmbeddedClient } from "./client";
 import type { DiagnosticEvent, DiagnosticEventListener, EmbeddedOperationKind } from "./events";
 import type { RunMutationTiming, RunnerDevtoolsRequest } from "./runner";
 
-/** Client activity retained exclusively for the optional devtools package. @internal */
 export interface DevtoolsOperation {
   args: unknown;
   durationMs?: number;
@@ -17,7 +16,6 @@ export interface DevtoolsOperation {
   timing?: RunMutationTiming;
 }
 
-/** Watched-query activity retained exclusively for the optional devtools package. @internal */
 export interface DevtoolsQuery {
   args: unknown;
   error?: string;
@@ -28,7 +26,6 @@ export interface DevtoolsQuery {
   value?: unknown;
 }
 
-/** Upload activity retained exclusively for the optional devtools package. @internal */
 export interface DevtoolsUpload {
   contentType?: string;
   durationMs?: number;
@@ -40,7 +37,6 @@ export interface DevtoolsUpload {
   url: string;
 }
 
-/** Snapshot consumed by the optional devtools package entrypoint. @internal */
 export interface DevtoolsClientSnapshot {
   clientId: string;
   closed: boolean;
@@ -49,7 +45,6 @@ export interface DevtoolsClientSnapshot {
   uploads: DevtoolsUpload[];
 }
 
-/** A function invocation requested by the devtools Functions tab. @internal */
 export interface DevtoolsRunFunctionInput {
   args: Record<string, unknown>;
   kind: "query" | "mutation" | "action";
@@ -63,7 +58,6 @@ interface DevtoolsControls {
   snapshot(): DevtoolsClientSnapshot;
 }
 
-/** Internal bridge between one client and one or more devtools sources. */
 export interface DevtoolsBridge {
   clearActivity(): void;
   emit(event: DiagnosticEvent): void;
@@ -74,10 +68,8 @@ export interface DevtoolsBridge {
   subscribe(listener: DiagnosticEventListener): () => void;
 }
 
-// This remains module-private so an application cannot discover devtools controls from a client.
 const bridges = new WeakMap<EmbeddedClient, DevtoolsBridge>();
 
-/** Bind the private devtools bridge while the client is constructed. @internal */
 export function createDevtoolsBridge(
   client: EmbeddedClient,
   controls: DevtoolsControls,
@@ -87,7 +79,6 @@ export function createDevtoolsBridge(
   return bridge;
 }
 
-/** Read a bridge only from the optional devtools package. @internal */
 export function readDevtoolsBridge(client: EmbeddedClient): DevtoolsBridge {
   const bridge = bridges.get(client);
   if (!bridge) throw new Error("This client does not expose an embedded devtools bridge.");

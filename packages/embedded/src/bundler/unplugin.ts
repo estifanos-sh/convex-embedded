@@ -1,23 +1,3 @@
-/**
- * Unplugin adapter for embedded Convex browser builds.
- *
- * @remarks
- * Use this entrypoint when integrating with bundlers through unplugin directly.
- * Vite/Vite+ users should prefer `@estifanos-sh/convex-embedded/vite`, which also
- * installs the headers required by the browser WASM storage backend.
- *
- * @example
- * ```ts
- * import { convexEmbeddedUnplugin } from "@estifanos-sh/convex-embedded/unplugin";
- * import schema from "./convex/schema";
- *
- * export default {
- *   plugins: [convexEmbeddedUnplugin.rollup({ schema })],
- * };
- * ```
- *
- * @packageDocumentation
- */
 import path from "node:path";
 
 import { createUnplugin, type UnpluginInstance } from "unplugin";
@@ -41,35 +21,15 @@ import {
   VIRTUAL_SOURCE_MODULE_PREFIX,
 } from "./virtual";
 
-/**
- * Options for embedded Convex bundler adapters.
- *
- * @remarks
- * `convexDir` and `schemaPath` are resolved by the bundler adapter relative to
- * the bundler project root.
- *
- * @public
- */
 export interface ConvexEmbeddedPluginOptions extends Omit<
   EmbeddedBundleInput,
   "analysis" | "root"
 > {
-  /**
-   * Disable the plugin. Useful when composing framework configs conditionally.
-   *
-   * @defaultValue `false`
-   */
   disabled?: boolean;
 
-  /** Schema value imported by the bundler config to generate the literal device contract. */
   schema: ConvexEmbeddedSchema;
 }
 
-/**
- * Supported unplugin adapter methods exposed by the embedded Convex plugin.
- *
- * @public
- */
 export type ConvexEmbeddedUnplugin = Pick<
   UnpluginInstance<ConvexEmbeddedPluginOptions>,
   "esbuild" | "rollup" | "rolldown" | "rspack" | "vite" | "webpack"
@@ -81,7 +41,6 @@ const DEFAULT_CONVEX_DIR = "convex";
 const DEFAULT_SCHEMA_PATH = "schema.ts";
 const TS_EXTENSIONS = /\.(?:ts|tsx|mts|cts)$/;
 
-/** Everything the plugin hooks read, resolved once per scan of the Convex and device sources. */
 interface EmbeddedGeneration {
   diagnostics: EmbeddedModuleDiagnostic[];
   files: Set<string>;
@@ -97,11 +56,6 @@ interface EmbeddedProjectRoots {
   local: string[];
 }
 
-/**
- * Vite builds the page and the worker with separate plugin instances created from one options
- * object. Keying the generation by that object gives both instances the same scan and the same
- * generated-contract write.
- */
 const generations = new WeakMap<
   ConvexEmbeddedPluginOptions,
   {
@@ -179,7 +133,6 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
     });
     return state.scan;
   };
-  /** Keeps every hook synchronous once the scan this build already started has landed. */
   const withGeneration = <T>(use: (current: EmbeddedGeneration) => T): T | Promise<T> =>
     state.current === undefined ? generation().then(use) : use(state.current);
 
@@ -187,7 +140,6 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
     name: "convex-embedded",
     enforce: "pre" as const,
 
-    /** Scans while the bundler starts so the first device module never waits on it. */
     buildStart() {
       if (options.disabled) return;
       generation().catch(() => {});
@@ -247,8 +199,6 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
         for (const dir of local) addWatchFile?.(dir);
         for (const file of current.files) addWatchFile?.(file);
         if (id === RESOLVED_VIRTUAL_MODULE_ID) {
-          // One report per scan rather than per plugin instance: the page and the worker load this
-          // module separately and read the same generation.
           if (!state.reported) {
             state.reported = true;
             for (const message of current.diagnostics.map(renderDiagnostic)) {
@@ -325,23 +275,8 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
   };
 });
 
-/**
- * Unplugin instance for embedded Convex module discovery.
- *
- * @remarks
- * Call the adapter method for the bundler you are integrating with, such as
- * `convexEmbeddedUnplugin.rollup({ schema })` or
- * `convexEmbeddedUnplugin.webpack({ schema })`.
- *
- * @public
- */
 export const convexEmbeddedUnplugin = unplugin as ConvexEmbeddedUnplugin;
 
-/**
- * Alias for {@link convexEmbeddedUnplugin}.
- *
- * @public
- */
 export const convexEmbedded = convexEmbeddedUnplugin;
 export default convexEmbeddedUnplugin;
 
@@ -381,7 +316,6 @@ function resolveDirectoryProbe(
   return path.resolve(roots.convex, schemaPath ?? DEFAULT_SCHEMA_PATH);
 }
 
-/** Resolve only paths already discovered as local modules; never probe arbitrary application files. */
 function resolveLocalImport(
   id: string,
   importer: string,

@@ -1,5 +1,6 @@
 import type { UserIdentity } from "convex/server";
 
+import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
 import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "../runtime/events";
 import type { FunctionReference } from "../runtime/functions";
 import type {
@@ -13,7 +14,6 @@ import type {
 import type { RemoteIdentity, RemoteMutationSettlement } from "../storage/types";
 import type { WorkerRunner } from "./proxy";
 
-/** One disposable worker generation behind a stable browser client. @internal */
 export interface BrowserRunnerHandle {
   close(): Promise<void> | void;
   closeNow(): Promise<void> | void;
@@ -32,12 +32,6 @@ interface RetainedWatch {
   stopped: boolean;
 }
 
-/**
- * Stable runner facade whose disposable worker generation can be replaced after page suspension.
- * Watches belong to this facade, not to a worker, so a resumed page reattaches them in place.
- *
- * @internal
- */
 export class BrowserLifecycleRunner implements Runner {
   private active: BrowserRunnerHandle | undefined;
   private closed = false;
@@ -206,7 +200,6 @@ export class BrowserLifecycleRunner implements Runner {
     };
   }
 
-  /** Releases the current worker and its exclusive OPFS handles before the page can freeze. */
   suspend(): void {
     if (this.closed || this.suspended) return;
     this.suspended = true;
@@ -219,15 +212,12 @@ export class BrowserLifecycleRunner implements Runner {
       watch.stop?.();
       watch.stop = undefined;
     }
-    // A temporary store has no shared OPFS handles and must stay alive to preserve its in-memory
-    // data. The facade still suspends so hidden-page calls fail and watches stop publishing.
     if (this.temporaryStorage) return;
     const active = this.active;
     this.active = undefined;
     void active?.closeNow();
   }
 
-  /** Opens a fresh worker generation and reattaches retained watches without reloading the page. */
   async resume(): Promise<void> {
     if (this.closed || !this.suspended) return;
     this.suspended = false;
@@ -343,13 +333,16 @@ export class BrowserLifecycleRunner implements Runner {
     this.ensureOpen();
     const active = this.active;
     if (!active || this.suspended) {
-      throw new Error("ConvexEmbeddedClient browser runtime is suspended.");
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        "ConvexEmbeddedClient browser runtime is suspended.",
+      );
     }
     return await active.runner;
   }
 
   private ensureOpen(): void {
-    if (this.closed) throw new Error("ConvexEmbeddedClient has already been closed.");
+    if (this.closed) throw new EmbeddedClosedError();
   }
 }
 
@@ -377,7 +370,6 @@ interface PageLifecycleGlobal {
   ) => void;
 }
 
-/** Releases storage before the page can be frozen and recreates the worker when it returns. @internal */
 export function installPageLifecycle(
   suspend: () => void,
   resume: () => void,
@@ -389,13 +381,6 @@ export function installPageLifecycle(
   ) {
     return () => undefined;
   }
-  // Only `freeze` and `pagehide` may suspend. A hidden page is still running, so suspending on
-  // `visibilitychange` discards the worker on an ordinary tab switch: the replacement re-hydrates
-  // the store from OPFS while the application's in-memory CRDT documents keep causal history the
-  // new store has never seen, and their next update is rejected as depending on unavailable
-  // history. Concurrent tabs do not need the handoff either — they attach to this runtime as
-  // coordinator followers rather than waiting for the storage lock. Becoming visible still
-  // resumes, so a freeze whose `resume`/`pageshow` never arrives cannot strand the runtime.
   const onVisibilityChange = () => {
     if (global.document?.visibilityState === "visible") resume();
   };

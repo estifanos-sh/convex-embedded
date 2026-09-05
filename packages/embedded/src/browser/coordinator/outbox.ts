@@ -13,7 +13,6 @@ export type WatchStartRequest = Extract<WorkerRequest, { op: typeof WorkerComman
 interface StoredEntry {
   accepted: boolean;
   ackTimer?: Timer;
-  confirmed: boolean;
   request: WorkerRequest;
   sent: boolean;
   settled: Deferred<void>;
@@ -50,7 +49,6 @@ export class RequestOutbox {
   confirm(requestId: number): void {
     const entry = this.entries.get(requestId);
     if (!entry) return;
-    entry.confirmed = true;
     this.clearAckTimer(entry);
   }
 
@@ -115,9 +113,6 @@ export class RequestOutbox {
   rejectAll(error: unknown): void {
     this.clearAllAckTimers();
     for (const entry of this.entries.values()) {
-      // An accepted-but-unsettled mutation may have committed durably during a runtime ownership
-      // change; surface it as indeterminate (matching proxy.dispose) rather than a clean failure,
-      // so the client does not treat a possibly-committed mutation as rejected.
       const settleError =
         entry.accepted && entry.request.op === WorkerCommand.Mutation
           ? indeterminateMutationError()
@@ -145,7 +140,6 @@ export class RequestOutbox {
     if (existing) return existing;
     const entry: StoredEntry = {
       accepted: false,
-      confirmed: false,
       request,
       sent: false,
       settled: deferred(),
@@ -174,7 +168,6 @@ export class RequestOutbox {
   }
 }
 
-/** An indeterminate-mutation error whose `name` matches proxy.ts `IndeterminateMutationError`. */
 function indeterminateMutationError(): Error {
   const error = new Error(
     "The mutation was accepted but its result was lost during a runtime ownership change.",

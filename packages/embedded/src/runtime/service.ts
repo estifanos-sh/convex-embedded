@@ -10,6 +10,11 @@ export interface RuntimeCalls {
   runQuery(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
 }
 
+/**
+ * `fullStore` is an unchecked widening, and the runner's store is a `RuntimeStorageWriter`: the
+ * bench and runtime fakes that reach `createRunner` implement none of these members, so the
+ * optionality is load-bearing and every read of one stays guarded.
+ */
 export type ServiceStore = RuntimeStorageWriter &
   Partial<
     Pick<
@@ -18,7 +23,6 @@ export type ServiceStore = RuntimeStorageWriter &
       | "clear"
       | "dirtyHeadsDebugRead"
       | "file"
-      | "id"
       | "ledger"
       | "remoteDocDebugRead"
       | "schedule"

@@ -10,24 +10,15 @@ import {
   revisionCheckpointReferenceValidator,
   settlementValidator,
 } from "./model";
-import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 
-const runtimeValidator = v.object({
+export const storedRuntimeValidator = v.object({
   schemaHash: v.string(),
   moduleGraphHash: v.string(),
-  contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+  contractId: v.string(),
 });
-const storedRuntimeValidator = runtimeValidator;
 const clientFields = {
   clientId: v.string(),
-  /** The device store's own CRDT peer: one stable author for every scalar field effect. */
   peerId: v.optional(v.string()),
-  /**
-   * Additional peers this client owns. An application-owned `LoroDoc` is an independent Loro
-   * session with its own peer, so one client legitimately authors under one peer per live
-   * structural document. The set is bounded and oldest-first, and every effect must name a peer
-   * inside it, so a client still cannot mint operations under an arbitrary peer.
-   */
   peerIds: v.optional(v.array(v.string())),
   schemaHash: v.string(),
   moduleGraphHash: v.string(),
@@ -46,8 +37,6 @@ export default defineSchema({
     logicalFingerprint: v.string(),
     settlement: settlementValidator,
     settledAt: v.number(),
-    // Acknowledgement is a fact about this exact replay row. A client-wide creation-time fence
-    // can accidentally acknowledge another row written between two pushes.
     acknowledgedAt: v.optional(v.commitTs()),
     identity: v.optional(v.string()),
   })
@@ -94,7 +83,6 @@ export default defineSchema({
     epoch: v.number(),
     detached: v.boolean(),
     createdAt: v.number(),
-    // Updated only for explicit detach/remove lifecycle transitions, never for an effect append.
     updatedAt: v.number(),
   })
     .index("by_key", ["key"])
@@ -128,7 +116,6 @@ export default defineSchema({
     fieldId: v.id("crdtFields"),
     epoch: v.number(),
     sourceCheckpointId: v.optional(v.id("crdtCheckpoints")),
-    // This is an immutable causal boundary, not a mutable field head.
     throughCursor: v.optional(v.string()),
     state: v.union(v.literal("requested"), v.literal("ready"), v.literal("failed")),
     blobId: v.optional(v.id("blobs")),
@@ -183,7 +170,6 @@ export default defineSchema({
     .index("by_table_and_rowid_and_fingerprint", ["table", "rowId", "fingerprint"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_status_and_key", ["table", "rowId", "status", "key"])
-    // rev.list: each optional retention selector remains in the database range.
     .index("by_createdat", ["createdAt"])
     .index("by_table_and_createdat", ["table", "createdAt"])
     .index("by_status_and_createdat", ["status", "createdAt"])
@@ -238,9 +224,7 @@ export default defineSchema({
     updatedAt: v.number(),
   }).index("by_storageid", ["storageId"]),
 
-  clients: defineTable(
-    v.object({ ...clientFields, contractId: v.literal(CURRENT_WIRE_CONTRACT_ID) }),
-  )
+  clients: defineTable(v.object({ ...clientFields, contractId: v.string() }))
     .index("by_clientid", ["clientId"])
     .index("by_lastseenat", ["lastSeenAt"])
     .index("by_identity_and_lastseenat", ["identity", "lastSeenAt"]),

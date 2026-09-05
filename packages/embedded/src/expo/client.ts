@@ -1,8 +1,3 @@
-/**
- * Expo implementation of the embedded Convex client.
- *
- * @packageDocumentation
- */
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
@@ -30,46 +25,14 @@ export type { ConvexEmbeddedSchema } from "../schema/define";
 
 const DEFAULT_PATH = "convex-embedded.sqlite3";
 
-/** Configuration for the Expo native embedded client. @public */
 export interface ConvexEmbeddedClientOptions {
-  /**
-   * Database path or app-data-relative filename.
-   *
-   * @defaultValue `"convex-embedded.sqlite3"`
-   */
   path?: string;
-  /** Convex deployment URL. Omit for a local-only client. */
   url?: string;
-  /** Receive timeout for one native remote protocol tick. */
   receiveTimeoutMs?: number;
-  /** Timeout for native remote query, mutation, and action work. */
   operationTimeoutMs?: number;
 }
 
-/**
- * Embedded Convex client backed by package-owned iOS and Android Rust storage.
- *
- * @remarks
- * This entry requires an Expo development or release build. Expo Go cannot
- * load custom native modules. Install `expo-crypto` with Expo's version-aware
- * installer, then configure Metro with
- * `@estifanos-sh/convex-embedded/metro` so the generated placement contract and local
- * Convex modules are included in the application bundle. Pass `url` to enable
- * native remote replication over the same Rust driver used by Node.
- *
- * @example
- * ```ts
- * // Run once: npx expo install expo-crypto
- * import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/expo";
- *
- * const client = new ConvexEmbeddedClient();
- * await client.open();
- * ```
- *
- * @public
- */
 export class ConvexEmbeddedClient extends EmbeddedClient {
-  /** Creates an inert Expo client; {@link EmbeddedClient.open} acquires the native store. */
   constructor(options: ConvexEmbeddedClientOptions = {}) {
     const path = options.path ?? DEFAULT_PATH;
     if (path.length === 0 || path.includes("\0")) {

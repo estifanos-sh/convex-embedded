@@ -100,86 +100,37 @@ import {
 import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 
-/**
- * Convex function modules keyed by module path.
- *
- * @internal
- */
 export type ModuleMap = Record<string, ModuleEntry>;
 
-/**
- * A loaded Convex module.
- *
- * @internal
- */
 export type ModuleExports = Record<string, unknown>;
 
-/**
- * A Convex module or lazy module loader.
- *
- * @internal
- */
 export type ModuleEntry = ModuleExports | (() => Promise<ModuleExports>);
 
-/**
- * Device-only function modules keyed by namespaced local module id, such as `local/sync/drafts`.
- *
- * @internal
- */
 export type LocalModuleMap = Record<string, () => Promise<unknown>>;
 
-/** Namespace every device-only function name carries. @internal */
 export const LOCAL_FUNCTION_PREFIX = "local/";
 
-/** Raised when a device-only function is dispatched without any configured local root. @internal */
 export const LOCAL_UNCONFIGURED_ERROR =
   "No local directory is configured; pass the local option to the bundler adapter.";
 
-/**
- * Watched-query value callback.
- *
- * @internal
- */
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
 
-/** Watched-query update metadata. @internal */
 export interface WatchUpdateInfo {
   changedDocIds?: Set<string>;
 }
 
-/**
- * Watched-query error callback.
- *
- * @internal
- */
 export type OnUpdateErrorCallback = (error: unknown) => void;
 
-/**
- * Stops a watched query.
- *
- * @internal
- */
 export type StopOnUpdate = () => void;
 
-/**
- * Metadata for a mutation execution.
- *
- * @internal
- */
 export interface RunMutationOptions {
   allowInternal?: boolean;
   auth?: UserIdentity | null;
-  /** Placement of the currently executing parent function. @internal */
   callerPlacement?: FunctionPlacement;
   mutationIsFresh?: boolean;
   mutationId?: string;
   onAccepted?(this: void, mutationId: string): void;
   onTiming?(this: void, timing: RunMutationTiming): void;
-  /**
-   * Client-captured call identity for mutation-replay push (contract §2). When present, the run
-   * captures its read-set and id allocations and rides them, plus the run's HLC time, on the commit
-   * as the determinism envelope. `pushEnvelopeTimeHlc` is the value the run consumed.
-   */
   pushCall?: RunMutationPushCall;
   revisionReplay?: RevisionReplay;
 }
@@ -198,50 +149,31 @@ interface RevisionReplay {
   }>;
 }
 
-/** The client-known half of the push envelope: function identity and deterministic RNG seed. */
 export interface RunMutationPushCall {
   fn: string;
   rngSeed: string;
 }
 
-/** Per-mutation phase timings used by runtime diagnostics. @internal */
 export type RunMutationTiming = EmbeddedMutationTiming;
 
-/**
- * Metadata for query/action execution.
- *
- * @internal
- */
 export interface RunOptions {
   allowInternal?: boolean;
   auth?: UserIdentity | null;
-  /** Placement of the currently executing parent function. @internal */
   callerPlacement?: FunctionPlacement;
   remoteScope?: boolean | (() => boolean);
 }
 
-/** Options for the local Convex runner. @internal */
 export interface RunnerOptions {
   deferNotify?(this: void, run: () => void): void;
   emit?: DiagnosticEventListener;
   hasEventListeners?(): boolean;
-  /** Device-only modules imported eagerly during runner construction. */
   localModules?: LocalModuleMap;
-  /** Candidate setup admits historical helpers; the published runner excludes them. */
   mode?: RunnerMode;
   moduleGraphHash?: string;
-  /** Trusted build-time placement metadata, including hosted-only functions. */
   manifest?: RuntimeFunctionManifest;
   remote?: boolean;
 }
 
-/**
- * Build-time function metadata used to route functions omitted from the device bundle. Device-only
- * placement is never declared here: it belongs to modules under the bundler's local directory,
- * which dispatch by their stamped name instead.
- *
- * @internal
- */
 export type RuntimeFunctionManifest = Record<
   string,
   Record<
@@ -254,14 +186,12 @@ export type RuntimeFunctionManifest = Record<
   >
 >;
 
-/** Runtime table summary exposed to devtools. @internal */
 export interface RunnerDevtoolsTable {
   name: string;
   rowCount: number;
   system: boolean;
 }
 
-/** Runtime table page exposed to devtools. @internal */
 export interface RunnerDevtoolsRows {
   cursor: string | null;
   isDone: boolean;
@@ -269,22 +199,11 @@ export interface RunnerDevtoolsRows {
   table: string;
 }
 
-/** Runtime schema table exposed to devtools. @internal */
 export interface RunnerDevtoolsSchemaTable {
   indexes: Array<{ fields: string[]; name: string }>;
   name: string;
 }
 
-/**
- * One collaborative field's device-local CRDT state exposed to devtools.
- *
- * @remarks
- * Everything here is read from the local store. `detached` is deliberately absent: it lives only on
- * the component's `crdtFields` row on the deployment and never reaches the device, so devtools
- * reports it as unknown rather than inventing a round trip.
- *
- * @internal
- */
 export interface RunnerDevtoolsCrdtField {
   table: string;
   rowId: string;
@@ -294,17 +213,13 @@ export interface RunnerDevtoolsCrdtField {
   version: number;
   acceptedCursor?: string;
   checkpoint?: { bytes?: number; createdTime?: number; hash: string; throughCursor?: string };
-  /** Accepted effects past the checkpoint's `throughCursor`; a fold resets this to zero. */
   tail: number;
   tailBytes: number;
-  /** Local effects the server has not accepted yet. */
   pending: number;
   rejected: number;
-  /** False when the effect scan hit its page cap, so the counts above are lower bounds. */
   counted: boolean;
 }
 
-/** Runtime storage snapshot exposed to devtools. @internal */
 export interface RunnerDevtoolsStorage {
   dirtyHeads: DirtyHeadDebug[];
   files: Record<string, unknown>[];
@@ -313,12 +228,10 @@ export interface RunnerDevtoolsStorage {
   uploads: Record<string, unknown>[];
 }
 
-/** Runtime scheduler snapshot exposed to devtools. @internal */
 export interface RunnerDevtoolsScheduler {
   jobs: ScheduledJob[];
 }
 
-/** Runtime function metadata exposed to devtools. @internal */
 export interface RunnerDevtoolsFunctionArg {
   name: string;
   optional: boolean;
@@ -326,7 +239,6 @@ export interface RunnerDevtoolsFunctionArg {
   type: string;
 }
 
-/** Runtime function metadata exposed to devtools. @internal */
 export interface RunnerDevtoolsFunction {
   args: RunnerDevtoolsFunctionArg[];
   kind: "query" | "mutation" | "action";
@@ -336,18 +248,15 @@ export interface RunnerDevtoolsFunction {
   visibility: "public" | "internal";
 }
 
-/** Runtime status exposed to devtools. @internal */
 export interface RunnerDevtoolsRuntime {
   role: string;
   tableCount: number;
-  /** Retained-result cache observability (Cut 7 §7). */
   cacheEntries?: number;
   cacheServes?: number;
   cacheMisses?: number;
   foreignEvaluations?: number;
 }
 
-/** Runtime snapshot exposed to devtools. @internal */
 export interface RunnerDevtoolsSnapshot {
   crdt: RunnerDevtoolsCrdtField[];
   data: RunnerDevtoolsTable[];
@@ -358,7 +267,6 @@ export interface RunnerDevtoolsSnapshot {
   storage: RunnerDevtoolsStorage;
 }
 
-/** Internal devtools requests that cross the browser worker protocol. @internal */
 export type RunnerDevtoolsRequest =
   | { kind: "snapshot" }
   | { cursor?: string | null; kind: "listRows"; limit?: number; table: string }
@@ -366,31 +274,17 @@ export type RunnerDevtoolsRequest =
   | { id: string; kind: "deleteDocument"; table: string }
   | { kind: "clearData" };
 
-/** Execution route and hosted arguments resolved before a public client operation starts. */
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
   | { execution: "hosted"; args: Record<string, unknown> }
   | { execution: "blocked" };
 
-/**
- * JavaScript Convex execution runner.
- *
- * @internal
- */
 export interface Runner {
   readonly identity: {
     read(): Promise<{ identity: UserIdentity | null; identityKey: string } | undefined>;
     write(identityKey: string): Promise<void>;
   };
-  /**
-   * Whether this runtime owns device-only modules from a configured local root. Clients read it to
-   * tell an unconfigured app apart from an unregistered device-only function.
-   */
   readonly localConfigured: boolean;
-  /**
-   * Settles once every device-only module has been imported and every registration in it carries
-   * its namespaced name. Absent when the runtime was built without device-only modules.
-   */
   readonly localReady?: Promise<void>;
   route(
     ref: FunctionReference,
@@ -414,8 +308,8 @@ export interface Runner {
   ): Promise<unknown>;
   handleUpload(url: string, blob: Blob): Promise<{ storageId: string }>;
   devtools(request: RunnerDevtoolsRequest): Promise<unknown>;
+  close?(): void;
   readonly loro?: {
-    /** Read the durable snapshot for one authorized structural field address. */
     read(table: string, id: string, field: string): Promise<ArrayBuffer | undefined>;
   };
   invalidate(changedTables: string[], source: "local" | "remote"): void;
@@ -432,7 +326,6 @@ export interface Runner {
     };
   };
   subscribeEvents?(listener: DiagnosticEventListener): StopOnUpdate;
-  /** Browser-worker-only terminal settlement transport; never exposed by the public client. */
   subscribeRemoteSettlements?(
     listener: (
       event: EmbeddedRemoteEvent,
@@ -448,24 +341,10 @@ export interface Runner {
   ): StopOnUpdate;
 }
 
-/**
- * The canonical identity of a watched query inside the runner: function name plus canonical args
- * JSON, used for the runner's watcher dedup. The browser leader keys cross-client watches with its
- * own variant (`coordinator/leader.ts`) that additionally folds in the auth context — keep the two
- * separate; they are not interchangeable.
- *
- * @internal
- */
 function watchKey(name: string, args: Record<string, unknown>): string {
   return JSON.stringify({ name, args: convexToJson(args as Value) });
 }
 
-/**
- * The key a watched query invalidates on. Today this is a table name; the alias is the seam for
- * finer-grained dependency tracking later.
- *
- * @internal
- */
 export type InvalidationKey = string;
 
 interface RuntimeScope {
@@ -508,12 +387,6 @@ interface PendingNotification {
   tables: Set<InvalidationKey>;
 }
 
-/**
- * One CRDT op on the push wire: the client-produced Loro update bytes for one collaborative field,
- * base64 on the JSON envelope. The kind is the collaborative register the field is declared as.
- *
- * @internal
- */
 type ReadWitness =
   | {
       kind: "point";
@@ -608,12 +481,6 @@ function pointerRead(value: unknown, reference: ValidatorIdReference): string | 
   return typeof current === "string" ? current : undefined;
 }
 
-/**
- * A wire after-image carries the row's wire projection and nothing else: the hosted replay compares
- * it against `projectWireDoc` and rejects the whole push otherwise. A collaborative write stages the
- * materialized field value onto the row so local reads see it, so the same mutation writing one
- * plain field would otherwise carry that value across the wire and settle as a rejection.
- */
 function wireAfterImage(table: TableDef | undefined, data: Record<string, unknown>): unknown {
   const omitted = [
     ...(table?.crdtFields ?? []).map(({ field }) => field),
@@ -670,8 +537,6 @@ function afterImages(
       content: "value",
       table: docWrite.table,
       rowId: docWrite.id,
-      // The durable push envelope is JSON. Encode Convex leaves explicitly so BigInts and the
-      // pending commit timestamp never invoke their throwing JavaScript `toJSON` methods.
       value: wireAfterImage(tables.get(docWrite.table), docWrite.data),
       creationTime: docWrite.creationTime,
     });
@@ -686,11 +551,6 @@ function afterImages(
   return Array.from(candidates.values());
 }
 
-/**
- * Creates a local JavaScript Convex execution runner backed by embedded storage.
- *
- * @internal
- */
 export function createRunner(
   modules: ModuleMap,
   store: RuntimeStorageWriter,
@@ -712,7 +572,6 @@ export function createRunner(
     ]),
   );
   const schemaTables = new Map(storeSchema.tables.map((table) => [table.name, table]));
-  // Only a replicated table has an id map, so only those can hold the local twin of a hosted id.
   const replicatedTables = storeSchema.tables
     .filter((table) => table.placement === "replicated")
     .map((table) => table.name);
@@ -753,10 +612,6 @@ export function createRunner(
 
   const emit = (event: DiagnosticEvent): void => {
     if (!hasEventListeners()) return;
-    // Diagnostics observe runtime state; they never participate in the transaction that produced
-    // it. In particular, a storage commit may already be durable when its data event is emitted.
-    // Letting an observer throw here would report that successful mutation as failed and invite a
-    // caller to replay it.
     callSafely(() => options.emit?.(event));
     for (const listener of Array.from(eventListeners)) {
       callSafely(() => listener(event));
@@ -872,9 +727,6 @@ export function createRunner(
       },
       checked,
     );
-    // A query nested inside a mutation participates in that mutation's commit and may therefore
-    // carry its pending timestamp through a staged index read. A top-level query has no commit
-    // boundary and continues to reject the placeholder.
     return validateReturn(fn, result, tx !== undefined);
   };
 
@@ -1199,8 +1051,6 @@ export function createRunner(
       }
       options.onAccepted?.(options.mutationId);
       if (existing.status === "committed") {
-        // The result was already validated when first committed; returning the committed value
-        // keeps local mutation retries idempotent without re-running the handler.
         if (timing) {
           timing.totalMs = getTimerTime() - timingStartedAt;
           options.onTiming?.(timing);
@@ -1272,7 +1122,6 @@ export function createRunner(
                       callerPlacement: fn.placement,
                       revisionReplay,
                     },
-                    // Same-placement is checked by the child before its handler runs.
                     root,
                   ),
             get scheduler(): SchedulerService {
@@ -1372,8 +1221,6 @@ export function createRunner(
         timingPhaseStartedAt = getTimerTime();
       }
     } catch (error) {
-      // Deterministic failure (handler threw or the return validator rejected): it reproduces on
-      // replay, so record it as the mutation's terminal `failed` outcome (preserving ConvexError).
       if (snapshot) root.restore(snapshot);
       if (!tx && options.mutationId && store.mutation && recordsMutation) {
         if (options.mutationIsFresh) {
@@ -1556,14 +1403,9 @@ export function createRunner(
         timing.totalMs = getTimerTime() - timingStartedAt;
         callSafely(() => options.onTiming?.(timing));
       }
-      // Local schedule rows joined the batch above; their remaining work is event delivery and
-      // waking the pump. Remote schedule intent is separately durable and intentionally retried
-      // by replication. Neither kind of post-commit work may make this committed mutation fail.
       for (const apply of pendingSchedules) await apply().catch(() => undefined);
       return resolvedResult;
     } catch (error) {
-      // Transient storage failure: NOT recorded as `failed`, so the mutation can be retried. The
-      // ledger entry stays pending and a later replay re-runs the handler.
       if (snapshot) root.restore(snapshot);
       if (revisionReplaySnapshot && options.revisionReplay) {
         options.revisionReplay.nextCheckpointOrdinal = revisionReplaySnapshot.nextCheckpointOrdinal;
@@ -1669,8 +1511,6 @@ export function createRunner(
       );
       return validateReturn(fn, result);
     } finally {
-      // A setup handler may retain `ctx.ledger` in a closure. Its authority ends exactly when the
-      // action settles, before candidate completion can bind or publish another generation.
       ledgerOpen = false;
     }
   };
@@ -1703,12 +1543,8 @@ export function createRunner(
           tables = new Set<InvalidationKey>();
           readDocIds = new Set<string>();
           watcher.pendingTables = tables;
-          // Cut 7 §4.6: only a remote-capable runtime tracks read authority; local-only is authoritative
-          // so `foreign` stays false and the results table is never consulted.
           const authority: ReadAuthority | undefined =
-            store.remote?.scope !== undefined && watcher.remoteScope()
-              ? createReadAuthority()
-              : undefined;
+            store.remote !== undefined && watcher.remoteScope() ? createReadAuthority() : undefined;
           try {
             const value = await runQuery(
               watcher.ref,
@@ -1726,15 +1562,15 @@ export function createRunner(
             if (!watchers.has(watcher.key)) return;
             const served = await serveWatch(watcher, value, authority);
             const changedDocIds = changedDocIdsForWatcher(watcher, notification);
+            notification = undefined;
             watcher.tables = tables;
             watcher.readDocIds = readDocIds;
             void publishRemoteScope();
             if (watcher.last?.kind !== "value" || !equals(watcher.last.value, served.value)) {
               watcher.last = { kind: "value", value: served.value };
               if (served.cache) emitCacheServe(tables);
-              for (const subscriber of watcher.subscribers) {
+              for (const subscriber of watcher.subscribers)
                 callSafely(() => subscriber.callback(served.value, { changedDocIds }));
-              }
             }
           } finally {
             watcher.pendingTables = null;
@@ -1777,9 +1613,6 @@ export function createRunner(
     mergePendingNotification(pendingNotify, notification);
     if (notifyQueued) return;
     notifyQueued = true;
-    // The deferral hook is an observer/scheduling adapter. If a host implementation rejects the
-    // callback, preserve the merged notification and schedule an internal fallback instead of
-    // turning a completed commit into a failed mutation or permanently stranding the queue.
     try {
       deferNotify(flushNotify);
     } catch {
@@ -1790,13 +1623,8 @@ export function createRunner(
   const currentIdentityKey = async (): Promise<string> =>
     (await store.identity?.read())?.identityKey ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
 
-  // Cut 7 §1/§14: the ONE site the retained-result cache key is computed. Both the published scope
-  // (below) and the read-path cache-serve lookup call this, so the S4a write key and the S4b lookup
-  // key are the same computation over the same hosted `subscription.args` — drift is impossible.
   const subscriptionDescriptor = async (
     watcher: Watcher,
-    // Constant across one pass over the watchers, and a full FFI round trip under the store's
-    // global operation lock: a caller that descends over many watchers reads it once and threads it.
     knownIdentity?: string,
   ): Promise<({ fn: string; resultCacheKey: string } & RemoteSubscription) | undefined> => {
     const resolved = resolveFunctionAddress(watcher.ref, rootScope);
@@ -1830,18 +1658,12 @@ export function createRunner(
     const at = getTimerTime();
     emit({ at, attempt: 0, error: errorMessage(error), status: "error", type: "remote" });
   };
-  // A descriptor is a function of one watcher alone, so one fault must settle that watcher and no
-  // other — and must still be reported, since a watcher dropped in silence never replicates again.
   const describeWatcher = (watcher: Watcher, identity?: string) =>
     subscriptionDescriptor(watcher, identity).catch((error: unknown) => {
       emitRemoteError(error);
       return undefined;
     });
 
-  // A runtime with no hosting configured and no watcher claiming remote scope has nothing to say:
-  // its published scope is empty and stays empty, so the write is a no-op that can only fail
-  // ("remote client is not started") and report itself as a remote diagnostic. `remoteScopeKey`
-  // guards the retraction — once a non-empty scope has been published it must still be withdrawn.
   const remoteScopeIsIdle = (): boolean =>
     !remoteEnabled &&
     remoteScopeKey === null &&
@@ -1849,12 +1671,10 @@ export function createRunner(
 
   const publishRemoteScopeOnce = async (): Promise<void> => {
     const remote = store.remote;
-    if (remote?.scope === undefined || remoteScopeIsIdle()) return;
+    if (remote === undefined || remoteScopeIsIdle()) return;
     const scopeWrite = remote.scope.write.bind(remote.scope);
     const version = ++remoteScopeVersion;
     try {
-      // Every remote-scoped watcher owns one exact hosted query subscription. The server re-runs
-      // each `fn(args)` under normal auth; local read tracking never substitutes for server scope.
       const scopeWatchers = [...watchers.values()].filter((watcher) => watcher.remoteScope());
       const identity = await currentIdentityKey();
       const resolved = await Promise.all(
@@ -1881,10 +1701,6 @@ export function createRunner(
     }
   };
 
-  // The scope is a function of live state, not of the rerun that asked for it, so W reruns in one
-  // turn need one pass over the watchers rather than W. Coalescing to a trailing pass keeps the
-  // "republish after every rerun" guarantee — the last pass observes every watcher's current hosted
-  // args — while collapsing the quadratic.
   const publishRemoteScope = (): Promise<void> => {
     if (remoteScopePublish) {
       remoteScopeQueued = true;
@@ -1903,14 +1719,6 @@ export function createRunner(
     return publish;
   };
 
-  // Cut 7 §4.2-4.6: the watch defers to its retained entry unless the local compute reproduced the
-  // server's answer — foreign = !(A && B && C). A: every read stayed inside the disclosure (no scan,
-  // count, unindexed range, or unexplained point miss). B: the local output agrees with the disclosed
-  // members. C: the entry's skeleton carries no server projection this device cannot reconstruct.
-  // Only a covered member-based entry may skip the lookup (its clause-C classification is stable per
-  // query+args); the skip is safe only when the reads left no ambiguity, so a point miss or a hard
-  // foreign forces the entry read even for a memoized watch. An unexplained foreign with no entry
-  // local-computes as initialization and marks a cache-miss.
   const serveWatch = async (
     watcher: Watcher,
     value: unknown,
@@ -1951,10 +1759,6 @@ export function createRunner(
       watcher.unresolved = undefined;
       return { value: reconstructed, cache: true };
     } catch (error) {
-      // An id nothing declared to be a document was never disclosed, so refusing it loses nothing
-      // the deployment gave this replica and claims no desync. A replica that cannot read what it
-      // WAS told it has is replication's fault, not this query's, and the local compute answers
-      // either way; `gateDesyncReport` gates that report, recovering nothing.
       if (error instanceof UnattributableIdError) return { value, cache: false };
       if (!gateDesyncReport(watcher, entry)) return { value, cache: false };
       emit({
@@ -2017,9 +1821,10 @@ export function createRunner(
         auth: null,
       }),
   };
-  const schedulerPump = options.remote
-    ? { wake: () => undefined }
-    : createSchedulerPump(store, systemCalls, emit);
+  const schedulerPump =
+    options.remote || runnerMode === "setup"
+      ? { stop: () => undefined, wake: () => undefined }
+      : createSchedulerPump(store, systemCalls, emit);
   wakeScheduler = (delayMs) => schedulerPump.wake(delayMs);
   wakeScheduler(0);
 
@@ -2061,6 +1866,7 @@ export function createRunner(
     },
     localConfigured,
     localReady,
+    close: () => schedulerPump.stop(),
     async route(ref, args, kind) {
       const detached = normalizeCopy(args) as Record<string, unknown>;
       if (kind !== "action") {
@@ -2150,7 +1956,7 @@ export function createRunner(
     },
     remote: {
       identity: {
-        read: async () => enqueueMutation(async () => await store.remote?.identity?.()),
+        read: async () => enqueueMutation(async () => await store.remote?.identity()),
       },
       scope: {
         write: publishRemoteScope,
@@ -2181,8 +1987,6 @@ export function createRunner(
         if (watcher.last) {
           queueMicrotask(() => {
             if (!watcher?.subscribers.has(subscriber)) return;
-            // Read `last` inside the microtask, not at subscribe time: a run may complete in the
-            // gap, and the subscriber must see the current value, not the one captured earlier.
             const last = watcher.last;
             if (!last) return;
             if (last.kind === "value") callSafely(() => subscriber.callback(last.value));
@@ -2219,9 +2023,6 @@ export function createRunner(
     },
   };
 
-  // Cut 7 §5: a retained result changed server-side with no member/projection row change. Its watch
-  // is table-invisible by construction, so it reruns by cache key (1:1 with a remote-scoped watcher's
-  // `subscriptionDescriptor`), never through table invalidation, re-emitting the new reconstruction.
   async function rerunResultWatchers(keys: string[]): Promise<void> {
     if (!keys.length) return;
     const wanted = new Set(keys);
@@ -2237,14 +2038,8 @@ export function createRunner(
     );
   }
 
-  // Cut 7 §6: stopping a watch drops its retained-result entry so no entry outlives its watch. The
-  // restart orphan deletion (`result_stale_delete`) is the durable backstop for crashes and rotation.
-  // Item-7 guard: a rapid resubscribe can mint a fresh same-key entry while this fire-and-forget
-  // delete is still in flight; skip the delete unless the watcher is truly gone (`!watchers.has`).
-  // The watch key is over LOCAL args while the entry key is over HOSTED args, so distinct live
-  // watchers can share one entry; deleting it would strand the survivor on a permanent cache-miss.
   async function deleteWatchResult(watcher: Watcher): Promise<void> {
-    if (store.remote?.scope === undefined || !watcher.remoteScope() || store.result === undefined) {
+    if (store.remote === undefined || !watcher.remoteScope() || store.result === undefined) {
       return;
     }
     try {
@@ -2260,9 +2055,7 @@ export function createRunner(
       );
       if (live.includes(key)) return;
       await store.result.delete(key);
-    } catch {
-      /* best-effort: restart deletion reclaims a stranded entry. */
-    }
+    } catch {}
   }
 
   async function handleDevtools(request: RunnerDevtoolsRequest): Promise<unknown> {
@@ -2462,7 +2255,6 @@ export function createRunner(
     await deleteDoc(table, id);
   }
 
-  /** Delete one application record from either the active or candidate workspace. */
   async function deleteDoc(table: string, id: string): Promise<void> {
     if (!rootScope.schema.has(table)) {
       throw new Error(`document delete only supports app table rows: ${table}`);
@@ -2515,14 +2307,12 @@ export function createRunner(
   async function devtoolsStorage(): Promise<RunnerDevtoolsStorage> {
     const service = fullStore(store);
     const idMappings: Record<string, unknown>[] = [];
-    if (service.id) {
-      const mapped = storeSchema.tables
-        .filter((def) => def.placement === "replicated")
-        .map((def) => def.name);
-      for (const table of [...mapped, "_storage"]) {
-        for (const mapping of await service.id.page.read(table)) {
-          idMappings.push(normalizeCopy(mapping) as Record<string, unknown>);
-        }
+    const mapped = storeSchema.tables
+      .filter((def) => def.placement === "replicated")
+      .map((def) => def.name);
+    for (const table of [...mapped, "_storage"]) {
+      for (const mapping of await service.id.page.read(table)) {
+        idMappings.push(normalizeCopy(mapping) as Record<string, unknown>);
       }
     }
     const uploads = service.upload
@@ -2560,7 +2350,6 @@ export function createRunner(
 
   async function devtoolsCrdt(): Promise<RunnerDevtoolsCrdtField[]> {
     const service = fullStore(store);
-    if (!service.id) return [];
     const fields: RunnerDevtoolsCrdtField[] = [];
     for (const table of storeSchema.tables) {
       const declared = table.crdtFields ?? [];
@@ -2616,7 +2405,6 @@ export function createRunner(
   }
 }
 
-/** Effects are ordered by `(createdTime, effectId)`; one bounded page keeps devtools cheap. */
 const DEVTOOLS_CRDT_EFFECT_PAGE = 256;
 
 async function crdtEffectCounts(
@@ -2714,39 +2502,16 @@ interface Watcher {
   options: RunOptions;
   remoteScope: () => boolean;
   subscribers: Set<Subscriber>;
-  /**
-   * Read set of the last completed run. A failed run proves nothing about dependencies, so it
-   * leaves the tables read before the failure (or every table for a read-free failure) and a
-   * later commit can recover the watcher.
-   */
   tables: Set<InvalidationKey>;
-  /** Read set of the in-flight run, populated incrementally; null when idle. */
   pendingTables: Set<InvalidationKey> | null;
   dirty: boolean;
-  /** A commit landed mid-run outside the in-flight read set; only matters if the run fails. */
   missed: boolean;
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
-  /**
-   * Clause-C memo: the `skeletonHash` of the last entry this watch read that was a covered
-   * member-based disclosure. Set, it lets an unambiguously local eval (no foreign read, no point
-   * miss) serve the local compute without re-reading the entry; it never overrides the rule, since
-   * any foreign read or point miss forces the read regardless. `undefined` when unclassified or when
-   * the last entry was a projection or genuinely empty.
-   */
   coveredMemo: string | undefined;
   unresolved?: { key: string; skeletonHash: string; reported: boolean };
   readDocIds: Set<string>;
 }
 
-/**
- * A watch is remote-scoped when its caller says so, and otherwise when this runtime was configured
- * with hosting. Defaulting to the configured lane rather than to `true` keeps a client that never
- * had a deployment URL out of the remote-scope machinery entirely: no server subscription to
- * publish, no retained-result entries to consult, no read authority to install. A caller that
- * multiplexes clients of both kinds over one runtime — the browser coordinator, whose leader may be
- * opened by a local-only client and joined later by a hosted one — passes its own predicate and is
- * unaffected by this default.
- */
 function remoteScopePredicate(
   remoteScope: RunOptions["remoteScope"],
   hosted: boolean,
@@ -2776,11 +2541,9 @@ async function clearDeletes(
 
   const service = fullStore(store);
   const storageIds = new Set<string>();
-  if (service.id) {
-    for (const mapping of await service.id.page.read("_storage")) {
-      storageIds.add(mapping.localId);
-      deletes.push({ id: `_storage|${mapping.localId}`, table: "_id_mappings" });
-    }
+  for (const mapping of await service.id.page.read("_storage")) {
+    storageIds.add(mapping.localId);
+    deletes.push({ id: `_storage|${mapping.localId}`, table: "_id_mappings" });
   }
   if (service.upload) {
     for (const upload of await service.upload.read()) {
@@ -2880,7 +2643,7 @@ function changedDocIdsForWatcher(
   watcher: Watcher,
   notification: PendingNotification | undefined,
 ): Set<string> | undefined {
-  if (notification === undefined) return undefined;
+  if (notification === undefined || watcher.dirty) return undefined;
   const readTables = watcher.tables;
   if (intersects(readTables, notification.tables)) return undefined;
   let changed: Set<string> | undefined;
@@ -2926,11 +2689,6 @@ function scopedTracker(
   };
 }
 
-/**
- * Collects an optimistic mutation's read-set as base-versions for the push envelope (contract §2).
- * Point reads dedupe by `(table,id)` keeping the highest observed version; range reads accumulate,
- * so the server re-run can detect any read member that advanced before it committed.
- */
 function createReadSetCollector(): { tracker: ReadTracker; readSet(): BaseVersion[] } {
   const points = new Map<string, Extract<BaseVersion, { id: string }>>();
   const ranges: Extract<BaseVersion, { members: string[] }>[] = [];
@@ -2950,10 +2708,6 @@ function createReadSetCollector(): { tracker: ReadTracker; readSet(): BaseVersio
   };
 }
 
-/**
- * The argument seam's id positions, taken from the same walk the read and result seams use
- * (`law:id-seams`): a second traversal here is what let `record` drift out of the first one.
- */
 function idPathsForArgs(fn: RunnableFunction, args: Record<string, unknown>): string[] {
   const references = validatorIdReferences(fn.args ?? fn.argsJson, args);
   return [...new Set(references.map((reference) => reference.path))].sort();
@@ -2962,11 +2716,7 @@ function idPathsForArgs(fn: RunnableFunction, args: Record<string, unknown>): st
 function callSafely(call: () => void): void {
   try {
     call();
-  } catch {
-    // User-owned observers run after (or alongside) durable runtime work. They are deliberately
-    // best effort: surfacing one through the mutation/query path would make callers retry an
-    // operation whose state may already have committed.
-  }
+  } catch {}
 }
 
 interface RunnableFunction {
@@ -3009,11 +2759,6 @@ function kindMismatch(
     : new Error(`${describeRef(ref)} is not a ${kind}`);
 }
 
-/**
- * Imports every device-only module up front and names each registration it exports. Everything else
- * a module exports passes through untouched, so a device module is free to export helpers and
- * constants the app imports directly.
- */
 async function ingestLocalModules(
   localModules: LocalModuleMap,
   table: Map<string, RunnableFunction>,
@@ -3381,16 +3126,6 @@ function placeholderLocalId(table: string): string {
   return `${table}|${"0".repeat(32)}`;
 }
 
-/**
- * A remote-scoped argument at a `v.id` position may carry a hosted id: substitute its local twin
- * when disclosed so the handler reads the local row, otherwise admit it verbatim so the handler
- * runs, `db.get` returns foreign+null, and the watch publishes its subscription and pulls.
- *
- * This is admission, not disclosure: `route` runs it for a mutation too, because a mutation that
- * reaches execution is admitted or refused by {@link resolveMutationArgs} against the same id map,
- * and a hosted-placement mutation never consults the local map at all. Validating the raw hosted id
- * at admission would reject a call both of those paths accept.
- */
 async function admitArgs(
   store: RuntimeStorageWriter,
   fn: RunnableFunction,
@@ -3414,11 +3149,6 @@ async function admitArgs(
   return handlerArgs;
 }
 
-/**
- * A remote-scoped mutation argument at a `v.id` position substitutes its local twin when disclosed;
- * an undisclosed hosted id is rejected at admission so a local-capable mutation never runs against a
- * row it cannot read, keeping replay symmetry intact.
- */
 async function resolveMutationArgs(
   store: RuntimeStorageWriter,
   fn: RunnableFunction,
@@ -3450,8 +3180,6 @@ function validateReturn(fn: RunnableFunction, value: unknown, allowPending = fal
   return normalized;
 }
 
-/** Resolve only the materialized JS side of a successful device commit. Rust has already
- * substituted the typed values before persistence; this keeps caches and emitted rows aligned. */
 function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
   for (const write of batch.docWrites) {
     write.data = pendingCommitTsRead(write.data, timestamp);

@@ -25,6 +25,7 @@ fn schema(indexed_value: bool) -> StoreSchema {
             },
             crdt_fields: vec![],
             local_fields: vec![],
+            document: None,
             indexes: vec![],
         }],
     }
@@ -40,6 +41,7 @@ fn result_schema() -> StoreSchema {
             columns: vec![],
             crdt_fields: vec![],
             local_fields: vec![],
+            document: None,
             indexes: vec![],
         }],
     }

@@ -4,7 +4,6 @@ import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
 import { identityKey } from "../identity";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../contract/wire";
 import { componentPaginationOptsValidator, pageOptions } from "../pagination";
 import schema from "../schema";
 
@@ -34,7 +33,7 @@ export const read = query({
         identity: v.optional(v.string()),
         schemaHash: v.string(),
         moduleGraphHash: v.string(),
-        contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+        contractId: v.string(),
         lastSeenAt: v.number(),
         lastPushAt: v.optional(v.number()),
         retired: v.boolean(),

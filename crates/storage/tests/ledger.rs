@@ -472,3 +472,290 @@ fn opening_an_unchanged_store_never_aggregates_the_mutation_table() {
         "opening an unchanged store walked the mutation partition again: {aggregates:#?}"
     );
 }
+
+#[test]
+fn clear_removes_the_rev_log_of_a_cleared_rev() {
+    let store = EmbeddedStore::open(tmp_path("rs_clear_rev_log.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let key = RevKey {
+        row: RowKey {
+            table: "issues".into(),
+            document_id: "i1".into(),
+        },
+        rev_id: "archive:i1".into(),
+    };
+    store
+        .rev_write(&RevState {
+            key: key.clone(),
+            frontier: vec![1],
+            snapshot: vec![2],
+            log: vec![vec![3], vec![4]],
+            lifecycle: RevLifecycle::Archived(ArchivedRev {
+                parent: "main".into(),
+                server_rev_id: None,
+                server_root_id: None,
+                server_node_id: None,
+                base_root_id: None,
+                base_node_id: None,
+            }),
+            updated_time: 1,
+        })
+        .unwrap();
+    assert_eq!(
+        store.rev_read(&key.row).unwrap().len(),
+        1,
+        "setup did not retain the rev record"
+    );
+    assert_eq!(
+        store.rev_log_debug_read(&key).unwrap(),
+        vec![vec![3], vec![4]],
+        "setup did not write the rev's log deltas"
+    );
+
+    store.clear().unwrap();
+
+    assert!(
+        store.rev_read(&key.row).unwrap().is_empty(),
+        "clear left the rev record behind"
+    );
+    assert!(
+        store.rev_log_debug_read(&key).unwrap().is_empty(),
+        "clear stranded the rev's log under the rev record it deleted"
+    );
+}
+
+/// Drive the candidate through the phases a caller-less test has to satisfy by hand: the queue
+/// policy has no thresholds to collect, and `schema()` carries no setup hash, so setup is skipped.
+fn commit_candidate(store: &EmbeddedStore, schema: &StoreSchema, generation: i64) {
+    let mut request = r#"{"collectComplete":true,"thresholds":[]}"#.to_owned();
+    while !store
+        .migration_queue_policy_write(generation, &request)
+        .unwrap()
+    {
+        r#"{"collectComplete":true,"thresholds":[]}"#.clone_into(&mut request);
+    }
+    store.migration_commit(schema, generation).unwrap();
+}
+
+#[test]
+fn clear_leaves_no_origin_for_a_later_migration_to_rebuild() {
+    let store = EmbeddedStore::open(tmp_path("rs_clear_origin.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let key = RevKey {
+        row: RowKey {
+            table: "issues".into(),
+            document_id: "i1".into(),
+        },
+        rev_id: "archive:i1".into(),
+    };
+    store
+        .rev_write(&RevState {
+            key: key.clone(),
+            frontier: vec![1],
+            snapshot: vec![2],
+            log: vec![vec![3], vec![4]],
+            lifecycle: RevLifecycle::Archived(ArchivedRev {
+                parent: "main".into(),
+                server_rev_id: None,
+                server_root_id: None,
+                server_node_id: None,
+                base_root_id: None,
+                base_node_id: None,
+            }),
+            updated_time: 1,
+        })
+        .unwrap();
+    assert_eq!(
+        store.rev_read(&key.row).unwrap().len(),
+        1,
+        "setup did not retain the rev record"
+    );
+
+    store.clear().unwrap();
+
+    let mut target = schema();
+    target.hash = "9".repeat(64);
+    let candidate = store.migration_begin(&target).unwrap();
+    commit_candidate(&store, &target, candidate.candidate_generation);
+    store.migration_retire(candidate.active_generation).unwrap();
+
+    assert!(
+        store.rev_read(&key.row).unwrap().is_empty(),
+        "a migration rebuilt a revision the user cleared"
+    );
+    assert!(
+        store.rev_log_debug_read(&key).unwrap().is_empty(),
+        "a migration rebuilt the log of a revision the user cleared"
+    );
+    assert!(
+        store
+            .origin_page_read(candidate.candidate_generation, None, 1_000)
+            .unwrap()
+            .records
+            .is_empty(),
+        "the new generation carries origin records for data the user cleared"
+    );
+    assert_eq!(
+        store.origin_payload_count_debug_read().unwrap(),
+        0,
+        "the migration carried the cleared records' payloads into the new generation"
+    );
+}
+
+#[test]
+fn clear_reclaims_the_payloads_of_the_records_it_cleared() {
+    let store = EmbeddedStore::open(tmp_path("rs_clear_payloads.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    store
+        .file_write(&FileStore {
+            bytes: vec![9, 9, 9],
+            metadata: FileMetadata {
+                storage_id: "keep".into(),
+                sha256: "sha256:keep".into(),
+                size: 3,
+                content_type: None,
+                source: None,
+                created_time: 1,
+                updated_time: 1,
+            },
+        })
+        .unwrap();
+    assert!(
+        store.origin_payload_count_debug_read().unwrap() > 0,
+        "setup did not write any content-addressed payload to reclaim"
+    );
+
+    store.clear().unwrap();
+
+    assert_eq!(
+        store.origin_payload_count_debug_read().unwrap(),
+        0,
+        "clear left the bytes of the records it cleared readable in the payload table"
+    );
+}
+
+#[test]
+fn clear_is_refused_while_a_candidate_generation_is_bound() {
+    let store = EmbeddedStore::open(tmp_path("rs_clear_bound.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let key = RevKey {
+        row: RowKey {
+            table: "issues".into(),
+            document_id: "i1".into(),
+        },
+        rev_id: "archive:i1".into(),
+    };
+    store
+        .rev_write(&RevState {
+            key: key.clone(),
+            frontier: vec![1],
+            snapshot: vec![2],
+            log: vec![vec![3], vec![4]],
+            lifecycle: RevLifecycle::Archived(ArchivedRev {
+                parent: "main".into(),
+                server_rev_id: None,
+                server_root_id: None,
+                server_node_id: None,
+                base_root_id: None,
+                base_node_id: None,
+            }),
+            updated_time: 1,
+        })
+        .unwrap();
+    let mut target = schema();
+    target.hash = "9".repeat(64);
+    target.setup_hash = "setup:bound".to_owned();
+    let candidate = store.migration_begin(&target).unwrap();
+    store
+        .migration_bind(&target, candidate.candidate_generation)
+        .unwrap();
+
+    let error = store.clear().err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("cannot clear while a candidate generation is bound"),
+        "clear under a bound candidate reported {error}"
+    );
+
+    store.migration_unbind().unwrap();
+    assert_eq!(
+        store.origin_page_read(1, None, 1_000).unwrap().records.len(),
+        1,
+        "the refused clear still took the published generation's replay source"
+    );
+    assert_eq!(
+        store.rev_read(&key.row).unwrap().len(),
+        1,
+        "the refused clear still emptied the published generation"
+    );
+}
+
+#[test]
+fn tombstoning_a_document_removes_the_log_of_the_rev_it_dropped() {
+    let store = EmbeddedStore::open(tmp_path("rs_tombstone_rev_log.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let local_id = "issues|44444444444444444444444444444444";
+    let server_id = "k575pnjjhzf95ze91djp5v26b188xreb";
+    store
+        .remote_page_write(&RemotePageWrite {
+            subscription: "issues:tombstone".to_owned(),
+            members: vec![RemoteMember {
+                table: "issues".to_owned(),
+                server_document_id: server_id.to_owned(),
+            }],
+            projections: vec![AuthoritativeRow {
+                table: "issues".to_owned(),
+                local_document_id: Some(local_id.to_owned()),
+                server_document_id: server_id.to_owned(),
+                plain_hash: "plain:tombstone".to_owned(),
+                projection_hash: "projection:tombstone".to_owned(),
+                current_root_id: None,
+                current_node_id: None,
+                row: Some(format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#)),
+                logical_clock: Some(1.0),
+                received_time: 10,
+            }],
+            crdt: Vec::new(),
+            blobs: Vec::new(),
+            cursor: Some("cursor:tombstone".to_owned()),
+            received_time: 10,
+            result: None,
+        })
+        .unwrap();
+    let key = RevKey {
+        row: RowKey {
+            table: "issues".into(),
+            document_id: local_id.into(),
+        },
+        rev_id: "main".into(),
+    };
+    store
+        .rev_write(&RevState {
+            key: key.clone(),
+            frontier: vec![1],
+            snapshot: vec![2],
+            log: vec![vec![3], vec![4]],
+            lifecycle: RevLifecycle::Current,
+            updated_time: 10,
+        })
+        .unwrap();
+    assert_eq!(
+        store.rev_log_debug_read(&key).unwrap(),
+        vec![vec![3], vec![4]],
+        "setup did not write the current rev's log deltas"
+    );
+
+    store
+        .remote_subscription_delete("issues:tombstone", 20)
+        .unwrap();
+
+    assert!(
+        store.rev_read(&key.row).unwrap().is_empty(),
+        "the tombstone left the current rev record behind"
+    );
+    assert!(
+        store.rev_log_debug_read(&key).unwrap().is_empty(),
+        "the tombstone stranded the current rev's log under the document it deleted"
+    );
+}

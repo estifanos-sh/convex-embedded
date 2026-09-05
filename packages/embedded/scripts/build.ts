@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { workspaceVp } from "../../../config/build.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 run(process.execPath, ["scripts/contract.ts", "--check"], packageDir);
 await import("./compactor.ts");
-run("vp", ["pack"], packageDir);
+run(workspaceVp(), ["pack"], packageDir);
 await import("./wasm.ts");
 await import("./native.ts");
 await import("./mobile.ts");

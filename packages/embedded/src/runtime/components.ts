@@ -1,34 +1,31 @@
 import type { RuntimeStorageWriter, ReadSpec, WriteBatch } from "../storage/types";
 
-/** Installed component path. The empty string is the root app. @internal */
 export type ComponentInstancePath = string;
 
-/** Root app instance path. @internal */
 export const ROOT_INSTANCE: ComponentInstancePath = "";
 
-/** Runtime invalidation key for a logical table in a component instance. @internal */
 export function invalidationKey(instancePath: ComponentInstancePath, table: string): string {
   return instancePath === ROOT_INSTANCE ? table : `${instancePath}:${table}`;
 }
 
-/** Physical storage table for a logical table in a component instance. @internal */
 function physicalTable(instancePath: ComponentInstancePath, table: string): string {
   if (instancePath === ROOT_INSTANCE) return table;
   return `__e_${table}`;
 }
 
-/** Creates a logical view of storage for one component instance. @internal */
 export function namespaceStore(
   store: RuntimeStorageWriter,
   instancePath: ComponentInstancePath,
 ): RuntimeStorageWriter {
   if (instancePath === ROOT_INSTANCE) return store;
+  // A store class carries `commit`, `setup`, `clear`, and `close` on its prototype, so the scope
+  // delegates through the prototype chain: a spread would drop them and leave the type claiming
+  // methods the scoped object does not have.
   const mapScan = (spec: ReadSpec): ReadSpec => ({
     ...spec,
     table: physicalTable(instancePath, spec.table),
   });
-  return {
-    ...store,
+  const scoped: Pick<RuntimeStorageWriter, "crdt" | "doc" | "key" | "local"> = {
     doc: {
       count: {
         read: (spec) =>
@@ -74,8 +71,6 @@ export function namespaceStore(
           store.crdt.value.read(physicalTable(instancePath, table), rowId, field, ops),
       },
     },
-    // Dropped rather than forwarded: the parent's overlay would be addressed with this instance's
-    // logical table names, which are not the physical ones its rows are stored under.
     local: undefined,
     key: {
       page: {
@@ -83,9 +78,9 @@ export function namespaceStore(
       },
     },
   };
+  return Object.assign(Object.create(store) as RuntimeStorageWriter, scoped);
 }
 
-/** Maps a logical write batch into physical storage table names. @internal */
 export function namespaceBatch(instancePath: ComponentInstancePath, batch: WriteBatch): WriteBatch {
   if (instancePath === ROOT_INSTANCE) return batch;
   return {
@@ -134,7 +129,6 @@ export function namespaceBatch(instancePath: ComponentInstancePath, batch: Write
   };
 }
 
-/** Returns logical invalidation keys affected by a logical write batch. @internal */
 export function batchInvalidationKeys(
   instancePath: ComponentInstancePath,
   batch: WriteBatch,

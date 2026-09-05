@@ -25,9 +25,6 @@ declare const Worker: new (
 const createDocument = makeFunctionReference<"mutation", Record<string, never>, { _id: string }>(
   "documents:write",
 );
-const listDocuments = makeFunctionReference<"query", { limit?: number }, { _id: string }[]>(
-  "documents:read",
-);
 
 interface WalResult {
   walBefore: number;
@@ -94,8 +91,7 @@ async function run(storageId: string): Promise<WalResult> {
   });
   let rowsAfterReopen = 0;
   try {
-    const rows = await reopened.runner.runQuery(listDocuments, { limit: ROW_COUNT + 10 });
-    rowsAfterReopen = (rows as { _id: string }[]).length;
+    rowsAfterReopen = (await reopened.store.doc.count.read({ table: "documents" })) ?? 0;
   } finally {
     await reopened.store.close().catch(() => undefined);
     reopened.opfs.closeAll();

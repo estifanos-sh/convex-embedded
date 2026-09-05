@@ -12,6 +12,15 @@ pub const EXPLAIN_COLUMNS_TYPE: [&str; 8] = [
 pub const EXPLAIN_QUERY_PLAN_COLUMNS: [&str; 4] = ["id", "parent", "notused", "detail"];
 pub const EXPLAIN_QUERY_PLAN_COLUMNS_TYPE: [&str; 4] = ["INTEGER", "INTEGER", "INTEGER", "TEXT"];
 
+#[cfg(not(feature = "explain"))]
+pub fn insn_to_row(
+    _program: &PreparedProgram,
+    _insn: &Insn,
+) -> (&'static str, i64, i64, i64, Value, i64, String) {
+    ("Unavailable", 0, 0, 0, Value::Null, 0, String::new())
+}
+
+#[cfg(feature = "explain")]
 pub fn insn_to_row(
     program: &PreparedProgram,
     insn: &Insn,

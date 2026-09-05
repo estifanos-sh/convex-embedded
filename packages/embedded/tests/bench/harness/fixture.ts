@@ -33,6 +33,9 @@ import type {
 } from "../../../src/storage/types";
 import { loadNativeModule } from "../../../src/node/artifact";
 import { openArtifactStore, type StorageArtifactModule } from "../../../src/storage/artifact";
+import { StoreAdapter as StoreAdapterClass } from "../../../src/storage/binding";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../../src/contract/wire";
+import { recordCrossings, type CrossingRecorder } from "./crossing";
 import { encode } from "../../../src/runtime/codec";
 import { defineFunctions } from "../../../src/runtime/functions";
 import { getTimerTime } from "../../../src/lib/time";
@@ -125,10 +128,37 @@ export const benchModules = {
       return doc?._id === id;
     },
   }),
+  /**
+   * Reads the same page `listByChannel` does and then spends its time in the
+   * interpreter rather than in the store. It brackets the compute-to-crossing
+   * ratio from the far end: every other module here is thin enough that its
+   * cost is almost entirely the binding, which would make a JS engine's speed
+   * look irrelevant if it were the only shape measured.
+   */
+  digestByChannel: query({
+    args: { channel: v.string(), limit: v.number(), rounds: v.number() },
+    handler: async (ctx, args) => {
+      const rows = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (index) => index.eq("channel", args.channel))
+        .take(args.limit);
+      let digest = 0;
+      for (let round = 0; round < args.rounds; round += 1) {
+        for (const row of rows) {
+          for (let index = 0; index < row.body.length; index += 1) {
+            digest = (digest * 31 + row.body.charCodeAt(index)) | 0;
+          }
+          digest = (digest + row.sequence) | 0;
+        }
+      }
+      return digest;
+    },
+  }),
 };
 
 export const runtimeBenchRevs = {
   countByChannel: "messages:countByChannel",
+  digestByChannel: "messages:digestByChannel",
   get: "messages:get",
   insert: "messages:insert",
   listByChannel: "messages:listByChannel",
@@ -685,4 +715,34 @@ export function temporaryStorePath(): string {
 
 export function removeTemporaryStore(path: string): void {
   for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
+}
+
+export interface RecordedRuntimeBenchHarness extends RuntimeBenchHarness {
+  recorder: CrossingRecorder;
+}
+
+export async function createRecordedNativeRuntimeBenchHarness(
+  options: RuntimeBenchHarnessOptions = {},
+): Promise<RecordedRuntimeBenchHarness> {
+  const path = temporaryStorePath();
+  const binding = (await nativeModule().Store.open(
+    path,
+    path,
+    EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+  )) as StoreBinding;
+  const recorder = recordCrossings(binding);
+  const store = new StoreAdapterClass(recorder.binding);
+  await store.setup(runtimeBenchStoreSchema);
+  const harness = await seedHarness(store, options);
+  return {
+    ...harness,
+    recorder,
+    close: async () => {
+      try {
+        await harness.close();
+      } finally {
+        removeTemporaryStore(path);
+      }
+    },
+  };
 }

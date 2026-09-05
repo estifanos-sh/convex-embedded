@@ -2038,6 +2038,8 @@ dependencies = [
  "napi-derive",
  "napi-sys",
  "once_cell",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -2710,7 +2712,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
- "url",
  "uuid",
 ]
 
@@ -3625,7 +3626,6 @@ dependencies = [
  "polling",
  "rand 0.9.4",
  "rapidhash",
- "regex",
  "roaring",
  "rustc-hash",
  "rustix",

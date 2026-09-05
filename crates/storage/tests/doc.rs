@@ -35,6 +35,7 @@ fn legacy_document_schema() -> StoreSchema {
                 },
             ],
             crdt_fields: vec![],
+            document: None,
             indexes: vec![
                 IndexDef {
                     name: "by_slug".into(),
@@ -229,6 +230,7 @@ fn supports_camel_case_indexed_fields() {
                 field: Some("updatedAt".into()),
             }],
             crdt_fields: vec![],
+            document: None,
             indexes: vec![IndexDef {
                 name: "by_updatedAt".into(),
                 fields: vec!["updatedAt".into()],
@@ -332,6 +334,7 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
         local_fields: vec![],
         columns: vec![],
         crdt_fields: vec![],
+        document: None,
         indexes: vec![],
     });
     changed.hash = "1".repeat(64);
@@ -423,6 +426,7 @@ fn setup_detects_missing_index_columns_without_mutating_the_store() {
                 field: Some("slug".into()),
             }],
             crdt_fields: vec![],
+            document: None,
             indexes: vec![IndexDef {
                 name: "by_slug".into(),
                 fields: vec!["slug".into()],
@@ -530,6 +534,7 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
                 local_fields: vec![],
                 columns: vec![],
                 crdt_fields: vec![],
+                document: None,
                 indexes: vec![],
             }],
         };
@@ -550,6 +555,7 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
                 field: None,
             }],
             crdt_fields: vec![],
+            document: None,
             indexes: vec![],
         }],
     };
@@ -789,6 +795,7 @@ fn crdt_note_schema(hash: char, optional: bool, kind: CrdtFieldKind) -> StoreSch
                 kind,
                 optional,
             }],
+            document: None,
             indexes: vec![],
         }],
     }

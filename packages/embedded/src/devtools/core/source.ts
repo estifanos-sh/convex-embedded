@@ -19,13 +19,6 @@ import { CrdtLog } from "./crdt";
 import { ReplicationLog } from "./replication";
 import { getTimerTime } from "../../lib/time";
 
-/**
- * Creates a structured devtools source from an embedded client.
- *
- * @param client - Embedded client instance.
- * @returns Source consumed by the devtools UI.
- * @public
- */
 export function createEmbeddedDevtoolsSource(client: EmbeddedClient): EmbeddedDevtoolsSource {
   return new ClientDevtoolsSource(readDevtoolsBridge(client));
 }
@@ -176,9 +169,6 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
         this.rebuild();
         this.emitAll();
       })
-      // A panel observing a failing runtime must not itself become a second failure. Rendering the
-      // error can throw the same way reading it did, and an escaped rejection here reaches the
-      // application as an unhandled rejection from code the application never called.
       .catch((error: unknown) => {
         if (requestId !== this.refreshRequestId) return;
         this.runtime = undefined;
@@ -288,12 +278,9 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       this.queueView("scheduler");
       if (this.hasViewListeners("scheduler")) this.scheduleRuntimeRefresh();
     }
-    // Remote and conflict events are retained unconditionally: the window that diagnoses a
-    // replication defect is the one that elapsed before anyone opened the tab.
     if (event.type === "remote") {
       this.replicationLog.record(event);
       this.queueView("replication");
-      // A tick that touched a collaborative table may have folded a checkpoint on the way through.
       if (this.hasViewListeners("crdt") && (event.tick?.rowsApplied ?? 0) > 0) {
         this.scheduleRuntimeRefresh();
       }

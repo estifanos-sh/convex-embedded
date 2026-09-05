@@ -7768,6 +7768,7 @@ pub fn op_function(
                     }
                 }
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::NextVal => {
                 // The translator no longer emits `Function NextVal` — nextval
                 // is now handled entirely by the SequenceComputeNext +
@@ -7779,6 +7780,7 @@ pub fn op_function(
                         .to_string(),
                 ));
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::CurrVal => {
                 let seq_name = match state.registers[*start_reg].get_value() {
                     Value::Text(t) => t.as_str().to_string(),
@@ -7805,6 +7807,7 @@ pub fn op_function(
                     }
                 }
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::SetVal => {
                 // Pre-write validation: argument type + range check. The
                 // translator emits this Function call before the inline
@@ -7912,6 +7915,7 @@ pub fn op_function(
                 state.registers[*dest].set_int(pager.io.generate_random_number());
             }
             #[cfg(feature = "test_helper")]
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::TestNondetCounter => {
                 // Test-only: process-global atomic counter that increments on
                 // every evaluation. Used in sqltests to verify that the
@@ -8004,18 +8008,21 @@ pub fn op_function(
                 );
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Date => {
                 let values =
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]);
                 let result = exec_date(values);
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Time => {
                 let values =
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]);
                 let result = exec_time(values);
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::TimeDiff => {
                 if arg_count != 2 {
                     state.registers[*dest].set_null();
@@ -8033,18 +8040,21 @@ pub fn op_function(
                 let total_changes = res.load(Ordering::SeqCst);
                 state.registers[*dest].set_int(total_changes);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::DateTime => {
                 let values =
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]);
                 let result = exec_datetime_full(values);
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::JulianDay => {
                 let values =
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]);
                 let result = exec_julianday(values);
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::UnixEpoch => {
                 let values =
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]);
@@ -8087,6 +8097,7 @@ pub fn op_function(
             }
             #[cfg(feature = "fs")]
             #[cfg(not(target_family = "wasm"))]
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::LoadExtension => {
                 if !program.connection.can_load_extensions() {
                     crate::bail_parse_error!("runtime extension loading is disabled");
@@ -8095,16 +8106,19 @@ pub fn op_function(
                 let ext = resolve_ext_path(&extension.get_value().to_string())?;
                 program.connection.load_extension(ext)?;
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::StrfTime => {
                 let values =
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]);
                 let result = exec_strftime(values);
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Printf => {
                 let result = exec_printf(&state.registers[*start_reg..*start_reg + arg_count])?;
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::TableColumnsJsonArray => {
                 assert_eq!(arg_count, 1);
                 #[cfg(not(feature = "json"))]
@@ -8156,6 +8170,7 @@ pub fn op_function(
                     )?);
                 }
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::BinRecordJsonObject => {
                 assert_eq!(arg_count, 2);
                 #[cfg(not(feature = "json"))]
@@ -8236,6 +8251,7 @@ pub fn op_function(
                     )?);
                 }
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Attach => {
                 assert_eq!(arg_count, 3);
                 let filename = state.registers[*start_reg].get_value();
@@ -8270,6 +8286,7 @@ pub fn op_function(
                 state.active_op_state.clear();
                 state.registers[*dest].set_null();
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Detach => {
                 assert_eq!(arg_count, 1);
                 let dbname = state.registers[*start_reg].get_value();
@@ -8291,6 +8308,7 @@ pub fn op_function(
                     "{scalar_func:?} should be stripped during expression translation and never reach VDBE",
                 );
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::StatInit => {
                 // stat_init(n_col): Initialize a statistics accumulator
                 // Returns a blob containing the serialized StatAccum
@@ -8302,6 +8320,7 @@ pub fn op_function(
                 let accum = StatAccum::new(n_col);
                 state.registers[*dest].set_blob(accum.to_bytes())?;
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::StatPush => {
                 // stat_push(accum_blob, i_chng): Push a row into the accumulator
                 // i_chng is the index of the leftmost column that changed from the previous row
@@ -8325,6 +8344,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::StatGet => {
                 // stat_get(accum_blob): Get the stat1 string from the accumulator
                 // Returns the stat string "total avg1 avg2 ..."
@@ -8369,6 +8389,7 @@ pub fn op_function(
                 let auto_commit = program.connection.auto_commit.load(Ordering::SeqCst);
                 state.registers[*dest].set_int(if auto_commit { 1 } else { 0 });
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::SequenceWatermark => {
                 assert_eq!(arg_count, 1);
                 let sequence_name = match state.registers[*start_reg].get_value() {
@@ -8402,6 +8423,7 @@ pub fn op_function(
                     None => state.registers[*dest].set_value(Value::Null),
                 }
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::TestUintEncode => {
                 check_arg_count!(arg_count, 1);
                 let val = &state.registers[*start_reg];
@@ -8440,6 +8462,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::TestUintDecode => {
                 check_arg_count!(arg_count, 1);
                 let val = &state.registers[*start_reg];
@@ -8449,6 +8472,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::TestUintAdd
             | ScalarFunc::TestUintSub
             | ScalarFunc::TestUintMul
@@ -8484,6 +8508,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::TestUintLt | ScalarFunc::TestUintEq => {
                 check_arg_count!(arg_count, 2);
                 let a = parse_test_uint(&state.registers[*start_reg])?;
@@ -8501,6 +8526,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::StringReverse => {
                 check_arg_count!(arg_count, 1);
                 let val = &state.registers[*start_reg];
@@ -8518,18 +8544,21 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Gcd => {
                 check_arg_count!(arg_count, 2);
                 let a = state.registers[*start_reg].get_value();
                 let b = state.registers[*start_reg + 1].get_value();
                 state.registers[*dest].set_value(crate::functions::math::exec_gcd(a, b)?);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Lcm => {
                 check_arg_count!(arg_count, 2);
                 let a = state.registers[*start_reg].get_value();
                 let b = state.registers[*start_reg + 1].get_value();
                 state.registers[*dest].set_value(crate::functions::math::exec_lcm(a, b)?);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Repeat => {
                 check_arg_count!(arg_count, 2);
                 let input = state.registers[*start_reg].get_value();
@@ -8537,6 +8566,7 @@ pub fn op_function(
                 state.registers[*dest]
                     .set_value(crate::functions::string::exec_repeat(input, count));
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Lpad => {
                 let input = state.registers[*start_reg].get_value();
                 let length = state.registers[*start_reg + 1].get_value();
@@ -8548,6 +8578,7 @@ pub fn op_function(
                 state.registers[*dest]
                     .set_value(crate::functions::string::exec_lpad(input, length, fill));
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::Rpad => {
                 let input = state.registers[*start_reg].get_value();
                 let length = state.registers[*start_reg + 1].get_value();
@@ -8603,6 +8634,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ValidateIpAddr => {
                 check_arg_count!(arg_count, 1);
                 let val = &state.registers[*start_reg];
@@ -8623,6 +8655,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::NumericEncode => {
                 check_arg_count!(arg_count, 3);
                 let val = &state.registers[*start_reg];
@@ -8674,6 +8707,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::NumericDecode => {
                 check_arg_count!(arg_count, 1);
                 let val = &state.registers[*start_reg];
@@ -8691,6 +8725,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::NumericAdd
             | ScalarFunc::NumericSub
             | ScalarFunc::NumericMul
@@ -8723,6 +8758,7 @@ pub fn op_function(
                 };
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::NumericLt | ScalarFunc::NumericEq => {
                 check_arg_count!(arg_count, 2);
                 let lhs_val = state.registers[*start_reg].get_value().clone();
@@ -8741,42 +8777,49 @@ pub fn op_function(
                     }
                 };
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayAppend => {
                 check_arg_count!(arg_count, 2);
                 let arr_val = state.registers[*start_reg].get_value().clone();
                 let elem_val = state.registers[*start_reg + 1].get_value().clone();
                 state.registers[*dest].set_value(exec_array_append(&arr_val, &elem_val)?);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayPrepend => {
                 check_arg_count!(arg_count, 2);
                 let elem_val = state.registers[*start_reg].get_value().clone();
                 let arr_val = state.registers[*start_reg + 1].get_value().clone();
                 state.registers[*dest].set_value(exec_array_prepend(&arr_val, &elem_val)?);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayCat => {
                 check_arg_count!(arg_count, 2);
                 let a_val = state.registers[*start_reg].get_value().clone();
                 let b_val = state.registers[*start_reg + 1].get_value().clone();
                 state.registers[*dest].set_value(exec_array_cat(&a_val, &b_val)?);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayRemove => {
                 check_arg_count!(arg_count, 2);
                 let arr_val = state.registers[*start_reg].get_value().clone();
                 let target = state.registers[*start_reg + 1].get_value().clone();
                 state.registers[*dest].set_value(exec_array_remove(&arr_val, &target)?);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayContains => {
                 check_arg_count!(arg_count, 2);
                 let arr_val = state.registers[*start_reg].get_value().clone();
                 let target = state.registers[*start_reg + 1].get_value().clone();
                 state.registers[*dest].set_value(exec_array_contains(&arr_val, &target));
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayPosition => {
                 check_arg_count!(arg_count, 2);
                 let arr_val = state.registers[*start_reg].get_value().clone();
                 let target = state.registers[*start_reg + 1].get_value().clone();
                 state.registers[*dest].set_value(exec_array_position(&arr_val, &target));
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayLength => {
                 // 1-arg form: equivalent to `array_length(arr, 1)`. 2-arg form
                 // honors the dimension and walks into nested arrays for dim > 1
@@ -8796,6 +8839,7 @@ pub fn op_function(
                     None => state.registers[*dest].set_null(),
                 };
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArraySlice => {
                 check_arg_count!(arg_count, 3);
                 let arr_val = state.registers[*start_reg].get_value().clone();
@@ -8804,6 +8848,7 @@ pub fn op_function(
                 let result = exec_array_slice(&arr_val, &start_idx, &end_idx)?;
                 state.registers[*dest].set_value(result);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::StringToArray => {
                 let text = state.registers[*start_reg].get_value().clone();
                 let delimiter = state.registers[*start_reg + 1].get_value().clone();
@@ -8818,6 +8863,7 @@ pub fn op_function(
                     null_str.as_ref(),
                 )?);
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayToString => {
                 let arr_val = state.registers[*start_reg].get_value().clone();
                 let delimiter = state.registers[*start_reg + 1].get_value().clone();
@@ -8832,18 +8878,21 @@ pub fn op_function(
                     null_str.as_ref(),
                 ));
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayOverlap => {
                 check_arg_count!(arg_count, 2);
                 let a_val = state.registers[*start_reg].get_value().clone();
                 let b_val = state.registers[*start_reg + 1].get_value().clone();
                 state.registers[*dest].set_value(exec_array_overlap(&a_val, &b_val));
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::ArrayContainsAll => {
                 check_arg_count!(arg_count, 2);
                 let a_val = state.registers[*start_reg].get_value().clone();
                 let b_val = state.registers[*start_reg + 1].get_value().clone();
                 state.registers[*dest].set_value(exec_array_contains_all(&a_val, &b_val));
             }
+            #[cfg(feature = "sql-functions-full")]
             ScalarFunc::StructPack
             | ScalarFunc::StructExtractFunc
             | ScalarFunc::UnionValueFunc
@@ -8853,7 +8902,14 @@ pub fn op_function(
                     "{scalar_func} should be desugared to a dedicated instruction, not Function"
                 )))
             }
+            #[cfg(not(feature = "sql-functions-full"))]
+            other => {
+                return Err(LimboError::ParseError(format!(
+                    "scalar function {other} is not supported in this build"
+                )))
+            }
         },
+        #[cfg(feature = "sql-functions-full")]
         crate::function::Func::Vector(vector_func) => {
             let args = &state.registers[*start_reg..*start_reg + arg_count];
             match vector_func {
@@ -8911,6 +8967,12 @@ pub fn op_function(
                 }
             }
         }
+        #[cfg(not(feature = "sql-functions-full"))]
+        crate::function::Func::Vector(f) => {
+            return Err(LimboError::ParseError(format!(
+                "vector function {f} is not supported in this build"
+            )))
+        }
         crate::function::Func::External(f) => match f.func {
             ExtFunc::Scalar {
                 context,
@@ -8953,6 +9015,7 @@ pub fn op_function(
             }
             _ => unreachable!("aggregate called in scalar context"),
         },
+        #[cfg(feature = "sql-functions-full")]
         crate::function::Func::Math(math_func) => match math_func.arity() {
             MathFuncArity::Nullary => match math_func {
                 MathFunc::Pi => {
@@ -9003,6 +9066,13 @@ pub fn op_function(
                 ),
             },
         },
+        #[cfg(not(feature = "sql-functions-full"))]
+        crate::function::Func::Math(f) => {
+            return Err(LimboError::ParseError(format!(
+                "math function {f} is not supported in this build"
+            )))
+        }
+        #[cfg(feature = "alter")]
         crate::function::Func::AlterTable(alter_func) => {
             let r#type = &state.registers[*start_reg].get_value().clone();
 
@@ -9593,6 +9663,12 @@ pub fn op_function(
             } else {
                 state.registers[*dest + 4].set_value(sql.clone());
             }
+        }
+        #[cfg(not(feature = "alter"))]
+        crate::function::Func::AlterTable(_) => {
+            return Err(LimboError::ParseError(
+                "ALTER TABLE is not supported in this build".to_string(),
+            ))
         }
         #[cfg(all(feature = "fts", not(target_family = "wasm")))]
         crate::function::Func::Fts(fts_func) => {

@@ -33,7 +33,7 @@ import {
   settlementValidator,
 } from "./model";
 import { inlineBlobInsert } from "./blob";
-import schema from "./schema";
+import schema, { storedRuntimeValidator } from "./schema";
 import { read as readTime } from "./time";
 import { bytesHash, hashDocument, hashValue } from "../lib/hash";
 import {
@@ -67,20 +67,15 @@ const SEED_PEER = "18446744073709551614";
 const MAX_MATERIALIZE_ROWS = 128;
 const MAX_MATERIALIZE_FIELDS = 128; // Counted per row: N declared fields cap a table at 128/N rows.
 const CONVEX_TRANSACTION_BYTES = 16 * 1024 * 1024;
-// Keep one quarter for Convex document/query overhead and the materialized return value.
 const CRDT_SOURCE_BYTES = (CONVEX_TRANSACTION_BYTES * 3) / 4;
 const CRDT_EFFECT_ACCOUNTING_BYTES = 1024;
 const CONVEX_ARRAY_ELEMENTS = 8192;
-// Witnesses cross the component boundary flattened into one argument array, so Convex's element
-// cap — not rows times fields — is the real bound.
 const MAX_CRDT_WITNESSES = CONVEX_ARRAY_ELEMENTS;
 const MAX_MATERIALIZE_EFFECTS = Math.min(
   CRDT_SOURCE_BYTES / CRDT_EFFECT_ACCOUNTING_BYTES,
   CONVEX_ARRAY_ELEMENTS - 1,
 );
 const MAX_MATERIALIZE_BYTES = CRDT_SOURCE_BYTES;
-// A device can only outrun its own settlements by the pushes it keeps in flight, so a tail longer
-// than this was not authored between the witness and this commit and must rebase regardless.
 const MAX_WITNESS_TAIL = 256;
 const MAX_REPLAY_REVISION_CHECKPOINTS = 128;
 const MAX_REPLAY_REVISION_FIELDS = 1_024;
@@ -267,12 +262,8 @@ export const commit = mutation({
     if (request.kind === "apply") {
       await crdtDetach(ctx, request.changes);
       const verifiers = verifierCache();
-      // Keep a quarter for the effect payloads and document rows this push has still to write, so a
-      // fold can never consume the headroom the write it rode in on depends on.
       const headroom = (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining;
       const foldBudget = { bytes: Math.floor((headroom * 3) / 4) };
-      // A batch re-verifies the same field once per effect, so only its last effect may fold: an
-      // earlier fold would rewrite the whole checkpoint again for every effect still to come.
       const lastOfField = new Map<string, string>();
       for (const effect of request.crdt) {
         lastOfField.set(`${effect.table} ${effect.rowId} ${effect.field}`, effect.effectId);
@@ -386,20 +377,6 @@ async function witnessAssert(
   }
 }
 
-/**
- * The device's accepted cursor lags its own unsettled effects. It applies an effect locally before
- * it pushes, but the append cursor is assigned by the server and only reaches the device with that
- * push's settlement, so a mutation that runs in between witnesses a cursor from before its own
- * earlier edit. Those effects are still part of the base this witness describes, and the log they
- * extend is the same one the device holds; only an append the device did not author moved the base
- * out from under it. `SEED_PEER` counts as self-authored because genesis is derived deterministically
- * from the insert value every device already agrees on. The byte-exact re-derivation in
- * `effectVerify` remains the authority on whether the tail is also in the order the device derived.
- *
- * `peers` is the client's whole registered set, not one peer: a structural effect is authored by
- * an application-owned document under its own peer, and comparing against the device peer alone
- * would make a client's own structural tail look foreign and rebase it against itself.
- */
 async function tailIsSelfAuthored(
   ctx: MutationCtx,
   field: CrdtField,
@@ -937,7 +914,7 @@ export const replayConsume = mutation({
       replayId: v.string(),
       fingerprint: v.string(),
       logicalFingerprint: v.string(),
-      runtime: runtimeValidator,
+      runtime: storedRuntimeValidator,
       acknowledgeReplayId: v.optional(v.string()),
       resultHash: v.string(),
       mutationTime: v.number(),
@@ -1010,8 +987,6 @@ export const pull = query({
         const rightKey = memberKey(right.table, right.rowId);
         return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
       });
-    // App-query rows are the entire plain-data source of truth. Convex reruns this query when
-    // that authorized result changes, so there is no component cursor or shadow row state.
     const changes = await Promise.all(
       [...current.values()].map(async (row) => ({
         op: "put" as const,
@@ -1029,10 +1004,6 @@ export const pull = query({
   },
 });
 
-/**
- * Page immutable causal effects for a field. The cursor is the last effect ID, not a mutable
- * server head: concurrent appends are independent and CRDT merge order is supplied by the bytes.
- */
 export const causalRead = query({
   args: {
     table: v.string(),
@@ -1059,8 +1030,6 @@ export const causalRead = query({
       )
       .unique();
     if (!field || field.detached || field.epoch !== args.epoch) return { kind: "stale" as const };
-    // The index's implicit creation-time suffix is monotonic across committed appends. Do not
-    // page by client effectId: it is an idempotency key, not an ordering key.
     const page = await ctx.db
       .query("crdtPayloads")
       .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
@@ -1250,8 +1219,6 @@ export const materialize = query({
       for (const field of fields) {
         if (field.detached || !request.fields.has(field.field)) continue;
         const verifier = verifiers(crdtArtifact(field.kind, "materialize"));
-        // Each field reads only its own post-checkpoint tail. A row-wide read would put every
-        // effect ever appended to the row into the OCC read set and into the effect bound.
         const materialized = await fieldMaterialize(
           ctx,
           field,
@@ -1286,13 +1253,10 @@ async function acknowledgeWrite(
   const row = await mutationReplayRead(ctx, identity, replayId);
   if (!row) return;
   if (row.acknowledgedAt === undefined) {
-    // Commit timestamps are assigned by Convex in this transaction. The fact lives on the exact
-    // settlement row, so later rows cannot become eligible for destructive GC by accident.
     await ctx.db.patch("mutations", row._id, { acknowledgedAt: ctx.db.vars.commitTs });
   }
 }
 
-/** Mutation identity survives page, worker, and remote-client incarnations. */
 async function mutationLogicalRead(
   ctx: MutationCtx,
   identity: string | undefined,
@@ -1572,8 +1536,6 @@ async function crdtWrite(
     if (staged.state !== "staged" || !effectMatches(staged, effect))
       throw new Error("CRDT staged effect changed before commit.");
     const cursor = await appendCursor(ctx, field);
-    // The staged row carries the client's local id; commit re-addresses it to the hosted id the
-    // replay resolved, or the prior-effect idempotency check rejects every retry.
     await ctx.db.patch("crdtPayloads", staged._id, {
       state: "applied",
       fieldId: field._id,
@@ -1644,10 +1606,6 @@ function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
   return a.byteLength === b.byteLength && a.every((value, index) => value === b[index]);
 }
 
-/**
- * Identity of an effect the log already holds. `rowId` is excluded: a staged row keeps the client's
- * local id until commit re-addresses it, so each caller compares it only where it is settled.
- */
 function effectColumns(effect: Parameters<typeof crdtWrite>[2]) {
   return {
     effectId: effect.effectId,
@@ -1688,16 +1646,8 @@ function effectMatches(row: CrdtPayload, effect: Parameters<typeof crdtWrite>[2]
   );
 }
 
-/** Zero-padded so lexicographic index order equals numeric order, and wide enough to stay exact. */
 const APPEND_CURSOR_DIGITS = 15;
 
-/**
- * The next append cursor for one field, derived from the immutable log's own tail rather than a
- * mutable head on `crdtFields`. `ctx.db.vars.commitTs` cannot serve here: it is a placeholder that
- * only resolves inside a `v.commitTs()` field, so stringifying it yields one constant for every
- * effect. Every append already reads this field's whole payload range in `effectVerify`, so Convex
- * serializes same-field appends and the sequence is gap-free and strictly increasing in commit order.
- */
 async function appendCursor(ctx: MutationCtx, field: CrdtField): Promise<string> {
   const latest = await latestCursorRead(ctx, field);
   const previous = latest === undefined ? 0 : Number(latest);
@@ -1761,9 +1711,6 @@ async function effectVerify(
   }
   verifier.reset();
   for (const source of sources) verifier.import(source);
-  // `peers` is what makes the structural check meaningful: the verifier reads the candidate's
-  // authors out of the bytes and admits the span only when every one of them is a peer this client
-  // registered, so no client can relay operations minted under a peer it does not own.
   const intent = new TextEncoder().encode(
     JSON.stringify({
       kind: effect.kind,
@@ -1784,32 +1731,15 @@ async function effectVerify(
 }
 
 interface VerifiedBase {
-  /** Bytes of the checkpoint those sources started from, or zero when the field has none. */
   checkpointBytes: number;
-  /** The checkpoint's identity, carried so a fold can name the checkpoint it supersedes. */
   checkpointId?: DataModel["crdtCheckpoints"]["document"]["_id"];
-  /** Committed effects read after that checkpoint, and their bytes. */
   tail: number;
   tailBytes: number;
 }
 
-/**
- * The push folds a field's checkpoint and tail into a new checkpoint whenever the tail has grown
- * large enough to pay for the rewrite. `effectVerify` has already read both and imported them into
- * Wasm to verify this effect, so the fold costs one export and one checkpoint write; the expensive
- * half — paging the tail back out of the database — is already spent.
- *
- * Folding at tail `k` costs `C + k*g/2` read plus `C/k` written per push, for a checkpoint of `C`
- * bytes and effects of `g` bytes. That is minimised at `k = sqrt(2C/g)`, which in the quantities
- * this transaction already holds is exactly `tailBytes * tailEffects >= 2 * checkpointBytes`.
- */
 const MIN_FOLD_TAIL_EFFECTS = 4;
-// The fold removes a superseded checkpoint in one pass or not at all: a partial removal would strand
-// a readable checkpoint over a released blob, and the fold has no resumption path. Its blob row and
-// checkpoint row accompany the chunks.
 const removeRows = (chunks: number) => chunks + 2;
 
-/** Remaining checkpoint bytes this push may rewrite, shared across every field it folds. */
 interface FoldBudget {
   bytes: number;
 }
@@ -1820,11 +1750,6 @@ function foldDue(base: VerifiedBase): boolean {
   return base.tailBytes * tail >= 2 * base.checkpointBytes;
 }
 
-/**
- * Fold the base `verifier` already holds into a checkpoint through `throughCursor`. The caller has
- * verified and committed the effect at that cursor, so the verifier is one import behind the log.
- * Returns the bytes written, or `null` when the fold did not run or outgrew the wire ceiling.
- */
 async function tailFold(
   ctx: MutationCtx,
   field: CrdtField,
@@ -1894,11 +1819,6 @@ async function tailFold(
   return bytes;
 }
 
-/**
- * One checkpoint blob, reassembled from its chunk rows. A chunk is a fixed-width slice of a single
- * Loro update, not an update of its own, so importing chunks individually fails the whole-blob
- * checksum the moment a checkpoint outgrows `WIRE_BLOB_CHUNK_BYTES`.
- */
 function checkpointJoin(chunks: Array<{ ordinal: number; bytes: ArrayBuffer }>): ArrayBuffer {
   if (chunks.some((chunk, index) => chunk.ordinal !== index))
     throw new Error("CRDT checkpoint blob is incomplete.");
@@ -1946,8 +1866,6 @@ async function fieldMaterialize(
         ? "CRDT materialization exceeds its effect bound for one field."
         : "CRDT materialization exhausted its row effect budget across the requested fields; materialize fewer fields per read.",
     );
-  // Only committed effects of this field's current epoch contribute; a staged effect carries no
-  // fieldId, so it is outside this range, and the state check keeps that an invariant, not luck.
   const tail = page.filter(
     (effect) => effect.state === "applied" && effect.appendCursor !== undefined,
   );
@@ -2020,7 +1938,6 @@ class Verifier {
     }
   }
 
-  /** The verifier's own base, re-encoded as one checkpoint. `null` means it did not fit `max`. */
   snapshot(max: number): Uint8Array | null {
     const snapshot = this.#exports.snapshot_export;
     if (!snapshot) throw new Error("CRDT Wasm does not support checkpoint export.");
@@ -2074,9 +1991,6 @@ class Verifier {
   }
 }
 
-// Each artifact is one Cargo feature of the compactor crate, so its exports are disjoint:
-// verify.wasm verifies loro `apply` intents only, scalar.wasm verifies every scalar-kind intent
-// and every `initialize` intent of any kind, and loro.wasm only materializes.
 type CrdtArtifact = "verify" | "scalar" | "loro";
 
 function crdtArtifact(
@@ -2088,7 +2002,6 @@ function crdtArtifact(
   return kind === "loro" ? "loro" : "scalar";
 }
 
-// The cache key is the artifact itself, so a reused instance is always the one selection asked for.
 function verifierCache(): (artifact: CrdtArtifact) => Verifier {
   const instances = new Map<CrdtArtifact, Verifier>();
   return (artifact) => {
@@ -2100,8 +2013,6 @@ function verifierCache(): (artifact: CrdtArtifact) => Verifier {
   };
 }
 
-// Static, because the Convex UDF runtime refuses dynamic import while a query or mutation runs
-// (isolate UdfPhase); verification runs inside commit and materialize.
 function verifierFor(artifact: CrdtArtifact): Verifier {
   if (artifact === "verify") return new Verifier(instantiateVerify());
   if (artifact === "loro") return new Verifier(instantiateLoro());
@@ -2115,25 +2026,8 @@ async function clientRead(ctx: MutationCtx, clientId: string) {
     .unique();
 }
 
-/**
- * A client owns a bounded set of CRDT peers rather than one.
- *
- * @remarks
- * The device store authors every scalar effect itself under one stable peer. A structural Loro
- * effect is authored by an application-owned `LoroDoc`, which is an independent Loro session with
- * its own peer, so one client legitimately presents one peer per live structural document; making
- * those documents share the device peer would let two of them mint conflicting operations under
- * the same `(peer, counter)` and diverge replicas permanently. Admission stays bounded and every
- * effect must name a peer already inside the set or one the set still has room for, so a client
- * cannot mint operations under an arbitrary peer.
- *
- * Oldest-first eviction is safe: an evicted peer is re-admitted by its next effect, and the only
- * thing it loses meanwhile is {@link tailIsSelfAuthored}'s witness exemption, which costs a rebase
- * rather than correctness.
- */
 const MAX_CLIENT_PEERS = 64;
 
-/** Admit `peerId` into this client's registered set and return the set that admission produced. */
 async function peerAssert(
   ctx: MutationCtx,
   clientId: string,
@@ -2153,7 +2047,6 @@ async function peerAssert(
   return clientPeers({ ...client, peerIds });
 }
 
-/** Every peer this client owns: the device store's own peer plus its live document peers. */
 function clientPeers(client: { peerId?: string; peerIds?: string[] } | null): Set<string> {
   const peers = new Set<string>(client?.peerIds ?? []);
   if (client?.peerId !== undefined) peers.add(client.peerId);

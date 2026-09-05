@@ -40,13 +40,8 @@ export const PeerOp = {
 } as const;
 
 export type PeerOpCode = (typeof PeerOp)[keyof typeof PeerOp];
-/** Exact contract required for one browser coordination session. @internal */
 export const BrowserCoordinationContractId = CURRENT_BROWSER_COORDINATION_CONTRACT_ID;
 
-/**
- * Why a leader rejected an attach. Identity and storage-path mismatches are permanent — the
- * follower must fail instead of retrying; anything else is retried with bounded backoff.
- */
 export const RejectCode = {
   IdentityMismatch: 1,
   StoragePathMismatch: 2,
@@ -57,7 +52,6 @@ export const RejectCode = {
 
 export type RejectCodeValue = (typeof RejectCode)[keyof typeof RejectCode];
 
-/** An attach rejection carrying its structured {@link RejectCode}. */
 export class AttachRejection extends Error {
   constructor(
     readonly code: RejectCodeValue,
@@ -82,7 +76,6 @@ export type ControlMessage =
   | {
       identity: RuntimeIdentity;
       leaderEpoch: string;
-      /** Canonical decimal term allocated by the physical store owner. */
       leaderFence: string;
       leaderId: string;
       op: typeof ControlOp.BroadcastLeader;
@@ -95,7 +88,6 @@ export type PeerMessage =
       clientId: string;
       identity: RuntimeIdentity;
       leaderEpoch: string;
-      /** The term advertised by the leader this attach is targeting. */
       leaderFence: string;
       op: typeof PeerOp.Attach;
       coordinationId: typeof BrowserCoordinationContractId;
@@ -123,7 +115,6 @@ export type PeerMessage =
       leaderEpoch: string;
       leaderFence: string;
       leaderId: string;
-      /** The leader's device-only module configuration, which a follower cannot read itself. */
       localConfigured?: boolean;
       op: typeof PeerOp.Attached;
       coordinationId: typeof BrowserCoordinationContractId;
@@ -249,12 +240,10 @@ export function requestAck(
   };
 }
 
-/** A decimal term is a wire value, not a JavaScript number: no signs, exponents, or leading zeroes. */
 export function isCanonicalFence(value: unknown): value is string {
   return typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
 }
 
-/** Compare two validated decimal terms without losing precision to Number. */
 export function compareFence(left: string, right: string): -1 | 0 | 1 {
   if (left.length !== right.length) return left.length < right.length ? -1 : 1;
   if (left === right) return 0;
@@ -284,7 +273,6 @@ function isRuntimeIdentity(value: unknown): value is RuntimeIdentity {
   );
 }
 
-/** Frames from another bundle must never reach a handler: reload before rejoining the channel. */
 export function hasCurrentCoordinationId(value: unknown): value is Record<string, unknown> {
   return (
     isRecord(value) &&
@@ -293,13 +281,6 @@ export function hasCurrentCoordinationId(value: unknown): value is Record<string
   );
 }
 
-/**
- * Identifies a frame that cannot safely be interpreted on a private coordination channel.
- *
- * A future bundle may introduce a new numeric operation before this bundle knows its enum member.
- * Those channels carry coordination frames only, so any numeric `op` without this exact contract
- * is fail-closed. Messages without an operation remain unrelated noise and are ignored.
- */
 export function isForeignCoordinationFrame(value: unknown): boolean {
   return isRecord(value) && typeof value.op === "number" && !hasCurrentCoordinationId(value);
 }

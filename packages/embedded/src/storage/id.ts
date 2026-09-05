@@ -1,27 +1,15 @@
-/**
- * Runtime resolution of declared `v.id("_storage")` field paths against hosted rows. The schema
- * object emits path strings; this pure module compiles them into segment matchers and reads the
- * hosted storage ids a row references, so the wrapper (live-row leg) and the component (rev-node
- * leg) share one extraction vocabulary with no `typescript` dependency.
- *
- * @packageDocumentation
- */
-
 type StorageIdPathSegment =
   | { kind: "array" }
   | { kind: "field"; name: string }
   | { kind: "record" };
 
-/** A compiled per-table set of storage-id paths, ready for {@link readStorageIds}. */
 export type CompiledStorageIdPaths = StorageIdPathSegment[][];
 
-/** The dereferenced/newly-referenced multisets between a prior and a new row (§3). */
 export interface StorageIdDiff {
   dereferenced: string[];
   newlyReferenced: string[];
 }
 
-/** Compile path strings (`image`, `attachments[]`, `files{}`, `gallery[].assets{}`) into matchers. */
 export function compileStorageIdPaths(paths: readonly string[]): CompiledStorageIdPaths {
   return paths.map((path) => compilePath(path));
 }
@@ -63,7 +51,6 @@ function compilePath(path: string): StorageIdPathSegment[] {
   return segments;
 }
 
-/** Read every hosted storage id a row references at the compiled paths, with multiplicity. */
 export function readStorageIds(
   row: Record<string, unknown> | null,
   compiled: CompiledStorageIdPaths,
@@ -99,7 +86,6 @@ function walkStorageIdPath(
   walkStorageIdPath((value as Record<string, unknown>)[segment.name], path, index + 1, out);
 }
 
-/** Multiset difference: ids in `before` not in `after` (dereferenced) and the reverse (referenced). */
 export function diffStorageIds(before: readonly string[], after: readonly string[]): StorageIdDiff {
   return {
     dereferenced: multisetSubtract(before, after),

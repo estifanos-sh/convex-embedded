@@ -1122,6 +1122,76 @@ per-page block, rather than a per-context one, is the shape that would let the o
 it is a redesign of a delicate test and was not attempted without a lane to measure it against.
 The WebKit `worker request "route" timed out after 30000ms` half remains unestablished.
 
+### `converges alternating CRDT edits` was three failures stacked — recorded 2026-09-03
+
+**The `disclosedCrdtRow` fix is deployed and it works; that entry is history, not the current
+failure.** `harmless-gnat-134` answers the identity request with `sha256:27f06c74…`, the contract
+this tree carries, so the lanes measure the current server. Across six browser-lane runs today the
+string `Embedded causal row is no longer authorized by the app query` appears nowhere, every
+replica's whole diagnostic stream reads `pullDiagnostics: 0` and `errors: []`, and both replicas
+reach `abcAB01234567`. `checkpoint manifest kept changing during bounded restart` did not appear
+either, so the four-restart budget was never exhausted. Read the "one row leaving the app query's
+window" entry above as a fixed defect.
+
+**What it was hiding is the entry below it, and that entry's 2026-09-02 correction is wrong.**
+`pushAccepted` really does count fewer settlements than were dispatched, and it is not a draining
+burst read at its tail. A browser-lane run on 2026-09-03 reported
+`expected 2 to be greater than or equal to 9` with the document converged on both replicas and on
+the deployment; the authoring replica's whole run summed `pushAttempted 10, receiptsPushed 10,
+pushFailed 0, pushConflicts 0, pushRebases 0` — and `pushAccepted 2`. A whole-run receipt total
+equal to the whole-run dispatch total cannot be explained by receipts batching.
+
+**Reproduced outside the browser, so it is not the browser event bridge.** Two node replicas driven
+through `src/node/client` against the same deployment — create, one splice, then the eight-splice
+burst — reported `pushAttempted 10, pushAccepted 4, receiptsPushed 1` with
+`pending.settlements: 9`, i.e. ten durable settlements and four counted. `emitWorkerRemoteEvent`'s
+fences are therefore exonerated a second time, and the entry two sections down that ruled them out
+was right about them and wrong to conclude there was nothing to lose.
+
+**Established by probe — two driver calls dropped the tick they had already filled.** `eprintln!`
+instrumentation in `crates/remote/src/driver.rs`, rebuilt into the node artifact, printed
+`complete_remote_push outcome=Applied` ten times and `remote_settlement_write tick accepted=…`
+summing to ten, while only two of those ticks reached `observe`. Tagging every
+`remote_settlement_write()` call site showed the lost ones arriving through `receive_once` and
+`actor_io`. Both trace back to a turn that pumps the socket while waiting for a hosted result and
+then discards what the pump produced: `drive_crdt_window` called
+`self.receive_once_before(deadline, "query").await?` for its value's side effect only, and
+`wait_for_query_result` ended `.map(|(result, _)| result)`. A mutation response harvested there is
+settled by `receive_once_with_timeout`'s own `remote_settlement_write`, so the discarded tick was
+carrying committed work: `settlements` — the terminal verdicts `subscribeToMutationSettlements`
+publishes — plus `changed_tables`, `rows_applied`, `retained_revisions`, `received`, and the push
+counters. Nothing re-derives a settlement that already committed, so the loss was permanent.
+
+The driver now holds that work in `carried_tick` and merges it, ahead of its own, into the next tick
+that leaves through `tick_release` — the one funnel every returned tick already passed through as
+`pending_write`. `driver.rs`'s
+`a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_next_tick` pins it and fails
+without the change. The same node probe after the change reports `pushAttempted 10,
+pushAccepted 10`, and `received` rose from 2 to 70 — the transport frames those turns consumed were
+being dropped with everything else.
+
+**Measured, and it is why the lane's 15s propagation budgets keep expiring — a fresh replica's
+first page costs 12.9s.** A node replica opened against the workspace deployment on 2026-09-03 with
+one `documents:read { limit: 40 }` watch emitted its first and only page tick at 12785ms:
+`rows=40, snap=1`, nothing before it. A page's CRDT history is one hosted round trip per field per
+row, 40 rows × 2 declared fields, and the actor emits no tick at all while `prepare_page_crdt` runs.
+Every browser run adds rows to that window, so this grows. Three `runtime.ts` tests waited on
+cross-replica propagation inside 15s while paying it; they now scope their watch and their read to
+`prefix: <their own runId>`, which both already filtered to client-side, the same fix
+`installMetalDevicePage` took. The cost itself is unchanged and the `demo` lane still crosses the
+whole window.
+
+**Not established — after a close and reopen, a browser peer never receives the row's deletion.**
+With the scope fix in, `converges alternating CRDT edits` fails at exactly one place in five of five
+runs: `expected { …(5) } to be undefined` on the peer, after the authoring replica's delete. The
+authoring replica reopens, pushes the delete at 811ms, settles it at 1300ms with
+`rows: 1, pullSnapshots: 2, changedTables: ["documents"]`, and reads back `undefined`; the peer
+reopens, takes its two snapshots at 1226ms, and then emits nothing at all for the remaining 15s
+while its local read keeps returning the row. The row is gone from the deployment — probed
+directly, `documents:read { slug }` returns `[]`. Two node replicas do not reproduce it: the same
+shape converges in 403ms without a reopen and 1011ms with one, so whatever this is lives in the
+browser host rather than in the shared driver. No cause is established; do not pin one.
+
 <!-- convex-ai-start -->
 
 This project uses [Convex](https://convex.dev) as its backend.

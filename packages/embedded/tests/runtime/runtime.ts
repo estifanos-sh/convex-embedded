@@ -79,6 +79,8 @@ const { query, mutation } = functions.replicated;
 const { action } = functions.remote;
 let flakyFails = false;
 let flakyStarted: (() => void) | undefined;
+let gatedStarted: (() => void) | undefined;
+let gatedRelease: Promise<void> | undefined;
 
 const messages = {
   stampCommitTs: mutation({
@@ -323,6 +325,18 @@ const messages = {
         channel: args.channel,
       }),
   }),
+  scheduleAt: mutation({
+    args: { channel: v.string(), atMs: v.number() },
+    handler: (ctx, args) =>
+      (ctx.scheduler as { runAt(ms: number, ref: string, args: unknown): Promise<string> }).runAt(
+        args.atMs,
+        "messages:childInsert",
+        {
+          body: "scheduled",
+          channel: args.channel,
+        },
+      ),
+  }),
   scheduleCommitTs: mutation({
     args: {},
     handler: (ctx) =>
@@ -348,6 +362,14 @@ const messages = {
       ).runAfter(0, "messages:childInsert", { body: "scheduled", channel: args.channel });
       throw new Error("schedule rollback boom");
     },
+  }),
+  channelCount: query({
+    args: { channel: v.string() },
+    handler: (ctx, args) =>
+      ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .count(),
   }),
   queryConsumers: query({
     args: { channel: v.string() },
@@ -755,6 +777,35 @@ const messages = {
       return 1 as never;
     },
   }),
+  tag: mutation({
+    args: { name: v.string() },
+    handler: (ctx, args) => ctx.db.insert("tags", { name: args.name }),
+  }),
+  gatedRows: query({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      const rows = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .collect();
+      gatedStarted?.();
+      if (gatedRelease) await gatedRelease;
+      return rows.map((row) => row.body);
+    },
+  }),
+  gatedPair: query({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      const tags = await ctx.db.query("tags").collect();
+      gatedStarted?.();
+      if (gatedRelease) await gatedRelease;
+      const rows = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .collect();
+      return { bodies: rows.map((row) => row.body), tags: tags.map((row) => row.name) };
+    },
+  }),
   flakyList: query({
     args: { channel: v.string() },
     handler: async (ctx, args) => {
@@ -806,6 +857,25 @@ async function waitFor(check: () => boolean | Promise<boolean>, message: string)
   );
 }
 
+/**
+ * Every real `RemoteSurface` is one `StoreAdapter` object literal, so a fake omits no member; the
+ * lanes this one drives never reach past `scope.write` (`law:fake-parity`).
+ */
+function scopeRecordingRemote(scopes: RemoteScope[]): RemoteSurface {
+  return {
+    close: async () => undefined,
+    start: async () => undefined,
+    pull: () => Promise.reject(new Error("scope-recording remote does not pull")),
+    doc: { push: () => Promise.reject(new Error("scope-recording remote does not push")) },
+    identity: () => Promise.reject(new Error("scope-recording remote has no identity")),
+    scope: {
+      write: async (scope) => {
+        scopes.push(scope);
+      },
+    },
+  };
+}
+
 class FakeStorage implements RuntimeStorage {
   private now = 1;
   private seq = 0;
@@ -824,13 +894,19 @@ class FakeStorage implements RuntimeStorage {
     }>;
   }> = [];
 
+  countReads = 0;
+
   constructor(readonly remote?: RemoteSurface) {}
+
+  /** This backend widens every bound, so no terminal may trust a scope it did not re-check. */
+  readonly capabilities = { hasExactBounds: false };
 
   /**
    * A deliberately broad single-page backend: bounds are ignored (the runtime re-checks every
-   * doc), everything comes back in one page, and exact count pushdown is unsupported so the
-   * runtime counts through the document stream. Rows ARE returned in exact Convex order by the
-   * index fields (then _creationTime, _id), mirroring the real order-key backend.
+   * doc) and everything comes back in one page. Rows ARE returned in exact Convex order by the
+   * index fields (then _creationTime, _id), mirroring the real order-key backend. `count.read`
+   * answers over the same widened scope its pages do — a fake that returned `null` here would
+   * make an unguarded pushdown indistinguishable from a guarded one (`law:fake-parity`).
    */
   readonly doc = {
     read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
@@ -844,7 +920,10 @@ class FakeStorage implements RuntimeStorage {
         Promise.resolve({ cursor: null, docs: this.rows(spec) }),
     },
     count: {
-      read: (_spec: CountSpec): Promise<number | null> => Promise.resolve(null),
+      read: (spec: CountSpec): Promise<number | null> => {
+        this.countReads += 1;
+        return Promise.resolve(this.rows({ ...spec, order: "asc" }).length);
+      },
     },
   };
 
@@ -2894,7 +2973,7 @@ describe("runtime", () => {
     const r = createRunner({ messages }, store, storeSchema);
     const jobId = (await r.runMutation("messages:scheduleChild", { channel: "sched" })) as string;
     expect(jobId.startsWith("_scheduled_functions|")).toBe(true);
-    expect(await store.schedule.lease.write(getTimerTime() + 20_000)).toMatchObject({
+    expect(await store.schedule.lease.write(store.clock.read() + 20_000)).toMatchObject({
       jobId,
       kind: "mutation",
       name: "messages:childInsert",
@@ -2906,7 +2985,7 @@ describe("runtime", () => {
   test("scheduler pumps due jobs when the runner opens", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_resume.db"));
     await store.setup(storeSchema);
-    const now = getTimerTime();
+    const now = Math.trunc(store.clock.read());
     await store.schedule.write({
       args: encode({ body: "scheduled", channel: "resume" }),
       createdTime: now - 2,
@@ -2922,14 +3001,14 @@ describe("runtime", () => {
     expect(await r.runQuery("messages:list", { channel: "resume" })).toMatchObject([
       { body: "scheduled" },
     ]);
-    expect(await store.schedule.lease.write(getTimerTime() + 1_000)).toBeUndefined();
+    expect(await store.schedule.lease.write(store.clock.read() + 1_000)).toBeUndefined();
     await store.close();
   });
 
   test("scheduler wakes persisted future jobs after the runner opens", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_future_resume.db"));
     await store.setup(storeSchema);
-    const now = getTimerTime();
+    const now = Math.trunc(store.clock.read());
     await store.schedule.write({
       args: encode({ body: "scheduled", channel: "future-resume" }),
       createdTime: now,
@@ -2954,13 +3033,36 @@ describe("runtime", () => {
     await store.close();
   });
 
+  /**
+   * `runAt` takes epoch milliseconds, which is the only absolute clock an application has. The
+   * durable due time it lands in is leased against a monotonic reading, so this asserts the job
+   * runs rather than asserting what the column holds — either clock may end up owning that column.
+   */
+  test("scheduler runs a runAt job whose time has already passed", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_run_at.db"));
+    await store.setup(storeSchema);
+    const r = createRunner({ messages }, store, storeSchema);
+    const jobId = (await r.runMutation("messages:scheduleAt", {
+      atMs: readTime() - 1_000,
+      channel: "run-at",
+    })) as string;
+
+    await waitFor(
+      async () =>
+        ((await r.runQuery("messages:list", { channel: "run-at" })) as unknown[]).length === 1,
+      "scheduler never ran a runAt job whose time had already passed",
+    );
+    expect(await store.schedule.read()).toMatchObject([{ jobId, state: "complete" }]);
+    await store.close();
+  });
+
   test("scheduler reclaims expired running jobs after restart", async () => {
     const store = await openNativeStore(
       nativeModule().Store,
       tmp("rt_scheduler_running_resume.db"),
     );
     await store.setup(storeSchema);
-    const now = Math.trunc(getTimerTime());
+    const now = Math.trunc(store.clock.read());
     await store.schedule.write({
       args: encode({ body: "scheduled", channel: "running-resume" }),
       createdTime: now - 10,
@@ -3210,6 +3312,17 @@ describe("runtime", () => {
     const r = await runner("rt_undefined_range_count.db");
     await r.runMutation("messages:seedCategoryCount", {});
     expect(await r.runQuery("messages:categoryAfterUndefinedCount", {})).toBe(2);
+  });
+
+  test("a backend that reports no exact bounds is not asked for a pushed-down count", async () => {
+    const store = new FakeStorage();
+    const r = createRunner({ messages }, store, storeSchema);
+    await r.runMutation("messages:send", { body: "a1", channel: "counted" });
+    await r.runMutation("messages:send", { body: "a2", channel: "counted" });
+    await r.runMutation("messages:send", { body: "b1", channel: "other" });
+
+    expect(await r.runQuery("messages:channelCount", { channel: "counted" })).toBe(2);
+    expect(store.countReads).toBe(0);
   });
 
   test("concurrent mutations run serially", async () => {
@@ -3585,6 +3698,90 @@ describe("runtime", () => {
     off();
   });
 
+  test("onUpdate reads a table written mid-run after the write, and reruns for one already read", async () => {
+    const r = await runner("rt_on_update_midrun_write.db");
+    const updates: { bodies: string[]; tags: string[] }[] = [];
+    const off = r.onUpdate("messages:gatedPair", { channel: "live" }, (value) => {
+      updates.push(value as { bodies: string[]; tags: string[] });
+    });
+    expect(await nextUpdate(updates, 0)).toEqual({ bodies: [], tags: [] });
+
+    let release!: () => void;
+    const park = (): Promise<void> => {
+      gatedRelease = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return new Promise<void>((resolve) => {
+        gatedStarted = resolve;
+      });
+    };
+
+    let parked = park();
+    await r.runMutation("messages:tag", { name: "t1" });
+    await parked;
+    await r.runMutation("messages:send", { body: "a", channel: "live" });
+    release();
+    expect(await nextUpdate(updates, 1)).toEqual({ bodies: ["a"], tags: ["t1"] });
+
+    parked = park();
+    await r.runMutation("messages:send", { body: "b", channel: "live" });
+    await parked;
+    await r.runMutation("messages:tag", { name: "t2" });
+    release();
+    expect(await nextUpdate(updates, 2)).toEqual({ bodies: ["a", "b"], tags: ["t1"] });
+    expect(await nextUpdate(updates, 3)).toEqual({ bodies: ["a", "b"], tags: ["t1", "t2"] });
+
+    off();
+    gatedRelease = undefined;
+    gatedStarted = undefined;
+  });
+
+  test("onUpdate does not name a superseded commit's rows on a later rerun", async () => {
+    const r = await runner("rt_on_update_midrun_changed_ids.db");
+    const first = (await r.runMutation("messages:send", {
+      body: "a",
+      channel: "live",
+    })) as string;
+    const second = (await r.runMutation("messages:send", {
+      body: "b",
+      channel: "live",
+    })) as string;
+    const updates: { bodies: string[]; changed: string[] | undefined }[] = [];
+    const off = r.onUpdate("messages:gatedRows", { channel: "live" }, (value, info) => {
+      updates.push({
+        bodies: value as string[],
+        changed: info?.changedDocIds ? [...info.changedDocIds] : undefined,
+      });
+    });
+    expect((await nextUpdate(updates, 0)).bodies).toEqual(["a", "b"]);
+
+    let release!: () => void;
+    const park = (): Promise<void> => {
+      gatedRelease = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return new Promise<void>((resolve) => {
+        gatedStarted = resolve;
+      });
+    };
+
+    const parked = park();
+    await r.runMutation("messages:rename", { id: first, body: "a1" });
+    await parked;
+    await r.runMutation("messages:rename", { id: second, body: "b1" });
+    release();
+
+    await nextUpdate(updates, 2);
+    expect(updates.slice(1)).toEqual([
+      { bodies: ["a1", "b"], changed: undefined },
+      { bodies: ["a1", "b1"], changed: undefined },
+    ]);
+
+    off();
+    gatedRelease = undefined;
+    gatedStarted = undefined;
+  });
+
   test("onUpdate cleanup stops later callbacks", async () => {
     const r = await runner("rt_on_update_cleanup.db");
     const updates: { body: string }[][] = [];
@@ -3618,15 +3815,7 @@ describe("runtime", () => {
 
   test("onUpdate publishes and revokes one exact hosted query subscription", async () => {
     const remoteScopes: RemoteScope[] = [];
-    const remote: RemoteSurface = {
-      close: async () => undefined,
-      start: async () => undefined,
-      scope: {
-        write: async (scope) => {
-          remoteScopes.push(scope);
-        },
-      },
-    };
+    const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = createRunner({ messages }, store, storeSchema, { remote: true });
     await r.runMutation("messages:send", {
@@ -3669,15 +3858,7 @@ describe("runtime", () => {
 
   test("onUpdate publishes overlapping queries as independent subscriptions", async () => {
     const remoteScopes: RemoteScope[] = [];
-    const remote: RemoteSurface = {
-      close: async () => undefined,
-      start: async () => undefined,
-      scope: {
-        write: async (scope) => {
-          remoteScopes.push(scope);
-        },
-      },
-    };
+    const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = createRunner({ messages }, store, storeSchema, { remote: true });
     const stopLive = r.onUpdate("messages:list", { channel: "live" }, () => undefined);
@@ -3700,15 +3881,7 @@ describe("runtime", () => {
 
   test("onUpdate translates validator-declared query ids in remote scope args", async () => {
     const remoteScopes: RemoteScope[] = [];
-    const remote: RemoteSurface = {
-      close: async () => undefined,
-      start: async () => undefined,
-      scope: {
-        write: async (scope) => {
-          remoteScopes.push(scope);
-        },
-      },
-    };
+    const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = createRunner({ messages }, store, storeSchema, { remote: true });
     const localId = (await r.runMutation("messages:send", {
@@ -3743,15 +3916,7 @@ describe("runtime", () => {
 
   test("onUpdate publishes an offline pagination boundary for pre-subscription resolution", async () => {
     const remoteScopes: RemoteScope[] = [];
-    const remote: RemoteSurface = {
-      close: async () => undefined,
-      start: async () => undefined,
-      scope: {
-        write: async (scope) => {
-          remoteScopes.push(scope);
-        },
-      },
-    };
+    const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = createRunner({ messages }, store, storeSchema, { remote: true });
     await r.runMutation("messages:send", { body: "a", channel: "pages" });
@@ -3806,15 +3971,7 @@ describe("runtime", () => {
 
   test("remote invalidation discovers newly matching rows without changing the subscription", async () => {
     const remoteScopes: RemoteScope[] = [];
-    const remote: RemoteSurface = {
-      close: async () => undefined,
-      start: async () => undefined,
-      scope: {
-        write: async (scope) => {
-          remoteScopes.push(scope);
-        },
-      },
-    };
+    const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
     const r = createRunner({ messages }, store, storeSchema, { remote: true });
     await r.runMutation("messages:send", {

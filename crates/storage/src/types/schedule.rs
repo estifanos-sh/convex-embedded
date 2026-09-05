@@ -1,3 +1,5 @@
+use serde::{de, Deserialize, Deserializer};
+
 /// A scheduled local runtime job.
 ///
 /// Running jobs carry `lease_until`; another runtime may reclaim and re-run them after the lease
@@ -12,6 +14,43 @@ pub struct ScheduledJob {
     pub state: ScheduledState,
     pub created_time: i64,
     pub updated_time: i64,
+}
+
+impl<'de> Deserialize<'de> for ScheduledJob {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            job_id: String,
+            kind: String,
+            name: String,
+            args: String,
+            due_time: i64,
+            state: String,
+            lease_until: Option<i64>,
+            created_time: i64,
+            updated_time: i64,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        let state = ScheduledState::decode(&wire.state, wire.lease_until)
+            .ok_or_else(|| de::Error::custom(format!("invalid schedule state {}", wire.state)))?;
+        let kind = ScheduledFunctionKind::parse(&wire.kind)
+            .ok_or_else(|| de::Error::custom(format!("invalid schedule kind {}", wire.kind)))?;
+        Ok(ScheduledJob {
+            job_id: wire.job_id,
+            kind,
+            name: wire.name,
+            args: wire.args,
+            due_time: wire.due_time,
+            state,
+            created_time: wire.created_time,
+            updated_time: wire.updated_time,
+        })
+    }
 }
 
 /// Convex function kind supported by the local scheduler.

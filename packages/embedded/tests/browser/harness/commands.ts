@@ -48,19 +48,15 @@ export const browserCommands = {
     runId: string,
   ) => {
     const command = commandContext as PlaywrightCommandContext;
-    const browser = command.context.browser();
-    const context = browser ? await browser.newContext() : command.context;
-    const ownsContext = context !== command.context;
+    const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
+    const { context, ownsContext } = await openDurableContext(command, pageUrl);
     const page = await context.newPage();
     const failures: string[] = [];
     observePageFailures(page, failures);
-    let observerContext: import("playwright").BrowserContext | undefined;
     let observerPage: import("playwright").Page | undefined;
-    const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
     const browserUrl = `/@fs${browserDistPath}?offline=${getTimerTime()}`;
     const hosted = new ConvexHttpClient(remoteUrl);
     const history = makeFunctionReference<"query">("rev:list");
-    const update = makeFunctionReference<"mutation">("documents:write");
     const remove = makeFunctionReference<"mutation">("documents:del");
     const initialTitle = `${runId}:local`;
     const offlineTitle = `${runId}:offline`;
@@ -81,7 +77,7 @@ export const browserCommands = {
             .__embeddedMetalState.events.length,
       );
       const offlineHintStartedAt = getTimerTime();
-      await context.setOffline(true);
+      await writePageNetwork(page, false);
       await waitForRemoteInvalidation(page, eventStart);
       const offlineHintMs = getTimerTime() - offlineHintStartedAt;
       const localId = await page.evaluate(
@@ -123,7 +119,7 @@ export const browserCommands = {
             .__embeddedMetalState.events.length,
       );
       const onlineHintStartedAt = getTimerTime();
-      await context.setOffline(false);
+      await writePageNetwork(page, true);
       await waitForRemoteStatus(page, onlineEventStart, "starting");
       const onlineHintMs = getTimerTime() - onlineHintStartedAt;
       try {
@@ -162,8 +158,7 @@ export const browserCommands = {
         "first settlement to become durable",
       );
 
-      observerContext = browser ? await browser.newContext() : context;
-      observerPage = await observerContext.newPage();
+      observerPage = await context.newPage();
       observePageFailures(observerPage, failures);
       await installMetalDevicePage(observerPage, pageUrl, browserUrl, {
         device: "offline-protocol-observer",
@@ -216,7 +211,7 @@ export const browserCommands = {
           (globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState })
             .__embeddedMetalState.events.length,
       );
-      await context.setOffline(true);
+      await writePageNetwork(page, false);
       await waitForRemoteInvalidation(page, conflictEventStart);
       await waitForRemoteStatus(page, conflictEventStart, "offline");
       await page.evaluate(
@@ -235,18 +230,45 @@ export const browserCommands = {
           `Supposedly offline edit reached Convex before conflict setup: ${hostedBeforeConflict?.title}`,
         );
       }
-      // Hosted callers reach the CRDT title the same way every other writer does: `title` is
-      // create-only, and the check above has just proved the deployment still holds `initialTitle`.
-      await hosted.mutation(update, {
-        id: remoteId,
-        splices: [{ delete: initialTitle.length, index: 0, insert: authoritativeTitle }],
-      });
+      // The deployment refuses every hosted authorship of a CRDT field: `title` is create-only, and
+      // a direct hosted call carrying no Embedded-generated effect raises EMBEDDED_UNSUPPORTED. So
+      // the authoritative edit comes from the second Embedded client, which stays online through
+      // the window this device spends offline because the block above is per-page.
+      const observerLocalId = await observerPage.evaluate(
+        async () =>
+          (
+            await (
+              globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
+            ).__embeddedMetalState.one()
+          )._id,
+      );
+      await observerPage.evaluate(
+        async ({ id, title }) =>
+          await (
+            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
+          ).__embeddedMetalState.writeDraft(id, title),
+        { id: observerLocalId, title: authoritativeTitle },
+      );
+      await poll(async () => {
+        const rows = (await hosted.query(listRootDocuments, {
+          id: remoteId,
+        })) as unknown as Array<{ _id: string; title: string }>;
+        return rows.some((row) => row.title === authoritativeTitle) ? true : undefined;
+      }, "the second client's authoritative edit to reach Convex");
 
+      // The offline window emits `starting` of its own while the loop retries under the pause, so
+      // the reconnect is measured from a fresh index; reading from `conflictEventStart` would find
+      // one of those and report a reconnect that has not happened yet.
+      const reconnectEventStart = await page.evaluate(
+        () =>
+          (globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState })
+            .__embeddedMetalState.events.length,
+      );
       const conflictReconnectStartedAt = getTimerTime();
-      await context.setOffline(false);
-      await waitForRemoteStatus(page, conflictEventStart, "starting");
+      await writePageNetwork(page, true);
+      await waitForRemoteStatus(page, reconnectEventStart, "starting");
       const conflictStartingMs = getTimerTime() - conflictReconnectStartedAt;
-      await waitForRemoteStatus(page, conflictEventStart, "connected");
+      await waitForRemoteStatus(page, reconnectEventStart, "connected", REMOTE_STATE_DEADLINE_MS);
       const conflictConnectedMs = getTimerTime() - conflictReconnectStartedAt;
       let converged: { revisions: number; title: string };
       try {
@@ -299,7 +321,7 @@ export const browserCommands = {
         );
       }
       const conflictAuthorityMs = getTimerTime() - conflictReconnectStartedAt;
-      await waitForRemoteStatus(page, conflictEventStart, "idle");
+      await waitForRemoteStatus(page, reconnectEventStart, "idle", REMOTE_STATE_DEADLINE_MS);
       const conflictIdleMs = getTimerTime() - conflictReconnectStartedAt;
       const remoteRows = (await hosted.query(listRootDocuments, {
         id: remoteId,
@@ -357,7 +379,7 @@ export const browserCommands = {
         onlineHintMs,
       };
     } finally {
-      await context.setOffline(false).catch(() => undefined);
+      await writePageNetwork(page, true).catch(() => undefined);
       if (remoteId) await hosted.mutation(remove, { id: remoteId }).catch(() => undefined);
       await observerPage
         ?.evaluate(async () => {
@@ -367,9 +389,6 @@ export const browserCommands = {
         })
         .catch(() => undefined);
       await observerPage?.close().catch(() => undefined);
-      if (observerContext && observerContext !== context) {
-        await observerContext.close().catch(() => undefined);
-      }
       await page
         .evaluate(async () => {
           await (
@@ -383,16 +402,14 @@ export const browserCommands = {
   },
   embeddedOwnerHandoff: async (commandContext: unknown, remoteUrl: string, runId: string) => {
     const command = commandContext as PlaywrightCommandContext;
-    const browser = command.context.browser();
-    const context = browser ? await browser.newContext() : command.context;
-    const ownsContext = context !== command.context;
+    const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
+    const { context, ownsContext } = await openDurableContext(command, pageUrl);
     const owner = await context.newPage();
     const follower = await context.newPage();
     const lateFollower = await context.newPage();
     const pages = [owner, follower, lateFollower];
     const failures: string[] = [];
     for (const page of pages) observePageFailures(page, failures);
-    const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
     const browserUrl = `/@fs${browserDistPath}?handoff=${getTimerTime()}`;
     const storageId = `owner-handoff-${runId}`;
     const initialTitle = `${runId}:owner`;
@@ -936,6 +953,68 @@ export const browserCommands = {
   },
 };
 
+/**
+ * Takes one page off replication without touching the context it shares with another page.
+ *
+ * `navigator.onLine` and the `offline`/`online` events are the whole of what the client reads:
+ * the hint closes the live socket, refuses to count a reconnect while it holds, and suspends the
+ * replication loop, so nothing this device authors reaches the deployment until it is released.
+ * `onLine` is stubbed rather than merely signalled because the client re-reads it every few
+ * seconds and releases the hint the moment it disagrees.
+ *
+ * This is not weaker than the `context.setOffline` it replaces. The client's socket lives in a
+ * dedicated worker, and the worker's socket reconnects through a context-wide `setOffline` on both
+ * engines — the device's own `worker:remote:transport:connect:open` lands inside the offline window
+ * — so the pause was always what isolated this device and the network cut never was. It is per-page
+ * by construction, which the observer needs and which Playwright offers no other way to get: page
+ * routing (`page.routeWebSocket`) does not see a worker's socket at all.
+ */
+async function writePageNetwork(page: import("playwright").Page, online: boolean): Promise<void> {
+  await page.evaluate((value) => {
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => value });
+    globalThis.dispatchEvent(new Event(value ? "online" : "offline"));
+  }, online);
+}
+
+/**
+ * A context whose pages open the real OPFS store, and whether this command owns it.
+ *
+ * Playwright's WebKit gives a context built with `browser.newContext()` no OPFS at all: every page
+ * and worker in it rejects `navigator.storage.getDirectory()` with `UnknownError`, while the
+ * provider's own context serves it. A page denied OPFS opens a private `:memory:` store and reports
+ * `temporary-storage`, so pages that are supposed to share one durable store hold one each — and
+ * the second page's promotion then tears the incumbent's runtime down with nothing to hand over,
+ * which is not a handoff any of this can observe. The capability is probed rather than the engine
+ * named, because either engine may move.
+ */
+async function openDurableContext(
+  command: PlaywrightCommandContext,
+  pageUrl: string,
+): Promise<{ context: import("playwright").BrowserContext; ownsContext: boolean }> {
+  const browser = command.context.browser();
+  if (!browser) return { context: command.context, ownsContext: false };
+  const candidate = await browser.newContext();
+  const probe = await candidate.newPage();
+  let durable = false;
+  try {
+    await probe.goto(pageUrl);
+    durable = await probe.evaluate(async () => {
+      try {
+        await navigator.storage.getDirectory();
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    durable = false;
+  }
+  await probe.close().catch(() => undefined);
+  if (durable) return { context: candidate, ownsContext: true };
+  await candidate.close().catch(() => undefined);
+  return { context: command.context, ownsContext: false };
+}
+
 async function poll<T>(
   read: () => Promise<T | undefined>,
   label: string,
@@ -975,6 +1054,7 @@ async function waitForRemoteStatus(
   page: import("playwright").Page,
   eventStart: number,
   status: string,
+  timeout: number = STATUS_HINT_DEADLINE_MS,
 ): Promise<void> {
   await page.waitForFunction(
     ({ start, target }) => {
@@ -985,8 +1065,10 @@ async function waitForRemoteStatus(
         .some((event) => event.type === "remote" && event.status === target);
     },
     { start: eventStart, target: status },
-    { timeout: STATUS_HINT_DEADLINE_MS },
+    { timeout },
   );
 }
 
 const STATUS_HINT_DEADLINE_MS = 1_500;
+/** A socket reconnect and the tick that drains behind it are round trips, not local hints. */
+const REMOTE_STATE_DEADLINE_MS = 30_000;

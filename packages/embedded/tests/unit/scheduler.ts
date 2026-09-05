@@ -5,8 +5,15 @@ import { createSchedulerService } from "../../src/runtime/scheduler";
 import type { RuntimeCalls } from "../../src/runtime/service";
 import type { RuntimeStorageWriter, ScheduledFunctionKind } from "../../src/storage/types";
 
+/**
+ * The clock is not decoration here. `RuntimeStorage` declares it required, and the scheduler reads
+ * it for every durable due time — a double that omits it is more permissive than any real backend,
+ * which is the shape `law:fake-parity` refuses.
+ */
 function fakeStore(): RuntimeStorageWriter {
+  let last = 0;
   return {
+    clock: { read: () => (last += 1) },
     schedule: { write: async () => undefined },
   } as unknown as RuntimeStorageWriter;
 }

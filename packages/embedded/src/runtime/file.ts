@@ -89,7 +89,6 @@ export function createStorageService(
     const bytes = await service.blob.read(storageId);
     if (!bytes) return null;
     const metadata = service.file ? await service.file.read(storageId) : undefined;
-    // Blob copies the view synchronously, which lets the storage backend reuse/release its buffer.
     return new Blob([copyArrayBuffer(bytes)], { type: metadata?.contentType });
   };
   const read = {
@@ -126,7 +125,7 @@ export function createStorageService(
         { id: storageId, table: "_storage" },
         { id: storageId, table: "_pending_uploads" },
       ];
-      const mapping = service.id ? await service.id.read("_storage", storageId) : undefined;
+      const mapping = await service.id.read("_storage", storageId);
       const docWrites = mapping
         ? [
             {

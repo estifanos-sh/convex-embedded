@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, relative, resolve } from "node:path";
 
@@ -65,6 +66,83 @@ describe("generated contracts", () => {
     );
   }, 20_000);
 
+  test("scope both native host adapters to what actually crosses the addon boundary", () => {
+    // The napi addon imports nothing from JavaScript, so a host loader can only decide which
+    // artifact to open — never make the one it opened disagree with the caller, which is the only
+    // thing the ID is entitled to refuse. `src/node` and `src/bun` do the identical job against the
+    // identical addon, each with its own resolver and its own client, so neither is hashed. These
+    // pin that symmetry: re-adding either directory to `implementationSources` makes the mutation
+    // land and turns the matching case red.
+    expectNoHashedInput(
+      "packages/embedded/src/node/artifact.ts",
+      "export function loadNativeModule",
+      "export function loadNativeModuleProbe",
+    );
+    expectNoHashedInput(
+      "packages/embedded/src/node/client.ts",
+      'import { loadNativeModule } from "./artifact";',
+      'import { loadNativeModule as probe } from "./artifact";',
+    );
+    expectNoHashedInput(
+      "packages/embedded/src/bun/native.ts",
+      "export function loadBunNativeModule",
+      "export function loadBunNativeModuleProbe",
+    );
+    expectNoHashedInput(
+      "packages/embedded/src/bun/client.ts",
+      'import { loadBunNativeModule } from "./native";',
+      'import { loadBunNativeModule as probe } from "./native";',
+    );
+
+    // The browser loader is the contrast that makes the rule a rule rather than a preference: it
+    // builds the wasm import object the module links against and negotiates the shared memory the
+    // artifact declares, so an edit here really can leave a valid artifact uninstantiable.
+    expectSurfaceDrift(
+      "storage",
+      "packages/embedded/src/browser/artifact.ts",
+      "function instantiateStorageModule(",
+      "function instantiateStorageModuleProbe(",
+    );
+  }, 40_000);
+
+  test("keep the replication crate out of both native binding identities", () => {
+    // `remote` compiles into the napi addon and the mobile static library alike, and neither FFI
+    // carries one of its types: node converts every tick and settlement through the `Js*` structs
+    // in crates/node/src/lib.rs, and mobile's `remote::StartOptions` resolves to its own
+    // crates/mobile/src/remote.rs module rather than to this crate. Its compatibility boundary is
+    // the hand-authored descriptor in protocol/embedded.json, so hashing it here would rebuild
+    // every native artifact for a change no caller of either binding can observe.
+    expectNoHashedInput(
+      "crates/remote/src/driver.rs",
+      "pub struct RemoteDocPush {",
+      "pub struct RemoteDocPush { pub contract_probe: Option<String>,",
+    );
+  }, 20_000);
+
+  test("bind the mobile bridge to the storage domain types it decodes into", () => {
+    // The bridge deserializes the wire payload straight into these and serializes its responses
+    // back out of them, so a renamed field or a changed serde spelling is a native ABI break that
+    // no file under crates/mobile records. One probe per listed file: dropping any one of them
+    // from the surface makes an edit to it invisible to the mobile ID, which is the failure this
+    // guard exists to make loud.
+    const anchors = {
+      "doc.rs": "pub struct StoreSchema {",
+      "migration.rs": "pub struct MigrationCandidate {",
+      "mutation.rs": "pub struct CommitOptions {",
+      "remote.rs": "pub struct RemotePageWrite {",
+      "schedule.rs": "pub struct ScheduledJob {",
+      "upload.rs": "pub struct PendingUpload {",
+    };
+    for (const [file, anchor] of Object.entries(anchors)) {
+      expectSurfaceDrift(
+        "mobile",
+        `crates/storage/src/types/${file}`,
+        anchor,
+        `${anchor} pub contract_probe: Option<String>,`,
+      );
+    }
+  }, 30_000);
+
   test("identify each local ABI by content alone, never by where its files sit", () => {
     for (const name of ["browser", "mobile", "storage"]) {
       const surface = semanticSurface(name);
@@ -121,6 +199,32 @@ function expectNoSurfaceDrift(file: string, before: string, after: string): void
   );
   expect(result.stderr).not.toContain("semantic surface changed");
   expect(result.status).toBe(0);
+}
+
+/**
+ * Asserts a file reaches no hashed input at all, which {@link expectNoSurfaceDrift} cannot say: a
+ * mutation that lands nowhere is exactly the failure contract.ts raises, so a "did not rotate"
+ * assertion reads that raise as red. The direction that matters still cannot go stale-green —
+ * putting the file back in a surface makes the mutation land and the raise disappear.
+ */
+function expectNoHashedInput(file: string, before: string, after: string): void {
+  // Nothing reads the file, so contract.ts never checks the anchor. Check it here, or a rename
+  // leaves this passing about a string the file no longer contains.
+  expect(readFileSync(resolve(repoRoot, file), "utf8")).toContain(before);
+  const result = spawnSync(
+    process.execPath,
+    [
+      "packages/embedded/scripts/contract.ts",
+      "--check",
+      "--test-source-mutation",
+      file,
+      before,
+      after,
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  expect(result.stderr).toContain(`test source mutation was never applied to ${file}`);
+  expect(result.status).not.toBe(0);
 }
 
 interface SemanticSurface {

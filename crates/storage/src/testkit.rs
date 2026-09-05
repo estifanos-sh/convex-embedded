@@ -52,6 +52,7 @@ pub fn schema() -> StoreSchema {
                     field: None,
                 }],
                 crdt_fields: vec![],
+                document: None,
                 indexes: vec![IndexDef {
                     name: "by_status".into(),
                     fields: vec!["status".into()],
@@ -64,6 +65,7 @@ pub fn schema() -> StoreSchema {
                 local_fields: vec![],
                 columns: vec![],
                 crdt_fields: vec![],
+                document: None,
                 indexes: vec![],
             },
         ],
@@ -84,6 +86,7 @@ pub fn bool_schema() -> StoreSchema {
                 field: None,
             }],
             crdt_fields: vec![],
+            document: None,
             indexes: vec![IndexDef {
                 name: "by_active".into(),
                 fields: vec!["active".into()],
@@ -107,6 +110,7 @@ pub fn alias_schema() -> StoreSchema {
                 field: Some("profile.email".into()),
             }],
             crdt_fields: vec![],
+            document: None,
             indexes: vec![
                 IndexDef {
                     name: "by_email".into(),
@@ -145,6 +149,7 @@ pub fn sql_table() -> TableDef {
             },
         ],
         crdt_fields: vec![],
+        document: None,
         indexes: vec![IndexDef {
             columns: None,
             fields: vec!["status".to_owned(), "rank".to_owned()],
@@ -167,6 +172,7 @@ pub fn vals_schema() -> StoreSchema {
                 field: None,
             }],
             crdt_fields: vec![],
+            document: None,
             indexes: vec![IndexDef {
                 name: "by_v".into(),
                 fields: vec!["v".into()],

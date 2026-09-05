@@ -2101,10 +2101,22 @@ impl InsnVariants {
             InsnVariants::OpenWrite => execute::op_open_write,
             InsnVariants::Copy => execute::op_copy,
             InsnVariants::CreateBtree => execute::op_create_btree,
+            #[cfg(feature = "index-methods")]
             InsnVariants::IndexMethodCreate => execute::op_index_method_create,
+            #[cfg(not(feature = "index-methods"))]
+            InsnVariants::IndexMethodCreate => op_unsupported_in_this_build,
+            #[cfg(feature = "index-methods")]
             InsnVariants::IndexMethodDestroy => execute::op_index_method_destroy,
+            #[cfg(not(feature = "index-methods"))]
+            InsnVariants::IndexMethodDestroy => op_unsupported_in_this_build,
+            #[cfg(feature = "index-methods")]
             InsnVariants::IndexMethodOptimize => execute::op_index_method_optimize,
+            #[cfg(not(feature = "index-methods"))]
+            InsnVariants::IndexMethodOptimize => op_unsupported_in_this_build,
+            #[cfg(feature = "index-methods")]
             InsnVariants::IndexMethodQuery => execute::op_index_method_query,
+            #[cfg(not(feature = "index-methods"))]
+            InsnVariants::IndexMethodQuery => op_unsupported_in_this_build,
             InsnVariants::ClearBtree => execute::op_clear_btree,
             InsnVariants::Destroy => execute::op_destroy,
             InsnVariants::ResetSorter => execute::op_reset_sorter,
@@ -2146,11 +2158,17 @@ impl InsnVariants {
             InsnVariants::Affinity => execute::op_affinity,
             InsnVariants::IdxDelete => execute::op_idx_delete,
             InsnVariants::Count => execute::op_count,
+            #[cfg(feature = "ddl-extras")]
             InsnVariants::IntegrityCk => execute::op_integrity_check,
+            #[cfg(not(feature = "ddl-extras"))]
+            InsnVariants::IntegrityCk => op_unsupported_in_this_build,
             InsnVariants::RenameTable => execute::op_rename_table,
             InsnVariants::DropColumn => execute::op_drop_column,
             InsnVariants::AddColumn => execute::op_add_column,
+            #[cfg(feature = "alter")]
             InsnVariants::AlterColumn => execute::op_alter_column,
+            #[cfg(not(feature = "alter"))]
+            InsnVariants::AlterColumn => op_unsupported_in_this_build,
             InsnVariants::MaxPgcnt => execute::op_max_pgcnt,
             InsnVariants::JournalMode => execute::op_journal_mode,
             InsnVariants::IfNeg => execute::op_if_neg,
@@ -2181,8 +2199,14 @@ impl InsnVariants {
             InsnVariants::HashGraceLoadPartition => execute::op_hash_grace_load_partition,
             InsnVariants::HashGraceNextProbe => execute::op_hash_grace_next_probe,
             InsnVariants::HashGraceAdvancePartition => execute::op_hash_grace_advance_partition,
+            #[cfg(feature = "ddl-extras")]
             InsnVariants::VacuumInto => execute::op_vacuum_into,
+            #[cfg(not(feature = "ddl-extras"))]
+            InsnVariants::VacuumInto => op_unsupported_in_this_build,
+            #[cfg(feature = "ddl-extras")]
             InsnVariants::Vacuum => execute::op_vacuum,
+            #[cfg(not(feature = "ddl-extras"))]
+            InsnVariants::Vacuum => op_unsupported_in_this_build,
             InsnVariants::InitCdcVersion => execute::op_init_cdc_version,
         }
     }
@@ -2299,4 +2323,18 @@ mod tests {
             );
         }
     }
+}
+
+/// Opcode bodies for statement kinds this build cannot translate. The dispatch table is a
+/// function-pointer array, so an unreferenced opcode body is never dead to LLVM; routing the
+/// entry here is what removes it.
+fn op_unsupported_in_this_build(
+    _program: &crate::vdbe::Program,
+    _state: &mut crate::vdbe::ProgramState,
+    _insn: &Insn,
+    _pager: &std::sync::Arc<crate::storage::pager::Pager>,
+) -> crate::Result<crate::vdbe::execute::InsnFunctionStepResult> {
+    Err(crate::LimboError::ParseError(
+        "this statement kind is not supported in this build".to_string(),
+    ))
 }

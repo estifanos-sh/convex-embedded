@@ -1,17 +1,8 @@
 import { sha256Text } from "../lib/sha";
 import type { StoreSchema, TableDef } from "./types";
 
-/**
- * The private schema used while an `open(setup)` action runs. It deliberately contains tables
- * that have been removed from the target so skipped releases can move their remaining data. It
- * never becomes the published schema: finalization validates and cuts over using the target.
- *
- * @internal
- */
 export function setupWorkspaceSchema(source: StoreSchema, target: StoreSchema): StoreSchema {
   const tables = new Map<string, TableDef>();
-  // The source remains bound only while setup runs, so ctx.ledger can read data from tables which
-  // the target has removed. The target remains authoritative for every published name at cutover.
   for (const schema of [source, target]) {
     for (const table of schema.tables) {
       const prior = tables.get(table.name);
@@ -51,9 +42,6 @@ function mergeTable(left: TableDef, right: TableDef): TableDef {
       `Setup workspace table conflict for ${left.name}: ${left.placement} and ${right.placement}`,
     );
   }
-  // The second schema is authoritative for this merge. Callers merge historical schemas first
-  // and the target last, so source-only projection pieces become private aliases while target
-  // public names always win.
   const targetColumns = new Map(right.columns.map((column) => [column.name, column]));
   const renamedColumns = new Map<string, string>();
   const columnNames = new Set([...left.columns, ...right.columns].map((column) => column.name));
@@ -137,10 +125,6 @@ function workspaceName(
   definition: unknown,
   reserved: Set<string>,
 ): string {
-  // Authored identifiers may already consume the obvious prefix, and skipped releases can carry
-  // several incompatible definitions under the same public name. A content-derived private name
-  // is deterministic across retries, unique within this workspace, and stays below Rust's 64-byte
-  // identifier limit regardless of the authored name length.
   let attempt = 0;
   while (true) {
     const hash = sha256Text(JSON.stringify([kind, name, definition, attempt])).slice(0, 40);

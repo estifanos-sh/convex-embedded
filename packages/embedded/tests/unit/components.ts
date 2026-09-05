@@ -6,7 +6,8 @@ import {
   mutationReplaySettlement,
 } from "../../src/component/compatibility";
 import { isAcknowledged } from "../../src/component/settlement";
-import { namespaceBatch } from "../../src/runtime/components";
+import { namespaceBatch, namespaceStore } from "../../src/runtime/components";
+import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
 import type { ScheduledJob, WriteBatch } from "../../src/storage/types";
 
 const schedule: ScheduledJob = {
@@ -35,6 +36,31 @@ describe("namespaceBatch", () => {
 
   test("returns the batch unchanged for the root instance", () => {
     expect(namespaceBatch("", batch).schedules).toEqual([schedule]);
+  });
+});
+
+describe("namespaceStore", () => {
+  test("a component scope still reaches the whole-store methods the class holds on its prototype", async () => {
+    const committed: unknown[] = [];
+    const reads: string[] = [];
+    const adapter = new StoreAdapter({
+      commit: (namespaced: unknown) => {
+        committed.push(namespaced);
+        return Promise.resolve({ changedTables: [], changes: [], commitSeq: 1 });
+      },
+      docRead: (table: string) => {
+        reads.push(table);
+        return Promise.resolve(null);
+      },
+    } as unknown as StoreBinding);
+
+    const scoped = namespaceStore(adapter, "embedded");
+    await scoped.doc.read("documents", "documents|1");
+    const result = await scoped.commit(namespaceBatch("embedded", batch));
+
+    expect(reads).toEqual(["__e_documents"]);
+    expect(result.commitSeq).toBe(1);
+    expect(committed).toHaveLength(1);
   });
 });
 

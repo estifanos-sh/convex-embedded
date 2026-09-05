@@ -1,38 +1,8 @@
 /**
- * The platform addon, named so that `bun build --compile` can embed it.
- *
- * @remarks
- * Import this module and hand the result to `ConvexEmbeddedClientOptions.native` when the app ships
- * as a single-file binary:
- *
- * ```ts
- * import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/bun";
- * import { native } from "@estifanos-sh/convex-embedded/bun/native";
- *
- * const client = new ConvexEmbeddedClient({ schema, modules, path, native });
- * ```
- *
- * Every branch below names its addon with a literal `require` specifier, because a bundler can only
- * embed a file it can read statically — the searching resolver a normal import uses is exactly what
- * defeats embedding. Bun folds away the branches whose `process.platform`/`process.arch`
- * comparisons are statically false *before* it resolves specifiers, so a compiled binary carries
- * one addon and the other targets' packages need not be installed.
- *
- * This is a separate entrypoint so that resolution is opt-in: an app that never imports it can
- * `bun build` without this platform's addon package present.
- *
- * `vp pack` emits this module by transpiling it rather than bundling it, because every bundler in
- * the chain rewrites a bare `require` into a `createRequire` call — and a `createRequire` call
- * resolves at runtime, which is precisely the property that stops Bun from embedding the addon. The
- * literal `require` calls below are load-bearing and must survive to the published file.
- *
- * @packageDocumentation
- */
-
-/**
- * This platform's `.node` addon.
- *
- * @public
+ * Every branch below names its addon with a literal `require` specifier: `bun build --compile` can
+ * only embed a file it resolves statically, and `vp pack` transpiles this module rather than
+ * bundling it because every bundler in the chain rewrites a bare `require` into a `createRequire`
+ * call that resolves at runtime. The literal `require` calls must survive to the published file.
  */
 export const native: unknown = requirePlatformAddon();
 
@@ -67,8 +37,8 @@ function requirePlatformAddon(): unknown {
 
 /**
  * glibc and musl share a `process.platform`/`process.arch` pair, so no comparison Bun can fold at
- * build time tells them apart. The musl specifier is assembled at runtime and therefore stays out
- * of a compiled binary; a musl single-file build names its addon directly instead.
+ * build time tells them apart. This specifier is assembled at runtime and therefore stays out of a
+ * compiled binary; a musl single-file build names its addon directly instead.
  */
 function requireMuslAddon(target: string, gnuFailure: unknown): unknown {
   try {

@@ -2,7 +2,7 @@
   "format": "convex-embedded-browser-coordination/v1",
   "surface": {
     "algorithm": "semantic-source/v2",
-    "digest": "sha256:0e6b5655ee58b506baf0646d8027e2248163f52a7ae231175db65f9a4e9f98ac"
+    "digest": "sha256:6aee5564bec7d3253979262cad34a49037d253643767ccf077e8ed4f3307e144"
   },
   "identity": {
     "storageBinding": "exact",

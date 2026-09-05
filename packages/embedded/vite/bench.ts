@@ -12,7 +12,7 @@ export const benchProject = {
     environment: "node",
     /** Benchmarks own the machine for their duration so a slow scenario cannot skew a parallel one. */
     fileParallelism: false,
-    include: ["tests/bench/runtime.ts", "tests/bench/scale.ts"],
+    include: ["tests/bench/runtime.ts", "tests/bench/scale.ts", "tests/bench/crossing.ts"],
     name: "bench",
   },
 };

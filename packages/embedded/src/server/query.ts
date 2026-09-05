@@ -240,8 +240,6 @@ export function buildQueryBuilder(
         }
         if (transport.stack.includes(metadata.name)) return ineligible("cycle");
 
-        // Provenance is the component reference path this deployment already holds, so a capture
-        // never pays a component round trip to learn an installation identity it can name locally.
         const componentId = transport.kind === "direct" ? "" : componentIdentity(component);
         if (transport.kind === "capture") {
           if (componentId !== transport.installation) return ineligible("foreign");
@@ -433,12 +431,6 @@ export function assertReplicatedReference(
   }
 }
 
-/**
- * Rejects a client-named top-level push or pull target that the trusted manifest declares with a
- * non-replicated placement or a mismatched kind, before the wrapper invokes it. A name the manifest
- * does not declare is deferred to the post-invoke eligibility checks, so a deployment whose manifest
- * omits some replicated functions still resolves them.
- */
 export function assertReplicatedTarget(
   manifest: FunctionManifest | undefined,
   functionName: string,
@@ -570,9 +562,6 @@ class QueryCapture {
     this.assertBound();
   }
 
-  // Every row the handler read, not the subset the result echoes byte-for-byte. A projecting query
-  // inlines a row's hosted `_id` into the retained skeleton, and only page membership brings that
-  // id under the page-commit invariant that mints its local twin (AGENTS.md law:id-seam-reads).
   read(): QueryRow[] {
     return [...this.rows.values()];
   }
@@ -796,20 +785,6 @@ function memberKey(table: string, rowId: string): string {
   return `${table}\u0000${rowId}`;
 }
 
-/**
- * The row a follow-up CRDT read may address, or `undefined` when this capture does not disclose
- * that field of that row.
- *
- * @remarks
- * A history transfer is many round trips against a membership the app query recomputes on each
- * one, so the addressed row leaving that membership is an ordinary race rather than a violation: a
- * page of the newest N rows loses its Nth row to any concurrent insert, including the puller's
- * own. Both absences therefore resolve as `stale` — the field the schema no longer declares, per
- * `law:dropped-field-dormant`, and the row the query no longer returns — because `stale` is the
- * answer the driver can act on. It re-reads the live page and re-plans against the membership that
- * now holds, where a refusal instead fails the whole pull lane and leaves the replica behind on
- * every other row the page carried. Neither disposition reads an effect, so neither discloses one.
- */
 export function disclosedCrdtRow(
   rows: QueryRow[],
   args: { table: string; rowId: string; field: string },
@@ -818,14 +793,6 @@ export function disclosedCrdtRow(
   return row?.crdtFields.includes(args.field) ? row : undefined;
 }
 
-/**
- * The collaborative fields the schema declares, or only those it declares required.
- *
- * @remarks
- * A required field's absence from a row is never a meaningful state, so a reader materializes the
- * kind's empty value for it. An optional one stays absent, which is what a migration mutation
- * branches on to detect a field it has not converted yet.
- */
 export function schemaCrdtFields(
   schema: SchemaDefinition<any, boolean>,
   requiredOnly = false,

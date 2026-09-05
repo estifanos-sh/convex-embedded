@@ -31,7 +31,6 @@ type SettledCrdtIdentity = {
   cursor: string;
 };
 
-/** Whether a current attempt is the same logical mutation as an older settlement. */
 export function mutationIdentityMatches(
   prior: PriorMutationIdentity,
   current: CurrentMutationIdentity,
@@ -39,7 +38,6 @@ export function mutationIdentityMatches(
   return prior.logicalFingerprint === current.logicalFingerprint;
 }
 
-/** Whether an exact replay attempt may reuse an older settlement. */
 export function mutationReplayMatches(
   prior: PriorMutationIdentity,
   current: CurrentMutationIdentity,
@@ -48,7 +46,6 @@ export function mutationReplayMatches(
   return prior.fingerprint === current.fingerprint || prior.outcome === "applied";
 }
 
-/** Rebind a cached applied acknowledgement to the current prepared row identities. */
 export function mutationReplaySettlement<Settlement extends { outcome: string; crdt: unknown[] }>(
   settlement: Settlement,
   current: readonly unknown[],

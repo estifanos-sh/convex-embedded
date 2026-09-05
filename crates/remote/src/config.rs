@@ -3,7 +3,6 @@ use std::{str::FromStr, sync::Arc, time::Duration};
 use convex::base_client::AuthTokenFetcher;
 use convex_sync_types::UdfPath;
 use storage::{RuntimeWireIdentity, CURRENT_WIRE_CONTRACT_ID};
-use url::Url;
 
 use crate::{RemoteError, RemoteResult};
 
@@ -12,24 +11,23 @@ pub const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
 
 #[derive(Debug, Clone)]
 pub struct DeploymentUrl {
-    sync: Url,
+    sync: String,
 }
 
 impl DeploymentUrl {
+    /// Deliberately not `url::Url::parse`: `url` reaches idna's ICU tables, which cost ~70 KB in
+    /// the browser wasm artifact for hosts that are always ASCII `*.convex.cloud`-shaped. This
+    /// accepts exactly `http(s)://authority` with an optional trailing slash.
     pub fn parse(input: &str) -> RemoteResult<Self> {
-        let original = Url::parse(input).map_err(|e| RemoteError::InvalidConfig(e.to_string()))?;
-        if original.host_str().is_none() {
+        let Some((scheme, rest)) = input.split_once("://") else {
             return Err(RemoteError::InvalidConfig(
                 "deployment url must include a host".to_owned(),
             ));
-        }
-        if original.path() != "/" || original.query().is_some() || original.fragment().is_some() {
-            return Err(RemoteError::InvalidConfig(
-                "deployment url must not include path, query, or fragment".to_owned(),
-            ));
-        }
-        let mut sync = original.clone();
-        let scheme = match original.scheme() {
+        };
+        // URL schemes are case-insensitive, and `url::Url::parse` lowercased them before this
+        // hand parser replaced it. Matching case-sensitively here would reject a deployment url
+        // that used to work.
+        let scheme = match scheme.to_ascii_lowercase().as_str() {
             "https" => "wss",
             "http" => "ws",
             other => {
@@ -38,15 +36,32 @@ impl DeploymentUrl {
                 )));
             }
         };
-        sync.set_scheme(scheme).map_err(|()| {
-            RemoteError::InvalidConfig("failed to set websocket scheme".to_owned())
-        })?;
-        sync.set_path("/api/sync");
-        Ok(Self { sync })
+        let authority = rest.strip_suffix('/').unwrap_or(rest);
+        if authority.is_empty() {
+            return Err(RemoteError::InvalidConfig(
+                "deployment url must include a host".to_owned(),
+            ));
+        }
+        if authority.contains(['/', '?', '#']) {
+            return Err(RemoteError::InvalidConfig(
+                "deployment url must not include path, query, or fragment".to_owned(),
+            ));
+        }
+        if !authority
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'@' && byte != b'\\')
+        {
+            return Err(RemoteError::InvalidConfig(
+                "deployment url host must be visible ASCII without credentials".to_owned(),
+            ));
+        }
+        Ok(Self {
+            sync: format!("{scheme}://{authority}/api/sync"),
+        })
     }
 
     #[must_use]
-    pub fn sync_url(&self) -> Url {
+    pub fn sync_url(&self) -> String {
         self.sync.clone()
     }
 }
@@ -165,7 +180,50 @@ impl FromStr for RemoteFunction {
 
 #[cfg(test)]
 mod tests {
-    use super::EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
+    use super::{DeploymentUrl, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY};
+
+    fn sync_of(input: &str) -> String {
+        DeploymentUrl::parse(input)
+            .unwrap_or_else(|error| panic!("{input} should parse: {error}"))
+            .sync_url()
+    }
+
+    /// This grammar is hand-written rather than `url::Url::parse`, which cost ~107 KB of ICU
+    /// tables in the browser artifact. Nothing else pins it, so a silent narrowing here would
+    /// reject a deployment url that used to open and no other test would notice.
+    #[test]
+    fn parses_the_deployment_url_grammar_the_url_crate_accepted() {
+        assert_eq!(sync_of("https://x.convex.cloud"), "wss://x.convex.cloud/api/sync");
+        assert_eq!(sync_of("http://x.convex.cloud"), "ws://x.convex.cloud/api/sync");
+        assert_eq!(sync_of("https://x.convex.cloud/"), "wss://x.convex.cloud/api/sync");
+        assert_eq!(sync_of("http://localhost:3210"), "ws://localhost:3210/api/sync");
+        assert_eq!(sync_of("http://[::1]:3210"), "ws://[::1]:3210/api/sync");
+    }
+
+    #[test]
+    fn treats_the_scheme_as_case_insensitive() {
+        for input in ["HTTPS://x.convex.cloud", "Https://x.convex.cloud"] {
+            assert_eq!(sync_of(input), "wss://x.convex.cloud/api/sync");
+        }
+        assert_eq!(sync_of("HTTP://x.convex.cloud"), "ws://x.convex.cloud/api/sync");
+    }
+
+    #[test]
+    fn refuses_what_the_sync_url_cannot_carry() {
+        for input in [
+            "x.convex.cloud",
+            "ftp://x.convex.cloud",
+            "wss://x.convex.cloud",
+            "https://",
+            "https://x.convex.cloud/path",
+            "https://x.convex.cloud?q=1",
+            "https://x.convex.cloud#f",
+            "https://user:pass@x.convex.cloud",
+            "https://exämple.com",
+        ] {
+            assert!(DeploymentUrl::parse(input).is_err(), "{input} should be refused");
+        }
+    }
 
     #[test]
     fn unauthenticated_identity_key_equals_packages_embedded_src_protocol_ts() {

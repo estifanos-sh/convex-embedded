@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
 
@@ -74,6 +75,53 @@ export const iosTargetTriples = ["aarch64-apple-ios", "aarch64-apple-ios-sim"] a
 export const androidAbis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"] as const;
 
 /**
+ * The mobile target triples `rust-toolchain.toml` pins, read from the file rustup installs them
+ * from so the preflight cannot disagree with the toolchain about which targets a build needs.
+ */
+export function mobileRustTargets(): string[] {
+  const toolchain = readFileSync(resolve(repoRoot, "rust-toolchain.toml"), "utf8");
+  const declared = /targets\s*=\s*\[([^\]]*)\]/.exec(toolchain)?.[1] ?? "";
+  return [...declared.matchAll(/"([^"]+)"/g)]
+    .map((match) => match[1] as string)
+    .filter((target) => target.includes("-apple-ios") || target.includes("-android"));
+}
+
+/** Assert the pinned cargo-ndk and the pinned Android NDK are the ones an Android build will use. */
+export function verifyAndroidToolchain(ndk = androidNdk()): void {
+  verifyCargoNdk();
+  verifyAndroidNdk(ndk);
+}
+
+export function verifyCargoNdk(): void {
+  let version: string;
+  try {
+    version = execFileSync("cargo", ["ndk", "--version"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    throw new Error(`cargo-ndk ${cargoNdkVersion} is required; it is not installed.`);
+  }
+  if (!version.includes(cargoNdkVersion)) {
+    throw new Error(`cargo-ndk ${cargoNdkVersion} is required; received ${version.trim()}`);
+  }
+}
+
+export function verifyAndroidNdk(ndk: string): void {
+  const properties = resolve(ndk, "source.properties");
+  if (!existsSync(properties)) {
+    throw new Error(`Android NDK ${androidNdkVersion} is required; ${ndk} is not an NDK.`);
+  }
+  const revision = /Pkg\.Revision\s*=\s*(\S+)/.exec(readFileSync(properties, "utf8"))?.[1];
+  if (revision !== androidNdkVersion) {
+    throw new Error(
+      `Android NDK ${androidNdkVersion} is required; ${ndk} is ${revision ?? "an unknown revision"}.`,
+    );
+  }
+}
+
+/**
  * Narrow a mobile build to the slices named by `CONVEX_EMBEDDED_MOBILE_SLICES` — Apple target
  * triples for iOS, ABI names for Android. Per-push CI requests one slice per platform; local and
  * release builds leave it unset and produce the whole set.
@@ -90,4 +138,14 @@ export function mobileSlices<Slice extends string>(all: readonly Slice[]): Slice
     );
   }
   return slices;
+}
+
+/**
+ * The workspace `vp`, never `PATH`'s.
+ *
+ * A globally installed `vp` resolves TypeScript from its own location rather than the project's, so
+ * `vp pack` cleans `dist/` and then fails, leaving no bundles behind for whatever runs next.
+ */
+export function workspaceVp(): string {
+  return readValue("CONVEX_EMBEDDED_VP") ?? resolve(repoRoot, "node_modules/.bin/vp");
 }

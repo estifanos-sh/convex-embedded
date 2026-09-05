@@ -271,12 +271,14 @@ pub struct RemoteDriver<
     /// quietly would otherwise leave a healthy idle client looking wedged.
     last_observed_pending: Option<RemotePending>,
     pull_subscriptions: Vec<PullSubscription>,
+    /// Work an earlier turn completed but had no tick to report it on, held until the next tick
+    /// leaves the driver. See [`RemoteDriver::carry_tick`].
+    carried_tick: RemoteTick,
     /// The CRDT history pulls the prefetch window currently holds open. Driver-owned rather than
     /// local to the window so a close or a scope clear can retire a window whose page was abandoned.
     prefetch_inflight: BTreeMap<convex::base_client::SubscriberId, CrdtRequestKey>,
     #[cfg(test)]
     prefetch_window_trace: Vec<(usize, usize)>,
-    scope_tick: RemoteTick,
     table_names: Option<Vec<String>>,
     remote_write_active: Option<ActiveRemoteWrite>,
     remote_write_order: VecDeque<String>,
@@ -620,10 +622,10 @@ where
             last_close_reason: "InitialConnect".to_owned(),
             last_observed_pending: None,
             pull_subscriptions: Vec::new(),
+            carried_tick: RemoteTick::default(),
             prefetch_inflight: BTreeMap::new(),
             #[cfg(test)]
             prefetch_window_trace: Vec::new(),
-            scope_tick: RemoteTick::default(),
             table_names: None,
             remote_write_active: None,
             remote_write_order: VecDeque::new(),
@@ -693,7 +695,7 @@ where
         if should_yield() {
             tick.sent += self.flush_outbound().await?;
             self.record_store_jobs(&mut tick, store_jobs_before);
-            self.pending_write(&mut tick)?;
+            self.tick_release(&mut tick)?;
             return Ok(tick);
         }
 
@@ -728,7 +730,7 @@ where
 
         tick.sent += self.flush_outbound().await?;
         self.record_store_jobs(&mut tick, store_jobs_before);
-        self.pending_write(&mut tick)?;
+        self.tick_release(&mut tick)?;
         Ok(tick)
     }
 
@@ -757,13 +759,13 @@ where
         }
         if should_yield() {
             self.record_store_jobs(&mut tick, store_jobs_before);
-            self.pending_write(&mut tick)?;
+            self.tick_release(&mut tick)?;
             return Ok(tick);
         }
         tick.merge(self.drain_ready_messages(should_yield).await?);
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
         self.record_store_jobs(&mut tick, store_jobs_before);
-        self.pending_write(&mut tick)?;
+        self.tick_release(&mut tick)?;
         Ok(tick)
     }
 
@@ -799,7 +801,27 @@ where
         })
     }
 
-    fn pending_write(&self, tick: &mut RemoteTick) -> RemoteResult<()> {
+    /// Hold work a turn completed on a call that has no tick to return it on.
+    ///
+    /// A turn waiting for one hosted result still pumps the socket, so a mutation response can
+    /// arrive and settle inside `wait_for_query_result` or the CRDT prefetch window. That
+    /// settlement is durable before either of them returns, and its tick is the only carrier for
+    /// the mutation settlements, changed tables, retained revisions, and counters it produced.
+    /// Dropping it loses them permanently: nothing re-derives a settlement that already committed.
+    fn carry_tick(&mut self, tick: RemoteTick) {
+        self.carried_tick.merge(tick);
+    }
+
+    /// Finish one tick that is about to leave the driver.
+    ///
+    /// Carried work is merged ahead of this tick's own, because it happened first and
+    /// `RemoteTick::merge` keeps settlements in completion order.
+    fn tick_release(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+        if self.carried_tick != RemoteTick::default() {
+            let mut carried = std::mem::take(&mut self.carried_tick);
+            carried.merge(std::mem::take(tick));
+            *tick = carried;
+        }
         tick.pending = Some(self.pending_read()?);
         Ok(())
     }
@@ -1183,7 +1205,7 @@ where
     async fn complete_actor_turn(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
         tick.merge(self.complete_actor_io(RemoteTick::default()).await?);
         tick.merge(self.queue_changed_subscription_results(WriteAdmission::Next).await?);
-        self.pending_write(&mut tick)?;
+        self.tick_release(&mut tick)?;
         Ok(tick)
     }
 
@@ -1206,7 +1228,7 @@ where
                     Ok(mut tick) => match self.subscription_ready_write().await {
                         Ok(ready) => {
                             tick.merge(ready);
-                            self.pending_write(&mut tick)?;
+                            self.tick_release(&mut tick)?;
                             Ok(tick)
                         }
                         Err(error) => Err(error),
@@ -1603,7 +1625,7 @@ where
         _tables: &[String],
         acknowledge: bool,
     ) -> RemoteResult<RemoteTick> {
-        let mut tick = std::mem::take(&mut self.scope_tick);
+        let mut tick = RemoteTick::default();
         if acknowledge && !self.has_pending_push()? {
             tick.merge(self.acknowledge_settlements().await?);
         }
@@ -1930,9 +1952,11 @@ where
         subscriber_id: convex::base_client::SubscriberId,
         deadline: u64,
     ) -> RemoteResult<FunctionResult> {
-        self.wait_for_query_result_with_tick(subscriber_id, deadline)
-            .await
-            .map(|(result, _)| result)
+        let (result, tick) = self
+            .wait_for_query_result_with_tick(subscriber_id, deadline)
+            .await?;
+        self.carry_tick(tick);
+        Ok(result)
     }
 
     async fn wait_for_query_result_with_tick(
@@ -1945,9 +1969,19 @@ where
             if let Some(result) = self.base.latest_results().get(&subscriber_id) {
                 return Ok((result.clone(), tick));
             }
-            self.ensure_before(deadline, "query")?;
-            tick.merge(self.receive_once_before(deadline, "query").await?);
+            match self.wait_once_for_query(deadline).await {
+                Ok(received) => tick.merge(received),
+                Err(error) => {
+                    self.carry_tick(tick);
+                    return Err(error);
+                }
+            }
         }
+    }
+
+    async fn wait_once_for_query(&mut self, deadline: u64) -> RemoteResult<RemoteTick> {
+        self.ensure_before(deadline, "query")?;
+        self.receive_once_before(deadline, "query").await
     }
 
     async fn drain_uploads(&mut self) -> RemoteResult<RemoteTick> {
@@ -2127,7 +2161,7 @@ where
             self.release_unsatisfiable_rebase_wait();
         }
         if self.replay_lane.is_waiting_for_remote_write() {
-            self.pending_write(&mut tick)?;
+            self.tick_release(&mut tick)?;
             return Ok(RemoteDocPush {
                 state: RemoteDocPushState::Blocked,
                 tick,
@@ -2135,7 +2169,7 @@ where
         }
         tick.merge(self.finish_active_remote_write_before_replay().await?);
         tick.merge(self.dispatch_ready_remote_pushes().await?);
-        self.pending_write(&mut tick)?;
+        self.tick_release(&mut tick)?;
         Ok(RemoteDocPush {
             state: self.push_queue_state()?,
             tick,
@@ -3666,8 +3700,8 @@ where
                     .map(|(_, deadline)| *deadline)
                     .min()
                     .expect("a non-empty window holds at least one deadline");
-                self.ensure_before(deadline, "query")?;
-                self.receive_once_before(deadline, "query").await?;
+                let received = self.wait_once_for_query(deadline).await?;
+                self.carry_tick(received);
                 continue;
             }
             for subscriber_id in ready {
@@ -7765,6 +7799,7 @@ mod tests {
                     kind: storage::CrdtFieldKind::Text,
                     optional: false,
                 }],
+                document: None,
                 indexes: Vec::new(),
             }],
         }
@@ -9252,6 +9287,69 @@ mod tests {
             3,
             "every field of the refreshed page resolved after the restart",
         );
+    }
+
+    /// The turn that waits for a page's CRDT history is pumping the same socket every mutation
+    /// response arrives on, so a durable replay can settle inside that wait. The settlement is
+    /// committed before the wait returns and its tick is the only carrier for the verdict the
+    /// application is waiting on, the tables it changed, and the counters it produced — and the
+    /// prefetch loop has no tick of its own to return it on. Dropping it loses all of that
+    /// permanently, because nothing re-derives a settlement that already committed.
+    #[tokio::test]
+    async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_next_tick() {
+        let store = documents_crdt_store("remote-carried-settlement.db");
+        store
+            .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
+            .unwrap();
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            auto_respond_to_mutations: true,
+            mutation_settlements: VecDeque::from([applied_push_result("settled")]),
+            query_results: (0..2).map(|_| causal_page(None, true)).collect(),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            store,
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+        let pushed = driver.doc_push().await.unwrap();
+        assert_eq!(pushed.tick.push_attempted, 1, "the replay is inflight");
+        assert_eq!(
+            pushed.tick.push_accepted, 0,
+            "its response has not been read yet",
+        );
+
+        driver
+            .prepare_pull_result(
+                FunctionResult::Value(documents_many_crdt_result(2)),
+                "documents:read:{}",
+                &prefetch_descriptor(),
+            )
+            .await
+            .expect("the page resolves every field");
+
+        let mut tick = RemoteTick::default();
+        driver.tick_release(&mut tick).unwrap();
+        assert_eq!(
+            tick.push_accepted, 1,
+            "the settlement the window took off the socket is reported",
+        );
+        assert_eq!(
+            tick.settlements.len(),
+            1,
+            "and the verdict the application waits on rides with it",
+        );
+
+        let mut again = RemoteTick::default();
+        driver.tick_release(&mut again).unwrap();
+        assert_eq!(again.push_accepted, 0, "carried work is reported once");
+        assert!(again.settlements.is_empty(), "and its settlement once");
     }
 
     fn result_driver(

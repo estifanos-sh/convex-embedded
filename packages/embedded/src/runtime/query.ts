@@ -26,33 +26,19 @@ import type { Doc } from "./model";
 import { compileFieldPath, readFieldPath, type RawDoc } from "./doc";
 import { isPendingCommitTs } from "./pending";
 
-/**
- * One index-range bound on the wire. `value` is a Convex value serialized as JSON, matching the
- * projection-field codec so client and server compare bounds identically (contract §2/§4).
- *
- * @internal
- */
 export interface ReadBound {
   field: string;
   value: JSONValue;
   inclusive: boolean;
-  /** Rebind `value` to hosted `ctx.db.vars.commitTs`; `value` is only its physical local key. */
   commitTs?: true;
 }
 
 export interface ReadEquality {
   field: string;
   value: JSONValue;
-  /** Distinguishes a logical commit timestamp from a literal maximum int64. */
   commitTs?: true;
 }
 
-/**
- * An index-range read: the exact scope a list query depends on (contract §4). Full-table scans carry
- * no index and are published as `{kind:"all"}`, so a `ReadRange` always names an index.
- *
- * @internal
- */
 export interface ReadRange {
   table: string;
   index: string;
@@ -63,13 +49,6 @@ export interface ReadRange {
   order: "asc" | "desc";
 }
 
-/**
- * One member of the optimistic run's read-set with the version it observed (contract §2). A point
- * read carries the row id; a range read carries the index bounds plus the ids it saw. `version` is
- * the remote sequence / adoption clock the local replica held, stamped by the store on capture.
- *
- * @internal
- */
 export type BaseVersion =
   | {
       table: string;
@@ -96,17 +75,6 @@ export type BaseVersion =
       version: number;
     };
 
-/**
- * Tracks the read-set of a query: the shared substrate for local invalidation, the pull scope
- * (`range`, contract §4), and the push read-set (`point`/`range` base-versions, contract §2).
- *
- * @remarks
- * `doc`/`table` drive LOCAL reactive invalidation and are unchanged. `range` publishes the remote
- * pull scope. `point` records a point base-version. `range` doubles as the range base-version when a
- * mutation reads over an index. Members and version stamping ride the emitted shapes.
- *
- * @internal
- */
 export interface ReadTracker {
   doc?(id: string): void;
   table(table: string): void;
@@ -118,19 +86,9 @@ export interface ReadTracker {
     version: number,
   ): void;
   point?(base: Extract<BaseVersion, { id: string }>): void;
-  /**
-   * Read-authority sink for the retained-result cache (Cut 7 §4.1): a watch evaluation records
-   * whether each read stays within its own authoritative disclosure. Present only for remote-scoped
-   * watch reruns; local invalidation and push/pull scope leave it undefined.
-   */
   authority?: ReadAuthority;
 }
 
-/**
- * Staged mutation changes applied over committed storage during read-your-writes queries.
- *
- * @internal
- */
 export interface QueryOverlay {
   staged: readonly RawDoc[];
   deleted: ReadonlySet<string>;
@@ -140,11 +98,6 @@ type FilterPredicate<DM extends GenericDataModel, T extends TableNamesInDataMode
   ConvexQuery<NamedTableInfo<DM, T>>["filter"]
 >[0];
 
-/**
- * Convex-compatible index range builder type used by the local query facade.
- *
- * @internal
- */
 export type IndexRange<
   DM extends GenericDataModel,
   T extends TableNamesInDataModel<DM>,
@@ -156,11 +109,6 @@ interface RuntimeExpression<T> {
   eval(doc: RawDoc): T;
 }
 
-/**
- * Ordered local query surface.
- *
- * @internal
- */
 export interface OrderedQuery<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> {
   filter(predicate: FilterPredicate<DM, T>): OrderedQuery<DM, T>;
   limit(n: number): OrderedQuery<DM, T>;
@@ -172,11 +120,6 @@ export interface OrderedQuery<DM extends GenericDataModel, T extends TableNamesI
   [Symbol.asyncIterator](): AsyncIterator<Doc<DM, T>>;
 }
 
-/**
- * Local query initializer/query surface exposed through `ctx.db.query`.
- *
- * @internal
- */
 export interface Query<
   DM extends GenericDataModel,
   T extends TableNamesInDataModel<DM>,
@@ -274,27 +217,16 @@ interface PaginationResult<T> {
   splitCursor?: string | null;
 }
 
-/** A pre-split order field: a Convex field path plus its compiled segments. */
 interface OrderField {
   field: string;
   segments: readonly string[];
 }
 
-/** A document's order-key tuple in Convex value space. */
 type KeyTuple = readonly unknown[];
 
 const FIRST_PAGE = 64;
 const MIN_PAGE = 16;
 
-/**
- * Runtime implementation of the local query facade.
- *
- * Every terminal consumes one streaming pipeline: paged backend scans (already in index order)
- * are reordered only within SQL-NULL-ambiguous runs, merged with the sorted overlay, re-checked
- * against exact Convex bounds, and filtered — pulling pages only while consumers keep reading.
- *
- * @internal
- */
 export class QueryBuilder<
   DM extends GenericDataModel,
   T extends TableNamesInDataModel<DM>,
@@ -307,7 +239,6 @@ export class QueryBuilder<
   private readonly orderDir: "asc" | "desc";
   private readonly orderSet: boolean;
   private readonly predicates: readonly ((doc: RawDoc) => boolean)[];
-  /** Bound expressions with pre-split field paths; compiled once per builder, read per doc. */
   private readonly matchers: readonly {
     expression: RangeExpression;
     segments: readonly string[];
@@ -403,7 +334,7 @@ export class QueryBuilder<
     query.tracker?.authority?.readCount();
     const bounds = query.buildBounds();
     const overlay = query.activeOverlay();
-    if (boundsAreExact(bounds) && !query.predicates.length) {
+    if (query.hasExactStorageBounds(bounds)) {
       if (!overlay) {
         const pushed = await query.store.doc.count.read({
           table: query.def.name,
@@ -514,7 +445,6 @@ export class QueryBuilder<
     return this.consumeForUse().docs() as AsyncIterator<unknown> as AsyncIterator<Doc<DM, T>>;
   }
 
-  /** Thin per-document view of {@link batches} for the public async iterator. */
   private async *docs(
     after?: KeyTuple,
     limitHint?: number,
@@ -522,13 +452,6 @@ export class QueryBuilder<
     for await (const batch of this.batches(after, limitHint)) yield* batch;
   }
 
-  /**
-   * The streaming pipeline every terminal consumes, page-batched: the async boundary is one
-   * backend page, and all per-document work — staged-overlay merge, resume guard, predicates,
-   * limit — runs in sync loops. Stops fetching as soon as the consumer stops pulling. Every
-   * backend doc — even one that is deleted, overridden, or filtered — is an order watermark
-   * that flushes staged docs sorted before it.
-   */
   private async *batches(
     after?: KeyTuple,
     limitHint?: number,
@@ -605,13 +528,6 @@ export class QueryBuilder<
     if (out.length) yield out;
   }
 
-  /**
-   * Backend pages in exact Convex order. Index columns store order-preserving keys, so the
-   * SQLite index B-tree is already in Convex order — including `undefined` < `null`, `-0` < `+0`,
-   * int64 before float64, and NaN — with no reorder needed. Bounds are exact too, so pages stream
-   * straight through. A keyset resume seek is exact for every value, so `resumeAfterKey` carries
-   * the full key (no collapsed-value rescan).
-   */
   private async *pages(
     firstPage: number,
     after: KeyTuple | undefined,
@@ -687,16 +603,19 @@ export class QueryBuilder<
     return docs;
   }
 
+  private hasExactStorageBounds(bounds: Bound[] | undefined): boolean {
+    return (
+      this.store.capabilities?.hasExactBounds === true &&
+      !this.predicates.length &&
+      boundsAreExact(bounds)
+    );
+  }
+
   private canUseDirectStorage(
     bounds: Bound[] | undefined,
     overlay: QueryOverlay | undefined,
   ): boolean {
-    return (
-      this.store.capabilities?.hasExactBounds === true &&
-      !overlay &&
-      !this.predicates.length &&
-      boundsAreExact(bounds)
-    );
+    return !overlay && this.hasExactStorageBounds(bounds);
   }
 
   private deviceDocs(
@@ -712,7 +631,6 @@ export class QueryBuilder<
     return overlay && (overlay.staged.length || overlay.deleted.size) ? overlay : undefined;
   }
 
-  /** Counts committed keys (no payload decode) adjusted by the overlay's staged/deleted ids. */
   private async countWithOverlay(
     bounds: Bound[] | undefined,
     overlay: QueryOverlay,
@@ -738,7 +656,6 @@ export class QueryBuilder<
     return n;
   }
 
-  /** The order-key fields of this query: index fields, then `_creationTime`, then `_id`. */
   private orderFields(): OrderField[] {
     const fields = unique([...this.indexFields(), "_creationTime", "_id"]);
     return fields.map((field) => ({ field, segments: compileFieldPath(field) }));
@@ -748,7 +665,6 @@ export class QueryBuilder<
     return orderFields.map((key) => docValue(doc, key));
   }
 
-  /** Tuple comparison in emit order (direction applied). */
   private compareKeys(a: KeyTuple, b: KeyTuple): number {
     for (let i = 0; i < a.length; i += 1) {
       const c = compareConvex(a[i], b[i]);
@@ -783,11 +699,6 @@ export class QueryBuilder<
     return { field, value: convexToJson(value as Value), inclusive };
   }
 
-  /**
-   * The wire {@link ReadRange} for this scan, or `undefined` for a full-table scan (which publishes
-   * as `{kind:"all"}`). Bounds map from the last index column: an `eq` pins a point range, a `range`
-   * carries its lower/upper.
-   */
   private readRangeOf(bounds: Bound[] | undefined): ReadRange | undefined {
     if (this.indexName === undefined) return undefined;
     const range: ReadRange = {
@@ -969,14 +880,7 @@ function validatePositiveInteger(value: number, method: string): void {
   }
 }
 
-/** Whether SQL represents these bounds exactly (no `null`-valued endpoint to widen). */
 function boundsAreExact(bounds: Bound[] | undefined): boolean {
-  // Every value (including `null` and `undefined`) encodes to an exact order key, so an `eq`
-  // bound and a real range endpoint are exact. The one inexact case for a count PUSHDOWN is a
-  // range endpoint whose value is `undefined`: the storage `Bound` cannot distinguish "endpoint
-  // is undefined" from "no endpoint" (both serialize as absent), so a pushdown would treat it as
-  // unbounded and overcount. Such bounds count through the stream instead (the scan re-checks via
-  // `matchesBounds`). The endpoint was set iff its inclusivity flag is present.
   return !bounds?.some(
     (bound) =>
       (bound.kind === "eq" && bound.value === PENDING_COMMIT_TS) ||
@@ -1003,11 +907,6 @@ const END = Symbol("end-cursor");
 const PAGE_CURSOR_PREFIX = "v1:";
 const PAGE_CURSOR_END = "v1:end";
 
-/**
- * Pagination cursors are versioned, opaque encodings of the last returned document's order-key
- * tuple — stable under interleaved writes, O(pageSize) to resume. `undefined` elements (missing
- * index fields) are recorded in a positional mask because Convex JSON cannot carry undefined.
- */
 function encodePageCursor(key: KeyTuple, fields: readonly OrderField[]): string {
   const missing: number[] = [];
   const values = key.map((value, i) => {
@@ -1098,11 +997,6 @@ function unique<T>(values: T[]): T[] {
   return [...new Set(values)];
 }
 
-/**
- * The version a scan observed: the max adoption seq across the read rows, from the page's `versions`
- * sidecar (contract §11 D1). Absent entries → 0, which the server treats as "unversioned" and
- * re-reads authoritatively. The sidecar keeps versions out of the compact app-row JSON.
- */
 function readVersion(
   docs: readonly RawDoc[],
   versions: Record<string, number> | undefined,
@@ -1250,9 +1144,6 @@ function asBoolean(value: unknown): boolean {
 
 function toColValue(value: unknown): ColValue {
   if (isPendingCommitTs(value)) return PENDING_COMMIT_TS;
-  // `undefined` is a valid bound — `q.eq("field", undefined)` queries documents missing that
-  // field (Convex orders a missing field as `undefined`). `null`, NaN, ±Infinity and -0 are
-  // valid too. Composite values cannot be bound.
   if (value === undefined) return undefined;
   if (value === null) return null;
   if (

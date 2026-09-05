@@ -24,7 +24,6 @@ interface NativeResponse {
   ok: boolean;
 }
 
-/** Encode one exact-contract request for the mobile Rust binding. @internal */
 export function encodeRequest(operation: string, value?: unknown): Uint8Array {
   const buffers: Uint8Array[] = [];
   const json = JSON.stringify(split(value, buffers)) ?? "null";
@@ -36,7 +35,6 @@ export function encodeRequest(operation: string, value?: unknown): Uint8Array {
   });
 }
 
-/** Decode a request envelope for protocol conformance tests. @internal */
 export function decodeRequest(bytes: Uint8Array): NativeEnvelope {
   const request = decodeMessage(bytes) as NativeEnvelope;
   if (
@@ -52,7 +50,6 @@ export function decodeRequest(bytes: Uint8Array): NativeEnvelope {
   return request;
 }
 
-/** Decode one response from the mobile Rust binding. @internal */
 export function decodeResponse<T>(bytes: Uint8Array): T {
   const response = decodeMessage(bytes) as NativeResponse;
   if (

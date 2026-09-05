@@ -1,14 +1,3 @@
-/**
- * The hosted subscription one watched query stands for.
- *
- * @remarks
- * A watch names its query in local currency; the deployment re-runs the same `fn(args)` in wire
- * currency (`law:id-currency`). This module is that translation and nothing else — the argument
- * seam's id substitution, the one pagination cursor a local-capable query may carry, and the
- * ordering that makes a published scope a set rather than a sequence.
- *
- * @internal
- */
 import { convexToJson, type JSONValue, type Value } from "convex/values";
 
 import { canonicalJson } from "../lib/hash";
@@ -50,9 +39,6 @@ export async function hostedPullArgs(
   if (mapping?.mapping !== "mapped") return undefined;
   const boundaryValues = await Promise.all(
     localBoundary.values
-      // Offline and hosted inserts necessarily have different Convex creation times. The hosted
-      // row id locates the exact boundary row; user-controlled index fields still guard against
-      // resolving a cursor after that row has moved.
       .filter((entry) => entry.field !== "_creationTime")
       .map(async (entry) => {
         if (!("value" in entry) || typeof entry.value !== "string") return entry;

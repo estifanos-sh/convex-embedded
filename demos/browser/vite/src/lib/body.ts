@@ -20,6 +20,7 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { client } from "./client";
 import { carrySessionEdits, rememberSessionRow } from "./session";
+import { clearEditStash, readEditStash } from "./stash";
 
 /** `LoroSyncPlugin` tags every ProseMirror-driven commit with this origin. */
 const editorCommitOrigin = "loroSyncPlugin";
@@ -139,6 +140,42 @@ export async function carryPendingEdits(
       }
     },
   });
+}
+
+/**
+ * Offer back the operations a closing tab stashed for this row, and merge them into this session.
+ *
+ * The offer is the field's own authorized mutation, so the operations arrive under the identities
+ * they were authored with rather than as new ones. The stash is cleared only once the store has
+ * accepted them, or once this session proves it already held every one of them — a failure keeps
+ * them, because a stash offered twice costs one refused mutation and a stash dropped early costs
+ * the characters.
+ */
+export async function replayEditStash(doc: LoroDocType, id: Id<"documents">): Promise<void> {
+  const update = readEditStash(id);
+  if (update === undefined) return;
+  const before = doc.oplogVersion().toJSON();
+  doc.import(update);
+  const after = doc.oplogVersion().toJSON();
+  if (!carriesNewOperations(before, after)) {
+    clearEditStash(id);
+    return;
+  }
+  await client.mutation(api.documents.bodyApply, {
+    id,
+    update: update.buffer.slice(
+      update.byteOffset,
+      update.byteOffset + update.byteLength,
+    ) as ArrayBuffer,
+  });
+  clearEditStash(id);
+}
+
+function carriesNewOperations(before: Map<string, number>, after: Map<string, number>): boolean {
+  for (const [peer, counter] of after) {
+    if (counter > (before.get(peer) ?? 0)) return true;
+  }
+  return false;
 }
 
 /**

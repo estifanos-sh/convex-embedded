@@ -16,7 +16,6 @@ import type { ScheduledJob } from "../../storage/types";
 import { CRDT_UNAVAILABLE, type EmbeddedDevtoolsCrdt } from "./crdt";
 import { emptyReplication, type EmbeddedDevtoolsReplication } from "./replication";
 
-/** Devtools pane that can emit source updates. @public */
 export type EmbeddedDevtoolsView =
   | "activity"
   | "crdt"
@@ -26,13 +25,10 @@ export type EmbeddedDevtoolsView =
   | "scheduler"
   | "storage";
 
-/** Client activity entry rendered by the Activity tab. @public */
 export type EmbeddedDevtoolsOperation = DevtoolsOperation;
 
-/** Watched query entry rendered by the Activity/Data tabs. @public */
 export type EmbeddedDevtoolsQuery = DevtoolsQuery;
 
-/** Upload activity entry rendered by the Storage tab. @public */
 export type EmbeddedDevtoolsUpload = DevtoolsUpload;
 
 export type {
@@ -47,16 +43,12 @@ export type {
   EmbeddedDevtoolsReplicationTotals,
 } from "./replication";
 
-/** Table summary rendered by the Data tab sidebar. @public */
 export type EmbeddedDevtoolsTable = RunnerDevtoolsTable;
 
-/** Table row page returned by {@link EmbeddedDevtoolsSource.listTableRows}. @public */
 export type EmbeddedDevtoolsRows = RunnerDevtoolsRows;
 
-/** Schema table metadata rendered by the Data tab. @public */
 export type EmbeddedDevtoolsSchemaTable = RunnerDevtoolsSchemaTable;
 
-/** Storage metadata rendered by the Storage tab. @public */
 export interface EmbeddedDevtoolsStorage {
   dirtyHeads: RunnerDevtoolsStorage["dirtyHeads"];
   files: Record<string, unknown>[];
@@ -65,15 +57,12 @@ export interface EmbeddedDevtoolsStorage {
   uploads: Record<string, unknown>[];
 }
 
-/** Scheduler metadata rendered by the Scheduler tab. @public */
 export interface EmbeddedDevtoolsScheduler {
   jobs: ScheduledJob[];
 }
 
-/** Function metadata rendered by the Functions tab. @public */
 export type EmbeddedDevtoolsFunction = RunnerDevtoolsFunction;
 
-/** Runtime metadata included in the devtools snapshot. @public */
 export interface EmbeddedDevtoolsRuntime {
   clientId: string;
   closed: boolean;
@@ -83,7 +72,6 @@ export interface EmbeddedDevtoolsRuntime {
   tableCount: number;
 }
 
-/** Full devtools snapshot. @public */
 export interface EmbeddedDevtoolsSnapshot {
   activity: {
     operations: EmbeddedDevtoolsOperation[];
@@ -100,13 +88,11 @@ export interface EmbeddedDevtoolsSnapshot {
   storage: EmbeddedDevtoolsStorage;
 }
 
-/** Function invocation issued from the Functions tab. @public */
 export interface EmbeddedDevtoolsRunFunctionInput {
   args: Record<string, unknown>;
   path: string;
 }
 
-/** Devtools data/control source. @public */
 export interface EmbeddedDevtoolsSource {
   clearActivity(): void;
   clearLocalData(): Promise<void>;
@@ -120,11 +106,9 @@ export interface EmbeddedDevtoolsSource {
   ): Promise<EmbeddedDevtoolsRows>;
   patchDocument(table: string, id: string, fields: Record<string, unknown>): Promise<void>;
   runFunction(input: EmbeddedDevtoolsRunFunctionInput): Promise<unknown>;
-  /** Invalidates this view; snapshots are read separately with {@link getSnapshot}. */
   subscribe(view: EmbeddedDevtoolsView, callback: () => void): () => void;
 }
 
-/** Empty snapshot used before the runtime has answered. @internal */
 export function emptySnapshot(): EmbeddedDevtoolsSnapshot {
   return mergeSnapshots(
     emptyClientSnapshot(),
@@ -135,7 +119,6 @@ export function emptySnapshot(): EmbeddedDevtoolsSnapshot {
   );
 }
 
-/** Merge client-side activity with runtime-backed storage state. @internal */
 export function mergeSnapshots(
   client: DevtoolsClientSnapshot,
   runtime: RunnerDevtoolsSnapshot,
@@ -168,7 +151,6 @@ export function mergeSnapshots(
   };
 }
 
-/** Empty CRDT state used before the runtime has answered. @internal */
 export function emptyCrdt(): EmbeddedDevtoolsCrdt {
   return { fields: [], folds: [], unavailable: CRDT_UNAVAILABLE };
 }

@@ -234,6 +234,69 @@ describe("browser deployment coordination", () => {
     await leader.close();
   });
 
+  /**
+   * Stopping a shared watch is what reclaims its retained result entry, and the runner reclaims one
+   * only for a watch it still reads as remote-scoped. A retained result is a durable ownership edge
+   * — while one exists no later pull page may remove a row it disclosed — so a watch whose last
+   * remote subscriber is dropped before the stop strands its entry and pins those rows for the
+   * store's life.
+   */
+  test("stops a shared watch while it still reads as remote-scoped", async () => {
+    const responses: WorkerResponse[] = [];
+    let scopeAtStop: boolean | undefined;
+    let stopped: (() => void) | undefined;
+    const runtime = {
+      opfs: { closeAll: () => undefined },
+      runner: {
+        onUpdate: (
+          _name: string,
+          _args: unknown,
+          _callback: unknown,
+          _onError: unknown,
+          options: { remoteScope?: () => boolean },
+        ) => {
+          stopped = () => {
+            scopeAtStop = options.remoteScope?.();
+          };
+          return () => stopped?.();
+        },
+        remote: { scope: { write: async () => undefined } },
+        subscribeEvents: () => () => undefined,
+      },
+      stops: new Map(),
+      store: { close: async () => undefined },
+    } as unknown as WorkerState;
+    const leader = new LeaderRuntime({
+      epoch: "leader",
+      fence: "1",
+      identity: identity(),
+      runtime,
+      scope: runtimeScope(identity()),
+      storagePath: "documents.db",
+    });
+    const client = {
+      activeMutations: 0,
+      id: "client",
+      post: (response: WorkerResponse) => responses.push(response),
+      remoteConfigured: true,
+      watches: new Map(),
+      workerId: "worker",
+    };
+    leader.addLocalClient(client);
+
+    await leader.handle(client, {
+      args: { prefix: "run" },
+      id: 1,
+      name: "documents:read",
+      op: WorkerCommand.WatchStart,
+      watchId: 1,
+    });
+    await leader.handle(client, { id: 2, op: WorkerCommand.WatchStop, watchId: 1 });
+
+    expect(scopeAtStop).toBe(true);
+    await leader.close();
+  });
+
   test("acknowledges local readiness while remote startup remains pending", async () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];

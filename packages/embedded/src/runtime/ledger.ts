@@ -3,7 +3,6 @@ import type { Validator } from "convex/values";
 import { validateValue } from "./validate";
 import type { RuntimeStorage, StoredDoc } from "../storage/types";
 
-/** One decoded record from a pre-cutover device table. @public */
 export type LedgerDoc<Value extends object> = Readonly<
   Value & {
     _creationTime: number;
@@ -11,35 +10,23 @@ export type LedgerDoc<Value extends object> = Readonly<
   }
 >;
 
-/** One bounded page from a historical device table while `client.open(setup)` is running. @public */
 export interface LedgerPage<Value extends object> {
   readonly cursor: string | null;
   readonly docs: readonly LedgerDoc<Value>[];
 }
 
-/** Input for one bounded historical device-table read. @public */
 export interface LedgerRead<Value extends object> {
   readonly cursor?: string | null;
   readonly pageSize?: number;
   readonly table: string;
-  /** The historical document shape expected by this setup step. */
   readonly validator: Validator<Value, any, any>;
 }
 
-/**
- * The candidate generation's frozen pre-cutover device records.
- *
- * This capability exists only while a `client.open(setup)` action is executing. It is read-only
- * except for explicit deletion of consumed device records; setup writes transformed records through
- * ordinary current-schema local mutations.
- */
 export interface LedgerReader {
-  /** Remove one consumed historical record after its replacement has committed. */
   delete(request: { readonly id: string; readonly table: string }): Promise<void>;
   read<Value extends object>(request: LedgerRead<Value>): Promise<LedgerPage<Value>>;
 }
 
-/** Create the candidate-only ledger reader over the already-bound setup workspace. @internal */
 export function createLedgerReader(
   store: RuntimeStorage,
   isAvailable: () => boolean,

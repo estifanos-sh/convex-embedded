@@ -24,7 +24,6 @@ export function fromVirtualSourceId(id: string): string | undefined {
   }
 }
 
-/** A generated immutable facade for an application import of a local module. */
 export function toVirtualFacadeId(filePath: string): string {
   return `${VIRTUAL_FACADE_MODULE_PREFIX}${Buffer.from(path.resolve(filePath), "utf8").toString(
     "base64url",
@@ -73,16 +72,6 @@ ${localEntries}
 `;
 }
 
-/**
- * Names the registry's registrations for the artifact they were built from.
- *
- * Both setup admission checks — the page's, before it creates a worker, and the worker's, before it
- * runs the candidate — resolve the reference through this registry and compare the loaded export
- * against the reference and execution hash the application's own import carries. A source export
- * left unnamed carries neither, so a registry that only imports would reject every setup, including
- * the one this very build produced. The runner's own registration pass keeps working unchanged: it
- * re-stamps the same names without a hash, which is a no-op here.
- */
 function renderLocalRegistryHeader(bundle: EmbeddedBundleResult): string {
   if (Object.keys(bundle.localModules).length === 0) return "";
   return `import { stampLocal } from "@estifanos-sh/convex-embedded/internal/local";
@@ -102,15 +91,6 @@ const embeddedLocalModule = (moduleId, load) => {
 `;
 }
 
-/**
- * Renders the Metro-facing module wrapper for one local entrypoint.
- *
- * The facade evaluates the original module but never changes one of its exports. Each local
- * function exported to application code gets a frozen clone that carries its stable logical
- * reference and execution hash. The virtual registry deliberately imports the source directly:
- * its runner maintains the direct-runtime registration path without making an application
- * setup value depend on evaluation order.
- */
 export function renderLocalShim(
   moduleId: string,
   graphHash: string,

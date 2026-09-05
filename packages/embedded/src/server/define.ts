@@ -105,17 +105,9 @@ export { docField, type DocFieldCapability } from "../crdt/capability";
 
 const MAX_TRACKED_ROWS = 1_024;
 const MAX_TRACKED_RANGES = 1_024;
-/**
- * Convex aborts a transaction that reads more than 32,000 documents, and witness validation runs
- * before the handler's own reads. Bounding each witness independently lets 1,024 ranges of 1,024
- * rows abort every replay, so points and range members share this one aggregate budget and leave
- * the rest of the transaction to the mutation itself.
- */
 const MAX_TRACKED_SCAN = 8_192;
-/** Convex rejects an argument array longer than 8,192 elements before the callee ever runs. */
 const MAX_CRDT_WITNESSES = 8_192;
 const REPLAY_TTL_MS = 60_000;
-/** The reserved peer that authors a field's seed initializer; it belongs to no client. */
 const SEED_PEER = "18446744073709551614";
 
 type EmbeddedRegisteredFunction = {
@@ -238,7 +230,6 @@ type Settlement = SettlementInput & {
   >;
 };
 
-/** The current protocol has one canonical settlement representation. */
 type WireSettlement = Settlement;
 
 type CrdtIntentWriter = {
@@ -335,12 +326,10 @@ type RemoteActionBuilder<
 
 export type DefineEmbeddedOptions<Schema extends EmbeddedSchemaDefinition> = {
   component: EmbeddedComponent;
-  /** Trusted generated placement metadata used for nested server calls. */
   manifest?: FunctionManifest;
   schema: Schema;
 };
 
-/** Placement-specific function builders and protocol endpoints for an Embedded schema. */
 export type DefinedEmbedded<Schema extends EmbeddedSchemaDefinition> = {
   replicated: {
     query: EmbeddedQueryBuilder<ReplicatedDataModel<Schema>, "public">;
@@ -806,7 +795,6 @@ class RevisionCapture {
     }
   }
 
-  /** Any nested component mutation may move committed causal state, so the memo cannot survive it. */
   private readonly invoked: RevisionRunMutation = async (ref, args) => {
     try {
       return await this.invoke(ref, args);
@@ -933,11 +921,6 @@ class RevisionCapture {
       : this.project({ table, rowId, deleted: false, value: withoutSystemFields(current) });
   }
 
-  /**
-   * The capture `protocol.replayWrite` already staged for this checkpoint, once the envelope's
-   * record of it agrees with the call the mutation actually made. The bytes are the component's
-   * from the moment the push landed, so naming the capture is the whole of the driver's part.
-   */
   private captured(
     operation: RevisionCheckpoint["operation"],
     revision: RevisionExpectation,
@@ -1041,7 +1024,6 @@ const runtimeRequestValidator = currentRuntimeRequestValidator;
 const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
-    // The public protocol requires an explicit capability offer before identity state is read.
     contractIds: v.array(v.string()),
   }),
   v.object({
@@ -1129,10 +1111,6 @@ const uploadRequestValidator = v.object({
   runtime: currentRuntimeRequestValidator,
 });
 
-/**
- * The remote actor reaches this through the application's `embedded:upload` export. It is an
- * ordinary authenticated Convex mutation: the package never exposes a global upload capability.
- */
 function buildUpload() {
   return mutationGeneric({
     args: uploadRequestValidator,
@@ -1448,9 +1426,6 @@ function buildPush(
           args.functionName,
         );
         try {
-          // Every deterministic per-envelope validation belongs inside the settlement boundary.
-          // Otherwise a renamed function or narrowed after-image escapes as a transport error and
-          // can poison the device's entire push lane instead of durably rejecting this mutation.
           assertReplicatedTarget(manifest, args.functionName, "mutation");
           assertWireAfterImages(args.afterImages, placements);
           const authoredArgs = (await resolveArgRefs(
@@ -1471,10 +1446,6 @@ function buildPush(
             withCarriedEffectRows(args.crdt, normalizeSettlement(result.settlement)),
           );
         } catch (error) {
-          // A function removed or narrowed by a later deployment fails before its embedded wrapper
-          // can translate the error. Convex has already retried internal mutation failures before
-          // surfacing an error here, so the durable envelope must settle instead of poisoning the
-          // device's push lane forever.
           const failure = embeddedFailure(error) ?? {
             code: "EMBEDDED_REJECTED" as const,
             targets: [],
@@ -1532,11 +1503,6 @@ function buildPush(
   });
 }
 
-/**
- * Normalize a cached settlement before it crosses the component boundary. Error text never
- * crosses that boundary: the outcome determines conflict/rebase, while rejected preserves only
- * the closed `EMBEDDED_DIVERGENCE` distinction.
- */
 function normalizeSettlement(settlement: Settlement): Settlement {
   switch (settlement.outcome) {
     case "applied":
@@ -1557,12 +1523,6 @@ function normalizeSettlement(settlement: Settlement): Settlement {
   }
 }
 
-/**
- * Acknowledge each effect under the row identity its author used. The component records a
- * same-mutation insert's effects against the hosted row this replay allocated, but the settlement
- * travels back to the client that still knows the row by its local id, and that client verifies the
- * acknowledgement is for the very effect it queued.
- */
 function withCarriedEffectRows(
   carried: Array<{ effectId: string; rowId: string }>,
   settlement: Settlement,
@@ -1578,7 +1538,6 @@ function withCarriedEffectRows(
   };
 }
 
-/** Return the canonical settlement shape emitted by the current protocol. */
 function encodeSettlement(settlement: Settlement): WireSettlement {
   return settlement;
 }
@@ -1682,16 +1641,10 @@ class WriteCapture {
     return this.insertOrder.map((insert, ordinal) => ({ ordinal, ...insert }));
   }
 
-  /** True when this mutation itself created the row, so its hosted id is newly allocated here. */
   inserted(table: string, id: string): boolean {
     return this.insertOrder.some((insert) => insert.table === table && insert.id === id);
   }
 
-  /**
-   * Overlay the collaborative values a same-mutation insert supplied. They never reach the hosted
-   * row, so without this a handler that inserts a row and then edits its text field would validate
-   * that edit against an empty value.
-   */
   withInitialCrdt(
     table: string,
     id: string,
@@ -1704,11 +1657,6 @@ class WriteCapture {
     return merged;
   }
 
-  /**
-   * A hosted mutation runs without a client Wasm engine, so it cannot author the causal effect a
-   * collaborative field's initial state is made of. Committing the row anyway would drop the value
-   * silently and leave a field no reader can materialize, so refuse the insert instead.
-   */
   rejectHostedCrdt(): void {
     this.hostedOnly = true;
   }
@@ -1731,12 +1679,6 @@ class WriteCapture {
     this.restoreGrants.set(`${expectation.table}\u0000${expectation.rowId}`, expectation);
   }
 
-  /**
-   * Drop every memoized collaborative overlay. Only a nested component mutation can move committed
-   * causal state inside this transaction, so the revision capture calls this after each one; the
-   * intent methods stage effects that `protocol.commit` appends after the handler returns, so they
-   * leave the materialized value alone.
-   */
   clearMaterialized(): void {
     this.materialized.clear();
   }
@@ -1778,7 +1720,6 @@ class WriteCapture {
     return keys;
   }
 
-  /** Every logical collaborative insert must have a causal initializer in the same replay. */
   initializers(): Array<{ table: string; rowId: string; field: string; value: unknown }> {
     const result: Array<{ table: string; rowId: string; field: string; value: unknown }> = [];
     for (const [row, fields] of this.initialCrdt) {
@@ -1790,9 +1731,6 @@ class WriteCapture {
   }
 
   async writeCrdt(effect: CrdtEffect): Promise<void> {
-    // Collaborative fields have no hosted-row representation. Recording the effect is the
-    // component commit's job; this capture only proves the application mutation authorized the
-    // exact table/row/field/kind operation below.
     await this.track(effect.table, effect.rowId, false);
   }
 
@@ -1966,7 +1904,6 @@ class WriteCapture {
     }
   }
 
-  /** Strip logical collaborative values immediately before hitting the hosted Convex table. */
   private plainValue(table: string, value: unknown): unknown {
     if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
     const fields = this.crdtFields.get(table);
@@ -2027,15 +1964,9 @@ class WriteCapture {
     const projected = projectWireDoc(this.placements, table, value as Record<string, unknown>);
     const fields = this.crdtFields.get(table);
     if (!fields || fields.size === 0) return projected;
-    // A hosted replicated function may use the plain portion of a row, but it must never receive
-    // an `undefined` stand-in for causal state. Materializing a CRDT here would be a second
-    // projection source; force an explicit client-side/materialization boundary instead.
     const id = projected._id;
     if (typeof id !== "string") return projected;
     const overlay = await this.overlay(table, id, [...fields.keys()]);
-    // A row this mutation just inserted has no committed causal state yet, so its collaborative
-    // values live only in the capture. Without them the handler would read the row back without
-    // the field it just supplied, and its result would diverge from the client's.
     return this.withInitialCrdt(table, id, { ...projected, ...overlay });
   }
 
@@ -2311,23 +2242,13 @@ function projectRevisionExpectation(
   };
 }
 
-/**
- * A carried effect addresses its row with the identity the authoring client held. A row inserted by
- * the same mutation had no hosted identity when the client authored the effect, so the effect
- * carries the client's local id and the replay must bind it to the id `ctx.db.insert` just
- * returned. `InsertRef` carries no local id, so the binding comes from the one ordering the wire
- * already guarantees: the client emits every seed initializer first, in fresh-insert order per
- * table, and then every intent effect in handler order.
- */
 class EffectCursor {
   private index = 0;
   private initialized = 0;
   private readonly initializerEffects: CrdtEffect[];
   private readonly intentEffects: CrdtEffect[];
-  /** Client row identity to the hosted row identity the handler actually wrote. */
   private readonly rowBindings = new Map<string, string>();
   private readonly boundRows = new Set<string>();
-  /** Fields an operation effect already seeded, which therefore carry no separate initializer. */
   private readonly operated = new Set<string>();
 
   constructor(
@@ -2347,7 +2268,6 @@ class EffectCursor {
     }
   }
 
-  /** The committed effects address rows by hosted identity, never by the client's local id. */
   all(): CrdtEffect[] {
     return this.effects.map((effect) => this.hosted(effect));
   }
@@ -2357,9 +2277,6 @@ class EffectCursor {
   ): Promise<void> {
     const pending = new Map<string, Array<{ rowId: string; fields: Map<string, unknown> }>>();
     for (const value of values) {
-      // The client folds an insert's initial value into the first operation on that field instead
-      // of emitting a separate initializer, so a field this mutation already operated on is
-      // already seeded and must not be expected twice.
       if (this.operated.has(`${value.table}\u0000${value.rowId}\u0000${value.field}`)) continue;
       const rows = pending.get(value.table) ?? [];
       const row = rows.find((entry) => entry.rowId === value.rowId) ?? {
@@ -2422,11 +2339,6 @@ class EffectCursor {
     return rowId === undefined ? effect : { ...effect, rowId };
   }
 
-  /**
-   * Accept the effect's row address. An address that already names the hosted row needs nothing. A
-   * client-local address is bindable exactly once, and only to a row this same mutation inserted:
-   * an effect can never be redirected onto a row the handler did not create.
-   */
   private bindRow(effect: CrdtEffect, table: string, hostedRowId: string): boolean {
     if (effect.rowId === hostedRowId) return true;
     const bound = this.rowBindings.get(effect.rowId);
@@ -2460,9 +2372,6 @@ class EffectCursor {
         message: "Missing, reordered, or mismatched CRDT effect.",
       });
     }
-    // A field with no causal state yet is seeded from the value the row already shows, so the
-    // engine's first effect starts from the same text the handler validated against. The seed is
-    // part of the effect's intent and must equal that value exactly.
     const carried = effect.intent as { seed?: unknown };
     const authorized =
       carried.seed === undefined || seed === undefined
@@ -2678,10 +2587,6 @@ async function inspectWitnesses(
       });
     }
   }
-  // The flat CRDT witness array crosses into the component as one Convex argument. Convex rejects
-  // an array longer than 8,192 elements during argument serialization, which fails opaquely before
-  // the component's own bound can report anything, so the caller rejects it here instead. Later
-  // filtering only shrinks this array, so the count is final.
   if (crdt.length > MAX_CRDT_WITNESSES) {
     throw new ConvexError({
       code: "EMBEDDED_READ_WITNESS",
@@ -2697,8 +2602,6 @@ async function inspectWitnesses(
       message: `A mutation may carry at most ${MAX_TRACKED_RANGES} range witnesses.`,
     });
   }
-  // Every point witness already cost one document read. Ranges share what is left of the aggregate
-  // budget rather than each claiming MAX_TRACKED_ROWS on its own.
   let budget = MAX_TRACKED_SCAN - points.length;
   let unsupported = false;
   for (const witness of ranges) {
@@ -2716,8 +2619,6 @@ async function inspectWitnesses(
         unsupported = true;
         continue;
       }
-      // Reading a prefix of the range would hash a different membership than the client witnessed,
-      // so a range that cannot be read whole within the remaining budget is unverifiable here.
       if (limit > budget) {
         unsupported = true;
         continue;
@@ -3077,7 +2978,6 @@ async function authoritativeChanges(
   return changes;
 }
 
-/** Refresh a cached applied result so a late replay cannot restore an older server projection. */
 async function refreshAppliedSettlement(
   ctx: GenericMutationCtx<any>,
   settlement: Settlement,
@@ -3107,7 +3007,6 @@ async function refreshAppliedSettlement(
   };
 }
 
-/** A stale witness is a conflict only in ordering; retain an after-image only when content differs. */
 async function divergentRevisionCandidates(
   candidates: RevisionCandidate[],
   authoritative: Awaited<ReturnType<typeof authoritativeChanges>>,

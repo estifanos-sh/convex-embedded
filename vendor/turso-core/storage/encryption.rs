@@ -1,12 +1,21 @@
 #![allow(unused_variables, dead_code)]
 use crate::turso_assert;
+
+pub(crate) const ENCRYPTION_DISABLED: &str = "encryption is not enabled in this build";
 use crate::{LimboError, Result};
+#[cfg(feature = "encryption")]
 use aegis::aegis128l::Aegis128L;
+#[cfg(feature = "encryption")]
 use aegis::aegis128x2::Aegis128X2;
+#[cfg(feature = "encryption")]
 use aegis::aegis128x4::Aegis128X4;
+#[cfg(feature = "encryption")]
 use aegis::aegis256::Aegis256;
+#[cfg(feature = "encryption")]
 use aegis::aegis256x2::Aegis256X2;
+#[cfg(feature = "encryption")]
 use aegis::aegis256x4::Aegis256X4;
+#[cfg(feature = "encryption")]
 use aes_gcm::{
     aead::{Aead, AeadCore, AeadInPlace, KeyInit, OsRng},
     Aes128Gcm, Aes256Gcm, Key, Nonce,
@@ -310,11 +319,15 @@ macro_rules! define_aes_gcm_cipher {
 }
 
 // AES-GCM ciphers
+#[cfg(feature = "encryption")]
 define_aes_gcm_cipher!(Aes128GcmCipher, Aes128Gcm, key128, "AES-128-GCM");
+#[cfg(feature = "encryption")]
 define_aes_gcm_cipher!(Aes256GcmCipher, Aes256Gcm, key256, "AES-256-GCM");
 
 // AEGIS ciphers
+#[cfg(feature = "encryption")]
 define_aegis_cipher!(Aegis256Cipher, Aegis256::<16>, key256, 32, "AEGIS-256");
+#[cfg(feature = "encryption")]
 define_aegis_cipher!(
     Aegis256X2Cipher,
     Aegis256X2::<16>,
@@ -322,6 +335,7 @@ define_aegis_cipher!(
     32,
     "AEGIS-256X2"
 );
+#[cfg(feature = "encryption")]
 define_aegis_cipher!(
     Aegis256X4Cipher,
     Aegis256X4::<16>,
@@ -329,6 +343,7 @@ define_aegis_cipher!(
     32,
     "AEGIS-256X4"
 );
+#[cfg(feature = "encryption")]
 define_aegis_cipher!(
     Aegis128X2Cipher,
     Aegis128X2::<16>,
@@ -336,7 +351,9 @@ define_aegis_cipher!(
     16,
     "AEGIS-128X2"
 );
+#[cfg(feature = "encryption")]
 define_aegis_cipher!(Aegis128LCipher, Aegis128L::<16>, key128, 16, "AEGIS-128L");
+#[cfg(feature = "encryption")]
 define_aegis_cipher!(
     Aegis128X4Cipher,
     Aegis128X4::<16>,
@@ -482,27 +499,47 @@ impl CipherMode {
 
 #[derive(Clone)]
 pub enum Cipher {
+    #[cfg(not(feature = "encryption"))]
+    Disabled,
+    #[cfg(feature = "encryption")]
     Aes128Gcm(Box<Aes128GcmCipher>),
+    #[cfg(feature = "encryption")]
     Aes256Gcm(Box<Aes256GcmCipher>),
+    #[cfg(feature = "encryption")]
     Aegis256(Box<Aegis256Cipher>),
+    #[cfg(feature = "encryption")]
     Aegis256X2(Box<Aegis256X2Cipher>),
+    #[cfg(feature = "encryption")]
     Aegis256X4(Box<Aegis256X4Cipher>),
+    #[cfg(feature = "encryption")]
     Aegis128L(Box<Aegis128LCipher>),
+    #[cfg(feature = "encryption")]
     Aegis128X2(Box<Aegis128X2Cipher>),
+    #[cfg(feature = "encryption")]
     Aegis128X4(Box<Aegis128X4Cipher>),
 }
 
 impl std::fmt::Debug for Cipher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(feature = "encryption")]
             Cipher::Aes128Gcm(_) => write!(f, "Cipher::Aes128Gcm"),
+            #[cfg(feature = "encryption")]
             Cipher::Aes256Gcm(_) => write!(f, "Cipher::Aes256Gcm"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis256(_) => write!(f, "Cipher::Aegis256"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis256X2(_) => write!(f, "Cipher::Aegis256X2"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis256X4(_) => write!(f, "Cipher::Aegis256X4"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis128L(_) => write!(f, "Cipher::Aegis128L"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis128X2(_) => write!(f, "Cipher::Aegis128X2"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis128X4(_) => write!(f, "Cipher::Aegis128X4"),
+            #[cfg(not(feature = "encryption"))]
+            Cipher::Disabled => write!(f, "Cipher::Disabled"),
         }
     }
 }
@@ -526,6 +563,12 @@ impl EncryptionContext {
             )));
         }
 
+        #[cfg(not(feature = "encryption"))]
+        let cipher = {
+            let _ = cipher_mode;
+            return Err(LimboError::InvalidArgument(ENCRYPTION_DISABLED.into()));
+        };
+        #[cfg(feature = "encryption")]
         let cipher = match cipher_mode {
             CipherMode::Aes128Gcm => Cipher::Aes128Gcm(Box::new(Aes128GcmCipher::new(key)?)),
             CipherMode::Aes256Gcm => Cipher::Aes256Gcm(Box::new(Aes256GcmCipher::new(key)?)),
@@ -871,14 +914,24 @@ impl EncryptionContext {
         }
 
         match &self.cipher {
+            #[cfg(feature = "encryption")]
             Cipher::Aes128Gcm(cipher) => encrypt_cipher!(cipher),
+            #[cfg(feature = "encryption")]
             Cipher::Aes256Gcm(cipher) => encrypt_cipher!(cipher),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis256(cipher) => encrypt_cipher!(cipher),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis256X2(cipher) => encrypt_cipher!(cipher),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis256X4(cipher) => encrypt_cipher!(cipher),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis128L(cipher) => encrypt_cipher!(cipher),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis128X2(cipher) => encrypt_cipher!(cipher),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis128X4(cipher) => encrypt_cipher!(cipher),
+            #[cfg(not(feature = "encryption"))]
+            Cipher::Disabled => Err(LimboError::InvalidArgument(ENCRYPTION_DISABLED.into())),
         }
     }
 
@@ -915,14 +968,24 @@ impl EncryptionContext {
         }
 
         match &self.cipher {
+            #[cfg(feature = "encryption")]
             Cipher::Aes128Gcm(cipher) => decrypt_with_nonce!(cipher, 12, "AES-128-GCM"),
+            #[cfg(feature = "encryption")]
             Cipher::Aes256Gcm(cipher) => decrypt_with_nonce!(cipher, 12, "AES-256-GCM"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis256(cipher) => decrypt_with_nonce!(cipher, 32, "AEGIS-256"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis256X2(cipher) => decrypt_with_nonce!(cipher, 32, "AEGIS-256X2"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis256X4(cipher) => decrypt_with_nonce!(cipher, 32, "AEGIS-256X4"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis128L(cipher) => decrypt_with_nonce!(cipher, 16, "AEGIS-128L"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis128X2(cipher) => decrypt_with_nonce!(cipher, 16, "AEGIS-128X2"),
+            #[cfg(feature = "encryption")]
             Cipher::Aegis128X4(cipher) => decrypt_with_nonce!(cipher, 16, "AEGIS-128X4"),
+            #[cfg(not(feature = "encryption"))]
+            Cipher::Disabled => Err(LimboError::InvalidArgument(ENCRYPTION_DISABLED.into())),
         }
     }
 
@@ -941,6 +1004,7 @@ impl EncryptionContext {
     }
 }
 
+#[cfg(feature = "encryption")]
 fn generate_secure_nonce<const N: usize>() -> [u8; N] {
     // use OsRng directly to fill bytes, generic over nonce size
     use aes_gcm::aead::rand_core::RngCore;

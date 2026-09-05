@@ -4321,6 +4321,41 @@ impl EmbeddedStore {
         })
     }
 
+    /// Reclaim the content-addressed payloads a `clear` left with no origin record referencing
+    /// them. Reachability is not expressible in SQL — a reference lives encoded inside a record —
+    /// so the surviving records are decoded into the same temp table the retired-generation sweep
+    /// marks into, unbounded rather than resumable because it runs inside the clear transaction.
+    /// The sentinel is deliberately left unwritten: a retire sweep interrupted by this reads its
+    /// absence as the connection restart it already rewinds marking for.
+    fn origin_payload_orphan_delete_unlocked(&self) -> Result<(), StorageError> {
+        self.driver
+            .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+        let mut cursor = (0_i64, 0_usize);
+        loop {
+            let records = self.origin_payload_reference_page_read_unlocked(cursor)?;
+            if records.is_empty() {
+                break;
+            }
+            let page = Self::origin_payload_mark_page_collect(records, cursor)?;
+            for hash in &page.hashes {
+                self.driver.execute(
+                    sql::WRITE_ORIGIN_PAYLOAD_REACHABLE,
+                    vec![Value::Blob(hash.clone())],
+                )?;
+            }
+            cursor = page.cursor;
+        }
+        loop {
+            self.driver
+                .execute(sql::DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE, Vec::new())?;
+            if self.driver.changes() == 0 {
+                break;
+            }
+        }
+        self.driver
+            .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
+    }
+
     fn origin_payload_cleanup_delete_step_unlocked(&self) -> Result<MigrationStep, StorageError> {
         let has_unreachable = self
             .driver
@@ -5036,6 +5071,20 @@ impl EmbeddedStore {
 
     pub fn clear(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
+        // Every surface below the origin ledger is generation-scoped and so is cleared only in the
+        // bound generation, while the ledger is store-global. Under a bound candidate the two
+        // disagree: the published generation would keep its rows and lose the origins they are
+        // rebuilt from, which the next migration turns into silent loss of data the user never
+        // asked to clear.
+        if self.bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
+            != Some(self.driver.generation())
+        {
+            return Err(StorageError::Unsatisfiable(
+                "cannot clear while a candidate generation is bound".to_owned(),
+            ));
+        }
+        self.driver
+            .execute(sql::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
         self.transaction_begin_unlocked()?;
         let cleared: Result<(), StorageError> = (|| {
             let names: Vec<String> = lock(&self.tables).keys().cloned().collect();
@@ -5047,16 +5096,20 @@ impl EmbeddedStore {
                 )?;
             }
             for sql in [
+                sql::CLEAR_ORIGIN,
                 sql::clear_commits(),
                 sql::clear_mutations(),
                 sql::clear_blobs(),
                 sql::clear_revs(),
+                sql::clear_rev_log(),
                 sql::clear_dirty_heads(),
                 sql::clear_crdt_manifest(),
                 sql::clear_crdt_effects(),
                 sql::clear_crdt_checkpoint(),
                 sql::clear_local_fields(),
                 sql::clear_projections(),
+                sql::clear_memberships(),
+                sql::clear_results(),
                 sql::clear_peers(),
                 sql::clear_files(),
                 sql::clear_id_mappings(),
@@ -5067,6 +5120,7 @@ impl EmbeddedStore {
                 self.driver
                     .execute(sql, vec![text_value(self.identity_key.clone())])?;
             }
+            self.origin_payload_orphan_delete_unlocked()?;
             // The one place the durable mark may fall. Every row it stood for is deleted in this
             // same transaction, so dropping the key cannot understate anything: a later open finds
             // no key, scans an empty ledger, and gets the zero the in-memory reset already assumes.
@@ -10851,6 +10905,14 @@ impl EmbeddedStore {
         Ok(out)
     }
 
+    /// The per-rev log deltas as `read_rev_unlocked` reads them. `rev_read` reports the rev records
+    /// alone, so this is the only way a test can see whether a rev's log outlived its record.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn rev_log_debug_read(&self, key: &RevKey) -> Result<Vec<Vec<u8>>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.read_rev_log_unlocked(key)
+    }
+
     /// Fold the WAL into the main database file and truncate it, so the next open replays nothing.
     pub fn wal_write(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -11639,15 +11701,16 @@ impl EmbeddedStore {
         table: &str,
         document_id: &str,
     ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::delete_rev(),
+        let params = || {
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
                 text_value(document_id.to_owned()),
                 text_value("main".to_owned()),
-            ],
-        )
+            ]
+        };
+        self.driver.execute(sql::delete_rev(), params())?;
+        self.driver.execute(sql::delete_rev_log(), params())
     }
 
     fn read_rev_unlocked(&self, key: &RevKey) -> Result<Option<RevState>, StorageError> {

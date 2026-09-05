@@ -35,7 +35,6 @@ import type {
   CrdtSurface,
   DirtyHeadDebug,
   DocPage,
-  DocSurface,
   FileMetadata,
   FileStore,
   FileSurface,
@@ -73,9 +72,7 @@ export interface BindingTaggedValue {
   real?: number;
   int?: string;
   bool?: boolean;
-  /** Convex `undefined` (a missing field). All-absent means `null`. */
   undef?: boolean;
-  /** Transient typed column marker; Rust substitutes it in the commit transaction. */
   commitTs?: boolean;
 }
 
@@ -290,7 +287,6 @@ export interface BindingCommitResult {
   changedTables: string[];
   changes?: BindingRowChange[];
   commitSeq: bigint | number;
-  /** Signed int64 decimal text: never accept a JS number for a commit timestamp. */
   commitTs?: string | null;
   crdtOps?: BindingCrdtWireOp[];
 }
@@ -304,7 +300,6 @@ export interface BindingCrdtWireOp {
   kind: string;
   payload: string;
   hash: string;
-  /** N-API transports the canonical JSON intent as text; parse it exactly once here. */
   intentJson: string;
 }
 
@@ -315,14 +310,9 @@ export interface BindingRowChange {
   table: string;
 }
 
-/**
- * One scan page as a single JSON text: one string crossing and one `JSON.parse` per page.
- * Document pages parse to `StoredDoc[]`; key pages parse to `{ ids, cts }`.
- */
 export interface BindingPage {
   text: string;
   cursor?: string | null;
-  /** Per-row adoption-version sidecar `{ localId: seq }` (contract §11 D1); absent → version 0. */
   versions?: Record<string, number>;
   localFieldsJson?: string;
 }
@@ -449,21 +439,14 @@ export interface BindingScheduledJob {
   updatedTime?: bigint | number;
 }
 
-/**
- * Raw storage binding shape shared by the NAPI and wasm adapters. Mirrors the napi `Store`
- * surface exactly: the flattened `nounVerb` form of each `noun.verb` operation, every database
- * call asynchronous, and `clockRead` synchronous (clock-only).
- *
- * @internal
- */
 export interface StoreBinding {
   setup(schema: StoreSchema): Promise<void>;
   migrationBegin(schema: StoreSchema): Promise<string>;
-  migrationCopyStep?(generation: bigint | number): Promise<string>;
-  migrationBind?(schema: StoreSchema, generation: bigint | number): Promise<void>;
-  migrationMaterializeStep?(generation: bigint | number): Promise<string>;
-  migrationUnbind?(): Promise<void>;
-  migrationSetupComplete?(generation: bigint | number): Promise<void>;
+  migrationCopyStep(generation: bigint | number): Promise<string>;
+  migrationBind(schema: StoreSchema, generation: bigint | number): Promise<void>;
+  migrationMaterializeStep(generation: bigint | number): Promise<string>;
+  migrationUnbind(): Promise<void>;
+  migrationSetupComplete(generation: bigint | number): Promise<void>;
   originPageRead(
     generation: bigint | number,
     cursorJson: string | undefined,
@@ -479,36 +462,19 @@ export interface StoreBinding {
     discard: boolean,
   ): Promise<void>;
   migrationQueuePolicyWrite(generation: bigint | number, policyJson: string): Promise<boolean>;
-  migrationQueuePolicyStateRead?(generation: bigint | number): Promise<string>;
-  migrationFinalizePrepare?(schema: StoreSchema, generation: bigint | number): Promise<void>;
+  migrationQueuePolicyStateRead(generation: bigint | number): Promise<string>;
+  migrationFinalizePrepare(schema: StoreSchema, generation: bigint | number): Promise<void>;
   migrationCommit(schema: StoreSchema, generation: bigint | number): Promise<void>;
   migrationRetire(generation: bigint | number): Promise<void>;
-  migrationRetireStep?(generation: bigint | number): Promise<string>;
-  identityRead?(): Promise<string>;
-  identityWrite?(identityKey: string, identityJson?: string): Promise<void>;
-  mutationWrite(call: BindingMutationCall): Promise<BindingMutationRecord>;
-  mutationCacheRead?(call: BindingMutationCall): Promise<BindingMutationRecord>;
-  mutationCacheWrite?(call: BindingMutationCall): Promise<BindingMutationRecord>;
+  migrationRetireStep(generation: bigint | number): Promise<string>;
+  identityRead(): Promise<string>;
+  identityWrite(identityKey: string, identityJson?: string): Promise<void>;
+  mutationCacheRead(call: BindingMutationCall): Promise<BindingMutationRecord>;
+  mutationCacheWrite(call: BindingMutationCall): Promise<BindingMutationRecord>;
   mutationFail(mutationId: string, error: string): Promise<void>;
   clockRead(): number;
   leaderFenceWrite?(): Promise<string>;
   commit(batch: BindingWriteBatch, options?: BindingCommitOptions): Promise<BindingCommitResult>;
-  commitOneDocWrite?(
-    table: string,
-    id: string,
-    data: string,
-    cols: BindingColValue[],
-    creationTime: number,
-    source?: "local" | "remote" | "device",
-    mutationId?: string,
-    mutationName?: string,
-    mutationArgs?: string,
-    mutationResult?: string,
-    includeChanges?: boolean,
-    fresh?: boolean,
-    dataOnly?: boolean,
-    mutationIsFresh?: boolean,
-  ): Promise<BindingCommitResult>;
   commitOneDocWriteEncoded?(
     table: string,
     id: string,
@@ -524,23 +490,8 @@ export interface StoreBinding {
     dataOnly?: boolean,
     mutationIsFresh?: boolean,
   ): Promise<bigint | number>;
-  commitOneDocWriteEncodedDeferred?(
-    table: string,
-    id: string,
-    data: string,
-    encodedCols: Uint8Array,
-    creationTime: number,
-    source?: "local" | "remote" | "device",
-    mutationId?: string,
-    mutationName?: string,
-    mutationArgs?: string,
-    mutationResult?: string,
-    fresh?: boolean,
-    dataOnly?: boolean,
-    mutationIsFresh?: boolean,
-  ): Promise<bigint | number>;
   docRead(table: string, id: string): Promise<string | undefined | null>;
-  localFieldsRead?(table: string, id: string): Promise<string>;
+  localFieldsRead(table: string, id: string): Promise<string>;
   docVersionRead(table: string, id: string): Promise<number | bigint | undefined | null>;
   crdtManifestRead(field: BindingCrdtFieldRef): Promise<BindingCrdtManifest | null | undefined>;
   crdtCheckpointRead(
@@ -569,20 +520,20 @@ export interface StoreBinding {
   blobRead(key: string): Promise<Uint8Array | null>;
   blobWrite(key: string, bytes: Uint8Array): Promise<void>;
   blobDelete(key: string): Promise<void>;
-  resultRead?(key: string): Promise<BindingResultEntry | null | undefined>;
-  resultWrite?(entry: BindingResultEntry): Promise<boolean>;
-  resultDelete?(key: string): Promise<void>;
-  docBaseRead?(table: string, id: string): Promise<string | undefined | null>;
+  resultRead(key: string): Promise<BindingResultEntry | null | undefined>;
+  resultWrite(entry: BindingResultEntry): Promise<boolean>;
+  resultDelete(key: string): Promise<void>;
+  docBaseRead(table: string, id: string): Promise<string | undefined | null>;
   idWrite(mapping: BindingIdMapping): Promise<void>;
   idRead(table: string, localId: string): Promise<BindingIdMapping | null | undefined>;
   idPageRead(table: string): Promise<BindingIdMapping[]>;
-  dirtyHeadsDebugRead?(): Promise<BindingDirtyHeadDebug[]>;
-  remoteDocDebugRead?(
+  dirtyHeadsDebugRead(): Promise<BindingDirtyHeadDebug[]>;
+  remoteDocDebugRead(
     table: string,
     localId: string,
   ): Promise<BindingRemoteDocDebug | null | undefined>;
-  remoteCursorDebugRead?(subscription: string): Promise<string | null | undefined>;
-  remoteMemberDebugRead?(subscription: string): Promise<string>;
+  remoteCursorDebugRead(subscription: string): Promise<string | null | undefined>;
+  remoteMemberDebugRead(subscription: string): Promise<string>;
   idDelete(table: string, localId: string): Promise<void>;
   fileWrite(input: BindingFileStore): Promise<void>;
   fileMetaWrite(metadata: BindingFileMetadata): Promise<void>;
@@ -614,12 +565,12 @@ export interface StoreBinding {
     jobId: string,
     nowMs: number,
   ): Promise<BindingScheduledJob | boolean | null | undefined>;
-  remoteStart?(options: RemoteStartOptions): Promise<void>;
-  remoteClose?(): Promise<void>;
-  remotePull?(localProgress: boolean): Promise<RemoteTick>;
-  remoteIdentity?(): Promise<string>;
-  remoteDocPush?(): Promise<BindingRemoteDocPush>;
-  remoteScopeWrite?(scopeJson: string): Promise<void>;
+  remoteStart(options: RemoteStartOptions): Promise<void>;
+  remoteClose(): Promise<void>;
+  remotePull(localProgress: boolean): Promise<RemoteTick>;
+  remoteIdentity(): Promise<string>;
+  remoteDocPush(): Promise<BindingRemoteDocPush>;
+  remoteScopeWrite(scopeJson: string): Promise<void>;
   clear(): Promise<void>;
   close(): Promise<void> | void;
 }
@@ -631,23 +582,14 @@ interface BindingRemoteDocPush {
   tick: RemoteTick;
 }
 
-/**
- * Contract adapter that hides raw Rust binding values from the runtime.
- *
- * @internal
- */
 function hasMethod(value: object, key: PropertyKey): boolean {
   return typeof Reflect.get(value, key) === "function";
 }
 
 export class StoreAdapter implements StorageBackend {
-  /** Candidate generation controls used only while `client.open(setup)` executes. @internal */
   readonly candidate = {
     prepare: (schema: StoreSchema) => prepareStoreSetup(this.inner, schema),
     copy: async (generation: bigint | number) => {
-      if (!this.inner.migrationCopyStep) {
-        throw new Error("This storage binding does not support bounded candidate copying.");
-      }
       try {
         return JSON.parse(await this.inner.migrationCopyStep(generation)) as {
           done: boolean;
@@ -658,9 +600,6 @@ export class StoreAdapter implements StorageBackend {
       }
     },
     bind: async (schema: StoreSchema, generation: bigint | number) => {
-      if (!this.inner.migrationBind) {
-        throw new Error("This storage binding does not support candidate setup.");
-      }
       try {
         await this.inner.migrationBind(schema, generation);
       } catch (error) {
@@ -669,9 +608,6 @@ export class StoreAdapter implements StorageBackend {
       this.adoptSchema(schema);
     },
     materialize: async (generation: bigint | number) => {
-      if (!this.inner.migrationMaterializeStep) {
-        throw new Error("This storage binding does not support bounded candidate materialization.");
-      }
       try {
         return JSON.parse(await this.inner.migrationMaterializeStep(generation)) as {
           done: boolean;
@@ -682,9 +618,6 @@ export class StoreAdapter implements StorageBackend {
       }
     },
     unbind: async () => {
-      if (!this.inner.migrationUnbind) {
-        throw new Error("This storage binding does not support candidate setup.");
-      }
       try {
         await this.inner.migrationUnbind();
       } catch (error) {
@@ -692,9 +625,6 @@ export class StoreAdapter implements StorageBackend {
       }
     },
     complete: async (generation: bigint | number) => {
-      if (!this.inner.migrationSetupComplete) {
-        throw new Error("This storage binding does not support candidate setup completion.");
-      }
       try {
         await this.inner.migrationSetupComplete(generation);
       } catch (error) {
@@ -716,9 +646,6 @@ export class StoreAdapter implements StorageBackend {
       }
     },
     retire: async (generation: bigint | number) => {
-      if (!this.inner.migrationRetireStep) {
-        throw new Error("This storage binding does not support bounded generation retirement.");
-      }
       try {
         return JSON.parse(await this.inner.migrationRetireStep(generation)) as {
           done: boolean;
@@ -729,9 +656,6 @@ export class StoreAdapter implements StorageBackend {
       }
     },
     finalizePrepare: async (schema: StoreSchema, generation: bigint | number) => {
-      if (!this.inner.migrationFinalizePrepare) {
-        throw new Error("This storage binding does not support bounded candidate finalization.");
-      }
       try {
         await this.inner.migrationFinalizePrepare(schema, generation);
       } catch (error) {
@@ -757,71 +681,53 @@ export class StoreAdapter implements StorageBackend {
       },
     },
   };
-  readonly remote: RemoteSurface | undefined;
+  readonly remote: RemoteSurface;
   readonly identity: StorageBackend["identity"];
 
   constructor(inner: StoreBinding) {
     this.inner = inner;
     this.identity = {
-      read: async () => {
-        if (!inner.identityRead) {
-          throw new Error("This storage runtime does not support identity partitions.");
-        }
-        return JSON.parse(await inner.identityRead()) as {
+      read: async () =>
+        JSON.parse(await inner.identityRead()) as {
           identity: import("convex/server").UserIdentity | null;
           identityKey: string;
-        };
-      },
+        },
       write: async (identityKey) => {
-        if (!inner.identityWrite) {
-          throw new Error("This storage runtime does not support identity partitions.");
-        }
         await inner.identityWrite(identityKey);
         this.readCache.clear();
       },
     };
-    this.remote =
-      inner.remoteStart && inner.remoteClose
-        ? {
-            start: (options) => this.startRemote(options),
-            close: async () => {
-              await inner.remoteClose!();
-            },
-            pull: inner.remotePull
-              ? async (localProgress) => {
-                  const tick = await inner.remotePull!(localProgress);
-                  this.readCache.invalidateTables(remoteTickTables(tick));
-                  return tick;
-                }
-              : undefined,
-            identity: inner.remoteIdentity
-              ? async () => {
-                  const accepted = JSON.parse(
-                    await inner.remoteIdentity!(),
-                  ) as import("./types").RemoteIdentity;
-                  this.readCache.clear();
-                  return accepted;
-                }
-              : undefined,
-            doc: inner.remoteDocPush
-              ? {
-                  push: async () => {
-                    const pushed = await inner.remoteDocPush!();
-                    this.readCache.invalidateTables(remoteTickTables(pushed.tick));
-                    return pushed;
-                  },
-                }
-              : undefined,
-            scope: inner.remoteScopeWrite
-              ? { write: async (scope) => await inner.remoteScopeWrite!(JSON.stringify(scope)) }
-              : undefined,
-          }
-        : undefined;
+    this.remote = {
+      start: (options) => this.startRemote(options),
+      close: async () => {
+        await inner.remoteClose();
+      },
+      pull: async (localProgress) => {
+        const tick = await inner.remotePull(localProgress);
+        this.readCache.invalidateTables(remoteTickTables(tick));
+        return tick;
+      },
+      identity: async () => {
+        const accepted = JSON.parse(
+          await inner.remoteIdentity(),
+        ) as import("./types").RemoteIdentity;
+        this.readCache.clear();
+        return accepted;
+      },
+      doc: {
+        push: async () => {
+          const pushed = await inner.remoteDocPush();
+          this.readCache.invalidateTables(remoteTickTables(pushed.tick));
+          return pushed;
+        },
+      },
+      scope: { write: async (scope) => await inner.remoteScopeWrite(JSON.stringify(scope)) },
+    };
   }
 
   private async startRemote(options: RemoteStartOptions): Promise<void> {
     const notify = options.notify;
-    await this.inner.remoteStart!({
+    await this.inner.remoteStart({
       ...options,
       auth: options.auth ? (args) => Promise.resolve(options.auth?.(args) ?? null) : undefined,
       notify: (tick) => {
@@ -831,7 +737,7 @@ export class StoreAdapter implements StorageBackend {
     });
   }
 
-  readonly doc: DocSurface = {
+  readonly doc: StorageBackend["doc"] = {
     read: async (table, id) => {
       const slot = this.readCache.docSlot(table, id);
       const cached = this.readCache.readDoc(slot);
@@ -880,7 +786,7 @@ export class StoreAdapter implements StorageBackend {
     },
     base: {
       read: async (table, id) => {
-        const text = await this.inner.docBaseRead?.(table, id);
+        const text = await this.inner.docBaseRead(table, id);
         return text ? parseDoc(text) : undefined;
       },
     },
@@ -988,7 +894,6 @@ export class StoreAdapter implements StorageBackend {
   readonly local: LocalSurface = {
     fields: {
       read: async (table, id) => {
-        if (!this.inner.localFieldsRead) return {};
         const fields = JSON.parse(await this.inner.localFieldsRead(table, id)) as Record<
           string,
           unknown
@@ -1002,13 +907,11 @@ export class StoreAdapter implements StorageBackend {
 
   readonly result: ResultSurface = {
     read: async (key) => {
-      const entry = await this.inner.resultRead?.(key);
+      const entry = await this.inner.resultRead(key);
       return entry ? fromBindingResultEntry(entry) : undefined;
     },
-    write: async (entry) => (await this.inner.resultWrite?.(toBindingResultEntry(entry))) ?? false,
-    delete: async (key) => {
-      await this.inner.resultDelete?.(key);
-    },
+    write: (entry) => this.inner.resultWrite(toBindingResultEntry(entry)),
+    delete: (key) => this.inner.resultDelete(key),
   };
 
   readonly key: KeySurface = {
@@ -1040,13 +943,10 @@ export class StoreAdapter implements StorageBackend {
         mutationId: call.mutationId,
         name: call.name,
       };
-      if (options?.fresh && this.inner.mutationCacheWrite) {
+      if (options?.fresh) {
         return fromBindingMutationRecord(await this.inner.mutationCacheWrite(bindingCall));
       }
-      const record = this.inner.mutationCacheRead
-        ? await this.inner.mutationCacheRead(bindingCall)
-        : await this.inner.mutationWrite(bindingCall);
-      return fromBindingMutationRecord(record);
+      return fromBindingMutationRecord(await this.inner.mutationCacheRead(bindingCall));
     },
     fail: async (mutationId, error) => {
       await this.inner.mutationFail(mutationId, error);
@@ -1140,11 +1040,6 @@ export class StoreAdapter implements StorageBackend {
     this.adoptSchema(schema);
   }
 
-  /**
-   * Record the schema the store now indexes by, and drop everything read under the previous one.
-   * Page retention reads index definitions from here, so an entry outliving the schema its order
-   * key was built from would be compared under the wrong columns.
-   */
   private adoptSchema(schema: StoreSchema): void {
     this.readCache.adoptSchema(schema);
   }
@@ -1208,8 +1103,6 @@ export class StoreAdapter implements StorageBackend {
     options?: CommitOptions,
   ): Promise<CommitResult> {
     const docWrite = commit.docWrite;
-    // The shortcut can only carry fully encoded physical columns. A timestamp marker is resolved
-    // together with its document/result in the generic transaction, never by the one-row path.
     if (
       docWrite.pendingCommitTs === true ||
       hasPendingCommitTs(docWrite.data) ||
@@ -1229,12 +1122,7 @@ export class StoreAdapter implements StorageBackend {
         options,
       );
     }
-    const hasFastPath =
-      options?.changes === "omit"
-        ? hasMethod(this.inner, "commitOneDocWriteEncodedDeferred") ||
-          hasMethod(this.inner, "commitOneDocWriteEncoded")
-        : hasMethod(this.inner, "commitOneDocWrite");
-    if (!hasFastPath) {
+    if (!hasMethod(this.inner, "commitOneDocWriteEncoded")) {
       const row = { table: docWrite.table, id: docWrite.id };
       return await this.commit(
         {
@@ -1250,37 +1138,21 @@ export class StoreAdapter implements StorageBackend {
     const mutation = bindingCommitMutation(options);
     if (options?.changes === "omit") {
       const encodedCols = commit.dataOnly ? EMPTY_ENCODED_COL_KEYS : encodeColKeys(docWrite.cols);
-      const commitSeq = this.inner.commitOneDocWriteEncodedDeferred
-        ? await this.inner.commitOneDocWriteEncodedDeferred(
-            docWrite.table,
-            docWrite.id,
-            data,
-            encodedCols,
-            docWrite.creationTime,
-            options.source,
-            mutation.mutationId,
-            mutation.mutationName,
-            mutation.mutationArgs,
-            mutation.mutationResult,
-            commit.fresh,
-            commit.dataOnly,
-            mutation.mutationIsFresh,
-          )
-        : await this.inner.commitOneDocWriteEncoded?.(
-            docWrite.table,
-            docWrite.id,
-            data,
-            encodedCols,
-            docWrite.creationTime,
-            options.source,
-            mutation.mutationId,
-            mutation.mutationName,
-            mutation.mutationArgs,
-            mutation.mutationResult,
-            commit.fresh,
-            commit.dataOnly,
-            mutation.mutationIsFresh,
-          );
+      const commitSeq = await this.inner.commitOneDocWriteEncoded?.(
+        docWrite.table,
+        docWrite.id,
+        data,
+        encodedCols,
+        docWrite.creationTime,
+        options.source,
+        mutation.mutationId,
+        mutation.mutationName,
+        mutation.mutationArgs,
+        mutation.mutationResult,
+        commit.fresh,
+        commit.dataOnly,
+        mutation.mutationIsFresh,
+      );
       if (commitSeq === undefined) throw new Error("storage fast path returned no commit sequence");
       const resultCommit = {
         changedTables: [docWrite.table],
@@ -1290,27 +1162,7 @@ export class StoreAdapter implements StorageBackend {
       this.readCache.applyOneDocWrite(resultCommit.changedTables, commit);
       return resultCommit;
     }
-    if (!this.inner.commitOneDocWrite) throw new Error("storage fast path is unavailable");
-    const cols = toBindingColValues(docWrite.cols);
-    const result = await this.inner.commitOneDocWrite(
-      docWrite.table,
-      docWrite.id,
-      data,
-      cols,
-      docWrite.creationTime,
-      options?.source,
-      mutation.mutationId,
-      mutation.mutationName,
-      mutation.mutationArgs,
-      mutation.mutationResult,
-      true,
-      commit.fresh,
-      commit.dataOnly,
-      mutation.mutationIsFresh,
-    );
-    const resultCommit = fromBindingCommitResult(result);
-    this.readCache.applyOneDocWrite(resultCommit.changedTables, commit);
-    return resultCommit;
+    throw new Error("one-doc commit requires changes: omit");
   }
 
   async clear(): Promise<void> {
@@ -1319,6 +1171,7 @@ export class StoreAdapter implements StorageBackend {
   }
 
   close(): Promise<void> {
+    this.readCache.clear();
     return Promise.resolve(this.inner.close());
   }
 
@@ -1329,24 +1182,22 @@ export class StoreAdapter implements StorageBackend {
   }
 
   async dirtyHeadsDebugRead(): Promise<DirtyHeadDebug[]> {
-    const heads = await (this.inner.dirtyHeadsDebugRead?.() ?? Promise.resolve([]));
+    const heads = await this.inner.dirtyHeadsDebugRead();
     return heads.map(fromBindingDirtyHeadDebug);
   }
 
   async remoteDocDebugRead(table: string, localId: string): Promise<RemoteDocDebug | undefined> {
-    const state = await (this.inner.remoteDocDebugRead?.(table, localId) ??
-      Promise.resolve(undefined));
+    const state = await this.inner.remoteDocDebugRead(table, localId);
     return state ? fromBindingProjectionDebug(state) : undefined;
   }
 
   async remoteCursorDebugRead(subscription: string): Promise<string | undefined> {
-    return (await this.inner.remoteCursorDebugRead?.(subscription)) ?? undefined;
+    return (await this.inner.remoteCursorDebugRead(subscription)) ?? undefined;
   }
 
   async remoteMemberDebugRead(
     subscription: string,
   ): Promise<Array<{ serverDocumentId: string; table: string }>> {
-    if (!this.inner.remoteMemberDebugRead) return [];
     return JSON.parse(await this.inner.remoteMemberDebugRead(subscription)) as Array<{
       serverDocumentId: string;
       table: string;
@@ -1762,13 +1613,6 @@ function safeCommitSeq(commitSeq: bigint | number): number {
   return commitSeq;
 }
 
-/** One parse and one in-place revive per page — never one per document. */
-/**
- * Encodes a document body to its JSON string for storage, asserting the splice invariant the page
- * protocol relies on: every stored doc is a JSON object (`{…}`), so the backend can concatenate
- * rows into one `[{…},{…}]` page string. Checking at commit turns a would-be scan-time page
- * corruption into an immediate, localized error.
- */
 const MAX_DOCUMENT_BYTES = 1024 * 1024;
 
 function encodeDocData(data: Parameters<typeof encode>[0]): string {
@@ -1845,11 +1689,6 @@ function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
   delete batch.pendingCommitTs;
 }
 
-/**
- * Tag a value for the order-key encoder, dispatched purely on JS type (index columns carry no
- * affinity): a `number` is a Convex float64, a `bigint` is int64, etc. `undefined` (a missing
- * field) and `null` are distinct. NaN/±Infinity/-0 are valid floats.
- */
 function toBindingValue(value: ColValue, allowPending = false): BindingTaggedValue {
   if (isPendingCommitTsColumn(value)) {
     if (!allowPending) return { int: ((1n << 63n) - 1n).toString() };

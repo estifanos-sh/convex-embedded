@@ -8,6 +8,7 @@ import { commitTsPlaceholder } from "../../src/runtime/pending";
 import {
   PENDING_COMMIT_TS,
   type DocWrite,
+  type ResultEntry,
   type StorageBackend,
   type StoredDoc,
   type StoreSchema,
@@ -1095,4 +1096,72 @@ describe("native storage details", () => {
     expect(page.docs).toMatchObject([{ status: committed.commitTs, title: "after" }]);
     await store.close();
   });
+
+  test("clear empties the retained-result surface with the rest of the scope", async () => {
+    const store = await open(tmp("native_clear_results.db"));
+    await store.setup(schema);
+    await store.result.write(resultEntry("retained-across-clear"));
+    expect(await store.result.read("retained-across-clear")).toBeDefined();
+
+    await store.clear();
+
+    expect(await store.result.read("retained-across-clear")).toBeUndefined();
+    await store.close();
+  });
+
+  test("a closed store refuses a read it had already cached", async () => {
+    const store = await open(tmp("native_closed_cached_read.db"));
+    await store.setup(cacheSchema);
+    await store.commit({ docWrites: [issue("cached", "A", "open")], deletes: [] });
+    expect(await store.doc.read("issues", "cached")).toBeDefined();
+
+    await store.close();
+
+    // The control: a row the cache never held reaches the binding and hits its closed guard, so a
+    // rejection here is what the cached read must also produce.
+    await expect(store.doc.read("issues", "uncached")).rejects.toThrow();
+    await expect(store.doc.read("issues", "cached")).rejects.toThrow();
+  });
+
+  test("the persisted manifest carries the document and local-field validators back", async () => {
+    const store = await open(tmp("native_manifest_validators.db"));
+    const declared: StoreSchema = {
+      hash: "3".repeat(64),
+      tables: [
+        {
+          name: "issues",
+          placement: "replicated",
+          columns: [{ name: "status" }],
+          indexes: [{ name: "by_status", fields: ["status"] }],
+          document: {
+            type: "object",
+            value: { status: { fieldType: { type: "string" }, optional: false } },
+          },
+          localFields: [{ field: "expanded", validator: { type: "boolean" } }],
+        },
+      ],
+    };
+    await store.setup(declared);
+
+    const prepared = await store.candidate.prepare({ ...declared, hash: "4".repeat(64) });
+
+    const table = prepared.sourceSchema.tables.find((entry) => entry.name === "issues");
+    expect(table?.document).toEqual(declared.tables[0]!.document);
+    expect(table?.localFields).toEqual([{ field: "expanded", validator: { type: "boolean" } }]);
+    await store.close();
+  });
 });
+
+function resultEntry(key: string): ResultEntry {
+  return {
+    key,
+    function: "issues:list",
+    args: "{}",
+    schemaHash: "local",
+    moduleHash: "local",
+    skeleton: new TextEncoder().encode("[]"),
+    paths: new TextEncoder().encode(JSON.stringify({ rows: [], members: [] })),
+    skeletonHash: "test",
+    clock: 1,
+  };
+}

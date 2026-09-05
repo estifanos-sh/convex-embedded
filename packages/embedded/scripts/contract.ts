@@ -5,6 +5,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import type * as TypeScript from "typescript";
+import { workspaceVp } from "../../../config/build.ts";
 
 type TypeScriptApi = typeof TypeScript;
 type JsonObject = Record<string, unknown>;
@@ -99,10 +100,14 @@ for (const [path, content] of outputs) {
   }
 }
 if (!check && changed) {
-  execFileSync("vp", ["fmt", ...[...outputs.keys()].filter((path) => path.endsWith(".ts"))], {
-    cwd: root,
-    stdio: "inherit",
-  });
+  execFileSync(
+    workspaceVp(),
+    ["fmt", ...[...outputs.keys()].filter((path) => path.endsWith(".ts"))],
+    {
+      cwd: root,
+      stdio: "inherit",
+    },
+  );
 }
 if (check && changed) {
   console.error(`Generated contract drift: ${changedPaths.join(", ")}`);
@@ -267,6 +272,17 @@ function mobileSurface(): unknown {
       "crates/mobile/src",
       "packages/embedded/android/src",
       "packages/embedded/ios",
+      // The bridge decodes the wire payload into these domain types and encodes its responses back
+      // out of them, so their field names and serde spellings are the mobile ABI as much as the
+      // bridge's own source is. Named file by file rather than as `crates/storage/src`: the store,
+      // its SQL, and its migration engine are reached only through those types, and hashing them
+      // would rebuild every native artifact for a query-plan edit no foreign caller can observe.
+      "crates/storage/src/types/doc.rs",
+      "crates/storage/src/types/migration.rs",
+      "crates/storage/src/types/mutation.rs",
+      "crates/storage/src/types/remote.rs",
+      "crates/storage/src/types/schedule.rs",
+      "crates/storage/src/types/upload.rs",
     ]),
   };
 }
@@ -281,9 +297,16 @@ function storageSurface(): unknown {
     implementation: implementationSources([
       "config/epoch.json",
       "crates/storage/build.rs",
+      // The browser loader is here because it is one side of the wasm ABI rather than because it
+      // loads: it assembles the import object the module links against and negotiates the shared
+      // memory against the limits the artifact declares, so an edit to it really can leave a valid
+      // artifact uninstantiable. `src/node` and `src/bun` do the identical job against the identical
+      // napi addon, which imports nothing from JavaScript, so neither of them can do more than pick
+      // which artifact to open — and whichever they pick is checked against this ID afterwards.
+      // Hashing one and not the other invalidated every prebuilt artifact for edits to a host
+      // resolver its Bun twin was free to make.
       "packages/embedded/src/browser/artifact.ts",
       "packages/embedded/src/browser/opfs.ts",
-      "packages/embedded/src/node",
       "packages/embedded/src/storage",
       "crates/node/src",
       "crates/storage/src",
