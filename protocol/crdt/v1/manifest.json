@@ -346,7 +346,7 @@
     },
     {
       "path": "production-codec/operation.json",
-      "sha256": "4972ebb30899da64de7112469b997a06ffec45b8dcd96fd2676ff8965276221b"
+      "sha256": "3bdb565738c9c96780cfa992bd9b7583ceac56ebff57e4ec47531133b733d7d3"
     },
     {
       "path": "production-codec/prelude.json",

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { decodeGroupPrelude, GROUP_PRELUDE_BYTES } from "../../src/kernel/codec.js";
+import { decodeOperation } from "../../src/kernel/operation.js";
 import { decodeValue, valuesEqual } from "../../src/kernel/value.js";
 
 /**
@@ -78,6 +79,22 @@ describe("production value body codec", () => {
       const equal =
         left.status === "valid" && right.status === "valid" && valuesEqual(left.value, right.value);
       expect(equal, vector.name).toBe(vector.equal);
+    }
+  });
+});
+
+const operations = JSON.parse(
+  readFileSync(
+    new URL("../../../../protocol/crdt/v1/production-codec/operation.json", import.meta.url),
+    "utf8",
+  ),
+) as { cases: { name: string; inputHex: string; expected: Record<string, unknown> }[] };
+
+describe("production operation codec", () => {
+  it("decodes or refuses every corpus case, with its exact type or code", () => {
+    expect(operations.cases.length).toBeGreaterThan(0);
+    for (const testCase of operations.cases) {
+      expect(decodeOperation(bytes(testCase.inputHex)), testCase.name).toEqual(testCase.expected);
     }
   });
 });

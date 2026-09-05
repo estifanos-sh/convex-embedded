@@ -66,7 +66,8 @@ export type ValueResult =
       readonly meter?: ValueMeter;
     };
 
-class Refusal extends Error {
+/** Thrown while decoding and caught at each codec's boundary, so refusals stay values. */
+export class Refusal extends Error {
   constructor(
     readonly code: ValueRejection,
     readonly meter?: ValueMeter,
@@ -75,7 +76,7 @@ class Refusal extends Error {
   }
 }
 
-const refuse = (code: ValueRejection, meter?: ValueMeter): never => {
+export const refuse = (code: ValueRejection, meter?: ValueMeter): never => {
   throw new Refusal(code, meter);
 };
 
@@ -84,13 +85,17 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 const hex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
-class Reader {
+export class ByteReader {
   #at = 0;
 
   constructor(private readonly bytes: Uint8Array) {}
 
   get offset(): number {
     return this.#at;
+  }
+
+  get exhausted(): boolean {
+    return this.#at >= this.bytes.length;
   }
 
   byte(): number {
@@ -124,7 +129,13 @@ class Reader {
   }
 }
 
-const decodeBigint = (reader: Reader): bigint => {
+/**
+ * A bare signed magnitude: descriptor then bytes, with no value tag ahead of it.
+ *
+ * Exported because a count delta is exactly this and not a tagged value — the container's type
+ * already says the delta is an integer, so a tag would be a second, disagreeable statement of it.
+ */
+export const readBigint = (reader: ByteReader): bigint => {
   const descriptor = reader.byte();
   const negative = (descriptor & SIGN_BIT) !== 0;
   const length = descriptor & 0x7f;
@@ -141,7 +152,7 @@ const decodeBigint = (reader: Reader): bigint => {
   return negative ? -value : value;
 };
 
-const decodeValueAt = (reader: Reader, depth: number): CrdtValue => {
+export const readValue = (reader: ByteReader, depth = 0): CrdtValue => {
   const tag = reader.byte();
   switch (tag) {
     case TAG_NULL:
@@ -160,7 +171,7 @@ const decodeValueAt = (reader: Reader, depth: number): CrdtValue => {
       }
     }
     case TAG_BIGINT:
-      return { kind: "bigint", value: decodeBigint(reader) };
+      return { kind: "bigint", value: readBigint(reader) };
     case TAG_NUMBER: {
       const bytes = reader.take(8);
       let bits = 0n;
@@ -187,7 +198,7 @@ const decodeValueAt = (reader: Reader, depth: number): CrdtValue => {
       // rather than as the truncation that reading it would have produced.
       if (count > MAX_ARRAY_ITEMS) refuse("limitExceeded", "arrayItems");
       const items: CrdtValue[] = [];
-      for (let index = 0; index < count; index += 1) items.push(decodeValueAt(reader, depth + 1));
+      for (let index = 0; index < count; index += 1) items.push(readValue(reader, depth + 1));
       return { kind: "array", items };
     }
     case TAG_OBJECT: {
@@ -207,7 +218,7 @@ const decodeValueAt = (reader: Reader, depth: number): CrdtValue => {
         } catch {
           return refuse("invalidUtf8");
         }
-        entries.push({ key, value: decodeValueAt(reader, depth + 1) });
+        entries.push({ key, value: readValue(reader, depth + 1) });
       }
       return { kind: "object", entries };
     }
@@ -299,7 +310,7 @@ export function valuesEqual(left: CrdtValue, right: CrdtValue): boolean {
 /** Decodes one complete value. Trailing bytes are the caller's to reject, not this reader's. */
 export function decodeValue(bytes: Uint8Array): ValueResult {
   try {
-    const value = decodeValueAt(new Reader(bytes), 0);
+    const value = readValue(new ByteReader(bytes), 0);
     return { status: "valid", key: canonicalKey(value), value };
   } catch (error) {
     if (error instanceof Refusal) {

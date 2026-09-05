@@ -242,6 +242,14 @@
       }
     },
     {
+      "name": "address marker unknown",
+      "inputHex": "0102",
+      "expected": {
+        "status": "rejected",
+        "code": "unknownTag"
+      }
+    },
+    {
       "name": "nullable marker unknown",
       "inputHex": "070002",
       "expected": {
