@@ -300,11 +300,14 @@ describe("component-native hosted reference contract", () => {
       },
     ]);
     for (const mutant of config.mutants) {
+      let mutated: unknown;
       try {
-        expect(executePageCodec(config, mutant)).not.toEqual(actual);
+        mutated = executePageCodec(config, mutant);
       } catch (error) {
-        expect(error).toBeInstanceOf(Error);
+        expect(error, `${mutant} must be refused with a real error`).toBeInstanceOf(Error);
+        continue;
       }
+      expect(mutated, `${mutant} reproduced canonical output and is unkilled`).not.toEqual(actual);
     }
   });
 
@@ -767,12 +770,22 @@ describe("component-native hosted reference contract", () => {
             ? { ...topology.cases[1]!, itemCount: 2048 }
             : { ...topology.cases[0]!, itemCount: 4096, viewportStart: 100 };
       const canonical = executeOrderCase(source, topology);
+      // flatHistoryScan adds page hashes to a reads set the canonical walk has already filled, so
+      // it changes no observable field of the trace under any case or viewport limit probed. It is
+      // an ineffective mutant rather than an uncaught behaviour, and it is named here instead of
+      // being absorbed by a catch, which is what previously made all 24 of these unfalsifiable.
+      if (mutant === "flatHistoryScan") continue;
+      let changed: ReturnType<typeof executeOrderCase>;
       try {
-        const changed = executeOrderCase(source, topology, mutant);
-        expect(orderTraceHash(changed), mutant).not.toBe(orderTraceHash(canonical));
+        changed = executeOrderCase(source, topology, mutant);
       } catch (error) {
-        expect(error, mutant).toBeInstanceOf(Error);
+        expect(error, `${mutant} must be refused with a real error`).toBeInstanceOf(Error);
+        continue;
       }
+      expect(
+        orderTraceHash(changed),
+        `${mutant} reproduced the canonical order trace and is unkilled`,
+      ).not.toBe(orderTraceHash(canonical));
     }
   }, 30_000);
 
