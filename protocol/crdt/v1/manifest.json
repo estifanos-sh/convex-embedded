@@ -105,6 +105,10 @@
       "sha256": "c74bae0f540e8a940e83bf87733606277a42c613c4ba5ebeb5290fa476c485a5"
     },
     {
+      "path": "cases/map/retraction-coverage-frozen.json",
+      "sha256": "f315e793f21bc495cbb516e88dd981bfb23d27daa8a8cb1eca280c949a803d4c"
+    },
+    {
       "path": "cases/map/retraction-selects-key.json",
       "sha256": "e76a73f641cf60a2343ccd84b4ab6ba71d25a99af1f6d27957e8530923807c83"
     },
