@@ -1730,7 +1730,118 @@
         ]
       },
       "expected": {
-        "code": "unknownReference"
+        "code": "referenceKindMismatch"
+      }
+    },
+    {
+      "name": "container value names an operation that creates no container",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "blocks",
+          "kind": "sequence"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "sequenceInsert",
+              "id": "seed:1:0",
+              "containerId": "blocks",
+              "elementId": "seed:1:0",
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "A"
+              }
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "alice:1:0",
+            "containerId": "blocks",
+            "elementId": "alice:1:0",
+            "afterPositionId": null,
+            "value": {
+              "type": "container",
+              "containerId": "seed:1:0",
+              "kind": "text"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "code": "referenceKindMismatch"
+      }
+    },
+    {
+      "name": "operation targets an id that creates no container",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "blocks",
+          "kind": "sequence"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "sequenceInsert",
+              "id": "seed:1:0",
+              "containerId": "blocks",
+              "elementId": "seed:1:0",
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "A"
+              }
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "alice:1:0",
+            "containerId": "seed:1:0",
+            "elementId": "alice:1:0",
+            "afterPositionId": null,
+            "value": {
+              "type": "string",
+              "value": "B"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "code": "referenceKindMismatch"
       }
     }
   ]

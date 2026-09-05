@@ -863,6 +863,12 @@ function validateScenario(scenario: Scenario): void {
       containers.set(operation.id, { id: operation.id, kind: operation.kind });
     }
   }
+  // Complete up front rather than accumulated by the loop below, which fills as it visits: an
+  // operation may name a containerId an operation later in the scenario owns, and telling a
+  // wrong-kind reference from an absent one needs every id, not the ones seen so far.
+  const authoredOperationIds = new Set(
+    scenario.groups.flatMap((group) => group.operations.map((operation) => operation.id)),
+  );
   for (const group of scenario.groups) {
     if (!ACTOR.test(group.actorId))
       throw new TypeError(`group ${group.id} has a non-canonical actorId`);
@@ -903,6 +909,14 @@ function validateScenario(scenario: Scenario): void {
           throw new TypeError(`operation ${operation.id} has no containerId`);
         const containerId = containers.get(operation.containerId);
         if (containerId === undefined) {
+          // Same split as the owned-reference pass: an id that names a real operation of another
+          // kind is a kind mismatch, and only an id naming nothing is unknown.
+          if (authoredOperationIds.has(operation.containerId)) {
+            semanticFailure(
+              "referenceKindMismatch",
+              `operation ${operation.id} names a containerId that creates no container`,
+            );
+          }
           semanticFailure(
             "unknownReference",
             `operation ${operation.id} names an unknown containerId`,
@@ -1364,14 +1378,29 @@ function validateReferences(
   }
   for (const [id, found] of occurrences) {
     const creator = operations.get(id);
-    if (
-      creator?.operation.type !== "containerCreate" ||
-      rootContainers.has(id) ||
-      found.some(({ source }) => !ownedValueOperation(source.operation))
-    ) {
+    // Three distinct faults, and they settle under two codes rather than one: only an id naming
+    // no operation at all is unknown. A root container, an operation of another kind, and a
+    // reference outside a value position all name something that exists and is not an owned
+    // dynamic container, which is a kind mismatch.
+    // Root first: a root container is declared rather than created, so it names no operation, and
+    // testing for a missing creator ahead of it would report the wrong fault for a container that
+    // plainly exists.
+    if (rootContainers.has(id)) {
       semanticFailure(
-        "unknownReference",
-        `${id} is not a valid owned dynamic containerId reference`,
+        "referenceKindMismatch",
+        `${id} is a root containerId and cannot be published as an owned reference`,
+      );
+    }
+    if (creator === undefined) {
+      semanticFailure("unknownReference", `${id} names no operation to own a container`);
+    }
+    // Shadowed: a create whose owner operation is not a value operation is refused as ownerInvalid
+    // before this pass runs, so no admissible scenario reaches it. Kept as this pass's own
+    // precondition — it is what makes the occurrence set meaningful.
+    if (found.some(({ source }) => !ownedValueOperation(source.operation))) {
+      semanticFailure(
+        "referenceKindMismatch",
+        `${id} is referenced outside an owned value position`,
       );
     }
   }
@@ -1450,13 +1479,11 @@ function validateReferences(
   ): void => {
     if (rootContainers.has(containerId)) return;
     const creator = reference(source, containerId, description);
-    // Unreachable here and reachable in Rust, which is a divergence rather than a floor. A
-    // container value naming a real non-create operation settles as unknownReference through the
-    // ownership pass above, whose condition is a disjunction over absent-creator, root-id, and
-    // wrong-kind; the Rust subject reaches its own kind check first and answers
-    // referenceKindMismatch. Both are registered codes, so which one is correct is a contract
-    // question: the named operation exists, so "unknown" is the less accurate of the two. No
-    // fixture pins this until that is settled, because a fixture would silently ratify one.
+    // The single site that decides a wrong-kind container reference, and the one both subjects
+    // now agree on. It used to be shadowed by the ownership pass, which answered unknownReference
+    // for a disjunction covering absent-creator, root-id, and wrong-kind alike; splitting that
+    // disjunction by fault left this check owning the wrong-kind case, and the redundant copy in
+    // the ownership pass was removed rather than kept as a second unfalsifiable answer.
     if (creator.operation.type !== "containerCreate") {
       semanticFailure(
         "referenceKindMismatch",

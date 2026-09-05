@@ -292,21 +292,37 @@ describe("protocol rejection", () => {
   });
 
   it("rejects an owned-containerId reference without its create operation", () => {
-    const scenario = structuredClone(readJson("cases/container/composition.json")) as Record<
-      string,
-      unknown
-    >;
-    const groups = scenario.groups as { operations: Record<string, unknown>[] }[];
-    groups[0]!.operations.shift();
-    groups[0]!.operations.forEach((operation, ordinal) => {
-      operation.id = `alice:1:${ordinal}`;
-      if (operation.type === "treeInsert") operation.nodeId = operation.id;
-    });
-    const value = groups[0]!.operations[0]!.value as {
-      entries: { key: string; value: Record<string, unknown> }[];
+    // Built rather than carved out of a composition fixture: removing a create from one leaves
+    // every other reference to it pointing at whatever renumbering moved into its id, which is a
+    // wrong-kind reference and no longer the absent one this case is about.
+    const scenario = {
+      format: "convex-crdt-scenario/v1",
+      law: "container.composition",
+      name: "owned reference without its create",
+      epoch: "1",
+      containers: [{ id: "page", kind: "map" }],
+      groups: [
+        {
+          id: "alice:1",
+          actorId: "alice",
+          counter: "1",
+          epoch: "1",
+          dependencyGroupIds: [],
+          operations: [
+            {
+              type: "mapAssign",
+              id: "alice:1:0",
+              containerId: "page",
+              key: "body",
+              value: { type: "container", containerId: "ghost:1:0", kind: "text" },
+            },
+          ],
+        },
+      ],
+      deliveries: [["alice:1"]],
+      expected: {},
     };
-    value.entries[0]!.value.containerId = "ghost:1:0";
-    expect(() => parseScenario(scenario)).toThrow(/unknown containerId/);
+    expect(() => parseScenario(scenario)).toThrow(/names no operation to own a container/);
   });
 
   it("rejects a root containerId id that aliases an operation id", () => {
