@@ -51,3 +51,6 @@ crates/storage/tests/fixtures/**/store.sqlite3.owner
 
 # Devtools diagnostic logs: local evidence, never committed.
 .convex-embedded/
+
+# Coverage instrumentation output (`-C instrument-coverage`).
+*.profraw

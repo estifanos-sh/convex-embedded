@@ -1808,13 +1808,31 @@ impl Connection {
         Ok((db, encryption_opts))
     }
 
+    /// Without the `fkeys` feature the pragma is a no-op and the getter a
+    /// compile-time `false`, mirroring SQLITE_OMIT_FOREIGN_KEY: every FK
+    /// emission arm in translate/ is guarded by this getter, so the constant
+    /// makes them statically dead.
     pub fn set_foreign_keys_enabled(&self, enable: bool) {
-        self.fk_pragma.store(enable, Ordering::Release);
-        self.bump_prepare_context_generation();
+        #[cfg(not(feature = "fkeys"))]
+        {
+            let _ = enable;
+        }
+        #[cfg(feature = "fkeys")]
+        {
+            self.fk_pragma.store(enable, Ordering::Release);
+            self.bump_prepare_context_generation();
+        }
     }
 
     pub fn foreign_keys_enabled(&self) -> bool {
-        self.fk_pragma.load(Ordering::Acquire)
+        #[cfg(not(feature = "fkeys"))]
+        {
+            false
+        }
+        #[cfg(feature = "fkeys")]
+        {
+            self.fk_pragma.load(Ordering::Acquire)
+        }
     }
 
     pub fn set_check_constraints_ignored(&self, ignore: bool) {

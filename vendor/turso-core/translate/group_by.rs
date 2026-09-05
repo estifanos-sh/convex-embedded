@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(feature = "group-by"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut, unreachable_code)
+)]
+
 use crate::alloc::TursoIteratorExt;
 use turso_parser::ast::{self, SortOrder};
 
@@ -308,6 +313,9 @@ pub fn compute_group_by_sort_order(
     aggs: &[Aggregate],
     resolver: &Resolver,
 ) -> (Vec<SortOrder>, Vec<Option<ast::NullsOrder>>) {
+    #[cfg(not(feature = "group-by"))]
+    unreachable!("GROUP BY is compiled out of this build");
+
     let groupby_len = group_by_exprs.len();
     if groupby_len == 0 || order_by.is_empty() {
         return (vec![SortOrder::Asc; groupby_len], vec![None; groupby_len]);
@@ -515,6 +523,9 @@ pub fn group_by_create_pseudo_table(
     program: &mut ProgramBuilder,
     sorter_column_count: usize,
 ) -> usize {
+    #[cfg(not(feature = "group-by"))]
+    unreachable!("GROUP BY is compiled out of this build");
+
     // Create a pseudo-table to read one row at a time from the sorter
     // This allows us to use standard table access operations on the sorted data
     program.alloc_cursor_id(CursorType::Pseudo(PseudoCursorType {
@@ -529,6 +540,9 @@ pub fn emit_group_by_sort_loop_start(
     row_source: &GroupByRowSource,
     label_sort_loop_end: BranchOffset,
 ) -> Result<()> {
+    #[cfg(not(feature = "group-by"))]
+    unreachable!("GROUP BY is compiled out of this build");
+
     let GroupByRowSource::Sorter {
         sort_cursor,
         pseudo_cursor,
@@ -562,6 +576,9 @@ pub fn emit_group_by_sort_loop_end(
     label_sort_loop_start: BranchOffset,
     label_sort_loop_end: BranchOffset,
 ) {
+    #[cfg(not(feature = "group-by"))]
+    unreachable!("GROUP BY is compiled out of this build");
+
     // Continue to the next row in the sorter
     program.emit_insn(Insn::SorterNext {
         cursor_id: sort_cursor,
@@ -614,6 +631,9 @@ pub fn group_by_process_single_group(
     plan: &SelectPlan,
     t_ctx: &mut TranslateCtx,
 ) -> Result<()> {
+    #[cfg(not(feature = "group-by"))]
+    unreachable!("GROUP BY is compiled out of this build");
+
     let GroupByMetadata {
         registers,
         labels,
@@ -941,6 +961,9 @@ pub fn group_by_agg_phase(
     t_ctx: &mut TranslateCtx,
     plan: &SelectPlan,
 ) -> Result<()> {
+    #[cfg(not(feature = "group-by"))]
+    unreachable!("GROUP BY is compiled out of this build");
+
     let GroupByMetadata {
         labels, row_source, ..
     } = t_ctx.meta_group_by.as_mut().unwrap();
@@ -975,6 +998,9 @@ pub fn group_by_emit_row_phase<'a>(
     plan: &SelectPlan,
     non_from_clause_subqueries: &mut [NonFromClauseSubquery],
 ) -> Result<()> {
+    #[cfg(not(feature = "group-by"))]
+    unreachable!("GROUP BY is compiled out of this build");
+
     let group_by = plan.group_by.as_ref().expect("group by not found");
     let GroupByMetadata {
         labels, registers, ..

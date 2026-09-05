@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(feature = "integrity-check"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut, unreachable_code)
+)]
+
 use crate::translate::expr::emit_table_column;
 use crate::vdbe::affinity::Affinity;
 use crate::vdbe::builder::SelfTableContext;
@@ -48,6 +53,9 @@ pub fn translate_integrity_check(
     max_errors: usize,
     connection: &std::sync::Arc<crate::Connection>,
 ) -> crate::Result<()> {
+    #[cfg(not(feature = "integrity-check"))]
+    crate::bail_parse_error!("integrity_check is not supported in this build");
+
     translate_integrity_check_impl(
         schema,
         program,
@@ -68,6 +76,9 @@ pub fn translate_quick_check(
     max_errors: usize,
     connection: &std::sync::Arc<crate::Connection>,
 ) -> crate::Result<()> {
+    #[cfg(not(feature = "integrity-check"))]
+    crate::bail_parse_error!("integrity_check is not supported in this build");
+
     translate_integrity_check_impl(
         schema,
         program,

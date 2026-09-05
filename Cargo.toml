@@ -45,7 +45,8 @@ lto = "fat"
 opt-level = "z"
 
 # Compactor only: immediate-abort requires a rebuilt core, which compactor.ts supplies via
-# -Z build-std. The node/browser wasm build does not rebuild std and must not inherit it.
+# -Z build-std. The node/browser wasm build also rebuilds std (wasm.ts, for size) but keeps
+# ordinary panic messages and must not inherit immediate-abort.
 [profile.release-compactor]
 inherits = "release-wasm"
 panic = "immediate-abort"

@@ -1401,6 +1401,10 @@ impl IncrementalView {
     }
 
     /// Merge a delta set of changes into the view's current state
+    #[cfg_attr(
+        not(feature = "views"),
+        allow(unused_variables, unreachable_code)
+    )]
     pub fn merge_delta(
         &mut self,
         delta_set: DeltaSet,
@@ -1410,6 +1414,11 @@ impl IncrementalView {
         if delta_set.is_empty() {
             return Ok(IOResult::Done(()));
         }
+        // A non-empty delta set requires an incremental view, which cannot be
+        // created without the `views` feature; keep the DBSP circuit commit out
+        // of the binary.
+        #[cfg(not(feature = "views"))]
+        unreachable!("materialized views are compiled out of this build");
 
         // Use the circuit to process the deltas and write to btree
         let input_data = delta_set.into_map();

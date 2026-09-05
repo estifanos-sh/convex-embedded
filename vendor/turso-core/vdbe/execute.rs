@@ -4275,12 +4275,19 @@ pub fn op_auto_commit(
     Ok(res)
 }
 
+#[cfg_attr(
+    not(feature = "savepoints"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_savepoint(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "savepoints"))]
+    unreachable!("SAVEPOINT is compiled out of this build");
+
     load_insn!(Savepoint { op, name }, insn);
     let conn = program.connection.clone();
     let mv_store = conn.mv_store();
@@ -4671,12 +4678,20 @@ pub fn op_reset_count(
 
 /// Execute a subprogram (Program opcode).
 /// Used for both triggers and FK actions (CASCADE, SET NULL, etc.)
+#[cfg_attr(
+    not(any(feature = "triggers", feature = "fkeys")),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_program(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    // Insn::Program is emitted only by trigger firing and FK action
+    // subprograms; with both compiled out no program can contain it.
+    #[cfg(not(any(feature = "triggers", feature = "fkeys")))]
+    unreachable!("subprograms are compiled out of this build");
     load_insn!(
         Program {
             param_registers,
@@ -12903,12 +12918,19 @@ fn prepare_cdc_internal(conn: &Arc<Connection>, sql: String) -> Result<crate::St
     Ok(stmt)
 }
 
+#[cfg_attr(
+    not(feature = "cdc"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_init_cdc_version(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "cdc"))]
+    unreachable!("CDC is compiled out of this build");
+
     load_insn!(
         InitCdcVersion {
             cdc_table_name,
@@ -13076,12 +13098,19 @@ fn drive_init_cdc_version(
     }
 }
 
+#[cfg_attr(
+    not(feature = "views"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_populate_materialized_views(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "views"))]
+    unreachable!("materialized views are compiled out of this build");
+
     load_insn!(PopulateMaterializedViews { cursors }, insn);
 
     let conn = program.connection.clone();
@@ -14011,12 +14040,19 @@ pub enum OpIntegrityCheckState {
     },
 }
 
+#[cfg_attr(
+    not(feature = "integrity-check"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_integrity_check(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "integrity-check"))]
+    unreachable!("integrity_check is compiled out of this build");
+
     load_insn!(
         IntegrityCk {
             db,
@@ -14307,12 +14343,19 @@ fn rewrite_trigger_for_column_rename(
     Ok(())
 }
 
+#[cfg_attr(
+    not(feature = "alter"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_rename_table(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "alter"))]
+    unreachable!("ALTER TABLE is compiled out of this build");
+
     load_insn!(RenameTable { db, from, to }, insn);
 
     let normalized_from = normalize_ident(from.as_str());
@@ -14470,12 +14513,19 @@ pub fn op_rename_table(
     Ok(InsnFunctionStepResult::Step)
 }
 
+#[cfg_attr(
+    not(feature = "alter"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_drop_column(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "alter"))]
+    unreachable!("ALTER TABLE is compiled out of this build");
+
     load_insn!(
         DropColumn {
             db,
@@ -14595,12 +14645,19 @@ pub fn op_drop_column(
     Ok(InsnFunctionStepResult::Step)
 }
 
+#[cfg_attr(
+    not(feature = "alter"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_add_column(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "alter"))]
+    unreachable!("ALTER TABLE is compiled out of this build");
+
     load_insn!(
         AddColumn {
             db,
@@ -14645,12 +14702,19 @@ pub fn op_add_column(
     Ok(InsnFunctionStepResult::Step)
 }
 
+#[cfg_attr(
+    not(feature = "alter"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_alter_column(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "alter"))]
+    unreachable!("ALTER TABLE is compiled out of this build");
+
     load_insn!(
         AlterColumn {
             db,
@@ -15123,12 +15187,19 @@ pub fn op_fk_check(
     Ok(InsnFunctionStepResult::Step)
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_build(
     program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(HashBuild { data }, insn);
 
     let mut op_state = match state.active_op_state.hash_build().take().filter(|s| {
@@ -15307,12 +15378,19 @@ pub fn op_hash_distinct(
     }
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_build_finalize(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(HashBuildFinalize { hash_table_id }, insn);
     if let Some(ht) = state.hash_tables.get_mut(hash_table_id) {
         // Finalize the build phase, may flush remaining partitions to disk if spilled
@@ -15342,12 +15420,19 @@ fn write_hash_payload_to_registers(
     }
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_probe(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(
         HashProbe {
             hash_table_id,
@@ -15506,12 +15591,19 @@ pub fn op_hash_probe(
     }
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_next(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(
         HashNext {
             hash_table_id,
@@ -15574,12 +15666,19 @@ pub fn op_hash_clear(
     Ok(InsnFunctionStepResult::Step)
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_reset_matched(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(HashResetMatched { hash_table_id }, insn);
     if let Some(hash_table) = state.hash_tables.get_mut(hash_table_id) {
         hash_table.reset_matched_bits();
@@ -15588,12 +15687,19 @@ pub fn op_hash_reset_matched(
     Ok(InsnFunctionStepResult::Step)
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_mark_matched(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(HashMarkMatched { hash_table_id }, insn);
     if let Some(hash_table) = state.hash_tables.get_mut(hash_table_id) {
         hash_table.mark_current_matched();
@@ -15602,12 +15708,19 @@ pub fn op_hash_mark_matched(
     Ok(InsnFunctionStepResult::Step)
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_scan_unmatched(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(
         HashScanUnmatched {
             hash_table_id,
@@ -15637,12 +15750,19 @@ pub fn op_hash_scan_unmatched(
     )
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_next_unmatched(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(
         HashNextUnmatched {
             hash_table_id,
@@ -15724,12 +15844,19 @@ fn advance_unmatched_scan(
     }
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_grace_init(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(
         HashGraceInit {
             hash_table_id,
@@ -15768,12 +15895,19 @@ pub fn op_hash_grace_init(
     Ok(InsnFunctionStepResult::Step)
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_grace_load_partition(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(
         HashGraceLoadPartition {
             hash_table_id,
@@ -15800,12 +15934,19 @@ pub fn op_hash_grace_load_partition(
     }
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_grace_next_probe(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(
         HashGraceNextProbe {
             hash_table_id,
@@ -15847,12 +15988,19 @@ pub fn op_hash_grace_next_probe(
     }
 }
 
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn op_hash_grace_advance_partition(
     _program: &Program,
     state: &mut ProgramState,
     insn: &Insn,
     _pager: &Arc<Pager>,
 ) -> Result<InsnFunctionStepResult> {
+    #[cfg(not(feature = "hash-join"))]
+    unreachable!("hash joins are compiled out of this build");
+
     load_insn!(
         HashGraceAdvancePartition {
             hash_table_id,

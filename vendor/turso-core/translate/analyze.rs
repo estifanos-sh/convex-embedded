@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(feature = "analyze"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut, unreachable_code)
+)]
+
 use crate::sync::Arc;
 
 use crate::{
@@ -138,6 +143,9 @@ pub fn translate_analyze(
     resolver: &Resolver,
     program: &mut ProgramBuilder,
 ) -> Result<()> {
+    #[cfg(not(feature = "analyze"))]
+    crate::bail_parse_error!("ANALYZE is not supported in this build");
+
     // Resolve the target database and collect analyze targets.
     let (database_id, analyze_targets) = resolve_analyze_targets(&target_opt, resolver)?;
 

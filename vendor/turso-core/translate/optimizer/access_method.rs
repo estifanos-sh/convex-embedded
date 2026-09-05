@@ -1080,6 +1080,10 @@ pub fn estimate_hash_join_cost(
 
 /// Try to create a hash join access method for joining two tables.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(
+    not(feature = "hash-join"),
+    allow(unused_variables, unused_mut, unreachable_code)
+)]
 pub fn try_hash_join_access_method(
     build_table: &JoinedTable,
     probe_table: &JoinedTable,
@@ -1094,6 +1098,11 @@ pub fn try_hash_join_access_method(
     subqueries: &[NonFromClauseSubquery],
     params: &CostModelParams,
 ) -> Option<AccessMethod> {
+    // Without the `hash-join` feature the planner never produces a hash join
+    // candidate, so every Hash* join opcode is unemittable. The HashTable core
+    // stays: DISTINCT (op_hash_distinct) is live in the production SQL surface.
+    #[cfg(not(feature = "hash-join"))]
+    return None;
     // Only works for B-tree tables
     if !matches!(build_table.table, Table::BTree(_))
         || !matches!(probe_table.table, Table::BTree(_))

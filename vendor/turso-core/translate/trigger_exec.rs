@@ -1,3 +1,12 @@
+// Without the `triggers` feature no trigger can exist (CREATE TRIGGER is
+// refused at translation), so the relevance probes answer their exact
+// no-triggers result and `fire_trigger` is unreachable; the subprogram
+// machinery behind them becomes uncollected and drops out of the binary.
+#![cfg_attr(
+    not(feature = "triggers"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut, unreachable_code)
+)]
+
 use crate::schema::{BTreeTable, Trigger};
 use crate::sync::Arc;
 use crate::translate::expr::WalkControl;
@@ -696,6 +705,9 @@ pub fn has_relevant_triggers_type_only(
     updated_column_indices: Option<&ColumnMask>,
     table: &BTreeTable,
 ) -> bool {
+    #[cfg(not(feature = "triggers"))]
+    return false;
+
     let mut triggers = schema.get_triggers_for_table(table.name.as_str());
 
     // Filter triggers by event
@@ -791,6 +803,9 @@ pub fn get_triggers_including_temp(
     updated_column_indices: Option<ColumnMask>,
     table: &BTreeTable,
 ) -> Vec<Arc<Trigger>> {
+    #[cfg(not(feature = "triggers"))]
+    return Vec::new();
+
     let mut triggers: Vec<Arc<Trigger>> = resolver.with_schema(database_id, |s| {
         get_relevant_triggers_type_and_time(
             s,
@@ -835,6 +850,9 @@ pub fn has_triggers_including_temp(
     updated_column_indices: Option<&ColumnMask>,
     table: &BTreeTable,
 ) -> bool {
+    #[cfg(not(feature = "triggers"))]
+    return false;
+
     let found = resolver.with_schema(database_id, |s| {
         has_relevant_triggers_type_only(s, event.clone(), updated_column_indices, table)
     });
@@ -867,6 +885,9 @@ pub fn fire_trigger(
     database_id: usize,
     ignore_jump_target: BranchOffset,
 ) -> Result<()> {
+    #[cfg(not(feature = "triggers"))]
+    unreachable!("triggers are compiled out of this build");
+
     // Decode custom type registers so trigger bodies see user-facing values,
     // not raw encoded blobs from disk.
     // - OLD registers always come from cursor reads → always encoded → always decode

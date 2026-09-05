@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(feature = "analyze"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut, unreachable_code)
+)]
+
 use crate::sync::Arc;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -96,6 +101,9 @@ pub fn gather_sqlite_stat1(
     schema: &Schema,
     mv_tx: Option<(u64, TransactionMode)>,
 ) -> Result<AnalyzeStats> {
+    #[cfg(not(feature = "analyze"))]
+    unreachable!("ANALYZE is compiled out of this build");
+
     let mut stats = AnalyzeStats::default();
     let mut stmt = conn.prepare(STATS_QUERY)?;
     stmt.set_mv_tx(mv_tx);
@@ -105,6 +113,9 @@ pub fn gather_sqlite_stat1(
 
 /// Best-effort refresh analyze_stats on the connection's schema.
 pub fn refresh_analyze_stats(conn: &Arc<Connection>) {
+    #[cfg(not(feature = "analyze"))]
+    return;
+
     if !conn.is_db_initialized() || conn.is_nested_stmt() {
         return;
     }
@@ -149,6 +160,9 @@ pub fn refresh_analyze_stats_nonblock(
     conn: &Arc<Connection>,
     st: &mut RefreshAnalyzeStatsState,
 ) -> Result<IOResult<()>> {
+    #[cfg(not(feature = "analyze"))]
+    return Ok(IOResult::Done(()));
+
     loop {
         match st {
             RefreshAnalyzeStatsState::Start => {

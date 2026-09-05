@@ -736,6 +736,7 @@ fn plan_cte(
 /// This is used by DML statements (DELETE, UPDATE) to make CTEs available
 /// for subqueries in WHERE and SET clauses.
 #[turso_macros::trace_stack]
+#[cfg_attr(not(feature = "cte"), allow(unused_variables, unused_mut, unreachable_code))]
 pub fn plan_ctes_as_outer_refs(
     with: Option<With>,
     resolver: &Resolver,
@@ -747,6 +748,12 @@ pub fn plan_ctes_as_outer_refs(
         return Ok(());
     };
 
+    #[cfg(not(feature = "cte"))]
+    {
+        let _ = &with;
+        crate::bail_parse_error!("WITH clauses are not supported in this build");
+    }
+    #[cfg(feature = "cte")]
     if with.recursive {
         crate::bail_parse_error!("Recursive CTEs are not yet supported");
     }
@@ -1357,6 +1364,7 @@ fn base_outer_refs_for_cte_planning(
 
 #[allow(clippy::too_many_arguments)]
 #[turso_macros::trace_stack]
+#[cfg_attr(not(feature = "cte"), allow(unused_variables, unused_mut, unreachable_code))]
 pub fn parse_from(
     from: Option<FromClause>,
     resolver: &Resolver,
@@ -1373,6 +1381,12 @@ pub fn parse_from(
     let mut cte_definitions: Vec<CteDefinition> = vec![];
 
     if let Some(with) = with {
+        #[cfg(not(feature = "cte"))]
+        {
+            let _ = &with;
+            crate::bail_parse_error!("WITH clauses are not supported in this build");
+        }
+        #[cfg(feature = "cte")]
         if with.recursive {
             crate::bail_parse_error!("Recursive CTEs are not yet supported");
         }

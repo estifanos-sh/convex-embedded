@@ -1,3 +1,12 @@
+// Without the `fkeys` feature every public emitter below early-returns before
+// its body, `Connection::foreign_keys_enabled` is a compile-time `false` so no
+// call site can reach the `unreachable!` stubs, and the private machinery
+// becomes uncollected and drops out of the binary.
+#![cfg_attr(
+    not(feature = "fkeys"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut, unreachable_code)
+)]
+
 use turso_parser::ast::{self, Expr, Literal, Name, QualifiedName, RefAct};
 
 use super::{translate_inner, ProgramBuilder, ProgramBuilderOpts};
@@ -125,6 +134,9 @@ pub fn emit_guarded_fk_decrement(
     label: BranchOffset,
     deferred: bool,
 ) {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     program.emit_insn(Insn::FkIfZero {
         deferred,
         target_pc: label,
@@ -250,6 +262,9 @@ fn emit_parent_key_change_probes(
 /// Open a read cursor on an index and return its cursor id.
 #[inline]
 pub fn open_read_index(program: &mut ProgramBuilder, idx: &Arc<Index>, db: usize) -> usize {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     let icur = program.alloc_cursor_id(CursorType::BTreeIndex(idx.clone()));
     program.emit_insn(Insn::OpenRead {
         cursor_id: icur,
@@ -262,6 +277,9 @@ pub fn open_read_index(program: &mut ProgramBuilder, idx: &Arc<Index>, db: usize
 /// Open a read cursor on a table and return its cursor id.
 #[inline]
 pub fn open_read_table(program: &mut ProgramBuilder, tbl: &Arc<BTreeTable>, db: usize) -> usize {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     let tcur = program.alloc_cursor_id(CursorType::BTreeTable(tbl.clone()));
     program.emit_insn(Insn::OpenRead {
         cursor_id: tcur,
@@ -340,6 +358,9 @@ where
     F: FnMut(&mut ProgramBuilder) -> Result<()>,
     G: FnMut(&mut ProgramBuilder) -> Result<()>,
 {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     let lbl_found = program.allocate_label();
     let lbl_join = program.allocate_label();
 
@@ -540,6 +561,9 @@ where
 /// Build the index affinity mask string (one char per indexed column).
 #[inline]
 pub fn build_index_affinity_string(idx: &Index, table: &BTreeTable) -> String {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     idx.columns
         .iter()
         .map(|ic| {
@@ -554,6 +578,9 @@ pub fn build_index_affinity_string(idx: &Index, table: &BTreeTable) -> String {
 /// on the connection; for immediate FKs, this is a per-statement counter in the program state.
 /// Used for NO ACTION behavior where violation is checked at statement/transaction end.
 pub fn emit_fk_violation(program: &mut ProgramBuilder, fk: &ForeignKey) -> Result<()> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     program.emit_insn(Insn::FkCounter {
         increment_value: 1,
         deferred: fk.deferred,
@@ -563,6 +590,9 @@ pub fn emit_fk_violation(program: &mut ProgramBuilder, fk: &ForeignKey) -> Resul
 
 /// Emit an immediate HALT for FK violations.
 pub fn emit_fk_restrict_halt(program: &mut ProgramBuilder) -> Result<()> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     program.emit_insn(Insn::Halt {
         err_code: SQLITE_CONSTRAINT_FOREIGNKEY,
         description: "FOREIGN KEY constraint failed".to_string(),
@@ -582,6 +612,9 @@ pub fn stabilize_new_row_for_fk(
     start: usize,
     rowid_new_reg: usize,
 ) -> Result<()> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     if table_btree.primary_key_columns.is_empty() {
         return Ok(());
     }
@@ -620,6 +653,9 @@ pub fn emit_rowid_pk_change_check(
     database_id: usize,
     resolver: &Resolver,
 ) -> Result<Option<DeferredNewKeyProbePlan>> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     emit_parent_key_change_probes(
         program,
         incoming,
@@ -651,6 +687,9 @@ pub fn emit_parent_index_key_change_checks(
     database_id: usize,
     resolver: &Resolver,
 ) -> Result<Option<DeferredNewKeyProbePlan>> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     // Only process FKs that reference this specific index.
     let matching_fks: Vec<_> = incoming
         .iter()
@@ -753,6 +792,9 @@ pub fn emit_fk_parent_pk_change_counters(
     database_id: usize,
     resolver: &Resolver,
 ) -> Result<()> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     for fk_ref in incoming {
         // Self-referential UPDATEs ask two different questions:
         //
@@ -824,6 +866,9 @@ pub fn emit_fk_parent_deferred_new_key_probes(
     database_id: usize,
     resolver: &Resolver,
 ) -> Result<()> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     if deferred_new_key_plans.is_empty() {
         return Ok(());
     }
@@ -1041,6 +1086,9 @@ pub fn emit_fk_child_update_counters(
     resolver: &Resolver,
     layout: &ColumnLayout,
 ) -> Result<()> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     // Helper: materialize OLD FK column values.
     // Returns (dml_ctx, fk_col_positions, null_skip_label).
     // The null_skip_label is unresolved and must be resolved by the caller after the FK check
@@ -1470,6 +1518,9 @@ pub fn emit_fk_update_parent_actions(
     database_id: usize,
     resolver: &Resolver,
 ) -> Result<Vec<DeferredNewKeyProbePlan>> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     let mut deferred_new_key_plans = Vec::new();
     let mut check_fks: Vec<_> = Vec::new();
     let referencing = resolver.with_schema(database_id, |s| {
@@ -2105,6 +2156,9 @@ impl ForeignKeyActions<PreparedFkDeleteAction> {
         replace_new_parent_regs: Option<(usize, usize)>,
         database_id: usize,
     ) -> Result<ForeignKeyActions<PreparedFkDeleteAction>> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
         let parent_bt = resolver
             .with_schema(database_id, |s| s.get_btree_table(parent_table_name))
             .ok_or_else(|| LimboError::InternalError("parent not btree".into()))?;
@@ -2224,6 +2278,18 @@ impl ForeignKeyActions<PreparedFkDeleteAction> {
         connection: &Arc<Connection>,
         database_id: usize,
     ) -> Result<()> {
+        // Callers invoke this unconditionally on the `Default` (empty) value
+        // built when foreign keys are disabled, so the stub is the empty-case
+        // no-op rather than unreachable.
+        #[cfg(not(feature = "fkeys"))]
+        {
+            debug_assert!(
+                self.0.is_empty(),
+                "foreign keys are compiled out of this build"
+            );
+            return Ok(());
+        }
+
         let prepared = self.0;
         if prepared.is_empty() {
             return Ok(());
@@ -2283,6 +2349,9 @@ pub fn fire_fk_update_actions(
     connection: &Arc<Connection>,
     database_id: usize,
 ) -> Result<()> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     let parent_bt = resolver
         .with_schema(database_id, |s| s.get_btree_table(parent_table_name))
         .ok_or_else(|| LimboError::InternalError("parent not btree".into()))?;
@@ -2387,6 +2456,9 @@ pub fn emit_fk_drop_table_check(
     connection: &Arc<Connection>,
     database_id: usize,
 ) -> Result<()> {
+    #[cfg(not(feature = "fkeys"))]
+    unreachable!("foreign keys are compiled out of this build");
+
     let parent_tbl = resolver
         .with_schema(database_id, |s| s.get_btree_table(parent_table_name))
         .ok_or_else(|| {

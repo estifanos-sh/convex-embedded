@@ -55,7 +55,16 @@ execFileSync(
   ],
   {
     cwd: repoRoot,
-    env: { ...process.env, CARGO_TARGET_DIR: targetDir, RUSTC: rustc },
+    env: {
+      ...process.env,
+      CARGO_TARGET_DIR: targetDir,
+      RUSTC: rustc,
+      // Rebuild std with size-optimized codegen (collapses ~50 monomorphized core::slice::sort
+      // instantiations). panic_abort must be listed or the build fails with a duplicate lang
+      // item; this keeps unwind-style panic messages, not immediate-abort.
+      CARGO_UNSTABLE_BUILD_STD: "std,panic_abort",
+      CARGO_UNSTABLE_BUILD_STD_FEATURES: "optimize_for_size",
+    },
     stdio: "inherit",
   },
 );

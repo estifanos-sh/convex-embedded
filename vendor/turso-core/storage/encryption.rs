@@ -379,8 +379,17 @@ impl TryFrom<&str> for CipherMode {
     type Error = LimboError;
 
     fn try_from(s: &str) -> Result<Self, Self::Error> {
+        // The name table below expands (via match_ignore_ascii_case!) into ~8.5 KB
+        // of comparison code; without the `encryption` feature no cipher can be
+        // constructed, so refuse every name before the table exists.
+        #[cfg(not(feature = "encryption"))]
+        return Err(LimboError::InvalidArgument(format!(
+            "cipher {s} is unavailable: encryption is compiled out of this build"
+        )));
+        #[cfg(feature = "encryption")]
         let s_bytes = s.as_bytes();
-        match_ignore_ascii_case!(match s_bytes {
+        #[cfg(feature = "encryption")]
+        return match_ignore_ascii_case!(match s_bytes {
             b"aes128gcm" | b"aes-128-gcm" | b"aes_128_gcm" => Ok(CipherMode::Aes128Gcm),
             b"aes256gcm" | b"aes-256-gcm" | b"aes_256_gcm" => Ok(CipherMode::Aes256Gcm),
             b"aegis256" | b"aegis-256" | b"aegis_256" => Ok(CipherMode::Aegis256),
@@ -392,7 +401,7 @@ impl TryFrom<&str> for CipherMode {
             _ => Err(LimboError::InvalidArgument(format!(
                 "Unknown cipher name: {s}"
             ))),
-        })
+        });
     }
 }
 

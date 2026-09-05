@@ -547,6 +547,10 @@ fn prepare_one_select_plan(
 
             {
                 trace_stack!("process_group_by");
+                #[cfg(not(feature = "group-by"))]
+                if group_by.is_some() {
+                    crate::bail_parse_error!("GROUP BY / HAVING is not supported in this build");
+                }
                 if let Some(mut group_by) = group_by {
                     // Process HAVING clause if present
                     let having_predicates = if let Some(having) = group_by.having {

@@ -731,29 +731,43 @@ impl WasmRemoteStore {
         }
     }
 
-    fn run<T, F>(&self, work: F) -> Result<T, StorageError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let status = self.dispatch.call(
-            WasmStoreJob {
-                work: Box::new(move |store| {
-                    tx.send(work(store)).ok();
-                }),
-            },
-            ThreadsafeFunctionCallMode::Blocking,
-        );
+    /// The non-generic core of `run` and `queue`. Both post through here so the dispatch,
+    /// status-check, and error-formatting code is emitted once instead of once per result type —
+    /// the wasm artifact holds dozens of instantiations of each caller.
+    #[inline(never)]
+    fn post(
+        &self,
+        mode: ThreadsafeFunctionCallMode,
+        work: Box<dyn FnOnce(&EmbeddedStore) + Send>,
+    ) -> Result<(), StorageError> {
+        let status = self.dispatch.call(WasmStoreJob { work }, mode);
         if status != Status::Ok {
             return Err(StorageError::Unsatisfiable(format!(
                 "browser storage lane rejected remote job: {status:?}"
             )));
         }
         self.job_count.fetch_add(1, Ordering::Relaxed);
-        rx.recv().map_err(|_| {
-            StorageError::Unsatisfiable("browser storage lane terminated".to_owned())
-        })?
+        Ok(())
+    }
+
+    fn run<T, F>(&self, work: F) -> Result<T, StorageError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
+    {
+        let slot = Arc::new(Mutex::new(None));
+        let done = Arc::clone(&slot);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        self.post(
+            ThreadsafeFunctionCallMode::Blocking,
+            Box::new(move |store| {
+                *lock(&done) = Some(work(store));
+                tx.send(()).ok();
+            }),
+        )?;
+        rx.recv().map_err(|_| lane_terminated())?;
+        let result = lock(&slot).take();
+        result.ok_or_else(lane_terminated)?
     }
 
     fn queue<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
@@ -761,27 +775,29 @@ impl WasmRemoteStore {
         T: Send + 'static,
         F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
     {
-        let (tx, rx) = futures_channel::oneshot::channel();
-        let status = self.dispatch.call(
-            WasmStoreJob {
-                work: Box::new(move |store| {
-                    tx.send(work(store)).ok();
-                }),
-            },
+        let slot = Arc::new(Mutex::new(None));
+        let done = Arc::clone(&slot);
+        let (tx, rx) = futures_channel::oneshot::channel::<()>();
+        if let Err(error) = self.post(
             ThreadsafeFunctionCallMode::NonBlocking,
-        );
-        if status != Status::Ok {
-            return Box::pin(std::future::ready(Err(StorageError::Unsatisfiable(
-                format!("browser storage lane rejected remote job: {status:?}"),
-            ))));
+            Box::new(move |store| {
+                *lock(&done) = Some(work(store));
+                tx.send(()).ok();
+            }),
+        ) {
+            return Box::pin(std::future::ready(Err(error)));
         }
-        self.job_count.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
-            rx.await.map_err(|_| {
-                StorageError::Unsatisfiable("browser storage lane terminated".to_owned())
-            })?
+            rx.await.map_err(|_| lane_terminated())?;
+            let result = lock(&slot).take();
+            result.ok_or_else(lane_terminated)?
         })
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn lane_terminated() -> StorageError {
+    StorageError::Unsatisfiable("browser storage lane terminated".to_owned())
 }
 
 #[napi]
@@ -1873,11 +1889,11 @@ impl Store {
 
     /// Run the browser remote driver as a resident actor for the store's lifetime.
     ///
-    /// napi's wasm codegen already puts every `async fn` on its own thread with a `block_on`; this
-    /// one simply never returns until the actor is closed, so the driver stays alive across calls
-    /// instead of being rebuilt for each one.
+    /// `execute_boxed_future` puts the future on its own thread with a `block_on`, exactly as
+    /// napi's wasm codegen does for an `async fn`; this one simply never resolves until the actor
+    /// is closed, so the driver stays alive across calls instead of being rebuilt for each one.
     #[napi]
-    pub async fn remote_run(&self) -> napi::Result<()> {
+    pub fn remote_run(&self, env: Env) -> napi::Result<JsObject> {
         let remote = self.wasm_remote()?;
         let (driver, commands, notify) = {
             let mut state = lock(&remote.state);
@@ -1893,14 +1909,17 @@ impl Store {
             };
             (driver, commands, state.notify.take())
         };
-        driver
-            .run(commands, move |tick| {
-                if let Some(notify) = notify.as_ref() {
-                    notify.call(js_remote_tick(tick), ThreadsafeFunctionCallMode::NonBlocking);
-                }
-            })
-            .await
-            .map_err(map_remote_err)
+        execute_boxed_future(
+            env,
+            driver
+                .run(commands, move |tick| {
+                    if let Some(notify) = notify.as_ref() {
+                        notify.call(js_remote_tick(tick), ThreadsafeFunctionCallMode::NonBlocking);
+                    }
+                })
+                .map(|result| result.map_err(map_remote_err))
+                .boxed(),
+        )
     }
 
     #[napi]
@@ -1908,49 +1927,56 @@ impl Store {
         let remote = lock(&self.inner)
             .as_mut()
             .and_then(|inner| inner.remote.take());
-        env.execute_tokio_future(
+        execute_boxed_future(
+            env,
             async move {
                 if let Some(remote) = remote {
                     close_wasm_remote(remote).await.map_err(map_remote_err)?;
-                } else {
-                    return Ok(());
                 }
                 Ok(())
-            },
-            |_, value| Ok(value),
+            }
+            .boxed(),
         )
     }
 
     #[napi]
-    pub async fn remote_pull(&self, local_progress: bool) -> napi::Result<JsRemoteTick> {
-        self.wasm_handle()?
-            .pull_ready(local_progress)
-            .await
-            .map(js_remote_tick)
-            .map_err(map_remote_err)
+    pub fn remote_pull(&self, env: Env, local_progress: bool) -> napi::Result<JsObject> {
+        let handle = self.wasm_handle()?;
+        execute_boxed_future(
+            env,
+            async move {
+                handle
+                    .pull_ready(local_progress)
+                    .await
+                    .map(js_remote_tick)
+                    .map_err(map_remote_err)
+            }
+            .boxed(),
+        )
     }
 
     #[napi]
     pub fn remote_identity(&self, env: Env) -> napi::Result<JsObject> {
         let handle = self.wasm_handle()?;
-        env.execute_tokio_future(
-            async move { handle.identity().await.map_err(map_remote_err) },
-            |_, value| Ok(value),
+        execute_boxed_future(
+            env,
+            async move { handle.identity().await.map_err(map_remote_err) }.boxed(),
         )
     }
 
     #[napi]
     pub fn remote_doc_push(&self, env: Env) -> napi::Result<JsObject> {
         let handle = self.wasm_handle()?;
-        env.execute_tokio_future(
+        execute_boxed_future(
+            env,
             async move {
                 handle
                     .doc_push()
                     .await
                     .map(|pushed| js_remote_doc_push(pushed, 0, 0))
                     .map_err(map_remote_err)
-            },
-            |_, value| Ok(value),
+            }
+            .boxed(),
         )
     }
 
@@ -1994,7 +2020,8 @@ impl Store {
             let _ = self.run(|store| store.wal_write());
         }
         let inner = lock(&self.inner).take();
-        env.execute_tokio_future(
+        execute_boxed_future(
+            env,
             async move {
                 if let Some(mut inner) = inner {
                     let close_result = if let Some(remote) = inner.remote.take() {
@@ -2003,14 +2030,25 @@ impl Store {
                         Ok(())
                     };
                     close_result.map_err(map_remote_err)?;
-                } else {
-                    return Ok(());
                 }
                 Ok(())
-            },
-            |_, value| Ok(value),
+            }
+            .boxed(),
         )
     }
+}
+
+/// One shared `execute_tokio_future` instantiation per result type: every promise-returning wasm
+/// method boxes its future through here instead of instantiating the spawn machinery per method.
+#[cfg(target_arch = "wasm32")]
+fn execute_boxed_future<T>(
+    env: Env,
+    future: BoxFuture<'static, napi::Result<T>>,
+) -> napi::Result<JsObject>
+where
+    T: napi::bindgen_prelude::ToNapiValue + Send + 'static,
+{
+    env.execute_tokio_future(future, |_, value| Ok(value))
 }
 
 impl Store {

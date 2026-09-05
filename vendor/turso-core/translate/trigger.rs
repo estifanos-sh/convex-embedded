@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(feature = "triggers"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut, unreachable_code)
+)]
+
 use crate::translate::emitter::Resolver;
 use crate::translate::schema::{emit_schema_entry, SchemaEntryType, SQLITE_TABLEID};
 use crate::translate::ProgramBuilder;
@@ -97,6 +102,9 @@ pub fn translate_create_trigger(
     commands: &[ast::TriggerCmd],
     when_clause: Option<&ast::Expr>,
 ) -> Result<()> {
+    #[cfg(not(feature = "triggers"))]
+    crate::bail_parse_error!("triggers are not supported in this build");
+
     let normalized_trigger_name = normalize_ident(trigger_name.name.as_str());
     let normalized_table_name = normalize_ident(tbl_name.name.as_str());
     let database_id =
@@ -473,6 +481,9 @@ pub fn translate_drop_trigger(
     if_exists: bool,
     program: &mut ProgramBuilder,
 ) -> Result<()> {
+    #[cfg(not(feature = "triggers"))]
+    crate::bail_parse_error!("triggers are not supported in this build");
+
     let database_id = resolver.resolve_existing_trigger_database_id(trigger_name)?;
     let schema_cookie = resolver.with_schema(database_id, |s| s.schema_version);
     program.begin_write_on_database(database_id, schema_cookie)?;

@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(feature = "window-functions"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut, unreachable_code)
+)]
+
 use crate::alloc::TursoSliceExt;
 use crate::function::AccumulatorFunc;
 use crate::schema::{BTreeCharacteristics, BTreeTable, Table};
@@ -102,6 +107,11 @@ pub fn plan_windows(
 ) -> crate::Result<()> {
     // Remove named windows that are not referenced by any function, as they can be ignored.
     windows.retain(|w| !w.functions.is_empty());
+
+    #[cfg(not(feature = "window-functions"))]
+    if !windows.is_empty() {
+        crate::bail_parse_error!("window functions are not supported in this build");
+    }
 
     if !windows.is_empty() {
         // Sanity check: this should never happen because the syntax disallows combining VALUES with windows
@@ -1098,6 +1108,9 @@ pub fn emit_window_results(
     t_ctx: &mut TranslateCtx,
     plan: &SelectPlan,
 ) -> crate::Result<()> {
+    #[cfg(not(feature = "window-functions"))]
+    unreachable!("window functions are compiled out of this build");
+
     let WindowMetadata {
         labels,
         registers,

@@ -33,6 +33,16 @@ ddl-extras = []
 explain = []
 views = []
 mvcc = []
+fkeys = []
+triggers = []
+cdc = []
+savepoints = []
+integrity-check = []
+hash-join = []
+group-by = []
+window-functions = []
+analyze = []
+cte = []
 sql-functions-full = []
 index-methods = []
 bench = []
@@ -50,7 +60,16 @@ default = [
     "ddl-extras",
     "explain",
     "views",
-    "mvcc",
+    "fkeys",
+    "triggers",
+    "cdc",
+    "savepoints",
+    "integrity-check",
+    "hash-join",
+    "group-by",
+    "window-functions",
+    "analyze",
+    "cte",
     "sql-functions-full",
     "index-methods",
     "fs",
@@ -138,11 +157,6 @@ required-features = ["bench"]
 [[bench]]
 name = "json_benchmark"
 path = "benches/json_benchmark.rs"
-harness = false
-
-[[bench]]
-name = "mvcc_benchmark"
-path = "benches/mvcc_benchmark.rs"
 harness = false
 
 [[bench]]

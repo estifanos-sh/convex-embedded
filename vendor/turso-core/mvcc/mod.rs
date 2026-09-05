@@ -1,348 +1,578 @@
-//! Multiversion concurrency control (MVCC) for Rust.
+//! Residue of the upstream MVCC engine.
 //!
-//! This module implements the main memory MVCC method outlined in the paper
-//! "High-Performance Concurrency Control Mechanisms for Main-Memory Databases"
-//! by Per-Åke Larson et al (VLDB, 2011).
+//! This fork ships a WAL-only build: nothing can install an `MvStore`
+//! (`Connection::mv_store` returns a compile-time `None` and
+//! `journal_mode::open_mv_store` refuses without the `mvcc` feature), so every
+//! `if let Some(mv_store)` arm in the engine is statically dead. The upstream
+//! implementation — `database/`, `cursor.rs`, `persistent_storage/`, and the
+//! vendored `skiplist/` it allocated through — has been deleted outright, and
+//! this module keeps only:
 //!
-//! ## Data anomalies
-//!
-//! * A *dirty write* occurs when transaction T_m updates a value that is written by
-//!   transaction T_n but not yet committed. The MVCC algorithm prevents dirty
-//!   writes by validating that a row version is visible to transaction T_m before
-//!   allowing update to it.
-//!
-//! * A *dirty read* occurs when transaction T_m reads a value that was written by
-//!   transaction T_n but not yet committed. The MVCC algorithm prevents dirty
-//!   reads by validating that a row version is visible to transaction T_m.
-//!
-//! * A *fuzzy read* (non-repeatable read) occurs when transaction T_m reads a
-//!   different value in the course of the transaction because another
-//!   transaction T_n has updated the value.
-//!
-//! * A *lost update* occurs when transactions T_m and T_n both attempt to update
-//!   the same value, resulting in one of the updates being lost. The MVCC algorithm
-//!   prevents lost updates by detecting the write-write conflict and letting the
-//!   first-writer win by aborting the later transaction.
-//!
-//! TODO: phantom reads, cursor lost updates, read skew, write skew.
-//!
-//! ## TODO
-//!
-//! * Optimistic reads and writes
-//! * Garbage collection
+//! - the type surface those dead arms still name, as uninhabited stubs whose
+//!   method bodies are `match self.never {}`, so the arms typecheck and the
+//!   linker drops them;
+//! - `clock`, `yield_points`, and `yield_hooks`, which are live infrastructure
+//!   shared with the B-tree and WAL state machines.
+
+#[cfg(feature = "mvcc")]
+compile_error!(
+    "the MVCC engine was deleted from this fork; the `mvcc` feature can no longer be built"
+);
 
 pub mod clock;
-pub mod cursor;
-pub mod database;
-pub mod persistent_storage;
-#[cfg(feature = "conn_raw_api")]
-pub mod portable_logical;
 #[cfg(any(test, injected_yields))]
 pub(crate) mod yield_hooks;
 pub mod yield_points;
 pub use clock::MvccClock;
 pub use database::MvStore;
 
-#[cfg(test)]
-mod tests {
-    use crate::mvcc::database::tests::{
-        commit_tx_no_conn, generate_simple_string_row, MvccTestDbNoConn,
-    };
-    use crate::mvcc::database::{RowID, RowKey};
-    use crate::sync::atomic::AtomicI64;
-    use crate::sync::atomic::Ordering;
+pub mod persistent_storage {
+    use std::fmt::Debug;
+
+    /// Object-safe marker for a caller-supplied MVCC log store. The engine is
+    /// gone, so no method of the upstream trait can ever be invoked; the trait
+    /// survives only because `Option<Arc<dyn DurableStorage>>` threads through
+    /// the database-open signatures.
+    pub trait DurableStorage: Send + Sync + Debug {}
+}
+
+pub mod database {
+    use std::marker::PhantomData;
+
+    use crate::alloc::{ConcurrentAllocator, TursoAllocator};
+    use crate::mvcc::clock::LogicalClock;
+    use crate::schema::{Schema, Sequence};
+    use crate::state_machine::{StateMachine, StateTransition, TransitionResult};
+    use crate::storage::pager::SavepointResult;
+    use crate::storage::sqlite3_ondisk::DatabaseHeader;
+    use crate::storage::wal::{CheckpointMode, CheckpointResult};
     use crate::sync::Arc;
-    use crate::LimboError;
+    use crate::types::IOResult;
+    use crate::{Connection, LimboError, PageSize, Pager, Result, SyncMode};
 
-    static IDS: AtomicI64 = AtomicI64::new(1);
+    pub type TxID = u64;
 
-    #[test]
-    #[ignore = "FIXME: This test fails because there is write busy lock yet to be fixed"]
-    fn test_non_overlapping_concurrent_inserts() {
-        // Two threads insert to the database concurrently using non-overlapping
-        // row IDs.
-        let db = Arc::new(MvccTestDbNoConn::new());
-        {
-            let conn = db.connect();
-            conn.execute("CREATE TABLE t(v TEXT)").unwrap();
-        }
-        let iterations = 10_000;
+    pub(crate) const MVCC_META_TABLE_NAME: &str = "__turso_internal_mvcc_meta";
 
-        let th1 = {
-            let db = db.clone();
-            std::thread::spawn(move || {
-                let conn = db.get_db().connect().unwrap();
-                let mvcc_store = db.get_db().get_mv_store().clone().unwrap();
-                for _ in 0..iterations {
-                    let tx = loop {
-                        match mvcc_store.begin_tx(conn.pager.load().clone()) {
-                            Ok(tx) => break tx,
-                            Err(LimboError::Busy) => {
-                                std::thread::yield_now();
-                            }
-                            Err(e) => panic!("unexpected begin_tx error: {e:?}"),
-                        }
-                    };
-                    let id = IDS.fetch_add(1, Ordering::SeqCst);
-                    let id = RowID {
-                        table_id: (-2).into(),
-                        row_id: RowKey::Int(id),
-                    };
-                    let row = generate_simple_string_row(
-                        (-2).into(),
-                        id.row_id.to_int_or_panic(),
-                        "Hello",
-                    );
-                    mvcc_store.insert(tx, row.clone()).unwrap();
-                    loop {
-                        match commit_tx_no_conn(&db, tx, &conn) {
-                            Ok(()) => break,
-                            Err(LimboError::Busy) => {
-                                mvcc_store.rollback_tx(
-                                    tx,
-                                    conn.pager.load().clone(),
-                                    &conn,
-                                    crate::MAIN_DB_ID,
-                                );
-                                std::thread::yield_now();
-                                continue;
-                            }
-                            Err(e) => panic!("unexpected commit error: {e:?}"),
-                        }
-                    }
-                    let tx = loop {
-                        match mvcc_store.begin_tx(conn.pager.load().clone()) {
-                            Ok(tx) => break tx,
-                            Err(LimboError::Busy) => {
-                                std::thread::yield_now();
-                            }
-                            Err(e) => panic!("unexpected begin_tx error: {e:?}"),
-                        }
-                    };
-                    let committed_row = mvcc_store.read(tx, &id).unwrap();
-                    loop {
-                        match commit_tx_no_conn(&db, tx, &conn) {
-                            Ok(()) => break,
-                            Err(LimboError::Busy) => {
-                                mvcc_store.rollback_tx(
-                                    tx,
-                                    conn.pager.load().clone(),
-                                    &conn,
-                                    crate::MAIN_DB_ID,
-                                );
-                                std::thread::yield_now();
-                                continue;
-                            }
-                            Err(e) => panic!("unexpected commit error: {e:?}"),
-                        }
-                    }
-                    assert_eq!(committed_row, Some(row));
-                }
-            })
-        };
-        let th2 = {
-            std::thread::spawn(move || {
-                let conn = db.get_db().connect().unwrap();
-                let mvcc_store = db.get_db().get_mv_store().clone().unwrap();
-                for _ in 0..iterations {
-                    let tx = loop {
-                        match mvcc_store.begin_tx(conn.pager.load().clone()) {
-                            Ok(tx) => break tx,
-                            Err(LimboError::Busy) => {
-                                std::thread::yield_now();
-                            }
-                            Err(e) => panic!("unexpected begin_tx error: {e:?}"),
-                        }
-                    };
-                    let id = IDS.fetch_add(1, Ordering::SeqCst);
-                    let id = RowID {
-                        table_id: (-2).into(),
-                        row_id: RowKey::Int(id),
-                    };
-                    let row = generate_simple_string_row(
-                        (-2).into(),
-                        id.row_id.to_int_or_panic(),
-                        "World",
-                    );
-                    mvcc_store.insert(tx, row.clone()).unwrap();
-                    loop {
-                        match commit_tx_no_conn(&db, tx, &conn) {
-                            Ok(()) => break,
-                            Err(LimboError::Busy) => {
-                                mvcc_store.rollback_tx(
-                                    tx,
-                                    conn.pager.load().clone(),
-                                    &conn,
-                                    crate::MAIN_DB_ID,
-                                );
-                                std::thread::yield_now();
-                                continue;
-                            }
-                            Err(e) => panic!("unexpected commit error: {e:?}"),
-                        }
-                    }
-                    let tx = loop {
-                        match mvcc_store.begin_tx(conn.pager.load().clone()) {
-                            Ok(tx) => break tx,
-                            Err(LimboError::Busy) => {
-                                std::thread::yield_now();
-                            }
-                            Err(e) => panic!("unexpected begin_tx error: {e:?}"),
-                        }
-                    };
-                    let committed_row = mvcc_store.read(tx, &id).unwrap();
-                    loop {
-                        match commit_tx_no_conn(&db, tx, &conn) {
-                            Ok(()) => break,
-                            Err(LimboError::Busy) => {
-                                mvcc_store.rollback_tx(
-                                    tx,
-                                    conn.pager.load().clone(),
-                                    &conn,
-                                    crate::MAIN_DB_ID,
-                                );
-                                std::thread::yield_now();
-                                continue;
-                            }
-                            Err(e) => panic!("unexpected commit error: {e:?}"),
-                        }
-                    }
-                    assert_eq!(committed_row, Some(row));
-                }
-            })
-        };
-        th1.join().unwrap();
-        th2.join().unwrap();
-    }
+    /// A table ID for MVCC. Always negative; the matching rootpage entry in
+    /// sqlite_schema carries the same negative value until checkpointed.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[repr(transparent)]
+    pub struct MVTableId(i64);
 
-    // FIXME: This test fails sporadically.
-    #[test]
-    #[ignore]
-    fn test_overlapping_concurrent_inserts_read_your_writes() {
-        let db = Arc::new(MvccTestDbNoConn::new());
-        {
-            let conn = db.connect();
-            conn.execute("CREATE TABLE t(v TEXT)").unwrap();
-        }
-        let iterations = 20_000;
-
-        let work = |prefix: &'static str| {
-            let db = db.clone();
-            std::thread::spawn(move || {
-                let conn = db.get_db().connect().unwrap();
-                let mvcc_store = db.get_db().get_mv_store().clone().unwrap();
-                let mut failed_upserts = 0;
-                let mut failed_commits = 0;
-                let mut busy_retries = 0;
-                for i in 0..iterations {
-                    if i % 1000 == 0 {
-                        tracing::debug!("{prefix}: {i}");
-                    }
-                    if i % 10000 == 0 {
-                        let dropped = mvcc_store.drop_unused_row_versions();
-                        tracing::debug!("garbage collected {dropped} versions");
-                    }
-                    let tx = loop {
-                        match mvcc_store.begin_tx(conn.pager.load().clone()) {
-                            Ok(tx) => break tx,
-                            Err(LimboError::Busy) => {
-                                busy_retries += 1;
-                                std::thread::yield_now();
-                            }
-                            Err(e) => panic!("unexpected begin_tx error: {e:?}"),
-                        }
-                    };
-                    let id = i % 16;
-                    let id = RowID {
-                        table_id: (-2).into(),
-                        row_id: RowKey::Int(id),
-                    };
-                    let row = generate_simple_string_row(
-                        (-2).into(),
-                        id.row_id.to_int_or_panic(),
-                        &format!("{prefix} @{tx}"),
-                    );
-                    if let Err(e) = mvcc_store.upsert(tx, row.clone()) {
-                        tracing::trace!("upsert failed: {e}");
-                        failed_upserts += 1;
-                        mvcc_store.rollback_tx(
-                            tx,
-                            conn.pager.load().clone(),
-                            &conn,
-                            crate::MAIN_DB_ID,
-                        );
-                        continue;
-                    }
-                    let committed_row = mvcc_store.read(tx, &id).unwrap();
-                    match commit_tx_no_conn(&db, tx, &conn) {
-                        Ok(()) => {}
-                        Err(LimboError::Busy | LimboError::WriteWriteConflict) => {
-                            failed_commits += 1;
-                            mvcc_store.rollback_tx(
-                                tx,
-                                conn.pager.load().clone(),
-                                &conn,
-                                crate::MAIN_DB_ID,
-                            );
-                            continue;
-                        }
-                        Err(e) => panic!("unexpected commit error: {e:?}"),
-                    }
-                    assert_eq!(committed_row, Some(row));
-                }
-                tracing::info!(
-                    "{prefix}: failed_upserts={failed_upserts}, failed_commits={failed_commits}, busy_retries={busy_retries} of {iterations}",
-                );
-            })
-        };
-
-        let threads = vec![work("A"), work("B"), work("C"), work("D")];
-        for th in threads {
-            th.join().unwrap();
+    impl From<i64> for MVTableId {
+        fn from(value: i64) -> Self {
+            Self(value)
         }
     }
 
-    #[test]
-    fn test_mvcc_dual_cursor_transaction_isolation() {
-        let res = tracing_subscriber::fmt::try_init();
-        drop(res);
-        let mut db = MvccTestDbNoConn::new_with_random_db();
+    impl From<MVTableId> for i64 {
+        fn from(value: MVTableId) -> Self {
+            value.0
+        }
+    }
 
-        {
-            let conn = db.connect();
-            conn.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, val INTEGER)")
-                .unwrap();
-            conn.execute("INSERT INTO t VALUES (1, 100)").unwrap();
-            conn.execute("INSERT INTO t VALUES (2, 200)").unwrap();
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    /// Convert a sequence backing-table row into the exclusive upper bound used
+    /// by sync scans. Live outside MVCC: the sequence watermark plumbing calls
+    /// it on the WAL path too.
+    pub(crate) fn first_unsafe_sequence_watermark(
+        seq: &Sequence,
+        value: i64,
+        is_called: bool,
+    ) -> i64 {
+        if !is_called {
+            return value;
+        }
+        if seq.increment_by > 0 && !seq.cycle {
+            value.checked_add(seq.increment_by).unwrap_or(value)
+        } else {
+            value
+        }
+    }
+
+    /// Sub-state for `MvStore::bootstrap_nonblock`, held across yields by the
+    /// async open path. Never advances past its default because the bootstrap
+    /// itself is unreachable.
+    #[derive(Debug, Default)]
+    pub struct BootstrapState;
+
+    pub(crate) enum Never {}
+
+    pub struct MvStore<Clock: LogicalClock, A: ConcurrentAllocator = TursoAllocator> {
+        never: Never,
+        _marker: PhantomData<(Clock, A)>,
+    }
+
+    impl<Clock: LogicalClock, A: ConcurrentAllocator> MvStore<Clock, A> {
+        pub(crate) fn allocator(&self) -> A {
+            match self.never {}
         }
 
-        db.restart();
+        pub fn bootstrap(&self, _bootstrap_conn: Arc<Connection>) -> Result<()> {
+            match self.never {}
+        }
 
-        // Tx1: Update B-tree row
-        let conn1 = db.connect();
-        conn1.execute("BEGIN CONCURRENT").unwrap();
-        conn1
-            .execute("UPDATE t SET val = 999 WHERE id = 1")
-            .unwrap();
+        pub fn bootstrap_nonblock(
+            &self,
+            _bootstrap_conn: &Arc<Connection>,
+            _st: &mut BootstrapState,
+        ) -> Result<IOResult<()>> {
+            match self.never {}
+        }
 
-        // Tx2: Should see old B-tree value, not Tx1's MVCC change
-        let conn2 = db.connect();
-        conn2.execute("BEGIN CONCURRENT").unwrap();
-        let rows = get_rows(&conn2, "SELECT val FROM t WHERE id = 1");
-        assert_eq!(rows[0][0].as_int().unwrap(), 100); // Original B-tree value
+        pub fn begin_tx(&self, _pager: Arc<Pager>) -> Result<TxID> {
+            match self.never {}
+        }
 
-        conn1.execute("COMMIT").unwrap();
-        conn2.execute("COMMIT").unwrap();
+        pub fn begin_tx_with_schema_generation(
+            &self,
+            _pager: Arc<Pager>,
+            _expected_schema_generation: Option<u64>,
+        ) -> Result<TxID> {
+            match self.never {}
+        }
+
+        pub fn begin_exclusive_tx(
+            &self,
+            _pager: Arc<Pager>,
+            _maybe_existing_tx_id: Option<TxID>,
+            _connection: &Connection,
+            _expected_schema_generation: Option<u64>,
+        ) -> Result<TxID> {
+            match self.never {}
+        }
+
+        pub fn commit_tx(
+            self: &Arc<Self>,
+            _tx_id: TxID,
+            _connection: &Arc<Connection>,
+            _db_id: usize,
+        ) -> Result<StateMachine<Box<CommitStateMachine<Clock, A>>>> {
+            match self.never {}
+        }
+
+        pub fn rollback_tx(
+            &self,
+            _tx_id: TxID,
+            _pager: Arc<Pager>,
+            _connection: &Connection,
+            _db: usize,
+        ) {
+            match self.never {}
+        }
+
+        pub fn is_tx_rollbackable(&self, _tx_id: TxID) -> bool {
+            match self.never {}
+        }
+
+        pub fn tx_should_abort(&self, _tx_id: u64) -> bool {
+            match self.never {}
+        }
+
+        pub fn is_exclusive_tx(&self, _tx_id: &TxID) -> bool {
+            match self.never {}
+        }
+
+        pub fn with_header<T, F>(&self, _f: F, _tx_id: Option<&TxID>) -> Result<T>
+        where
+            F: Fn(&DatabaseHeader) -> T,
+        {
+            match self.never {}
+        }
+
+        pub fn set_global_page_size(&self, _size: PageSize) {
+            match self.never {}
+        }
+
+        pub fn begin_savepoint(&self, _tx_id: TxID) {
+            match self.never {}
+        }
+
+        pub fn begin_named_savepoint(
+            &self,
+            _tx_id: TxID,
+            _name: String,
+            _starts_transaction: bool,
+            _deferred_fk_violations: isize,
+        ) {
+            match self.never {}
+        }
+
+        pub fn release_savepoint(&self, _tx_id: TxID) {
+            match self.never {}
+        }
+
+        pub fn release_named_savepoint(&self, _tx_id: TxID, _name: &str) -> Result<SavepointResult> {
+            match self.never {}
+        }
+
+        pub fn rollback_first_savepoint(&self, _tx_id: u64) -> Result<bool> {
+            match self.never {}
+        }
+
+        pub fn rollback_to_named_savepoint(
+            &self,
+            _tx_id: TxID,
+            _name: &str,
+        ) -> Result<Option<isize>> {
+            match self.never {}
+        }
+
+        pub fn register_sequence_allocation(
+            &self,
+            _tx_id: TxID,
+            _sequence_name: &str,
+            _sequence_value: i64,
+        ) -> Result<()> {
+            match self.never {}
+        }
+
+        pub fn set_sequence_watermark(&self, _sequence_name: &str, _watermark: i64) {
+            match self.never {}
+        }
+
+        pub fn sequence_watermark(&self, _sequence_name: &str) -> Option<i64> {
+            match self.never {}
+        }
+
+        pub fn get_table_id_from_root_page(&self, _root_page: i64) -> MVTableId {
+            match self.never {}
+        }
+
+        pub fn get_next_table_id(&self) -> i64 {
+            match self.never {}
+        }
+
+        pub fn is_btree_allocated(&self, _table_id: &MVTableId) -> bool {
+            match self.never {}
+        }
+
+        pub(crate) fn try_begin_vacuum_gate(&self) -> Result<()> {
+            match self.never {}
+        }
+
+        pub(crate) fn release_vacuum_gate(&self) {
+            match self.never {}
+        }
+
+        pub(crate) fn has_uncheckpointed_log(&self) -> Result<bool> {
+            match self.never {}
+        }
+
+        pub(crate) fn reset_after_vacuum(&self, _header: DatabaseHeader, _schema: &Schema) {
+            match self.never {}
+        }
+
+        pub(crate) fn resolve_schema_negative_roots(&self, _schema: &mut Schema) {
+            match self.never {}
+        }
+
+        pub fn set_gc_threshold(&self, _threshold: i64) {
+            match self.never {}
+        }
+
+        pub fn gc_threshold(&self) -> i64 {
+            match self.never {}
+        }
+
+        pub fn set_checkpoint_threshold(&self, _threshold: i64) {
+            match self.never {}
+        }
+
+        pub fn checkpoint_threshold(&self) -> i64 {
+            match self.never {}
+        }
+
+        pub(crate) fn schema_generation(&self) -> u64 {
+            match self.never {}
+        }
+
+        pub(crate) fn resolve_root_page(&self, _root_page: i64) -> i64 {
+            match self.never {}
+        }
+
+        pub fn with_header_mut<T, F>(&self, _f: F, _tx_id: Option<&TxID>) -> Result<T>
+        where
+            F: Fn(&mut DatabaseHeader) -> T,
+        {
+            match self.never {}
+        }
+
+        pub fn get_real_table_id(&self, _table_id: i64) -> i64 {
+            match self.never {}
+        }
     }
-    fn get_rows(conn: &Arc<crate::Connection>, sql: &str) -> Vec<Vec<crate::Value>> {
-        let mut stmt = conn.prepare(sql).unwrap();
-        let mut rows = Vec::new();
-        stmt.run_with_row_callback(|row| {
-            rows.push(row.get_values().cloned().collect());
-            Ok(())
-        })
-        .unwrap();
-        rows
+
+    impl<Clock: LogicalClock, A: ConcurrentAllocator> std::fmt::Debug for MvStore<Clock, A> {
+        fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self.never {}
+        }
+    }
+
+    pub struct CommitStateMachine<Clock: LogicalClock, A: ConcurrentAllocator = TursoAllocator> {
+        never: Never,
+        _marker: PhantomData<(Clock, A)>,
+    }
+
+    impl<Clock: LogicalClock, A: ConcurrentAllocator> CommitStateMachine<Clock, A> {
+        pub(crate) fn cleanup_mvcc_checkpoint_state(&mut self) {
+            match self.never {}
+        }
+    }
+
+    impl<Clock: LogicalClock, A: ConcurrentAllocator> std::fmt::Debug
+        for CommitStateMachine<Clock, A>
+    {
+        fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self.never {}
+        }
+    }
+
+    impl<Clock: LogicalClock, A: ConcurrentAllocator> StateTransition
+        for CommitStateMachine<Clock, A>
+    {
+        type Context = Arc<MvStore<Clock, A>>;
+        type SMResult = ();
+
+        fn step(&mut self, _context: &Self::Context) -> Result<TransitionResult<Self::SMResult>> {
+            match self.never {}
+        }
+
+        fn finalize(&mut self, _context: &Self::Context) -> Result<()> {
+            match self.never {}
+        }
+
+        fn is_finalized(&self) -> bool {
+            match self.never {}
+        }
+    }
+
+    pub struct CheckpointStateMachine<Clock: LogicalClock, A: ConcurrentAllocator = TursoAllocator>
+    {
+        never: Never,
+        _marker: PhantomData<(Clock, A)>,
+    }
+
+    impl<Clock: LogicalClock, A: ConcurrentAllocator> CheckpointStateMachine<Clock, A> {
+        #[allow(clippy::too_many_arguments)]
+        pub fn new(
+            _pager: Arc<Pager>,
+            _mvstore: Arc<MvStore<Clock, A>>,
+            _connection: Arc<Connection>,
+            _update_transaction_state: bool,
+            _sync_mode: SyncMode,
+            _database_id: usize,
+            _mode: CheckpointMode,
+        ) -> Self {
+            unreachable!("an MvStore cannot exist in this build")
+        }
+
+        pub fn cleanup_after_external_io_error(&mut self, _err: LimboError) -> Result<()> {
+            match self.never {}
+        }
+    }
+
+    impl<Clock: LogicalClock, A: ConcurrentAllocator> StateTransition
+        for CheckpointStateMachine<Clock, A>
+    {
+        type Context = ();
+        type SMResult = CheckpointResult;
+
+        fn step(&mut self, _context: &Self::Context) -> Result<TransitionResult<Self::SMResult>> {
+            match self.never {}
+        }
+
+        fn finalize(&mut self, _context: &Self::Context) -> Result<()> {
+            match self.never {}
+        }
+
+        fn is_finalized(&self) -> bool {
+            match self.never {}
+        }
+    }
+}
+
+pub mod cursor {
+    use std::marker::PhantomData;
+
+    use crate::alloc::{ConcurrentAllocator, TursoAllocator};
+    use crate::mvcc::clock::LogicalClock;
+    use crate::mvcc::database::{MvStore, Never};
+    use crate::storage::btree::{BTreeKey, CursorTrait};
+    use crate::sync::Arc;
+    use crate::types::{IOResult, ImmutableRecord, IndexInfo, SeekKey, SeekOp, SeekResult};
+    use crate::vdbe::Register;
+    use crate::{Connection, Pager, Result, Value};
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum MvccCursorType {
+        Table,
+        Index(Arc<IndexInfo>),
+    }
+
+    pub enum NextRowidResult {
+        /// We need to go to the last rowid and initialize the allocator.
+        Uninitialized,
+        /// It was initialized, so we get a new rowid.
+        Next {
+            new_rowid: i64,
+            prev_rowid: Option<i64>,
+        },
+        /// We reached the end of available rowids (i64::MAX); find a random one.
+        FindRandom,
+    }
+
+    pub struct MvccLazyCursor<Clock: LogicalClock, A: ConcurrentAllocator = TursoAllocator> {
+        never: Never,
+        _marker: PhantomData<(Clock, A)>,
+    }
+
+    impl<Clock: LogicalClock + 'static, A: ConcurrentAllocator> MvccLazyCursor<Clock, A> {
+        pub fn new(
+            _db: Arc<MvStore<Clock, A>>,
+            _connection: &Arc<Connection>,
+            _tx_id: u64,
+            _root_page_or_table_id: i64,
+            _mv_cursor_type: MvccCursorType,
+            _btree_cursor: Box<dyn CursorTrait>,
+        ) -> Result<MvccLazyCursor<Clock, A>> {
+            unreachable!("an MvStore cannot exist in this build")
+        }
+
+        pub fn start_new_rowid(&mut self) -> Result<IOResult<NextRowidResult>> {
+            match self.never {}
+        }
+
+        pub fn initialize_max_rowid(&mut self, _max_rowid: Option<i64>) -> Result<()> {
+            match self.never {}
+        }
+
+        pub fn allocate_next_rowid(&self) -> Option<(i64, Option<i64>)> {
+            match self.never {}
+        }
+
+        pub fn end_new_rowid(&mut self) {
+            match self.never {}
+        }
+    }
+
+    impl<Clock: LogicalClock + 'static, A: ConcurrentAllocator> CursorTrait
+        for MvccLazyCursor<Clock, A>
+    {
+        fn last(&mut self) -> Result<IOResult<()>> {
+            match self.never {}
+        }
+
+        fn next(&mut self) -> Result<IOResult<()>> {
+            match self.never {}
+        }
+
+        fn prev(&mut self) -> Result<IOResult<()>> {
+            match self.never {}
+        }
+
+        fn rowid(&mut self) -> Result<IOResult<Option<i64>>> {
+            match self.never {}
+        }
+
+        fn record(&mut self) -> Result<IOResult<Option<&ImmutableRecord>>> {
+            match self.never {}
+        }
+
+        fn seek(&mut self, _key: SeekKey<'_>, _op: SeekOp) -> Result<IOResult<SeekResult>> {
+            match self.never {}
+        }
+
+        fn seek_unpacked(
+            &mut self,
+            _registers: &[Register],
+            _op: SeekOp,
+        ) -> Result<IOResult<SeekResult>> {
+            match self.never {}
+        }
+
+        fn insert(&mut self, _key: &BTreeKey) -> Result<IOResult<()>> {
+            match self.never {}
+        }
+
+        fn delete(&mut self) -> Result<IOResult<()>> {
+            match self.never {}
+        }
+
+        fn set_null_flag(&mut self, _flag: bool) {
+            match self.never {}
+        }
+
+        fn get_null_flag(&self) -> bool {
+            match self.never {}
+        }
+
+        fn exists(&mut self, _key: &Value) -> Result<IOResult<bool>> {
+            match self.never {}
+        }
+
+        fn clear_btree(&mut self) -> Result<IOResult<Option<usize>>> {
+            match self.never {}
+        }
+
+        fn btree_destroy(&mut self) -> Result<IOResult<Option<usize>>> {
+            match self.never {}
+        }
+
+        fn count(&mut self) -> Result<IOResult<usize>> {
+            match self.never {}
+        }
+
+        fn is_empty(&self) -> bool {
+            match self.never {}
+        }
+
+        fn root_page(&self) -> i64 {
+            match self.never {}
+        }
+
+        fn rewind(&mut self) -> Result<IOResult<()>> {
+            match self.never {}
+        }
+
+        fn has_record(&self) -> bool {
+            match self.never {}
+        }
+
+        fn set_has_record(&mut self, _has_record: bool) {
+            match self.never {}
+        }
+
+        fn get_index_info(&self) -> &Arc<IndexInfo> {
+            match self.never {}
+        }
+
+        fn seek_end(&mut self) -> Result<IOResult<()>> {
+            match self.never {}
+        }
+
+        fn seek_to_last(&mut self) -> Result<IOResult<()>> {
+            match self.never {}
+        }
+
+        fn is_mvcc(&self) -> bool {
+            match self.never {}
+        }
+
+        fn invalidate_record(&mut self) {
+            match self.never {}
+        }
+
+        fn has_rowid(&self) -> bool {
+            match self.never {}
+        }
+
+        fn get_pager(&self) -> Arc<Pager> {
+            match self.never {}
+        }
+
+        fn get_skip_advance(&self) -> bool {
+            match self.never {}
+        }
     }
 }

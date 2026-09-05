@@ -588,6 +588,11 @@ fn update_pragma(
         }
         PragmaName::IntegrityCheck => unreachable!("integrity_check cannot be set"),
         PragmaName::QuickCheck => unreachable!("quick_check cannot be set"),
+        #[cfg(not(feature = "cdc"))]
+        PragmaName::CaptureDataChangesConn | PragmaName::UnstableCaptureDataChangesConn => {
+            crate::bail_parse_error!("change data capture is compiled out of this build")
+        }
+        #[cfg(feature = "cdc")]
         PragmaName::CaptureDataChangesConn | PragmaName::UnstableCaptureDataChangesConn => {
             let value = parse_string(&value)?;
             let opts = CaptureDataChangesInfo::parse(&value, Some(CDC_VERSION_CURRENT))?;
