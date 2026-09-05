@@ -8376,7 +8376,7 @@
     "validators": {
       "nodeRefV1": "object(family:int64(0,255),codec:int64(0,65535),canonicalLength:int64(0,4294967295),rootHash:hex64)",
       "durableGroupRejection": "enum(staleEpoch|limitExceeded|dependencyRejected|dependencyExcluded|invalidGroup|bundleRejected)",
-      "feedMemberV1": "object(groupId:hex48,disposition:union(applied(kind:enum(ordinary|visibility))|rejected(code:durableGroupRejection)),capsuleRef:nodeRefV1)",
+      "feedMemberV1": "object(groupId:hex48,disposition:union(applied(groupKind:enum(ordinary|visibility))|rejected(code:durableGroupRejection)),capsuleRef:nodeRefV1)",
       "feedPrefixV1": "object(throughCommitTs:optional(commitTs),entryCount:u64Hex16,prefixDigest:hex64,contextRootHash:hex64,stateRoot:nodeRefV1,pageDirectoryRoot:nodeRefV1,orderDirectoryRoot:nodeRefV1)",
       "settledGroupOwnershipV1": "object(lineageKey:hex64,epoch:u64Hex16,groupId:hex48,groupFingerprint:hex64)",
       "outerSettlementV1": "union(applied(result:any,crdt:array(settledGroupOwnershipV1))|conflict(error:any,crdt:array(settledGroupOwnershipV1))|rejected(error:any,crdt:array(settledGroupOwnershipV1))|rebase(error:any,crdt:array(settledGroupOwnershipV1)))",
@@ -8556,7 +8556,7 @@
           ["groupFingerprint", "hex64"],
           [
             "outcome",
-            "union(applied(kind:enum(ordinary|visibility))|rejected(code:durableGroupRejection))"
+            "union(applied(groupKind:enum(ordinary|visibility))|rejected(code:durableGroupRejection))"
           ],
           ["capsuleRef", "nodeRefV1"]
         ],
@@ -9055,7 +9055,7 @@
       "tableCount": 15,
       "indexCount": 26,
       "storageSchemaHash": "a9d3e178d3df3d8eb96a3249fba7f23dee669a410cedfcf0a1882bfaf1dae730",
-      "schemaHash": "dc607a186a89fa2533c507dbc9dde10bdfbfa92e5785f3c7e76af6c26dd93213"
+      "schemaHash": "307784dbb8749586268e7f0fc1e269d5c709e5c2ea0d4ae036fb022401513d45"
     },
     "mutants": [
       {

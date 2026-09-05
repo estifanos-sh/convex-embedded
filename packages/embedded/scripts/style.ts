@@ -27,6 +27,7 @@ const generatedDirs = new Set([
 const generatedFiles = new Set(["package.json", "Cargo.toml", "tsconfig.json", "vite.config.ts"]);
 const toolRequiredFiles = new Set([
   "src/component/convex.config.ts",
+  "src/kernel/convex.config.ts",
   "tests/browser/vite-env.d.ts",
   "tests/fixture/convex/convex.config.ts",
 ]);

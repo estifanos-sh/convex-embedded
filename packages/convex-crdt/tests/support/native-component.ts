@@ -2830,7 +2830,7 @@ const NATIVE_SCHEMA_VALIDATORS: Record<string, string> = {
   durableGroupRejection:
     "enum(staleEpoch|limitExceeded|dependencyRejected|dependencyExcluded|invalidGroup|bundleRejected)",
   feedMemberV1:
-    "object(groupId:hex48,disposition:union(applied(kind:enum(ordinary|visibility))|rejected(code:durableGroupRejection)),capsuleRef:nodeRefV1)",
+    "object(groupId:hex48,disposition:union(applied(groupKind:enum(ordinary|visibility))|rejected(code:durableGroupRejection)),capsuleRef:nodeRefV1)",
   feedPrefixV1:
     "object(throughCommitTs:optional(commitTs),entryCount:u64Hex16,prefixDigest:hex64,contextRootHash:hex64,stateRoot:nodeRefV1,pageDirectoryRoot:nodeRefV1,orderDirectoryRoot:nodeRefV1)",
   settledGroupOwnershipV1:

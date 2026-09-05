@@ -3247,7 +3247,7 @@ fn expected_validators() -> BTreeMap<String, String> {
     [
         ("nodeRefV1", "object(family:int64(0,255),codec:int64(0,65535),canonicalLength:int64(0,4294967295),rootHash:hex64)"),
         ("durableGroupRejection", "enum(staleEpoch|limitExceeded|dependencyRejected|dependencyExcluded|invalidGroup|bundleRejected)"),
-        ("feedMemberV1", "object(groupId:hex48,disposition:union(applied(kind:enum(ordinary|visibility))|rejected(code:durableGroupRejection)),capsuleRef:nodeRefV1)"),
+        ("feedMemberV1", "object(groupId:hex48,disposition:union(applied(groupKind:enum(ordinary|visibility))|rejected(code:durableGroupRejection)),capsuleRef:nodeRefV1)"),
         ("feedPrefixV1", "object(throughCommitTs:optional(commitTs),entryCount:u64Hex16,prefixDigest:hex64,contextRootHash:hex64,stateRoot:nodeRefV1,pageDirectoryRoot:nodeRefV1,orderDirectoryRoot:nodeRefV1)"),
         ("settledGroupOwnershipV1", "object(lineageKey:hex64,epoch:u64Hex16,groupId:hex48,groupFingerprint:hex64)"),
         ("outerSettlementV1", "union(applied(result:any,crdt:array(settledGroupOwnershipV1))|conflict(error:any,crdt:array(settledGroupOwnershipV1))|rejected(error:any,crdt:array(settledGroupOwnershipV1))|rebase(error:any,crdt:array(settledGroupOwnershipV1)))"),
