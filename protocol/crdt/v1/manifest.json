@@ -408,7 +408,7 @@
     },
     {
       "path": "invalid/semantic/cross-reference-and-authoring.json",
-      "sha256": "69ee7a17d128bab045c8fd98438b3ab31badcb9ca7de2d7ea8bcc334dcaafab5"
+      "sha256": "2f75db1033d469b5767157ef1d04a0cfbc8cc4fb7f5a136f17791f3ba4839845"
     },
     {
       "path": "invalid/semantic/group-structure.json",

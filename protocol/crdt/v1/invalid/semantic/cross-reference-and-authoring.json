@@ -1233,6 +1233,472 @@
       "expected": {
         "code": "crossContainerReference"
       }
+    },
+    {
+      "name": "tree move names a placement instead of an insertion",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "outline",
+          "kind": "tree"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "treeInsert",
+              "id": "seed:1:0",
+              "containerId": "outline",
+              "nodeId": "seed:1:0",
+              "parentNodeId": null,
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "R"
+              }
+            },
+            {
+              "type": "treeMove",
+              "id": "seed:1:1",
+              "containerId": "outline",
+              "nodeId": "seed:1:0",
+              "parentNodeId": null,
+              "afterPositionId": null
+            },
+            {
+              "type": "treeRetract",
+              "id": "seed:1:2",
+              "containerId": "outline",
+              "nodeId": "seed:1:0"
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "treeMove",
+            "id": "alice:1:0",
+            "containerId": "outline",
+            "nodeId": "seed:1:1",
+            "parentNodeId": null,
+            "afterPositionId": null
+          }
+        ]
+      },
+      "expected": {
+        "code": "referenceKindMismatch"
+      }
+    },
+    {
+      "name": "tree retraction names a placement instead of an insertion",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "outline",
+          "kind": "tree"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "treeInsert",
+              "id": "seed:1:0",
+              "containerId": "outline",
+              "nodeId": "seed:1:0",
+              "parentNodeId": null,
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "R"
+              }
+            },
+            {
+              "type": "treeMove",
+              "id": "seed:1:1",
+              "containerId": "outline",
+              "nodeId": "seed:1:0",
+              "parentNodeId": null,
+              "afterPositionId": null
+            },
+            {
+              "type": "treeRetract",
+              "id": "seed:1:2",
+              "containerId": "outline",
+              "nodeId": "seed:1:0"
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "treeRetract",
+            "id": "alice:1:0",
+            "containerId": "outline",
+            "nodeId": "seed:1:1"
+          }
+        ]
+      },
+      "expected": {
+        "code": "referenceKindMismatch"
+      }
+    },
+    {
+      "name": "tree parent names a placement instead of an insertion",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "outline",
+          "kind": "tree"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "treeInsert",
+              "id": "seed:1:0",
+              "containerId": "outline",
+              "nodeId": "seed:1:0",
+              "parentNodeId": null,
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "R"
+              }
+            },
+            {
+              "type": "treeMove",
+              "id": "seed:1:1",
+              "containerId": "outline",
+              "nodeId": "seed:1:0",
+              "parentNodeId": null,
+              "afterPositionId": null
+            },
+            {
+              "type": "treeRetract",
+              "id": "seed:1:2",
+              "containerId": "outline",
+              "nodeId": "seed:1:0"
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "treeInsert",
+            "id": "alice:1:0",
+            "containerId": "outline",
+            "nodeId": "alice:1:0",
+            "parentNodeId": "seed:1:1",
+            "afterPositionId": null,
+            "value": {
+              "type": "string",
+              "value": "C"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "code": "referenceKindMismatch"
+      }
+    },
+    {
+      "name": "tree anchor names a retraction instead of a placement",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "outline",
+          "kind": "tree"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "treeInsert",
+              "id": "seed:1:0",
+              "containerId": "outline",
+              "nodeId": "seed:1:0",
+              "parentNodeId": null,
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "R"
+              }
+            },
+            {
+              "type": "treeMove",
+              "id": "seed:1:1",
+              "containerId": "outline",
+              "nodeId": "seed:1:0",
+              "parentNodeId": null,
+              "afterPositionId": null
+            },
+            {
+              "type": "treeRetract",
+              "id": "seed:1:2",
+              "containerId": "outline",
+              "nodeId": "seed:1:0"
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "treeInsert",
+            "id": "alice:1:0",
+            "containerId": "outline",
+            "nodeId": "alice:1:0",
+            "parentNodeId": null,
+            "afterPositionId": "seed:1:2",
+            "value": {
+              "type": "string",
+              "value": "C"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "code": "referenceKindMismatch"
+      }
+    },
+    {
+      "name": "sequence anchor names a retraction instead of a placement",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "blocks",
+          "kind": "sequence"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "sequenceInsert",
+              "id": "seed:1:0",
+              "containerId": "blocks",
+              "elementId": "seed:1:0",
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "A"
+              }
+            },
+            {
+              "type": "sequenceMove",
+              "id": "seed:1:1",
+              "containerId": "blocks",
+              "elementId": "seed:1:0",
+              "afterPositionId": null
+            },
+            {
+              "type": "sequenceRetract",
+              "id": "seed:1:2",
+              "containerId": "blocks",
+              "elementId": "seed:1:0"
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "alice:1:0",
+            "containerId": "blocks",
+            "elementId": "alice:1:0",
+            "afterPositionId": "seed:1:2",
+            "value": {
+              "type": "string",
+              "value": "B"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "code": "referenceKindMismatch"
+      }
+    },
+    {
+      "name": "sequence identity has no creator",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "blocks",
+          "kind": "sequence"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "sequenceInsert",
+              "id": "seed:1:0",
+              "containerId": "blocks",
+              "elementId": "seed:1:0",
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "A"
+              }
+            },
+            {
+              "type": "sequenceMove",
+              "id": "seed:1:1",
+              "containerId": "blocks",
+              "elementId": "seed:1:0",
+              "afterPositionId": null
+            },
+            {
+              "type": "sequenceRetract",
+              "id": "seed:1:2",
+              "containerId": "blocks",
+              "elementId": "seed:1:0"
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "sequenceRetract",
+            "id": "alice:1:0",
+            "containerId": "blocks",
+            "elementId": "ghost:9:9"
+          }
+        ]
+      },
+      "expected": {
+        "code": "unknownReference"
+      }
+    },
+    {
+      "name": "text mark scalar names a retraction instead of an insertion",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "body",
+          "kind": "text"
+        }
+      ],
+      "accepted": [
+        {
+          "id": "seed:1",
+          "actorId": "seed",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "textInsert",
+              "id": "seed:1:0",
+              "containerId": "body",
+              "afterScalarId": null,
+              "text": "AB"
+            },
+            {
+              "type": "textRetract",
+              "id": "seed:1:1",
+              "containerId": "body",
+              "scalarIds": ["seed:1:0/1"]
+            }
+          ]
+        }
+      ],
+      "attempt": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["seed:1"],
+        "operations": [
+          {
+            "type": "textMarkAssign",
+            "id": "alice:1:0",
+            "containerId": "body",
+            "scalarIds": ["seed:1:1/0"],
+            "key": "k",
+            "value": {
+              "type": "boolean",
+              "value": true
+            },
+            "affinity": {
+              "start": "fixed",
+              "end": "fixed"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "code": "referenceKindMismatch"
+      }
     }
   ]
 }
