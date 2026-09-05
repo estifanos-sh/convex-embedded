@@ -1699,6 +1699,39 @@
       "expected": {
         "code": "referenceKindMismatch"
       }
+    },
+    {
+      "name": "root container is published as an owned reference",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "zed:9:9",
+          "kind": "register"
+        }
+      ],
+      "accepted": [],
+      "attempt": {
+        "id": "bob:1",
+        "actorId": "bob",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "registerAssign",
+            "id": "bob:1:0",
+            "containerId": "zed:9:9",
+            "value": {
+              "type": "container",
+              "containerId": "zed:9:9",
+              "kind": "register"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "code": "unknownReference"
+      }
     }
   ]
 }

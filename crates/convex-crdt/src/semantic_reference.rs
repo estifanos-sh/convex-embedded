@@ -765,7 +765,15 @@ fn classify(message: &str) -> Option<SemanticErrorCode> {
         Some(SemanticErrorCode::TargetNotLive)
     } else if message.contains("targets another visibility group") {
         Some(SemanticErrorCode::ReferenceKindMismatch)
-    } else if message.contains("unknown groupId") || message.contains("unknown target") {
+    } else if message.contains("unknown groupId")
+        || message.contains("unknown target")
+        // A root container is not an owned dynamic container, so publishing it as a value names
+        // no valid owned reference. TypeScript settles this as unknownReference through its own
+        // ownership pass; the code travels with the value-position disagreement this family
+        // already carries, and the two must at least agree on one answer rather than one of them
+        // reaching an unclassified panic.
+        || message.contains("cannot be published as an owned reference")
+    {
         Some(SemanticErrorCode::UnknownReference)
     } else if message.contains("ownership cycle") {
         Some(SemanticErrorCode::OwnershipCycle)
