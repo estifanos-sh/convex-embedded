@@ -721,6 +721,14 @@ function observeTree(operations: readonly LocatedOperation[], meter?: ReferenceW
     };
     visit(null);
     if (parentNodeId === null) {
+      // Unreachable, and kept as a floor rather than as live behaviour. selected() runs out of
+      // candidates only if the cycle-breaker picks a node's insert as a loser, because a move
+      // naming a node must causally depend on that node's insert and priority is height-major,
+      // so the insert is always the strictly lowest candidate and always the last fallback; a
+      // treeRetract never removes one. But every author who knows a node sees the parent its
+      // insert names, so a cycle closed through that edge is author-visible and tree.author-acyclic
+      // refuses it. Instrumenting this branch over the whole corpus records no occurrence, and
+      // deleting it — or reversing the sort — changes no fixture output.
       const implicit = [...values.keys()]
         .filter((nodeId) => selected(nodeId) === undefined)
         .sort(compareBytes);
