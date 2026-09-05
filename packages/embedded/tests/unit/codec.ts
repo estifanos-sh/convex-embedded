@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { decodeGroupPrelude, GROUP_PRELUDE_BYTES } from "../../src/kernel/codec.js";
+import { decodeValue, valuesEqual } from "../../src/kernel/value.js";
 
 /**
  * Drives the production prelude decoder against the corpus that specifies it.
@@ -41,6 +42,42 @@ describe("CGRP/v1 group prelude", () => {
         decodeGroupPrelude(bytes(testCase.preludeHex), testCase.enclosingFrameBytes),
         testCase.name,
       ).toEqual(testCase.expected);
+    }
+  });
+});
+
+const values = JSON.parse(
+  readFileSync(
+    new URL("../../../../protocol/crdt/v1/production-codec/value.json", import.meta.url),
+    "utf8",
+  ),
+) as {
+  cases: { name: string; inputHex: string; expected: Record<string, unknown> }[];
+  equality: { name: string; leftHex: string; rightHex: string; equal: boolean }[];
+};
+
+describe("production value body codec", () => {
+  it("decodes or refuses every corpus case, with its exact key or code", () => {
+    expect(values.cases.length).toBeGreaterThan(0);
+    for (const testCase of values.cases) {
+      const actual = decodeValue(bytes(testCase.inputHex));
+      const compared =
+        actual.status === "valid" ? { status: actual.status, key: actual.key } : actual;
+      expect(compared, testCase.name).toEqual(testCase.expected);
+    }
+  });
+
+  it("separates and equates values exactly as the corpus does", () => {
+    for (const vector of values.equality) {
+      const left = decodeValue(bytes(vector.leftHex));
+      const right = decodeValue(bytes(vector.rightHex));
+      expect(left.status, vector.name).toBe("valid");
+      expect(right.status, vector.name).toBe("valid");
+      // Compared structurally: the key is a diagnostic and the corpus carries a pair that proves
+      // it can collapse two distinct structures onto one rendering.
+      const equal =
+        left.status === "valid" && right.status === "valid" && valuesEqual(left.value, right.value);
+      expect(equal, vector.name).toBe(vector.equal);
     }
   });
 });
