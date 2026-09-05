@@ -521,6 +521,11 @@
           "group": "g-right"
         },
         {
+          "type": "resumeFromContext",
+          "replica": "reader",
+          "group": "g-never-committed"
+        },
+        {
           "type": "pull",
           "replica": "reader",
           "limit": 8,
@@ -534,7 +539,7 @@
         }
       ],
       "expected": {
-        "traceHash": "bf597bf01bf6f5c7fb16038b9f7d139bf2d441a3a9f8d36bdb9a0f51e59351a1"
+        "traceHash": "6ba9816b9871d7164f2df438f99706f629ac477a97588af6a704b79de7d87527"
       }
     },
     {
