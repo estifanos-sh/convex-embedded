@@ -4506,77 +4506,74 @@ export class TestBindingReadSubject {
     return null;
   }
 
-  sequenceCapture(index: number): TestPosition {
+  sequenceCapture(index: bigint): TestPosition {
     this.#requireKind("sequence");
     const visible = this.#sequenceVisible();
-    if (!Number.isInteger(index) || index < 0 || index > visible.length)
-      throw new RangeError("sequence index");
-    return this.#position("sequence", index === 0 ? null : visible[index - 1]!.positionId);
+    this.#requireIndex(index, visible.length, "sequence index");
+    return this.#position("sequence", index === 0n ? null : visible[Number(index) - 1]!.positionId);
   }
 
-  sequenceLocate(position: TestPosition): number {
+  sequenceLocate(position: TestPosition): bigint {
     this.#requirePosition(position, "sequence");
-    if (position.id === null) return 0;
+    if (position.id === null) return 0n;
     const { historical, winners, retracted } = this.#sequenceFacts();
     const emitted = new Set(this.#sequenceVisible().map(({ id }) => id));
-    let visible = 0;
+    let visible = 0n;
     for (const placement of historical) {
       if (
         winners.get(placement.operation.elementId)?.operation.id === placement.operation.id &&
         !retracted.has(placement.operation.elementId) &&
         emitted.has(placement.operation.elementId)
       )
-        visible += 1;
+        visible += 1n;
       if (placement.operation.id === position.id) return visible;
     }
     throw new TypeError("unknown sequence position");
   }
 
-  textCapture(index: number): TestPosition {
+  textCapture(index: bigint): TestPosition {
     this.#requireKind("text");
     const visible = this.#textScalars().filter((scalar) => scalar.visible);
-    if (!Number.isInteger(index) || index < 0 || index > visible.length)
-      throw new RangeError("text index");
-    return this.#position("text", index === 0 ? null : visible[index - 1]!.id);
+    this.#requireIndex(index, visible.length, "text index");
+    return this.#position("text", index === 0n ? null : visible[Number(index) - 1]!.id);
   }
 
-  textLocate(position: TestPosition): number {
+  textLocate(position: TestPosition): bigint {
     this.#requirePosition(position, "text");
-    if (position.id === null) return 0;
-    let visible = 0;
+    if (position.id === null) return 0n;
+    let visible = 0n;
     for (const scalar of this.#textScalars()) {
-      if (scalar.visible) visible += 1;
+      if (scalar.visible) visible += 1n;
       if (scalar.id === position.id) return visible;
     }
     throw new TypeError("unknown text position");
   }
 
-  treeCapture(parentNodeId: string | null, index: number): TestPosition {
+  treeCapture(parentNodeId: string | null, index: bigint): TestPosition {
     this.#requireKind("tree");
     this.#requireTreeParent(parentNodeId);
     const children = this.#treeEntries(parentNodeId);
-    if (!Number.isInteger(index) || index < 0 || index > children.length)
-      throw new RangeError("tree index");
-    const positionId = index === 0 ? null : children[index - 1]!.positionId;
+    this.#requireIndex(index, children.length, "tree index");
+    const positionId = index === 0n ? null : children[Number(index) - 1]!.positionId;
     return this.#position("tree", positionId, parentNodeId);
   }
 
-  treeLocate(position: TestPosition): { parentNodeId: string | null; index: number } {
+  treeLocate(position: TestPosition): { parentNodeId: string | null; index: bigint } {
     this.#requirePosition(position, "tree");
     const parent = position.parentNodeId ?? null;
     this.#requireTreeParent(parent);
-    if (position.id === null) return { parentNodeId: parent, index: 0 };
+    if (position.id === null) return { parentNodeId: parent, index: 0n };
     const selected = this.#treeSelected();
     const hidden = this.#treeHidden(selected);
     const visibleNodes = new Set(this.#treeEntries(parent).map(({ id }) => id));
-    let visible = 0;
+    let visible = 0n;
     for (const placement of orderedPlacements(this.#treePlacements(), parent)) {
       if (
         selected.get(placement.operation.nodeId)?.operation.id === placement.operation.id &&
         !hidden.has(placement.operation.nodeId) &&
         visibleNodes.has(placement.operation.nodeId)
       )
-        visible += 1;
+        visible += 1n;
       if (placement.operation.id === position.id) return { parentNodeId: parent, index: visible };
     }
     throw new TypeError("unknown tree position");
@@ -4891,6 +4888,14 @@ export class TestBindingReadSubject {
     const state = object(this.#materialized[this.containerId], `materialized.${this.containerId}`);
     if (state.kind !== kind) throw new TypeError(`container is not ${kind}`);
     return state;
+  }
+
+  #requireIndex(index: bigint, length: number, message: string): void {
+    // The law admits the whole u64 order-measure range, so an index is rejected for being out of
+    // range rather than for exceeding what a JS number can hold; narrowing here would make the
+    // widest legal index unrepresentable, which is the narrowing the law names.
+    if (typeof index !== "bigint" || index < 0n || index > BigInt(length))
+      throw new RangeError(message);
   }
 
   #requireTreeParent(parentNodeId: string | null): void {

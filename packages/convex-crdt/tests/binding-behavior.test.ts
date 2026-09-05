@@ -160,12 +160,12 @@ describe("candidate test-only binding reads", () => {
     });
     expect(
       expected.captures.map((id: string | null, index: number) => {
-        expect(binding.sequenceCapture(index).id).toBe(id);
+        expect(binding.sequenceCapture(BigInt(index)).id).toBe(id);
         return id;
       }),
     ).toEqual(expected.captures);
     for (const [id, index] of expected.locates as [string, number][]) {
-      expect(binding.sequenceLocate(binding.position("sequence", id))).toBe(index);
+      expect(binding.sequenceLocate(binding.position("sequence", id))).toBe(BigInt(index));
     }
     expect(binding.sequenceGet("alice:2:0")).toEqual(expected.entries[0]);
     expect(binding.sequenceGet("alice:1:0")).toBeNull();
@@ -175,7 +175,7 @@ describe("candidate test-only binding reads", () => {
       fixture.expected.hiddenSequence.entries,
     );
     for (const [id, index] of fixture.expected.hiddenSequence.locates as [string, number][]) {
-      expect(hidden.sequenceLocate(hidden.position("sequence", id))).toBe(index);
+      expect(hidden.sequenceLocate(hidden.position("sequence", id))).toBe(BigInt(index));
     }
   });
 
@@ -192,10 +192,10 @@ describe("candidate test-only binding reads", () => {
     for (const scalar of expected.gets) expect(binding.textGet(scalar.id)).toEqual(scalar);
     expect(binding.textGet(expected.absent)).toBeNull();
     expected.captures.forEach((id: string | null, index: number) => {
-      expect(binding.textCapture(index).id).toBe(id);
+      expect(binding.textCapture(BigInt(index)).id).toBe(id);
     });
     for (const [id, index] of expected.locates as [string, number][]) {
-      expect(binding.textLocate(binding.position("text", id))).toBe(index);
+      expect(binding.textLocate(binding.position("text", id))).toBe(BigInt(index));
     }
     const marks = subject("marks");
     expect(
@@ -219,12 +219,12 @@ describe("candidate test-only binding reads", () => {
     expect(tree.treeGet(expected.children[0]!.id)).toEqual(expected.children[0]);
     expect(tree.treeGet("absent:1:0")).toBeNull();
     expected.captures.forEach((id: string | null, index: number) => {
-      expect(tree.treeCapture(expected.parent, index).id).toBe(id);
+      expect(tree.treeCapture(expected.parent, BigInt(index)).id).toBe(id);
     });
     for (const [id, index] of expected.locates as [string, number][]) {
       expect(tree.treeLocate(tree.position("tree", id, expected.parent))).toEqual({
         parentNodeId: expected.parent,
-        index,
+        index: BigInt(index),
       });
     }
 
@@ -239,7 +239,7 @@ describe("candidate test-only binding reads", () => {
       ),
     ).toEqual({
       parentNodeId: hiddenExpected.parent,
-      index: hiddenExpected.locatedIndex,
+      index: BigInt(hiddenExpected.locatedIndex),
     });
   });
 
@@ -307,10 +307,42 @@ describe("candidate test-only binding reads", () => {
     ] as TestPosition[])
       expect(() => binding.sequenceLocate(candidate)).toThrow("field");
     const tree = subject("tree");
-    expect(() => tree.treeCapture("unknown:1:0", 0)).toThrow("unknown tree parent");
+    expect(() => tree.treeCapture("unknown:1:0", 0n)).toThrow("unknown tree parent");
     expect(() => tree.treeLocate(tree.position("tree", null, "unknown:1:0"))).toThrow(
       "unknown tree parent",
     );
+  });
+
+  it("carries capture indexes and locate results across the whole u64 order-measure range", () => {
+    const sequence = subject("sequence");
+    const text = subject("text");
+    const tree = subject("tree");
+    const treeParent = fixture.expected.tree.parent;
+
+    // A locate result is a bigint, not a number that happens to be small.
+    expect(typeof sequence.sequenceLocate(sequence.position("sequence", null))).toBe("bigint");
+    expect(typeof text.textLocate(text.position("text", null))).toBe("bigint");
+    expect(typeof tree.treeLocate(tree.position("tree", null, treeParent)).index).toBe("bigint");
+
+    // The law admits the u64 range, so an index past MAX_SAFE_INTEGER is a legal argument that
+    // must be refused for being out of range. A number-typed surface could not express it at all,
+    // and a Number()-narrowing guard would refuse it for the wrong reason or accept it wrongly.
+    const beyondSafe = BigInt(Number.MAX_SAFE_INTEGER) + 1n;
+    const u64Max = 2n ** 64n - 1n;
+    for (const index of [beyondSafe, u64Max]) {
+      expect(() => sequence.sequenceCapture(index)).toThrow(RangeError);
+      expect(() => text.textCapture(index)).toThrow(RangeError);
+      expect(() => tree.treeCapture(treeParent, index)).toThrow(RangeError);
+    }
+
+    // Two indexes that collide once narrowed through a double must stay distinguishable.
+    const collidingPair = [beyondSafe, beyondSafe + 1n] as const;
+    expect(Number(collidingPair[0])).toBe(Number(collidingPair[1]));
+    expect(collidingPair[0]).not.toBe(collidingPair[1]);
+
+    // Negative and non-integer inputs remain refused, and a bare number is not a bigint.
+    expect(() => sequence.sequenceCapture(-1n)).toThrow(RangeError);
+    expect(() => sequence.sequenceCapture(0 as unknown as bigint)).toThrow(RangeError);
   });
 
   it("returns active, dormant, and unknown dynamic-container results with provenance checks", () => {
@@ -347,7 +379,7 @@ describe("candidate test-only binding reads", () => {
     expect(reopened.textPage({ numItems: 8, cursor: null })).toEqual(before);
     binding.close();
     expect(() => binding.textPage({ numItems: 1, cursor: null })).toThrow("closed");
-    expect(() => binding.textCapture(0)).toThrow("closed");
+    expect(() => binding.textCapture(0n)).toThrow("closed");
     expect(() => binding.reopen()).toThrow("closed");
   });
 });
