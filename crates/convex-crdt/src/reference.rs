@@ -1330,6 +1330,6 @@ pub(crate) fn evaluate_with_text_mark_mutant(
     Value::Object(output)
 }
 
-pub(crate) fn evaluate(scenario: &Scenario, delivery: &[String]) -> Value {
+pub fn evaluate(scenario: &Scenario, delivery: &[String]) -> Value {
     evaluate_with_text_mark_mutant(scenario, delivery, None)
 }
