@@ -44,7 +44,7 @@ describe("normalized state pages", () => {
     const config = corpus.pageCodec;
     const actual = await buildFamilyState(
       {
-        lineageKey: await lineageKey(config.lineage),
+        scope: await lineageKey(config.lineage),
         family: config.family,
         targetBytes: config.targetBytes,
         maximumBytes: config.maximumBytes,

@@ -27,7 +27,15 @@ export type FamilyFact = {
 };
 
 export type PageConfig = {
-  readonly lineageKey: Uint8Array;
+  /**
+   * The scope a page's bytes carry.
+   *
+   * Merge-state families use `StateScope` — the lineage alone — because an immutable merge fact is
+   * reusable across epochs and a restore reuses those nodes byte for byte. Settlement uses
+   * `CausalScope`, lineage and epoch together, because a settlement belongs to the generation it
+   * settled in and must never be readable as another's.
+   */
+  readonly scope: Uint8Array;
   readonly family: NodeFamily;
   readonly targetBytes: number;
   readonly maximumBytes: number;
@@ -106,9 +114,9 @@ const routeBit = (route: Uint8Array, depth: number): number =>
 /**
  * Unused low bits are zeroed, so one prefix has one spelling.
  *
- * Unwitnessed by the corpus: its four records fit one page, so no split ever produces a prefix that
- * is not byte-aligned and the mask never has anything to do. Kept because two spellings of one
- * prefix would be two roots for one state.
+ * The page corpus cannot witness this — its four records fit one page, so no split ever produces a
+ * prefix that is not byte-aligned. The settlement corpus does: ninety-seven facts split at one bit,
+ * and dropping the mask fails it.
  */
 const prefixBytes = (route: Uint8Array, bits: number): Uint8Array => {
   const result = route.slice(0, Math.ceil(bits / 8));
@@ -165,7 +173,7 @@ const leafBytes = (
   });
   return concat(
     encoder.encode("convex-crdt/family-page/v1\0"),
-    config.lineageKey,
+    config.scope,
     u8(familyTagOf(config.family)),
     u8(kind === "history" ? 0 : 1),
     u16(bits),
@@ -224,7 +232,17 @@ const winners = (records: readonly Routed[]): Routed[] => {
   );
 };
 
-export { canonical, partition, winners, leafBytes, prefixBytes, routeBit, compareBytes, raw, u8, u16, u32, vu32, encoder, sha256, familyTagOf };
+const u64be = (value: bigint): Uint8Array => {
+  const out = new Uint8Array(8);
+  let rest = value;
+  for (let index = 7; index >= 0; index -= 1) {
+    out[index] = Number(rest & 0xffn);
+    rest >>= 8n;
+  }
+  return out;
+};
+
+export { canonical, partition, winners, leafBytes, prefixBytes, routeBit, compareBytes, raw, u8, u16, u32, u64be, vu32, encoder, sha256, familyTagOf };
 export type { Routed };
 export { encodeNodeRef };
 
@@ -259,7 +277,7 @@ const commonPrefixBits = (leaves: readonly Leaf[]): number => {
 const treeLeafBytes = (config: PageConfig, leaf: Leaf): Uint8Array =>
   concat(
     encoder.encode("convex-crdt/page-tree-node/v1\0"),
-    config.lineageKey,
+    config.scope,
     u8(familyTagOf(config.family)),
     u8(leaf.kind === "history" ? 0 : 1),
     u8(0),
@@ -280,7 +298,7 @@ const treeBranchBytes = (
 ): Uint8Array =>
   concat(
     encoder.encode("convex-crdt/page-tree-node/v1\0"),
-    config.lineageKey,
+    config.scope,
     u8(familyTagOf(config.family)),
     u8(kind === "history" ? 0 : 1),
     u8(1),
@@ -350,7 +368,7 @@ export const buildPageTree = async (
 export const stateRootBytes = (config: PageConfig, historyTreeRoot: NodeRef): Uint8Array =>
   concat(
     encoder.encode("convex-crdt/state-root/v1\0"),
-    config.lineageKey,
+    config.scope,
     vu32(1),
     u8(familyTagOf(config.family)),
     encodeNodeRef(historyTreeRoot),
@@ -370,7 +388,7 @@ export const directoryBytes = (
 ): Uint8Array =>
   concat(
     encoder.encode("convex-crdt/page-directory/v1\0"),
-    config.lineageKey,
+    config.scope,
     encodeNodeRef(state),
     vu32(2),
     u8(familyTagOf(config.family)),
