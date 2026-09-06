@@ -314,7 +314,7 @@
     },
     {
       "path": "hosted/native-component.json",
-      "sha256": "b784e8923ead02b37a6ea702ba6553583e1087735c23133d517c7c8085ea8164"
+      "sha256": "cd7ebbef819ea651122eac0754dd806482d2243e1070066b31fc9ebcc6468562"
     },
     {
       "path": "hosted/transaction.json",
