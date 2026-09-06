@@ -232,14 +232,25 @@ const readPayload = (reader: ByteReader, type: OperationType): void => {
   }
 };
 
-/** Decodes one operation. A suffix is never ignored: an operation owns its whole frame. */
+/**
+ * Reads one operation from a shared reader, leaving it positioned after that operation.
+ *
+ * Operations inside a group are concatenated rather than length-prefixed, so their widths are
+ * known only by decoding them: a group body is read by calling this once per declared operation.
+ */
+export function readOperation(reader: ByteReader): OperationType {
+  const tag = reader.byte();
+  const type = OPERATION_TYPES[tag];
+  if (type === undefined) refuse("unknownTag");
+  readPayload(reader, type);
+  return type;
+}
+
+/** Decodes one operation alone. A suffix is never ignored: it owns its whole frame. */
 export function decodeOperation(bytes: Uint8Array): OperationResult {
   try {
     const reader = new ByteReader(bytes);
-    const tag = reader.byte();
-    const type = OPERATION_TYPES[tag];
-    if (type === undefined) refuse("unknownTag");
-    readPayload(reader, type);
+    const type = readOperation(reader);
     if (!reader.exhausted) refuse("trailingBytes");
     return { status: "valid", type };
   } catch (error) {
