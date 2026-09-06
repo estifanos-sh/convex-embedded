@@ -141,6 +141,63 @@ describe("authoring one atomic group", () => {
   });
 });
 
+describe("the write surface the binding registers", () => {
+  const surface = readJson("binding/behavior.json").surface as Record<string, string[]>;
+
+  /** How a registered container verb is spelled as a method on the author. */
+  const method: Record<string, string> = {
+    "register.assign": "assignRegister",
+    "count.add": "addCount",
+    "set.add": "addToSet",
+    "set.retract": "retractFromSet",
+    "map.assign": "assignMap",
+    "map.retract": "retractMap",
+    "sequence.insert": "insertSequence",
+    "sequence.move": "moveSequence",
+    "sequence.retract": "retractSequence",
+    "text.insert": "insertText",
+    "text.retract": "retractText",
+    "textMark.assign": "assignMark",
+    "textMark.retract": "retractMark",
+    "tree.insert": "insertTree",
+    "tree.move": "moveTree",
+    "tree.retract": "retractTree",
+  };
+
+  it("offers every registered authoring verb and no more", () => {
+    const authored = Object.getOwnPropertyNames(GroupAuthor.prototype);
+    const registered: string[] = [];
+    for (const [container, verbs] of Object.entries(surface)) {
+      if (container === "forbiddenNamespaces" || container === "position") continue;
+      for (const verb of verbs) {
+        // The read verbs live on the field view; only the authoring ones belong here.
+        if (["get", "has", "list"].includes(verb)) continue;
+        registered.push(`${container}.${verb}`);
+      }
+    }
+    expect(registered.length).toBeGreaterThan(12);
+    for (const verb of registered) {
+      expect(method[verb], `${verb} has no author method`).toBeDefined();
+      expect(authored, verb).toContain(method[verb]!);
+    }
+  });
+
+  it("exposes no transaction verbs", () => {
+    // A group is the atomic boundary, so there is nothing smaller to commit or abort and no undo
+    // stack the engine owns — an application history stack is device-local policy.
+    const authored = Object.getOwnPropertyNames(GroupAuthor.prototype);
+    for (const forbidden of ["commit", "abort", "transact", "undo", "redo"]) {
+      expect(authored, forbidden).not.toContain(forbidden);
+    }
+  });
+
+  it("keeps the visibility control off the ordinary author", () => {
+    // It is a separate sole-operation group, so it cannot be appended to an edit.
+    const authored = Object.getOwnPropertyNames(GroupAuthor.prototype);
+    expect(authored).not.toContain("assignVisibility");
+  });
+});
+
 describe("authoring a visibility control", () => {
   const header = {
     groupId: new Uint8Array(24).fill(0x55),
