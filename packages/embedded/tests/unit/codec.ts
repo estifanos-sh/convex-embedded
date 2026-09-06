@@ -41,11 +41,11 @@ describe("frozen tree sharing", () => {
 
 describe("normalized copies", () => {
   /**
-   * `normalizeCopy` exists so a caller cannot reach state anyone else holds, and
-   * it hands a subtree back by reference only when that subtree is frozen. The
-   * root has always taken that shortcut; the inner walk takes it too, which is
-   * what keeps a result assembled from cached rows from being rebuilt on every
-   * read that validates a return value. Widening the condition past *frozen*
+   * `normalizeCopy` exists so a caller cannot reach state anyone else holds. It
+   * declines to copy only a value that is already frozen, and only at the root:
+   * an attempt to extend that shortcut into the inner walk was reverted, because
+   * `validateReturn` normalizes a result before anything has frozen it, so the
+   * condition is never true there. Widening it past *frozen* to buy the shortcut
    * would alias something a caller can still mutate.
    */
   test("a value that is not frozen is copied rather than aliased", () => {
@@ -56,15 +56,6 @@ describe("normalized copies", () => {
     expect(copied.nested).not.toBe(source.nested);
     source.nested.body = "changed";
     expect(copied.nested.body).toBe("a");
-  });
-
-  test("a frozen subtree is handed back by reference", () => {
-    const row = normalizeCopy({ body: "a", sequence: 1 }) as Record<string, unknown>;
-    freezeNormalizedTreeWithEstimate(row);
-    const wrapped = normalizeCopy([row]) as Record<string, unknown>[];
-
-    expect(wrapped[0]).toBe(row);
-    expect(Object.isFrozen(wrapped[0])).toBe(true);
   });
 
   test("a subtree holding binary is copied, because binary is never shareable", () => {
