@@ -7,7 +7,8 @@ use crate::protocol::{Container, Group, Operation, Scenario, TransitionAttempt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{codec_reference, reference, semantic_reference};
+use crate::{codec_reference, semantic_reference};
+use convex_crdt as reference;
 
 const FORMAT: &str = "convex-crdt-maintenance-transition/v1";
 

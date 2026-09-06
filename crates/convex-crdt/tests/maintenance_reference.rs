@@ -10,8 +10,6 @@ mod limits_reference;
 mod maintenance_reference;
 #[path = "support/protocol.rs"]
 mod protocol;
-#[path = "../src/reference.rs"]
-mod reference;
 // This harness reuses only the independent semantic validator; its stateful subject is exercised
 // by semantic_invalid.rs.
 #[expect(dead_code)]

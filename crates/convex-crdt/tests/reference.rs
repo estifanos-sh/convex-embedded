@@ -4,8 +4,6 @@ use crate::protocol::{Manifest, Scenario};
 
 #[path = "support/protocol.rs"]
 mod protocol;
-#[path = "../src/reference.rs"]
-mod reference;
 
 fn corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol/crdt/v1")
@@ -23,7 +21,7 @@ fn rust_reference_evaluates_every_logical_case_and_prefix() {
             .unwrap_or_else(|error| panic!("invalid case {}: {error}", file.path));
         for delivery in &scenario.deliveries {
             assert_eq!(
-                reference::evaluate(&scenario, delivery),
+                convex_crdt::evaluate(&scenario, delivery),
                 scenario.expected,
                 "case {} disagrees for delivery {delivery:?}",
                 file.path
@@ -31,7 +29,7 @@ fn rust_reference_evaluates_every_logical_case_and_prefix() {
         }
         for prefix in &scenario.prefixes {
             assert_eq!(
-                reference::evaluate(&scenario, &prefix.delivery),
+                convex_crdt::evaluate(&scenario, &prefix.delivery),
                 prefix.expected,
                 "case {} disagrees for prefix {:?}",
                 file.path,
@@ -68,7 +66,7 @@ fn rust_reference_converges_for_every_complete_delivery_order() {
         permutations(&mut ids, 0, &mut deliveries);
         for delivery in deliveries {
             assert_eq!(
-                reference::evaluate(&scenario, &delivery),
+                convex_crdt::evaluate(&scenario, &delivery),
                 scenario.expected,
                 "case {} did not converge for {delivery:?}",
                 file.path
@@ -87,10 +85,10 @@ fn mark_affinity_fixture_kills_collapsed_boundary_mutant() {
         .map(|group| group.id.clone())
         .collect();
     assert_ne!(
-        reference::evaluate_with_text_mark_mutant(
+        convex_crdt::evaluate_with_text_mark_mutant(
             &scenario,
             &delivery,
-            Some(reference::TextMarkMutant::CollapseFixedToExpand),
+            Some(convex_crdt::TextMarkMutant::CollapseFixedToExpand),
         ),
         scenario.expected
     );
@@ -106,10 +104,10 @@ fn known_hidden_fixture_kills_enclosed_known_scalar_mutant() {
         .map(|group| group.id.clone())
         .collect();
     assert_ne!(
-        reference::evaluate_with_text_mark_mutant(
+        convex_crdt::evaluate_with_text_mark_mutant(
             &scenario,
             &delivery,
-            Some(reference::TextMarkMutant::CoverKnownEnclosed),
+            Some(convex_crdt::TextMarkMutant::CoverKnownEnclosed),
         ),
         scenario.expected
     );

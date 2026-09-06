@@ -21,8 +21,6 @@ mod codec_reference;
 mod limits_reference;
 #[path = "support/protocol.rs"]
 mod protocol;
-#[path = "../src/reference.rs"]
-mod reference;
 #[allow(dead_code)]
 #[path = "../src/semantic_reference.rs"]
 mod semantic_reference;

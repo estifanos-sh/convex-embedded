@@ -1978,7 +1978,7 @@ impl SourceBodyOracle {
             .iter()
             .map(|group| group.id.clone())
             .collect::<Vec<_>>();
-        crate::reference::evaluate(
+        convex_crdt::evaluate(
             &semantic_scenario(&self.template, groups, &self.epoch),
             &delivery,
         )

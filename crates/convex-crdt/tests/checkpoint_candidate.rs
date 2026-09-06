@@ -11,8 +11,6 @@ mod checkpoint_candidate;
 mod normalized_checkpoint;
 #[path = "support/protocol.rs"]
 mod protocol;
-#[path = "../src/reference.rs"]
-mod reference;
 
 use checkpoint_candidate::{
     canonical_empty_hashes, compute_context_root, derive_causal_height, measure_sparse_advance,

@@ -6,8 +6,6 @@ use crate::protocol::{CanonicalValue, Operation, Scenario};
 mod normalized_checkpoint;
 #[path = "support/protocol.rs"]
 mod protocol;
-#[path = "../src/reference.rs"]
-mod reference;
 
 use normalized_checkpoint::{
     corrected_late_group, creator_hide_scenario, empty_research_roots, find_group,

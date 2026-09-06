@@ -5,7 +5,8 @@ use crate::protocol::{
 };
 use serde_json::Value;
 
-use crate::{codec_reference, reference};
+use crate::codec_reference;
+use convex_crdt as reference;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SemanticErrorCode {

@@ -773,7 +773,7 @@ fn observe_sequence(operations: &[Located<'_>], heights: &HashMap<&str, usize>) 
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum TextMarkMutant {
+pub enum TextMarkMutant {
     CollapseFixedToExpand,
     CoverKnownEnclosed,
 }
@@ -1243,7 +1243,8 @@ fn derive_retraction_coverage(
     coverage
 }
 
-pub(crate) fn evaluate_with_text_mark_mutant(
+#[must_use]
+pub fn evaluate_with_text_mark_mutant(
     scenario: &Scenario,
     delivery: &[String],
     text_mark_mutant: Option<TextMarkMutant>,
@@ -1330,6 +1331,7 @@ pub(crate) fn evaluate_with_text_mark_mutant(
     Value::Object(output)
 }
 
+#[must_use]
 pub fn evaluate(scenario: &Scenario, delivery: &[String]) -> Value {
     evaluate_with_text_mark_mutant(scenario, delivery, None)
 }

@@ -14,8 +14,6 @@ mod codec_reference;
 mod limits_reference;
 #[path = "support/protocol.rs"]
 mod protocol;
-#[path = "../src/reference.rs"]
-mod reference;
 
 use std::{fs, path::PathBuf};
 
@@ -48,7 +46,7 @@ fn rust_independently_evaluates_every_normative_case() {
         // Every delivery order must reach the same expected state: that is the convergence claim
         // the corpus is making, and evaluating one order would not test it.
         for delivery in &scenario.deliveries {
-            let actual = reference::evaluate(&scenario, delivery);
+            let actual = convex_crdt::evaluate(&scenario, delivery);
             assert_eq!(
                 actual, scenario.expected,
                 "case {path} diverged under delivery {delivery:?}"
@@ -58,7 +56,7 @@ fn rust_independently_evaluates_every_normative_case() {
         // A prefix names a partial delivery and the state it must expose, which is where the
         // corpus records what a group whose cause has not arrived may contribute.
         for prefix in &scenario.prefixes {
-            let actual = reference::evaluate(&scenario, &prefix.delivery);
+            let actual = convex_crdt::evaluate(&scenario, &prefix.delivery);
             assert_eq!(
                 actual, prefix.expected,
                 "case {path} diverged under prefix {:?}",

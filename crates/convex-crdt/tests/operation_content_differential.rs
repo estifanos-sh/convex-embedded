@@ -13,8 +13,6 @@ use protocol::{CanonicalValue, Container, ContainerKind, Group, Operation, Scena
 
 #[path = "support/protocol.rs"]
 mod protocol;
-#[path = "../src/reference.rs"]
-mod reference;
 
 const OPERATION_CONTENT_SEED: u64 = 0x51e0_2026;
 const MOVE_ACTORS: [&str; 6] = ["a", "b", "m", "z", "é", "Ω"];
@@ -368,7 +366,7 @@ proptest! {
         };
         let scenario = scenario_for(&program);
         prop_assert_eq!(
-            reference::evaluate(&scenario, &scenario.deliveries[0]),
+            convex_crdt::evaluate(&scenario, &scenario.deliveries[0]),
             simple_model(&program)
         );
     }

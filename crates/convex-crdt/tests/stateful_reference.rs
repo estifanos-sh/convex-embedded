@@ -12,8 +12,6 @@ mod codec_reference;
 mod limits_reference;
 #[path = "support/protocol.rs"]
 mod protocol;
-#[path = "../src/reference.rs"]
-mod reference;
 #[path = "../src/stateful_reference.rs"]
 mod stateful_reference;
 
