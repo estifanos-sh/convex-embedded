@@ -133,7 +133,8 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
       if (
         type === "setRetract" &&
         operation.type === "setAdd" &&
-        field<string>(operation, "containerId") === field<string>(source.operation, "containerId") &&
+        field<string>(operation, "containerId") ===
+          field<string>(source.operation, "containerId") &&
         scalarKey(field<CrdtScalar>(operation, "value")) ===
           scalarKey(field<CrdtScalar>(source.operation, "value"))
       ) {
@@ -142,7 +143,8 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
       if (
         type === "mapRetract" &&
         operation.type === "mapAssign" &&
-        field<string>(operation, "containerId") === field<string>(source.operation, "containerId") &&
+        field<string>(operation, "containerId") ===
+          field<string>(source.operation, "containerId") &&
         field<string>(operation, "key") === field<string>(source.operation, "key")
       ) {
         covered.push(operation.id);

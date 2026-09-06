@@ -54,9 +54,7 @@ export const settlementFactBytes = (fact: SettlementFact): Uint8Array => {
     throw new Error("settlement applied-kind disagrees with its disposition");
   }
   const appliedKind =
-    fact.appliedKind === null
-      ? new Uint8Array()
-      : u8(fact.appliedKind === "ordinary" ? 0 : 1);
+    fact.appliedKind === null ? new Uint8Array() : u8(fact.appliedKind === "ordinary" ? 0 : 1);
   return concat(
     raw(fact.outerOwnerHex),
     u64be(BigInt(fact.causalHeight)),
@@ -82,9 +80,7 @@ export const settlementRootBytes = (
   );
 
 const settlementRoute = async (groupIdHex: string): Promise<Uint8Array> =>
-  sha256(
-    concat(encoder.encode("convex-crdt/page-route/v1\0"), u8(3), raw(groupIdHex)),
-  );
+  sha256(concat(encoder.encode("convex-crdt/page-route/v1\0"), u8(3), raw(groupIdHex)));
 
 /** Builds a scope's settlement pages, their routing tree, and the root over both. */
 export const buildSettlement = async (
@@ -199,7 +195,15 @@ const partitionSettlement = async (
     ];
   }
   return [
-    ...(await partitionSettlement(config, records.filter((r) => routeBitOf(r.route, depth) === 0), depth + 1)),
-    ...(await partitionSettlement(config, records.filter((r) => routeBitOf(r.route, depth) === 1), depth + 1)),
+    ...(await partitionSettlement(
+      config,
+      records.filter((r) => routeBitOf(r.route, depth) === 0),
+      depth + 1,
+    )),
+    ...(await partitionSettlement(
+      config,
+      records.filter((r) => routeBitOf(r.route, depth) === 1),
+      depth + 1,
+    )),
   ];
 };

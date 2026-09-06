@@ -140,10 +140,7 @@ export const identityKey = async (tokenIdentifier: string): Promise<string> => {
  * id. Transport facts — client id, request id, the mutation row — are deliberately absent, because
  * a retry of the same authored work is the same owner however it was carried.
  */
-export const outerOwner = async (
-  identityKeyRaw: Uint8Array,
-  replayId: string,
-): Promise<string> => {
+export const outerOwner = async (identityKeyRaw: Uint8Array, replayId: string): Promise<string> => {
   if (identityKeyRaw.length !== 32) fail("invalidLength");
   const utf8 = encoder.encode(replayId);
   const raw = await digest(

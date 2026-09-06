@@ -59,10 +59,6 @@ export type CapsuleResult =
 
 const encoder = new TextEncoder();
 
-
-
-
-
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /**
@@ -130,7 +126,7 @@ class RecordReader {
   fixed(width: 24 | 25 | 27): Uint8Array {
     const value = this.take(width);
     if (value.subarray(0, 16).every((byte) => byte === 0)) refuse("zeroActor");
-    if (width === 27 && ((value[25]! << 8) + value[26]!) >= 32_768) refuse("nonCanonical");
+    if (width === 27 && (value[25]! << 8) + value[26]! >= 32_768) refuse("nonCanonical");
     return value;
   }
 
@@ -403,7 +399,8 @@ export async function decodeCapsule(
         // here, so source bytes can never masquerade as a settled fact.
         const record = readRecord(reader.take(length), meters);
         recordTags.push(`0x${record.tag.toString(16)}`);
-        if (record.ownerOrdinal !== undefined) owners.push({ at: index, names: record.ownerOrdinal });
+        if (record.ownerOrdinal !== undefined)
+          owners.push({ at: index, names: record.ownerOrdinal });
       }
     } else {
       refuse("unknownTag");
@@ -435,4 +432,3 @@ export async function decodeCapsule(
     throw error;
   }
 }
-

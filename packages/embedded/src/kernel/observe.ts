@@ -193,7 +193,9 @@ export const observeTree = (operations: readonly Located[]): unknown => {
     if (cycle === undefined) break;
     const members = cycle
       .map((node) => ({ node, placement: selected(node) }))
-      .filter((item): item is { node: string; placement: TreePlacement } => item.placement !== undefined);
+      .filter(
+        (item): item is { node: string; placement: TreePlacement } => item.placement !== undefined,
+      );
     const loser = members.reduce((left, right) =>
       comparePriority(left.placement.priority, right.placement.priority) <= 0 ? left : right,
     );
@@ -266,5 +268,10 @@ export const observeTree = (operations: readonly Located[]): unknown => {
       .map(build),
   });
 
-  return { kind: "tree", roots: orderChildren(null).filter((n) => !hidden(n)).map(build) };
+  return {
+    kind: "tree",
+    roots: orderChildren(null)
+      .filter((n) => !hidden(n))
+      .map(build),
+  };
 };

@@ -6,7 +6,13 @@
  * decision is made against the topology that author could see, never the one that exists now.
  */
 
-import { comparePriority, ordinalOf, visibleOperations, type Group, type Located } from "./merge.js";
+import {
+  comparePriority,
+  ordinalOf,
+  visibleOperations,
+  type Group,
+  type Located,
+} from "./merge.js";
 import { field, type Scenario } from "./state.js";
 import { byBytes } from "./observe.js";
 
@@ -77,7 +83,10 @@ const transitiveDependencies = (scenario: Scenario, group: Group): Set<string> =
 export const authorView = (scenario: Scenario, source: Located): Located[] => {
   const dependencyIds = transitiveDependencies(scenario, source.group);
   const groups = scenario.groups.filter(({ id }) => dependencyIds.has(id));
-  const view = visibleOperations({ epoch: scenario.epoch, groups }, groups.map(({ id }) => id));
+  const view = visibleOperations(
+    { epoch: scenario.epoch, groups },
+    groups.map(({ id }) => id),
+  );
   const result = [...view.located];
   const ordinal = Number(ordinalOf(source.operation));
   for (const operation of source.group.operations.slice(0, ordinal)) {

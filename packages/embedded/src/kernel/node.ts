@@ -8,6 +8,7 @@
  */
 
 import { concat, hex } from "./identity.js";
+import { sha256 } from "./hash.js";
 
 /** The registered families, in the order their tags are assigned. */
 export const NODE_FAMILIES = [
@@ -46,15 +47,6 @@ const u32 = (value: number): Uint8Array =>
 
 const fromHex = (text: string): Uint8Array =>
   Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
-
-const sha256 = async (bytes: Uint8Array): Promise<Uint8Array> => {
-  const subtle = (globalThis.crypto as Crypto | undefined)?.subtle;
-  if (subtle === undefined) {
-    throw new Error("the CRDT kernel requires crypto.subtle.digest for SHA-256");
-  }
-  const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return new Uint8Array(await subtle.digest("SHA-256", copy as ArrayBuffer));
-};
 
 export const familyTag = (family: NodeFamily): number => NODE_FAMILIES.indexOf(family);
 

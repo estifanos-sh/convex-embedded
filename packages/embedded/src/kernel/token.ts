@@ -92,13 +92,7 @@ export const identityToken = (
   const tag = IDENTITY_KINDS.indexOf(kind) + 1;
   return token(
     "ci1_",
-    concat(
-      IDENTITY_MAGIC,
-      Uint8Array.of(VERSION, tag),
-      lineageKey,
-      u64(epoch),
-      operationId,
-    ),
+    concat(IDENTITY_MAGIC, Uint8Array.of(VERSION, tag), lineageKey, u64(epoch), operationId),
   );
 };
 
@@ -167,7 +161,10 @@ export const readIdentityToken = (
   }
   if (bytes[IDENTITY_MAGIC.length] !== VERSION) throw new TokenError("malformedToken");
 
-  const lineage = bytes.subarray(IDENTITY_MAGIC.length + 2, IDENTITY_MAGIC.length + 2 + LINEAGE_KEY_BYTES);
+  const lineage = bytes.subarray(
+    IDENTITY_MAGIC.length + 2,
+    IDENTITY_MAGIC.length + 2 + LINEAGE_KEY_BYTES,
+  );
   if (hex(lineage) !== hex(scope.lineageKey)) throw new TokenError("scopeMismatch");
 
   const tag = bytes[IDENTITY_MAGIC.length + 1]!;

@@ -13,6 +13,7 @@
 
 import { concat, hex } from "./identity.js";
 import { encodeNodeRef, nodeRef, type NodeFamily, type NodeRef } from "./node.js";
+import { sha256 } from "./hash.js";
 
 const encoder = new TextEncoder();
 
@@ -69,15 +70,6 @@ const vu32 = (value: number): Uint8Array => {
 const raw = (text: string): Uint8Array =>
   Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
 
-const sha256 = async (bytes: Uint8Array): Promise<Uint8Array> => {
-  const subtle = (globalThis.crypto as Crypto | undefined)?.subtle;
-  if (subtle === undefined) {
-    throw new Error("the CRDT kernel requires crypto.subtle.digest for SHA-256");
-  }
-  const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return new Uint8Array(await subtle.digest("SHA-256", copy as ArrayBuffer));
-};
-
 const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
   const shared = Math.min(left.length, right.length);
   for (let index = 0; index < shared; index += 1) {
@@ -87,8 +79,23 @@ const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
 };
 
 const familyTagOf = (family: NodeFamily): number =>
-  ["clock", "state", "directory", "settlement", "visibility", "capsule", "container", "register",
-    "count", "set", "map", "sequence", "text", "tree", "value"].indexOf(family);
+  [
+    "clock",
+    "state",
+    "directory",
+    "settlement",
+    "visibility",
+    "capsule",
+    "container",
+    "register",
+    "count",
+    "set",
+    "map",
+    "sequence",
+    "text",
+    "tree",
+    "value",
+  ].indexOf(family);
 
 /**
  * A fact's partition key: the hash of its family and semantic key.
@@ -214,8 +221,18 @@ const partition = async (
     ];
   }
   return [
-    ...(await partition(config, kind, records.filter((r) => routeBit(r.route, depth) === 0), depth + 1)),
-    ...(await partition(config, kind, records.filter((r) => routeBit(r.route, depth) === 1), depth + 1)),
+    ...(await partition(
+      config,
+      kind,
+      records.filter((r) => routeBit(r.route, depth) === 0),
+      depth + 1,
+    )),
+    ...(await partition(
+      config,
+      kind,
+      records.filter((r) => routeBit(r.route, depth) === 1),
+      depth + 1,
+    )),
   ];
 };
 
@@ -242,7 +259,24 @@ const u64be = (value: bigint): Uint8Array => {
   return out;
 };
 
-export { canonical, partition, winners, leafBytes, prefixBytes, routeBit, compareBytes, raw, u8, u16, u32, u64be, vu32, encoder, sha256, familyTagOf };
+export {
+  canonical,
+  partition,
+  winners,
+  leafBytes,
+  prefixBytes,
+  routeBit,
+  compareBytes,
+  raw,
+  u8,
+  u16,
+  u32,
+  u64be,
+  vu32,
+  encoder,
+  sha256,
+  familyTagOf,
+};
 export type { Routed };
 export { encodeNodeRef };
 

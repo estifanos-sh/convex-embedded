@@ -19,14 +19,7 @@ export type CrdtScalar =
       readonly entries: readonly { readonly key: string; readonly value: CrdtScalar }[];
     };
 
-export type ContainerKind =
-  | "register"
-  | "count"
-  | "set"
-  | "map"
-  | "sequence"
-  | "text"
-  | "tree";
+export type ContainerKind = "register" | "count" | "set" | "map" | "sequence" | "text" | "tree";
 
 export type Operation = Readonly<Record<string, unknown>> & {
   readonly type: string;

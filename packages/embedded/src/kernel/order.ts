@@ -14,6 +14,7 @@
 import { concat, hex } from "./identity.js";
 import { encodeNodeRef, nodeRef, type NodeFamily, type NodeRef } from "./node.js";
 import { encoder, raw, u8, u32, u64be, vu32 } from "./page.js";
+import { sha256 } from "./hash.js";
 
 export type OrderKind = "sequence" | "text" | "treeChildren";
 
@@ -191,15 +192,6 @@ export const orderBranchBytes = (
 
 export const orderPageRef = async (kind: OrderKind, canonical: Uint8Array): Promise<NodeRef> =>
   nodeRef(orderFamily(kind), 1, canonical);
-
-const sha256 = async (bytes: Uint8Array): Promise<Uint8Array> => {
-  const subtle = (globalThis.crypto as Crypto | undefined)?.subtle;
-  if (subtle === undefined) {
-    throw new Error("the CRDT kernel requires crypto.subtle.digest for SHA-256");
-  }
-  const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return new Uint8Array(await subtle.digest("SHA-256", copy as ArrayBuffer));
-};
 
 const u16 = (value: number): Uint8Array => Uint8Array.of((value >>> 8) & 0xff, value & 0xff);
 

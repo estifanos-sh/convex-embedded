@@ -235,14 +235,18 @@ function checkReferences(
     source: { operation: Operation },
     target: { operation: Operation },
   ): void => {
-    if (field<string>(target.operation, "containerId") !== field<string>(source.operation, "containerId")) {
+    if (
+      field<string>(target.operation, "containerId") !==
+      field<string>(source.operation, "containerId")
+    ) {
       reject("crossContainerReference");
     }
   };
 
   for (const source of operations.values()) {
     const { operation } = source;
-    if (operation.type === "groupVisibilityAssign" || operation.type === "containerCreate") continue;
+    if (operation.type === "groupVisibilityAssign" || operation.type === "containerCreate")
+      continue;
 
     const containerId = field<string>(operation, "containerId");
     const kind = kinds.get(containerId);
@@ -402,7 +406,10 @@ function checkOwnership(
     // The path is where inside the owner's value the reference sits. Naming the right operation is
     // not enough: a container is owned by one exact position, so a path that resolves elsewhere —
     // or nowhere — leaves the ownership ambiguous rather than merely misdescribed.
-    const at = valueAtPath(field<CrdtScalar | undefined>(ownerOperation.operation, "value"), owner.path);
+    const at = valueAtPath(
+      field<CrdtScalar | undefined>(ownerOperation.operation, "value"),
+      owner.path,
+    );
     if (at === undefined || at.type !== "container" || at.containerId !== operation.id) {
       reject("ownerPathMismatch");
     }
@@ -506,9 +513,7 @@ function requireContiguousMarkRanges(
     const view = authorView(scenario, located as never);
     const retracted = new Set(
       view.flatMap((item) =>
-        item.operation.type === "textRetract"
-          ? field<string[]>(item.operation, "scalarIds")
-          : [],
+        item.operation.type === "textRetract" ? field<string[]>(item.operation, "scalarIds") : [],
       ),
     );
     const visible = textTopology(view)
@@ -557,7 +562,8 @@ function requireLiveStructuralIdentities(
     const seen = closureOf(source.group);
     for (const candidate of operations.values()) {
       const retracts =
-        candidate.operation.type === "sequenceRetract" || candidate.operation.type === "treeRetract";
+        candidate.operation.type === "sequenceRetract" ||
+        candidate.operation.type === "treeRetract";
       if (!retracts) continue;
       const target =
         candidate.operation.type === "sequenceRetract"

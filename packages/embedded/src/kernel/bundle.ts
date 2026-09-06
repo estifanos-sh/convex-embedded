@@ -181,7 +181,8 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
       const identity = `${lineageKeyHex}:${prelude.groupIdHex}`;
       const bytesHex = hex(groupBytes);
       const previous = seen.get(identity);
-      if (previous !== undefined) refuse(previous === bytesHex ? "duplicateMember" : "identityConflict");
+      if (previous !== undefined)
+        refuse(previous === bytesHex ? "duplicateMember" : "identityConflict");
       seen.set(identity, bytesHex);
 
       members.push({

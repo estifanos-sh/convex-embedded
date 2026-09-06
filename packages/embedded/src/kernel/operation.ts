@@ -24,15 +24,7 @@ const ACTOR_BYTES = 16;
 const SCALAR_ID_BYTES = OPERATION_ID_BYTES + 2;
 const MAX_SCALAR_OFFSET = 32_767;
 /** Seven container kinds, in the order `law:noun-crdt` registers them. */
-const CONTAINER_KINDS = [
-  "register",
-  "count",
-  "set",
-  "map",
-  "sequence",
-  "text",
-  "tree",
-] as const;
+const CONTAINER_KINDS = ["register", "count", "set", "map", "sequence", "text", "tree"] as const;
 
 export type ContainerKind = (typeof CONTAINER_KINDS)[number];
 

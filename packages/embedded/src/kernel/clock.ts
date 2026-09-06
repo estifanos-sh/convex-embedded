@@ -12,6 +12,7 @@
  */
 
 import { concat, hex, IdentityError, ACTOR_BYTES } from "./identity.js";
+import { sha256 } from "./hash.js";
 
 const DEPTH = ACTOR_BYTES * 8;
 
@@ -25,15 +26,6 @@ const u64 = (value: bigint): Uint8Array => {
     rest >>= 8n;
   }
   return out;
-};
-
-const sha256 = async (bytes: Uint8Array): Promise<Uint8Array> => {
-  const subtle = (globalThis.crypto as Crypto | undefined)?.subtle;
-  if (subtle === undefined) {
-    throw new Error("the CRDT kernel requires crypto.subtle.digest for SHA-256");
-  }
-  const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return new Uint8Array(await subtle.digest("SHA-256", copy as ArrayBuffer));
 };
 
 export type ClockEntry = {
@@ -80,7 +72,9 @@ const trie = async (
     if (end - start !== 1) throw new IdentityError("nonCanonicalText");
     const entry = entries[start]!;
     return {
-      hash: await sha256(concat(Uint8Array.of(0), entry.actor, u64(entry.counter), u64(entry.height))),
+      hash: await sha256(
+        concat(Uint8Array.of(0), entry.actor, u64(entry.counter), u64(entry.height)),
+      ),
       max: entry.height,
     };
   }
