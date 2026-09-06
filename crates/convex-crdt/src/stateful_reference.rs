@@ -8,11 +8,11 @@ use crate::protocol::{
 };
 use serde_json::Value;
 
-use convex_crdt as reference;
 use crate::{
     codec_reference,
     limits_reference::{LimitExceeded, Limits},
 };
+use convex_crdt as reference;
 
 #[derive(Clone)]
 struct PendingGroup {
