@@ -144,3 +144,131 @@ fn operation_id(operation: &convex_crdt::protocol::Operation) -> String {
         | Op::GroupVisibilityAssign { id, .. } => id.clone(),
     }
 }
+
+mod authoring {
+    use convex_crdt::{
+        decode_group, encode_group, protocol::CanonicalValue, AuthoredOperation, EncodeError,
+        GroupHeader,
+    };
+
+    fn header() -> GroupHeader {
+        GroupHeader {
+            actor: [0x11; 16],
+            counter: 7,
+            epoch: 3,
+            context_root: [0x22; 32],
+        }
+    }
+
+    #[test]
+    fn every_authored_operation_decodes_back() {
+        // The encoder is a transcription of the decoder's grammar; anything the two disagree about
+        // is a group that decodes as something else on the peer it was written for.
+        let operations = vec![
+            AuthoredOperation::ContainerCreate { kind: 5 },
+            AuthoredOperation::RegisterAssign {
+                container: None,
+                value: CanonicalValue::String {
+                    value: "héllo 🧪".to_owned(),
+                },
+            },
+            AuthoredOperation::CountAdd {
+                container: None,
+                delta: "-42".to_owned(),
+            },
+            AuthoredOperation::SetAdd {
+                container: None,
+                value: CanonicalValue::Boolean { value: true },
+            },
+            AuthoredOperation::SetRetract {
+                container: None,
+                value: CanonicalValue::Null,
+            },
+            AuthoredOperation::MapAssign {
+                container: None,
+                key: "key".to_owned(),
+                value: CanonicalValue::Integer {
+                    value: "9007199254740993".to_owned(),
+                },
+            },
+            AuthoredOperation::MapRetract {
+                container: None,
+                key: "key".to_owned(),
+            },
+            AuthoredOperation::TextInsert {
+                container: None,
+                after: None,
+                text: "abc".to_owned(),
+            },
+            AuthoredOperation::TextRetract {
+                container: None,
+                scalars: vec![[0x33; 27]],
+            },
+        ];
+        let frame = encode_group(&header(), &operations).expect("encodes");
+        let decoded = decode_group(&frame).expect("decodes");
+        assert_eq!(decoded.operations.len(), operations.len());
+        assert_eq!(decoded.epoch, "3");
+        assert_eq!(decoded.counter, "7");
+    }
+
+    #[test]
+    fn the_declared_length_describes_the_frame_that_was_written() {
+        let frame = encode_group(
+            &header(),
+            &[AuthoredOperation::RegisterAssign {
+                container: None,
+                value: CanonicalValue::Null,
+            }],
+        )
+        .expect("encodes");
+        let declared = u32::from_be_bytes([frame[5], frame[6], frame[7], frame[8]]) as usize;
+        assert_eq!(declared, frame.len());
+    }
+
+    #[test]
+    fn an_empty_group_is_refused_rather_than_written_small() {
+        assert_eq!(encode_group(&header(), &[]), Err(EncodeError::EmptyGroup));
+    }
+
+    #[test]
+    fn an_empty_text_insert_is_refused() {
+        // No scalars to place and no identity to name: it is not a smaller edit.
+        let result = encode_group(
+            &header(),
+            &[AuthoredOperation::TextInsert {
+                container: None,
+                after: None,
+                text: String::new(),
+            }],
+        );
+        assert_eq!(result, Err(EncodeError::EmptyText));
+    }
+
+    #[test]
+    fn a_duplicate_retracted_scalar_is_refused() {
+        // One set of scalars has exactly one encoding, so a repeat is a second spelling.
+        let result = encode_group(
+            &header(),
+            &[AuthoredOperation::TextRetract {
+                container: None,
+                scalars: vec![[0x33; 27], [0x33; 27]],
+            }],
+        );
+        assert_eq!(result, Err(EncodeError::NonCanonicalScalars));
+    }
+
+    #[test]
+    fn a_visibility_control_is_its_own_single_operation_group() {
+        let frame = encode_group(
+            &header(),
+            &[AuthoredOperation::GroupVisibilityAssign {
+                group: [0x44; 24],
+                visible: false,
+            }],
+        )
+        .expect("encodes");
+        let decoded = decode_group(&frame).expect("decodes");
+        assert_eq!(decoded.operations.len(), 1);
+    }
+}

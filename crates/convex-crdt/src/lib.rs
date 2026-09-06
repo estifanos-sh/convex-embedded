@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod encode;
 mod identity;
 pub mod protocol;
 mod reference;
@@ -13,11 +14,12 @@ mod wire;
 
 pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 
-pub use reference::{evaluate, evaluate_with_text_mark_mutant, TextMarkMutant};
 /// Deliberately broken text-mark evaluations, exported because they are what proves the engine.
 ///
 /// A mutant that no test kills is a rule nothing checks, so the conformance suite runs the engine
 /// against each of these and requires it to disagree. They belong beside the engine rather than in
 /// one test binary: a second copy of the engine compiled only for mutation would be mutating
 /// something the product does not ship.
+pub use encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader};
+pub use reference::{evaluate, evaluate_with_text_mark_mutant, TextMarkMutant};
 pub use wire::{decode_group, WireError};
