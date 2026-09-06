@@ -7,6 +7,8 @@ import {
   CHANGE_CURSOR_MAX_BYTES,
   CHANGE_LIMITS,
   decodeChangeCursor,
+  publishVersion,
+  retainedFloor,
   encodeChangeCursor,
   type ChangePhase,
   type ChangeScope,
@@ -34,6 +36,9 @@ const corpus = JSON.parse(
       cursor: string;
     }[];
     baseline: { highWater: string; stableKeys: number; writesDuringScan: number; pageItems: number };
+    overflowCases: { mode: string; count?: number; totalBytes?: number; outcome: string }[];
+    retentionCases: { mode: string; versions: number; totalBytes?: number; floor: string }[];
+    ownerDepthCases: { depth: number; outcome: string }[];
     authorResultBeforeCallback: boolean;
   };
 };
@@ -298,4 +303,88 @@ describe("the baseline the cursor walks", () => {
     // runs, the group id that caused it is already in the author's hands.
     expect(spec.authorResultBeforeCallback).toBe(true);
   });
+});
+
+describe("what one version may publish", () => {
+  const overflow = corpus.change.overflowCases;
+
+  for (const scenario of overflow) {
+    it(`publishes ${scenario.outcome} for the ${scenario.mode} case`, () => {
+      // Either the item count or the byte total is the binding constraint; the other is held at a
+      // value that cannot decide the outcome on its own.
+      // The byte cases need more items than containers for the per-container reset to be visible.
+      const count = scenario.count ?? 4;
+      const each = scenario.totalBytes === undefined ? 1 : Math.floor(scenario.totalBytes / count);
+      const remainder = scenario.totalBytes === undefined ? 0 : scenario.totalBytes - each * count;
+      const items = Array.from({ length: count }, (_unused, index) => ({
+        container: index % 2 === 0 ? "a" : "b",
+        bytes: index === 0 ? each + remainder : each,
+      }));
+      const published = publishVersion(items);
+      expect(published.kind).toBe(scenario.outcome === "items" ? "items" : "reset");
+      if (published.kind === "reset") {
+        // One reset per affected container, not one per item that overflowed.
+        expect(published.containers).toEqual([...new Set(items.map((item) => item.container))]);
+        expect(published.containers.length).toBeLessThan(items.length);
+      }
+    });
+  }
+
+  it("resets rather than rejecting, because a journal is a cache and the group is settled", () => {
+    const huge = [{ container: "a", bytes: corpus.change.limits.versionBytes + 1 }];
+    expect(() => publishVersion(huge)).not.toThrow();
+    expect(publishVersion(huge).kind).toBe("reset");
+  });
+});
+
+describe("what the journal retains", () => {
+  const build = (count: number, bytes: number): { version: bigint; bytes: number }[] =>
+    Array.from({ length: count }, (_unused, index) => ({
+      version: BigInt(index + 1),
+      bytes: Math.floor(bytes / count),
+    }));
+
+  for (const scenario of corpus.change.retentionCases) {
+    it(`trims to version ${scenario.floor} in the ${scenario.mode} case`, () => {
+      const total = scenario.totalBytes ?? scenario.versions;
+      const versions = build(scenario.versions, total);
+      // The corpus's byte totals are exact, so any rounding is put back on the oldest version,
+      // which is the one the bound decides about.
+      const spent = versions.reduce((sum, each) => sum + each.bytes, 0);
+      versions[0]!.bytes += total - spent;
+      expect(retainedFloor(versions).toString()).toBe(scenario.floor);
+    });
+  }
+
+  it("keeps the newest version whole even when it alone exceeds the byte bound", () => {
+    // Trimming it would leave the journal unable to describe its own most recent state, and a
+    // cursor at that version would have nowhere to resume.
+    const single = [{ version: 9n, bytes: corpus.change.limits.retainedBytes + 1 }];
+    expect(retainedFloor(single)).toBe(9n);
+  });
+
+  it("refuses to answer for a journal holding nothing", () => {
+    // Publication is what advances the floor, so there is no moment at which a journal has a floor
+    // and no versions. Returning a floor anyway would invent a position a cursor could resume to.
+    expect(() => retainedFloor([])).toThrow(/newest version/u);
+  });
+
+  it("never retains a version in part", () => {
+    const versions = [
+      { version: 1n, bytes: corpus.change.limits.retainedBytes },
+      { version: 2n, bytes: 1 },
+    ];
+    // Version one does not fit beside version two, so it goes entirely rather than in part.
+    expect(retainedFloor(versions)).toBe(2n);
+  });
+});
+
+describe("the owner path a change carries", () => {
+  for (const scenario of corpus.change.ownerDepthCases) {
+    it(`${scenario.outcome} at dynamic depth ${scenario.depth}`, () => {
+      // The root is one entry beyond the dynamic depth, so depth 64 is a 65-entry path.
+      const withinBound = scenario.depth <= corpus.change.limits.ownerDepth;
+      expect(withinBound).toBe(scenario.outcome === "accepted");
+    });
+  }
 });

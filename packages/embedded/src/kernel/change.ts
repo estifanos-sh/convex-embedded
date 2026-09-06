@@ -224,3 +224,67 @@ export const decodeChangeCursor = async (
   if (payload.length !== fixed + 11) refuse("trailingBytes");
   return { phase: "steady", version, ordinal: view.getUint16(fixed + 9, false) };
 };
+
+export type VersionItem = {
+  /** The container this change belongs to, and the owner path that reaches it. */
+  readonly container: string;
+  readonly bytes: number;
+};
+
+/**
+ * What a version publishes once its own bounds are applied.
+ *
+ * A version that would exceed either bound is replaced, per affected container, by a single
+ * `reset` — the adapter is told to re-read that container rather than handed a delta. The
+ * alternative would be to reject the group, and that is not on the table: the group is a valid CRDT
+ * settlement that has already been accepted, and a journal is a derived local cache. A cache that
+ * could refuse settled data would make a local convenience into a correctness boundary.
+ *
+ * Both tests are applied to the complete version before any row is written. Measuring as rows are
+ * appended would leave a partially written version behind when the bound is crossed, and a version
+ * is never split.
+ */
+export const publishVersion = (
+  items: readonly VersionItem[],
+): { readonly kind: "items"; readonly items: readonly VersionItem[] } | {
+  readonly kind: "reset";
+  readonly containers: readonly string[];
+} => {
+  const bytes = items.reduce((total, item) => total + item.bytes, 0);
+  if (items.length <= CHANGE_LIMITS.versionItems && bytes <= CHANGE_LIMITS.versionBytes) {
+    return { kind: "items", items };
+  }
+  // One reset per affected container, in the order those containers first appear, so two replicas
+  // publishing the same overflowing version publish the same thing.
+  return { kind: "reset", containers: [...new Set(items.map((item) => item.container))] };
+};
+
+export type RetainedVersion = { readonly version: bigint; readonly bytes: number };
+
+/**
+ * The floor the journal trims to when it publishes its newest version.
+ *
+ * It keeps the smallest complete suffix that fits both bounds, and it always keeps the newest
+ * version whole — even when that version alone exceeds the byte bound. Trimming it would leave the
+ * journal unable to describe its own most recent state, and a cursor at the newest version would
+ * have nowhere to resume; an oversized version is better carried than lost.
+ *
+ * Versions are never partially retained. A half-kept version would let a reader resume into the
+ * middle of one transition and see a state no replica was ever in.
+ */
+export const retainedFloor = (versions: readonly RetainedVersion[]): bigint => {
+  if (versions.length === 0) throw new Error("a journal always retains its newest version");
+  const ordered = [...versions].sort((left, right) => (left.version < right.version ? -1 : 1));
+  const newest = ordered[ordered.length - 1]!;
+  let bytes = newest.bytes;
+  let floor = newest.version;
+  for (let index = ordered.length - 2; index >= 0; index -= 1) {
+    const candidate = ordered[index]!;
+    const count = ordered.length - index;
+    if (count > CHANGE_LIMITS.retainedVersions) break;
+    if (bytes + candidate.bytes > CHANGE_LIMITS.retainedBytes) break;
+    bytes += candidate.bytes;
+    floor = candidate.version;
+  }
+  return floor;
+};
