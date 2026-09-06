@@ -3,6 +3,14 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { buildSettlement, type SettlementFact } from "../../src/kernel/settlement.js";
+import {
+  restoreOriginBytes,
+  retentionPreimage,
+  retentionRoot,
+  semanticPreimage,
+  semanticRoot,
+  type RestoreOrigin,
+} from "../../src/kernel/fold.js";
 import { concat, hex } from "../../src/kernel/identity.js";
 
 const corpus = JSON.parse(
@@ -17,6 +25,17 @@ const corpus = JSON.parse(
       name: string;
       scope: { lineage: { table: string; hostedRowId: string; field: string }; epoch: string };
       settlementFacts: SettlementFact[];
+      throughCommitTs: string | null;
+      entryCount: string;
+      prefixDigestHex: string;
+      contextRootHex: string;
+      clockRoot: never;
+      maximumHeight: string;
+      stateRoot: never;
+      pageDirectoryRoot: never;
+      orderDirectoryRoot: never;
+      rootKind: number;
+      restoreOrigin: RestoreOrigin | null;
       generatedSettlementFacts: { count: number; firstActorByte: number };
       expected: Record<string, unknown>;
     }[];
@@ -132,6 +151,52 @@ describe("settlement pages", () => {
       expect(actual.treeRoot).toEqual(expected.settlementTreeRoot);
       expect(actual.rootBytesHex).toBe(expected.settlementRootBytesHex);
       expect(actual.root).toEqual(expected.settlementRoot);
+
+      const full = vector as unknown as {
+        throughCommitTs: string | null;
+        entryCount: string;
+        prefixDigestHex: string;
+        contextRootHex: string;
+        clockRoot: never;
+        maximumHeight: string;
+        stateRoot: never;
+        pageDirectoryRoot: never;
+        orderDirectoryRoot: never;
+        rootKind: number;
+        restoreOrigin: RestoreOrigin | null;
+      };
+      const more = vector.expected as unknown as {
+        rootKindHex: string;
+        restoreOriginBytesHex: string;
+        retentionPreimageHex: string;
+        retentionRootHex: string;
+        semanticPreimageHex: string;
+        semanticRootHex: string;
+      };
+      expect(hex(Uint8Array.of(full.rootKind))).toBe(more.rootKindHex);
+      if (full.restoreOrigin !== null) {
+        expect(hex(restoreOriginBytes(full.restoreOrigin))).toBe(more.restoreOriginBytesHex);
+      }
+      expect(hex(retentionPreimage(scope, full.rootKind, full.restoreOrigin))).toBe(
+        more.retentionPreimageHex,
+      );
+      const retention = await retentionRoot(scope, full.rootKind, full.restoreOrigin);
+      expect(retention).toBe(more.retentionRootHex);
+
+      const base = {
+        throughCommitTs: full.throughCommitTs,
+        entryCount: full.entryCount,
+        prefixDigestHex: full.prefixDigestHex,
+        contextRootHex: full.contextRootHex,
+        clockRoot: full.clockRoot,
+        maximumHeight: full.maximumHeight,
+        stateRoot: full.stateRoot,
+        pageDirectoryRoot: full.pageDirectoryRoot,
+        orderDirectoryRoot: full.orderDirectoryRoot,
+        settlementRoot: actual.root,
+      };
+      expect(hex(semanticPreimage(scope, base, retention))).toBe(more.semanticPreimageHex);
+      expect(await semanticRoot(scope, base, retention)).toBe(more.semanticRootHex);
     });
   }
 });
