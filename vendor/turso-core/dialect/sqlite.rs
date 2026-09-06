@@ -28,7 +28,7 @@ pub fn register_builtin_catalog(
         );
     }
 
-    #[cfg(feature = "json")]
+    #[cfg(feature = "json-functions-full")]
     {
         schema.register_internal_vtab(crate::json::vtab::JsonVirtualTable::json_each())?;
         schema.register_internal_vtab(crate::json::vtab::JsonVirtualTable::json_tree())?;

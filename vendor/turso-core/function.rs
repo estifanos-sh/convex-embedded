@@ -435,13 +435,13 @@ pub enum AggFunc {
     StringAgg,
     Sum,
     Total,
-    #[cfg(feature = "json")]
+    #[cfg(feature = "json-functions-full")]
     JsonbGroupArray,
-    #[cfg(feature = "json")]
+    #[cfg(feature = "json-functions-full")]
     JsonGroupArray,
-    #[cfg(feature = "json")]
+    #[cfg(feature = "json-functions-full")]
     JsonbGroupObject,
-    #[cfg(feature = "json")]
+    #[cfg(feature = "json-functions-full")]
     JsonGroupObject,
     ArrayAgg,
     /// `mode() WITHIN GROUP (ORDER BY x)` — most frequent value of `x`.
@@ -653,9 +653,9 @@ impl AggFunc {
             // `[value]` (mode) or `[value, fraction]` (percentiles).
             Self::Mode => 1,
             Self::PercentileCont | Self::PercentileDisc => 2,
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             Self::JsonGroupArray | Self::JsonbGroupArray => 1,
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             Self::JsonGroupObject | Self::JsonbGroupObject => 2,
             Self::External(func) => func
                 .agg_args()
@@ -680,9 +680,9 @@ impl AggFunc {
             Self::ArrayAgg => &[1],
             Self::Mode => &[1],
             Self::PercentileCont | Self::PercentileDisc => &[2],
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             Self::JsonGroupArray | Self::JsonbGroupArray => &[1],
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             Self::JsonGroupObject | Self::JsonbGroupObject => &[2],
             Self::External(_) => &[-1],
         }
@@ -703,13 +703,13 @@ impl AggFunc {
             Self::Mode => "mode",
             Self::PercentileCont => "percentile_cont",
             Self::PercentileDisc => "percentile_disc",
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             Self::JsonbGroupArray => "jsonb_group_array",
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             Self::JsonGroupArray => "json_group_array",
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             Self::JsonbGroupObject => "jsonb_group_object",
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             Self::JsonGroupObject => "json_group_object",
             Self::External(_) => "extension function",
         }
@@ -1609,13 +1609,13 @@ impl Func {
                 Ok(Some(Self::Scalar(ScalarFunc::TimeDiff)))
             }
             "array_agg" => Ok(Some(Self::Agg(AggFunc::ArrayAgg))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_group_array" => Ok(Some(Self::Agg(AggFunc::JsonbGroupArray))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_group_array" => Ok(Some(Self::Agg(AggFunc::JsonGroupArray))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_group_object" => Ok(Some(Self::Agg(AggFunc::JsonbGroupObject))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_group_object" => Ok(Some(Self::Agg(AggFunc::JsonGroupObject))),
             "char" | "chr" => Ok(Some(Self::Scalar(ScalarFunc::Char))),
             "coalesce" => Ok(Some(Self::Scalar(ScalarFunc::Coalesce))),
@@ -1684,49 +1684,49 @@ impl Func {
             "json" => Ok(Some(Self::Json(JsonFunc::Json))),
             #[cfg(feature = "json")]
             "jsonb" => Ok(Some(Self::Json(JsonFunc::Jsonb))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_array_length" => Ok(Some(Self::Json(JsonFunc::JsonArrayLength))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_array" => Ok(Some(Self::Json(JsonFunc::JsonArray))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_array" => Ok(Some(Self::Json(JsonFunc::JsonbArray))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_extract" => Ok(Some(Func::Json(JsonFunc::JsonExtract))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_extract" => Ok(Some(Func::Json(JsonFunc::JsonbExtract))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_object" => Ok(Some(Func::Json(JsonFunc::JsonObject))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_object" => Ok(Some(Func::Json(JsonFunc::JsonbObject))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_type" => Ok(Some(Func::Json(JsonFunc::JsonType))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_error_position" => Ok(Some(Self::Json(JsonFunc::JsonErrorPosition))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_valid" => Ok(Some(Self::Json(JsonFunc::JsonValid))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_patch" => Ok(Some(Self::Json(JsonFunc::JsonPatch))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_patch" => Ok(Some(Self::Json(JsonFunc::JsonbPatch))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_remove" => Ok(Some(Self::Json(JsonFunc::JsonRemove))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_remove" => Ok(Some(Self::Json(JsonFunc::JsonbRemove))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_replace" => Ok(Some(Self::Json(JsonFunc::JsonReplace))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_insert" => Ok(Some(Self::Json(JsonFunc::JsonInsert))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_insert" => Ok(Some(Self::Json(JsonFunc::JsonbInsert))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_replace" => Ok(Some(Self::Json(JsonFunc::JsonbReplace))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_pretty" => Ok(Some(Self::Json(JsonFunc::JsonPretty))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_set" => Ok(Some(Self::Json(JsonFunc::JsonSet))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "jsonb_set" => Ok(Some(Self::Json(JsonFunc::JsonbSet))),
-            #[cfg(feature = "json")]
+            #[cfg(feature = "json-functions-full")]
             "json_quote" => Ok(Some(Self::Json(JsonFunc::JsonQuote))),
             "unixepoch" => Ok(Some(Self::Scalar(ScalarFunc::UnixEpoch))),
             "julianday" => Ok(Some(Self::Scalar(ScalarFunc::JulianDay))),
@@ -1825,27 +1825,47 @@ impl Func {
             "numeric_lt" => Ok(Some(Self::Scalar(ScalarFunc::NumericLt))),
             "numeric_eq" => Ok(Some(Self::Scalar(ScalarFunc::NumericEq))),
             // Array construction / element access (desugared from syntax)
+            #[cfg(feature = "composite-types")]
             "array" => Ok(Some(Self::Scalar(ScalarFunc::Array))),
+            #[cfg(feature = "composite-types")]
             "array_element" => Ok(Some(Self::Scalar(ScalarFunc::ArrayElement))),
+            #[cfg(feature = "composite-types")]
             "array_set_element" => Ok(Some(Self::Scalar(ScalarFunc::ArraySetElement))),
             // Array functions
+            #[cfg(feature = "composite-types")]
             "array_length" | "array_upper" => Ok(Some(Self::Scalar(ScalarFunc::ArrayLength))),
+            #[cfg(feature = "composite-types")]
             "array_append" => Ok(Some(Self::Scalar(ScalarFunc::ArrayAppend))),
+            #[cfg(feature = "composite-types")]
             "array_prepend" => Ok(Some(Self::Scalar(ScalarFunc::ArrayPrepend))),
+            #[cfg(feature = "composite-types")]
             "array_cat" => Ok(Some(Self::Scalar(ScalarFunc::ArrayCat))),
+            #[cfg(feature = "composite-types")]
             "array_remove" => Ok(Some(Self::Scalar(ScalarFunc::ArrayRemove))),
+            #[cfg(feature = "composite-types")]
             "array_contains" => Ok(Some(Self::Scalar(ScalarFunc::ArrayContains))),
+            #[cfg(feature = "composite-types")]
             "array_position" => Ok(Some(Self::Scalar(ScalarFunc::ArrayPosition))),
+            #[cfg(feature = "composite-types")]
             "array_slice" => Ok(Some(Self::Scalar(ScalarFunc::ArraySlice))),
+            #[cfg(feature = "composite-types")]
             "string_to_array" => Ok(Some(Self::Scalar(ScalarFunc::StringToArray))),
+            #[cfg(feature = "composite-types")]
             "array_to_string" => Ok(Some(Self::Scalar(ScalarFunc::ArrayToString))),
+            #[cfg(feature = "composite-types")]
             "array_overlap" | "array_overlaps" => Ok(Some(Self::Scalar(ScalarFunc::ArrayOverlap))),
+            #[cfg(feature = "composite-types")]
             "array_contains_all" => Ok(Some(Self::Scalar(ScalarFunc::ArrayContainsAll))),
             // Struct/Union functions
+            #[cfg(feature = "composite-types")]
             "struct_pack" => Ok(Some(Self::Scalar(ScalarFunc::StructPack))),
+            #[cfg(feature = "composite-types")]
             "struct_extract" => Ok(Some(Self::Scalar(ScalarFunc::StructExtractFunc))),
+            #[cfg(feature = "composite-types")]
             "union_value" => Ok(Some(Self::Scalar(ScalarFunc::UnionValueFunc))),
+            #[cfg(feature = "composite-types")]
             "union_tag" => Ok(Some(Self::Scalar(ScalarFunc::UnionTagFunc))),
+            #[cfg(feature = "composite-types")]
             "union_extract" => Ok(Some(Self::Scalar(ScalarFunc::UnionExtractFunc))),
             // Sequence functions
             "nextval" => Ok(Some(Self::Scalar(ScalarFunc::NextVal))),

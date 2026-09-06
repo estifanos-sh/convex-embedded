@@ -2055,6 +2055,11 @@ fn emit_index_column_value_new_image(
             .get(idx_col.pos_in_table)
             .expect("column index out of bounds");
         match col_in_table.generated_type() {
+            #[cfg(not(feature = "generated-columns"))]
+            GeneratedType::Virtual { .. } => {
+                unreachable!("virtual generated columns cannot exist in this build")
+            }
+            #[cfg(feature = "generated-columns")]
             GeneratedType::Virtual { ref expr, .. } => {
                 gencol::emit_gencol_expr_from_registers(
                     program,

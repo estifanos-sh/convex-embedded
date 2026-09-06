@@ -710,6 +710,7 @@ pub(super) fn extract_string_literal(expr: &ast::Expr) -> crate::Result<String> 
 /// `referenced_tables` is `None` and columns use `SELF_TABLE`. We fall back
 /// to the Resolver's `SelfTableContext::ForDML` to obtain column metadata.
 /// Resolve the TypeDef for a column expression (Column or DML self-table column).
+#[cfg(feature = "composite-types")]
 pub(super) fn resolve_typedef_from_column(
     expr: &ast::Expr,
     referenced_tables: Option<&TableReferences>,
@@ -726,6 +727,7 @@ pub(super) fn resolve_typedef_from_column(
     Some(Arc::clone(td))
 }
 
+#[cfg(feature = "composite-types")]
 pub(super) fn resolve_union_from_column(
     expr: &ast::Expr,
     referenced_tables: Option<&TableReferences>,
@@ -739,6 +741,7 @@ pub(super) fn resolve_union_from_column(
 /// Handles column references (direct struct column),
 /// `union_extract(...)` (variant's struct type), and
 /// `struct_extract(...)` (field's struct type for nested extraction).
+#[cfg(feature = "composite-types")]
 pub(super) fn resolve_struct_from_expr(
     expr: &ast::Expr,
     referenced_tables: Option<&TableReferences>,
@@ -952,6 +955,7 @@ pub(super) fn resolve_field_access(
 /// For `Expr::FieldAccess`, recurses into the base to find the parent type,
 /// then looks up what type the accessed field/variant produces.
 /// Returns `None` for expressions that don't produce a known custom type.
+#[cfg(feature = "composite-types")]
 pub(super) fn resolve_expr_output_type<'a>(
     expr: &ast::Expr,
     referenced_tables: Option<&TableReferences>,

@@ -120,14 +120,18 @@ fn btree_cursor_with_yield_context(
     }
 }
 
+#[cfg(feature = "composite-types")]
+use super::array::{
+    array_values_from_blob, compare_arrays, compute_array_length, exec_array_slice,
+    make_array_from_registers, parse_text_array, serialize_array_from_blob, values_to_record_blob,
+};
+#[cfg(feature = "sql-functions-full")]
+use super::array::{
+    compute_array_length_at_dim, exec_array_append, exec_array_cat, exec_array_contains,
+    exec_array_contains_all, exec_array_overlap, exec_array_position, exec_array_prepend,
+    exec_array_remove, exec_array_to_string, exec_string_to_array,
+};
 use super::{
-    array::{
-        array_values_from_blob, compare_arrays, compute_array_length, compute_array_length_at_dim,
-        exec_array_append, exec_array_cat, exec_array_contains, exec_array_contains_all,
-        exec_array_overlap, exec_array_position, exec_array_prepend, exec_array_remove,
-        exec_array_slice, exec_array_to_string, exec_string_to_array, make_array_from_registers,
-        parse_text_array, serialize_array_from_blob, values_to_record_blob,
-    },
     insn::{Cookie, RegisterOrLiteral, SortComparatorType},
     CommitState,
 };
@@ -143,14 +147,21 @@ use crate::vdbe::vacuum::{
 };
 
 #[cfg(feature = "json")]
+use crate::{function::JsonFunc, json::get_json, json::jsonb};
+#[cfg(any(
+    feature = "json-functions-full",
+    all(feature = "json", feature = "sql-functions-full")
+))]
+use crate::json;
+#[cfg(feature = "json-functions-full")]
 use crate::{
-    function::JsonFunc, json, json::convert_dbtype_to_raw_jsonb, json::get_json,
-    json::is_json_valid, json::json_array, json::json_array_length, json::json_arrow_extract,
-    json::json_arrow_shift_extract, json::json_error_position, json::json_extract,
-    json::json_from_raw_bytes_agg, json::json_insert, json::json_object, json::json_patch,
-    json::json_quote, json::json_remove, json::json_replace, json::json_set, json::json_type,
-    json::jsonb, json::jsonb_array, json::jsonb_extract, json::jsonb_insert, json::jsonb_object,
-    json::jsonb_patch, json::jsonb_remove, json::jsonb_replace, json::jsonb_set, json::Conv,
+    json::convert_dbtype_to_raw_jsonb, json::is_json_valid, json::json_array,
+    json::json_array_length, json::json_arrow_extract, json::json_arrow_shift_extract,
+    json::json_error_position, json::json_extract, json::json_from_raw_bytes_agg,
+    json::json_insert, json::json_object, json::json_patch, json::json_quote, json::json_remove,
+    json::json_replace, json::json_set, json::json_type, json::jsonb_array, json::jsonb_extract,
+    json::jsonb_insert, json::jsonb_object, json::jsonb_patch, json::jsonb_remove,
+    json::jsonb_replace, json::jsonb_set, json::Conv,
 };
 
 use super::{make_record, Program, ProgramState, Register};
@@ -291,6 +302,13 @@ fn make_sort_comparator(
                 Ok(res)
             })
         }
+        #[cfg(not(feature = "composite-types"))]
+        SortComparatorType::ArrayLt => {
+            return Err(LimboError::InternalError(
+                "array sort comparator is not supported in this build".to_string(),
+            ))
+        }
+        #[cfg(feature = "composite-types")]
         SortComparatorType::ArrayLt => {
             std::sync::Arc::new(|a: &ValueRef, b: &ValueRef| -> Result<Ordering> {
                 let res = match (a, b) {
@@ -1021,6 +1039,7 @@ pub fn op_comparison(
     }
 
     // Element-wise array comparison when ARRAY_CMP flag is set
+    #[cfg(feature = "composite-types")]
     if flags.has_array_cmp() {
         if let (Value::Blob(lb), Value::Blob(rb)) = (lhs_value, rhs_value) {
             if let Ok(ord) = compare_arrays(lb, rb) {
@@ -1220,6 +1239,11 @@ pub fn op_open_read(
     };
 
     match cursor_type {
+        #[cfg(not(feature = "views"))]
+        CursorType::MaterializedView(..) => {
+            unreachable!("materialized view cursors cannot be planned in this build")
+        }
+        #[cfg(feature = "views")]
         CursorType::MaterializedView(_, view_mutex) => {
             // This is a materialized view with storage
             // Create btree cursor for reading the persistent data
@@ -1697,6 +1721,9 @@ pub fn op_rewind(
                 return_if_io!(btree_cursor.rewind());
                 btree_cursor.is_empty()
             }
+            #[cfg(not(feature = "views"))]
+            Cursor::MaterializedView(_) => unreachable!("materialized view cursors are never constructed in this build"),
+            #[cfg(feature = "views")]
             Cursor::MaterializedView(mv_cursor) => {
                 return_if_io!(mv_cursor.rewind());
                 !mv_cursor.is_valid()?
@@ -1814,6 +1841,9 @@ pub fn op_column(
                     // MaterializedView cursors shouldn't go through deferred seek logic
                     // but if we somehow get here, handle it appropriately
                     match table_cursor {
+                        #[cfg(not(feature = "views"))]
+                        Cursor::MaterializedView(_) => unreachable!("materialized view cursors are never constructed in this build"),
+                        #[cfg(feature = "views")]
                         Cursor::MaterializedView(mv_cursor) => {
                             // Seek to the rowid in the materialized view
                             return_if_io!(mv_cursor
@@ -1834,6 +1864,7 @@ pub fn op_column(
             OpColumnState::GetColumn => {
                 let (active_cursor_id, active_column) = (*cursor_id, *column);
                 // First check if this is a MaterializedViewCursor
+                #[cfg(feature = "views")]
                 {
                     let cursor = state.get_cursor(active_cursor_id);
                     if let Cursor::MaterializedView(mv_cursor) = cursor {
@@ -2098,6 +2129,7 @@ pub fn op_type_check(
 /// Parse an array input (JSON text or record blob), validate/coerce each element
 /// against the declared element type using STRICT type-checking logic, then
 /// serialize to a native record-format BLOB for storage.
+#[cfg(feature = "composite-types")]
 pub fn op_array_encode(
     _program: &Program,
     state: &mut ProgramState,
@@ -2216,6 +2248,7 @@ pub fn op_array_encode(
 }
 
 /// Convert a native record-format array BLOB to PG text representation for display.
+#[cfg(feature = "composite-types")]
 pub fn op_array_decode(
     _program: &Program,
     state: &mut ProgramState,
@@ -2246,6 +2279,7 @@ pub fn op_array_decode(
 }
 
 /// Access element at index from a record-format array BLOB.
+#[cfg(feature = "composite-types")]
 pub fn op_array_element(
     _program: &Program,
     state: &mut ProgramState,
@@ -2308,6 +2342,7 @@ pub fn op_array_element(
 }
 
 /// Get the number of elements in a record-format array BLOB.
+#[cfg(feature = "composite-types")]
 pub fn op_array_length(
     _program: &Program,
     state: &mut ProgramState,
@@ -2326,6 +2361,7 @@ pub fn op_array_length(
 }
 
 /// Create an array from contiguous registers as a record-format BLOB.
+#[cfg(feature = "composite-types")]
 pub fn op_make_array(
     _program: &Program,
     state: &mut ProgramState,
@@ -2363,6 +2399,7 @@ pub fn op_make_array(
 }
 
 /// Create an array from contiguous registers with dynamic count.
+#[cfg(feature = "composite-types")]
 pub fn op_make_array_dynamic(
     _program: &Program,
     state: &mut ProgramState,
@@ -2409,6 +2446,7 @@ pub fn op_make_array_dynamic(
 /// reference to `dst`. Panics if `src == dst`.
 #[inline]
 /// Extract a field from a struct blob by field index.
+#[cfg(feature = "composite-types")]
 pub fn op_struct_field(
     _program: &Program,
     state: &mut ProgramState,
@@ -2444,6 +2482,7 @@ pub fn op_struct_field(
 /// Pack a tag name and a value into a union blob.
 /// Format: [tag_name_len: 1 byte][tag_name: N bytes][record-format value]
 /// The tag name is embedded directly in the instruction as a String.
+#[cfg(feature = "composite-types")]
 pub fn op_union_pack(
     _program: &Program,
     state: &mut ProgramState,
@@ -2476,6 +2515,7 @@ pub fn op_union_pack(
 /// Extract the tag name from a union blob as text.
 /// Format: [tag_index: 1 byte][record-format value]
 /// Looks up tag_index in tag_names to return the variant name.
+#[cfg(feature = "composite-types")]
 pub fn op_union_tag(
     _program: &Program,
     state: &mut ProgramState,
@@ -2514,6 +2554,7 @@ pub fn op_union_tag(
 }
 
 /// Extract the value from a union blob if the tag name matches.
+#[cfg(feature = "composite-types")]
 pub fn op_union_extract(
     _program: &Program,
     state: &mut ProgramState,
@@ -2569,6 +2610,7 @@ pub fn op_union_extract(
 }
 
 /// Copy a register value to a dynamically-computed destination register.
+#[cfg(feature = "composite-types")]
 pub fn op_reg_copy_offset(
     _program: &Program,
     state: &mut ProgramState,
@@ -2603,6 +2645,7 @@ pub fn op_reg_copy_offset(
 }
 
 /// Concatenate/append/prepend arrays. Runtime dispatch based on operand types.
+#[cfg(feature = "composite-types")]
 pub fn op_array_concat(
     _program: &Program,
     state: &mut ProgramState,
@@ -2662,6 +2705,7 @@ pub fn op_array_concat(
 }
 
 /// Set element at index in a record-format array BLOB.
+#[cfg(feature = "composite-types")]
 pub fn op_array_set_element(
     _program: &Program,
     state: &mut ProgramState,
@@ -2716,6 +2760,7 @@ pub fn op_array_set_element(
 }
 
 /// Extract a subslice of elements from a record-format array BLOB.
+#[cfg(feature = "composite-types")]
 pub fn op_array_slice(
     _program: &Program,
     state: &mut ProgramState,
@@ -2854,6 +2899,9 @@ pub fn op_next(
                     btree_cursor.is_empty()
                 }
             }
+            #[cfg(not(feature = "views"))]
+            Cursor::MaterializedView(_) => unreachable!("materialized view cursors are never constructed in this build"),
+            #[cfg(feature = "views")]
             Cursor::MaterializedView(mv_cursor) => {
                 let has_more = return_if_io!(mv_cursor.next());
                 !has_more
@@ -5044,6 +5092,12 @@ pub fn op_row_id(
                     .get_mut(*cursor_id)
                     .expect("cursor_id should be valid")
                 {
+                    #[cfg(not(feature = "views"))]
+                    {
+                        let _ = mv_cursor;
+                        unreachable!("materialized view cursors are never constructed in this build");
+                    }
+                    #[cfg(feature = "views")]
                     if let Some(rowid) = return_if_io!(mv_cursor.rowid()) {
                         state.registers[*dest].set_int(rowid);
                     } else {
@@ -5125,6 +5179,9 @@ pub fn op_seek_rowid(
 
         // Handle MaterializedView cursor
         let (pc, did_seek) = match cursor {
+            #[cfg(not(feature = "views"))]
+            Cursor::MaterializedView(_) => unreachable!("materialized view cursors are never constructed in this build"),
+            #[cfg(feature = "views")]
             Cursor::MaterializedView(mv_cursor) => {
                 let rowid = match state.registers[*src_reg].get_value() {
                     Value::Numeric(Numeric::Integer(rowid)) => Some(*rowid),
@@ -6038,11 +6095,11 @@ fn init_agg_payload(func: &AggFunc, payload: &mut crate::alloc::Vec<Value>) -> R
             payload.push(Value::from_i64(0)); // count
             payload.push(Value::Null); // fraction (set on first step)
         }
-        #[cfg(feature = "json")]
+        #[cfg(feature = "json-functions-full")]
         AggFunc::JsonGroupObject | AggFunc::JsonbGroupObject => {
             payload.push(Value::Blob(vec![]));
         }
-        #[cfg(feature = "json")]
+        #[cfg(feature = "json-functions-full")]
         AggFunc::JsonGroupArray | AggFunc::JsonbGroupArray => {
             payload.push(Value::Blob(vec![]));
         }
@@ -6296,7 +6353,7 @@ fn update_agg_payload(
                 "External aggregate not supported in update_agg_payload".to_string(),
             ));
         }
-        #[cfg(feature = "json")]
+        #[cfg(feature = "json-functions-full")]
         AggFunc::JsonGroupObject | AggFunc::JsonbGroupObject => {
             // arg = key, maybe_arg2 = value
             let Some(value) = maybe_arg2 else {
@@ -6351,7 +6408,7 @@ fn update_agg_payload(
                 payload.push(arg.clone());
             }
         }
-        #[cfg(feature = "json")]
+        #[cfg(feature = "json-functions-full")]
         AggFunc::JsonGroupArray | AggFunc::JsonbGroupArray => {
             // arg = value
             let mut data = convert_dbtype_to_raw_jsonb(arg, Conv::NotStrict)?;
@@ -6491,22 +6548,22 @@ fn finalize_agg_payload(func: &AggFunc, payload: &[Value]) -> Result<Value> {
                 "finalize_agg_payload called for External aggregate".to_string(),
             ));
         }
-        #[cfg(feature = "json")]
+        #[cfg(feature = "json-functions-full")]
         AggFunc::JsonGroupObject => {
             let data = payload[0].to_blob().expect("Should be blob");
             json_from_raw_bytes_agg(data, false)?
         }
-        #[cfg(feature = "json")]
+        #[cfg(feature = "json-functions-full")]
         AggFunc::JsonbGroupObject => {
             let data = payload[0].to_blob().expect("Should be blob");
             json_from_raw_bytes_agg(data, true)?
         }
-        #[cfg(feature = "json")]
+        #[cfg(feature = "json-functions-full")]
         AggFunc::JsonGroupArray => {
             let data = payload[0].to_blob().expect("Should be blob");
             json_from_raw_bytes_agg(data, false)?
         }
-        #[cfg(feature = "json")]
+        #[cfg(feature = "json-functions-full")]
         AggFunc::JsonbGroupArray => {
             let data = payload[0].to_blob().expect("Should be blob");
             json_from_raw_bytes_agg(data, true)?
@@ -6783,7 +6840,7 @@ pub fn op_agg_step(
                 AggFunc::GroupConcat | AggFunc::StringAgg => {
                     Some(state.registers[*delimiter].get_value().clone())
                 }
-                #[cfg(feature = "json")]
+                #[cfg(feature = "json-functions-full")]
                 AggFunc::JsonGroupObject | AggFunc::JsonbGroupObject => {
                     Some(state.registers[*delimiter].get_value().clone())
                 }
@@ -6873,20 +6930,20 @@ pub fn op_agg_final(
                 AggFunc::Count | AggFunc::Count0 => {
                     state.registers[dest_reg].set_int(0);
                 }
-                #[cfg(feature = "json")]
+                #[cfg(feature = "json-functions-full")]
                 AggFunc::JsonGroupArray => {
                     state.registers[dest_reg].set_text(Text::json("[]".to_string()))?;
                 }
-                #[cfg(feature = "json")]
+                #[cfg(feature = "json-functions-full")]
                 AggFunc::JsonbGroupArray => {
                     state.registers[dest_reg]
                         .set_blob(json::jsonb::Jsonb::make_empty_array(1).data())?;
                 }
-                #[cfg(feature = "json")]
+                #[cfg(feature = "json-functions-full")]
                 AggFunc::JsonGroupObject => {
                     state.registers[dest_reg].set_text(Text::json("{}".to_string()))?;
                 }
-                #[cfg(feature = "json")]
+                #[cfg(feature = "json-functions-full")]
                 AggFunc::JsonbGroupObject => {
                     state.registers[dest_reg]
                         .set_blob(json::jsonb::Jsonb::make_empty_obj(1).data())?;
@@ -7371,6 +7428,7 @@ pub fn op_function(
                 }
             }
 
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonArray
             | JsonFunc::JsonObject
             | JsonFunc::JsonbArray
@@ -7392,6 +7450,7 @@ pub fn op_function(
                     Err(e) => return Err(e),
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonExtract => {
                 let result = match arg_count {
                     0 => Ok(Value::Null),
@@ -7410,6 +7469,7 @@ pub fn op_function(
                     Err(e) => return Err(e),
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonbExtract => {
                 let result = match arg_count {
                     0 => Ok(Value::Null),
@@ -7429,6 +7489,7 @@ pub fn op_function(
                 }
             }
 
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonArrowExtract | JsonFunc::JsonArrowShiftExtract => {
                 assert_eq!(arg_count, 2);
                 let json = &state.registers[*start_reg];
@@ -7444,6 +7505,7 @@ pub fn op_function(
                     Err(e) => return Err(e),
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonArrayLength | JsonFunc::JsonType => {
                 let json_value = &state.registers[*start_reg];
                 let path_value = if arg_count > 1 {
@@ -7468,6 +7530,7 @@ pub fn op_function(
                     Err(e) => return Err(e),
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonErrorPosition => {
                 let json_value = &state.registers[*start_reg];
                 match json_error_position(json_value.get_value()) {
@@ -7475,10 +7538,12 @@ pub fn op_function(
                     Err(e) => return Err(e),
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonValid => {
                 let json_value = &state.registers[*start_reg];
                 state.registers[*dest].set_value(is_json_valid(json_value.get_value()));
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonPatch => {
                 assert_eq!(arg_count, 2);
                 assert!(*start_reg + 1 < state.registers.len());
@@ -7490,6 +7555,7 @@ pub fn op_function(
                     &state.json_cache,
                 )?);
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonbPatch => {
                 assert_eq!(arg_count, 2);
                 assert!(*start_reg + 1 < state.registers.len());
@@ -7501,6 +7567,7 @@ pub fn op_function(
                     &state.json_cache,
                 )?);
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonRemove => {
                 if let Ok(json) = json_remove(
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]),
@@ -7511,6 +7578,7 @@ pub fn op_function(
                     state.registers[*dest].set_null();
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonbRemove => {
                 if let Ok(json) = jsonb_remove(
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]),
@@ -7521,6 +7589,7 @@ pub fn op_function(
                     state.registers[*dest].set_null();
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonReplace => {
                 if let Ok(json) = json_replace(
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]),
@@ -7531,6 +7600,7 @@ pub fn op_function(
                     state.registers[*dest].set_null();
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonbReplace => {
                 if let Ok(json) = jsonb_replace(
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]),
@@ -7541,6 +7611,7 @@ pub fn op_function(
                     state.registers[*dest].set_null();
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonInsert => {
                 if let Ok(json) = json_insert(
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]),
@@ -7551,6 +7622,7 @@ pub fn op_function(
                     state.registers[*dest].set_null();
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonbInsert => {
                 if let Ok(json) = jsonb_insert(
                     registers_to_ref_values(&state.registers[*start_reg..*start_reg + arg_count]),
@@ -7561,6 +7633,7 @@ pub fn op_function(
                     state.registers[*dest].set_null();
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonPretty => {
                 let json_value = &state.registers[*start_reg];
                 let indent = if arg_count > 1 {
@@ -7588,6 +7661,7 @@ pub fn op_function(
                 let json_str = get_json(json_value.get_value(), Some(indent))?;
                 state.registers[*dest].set_value(json_str);
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonSet => {
                 if arg_count % 2 == 0 {
                     bail_constraint_error!("json_set() needs an odd number of arguments")
@@ -7602,6 +7676,7 @@ pub fn op_function(
                     Err(e) => return Err(e),
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonbSet => {
                 if arg_count % 2 == 0 {
                     bail_constraint_error!("json_set() needs an odd number of arguments")
@@ -7616,6 +7691,7 @@ pub fn op_function(
                     Err(e) => return Err(e),
                 }
             }
+            #[cfg(feature = "json-functions-full")]
             JsonFunc::JsonQuote => {
                 let json_value = &state.registers[*start_reg];
 
@@ -7623,6 +7699,12 @@ pub fn op_function(
                     Ok(result) => state.registers[*dest].set_value(result),
                     Err(e) => return Err(e),
                 }
+            }
+            #[cfg(not(feature = "json-functions-full"))]
+            other => {
+                return Err(LimboError::ParseError(format!(
+                    "json function {other} is not supported in this build"
+                )))
             }
         },
         crate::function::Func::Scalar(scalar_func) => match scalar_func {
@@ -7873,6 +7955,16 @@ pub fn op_function(
                 }
                 state.registers[*dest].set_value(Value::from_i64(value));
             }
+            #[cfg(feature = "sql-functions-full")]
+            ScalarFunc::Quote | ScalarFunc::UnistrQuote => {
+                let reg_value = state.registers[*start_reg].borrow_mut().get_value();
+                let result = match scalar_func {
+                    ScalarFunc::Quote => reg_value.exec_quote(),
+                    ScalarFunc::UnistrQuote => reg_value.exec_unistr_quote(),
+                    _ => unreachable!(),
+                };
+                state.registers[*dest].set_value(result);
+            }
             ScalarFunc::Abs
             | ScalarFunc::Lower
             | ScalarFunc::Upper
@@ -7881,8 +7973,6 @@ pub fn op_function(
             | ScalarFunc::Typeof
             | ScalarFunc::Unicode
             | ScalarFunc::Unistr
-            | ScalarFunc::UnistrQuote
-            | ScalarFunc::Quote
             | ScalarFunc::RandomBlob
             | ScalarFunc::Sign
             | ScalarFunc::Soundex
@@ -7898,8 +7988,6 @@ pub fn op_function(
                     ScalarFunc::Typeof => Some(reg_value.exec_typeof()),
                     ScalarFunc::Unicode => Some(reg_value.exec_unicode()),
                     ScalarFunc::Unistr => Some(reg_value.exec_unistr()?),
-                    ScalarFunc::Quote => Some(reg_value.exec_quote()),
-                    ScalarFunc::UnistrQuote => Some(reg_value.exec_unistr_quote()),
                     ScalarFunc::RandomBlob => {
                         Some(reg_value.exec_randomblob(|dest| pager.io.fill_bytes(dest))?)
                     }

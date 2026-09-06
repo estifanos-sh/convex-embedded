@@ -421,6 +421,12 @@ impl TypeDef {
         sql: String,
     ) -> crate::Result<Self> {
         Ok(match body {
+            #[cfg(not(feature = "composite-types"))]
+            ast::CreateTypeBody::Struct(_) | ast::CreateTypeBody::Union(_) => {
+                return Err(crate::LimboError::ParseError(
+                    "struct/union types are not supported in this build".to_string(),
+                ))
+            }
             ast::CreateTypeBody::CustomType {
                 params,
                 base,
@@ -444,6 +450,7 @@ impl TypeDef {
                     default: default.clone(),
                 },
             },
+            #[cfg(feature = "composite-types")]
             ast::CreateTypeBody::Struct(fields) => {
                 let struct_fields: Vec<StructFieldDef> = fields
                     .iter()
@@ -465,6 +472,7 @@ impl TypeDef {
                     }),
                 }
             }
+            #[cfg(feature = "composite-types")]
             ast::CreateTypeBody::Union(fields) => {
                 if fields.len() > 256 {
                     return Err(crate::LimboError::ParseError(format!(
@@ -1118,8 +1126,20 @@ impl Schema {
     }
 
     pub fn get_materialized_view(&self, name: &str) -> Option<Arc<Mutex<IncrementalView>>> {
-        let name = normalize_ident(name);
-        self.incremental_views.get(&name).cloned()
+        // Without the `views` feature no materialized view is ever registered
+        // (populate_materialized_views refuses them and CREATE MATERIALIZED VIEW
+        // does not translate), so this constant fold makes every downstream
+        // `if let Some(view)` branch statically dead.
+        #[cfg(not(feature = "views"))]
+        {
+            let _ = name;
+            return None;
+        }
+        #[cfg(feature = "views")]
+        {
+            let name = normalize_ident(name);
+            self.incremental_views.get(&name).cloned()
+        }
     }
 
     /// Check if DBSP state table exists with the current version
@@ -1199,6 +1219,12 @@ impl Schema {
 
     /// Get all materialized views that depend on a given table
     pub fn get_dependent_materialized_views(&self, table_name: &str) -> Vec<String> {
+        #[cfg(not(feature = "views"))]
+        {
+            let _ = table_name;
+            return vec![];
+        }
+        #[cfg(feature = "views")]
         if self.table_to_materialized_views.is_empty() {
             return vec![];
         }
@@ -4149,6 +4175,7 @@ fn string_literal_eq(value: &str, expected: &str) -> bool {
     value.trim_matches('\'').eq_ignore_ascii_case(expected)
 }
 
+#[cfg(any(feature = "generated-columns", feature = "alter"))]
 pub(crate) fn validate_generated_expr(expr: &Expr) -> Result<()> {
     use ast::Expr;
     match expr {
@@ -4563,8 +4590,18 @@ pub fn create_table(tbl_name: &str, body: &CreateTableBody, root_page: i64) -> R
                             {
                                 bail_parse_error!("Stored generated columns are not supported");
                             }
-                            validate_generated_expr(expr)?;
-                            generated = Some(expr.clone());
+                            #[cfg(not(feature = "generated-columns"))]
+                            {
+                                let _ = expr;
+                                bail_parse_error!(
+                                    "generated columns are not supported in this build"
+                                );
+                            }
+                            #[cfg(feature = "generated-columns")]
+                            {
+                                validate_generated_expr(expr)?;
+                                generated = Some(expr.clone());
+                            }
                         }
                         ast::ColumnConstraint::PrimaryKey {
                             order: o,
@@ -4746,6 +4783,9 @@ pub fn create_table(tbl_name: &str, body: &CreateTableBody, root_page: i64) -> R
                 col.ty_params = ty_params;
                 if let Some(t) = col_type.as_ref() {
                     if t.is_array() {
+                        #[cfg(not(feature = "composite-types"))]
+                        bail_parse_error!("array columns are not supported in this build");
+                        #[cfg(feature = "composite-types")]
                         col.set_array_dimensions(t.array_dimensions);
                     }
                 }
@@ -5472,6 +5512,9 @@ impl TryFrom<&ColumnDefinition> for Column {
         col.ty_params = ty_params;
         if let Some(t) = value.col_type.as_ref() {
             if t.is_array() {
+                #[cfg(not(feature = "composite-types"))]
+                bail_parse_error!("array columns are not supported in this build");
+                #[cfg(feature = "composite-types")]
                 col.set_array_dimensions(t.array_dimensions);
             }
         }

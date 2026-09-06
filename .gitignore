@@ -18,6 +18,8 @@ dist-ssr
 
 # Rust
 /target
+# Vendored crates build in place when driven directly, so the root anchor misses them.
+**/target/
 **/*.rs.bk
 *.node
 /packages/embedded/native/

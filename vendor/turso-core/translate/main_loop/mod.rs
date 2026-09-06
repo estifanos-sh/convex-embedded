@@ -57,6 +57,7 @@ mod conditions;
 mod hash;
 mod in_seek;
 mod init;
+#[cfg(feature = "multi-index")]
 mod multi_index;
 mod open;
 mod seek;
@@ -67,6 +68,7 @@ pub(crate) use close::CloseLoop;
 use close::{emit_autoindex, AutoIndexResult};
 use in_seek::open_in_seek_source_cursor;
 pub(crate) use init::{init_distinct, InitLoop};
+#[cfg(feature = "multi-index")]
 use multi_index::emit_multi_index_scan_loop;
 pub(crate) use open::OpenLoop;
 use seek::SeekEmitter;

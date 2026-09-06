@@ -43,7 +43,11 @@ group-by = []
 window-functions = []
 analyze = []
 cte = []
-sql-functions-full = []
+sql-functions-full = ["composite-types"]
+composite-types = []
+json-functions-full = ["json"]
+generated-columns = []
+multi-index = []
 index-methods = []
 bench = []
 checksum = []
@@ -71,6 +75,10 @@ default = [
     "analyze",
     "cte",
     "sql-functions-full",
+    "composite-types",
+    "json-functions-full",
+    "generated-columns",
+    "multi-index",
     "index-methods",
     "fs",
     "uuid",

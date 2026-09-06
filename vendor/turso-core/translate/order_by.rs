@@ -35,6 +35,7 @@ fn sort_comparator_from_func_name(func_name: &str) -> Option<SortComparatorType>
         "numeric_lt" => Some(SortComparatorType::NumericLt),
         "test_uint_lt" => Some(SortComparatorType::TestUintLt),
         "string_reverse" => Some(SortComparatorType::StringReverse),
+        #[cfg(feature = "composite-types")]
         "array_lt" => Some(SortComparatorType::ArrayLt),
         _ => None,
     }
@@ -58,6 +59,7 @@ pub(crate) fn custom_type_comparator(
         let (_, table) = referenced_tables.find_table_by_internal_id(*table_ref_id)?;
         let col = table.get_column_at(*column)?;
         // Array columns use element-wise comparison
+        #[cfg(feature = "composite-types")]
         if col.is_array() {
             return Some(SortComparatorType::ArrayLt);
         }
@@ -69,7 +71,12 @@ pub(crate) fn custom_type_comparator(
             .and_then(|op| op.func_name.as_ref())
             .and_then(|func_name| sort_comparator_from_func_name(func_name))
     } else if super::expr::expr_is_array(expr, Some(referenced_tables)) {
-        Some(SortComparatorType::ArrayLt)
+        #[cfg(feature = "composite-types")]
+        {
+            return Some(SortComparatorType::ArrayLt);
+        }
+        #[cfg(not(feature = "composite-types"))]
+        None
     } else {
         None
     }

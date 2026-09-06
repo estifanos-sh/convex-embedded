@@ -957,6 +957,7 @@ pub fn translate_expr(
                         }
                         // Arity and custom-types checks are done at bind time
                         // in validate_custom_type_function_call.
+                        #[cfg(feature = "composite-types")]
                         ScalarFunc::Array => {
                             translate_variadic_insn!(
                                 program,
@@ -967,11 +968,13 @@ pub fn translate_expr(
                                 MakeArray
                             )
                         }
+                        #[cfg(feature = "composite-types")]
                         ScalarFunc::ArrayElement => {
                             translate_fixed_insn!(program, referenced_tables, resolver, args, target_register,
                                 [array_reg <- 0, index_reg <- 1],
                                 Insn::ArrayElement { array_reg, index_reg, dest: target_register })
                         }
+                        #[cfg(feature = "composite-types")]
                         ScalarFunc::ArraySetElement => {
                             translate_fixed_insn!(program, referenced_tables, resolver, args, target_register,
                                 [array_reg <- 0, index_reg <- 1, value_reg <- 2],
@@ -1864,6 +1867,7 @@ pub fn translate_expr(
                             target_register,
                             func_ctx,
                         ),
+                        #[cfg(feature = "composite-types")]
                         ScalarFunc::StructPack => {
                             translate_variadic_insn!(
                                 program,
@@ -1874,6 +1878,7 @@ pub fn translate_expr(
                                 MakeArray
                             )
                         }
+                        #[cfg(feature = "composite-types")]
                         ScalarFunc::UnionValueFunc => {
                             let args = expect_arguments_exact!(args, 2, srf);
                             let tag_name = extract_string_literal(&args[0])?;
@@ -1919,6 +1924,7 @@ pub fn translate_expr(
                             });
                             Ok(target_register)
                         }
+                        #[cfg(feature = "composite-types")]
                         ScalarFunc::UnionTagFunc => {
                             // union_tag(col): resolve col's union type for index→name lookup.
                             let args = expect_arguments_exact!(args, 1, srf);
@@ -1933,6 +1939,7 @@ pub fn translate_expr(
                                 [src_reg <- 0],
                                 Insn::UnionTag { src_reg, dest: target_register, tag_names })
                         }
+                        #[cfg(feature = "composite-types")]
                         ScalarFunc::UnionExtractFunc => {
                             let args = expect_arguments_exact!(args, 2, srf);
                             let tag_name = extract_string_literal(&args[1])?;
@@ -1951,6 +1958,7 @@ pub fn translate_expr(
                                 [src_reg <- 0],
                                 Insn::UnionExtract { src_reg, expected_tag: tag_index, dest: target_register })
                         }
+                        #[cfg(feature = "composite-types")]
                         ScalarFunc::StructExtractFunc => {
                             let args = expect_arguments_exact!(args, 2, srf);
                             let field_name = extract_string_literal(&args[1])?;
@@ -1983,6 +1991,17 @@ pub fn translate_expr(
                             resolver,
                             target_register,
                             func_ctx,
+                        ),
+                        #[cfg(not(feature = "composite-types"))]
+                        ScalarFunc::Array
+                        | ScalarFunc::ArrayElement
+                        | ScalarFunc::ArraySetElement
+                        | ScalarFunc::StructPack
+                        | ScalarFunc::UnionValueFunc
+                        | ScalarFunc::UnionTagFunc
+                        | ScalarFunc::UnionExtractFunc
+                        | ScalarFunc::StructExtractFunc => crate::bail_parse_error!(
+                            "composite type functions are not supported in this build"
                         ),
                     }
                 }
@@ -2852,6 +2871,11 @@ pub fn translate_expr(
         ast::Expr::Qualified(_, _) => {
             unreachable!("Qualified should be resolved to a Column before translation")
         }
+        #[cfg(not(feature = "composite-types"))]
+        ast::Expr::FieldAccess { .. } => {
+            crate::bail_parse_error!("struct/union field access is not supported in this build")
+        }
+        #[cfg(feature = "composite-types")]
         ast::Expr::FieldAccess {
             base,
             field,

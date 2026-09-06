@@ -9,6 +9,10 @@ use super::{ProgramBuilder, Resolver};
 
 /// Emit bytecode to compute virtual generated columns for a row.
 #[turso_macros::trace_stack]
+#[cfg_attr(
+    not(feature = "generated-columns"),
+    allow(unused_variables, unreachable_code)
+)]
 pub fn compute_virtual_columns(
     program: &mut ProgramBuilder,
     columns: &ColumnsTopologicalSort<'_>,
@@ -16,6 +20,10 @@ pub fn compute_virtual_columns(
     resolver: &Resolver,
     table: &Arc<BTreeTable>,
 ) -> Result<()> {
+    // Without the `generated-columns` feature the schema loader refuses any
+    // table with virtual generated columns, so there is never one to compute.
+    #[cfg(not(feature = "generated-columns"))]
+    return Ok(());
     let ctx = SelfTableContext::ForDML {
         dml_ctx: dml_ctx.clone(),
         table: Arc::clone(table),

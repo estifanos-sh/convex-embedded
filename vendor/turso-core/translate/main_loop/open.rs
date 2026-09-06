@@ -547,6 +547,11 @@ impl OpenLoop {
                     )
                     .emit()?;
                 }
+                #[cfg(not(feature = "multi-index"))]
+                Operation::MultiIndexScan(_) => {
+                    unreachable!("multi-index scan plans are not produced in this build")
+                }
+                #[cfg(feature = "multi-index")]
                 Operation::MultiIndexScan(multi_idx_op) => {
                     emit_multi_index_scan_loop(
                         program,

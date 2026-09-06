@@ -2383,7 +2383,7 @@ impl<'a> LogicalPlanBuilder<'a> {
                 // mode/percentile_disc return an element of the ordered set, whose
                 // type is not known statically.
                 AggFunc::Mode | AggFunc::PercentileDisc => Ok(Type::Text),
-                #[cfg(feature = "json")]
+                #[cfg(feature = "json-functions-full")]
                 AggFunc::JsonbGroupArray
                 | AggFunc::JsonGroupArray
                 | AggFunc::JsonbGroupObject

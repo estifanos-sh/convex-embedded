@@ -922,6 +922,10 @@ fn analyze_and_terms_for_multi_index(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(
+    not(feature = "multi-index"),
+    allow(unused_variables, unreachable_code)
+)]
 /// Analyze OR clauses for OR-by-union optimization.
 ///
 /// Returns a `MultiIndexScan` access method when every disjunct can be planned
@@ -941,6 +945,12 @@ pub fn consider_multi_index_union(
     lhs_mask: &TableMask,
     analyze_stats: &AnalyzeStats,
 ) -> Result<Option<AccessMethod>> {
+    // Without the `multi-index` feature the planner never produces a
+    // multi-index scan candidate, so Operation::MultiIndexScan is unbuildable
+    // and the whole OR-by-union / AND-by-intersection machinery is unemittable.
+    #[cfg(not(feature = "multi-index"))]
+    return Ok(None);
+    #[cfg(feature = "multi-index")]
     for (where_term_idx, term) in where_clause.iter().enumerate() {
         if term.consumed {
             continue;
@@ -1067,6 +1077,10 @@ pub fn consider_multi_index_union(
 /// local term on the current table, and the final plan only survives if it
 /// beats the best ordinary access path.
 #[expect(clippy::too_many_arguments)]
+#[cfg_attr(
+    not(feature = "multi-index"),
+    allow(unused_variables, unreachable_code)
+)]
 pub fn consider_multi_index_intersection(
     rhs_table: &JoinedTable,
     where_clause: &[WhereTerm],
@@ -1081,6 +1095,8 @@ pub fn consider_multi_index_intersection(
     lhs_mask: &TableMask,
     analyze_stats: &AnalyzeStats,
 ) -> Result<Option<AccessMethod>> {
+    #[cfg(not(feature = "multi-index"))]
+    return Ok(None);
     let Some(decomposition) = analyze_and_terms_for_multi_index(
         rhs_table,
         where_clause,

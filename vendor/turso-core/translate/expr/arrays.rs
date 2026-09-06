@@ -8,6 +8,7 @@ const MAX_ARRAY_LOOP_ELEMENTS: usize = 1024;
 /// Extracts each element, applies `transform_expr` via emit_type_expr,
 /// stores results into contiguous registers, then rebuilds the blob with
 /// MakeArrayDynamic. O(N) instead of O(N²) ArraySetElement per iteration.
+#[cfg(feature = "composite-types")]
 pub(super) fn emit_array_element_loop(
     program: &mut ProgramBuilder,
     reg: usize,
@@ -124,6 +125,7 @@ pub(super) fn emit_array_element_loop(
 /// elements, and serialize to a native record-format BLOB.
 /// For custom element types with encode expressions, a per-element bytecode loop
 /// normalizes input to blob, applies encode per element, then rebuilds the blob.
+#[cfg(feature = "composite-types")]
 pub(super) fn emit_array_encode(
     program: &mut ProgramBuilder,
     reg: usize,
@@ -177,6 +179,7 @@ pub(super) fn emit_array_encode(
 /// For base element types, this is a single ArrayDecode instruction.
 /// For custom element types with decode expressions, a per-element loop
 /// extracts elements via ArrayElement, applies decode, then rebuilds the blob.
+#[cfg(feature = "composite-types")]
 pub(crate) fn emit_array_decode(
     program: &mut ProgramBuilder,
     reg: usize,
@@ -220,14 +223,19 @@ pub(crate) fn emit_custom_type_encode_columns(
 
         // Handle array columns: encode input (text or blob) -> record blob for storage
         if col.is_array() {
-            let skip_label = program.allocate_label();
-            program.emit_insn(Insn::IsNull {
-                reg,
-                target_pc: skip_label,
-            });
-            emit_array_encode(program, reg, col, resolver, table_name)?;
-            program.preassign_label_to_next_insn(skip_label);
-            continue;
+            #[cfg(not(feature = "composite-types"))]
+            crate::bail_parse_error!("array columns are not supported in this build");
+            #[cfg(feature = "composite-types")]
+            {
+                let skip_label = program.allocate_label();
+                program.emit_insn(Insn::IsNull {
+                    reg,
+                    target_pc: skip_label,
+                });
+                emit_array_encode(program, reg, col, resolver, table_name)?;
+                program.preassign_label_to_next_insn(skip_label);
+                continue;
+            }
         }
 
         let type_name = &col.ty_str;
@@ -291,12 +299,18 @@ pub(crate) fn emit_custom_type_decode_columns(
 
         // Handle array columns: decode record blob -> JSON text for display
         if col.is_array() {
+            #[cfg(not(feature = "composite-types"))]
+            crate::bail_parse_error!("array columns are not supported in this build");
+            #[cfg(feature = "composite-types")]
             let skip_label = program.allocate_label();
+            #[cfg(feature = "composite-types")]
             program.emit_insn(Insn::IsNull {
                 reg,
                 target_pc: skip_label,
             });
+            #[cfg(feature = "composite-types")]
             emit_array_decode(program, reg, col, resolver)?;
+            #[cfg(feature = "composite-types")]
             program.preassign_label_to_next_insn(skip_label);
             continue;
         }

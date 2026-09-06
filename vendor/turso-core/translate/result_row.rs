@@ -13,8 +13,8 @@ use turso_parser::ast;
 use super::{
     emitter::{LimitCtx, Resolver},
     expr::{
-        emit_array_decode, expr_is_array, translate_expr, translate_expr_no_constant_opt,
-        walk_expr, NoConstantOptReason, WalkControl,
+        expr_is_array, translate_expr, translate_expr_no_constant_opt, walk_expr,
+        NoConstantOptReason, WalkControl,
     },
     plan::{Distinctness, QueryDestination, ResultSetColumn, SelectPlan, TableReferences},
 };
@@ -409,6 +409,20 @@ pub fn emit_offset(program: &mut ProgramBuilder, jump_to: BranchOffset, reg_offs
 /// Emit ArrayDecode for result columns that produce array record blobs.
 /// Array values are stored as record-format blobs internally; this converts
 /// them to JSON text for user-facing display, just before ResultRow.
+#[cfg(not(feature = "composite-types"))]
+pub(crate) fn emit_array_decode_for_results(
+    _program: &mut ProgramBuilder,
+    _result_columns: &[ResultSetColumn],
+    _table_references: &TableReferences,
+    _start_reg: usize,
+    _resolver: &Resolver,
+) -> Result<()> {
+    // Array columns and array-producing expressions cannot exist in this build,
+    // so there is never anything to decode.
+    Ok(())
+}
+
+#[cfg(feature = "composite-types")]
 pub(crate) fn emit_array_decode_for_results(
     program: &mut ProgramBuilder,
     result_columns: &[ResultSetColumn],
@@ -440,7 +454,7 @@ pub(crate) fn emit_array_decode_for_results(
             });
 
             if let Some(col) = array_col {
-                emit_array_decode(program, reg, col, resolver)?;
+                super::expr::emit_array_decode(program, reg, col, resolver)?;
             } else {
                 program.emit_insn(Insn::ArrayDecode { reg });
             }

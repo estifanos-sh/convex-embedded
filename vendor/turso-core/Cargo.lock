@@ -3255,7 +3255,6 @@ dependencies = [
  "rand_chacha 0.9.0",
  "rapidhash",
  "regex",
- "regex-syntax",
  "roaring",
  "rstest",
  "rusqlite",

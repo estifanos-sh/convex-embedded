@@ -21,6 +21,7 @@ use crate::translate::plan::BitSet;
 use crate::types::{Extendable, Text};
 use crate::{turso_assert, turso_assert_ne, turso_debug_assert, NonNan};
 pub mod affinity;
+#[cfg(feature = "composite-types")]
 pub mod array;
 pub mod bloom_filter;
 pub mod builder;
@@ -2786,6 +2787,7 @@ pub(crate) fn make_record(
 }
 
 /// Split a register slice into an immutable ref and a mutable ref at two distinct indices.
+#[cfg(feature = "composite-types")]
 pub(crate) fn split_registers(
     registers: &mut [Register],
     src: usize,

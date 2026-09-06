@@ -2985,6 +2985,9 @@ impl Database {
     }
 
     pub fn experimental_generated_columns_enabled(&self) -> bool {
+        #[cfg(not(feature = "generated-columns"))]
+        return false;
+        #[cfg(feature = "generated-columns")]
         self.opts.enable_generated_columns
     }
 

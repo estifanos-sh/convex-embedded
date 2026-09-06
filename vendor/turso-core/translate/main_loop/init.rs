@@ -472,6 +472,11 @@ impl InitLoop {
                         _ => unreachable!("Hash joins should only occur in SELECT operations"),
                     }
                 }
+                #[cfg(not(feature = "multi-index"))]
+                Operation::MultiIndexScan(_) => {
+                    unreachable!("multi-index scan plans are not produced in this build")
+                }
+                #[cfg(feature = "multi-index")]
                 Operation::MultiIndexScan(multi_idx_op) => {
                     match mode {
                         OperationMode::SELECT => {
