@@ -204,6 +204,12 @@ function normalizeCopyInner(
     default:
       throw new Error(`${path} is not a valid Convex value: unexpected ${typeof value}`);
   }
+  // A shareable value is frozen and holds no binary, so handing it back cannot
+  // let a caller mutate state anyone else can see — the same reasoning
+  // `normalizeCopy` already applies to the root. Without it, a result assembled
+  // from cached rows is deep-copied on every read that validates a return value,
+  // rebuilding objects that are already immutable.
+  if (isShareableNormalized(value)) return value;
   if (depth > MAX_NESTING_DEPTH) {
     throw new Error(`${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`);
   }
