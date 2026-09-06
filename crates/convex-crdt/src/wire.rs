@@ -9,6 +9,8 @@
 //! engine sees one vocabulary whichever side fed it. The actor is the raw 16 bytes as hex, which is
 //! what makes the two spellings the same string for the same identity.
 
+use base64::Engine as _;
+
 use crate::protocol::{CanonicalValue, ContainerKind, ContainerOwner, Group, Operation};
 
 const MAGIC: &[u8; 4] = b"CGRP";
@@ -272,7 +274,6 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
         0x06 => {
             let length = reader.vu32()? as usize;
             let bytes = reader.take(length)?;
-            use base64::Engine as _;
             Ok(CanonicalValue::Bytes {
                 base64: base64::engine::general_purpose::STANDARD.encode(bytes),
             })
@@ -508,7 +509,7 @@ fn read_addressed(
             let scalar_ids = read_scalar_ids(reader)?;
             let key = read_string(reader)?;
             let value = read_value(reader, 0)?;
-            let affinity = affinity_of(read_affinity(reader)?);
+            let affinity = Some(affinity_of(read_affinity(reader)?));
             Operation::TextMarkAssign {
                 id,
                 container_id,
@@ -521,7 +522,7 @@ fn read_addressed(
         0x0d => {
             let scalar_ids = read_scalar_ids(reader)?;
             let key = read_string(reader)?;
-            let affinity = affinity_of(read_affinity(reader)?);
+            let affinity = Some(affinity_of(read_affinity(reader)?));
             Operation::TextMarkRetract {
                 id,
                 container_id,
@@ -561,11 +562,13 @@ fn read_addressed(
     })
 }
 
-fn affinity_of(bits: u8) -> Option<crate::protocol::TextMarkAffinity> {
-    Some(crate::protocol::TextMarkAffinity {
+/// Both boundaries are always present on the wire, so this never answers `None`: an absent
+/// affinity would be a third spelling the grammar does not have.
+fn affinity_of(bits: u8) -> crate::protocol::TextMarkAffinity {
+    crate::protocol::TextMarkAffinity {
         start: boundary(bits & 0b10 != 0),
         end: boundary(bits & 0b01 != 0),
-    })
+    }
 }
 
 fn boundary(expands: bool) -> crate::protocol::MarkBoundaryAffinity {
