@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { freezeNormalizedTreeWithEstimate, normalizeCopy } from "../../src/runtime/codec";
+import { equals, freezeNormalizedTreeWithEstimate, normalizeCopy } from "../../src/runtime/codec";
 
 describe("frozen tree sharing", () => {
   /**
@@ -76,5 +76,42 @@ describe("normalized copies", () => {
 
     expect(frozen.shareable).toBe(false);
     expect(normalizeCopy(holder)).not.toBe(holder);
+  });
+});
+
+describe("value equality", () => {
+  /**
+   * `equals` skips the field-by-field walk when two arrays hold the very same
+   * values, which is the ordinary case for a watcher rerun whose rows came back
+   * from the read cache unchanged. The identity test has to be `Object.is`, not
+   * `===`: the two disagree on exactly the pair that matters, since `-0 === 0`
+   * is true while Convex orders them apart, and `===` would therefore report a
+   * difference as equality — a mutation expectation wrongly accepted, not
+   * merely a notification missed.
+   */
+  test("negative zero is not equal to zero, alone or inside an array", () => {
+    expect(equals(-0, 0)).toBe(false);
+    expect(equals([-0], [0])).toBe(false);
+    expect(equals([1, -0], [1, 0])).toBe(false);
+  });
+
+  test("a NaN equals itself, which plain identity would deny", () => {
+    expect(equals(Number.NaN, Number.NaN)).toBe(true);
+    expect(equals([Number.NaN], [Number.NaN])).toBe(true);
+  });
+
+  test("arrays holding the same rows are equal, and one changed row is not", () => {
+    const row = { body: "a", sequence: 1 };
+    const other = { body: "b", sequence: 2 };
+
+    expect(equals([row, other], [row, other])).toBe(true);
+    expect(equals([row, other], [row, { body: "b", sequence: 2 }])).toBe(true);
+    expect(equals([row, other], [row, { body: "changed", sequence: 2 }])).toBe(false);
+    expect(equals([row, other], [row])).toBe(false);
+  });
+
+  test("a bigint is not equal to the number with the same value", () => {
+    expect(equals(1n, 1)).toBe(false);
+    expect(equals([1n], [1])).toBe(false);
   });
 });

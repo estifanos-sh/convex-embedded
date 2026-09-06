@@ -395,6 +395,21 @@ export function normalizeObject(value: Record<string, unknown>): Record<string, 
 }
 
 export function equals(a: unknown, b: unknown): boolean {
+  // `Object.is` rather than `===`, because the two disagree exactly where this
+  // has to be careful: `-0 === 0` is true while `compareValues` orders them
+  // apart, so `===` would report a difference as equality. `Object.is` splits
+  // them, and agrees with `compareValues` that a NaN equals itself.
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+      if (!Object.is(a[index], b[index])) return compare(a, b) === 0;
+    }
+    // Every element is the same value, so the arrays are equal without walking
+    // their fields — which is the ordinary case for a rerun whose rows came
+    // back from the read cache unchanged.
+    return true;
+  }
   return compare(a, b) === 0;
 }
 
