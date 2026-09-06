@@ -81,9 +81,12 @@ export class Refusal<Code extends string = string> extends Error {
   }
 }
 
-export const refuse = <Code extends string>(code: Code, meter?: ValueMeter): never => {
+// A function declaration rather than a const arrow: TypeScript only narrows on a never-returning
+// call when it can see the signature that way, and every `if (x.status === "rejected") refuse(...)`
+// below depends on that narrowing to reach the valid branch's fields.
+export function refuse(code: string, meter?: ValueMeter): never {
   throw new Refusal(code, meter);
-};
+}
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
