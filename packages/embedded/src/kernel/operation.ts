@@ -13,6 +13,7 @@ import {
   readValue,
   Refusal,
   refuse,
+  type CrdtValue,
   type ValueMeter,
   type ValueRejection,
 } from "./value.js";
@@ -71,13 +72,54 @@ const OPERATION_TYPES: readonly OperationType[] = [
 
 export type OperationRejection = ValueRejection | "scalarOffsetOverflow" | "trailingBytes";
 
+/** `law:crdt-identity-v1` bounds one operation's referenced identities before any are read. */
+const MAX_REFERENCED_IDS_PER_OPERATION = 4_096;
+
+export type OperationMeter = ValueMeter | "referencedIdsPerOperation";
+
 export type OperationResult =
   | { readonly status: "valid"; readonly type: OperationType }
   | {
       readonly status: "rejected";
       readonly code: OperationRejection;
-      readonly meter?: ValueMeter;
+      readonly meter?: OperationMeter;
     };
+
+/**
+ * What one operation costs a push, accumulated as it is decoded.
+ *
+ * Gathered during decoding rather than from a decoded tree afterwards, because the point of these
+ * meters is to stop before the work is done: a push that would exceed its bound must be refused
+ * before the bytes it declares are turned into anything.
+ */
+export type Workload = {
+  /** Container addresses this operation touched, as their canonical hex. */
+  readonly containers: Set<string>;
+  valueNodes: number;
+  referencedIds: number;
+  textScalars: number;
+};
+
+export const emptyWorkload = (): Workload => ({
+  containers: new Set(),
+  valueNodes: 0,
+  referencedIds: 0,
+  textScalars: 0,
+});
+
+const hexOf = (bytes: Uint8Array): string =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/** Every node of a decoded value, container references included — they are values too. */
+const countValue = (value: CrdtValue, work: Workload): void => {
+  work.valueNodes += 1;
+  if (value.kind === "container") {
+    work.containers.add(hexOf(value.operationId));
+    return;
+  }
+  if (value.kind === "array") for (const item of value.items) countValue(item, work);
+  if (value.kind === "object") for (const entry of value.entries) countValue(entry.value, work);
+};
 
 /**
  * Root or one dynamic container; a dynamic address carries the container's own identity.
@@ -87,12 +129,16 @@ export type OperationResult =
  * refuses as `nonCanonical` — but both reference subjects already answer `unknownTag` here, and a
  * third implementation is no place to redefine a code.
  */
-const readAddress = (reader: ByteReader): void => {
+const readAddress = (reader: ByteReader, work?: Workload): void => {
   const marker = reader.byte();
-  if (marker === 0x00) return;
+  if (marker === 0x00) {
+    work?.containers.add("00");
+    return;
+  }
   if (marker !== 0x01) refuse("unknownTag");
   const containerId = reader.take(OPERATION_ID_BYTES);
   if (containerId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
+  work?.containers.add(hexOf(containerId));
 };
 
 /** An absent-or-present marker: anything but the two spellings is not a third meaning. */
@@ -112,8 +158,14 @@ const readString = (reader: ByteReader): Uint8Array => reader.take(reader.vu32()
  * has exactly one encoding; the corpus carries a decimal-lexical ordering to refuse. Strictness is
  * what rejects a duplicate.
  */
-const readScalarIds = (reader: ByteReader): void => {
+const readScalarIds = (reader: ByteReader, work?: Workload): void => {
   const count = reader.vu32();
+  // Checked on the declared count, before a single identity is read: a push must not be able to
+  // make a decoder allocate for items it never carried.
+  if (count > MAX_REFERENCED_IDS_PER_OPERATION) {
+    refuse("limitExceeded", "referencedIdsPerOperation" as ValueMeter);
+  }
+  if (work !== undefined) work.referencedIds += count;
   if (count === 0) refuse("nonCanonical");
   let previous: Uint8Array | undefined;
   for (let index = 0; index < count; index += 1) {
@@ -138,7 +190,7 @@ const readAffinity = (reader: ByteReader): void => {
   if (affinity > 0b11) refuse("unknownTag");
 };
 
-const readPayload = (reader: ByteReader, type: OperationType): void => {
+const readPayload = (reader: ByteReader, type: OperationType, work?: Workload): void => {
   switch (type) {
     case "containerCreate": {
       const kind = reader.byte();
@@ -156,29 +208,35 @@ const readPayload = (reader: ByteReader, type: OperationType): void => {
       break;
   }
 
-  readAddress(reader);
+  readAddress(reader, work);
   switch (type) {
     case "registerAssign":
     case "setAdd":
-    case "setRetract":
-      readValue(reader);
+    case "setRetract": {
+      const value = readValue(reader);
+      if (work !== undefined) countValue(value, work);
       return;
+    }
     case "countAdd":
       // A bare signed magnitude, not a tagged value: the container already says the delta is an
       // integer, so a value tag would be a second statement of the same thing.
       readBigint(reader);
       return;
-    case "mapAssign":
+    case "mapAssign": {
       readString(reader);
-      readValue(reader);
+      const value = readValue(reader);
+      if (work !== undefined) countValue(value, work);
       return;
+    }
     case "mapRetract":
       readString(reader);
       return;
-    case "sequenceInsert":
+    case "sequenceInsert": {
       readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
-      readValue(reader);
+      const value = readValue(reader);
+      if (work !== undefined) countValue(value, work);
       return;
+    }
     case "sequenceMove":
       reader.take(OPERATION_ID_BYTES);
       readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
@@ -190,27 +248,33 @@ const readPayload = (reader: ByteReader, type: OperationType): void => {
       readOptional(reader, () => void reader.take(SCALAR_ID_BYTES));
       const text = readString(reader);
       if (text.length === 0) refuse("nonCanonical");
+      // Unicode scalars, not UTF-8 bytes: the bound is on characters a merge has to place.
+      if (work !== undefined) work.textScalars += [...new TextDecoder().decode(text)].length;
       return;
     }
     case "textRetract":
-      readScalarIds(reader);
+      readScalarIds(reader, work);
       return;
-    case "textMarkAssign":
-      readScalarIds(reader);
+    case "textMarkAssign": {
+      readScalarIds(reader, work);
       readString(reader);
-      readValue(reader);
+      const value = readValue(reader);
+      if (work !== undefined) countValue(value, work);
       readAffinity(reader);
       return;
+    }
     case "textMarkRetract":
-      readScalarIds(reader);
+      readScalarIds(reader, work);
       readString(reader);
       readAffinity(reader);
       return;
-    case "treeInsert":
+    case "treeInsert": {
       readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
       readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
-      readValue(reader);
+      const value = readValue(reader);
+      if (work !== undefined) countValue(value, work);
       return;
+    }
     case "treeMove":
       reader.take(OPERATION_ID_BYTES);
       readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
@@ -230,11 +294,11 @@ const readPayload = (reader: ByteReader, type: OperationType): void => {
  * Operations inside a group are concatenated rather than length-prefixed, so their widths are
  * known only by decoding them: a group body is read by calling this once per declared operation.
  */
-export function readOperation(reader: ByteReader): OperationType {
+export function readOperation(reader: ByteReader, work?: Workload): OperationType {
   const tag = reader.byte();
   const type = OPERATION_TYPES[tag];
   if (type === undefined) refuse("unknownTag");
-  readPayload(reader, type);
+  readPayload(reader, type, work);
   return type;
 }
 
