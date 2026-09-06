@@ -83,6 +83,14 @@ const layers = new Set(options.layers);
 /** Every scenario that precomputes per-iteration inputs sizes them for the whole measured run. */
 const totalIterations = options.iterations + options.warmups;
 
+/**
+ * `BenchStorage` implements no read cache — it has neither `readCacheStats`
+ * nor `clearReadCacheForBench` — so every `*.cache_hit` scenario measures an
+ * uncached read here and only means what its name says under `runtime-hot`.
+ * The gap is not small: `query.index.take20.cache_hit` reports 2.02ms in this
+ * layer against 0.0057ms natively. Read this layer for allocation shape and
+ * for the cost of the runtime above the store, never for cache behaviour.
+ */
 describe.skipIf(!layers.has("memory"))("memory", () => {
   registerRuntimeScenarios(createRuntimeBenchHarness);
 });
