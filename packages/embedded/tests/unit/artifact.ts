@@ -85,23 +85,32 @@ describe("Node native artifact loading", () => {
    * An artifact the operator named is not one candidate among several. A load that falls through
    * its contract verdict to a discovered addon opens against something nobody asked for.
    */
-  test("refuses an explicitly named artifact whose binding contract does not match", () => {
-    const packaged = nativeArtifactCandidates().find((candidate) => existsSync(candidate));
-    expect(packaged).toBeTypeOf("string");
-    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-mismatch-"));
-    const previous = process.env.CONVEX_EMBEDDED_NATIVE;
-    try {
-      const mismatched = writeMismatchedArtifact(packaged as string, directory);
-      process.env.CONVEX_EMBEDDED_NATIVE = mismatched;
-      expect(() => loadNativeModule()).toThrow(
-        `storage artifact binding contract mismatch at ${mismatched}`,
-      );
-    } finally {
-      if (previous === undefined) delete process.env.CONVEX_EMBEDDED_NATIVE;
-      else process.env.CONVEX_EMBEDDED_NATIVE = previous;
-      rmSync(directory, { force: true, recursive: true });
-    }
-  });
+  /**
+   * Copies, patches and re-signs the packaged addon — 16.7MB through `codesign`
+   * — so the default five seconds is not a budget this can rely on when the
+   * suite is loaded. It runs in well under a second on a quiet machine.
+   */
+  test(
+    "refuses an explicitly named artifact whose binding contract does not match",
+    { timeout: 30_000 },
+    () => {
+      const packaged = nativeArtifactCandidates().find((candidate) => existsSync(candidate));
+      expect(packaged).toBeTypeOf("string");
+      const directory = mkdtempSync(join(tmpdir(), "convex-embedded-mismatch-"));
+      const previous = process.env.CONVEX_EMBEDDED_NATIVE;
+      try {
+        const mismatched = writeMismatchedArtifact(packaged as string, directory);
+        process.env.CONVEX_EMBEDDED_NATIVE = mismatched;
+        expect(() => loadNativeModule()).toThrow(
+          `storage artifact binding contract mismatch at ${mismatched}`,
+        );
+      } finally {
+        if (previous === undefined) delete process.env.CONVEX_EMBEDDED_NATIVE;
+        else process.env.CONVEX_EMBEDDED_NATIVE = previous;
+        rmSync(directory, { force: true, recursive: true });
+      }
+    },
+  );
 
   /**
    * The refusal above and this load are one branch. Without this, a loader that threw on every
