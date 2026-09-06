@@ -8,7 +8,8 @@
  */
 
 import { ByteReader, Refusal, refuse } from "./value.js";
-import { concat, hex } from "./identity.js";
+import { hex } from "./identity.js";
+import { nodeContentHash } from "./node.js";
 
 const DOMAIN = "convex-crdt/normalized-capsule/v1\0";
 const LINEAGE_KEY_BYTES = 32;
@@ -36,8 +37,7 @@ const LIMITS = {
   keyUtf8Bytes: 1_024,
 } as const;
 
-/** `NodeRef` family five: a capsule is content-addressed like every other immutable node. */
-const CAPSULE_FAMILY = 5;
+/** A capsule is content-addressed like every other immutable node. */
 const CODEC = 1;
 
 export type CapsuleDelta = "none" | "ordinary" | "visibility";
@@ -59,35 +59,8 @@ export type CapsuleResult =
 
 const encoder = new TextEncoder();
 
-const u32 = (value: number): Uint8Array =>
-  Uint8Array.of((value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff);
 
-const sha256 = async (bytes: Uint8Array): Promise<Uint8Array> => {
-  const subtle = (globalThis.crypto as Crypto | undefined)?.subtle;
-  if (subtle === undefined) {
-    throw new Error("the CRDT kernel requires crypto.subtle.digest for SHA-256");
-  }
-  const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return new Uint8Array(await subtle.digest("SHA-256", copy as ArrayBuffer));
-};
 
-/** A node's identity is its family, codec, length, and bytes — never a physical row id. */
-export const nodeContentHash = async (
-  family: number,
-  codec: number,
-  canonical: Uint8Array,
-): Promise<string> =>
-  hex(
-    await sha256(
-      concat(
-        encoder.encode("convex-crdt/node-content/v1\0"),
-        Uint8Array.of(family),
-        Uint8Array.of((codec >>> 8) & 0xff, codec & 0xff),
-        u32(canonical.length),
-        canonical,
-      ),
-    ),
-  );
 
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -390,7 +363,7 @@ export async function decodeCapsule(
     if (expected !== undefined) {
       if (expected.family !== "capsule" || expected.codec !== CODEC) refuse("semanticMismatch");
       if (expected.canonicalLength !== bytes.length) refuse("lengthMismatch");
-      if (expected.rootHashHex !== (await nodeContentHash(CAPSULE_FAMILY, CODEC, bytes))) {
+      if (expected.rootHashHex !== (await nodeContentHash("capsule", CODEC, bytes))) {
         refuse("digestMismatch");
       }
     }
@@ -455,7 +428,7 @@ export async function decodeCapsule(
       recordTags,
       ownerPathBytes: meters.ownerPathBytes,
       canonicalLength: bytes.length,
-      rootHashHex: await nodeContentHash(CAPSULE_FAMILY, CODEC, bytes),
+      rootHashHex: await nodeContentHash("capsule", CODEC, bytes),
     };
   } catch (error) {
     if (error instanceof Refusal) return { status: "rejected", code: error.code };
