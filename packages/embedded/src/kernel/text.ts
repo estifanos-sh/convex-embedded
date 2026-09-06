@@ -74,7 +74,7 @@ const transitiveDependencies = (scenario: Scenario, group: Group): Set<string> =
 };
 
 /** Everything the author of one operation could see: its dependencies, plus its own earlier work. */
-const authorView = (scenario: Scenario, source: Located): Located[] => {
+export const authorView = (scenario: Scenario, source: Located): Located[] => {
   const dependencyIds = transitiveDependencies(scenario, source.group);
   const groups = scenario.groups.filter(({ id }) => dependencyIds.has(id));
   const view = visibleOperations({ epoch: scenario.epoch, groups }, groups.map(({ id }) => id));
