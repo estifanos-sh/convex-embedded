@@ -104,7 +104,7 @@ export const authorView = (scenario: Scenario, source: Located): Located[] => {
  * author's own anchors describe. A scalar the author could already see and chose not to name is
  * never swept in later.
  */
-const markCoversScalar = (
+export const markCoversScalar = (
   scenario: Scenario,
   mark: Located,
   scalar: Scalar,

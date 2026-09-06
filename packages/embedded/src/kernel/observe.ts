@@ -72,11 +72,18 @@ type Placement = Located & { readonly anchor: string | null; readonly item: stri
  * A losing or retracted placement still anchors the ones that named it, so it is walked through
  * even though it contributes no item — otherwise everything placed after it would vanish with it.
  */
-const placementOrder = (
+/**
+ * The same traversal, keeping the placements that contribute no visible item.
+ *
+ * A binding needs them: a stable position anchored on a retracted or losing placement still has to
+ * resolve, and it resolves to the gap that placement would have occupied. Dropping them here would
+ * leave the binding unable to answer where such a token points.
+ */
+const placementWalk = (
   placements: readonly Placement[],
   winners: ReadonlyMap<string, Placement>,
   retracted: ReadonlySet<string>,
-): string[] => {
+): { readonly item: string; readonly placement: Placement; readonly visible: boolean }[] => {
   const children = new Map<string | null, Placement[]>();
   for (const placement of placements) {
     const bucket = children.get(placement.anchor) ?? [];
@@ -86,18 +93,16 @@ const placementOrder = (
   for (const bucket of children.values()) {
     bucket.sort((left, right) => comparePriority(right.priority, left.priority));
   }
-  const result: string[] = [];
+  const result: { item: string; placement: Placement; visible: boolean }[] = [];
   const visiting = new Set<string>();
   const visit = (anchor: string | null): void => {
     for (const placement of children.get(anchor) ?? []) {
       if (visiting.has(placement.operation.id)) continue;
       visiting.add(placement.operation.id);
-      if (
+      const visible =
         winners.get(placement.item)?.operation.id === placement.operation.id &&
-        !retracted.has(placement.item)
-      ) {
-        result.push(placement.item);
-      }
+        !retracted.has(placement.item);
+      result.push({ item: placement.item, placement, visible });
       visit(placement.operation.id);
       visiting.delete(placement.operation.id);
     }
@@ -106,7 +111,29 @@ const placementOrder = (
   return result;
 };
 
-export const observeSequence = (operations: readonly Located[]): unknown => {
+const placementOrder = (
+  placements: readonly Placement[],
+  winners: ReadonlyMap<string, Placement>,
+  retracted: ReadonlySet<string>,
+): string[] =>
+  placementWalk(placements, winners, retracted)
+    .filter((step) => step.visible)
+    .map((step) => step.item);
+
+/**
+ * The placements, values and winners a sequence resolves to.
+ *
+ * Split out of the observer because a binding needs more of it than a value: the winning placement
+ * is an element's stable position, and the losing and retracted ones still have to be locatable.
+ */
+export const sequenceState = (
+  operations: readonly Located[],
+): {
+  readonly values: ReadonlyMap<string, CrdtScalar>;
+  readonly placements: readonly Placement[];
+  readonly winners: ReadonlyMap<string, Placement>;
+  readonly retracted: ReadonlySet<string>;
+} => {
   const values = new Map<string, CrdtScalar>();
   const placements: Placement[] = [];
   const retracted = new Set<string>();
@@ -128,6 +155,11 @@ export const observeSequence = (operations: readonly Located[]): unknown => {
       winners.set(placement.item, placement);
     }
   }
+  return { values, placements, winners, retracted };
+};
+
+export const observeSequence = (operations: readonly Located[]): unknown => {
+  const { values, placements, winners, retracted } = sequenceState(operations);
   return {
     kind: "sequence",
     elements: placementOrder(placements, winners, retracted).map((id) => ({
@@ -137,7 +169,7 @@ export const observeSequence = (operations: readonly Located[]): unknown => {
   };
 };
 
-export { placementOrder, byBytes };
+export { placementOrder, placementWalk, byBytes };
 export type { Placement };
 
 type TreePlacement = Located & { readonly node: string; readonly parent: string | null };
@@ -150,7 +182,23 @@ type TreePlacement = Located & { readonly node: string; readonly parent: string 
  * placement rather than disappearing — a node never loses its content because two peers disagreed
  * about where it belongs.
  */
-export const observeTree = (operations: readonly Located[]): unknown => {
+/**
+ * A tree's resolved shape: where each node ended up, which placement put it there, and whether it
+ * is hidden.
+ *
+ * The binding needs the placement identity and the resolved parent, neither of which is a value, so
+ * the derivation is shared rather than duplicated — a second copy of cycle-breaking would be a
+ * second answer to which placement lost.
+ */
+export const treeState = (
+  operations: readonly Located[],
+): {
+  readonly values: ReadonlyMap<string, CrdtScalar>;
+  readonly parents: ReadonlyMap<string, string | null>;
+  readonly placementOf: (node: string) => string | undefined;
+  readonly orderChildren: (parent: string | null) => string[];
+  readonly hidden: (node: string) => boolean;
+} => {
   const values = new Map<string, CrdtScalar>();
   const candidates = new Map<string, TreePlacement[]>();
   const retracted = new Set<string>();
@@ -260,6 +308,17 @@ export const observeTree = (operations: readonly Located[]): unknown => {
     return false;
   };
 
+  return {
+    values,
+    parents: resolvedParents,
+    placementOf: (node: string) => selected(node)?.operation.id,
+    orderChildren,
+    hidden,
+  };
+};
+
+export const observeTree = (operations: readonly Located[]): unknown => {
+  const { values, orderChildren, hidden } = treeState(operations);
   const build = (node: string): unknown => ({
     id: node,
     value: values.get(node),
@@ -267,11 +326,10 @@ export const observeTree = (operations: readonly Located[]): unknown => {
       .filter((child) => !hidden(child))
       .map(build),
   });
-
   return {
     kind: "tree",
     roots: orderChildren(null)
-      .filter((n) => !hidden(n))
+      .filter((node) => !hidden(node))
       .map(build),
   };
 };
