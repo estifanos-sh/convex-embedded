@@ -25,7 +25,7 @@ const ACTOR_BYTES = 16;
 const SCALAR_ID_BYTES = OPERATION_ID_BYTES + 2;
 const MAX_SCALAR_OFFSET = 32_767;
 /** Seven container kinds, in the order `law:noun-crdt` registers them. */
-const CONTAINER_KINDS = ["register", "count", "set", "map", "sequence", "text", "tree"] as const;
+export const CONTAINER_KINDS = ["register", "count", "set", "map", "sequence", "text", "tree"] as const;
 
 export type ContainerKind = (typeof CONTAINER_KINDS)[number];
 
@@ -69,6 +69,62 @@ const OPERATION_TYPES: readonly OperationType[] = [
   "treeRetract",
   "groupVisibilityAssign",
 ];
+
+/**
+ * One decoded operation, in the shape the authoring surface builds and the encoder writes back.
+ *
+ * Kept structurally identical to the wire order so that encoding is a transcription rather than a
+ * second design. Anything the two could disagree about would be a place where a group this kernel
+ * authored decoded as something else.
+ */
+export type AuthoredOperation =
+  | { readonly type: "containerCreate"; readonly kind: number }
+  | { readonly type: "groupVisibilityAssign"; readonly groupId: Uint8Array; readonly visible: boolean }
+  | ({ readonly address: Uint8Array | null } & (
+      | { readonly type: "registerAssign" | "setAdd" | "setRetract"; readonly value: CrdtValue }
+      | { readonly type: "countAdd"; readonly delta: bigint }
+      | { readonly type: "mapAssign"; readonly key: Uint8Array; readonly value: CrdtValue }
+      | { readonly type: "mapRetract"; readonly key: Uint8Array }
+      | {
+          readonly type: "sequenceInsert";
+          readonly after: Uint8Array | null;
+          readonly value: CrdtValue;
+        }
+      | {
+          readonly type: "sequenceMove";
+          readonly elementId: Uint8Array;
+          readonly after: Uint8Array | null;
+        }
+      | { readonly type: "sequenceRetract"; readonly elementId: Uint8Array }
+      | { readonly type: "textInsert"; readonly after: Uint8Array | null; readonly text: Uint8Array }
+      | { readonly type: "textRetract"; readonly scalarIds: readonly Uint8Array[] }
+      | {
+          readonly type: "textMarkAssign";
+          readonly scalarIds: readonly Uint8Array[];
+          readonly key: Uint8Array;
+          readonly value: CrdtValue;
+          readonly affinity: number;
+        }
+      | {
+          readonly type: "textMarkRetract";
+          readonly scalarIds: readonly Uint8Array[];
+          readonly key: Uint8Array;
+          readonly affinity: number;
+        }
+      | {
+          readonly type: "treeInsert";
+          readonly parent: Uint8Array | null;
+          readonly after: Uint8Array | null;
+          readonly value: CrdtValue;
+        }
+      | {
+          readonly type: "treeMove";
+          readonly nodeId: Uint8Array;
+          readonly parent: Uint8Array | null;
+          readonly after: Uint8Array | null;
+        }
+      | { readonly type: "treeRetract"; readonly nodeId: Uint8Array }
+    ));
 
 export type OperationRejection = ValueRejection | "scalarOffsetOverflow" | "trailingBytes";
 
@@ -129,24 +185,25 @@ const countValue = (value: CrdtValue, work: Workload): void => {
  * refuses as `nonCanonical` — but both reference subjects already answer `unknownTag` here, and a
  * third implementation is no place to redefine a code.
  */
-const readAddress = (reader: ByteReader, work?: Workload): void => {
+const readAddress = (reader: ByteReader, work?: Workload): Uint8Array | null => {
   const marker = reader.byte();
   if (marker === 0x00) {
     work?.containers.add("00");
-    return;
+    return null;
   }
   if (marker !== 0x01) refuse("unknownTag");
   const containerId = reader.take(OPERATION_ID_BYTES);
   if (containerId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
   work?.containers.add(hexOf(containerId));
+  return containerId;
 };
 
 /** An absent-or-present marker: anything but the two spellings is not a third meaning. */
-const readOptional = (reader: ByteReader, read: () => void): void => {
+const readOptional = <T>(reader: ByteReader, read: () => T): T | null => {
   const marker = reader.byte();
-  if (marker === 0x00) return;
+  if (marker === 0x00) return null;
   if (marker !== 0x01) refuse("nonCanonical");
-  read();
+  return read();
 };
 
 const readString = (reader: ByteReader): Uint8Array => reader.take(reader.vu32());
@@ -158,7 +215,7 @@ const readString = (reader: ByteReader): Uint8Array => reader.take(reader.vu32()
  * has exactly one encoding; the corpus carries a decimal-lexical ordering to refuse. Strictness is
  * what rejects a duplicate.
  */
-const readScalarIds = (reader: ByteReader, work?: Workload): void => {
+const readScalarIds = (reader: ByteReader, work?: Workload): Uint8Array[] => {
   const count = reader.vu32();
   // Checked on the declared count, before a single identity is read: a push must not be able to
   // make a decoder allocate for items it never carried.
@@ -167,9 +224,11 @@ const readScalarIds = (reader: ByteReader, work?: Workload): void => {
   }
   if (work !== undefined) work.referencedIds += count;
   if (count === 0) refuse("nonCanonical");
+  const scalars: Uint8Array[] = [];
   let previous: Uint8Array | undefined;
   for (let index = 0; index < count; index += 1) {
     const scalar = reader.take(SCALAR_ID_BYTES);
+    scalars.push(scalar);
     if (scalar.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
     const offset = (scalar[OPERATION_ID_BYTES]! << 8) + scalar[OPERATION_ID_BYTES + 1]!;
     if (offset > MAX_SCALAR_OFFSET) refuse("scalarOffsetOverflow");
@@ -182,107 +241,108 @@ const readScalarIds = (reader: ByteReader, work?: Workload): void => {
     }
     previous = scalar;
   }
+  return scalars;
 };
 
 /** Two bits: bit one expands the start, bit zero expands the end. No third spelling. */
-const readAffinity = (reader: ByteReader): void => {
+const readAffinity = (reader: ByteReader): number => {
   const affinity = reader.byte();
   if (affinity > 0b11) refuse("unknownTag");
+  return affinity;
 };
 
-const readPayload = (reader: ByteReader, type: OperationType, work?: Workload): void => {
+const readPayload = (
+  reader: ByteReader,
+  type: OperationType,
+  work?: Workload,
+): AuthoredOperation => {
   switch (type) {
     case "containerCreate": {
       const kind = reader.byte();
       if (kind >= CONTAINER_KINDS.length) refuse("unknownTag");
-      return;
+      return { type, kind };
     }
     case "groupVisibilityAssign": {
       const groupId = reader.take(GROUP_ID_BYTES);
       if (groupId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
       const visible = reader.byte();
       if (visible > 0x01) refuse("nonCanonical");
-      return;
+      return { type, groupId, visible: visible === 0x01 };
     }
     default:
       break;
   }
 
-  readAddress(reader, work);
+  const address = readAddress(reader, work);
+  const counted = (value: CrdtValue): CrdtValue => {
+    if (work !== undefined) countValue(value, work);
+    return value;
+  };
+  const operationId = (): Uint8Array => reader.take(OPERATION_ID_BYTES);
+
   switch (type) {
     case "registerAssign":
     case "setAdd":
-    case "setRetract": {
-      const value = readValue(reader);
-      if (work !== undefined) countValue(value, work);
-      return;
-    }
+    case "setRetract":
+      return { type, address, value: counted(readValue(reader)) };
     case "countAdd":
       // A bare signed magnitude, not a tagged value: the container already says the delta is an
       // integer, so a value tag would be a second statement of the same thing.
-      readBigint(reader);
-      return;
+      return { type, address, delta: readBigint(reader) };
     case "mapAssign": {
-      readString(reader);
-      const value = readValue(reader);
-      if (work !== undefined) countValue(value, work);
-      return;
+      const key = readString(reader);
+      return { type, address, key, value: counted(readValue(reader)) };
     }
     case "mapRetract":
-      readString(reader);
-      return;
+      return { type, address, key: readString(reader) };
     case "sequenceInsert": {
-      readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
-      const value = readValue(reader);
-      if (work !== undefined) countValue(value, work);
-      return;
+      const after = readOptional(reader, operationId);
+      return { type, address, after, value: counted(readValue(reader)) };
     }
-    case "sequenceMove":
-      reader.take(OPERATION_ID_BYTES);
-      readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
-      return;
+    case "sequenceMove": {
+      const elementId = operationId();
+      return { type, address, elementId, after: readOptional(reader, operationId) };
+    }
     case "sequenceRetract":
-      reader.take(OPERATION_ID_BYTES);
-      return;
+      return { type, address, elementId: operationId() };
     case "textInsert": {
-      readOptional(reader, () => void reader.take(SCALAR_ID_BYTES));
+      const after = readOptional(reader, () => reader.take(SCALAR_ID_BYTES));
       const text = readString(reader);
       if (text.length === 0) refuse("nonCanonical");
       // Unicode scalars, not UTF-8 bytes: the bound is on characters a merge has to place.
       if (work !== undefined) work.textScalars += [...new TextDecoder().decode(text)].length;
-      return;
+      return { type, address, after, text };
     }
     case "textRetract":
-      readScalarIds(reader, work);
-      return;
+      return { type, address, scalarIds: readScalarIds(reader, work) };
     case "textMarkAssign": {
-      readScalarIds(reader, work);
-      readString(reader);
-      const value = readValue(reader);
-      if (work !== undefined) countValue(value, work);
-      readAffinity(reader);
-      return;
+      const scalarIds = readScalarIds(reader, work);
+      const key = readString(reader);
+      const value = counted(readValue(reader));
+      return { type, address, scalarIds, key, value, affinity: readAffinity(reader) };
     }
-    case "textMarkRetract":
-      readScalarIds(reader, work);
-      readString(reader);
-      readAffinity(reader);
-      return;
+    case "textMarkRetract": {
+      const scalarIds = readScalarIds(reader, work);
+      const key = readString(reader);
+      return { type, address, scalarIds, key, affinity: readAffinity(reader) };
+    }
     case "treeInsert": {
-      readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
-      readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
-      const value = readValue(reader);
-      if (work !== undefined) countValue(value, work);
-      return;
+      const parent = readOptional(reader, operationId);
+      const after = readOptional(reader, operationId);
+      return { type, address, parent, after, value: counted(readValue(reader)) };
     }
-    case "treeMove":
-      reader.take(OPERATION_ID_BYTES);
-      readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
-      readOptional(reader, () => void reader.take(OPERATION_ID_BYTES));
-      return;
+    case "treeMove": {
+      const nodeId = operationId();
+      return {
+        type,
+        address,
+        nodeId,
+        parent: readOptional(reader, operationId),
+        after: readOptional(reader, operationId),
+      };
+    }
     case "treeRetract":
-      reader.take(OPERATION_ID_BYTES);
-      return;
+      return { type, address, nodeId: operationId() };
     default:
       refuse("unknownTag");
   }
@@ -295,11 +355,15 @@ const readPayload = (reader: ByteReader, type: OperationType, work?: Workload): 
  * known only by decoding them: a group body is read by calling this once per declared operation.
  */
 export function readOperation(reader: ByteReader, work?: Workload): OperationType {
+  return readAuthored(reader, work).type;
+}
+
+/** The same read, keeping what it decoded. */
+export function readAuthored(reader: ByteReader, work?: Workload): AuthoredOperation {
   const tag = reader.byte();
   const type = OPERATION_TYPES[tag];
   if (type === undefined) refuse("unknownTag");
-  readPayload(reader, type, work);
-  return type;
+  return readPayload(reader, type, work);
 }
 
 /** Decodes one operation alone. A suffix is never ignored: it owns its whole frame. */
