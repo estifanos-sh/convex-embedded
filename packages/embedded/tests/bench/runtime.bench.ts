@@ -378,6 +378,30 @@ function registerWatchScenarios(createHarness: HarnessFactory, subscribers: numb
     });
   });
 
+  benchScenario(`watch.constant_work_fanout.${subscribers}`, async () => {
+    const harness = await createHarness({ seedRows: 40 });
+    const tracker = createWatchTracker(subscribers);
+    const stops = Array.from({ length: subscribers }, (_, index) =>
+      harness.runner.onUpdate(
+        runtimeBenchRevs.listByChannelNonce,
+        { channel: harness.channel, limit: 20, nonce: index },
+        () => tracker.callback(),
+      ),
+    );
+    await tracker.waitForInitial();
+    let sequence = 0;
+    return watchCase(harness, stops, async () => {
+      sequence += 1;
+      const settled = tracker.waitForNext();
+      await harness.runner.runMutation(runtimeBenchRevs.patch, {
+        body: `watch-constant-${sequence}`,
+        id: harness.ids[0]!,
+        updated: sequence,
+      });
+      await settled;
+    });
+  });
+
   benchScenario(`watch.distinct_query_fanout.${subscribers}`, async () => {
     const harness = await createHarness({ seedRows: Math.max(20, subscribers) });
     const tracker = createWatchTracker(subscribers);

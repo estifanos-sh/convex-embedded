@@ -129,6 +129,21 @@ export const benchModules = {
     },
   }),
   /**
+   * `listByChannel` with an argument the handler ignores. Distinct `nonce`
+   * values make distinct watch keys that read identical rows, which isolates
+   * how the notify path scales with watcher count. `distinct_query_fanout`
+   * cannot: its watchers take `limit: index + 1`, so N of them read N(N+1)/2
+   * rows and its curve measures rows rather than watchers.
+   */
+  listByChannelNonce: query({
+    args: { channel: v.string(), limit: v.number(), nonce: v.number() },
+    handler: (ctx, args) =>
+      ctx.db
+        .query("messages")
+        .withIndex("by_channel", (index) => index.eq("channel", args.channel))
+        .take(args.limit),
+  }),
+  /**
    * Reads the same page `listByChannel` does and then spends its time in the
    * interpreter rather than in the store. It brackets the compute-to-crossing
    * ratio from the far end: every other module here is thin enough that its
@@ -162,6 +177,7 @@ export const runtimeBenchRevs = {
   get: "messages:get",
   insert: "messages:insert",
   listByChannel: "messages:listByChannel",
+  listByChannelNonce: "messages:listByChannelNonce",
   patch: "messages:patch",
   readYourWrites: "messages:readYourWrites",
   seed: "messages:seed",
