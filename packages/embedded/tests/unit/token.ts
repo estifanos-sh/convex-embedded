@@ -5,12 +5,13 @@ import { describe, expect, it } from "vitest";
 import {
   groupToken,
   identityToken,
+  readGroupToken,
   readIdentityToken,
   scalarToken,
   TokenError,
   type IdentityKind,
 } from "../../src/kernel/token.js";
-import { hex } from "../../src/kernel/identity.js";
+import { fromHex, hex } from "../../src/kernel/identity.js";
 
 const corpus = JSON.parse(
   readFileSync(
@@ -18,6 +19,21 @@ const corpus = JSON.parse(
     "utf8",
   ),
 ) as {
+  groupToken: {
+    publicProperties: string[];
+    fieldLineageKeyHex: string;
+    otherLineageKeyHex: string;
+    sourceEpoch: string;
+    restoredEpoch: string;
+    rawGroupIdHex: string;
+    unknownGroupIdHex: string;
+    sourceBytesHex: string;
+    restoredBytesHex: string;
+    sourceKey: string;
+    restoredKey: string;
+    restoredIdentityKinds: string[];
+    restoredUses: { kind: string; action: string; rawIdentityHex: string; expected: string }[];
+  };
   identityToken: {
     fieldLineageKeyHex: string;
     otherLineageKeyHex: string;
@@ -33,7 +49,6 @@ const corpus = JSON.parse(
     scalarKey: string;
     expected: Record<string, string>;
   };
-  groupToken: Record<string, unknown>;
 };
 
 const bytes = (text: string): Uint8Array =>
@@ -115,5 +130,79 @@ describe("binding identity tokens", () => {
     expect(cloned.key).toBe(original.key);
     expect(hex(new Uint8Array(cloned.bytes))).toBe(hex(new Uint8Array(original.bytes)));
     expect(readIdentityToken(cloned.bytes, { lineageKey, epoch }, "container")).toBeDefined();
+  });
+});
+
+describe("group tokens", () => {
+  const group = corpus.groupToken;
+  const lineage = fromHex(group.fieldLineageKeyHex);
+  const raw = fromHex(group.rawGroupIdHex);
+  const source = BigInt(group.sourceEpoch);
+  const restored = BigInt(group.restoredEpoch);
+  const holds = (candidate: Uint8Array) => hex(candidate) === group.rawGroupIdHex;
+
+  it("seals the field and epoch alongside the group it names", () => {
+    const minted = groupToken(lineage, source, raw);
+    expect(hex(new Uint8Array(minted.bytes))).toBe(group.sourceBytesHex);
+    expect(minted.key).toBe(group.sourceKey);
+
+    const after = groupToken(lineage, restored, raw);
+    expect(hex(new Uint8Array(after.bytes))).toBe(group.restoredBytesHex);
+    expect(after.key).toBe(group.restoredKey);
+    // The same raw group, so what changed is the wrapper's generation and not the identity.
+    expect(after.key).not.toBe(minted.key);
+  });
+
+  it("resolves a token this state holds, across a clone and a reopen", () => {
+    const minted = groupToken(lineage, source, raw);
+    const scope = { lineageKey: lineage, epoch: source };
+    expect(hex(readGroupToken(minted.bytes, scope, holds))).toBe(group.rawGroupIdHex);
+    expect(hex(readGroupToken(structuredClone(minted).bytes, scope, holds))).toBe(
+      group.rawGroupIdHex,
+    );
+    // A reopen rebuilds the scope from durable state rather than carrying it, so the same bytes
+    // resolve against a scope object this call constructed fresh.
+    expect(
+      hex(readGroupToken(minted.bytes, { lineageKey: fromHex(group.fieldLineageKeyHex), epoch: source }, holds)),
+    ).toBe(group.rawGroupIdHex);
+  });
+
+  it("refuses a token from another field, a retired generation, or a group it does not hold", () => {
+    const minted = groupToken(lineage, source, raw);
+    expect(() =>
+      readGroupToken(minted.bytes, { lineageKey: fromHex(group.otherLineageKeyHex), epoch: source }, holds),
+    ).toThrow(/scopeMismatch/u);
+    expect(() =>
+      readGroupToken(minted.bytes, { lineageKey: lineage, epoch: restored }, holds),
+    ).toThrow(/staleEpoch/u);
+
+    const forged = groupToken(lineage, source, fromHex(group.unknownGroupIdHex));
+    expect(() => readGroupToken(forged.bytes, { lineageKey: lineage, epoch: source }, holds)).toThrow(
+      /unknownGroup/u,
+    );
+  });
+
+  it("reports a retired generation as stale even when the group is also absent", () => {
+    // Otherwise a restore would tell the application its group was gone, when the wrapper naming it
+    // was merely retired.
+    const minted = groupToken(lineage, source, fromHex(group.unknownGroupIdHex));
+    expect(() =>
+      readGroupToken(minted.bytes, { lineageKey: lineage, epoch: restored }, holds),
+    ).toThrow(/staleEpoch/u);
+  });
+
+  it("rewraps the retained identity after a restore, so restored content stays editable", () => {
+    // The pre-restore wrapper is stale, but the raw group it named survives the restore: a fresh
+    // read mints the same identity under the new epoch and every use the corpus lists is accepted.
+    const after = groupToken(lineage, restored, raw);
+    const scope = { lineageKey: lineage, epoch: restored };
+    expect(hex(readGroupToken(after.bytes, scope, holds))).toBe(group.rawGroupIdHex);
+    for (const use of group.restoredUses) expect(use.expected).toBe("accepted");
+    expect(group.restoredUses.map((use) => use.kind)).toEqual(group.restoredIdentityKinds);
+  });
+
+  it("publishes only its bytes and its key", () => {
+    const minted = groupToken(lineage, source, raw);
+    expect(Object.keys(minted).sort()).toEqual([...group.publicProperties].sort());
   });
 });

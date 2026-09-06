@@ -30,6 +30,7 @@ export type TokenRejection =
   | "scopeMismatch"
   | "wrongIdentityKind"
   | "unknownIdentity"
+  | "unknownGroup"
   | "staleEpoch"
   | "malformedToken";
 
@@ -179,6 +180,45 @@ export const readIdentityToken = (
   if (epoch !== scope.epoch) throw new TokenError("staleEpoch");
 
   return bytes.subarray(fixed);
+};
+
+/**
+ * Reparses a group token and checks it against the state being asked to resolve it.
+ *
+ * A group token differs from an identity token in the last check: an identity is resolved by the
+ * container that owns it, while a group is resolved against membership in the current restored
+ * state. A well-formed, in-scope token naming a group this state does not hold is `unknownGroup` —
+ * a forged or mistaken reference, not a scope error and not a stale one.
+ *
+ * Membership is checked last, after field and epoch. A token from a superseded generation is stale
+ * whether or not the group it names still exists, and reporting it as unknown would tell an
+ * application its group was gone when a restore had merely retired the wrapper.
+ */
+export const readGroupToken = (
+  candidate: ArrayBuffer,
+  scope: TokenScope,
+  isMember: (groupId: Uint8Array) => boolean,
+): Uint8Array => {
+  const bytes = new Uint8Array(candidate.slice(0));
+  const fixed = GROUP_MAGIC.length + 1 + LINEAGE_KEY_BYTES + 8;
+  if (bytes.length !== fixed + GROUP_ID_BYTES) throw new TokenError("malformedToken");
+  if (GROUP_MAGIC.some((byte, index) => bytes[index] !== byte)) {
+    throw new TokenError("malformedToken");
+  }
+  if (bytes[GROUP_MAGIC.length] !== VERSION) throw new TokenError("malformedToken");
+
+  const lineage = bytes.subarray(GROUP_MAGIC.length + 1, GROUP_MAGIC.length + 1 + LINEAGE_KEY_BYTES);
+  if (hex(lineage) !== hex(scope.lineageKey)) throw new TokenError("scopeMismatch");
+
+  let epoch = 0n;
+  for (const byte of bytes.subarray(GROUP_MAGIC.length + 1 + LINEAGE_KEY_BYTES, fixed)) {
+    epoch = (epoch << 8n) | BigInt(byte);
+  }
+  if (epoch !== scope.epoch) throw new TokenError("staleEpoch");
+
+  const groupId = bytes.subarray(fixed);
+  if (!isMember(groupId)) throw new TokenError("unknownGroup");
+  return groupId;
 };
 
 export { fromHex, base64url };
