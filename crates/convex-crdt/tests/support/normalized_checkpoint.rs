@@ -18,6 +18,7 @@ use crate::protocol::{
     CanonicalValue, Container, ContainerKind, ContainerOwner, Group, MarkBoundaryAffinity,
     Operation, Scenario, TextMarkAffinity,
 };
+use convex_crdt::checkpoint;
 use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,7 +27,6 @@ use sha2::{Digest, Sha256};
 const FIXTURE_FORMAT: &str = "convex-crdt-normalized-checkpoint-candidate/v3";
 const CHECKPOINT_FORMAT: &str = "convex-crdt-normalized-checkpoint-logical/v3";
 const GROUP_FINGERPRINT_DOMAIN: &[u8] = b"convex-crdt/group-fingerprint/v1\0";
-const CONTEXT_DOMAIN: &[u8] = b"convex-crdt-context/v1";
 
 mod decimal_u64 {
     use serde::{de::Error, Deserialize, Deserializer, Serializer};
@@ -157,14 +157,6 @@ fn canonical_names<'a>(values: impl IntoIterator<Item = &'a str>) -> bool {
         .all(|pair| pair[0].as_bytes() < pair[1].as_bytes())
 }
 
-fn digest(parts: &[&[u8]]) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    for part in parts {
-        hash.update(part);
-    }
-    hash.finalize().into()
-}
-
 fn hex_bytes(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -191,45 +183,34 @@ fn actor_clock_key(actor_id: &str) -> [u8; 16] {
     hash[..16].try_into().expect("SHA-256 prefix")
 }
 
-#[derive(Clone)]
-struct ContextEntry {
-    actor: [u8; 16],
-    counter: u64,
-    height: u64,
+fn fixture_scope(lineage: &str, epoch: &str) -> Result<checkpoint::CausalScope, String> {
+    Ok(checkpoint::CausalScope::new(
+        &checkpoint::FieldLineage::Final {
+            table: "fixture".to_owned(),
+            hosted_row_id: lineage.to_owned(),
+            field: "value".to_owned(),
+        },
+        epoch
+            .parse()
+            .map_err(|_| "context epoch is invalid".to_owned())?,
+    ))
 }
 
-fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
-    (actor[depth / 8] >> (7 - depth % 8)) & 1
-}
-
-fn empty_context_hash(depth: usize) -> [u8; 32] {
-    digest(&[&[2, depth as u8]])
-}
-
-fn context_trie_hash(entries: &[ContextEntry], depth: usize) -> ([u8; 32], u64) {
-    if entries.is_empty() {
-        return (empty_context_hash(depth), 0);
-    }
-    if depth == 128 {
-        let entry = &entries[0];
-        return (
-            digest(&[
-                &[0],
-                &entry.actor,
-                &entry.counter.to_be_bytes(),
-                &entry.height.to_be_bytes(),
-            ]),
-            entry.height,
-        );
-    }
-    let split = entries.partition_point(|entry| actor_bit(&entry.actor, depth) == 0);
-    let (left, left_height) = context_trie_hash(&entries[..split], depth + 1);
-    let (right, right_height) = context_trie_hash(&entries[split..], depth + 1);
-    let maximum = left_height.max(right_height);
-    (
-        digest(&[&[1, depth as u8], &left, &right, &maximum.to_be_bytes()]),
-        maximum,
-    )
+fn fixture_clock_root(actors: &[ContextActor]) -> Result<checkpoint::ClockRoot, String> {
+    let leaves = actors
+        .iter()
+        .map(|actor| {
+            Ok(checkpoint::ActorClockLeaf {
+                actor: actor_clock_key(&actor.actor_id),
+                through_counter: actor
+                    .through_counter
+                    .parse()
+                    .map_err(|_| "context counter is invalid".to_owned())?,
+                terminal_height: actor.terminal_height,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    checkpoint::actor_clock_root(&leaves).map_err(|error| error.to_string())
 }
 
 fn causal_context_root(
@@ -237,50 +218,11 @@ fn causal_context_root(
     epoch: &str,
     actors: &[ContextActor],
 ) -> Result<String, String> {
-    let mut entries = actors
-        .iter()
-        .map(|actor| {
-            Ok(ContextEntry {
-                actor: actor_clock_key(&actor.actor_id),
-                counter: actor
-                    .through_counter
-                    .parse()
-                    .map_err(|_| "context counter is invalid".to_owned())?,
-                height: actor.terminal_height,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    entries.sort_by_key(|entry| entry.actor);
-    if entries
-        .windows(2)
-        .any(|pair| pair[0].actor == pair[1].actor)
-    {
-        return Err("context actor key is duplicated".to_owned());
-    }
-    let (clock_root, maximum) = context_trie_hash(&entries, 0);
-    let mut lineage_body = Vec::new();
-    for part in ["fixture", lineage, "value"] {
-        lineage_body.extend_from_slice(&(part.len() as u32).to_be_bytes());
-        lineage_body.extend_from_slice(part.as_bytes());
-    }
-    let lineage_key = digest(&[
-        b"convex-crdt/field-lineage-key/v1\0",
-        &[0],
-        &(lineage_body.len() as u32).to_be_bytes(),
-        &lineage_body,
-    ]);
-    let epoch: u64 = epoch
-        .parse()
-        .map_err(|_| "context epoch is invalid".to_owned())?;
-    let root = digest(&[
-        &[3],
-        CONTEXT_DOMAIN,
-        &lineage_key,
-        &epoch.to_be_bytes(),
-        &clock_root,
-        &maximum.to_be_bytes(),
-    ]);
-    Ok(format!("cc1_{}", hex_bytes(&root)))
+    let clock = fixture_clock_root(actors)?;
+    Ok(checkpoint::causal_context_root(
+        &fixture_scope(lineage, epoch)?,
+        &clock,
+    ))
 }
 
 fn derive_causal_context(

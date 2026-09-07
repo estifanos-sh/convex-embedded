@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod checkpoint;
 mod encode;
 mod identity;
 pub mod protocol;

@@ -13,6 +13,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use convex_crdt::checkpoint::{
+    actor_clock_root, context_digest, ActorClockLeaf, BaseRecord, CausalScope, FeedEntryRecord,
+    FieldLineage, FoldPlan, FoldStore,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -1020,97 +1024,53 @@ fn field_lineage_key(lineages: &[Lineage], label: &str) -> [u8; 32] {
         .iter()
         .find(|candidate| candidate.label() == label)
         .expect("known fixture lineage");
-    let (kind, body) = match definition {
+    match definition {
         Lineage::Final {
             table,
             hosted_row_id,
             field,
             ..
-        } => {
-            let mut body = Vec::new();
-            for part in [table, hosted_row_id, field] {
-                body.extend_from_slice(&(part.len() as u32).to_be_bytes());
-                body.extend_from_slice(part.as_bytes());
-            }
-            (0, body)
-        }
+        } => FieldLineage::Final {
+            table: table.clone(),
+            hosted_row_id: hosted_row_id.clone(),
+            field: field.clone(),
+        },
         Lineage::Provisional { digest_hex, .. } => {
             assert_eq!(digest_hex.len(), 64, "fixture provisional lineage digest");
-            let body = (0..digest_hex.len())
-                .step_by(2)
-                .map(|index| {
-                    u8::from_str_radix(&digest_hex[index..index + 2], 16).expect("digest hex")
-                })
-                .collect();
-            (1, body)
+            FieldLineage::Provisional {
+                digest: hex_bytes(digest_hex)
+                    .expect("digest hex")
+                    .try_into()
+                    .expect("32-byte digest"),
+            }
         }
-    };
-    Sha256::new()
-        .chain_update(b"convex-crdt/field-lineage-key/v1\0")
-        .chain_update([kind])
-        .chain_update((body.len() as u32).to_be_bytes())
-        .chain_update(body)
-        .finalize()
-        .into()
+    }
+    .key()
 }
 
 fn context_root(lineages: &[Lineage], lineage: &str, epoch: u64, context: &ContextState) -> String {
-    fn digest(parts: &[&[u8]]) -> [u8; 32] {
-        let mut hash = Sha256::new();
-        for part in parts {
-            hash.update(part);
-        }
-        hash.finalize().into()
-    }
     fn actor_bytes(actor: &str) -> [u8; 16] {
         std::array::from_fn(|index| {
             u8::from_str_radix(&actor[index * 2..index * 2 + 2], 16).expect("validated actor")
         })
     }
-    fn bit(actor: &[u8; 16], depth: usize) -> u8 {
-        (actor[depth / 8] >> (7 - depth % 8)) & 1
-    }
-    fn trie(entries: &[([u8; 16], u64, u64)], depth: usize) -> ([u8; 32], u64) {
-        if entries.is_empty() {
-            return (digest(&[&[2, u8::try_from(depth).expect("depth")]]), 0);
-        }
-        if depth == 128 {
-            assert_eq!(entries.len(), 1, "duplicate actor leaf");
-            let (actor, counter, height) = entries[0];
-            return (
-                digest(&[&[0], &actor, &counter.to_be_bytes(), &height.to_be_bytes()]),
-                height,
-            );
-        }
-        let split = entries.partition_point(|(actor, _, _)| bit(actor, depth) == 0);
-        let (left_hash, left_height) = trie(&entries[..split], depth + 1);
-        let (right_hash, right_height) = trie(&entries[split..], depth + 1);
-        let maximum_height = left_height.max(right_height);
-        (
-            digest(&[
-                &[1, u8::try_from(depth).expect("branch depth")],
-                &left_hash,
-                &right_hash,
-                &maximum_height.to_be_bytes(),
-            ]),
-            maximum_height,
-        )
-    }
-    let entries = context
+    let leaves = context
         .iter()
-        .map(|(actor, (counter, height))| (actor_bytes(actor), *counter, *height))
+        .map(|(actor, (counter, height))| ActorClockLeaf {
+            actor: actor_bytes(actor),
+            through_counter: *counter,
+            terminal_height: *height,
+        })
         .collect::<Vec<_>>();
-    let (clock_hash, maximum_height) = trie(&entries, 0);
-    let lineage_key = field_lineage_key(lineages, lineage);
-    let hash = digest(&[
-        &[3],
-        b"convex-crdt-context/v1",
-        &lineage_key,
-        &epoch.to_be_bytes(),
-        &clock_hash,
-        &maximum_height.to_be_bytes(),
-    ]);
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    let clock = actor_clock_root(&leaves).expect("fixture actors are distinct");
+    let scope = CausalScope {
+        lineage_key: field_lineage_key(lineages, lineage),
+        epoch,
+    };
+    context_digest(&scope, &clock)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn fixture_context(actors: &[ContextActor]) -> ContextState {
@@ -1759,52 +1719,51 @@ pub fn execute_local_transition(test_case: &LocalTransitionCase) -> LocalState {
 pub fn execute_feed_fold(
     test_case: &FeedFoldCase,
 ) -> Result<(Vec<FeedFoldAttemptResult>, FeedFoldFinal), String> {
-    let mut feed = test_case
-        .initial
-        .feed
-        .iter()
-        .cloned()
-        .map(|entry| (entry.id.clone(), entry))
-        .collect::<BTreeMap<_, _>>();
-    let mut checkpoints = test_case
-        .initial
-        .checkpoints
-        .iter()
-        .cloned()
-        .map(|base| (base.id.clone(), base))
-        .collect::<BTreeMap<_, _>>();
-    let roots = test_case
-        .initial
-        .available_root_hashes
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let settlements = test_case
-        .initial
-        .settlement_ids
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let is_resolved = |base: &FoldBase| {
-        base.ahead_members == 0
-            && base
-                .root_hashes
-                .iter()
-                .all(|root_hash| roots.contains(root_hash))
+    let base_record = |base: &FoldBase| BaseRecord {
+        id: base.id.clone(),
+        through_commit_ts: i64::try_from(
+            canonical_decimal(&base.through_commit_ts).expect("validated checkpoint timestamp"),
+        )
+        .expect("validated checkpoint timestamp"),
+        entry_count: canonical_decimal(&base.entry_count).expect("validated entry count"),
+        root_hashes: base.root_hashes.clone(),
+        ahead_members: base.ahead_members,
     };
+    let mut store = FoldStore::new(
+        test_case
+            .initial
+            .feed
+            .iter()
+            .map(|entry| FeedEntryRecord {
+                id: entry.id.clone(),
+                committed_at: i64::try_from(
+                    canonical_decimal(&entry.committed_at).expect("validated commit timestamp"),
+                )
+                .expect("validated commit timestamp"),
+                settlement_ids: entry.settlement_ids.clone(),
+            })
+            .collect(),
+        test_case
+            .initial
+            .checkpoints
+            .iter()
+            .map(base_record)
+            .collect(),
+        test_case.initial.available_root_hashes.iter().cloned(),
+        test_case.initial.settlement_ids.iter().cloned(),
+    );
     for base_id in &test_case.initial.retained_revision_base_ids {
-        if !checkpoints.get(base_id).is_some_and(&is_resolved) {
-            return Err("retained revision base is not self-contained".into());
-        }
+        store
+            .require_self_contained(base_id)
+            .map_err(|error| error.to_string())?;
     }
     let mut attempts = Vec::new();
     for attempt in &test_case.attempts {
+        let base = base_record(&attempt.checkpoint);
         if attempt.kind == FeedFoldKind::ExactRetry {
-            if checkpoints.get(&attempt.checkpoint.id) != Some(&attempt.checkpoint)
-                || feed.contains_key(&attempt.remove_feed_id)
-            {
-                return Err("feed-fold exact retry does not match committed publication".into());
-            }
+            store
+                .verify_exact_retry(&base, &attempt.remove_feed_id)
+                .map_err(|error| error.to_string())?;
             attempts.push(FeedFoldAttemptResult {
                 outcome: "exactRetry".into(),
                 read_feed_ids: Vec::new(),
@@ -1814,17 +1773,7 @@ pub fn execute_feed_fold(
             });
             continue;
         }
-        let deletion_safe = feed.get(&attempt.remove_feed_id).is_some_and(|entry| {
-            is_resolved(&attempt.checkpoint)
-                && canonical_decimal(&entry.committed_at).expect("validated commit timestamp")
-                    <= canonical_decimal(&attempt.checkpoint.through_commit_ts)
-                        .expect("validated checkpoint timestamp")
-                && entry
-                    .settlement_ids
-                    .iter()
-                    .all(|settlement_id| settlements.contains(settlement_id))
-        });
-        if !deletion_safe {
+        if store.plan(&base, &attempt.remove_feed_id) == FoldPlan::Skipped {
             attempts.push(FeedFoldAttemptResult {
                 outcome: "compactionSkipped".into(),
                 read_feed_ids: vec![attempt.remove_feed_id.clone()],
@@ -1844,9 +1793,7 @@ pub fn execute_feed_fold(
             });
             continue;
         }
-        let documents_written = usize::from(!checkpoints.contains_key(&attempt.checkpoint.id));
-        checkpoints.insert(attempt.checkpoint.id.clone(), attempt.checkpoint.clone());
-        feed.remove(&attempt.remove_feed_id);
+        let commit = store.commit(base, &attempt.remove_feed_id);
         attempts.push(FeedFoldAttemptResult {
             outcome: if attempt.fault == FeedFoldFault::AfterPublicationResponseLost {
                 "lostResponse".into()
@@ -1855,30 +1802,24 @@ pub fn execute_feed_fold(
             },
             read_feed_ids: vec![attempt.remove_feed_id.clone()],
             removed_record_kinds: vec!["feedEntry".into()],
-            documents_written,
+            documents_written: usize::from(commit.checkpoint_written),
             documents_deleted: 1,
         });
     }
-    let lagging_install_base_id = checkpoints
-        .values()
-        .max_by(|left, right| {
-            canonical_decimal(&left.through_commit_ts)
-                .expect("validated timestamp")
-                .cmp(&canonical_decimal(&right.through_commit_ts).expect("validated timestamp"))
-                .then_with(|| left.id.as_bytes().cmp(right.id.as_bytes()))
-        })
-        .filter(|base| is_resolved(base))
-        .map(|base| base.id.clone())
-        .ok_or("lagging replica has no self-contained base")?;
-    if checkpoints.values().any(|base| !is_resolved(base)) {
-        return Err("checkpoint root is unresolved".into());
-    }
+    let lagging_install_base_id = store
+        .lagging_install_base()
+        .map_err(|error| error.to_string())?
+        .id
+        .clone();
+    store
+        .require_resolved()
+        .map_err(|error| error.to_string())?;
     Ok((
         attempts,
         FeedFoldFinal {
-            feed_ids: feed.into_keys().collect(),
-            checkpoint_ids: checkpoints.into_keys().collect(),
-            settlement_ids: settlements.into_iter().collect(),
+            feed_ids: store.feed_ids(),
+            checkpoint_ids: store.checkpoint_ids(),
+            settlement_ids: store.settlement_ids(),
             lagging_install_base_id,
             revision_restore_base_ids: test_case.initial.retained_revision_base_ids.clone(),
         },

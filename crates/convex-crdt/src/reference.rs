@@ -1075,9 +1075,7 @@ fn observe_text(
                                 && coverage
                                     .get(&(item.group.id.as_str(), item.ordinal))
                                     .is_some_and(|window| {
-                                        text_mark_covers(
-                                            *item, scalar, window, index, mutant,
-                                        )
+                                        text_mark_covers(*item, scalar, window, index, mutant)
                                     })
                         }
                         _ => false,
