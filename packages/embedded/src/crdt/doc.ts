@@ -1,6 +1,5 @@
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
-import type { LoroDoc } from "loro-crdt";
 
 import type { EmbeddedClient, Watch } from "../runtime/client";
 import { EmbeddedError } from "../lib/error";
@@ -8,12 +7,35 @@ import { isDocFieldCapability, type DocFieldCapability } from "./capability";
 
 export { docField, type DocFieldCapability } from "./capability";
 
+/**
+ * What a collaborative document must do to be driven by a `DocHandle`.
+ *
+ * Structural rather than a named implementation: Embedded never constructs the
+ * document — the application does, and hands the same instance to its editor
+ * binding — so all this has to describe is the six operations the handle calls
+ * on whatever it was given. `loro-crdt`'s `LoroDoc` satisfies it, which is why
+ * the type used to name that package outright; nothing here requires it to.
+ */
+export interface CollaborativeDocument {
+  import(bytes: Uint8Array): unknown;
+  export(options: { readonly from: DocumentVersion; readonly mode: "update" }): Uint8Array;
+  commit(): unknown;
+  subscribeLocalUpdates(listener: (update: Uint8Array) => void): () => void;
+  toJSON(): Record<string, unknown>;
+  oplogVersion(): DocumentVersion;
+}
+
+/** A document's causal position, per peer. */
+export interface DocumentVersion {
+  toJSON(): Map<unknown, number>;
+}
+
 export interface DocRewindCause {
   readonly code?: string;
   readonly message: string;
 }
 
-export type DocStatus<Doc extends LoroDoc = LoroDoc> =
+export type DocStatus<Doc extends CollaborativeDocument = CollaborativeDocument> =
   | { readonly state: "ready" }
   | { readonly state: "dirty" }
   | {
@@ -28,7 +50,7 @@ export interface DocOptions<
   Args extends Record<string, Value>,
   Projection extends Value,
   MutationResult,
-  Doc extends LoroDoc = LoroDoc,
+  Doc extends CollaborativeDocument = CollaborativeDocument,
 > {
   capability: FunctionReference<"query", "public", Args, DocFieldCapability<Projection>>;
   apply: FunctionReference<"mutation", "public", Args & { update: ArrayBuffer }, MutationResult>;
@@ -36,7 +58,7 @@ export interface DocOptions<
   create: () => Doc;
 }
 
-export interface DocHandle<Projection, Doc extends LoroDoc = LoroDoc> {
+export interface DocHandle<Projection, Doc extends CollaborativeDocument = CollaborativeDocument> {
   readonly doc: Doc;
   value(): Projection;
   flush(): Promise<void>;
@@ -49,7 +71,7 @@ export async function openDocument<
   Args extends Record<string, Value>,
   Projection extends Value,
   MutationResult,
-  Doc extends LoroDoc = LoroDoc,
+  Doc extends CollaborativeDocument = CollaborativeDocument,
 >(
   client: EmbeddedClient,
   options: DocOptions<Args, Projection, MutationResult, Doc>,
@@ -284,7 +306,7 @@ export async function openDocument<
 }
 
 function subscribeDocumentUpdates(
-  doc: LoroDoc,
+  doc: CollaborativeDocument,
   write: (update: Uint8Array) => Promise<void>,
 ): () => void {
   return doc.subscribeLocalUpdates((update) => {
@@ -309,7 +331,10 @@ function rewindCause(error: Error): DocRewindCause {
   return { code, message: truncateCause(error.message) };
 }
 
-function missingOperations(session: LoroDoc, durable: LoroDoc): Uint8Array | undefined {
+function missingOperations(
+  session: CollaborativeDocument,
+  durable: CollaborativeDocument,
+): Uint8Array | undefined {
   const durableVersion = durable.oplogVersion();
   const covered = durableVersion.toJSON();
   let ahead = false;
