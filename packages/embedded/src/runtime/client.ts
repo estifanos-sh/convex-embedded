@@ -8,6 +8,7 @@ import type {
   UserIdentity,
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher, type QueryJournal } from "convex/browser";
+import type { LoroDoc } from "loro-crdt";
 import { freezeNormalizedTree, normalizeObject } from "./codec";
 import {
   createRunner,
@@ -83,21 +84,10 @@ import {
   type DevtoolsRunFunctionInput,
   type DevtoolsUpload,
 } from "./bridge";
-import {
-  openDocument,
-  type CollaborativeDocument,
-  type DocHandle,
-  type DocOptions,
-} from "../crdt/doc";
+import { openDocument, type DocHandle, type DocOptions } from "../crdt/doc";
 
 export type { ConvexEmbeddedSchema } from "../schema/define";
-export type {
-  CollaborativeDocument,
-  DocHandle,
-  DocOptions,
-  DocStatus,
-  DocFieldCapability,
-} from "../crdt/doc";
+export type { DocHandle, DocOptions, DocStatus, DocFieldCapability } from "../crdt/doc";
 export type { AuthTokenFetcher } from "convex/browser";
 
 export interface Watch<T> {
@@ -425,7 +415,7 @@ export class EmbeddedClient {
     Args extends Record<string, Value>,
     Projection extends Value,
     MutationResult,
-    Doc extends CollaborativeDocument = CollaborativeDocument,
+    Doc extends LoroDoc = LoroDoc,
   >(
     options: DocOptions<Args, Projection, MutationResult, Doc>,
   ): Promise<DocHandle<Projection, Doc>> {
