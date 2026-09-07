@@ -809,7 +809,7 @@ pub enum TextMarkMutant {
     CoverKnownEnclosed,
 }
 
-fn text_mark_knows_scalar(scenario: &Scenario, mark: Located<'_>, scalar: &TextScalar<'_>) -> bool {
+fn mark_causal_closure<'a>(scenario: &'a Scenario, mark: Located<'a>) -> HashSet<&'a str> {
     let definitions: HashMap<_, _> = scenario
         .groups
         .iter()
@@ -832,18 +832,40 @@ fn text_mark_knows_scalar(scenario: &Scenario, mark: Located<'_>, scalar: &TextS
             );
         }
     }
+    causal
+}
+
+fn text_mark_knows_scalar(
+    causal: &HashSet<&str>,
+    mark: Located<'_>,
+    scalar: &TextScalar<'_>,
+) -> bool {
     causal.contains(scalar.source.group.id.as_str())
         || (scalar.source.group.id == mark.group.id && scalar.source.ordinal < mark.ordinal)
 }
 
-fn text_mark_covers(
-    scenario: &Scenario,
-    mark: Located<'_>,
-    scalar: &TextScalar<'_>,
-    topology: &[TextScalar<'_>],
+/// The half of mark coverage that depends on the mark alone.
+///
+/// Deriving it costs a causal closure and a topology sort, and neither reads the
+/// scalar being tested — so computing it inside the per-scalar loop made a
+/// marked document cost time in the cube of its length. One document with a
+/// hundred marks was minutes of work to read once.
+struct MarkCoverage<'a> {
+    scalar_ids: &'a [String],
+    start_index: usize,
+    end_index: usize,
+    /// The mark's causal closure. Deriving it walks every group in the scenario,
+    /// and the scalar only ever asks whether its own author is inside.
+    causal: HashSet<&'a str>,
+}
+
+fn mark_coverage<'a>(
+    mark: Located<'a>,
+    topology: &[TextScalar<'a>],
     heights: &HashMap<&str, usize>,
+    scenario: &'a Scenario,
     mutant: Option<TextMarkMutant>,
-) -> bool {
+) -> MarkCoverage<'a> {
     let (scalar_ids, affinity) = match mark.operation {
         Operation::TextMarkAssign {
             scalar_ids,
@@ -857,16 +879,9 @@ fn text_mark_covers(
         } => (scalar_ids, affinity.expect("validated mark affinity")),
         _ => unreachable!("mark coverage only evaluates mark operations"),
     };
-    if scalar_ids.contains(&scalar.id) {
-        return true;
-    }
+    let causal = mark_causal_closure(scenario, mark);
     let author = author_view(scenario, mark, heights);
     let author_topology = text_scalars(&author, heights);
-    if text_mark_knows_scalar(scenario, mark, scalar)
-        && mutant != Some(TextMarkMutant::CoverKnownEnclosed)
-    {
-        return false;
-    }
     let removed: HashSet<_> = author
         .iter()
         .flat_map(|item| match item.operation {
@@ -904,10 +919,6 @@ fn text_mark_covers(
         MarkBoundaryAffinity::Fixed => Some(visible[last].id.as_str()),
         MarkBoundaryAffinity::Expand => visible.get(last + 1).map(|item| item.id.as_str()),
     };
-    let scalar_index = topology
-        .iter()
-        .position(|item| item.id == scalar.id)
-        .expect("scalar belongs to topology");
     let start_index = match start_affinity {
         MarkBoundaryAffinity::Fixed => topology
             .iter()
@@ -936,7 +947,31 @@ fn text_mark_covers(
                 .expect("expand end anchor belongs to topology")
         }),
     };
-    (start_index..end_index).contains(&scalar_index)
+    MarkCoverage {
+        scalar_ids,
+        start_index,
+        end_index,
+        causal,
+    }
+}
+
+/// The half that does depend on the scalar, given the mark's window.
+fn text_mark_covers(
+    mark: Located<'_>,
+    scalar: &TextScalar<'_>,
+    coverage: &MarkCoverage<'_>,
+    scalar_index: usize,
+    mutant: Option<TextMarkMutant>,
+) -> bool {
+    if coverage.scalar_ids.contains(&scalar.id) {
+        return true;
+    }
+    if text_mark_knows_scalar(&coverage.causal, mark, scalar)
+        && mutant != Some(TextMarkMutant::CoverKnownEnclosed)
+    {
+        return false;
+    }
+    (coverage.start_index..coverage.end_index).contains(&scalar_index)
 }
 
 fn observe_text(
@@ -968,8 +1003,33 @@ fn observe_text(
         })
         .cloned()
         .collect();
+    // One window per mark and one index over the topology, both built before the
+    // scalar loop rather than inside it.
+    let scalar_index: HashMap<&str, usize> = topology
+        .iter()
+        .enumerate()
+        .map(|(index, item)| (item.id.as_str(), index))
+        .collect();
+    let coverage: HashMap<(&str, usize), MarkCoverage<'_>> = operations
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.operation,
+                Operation::TextMarkAssign { .. } | Operation::TextMarkRetract { .. }
+            )
+        })
+        .map(|item| {
+            (
+                (item.group.id.as_str(), item.ordinal),
+                mark_coverage(*item, &topology, heights, scenario, mutant),
+            )
+        })
+        .collect();
     let mut marks = Vec::new();
     for scalar in &scalars {
+        let index = *scalar_index
+            .get(scalar.id.as_str())
+            .expect("scalar belongs to topology");
         let mut keys = HashSet::new();
         for item in operations {
             match item.operation {
@@ -982,7 +1042,12 @@ fn observe_text(
                     scalar_ids: items,
                     key,
                     ..
-                } if text_mark_covers(scenario, *item, scalar, &topology, heights, mutant) => {
+                } if coverage
+                    .get(&(item.group.id.as_str(), item.ordinal))
+                    .is_some_and(|window| {
+                        text_mark_covers(*item, scalar, window, index, mutant)
+                    }) =>
+                {
                     keys.insert(key.as_str());
                 }
                 _ => {}
@@ -1007,9 +1072,13 @@ fn observe_text(
                             ..
                         } => {
                             candidate == key
-                                && text_mark_covers(
-                                    scenario, *item, scalar, &topology, heights, mutant,
-                                )
+                                && coverage
+                                    .get(&(item.group.id.as_str(), item.ordinal))
+                                    .is_some_and(|window| {
+                                        text_mark_covers(
+                                            *item, scalar, window, index, mutant,
+                                        )
+                                    })
                         }
                         _ => false,
                     }),
