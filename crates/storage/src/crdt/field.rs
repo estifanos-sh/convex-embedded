@@ -223,6 +223,18 @@ fn field_operations(
                     "count delta is outside the representable range".to_owned(),
                 ));
             }
+            // The sum, not just the delta: two deltas that are each representable can still leave
+            // the range together, and a count that cannot be read back as a number is a field the
+            // application can no longer see.
+            let current = crdt_doc_value(field, CrdtFieldKind::Count)?
+                .as_f64()
+                .unwrap_or(0.0);
+            let total = current + *delta;
+            if !total.is_finite() || total < i64::MIN as f64 || total > i64::MAX as f64 {
+                return Err(StorageError::Unsatisfiable(
+                    "count result must be a finite number".to_owned(),
+                ));
+            }
             Ok(vec![AuthoredOperation::CountAdd {
                 container: None,
                 delta: format!("{}", *delta as i64),
@@ -315,12 +327,16 @@ fn parse_json(text: &str) -> Result<JsonValue, StorageError> {
 }
 
 /// Author one canonical intent into the field, returning the group it wrote.
+///
+/// `None` is an intent that authored nothing. An initializer whose seed is already the kind's
+/// empty value contributes no operations, and a group with no operations has no encoding — the
+/// empty field is what that seed means, so there is nothing to record.
 pub(crate) fn apply_repository_intent(
     field: &mut CrdtField,
     kind: CrdtFieldKind,
     peer_id: &str,
     intent: &CrdtRepositoryIntentKind,
-) -> Result<Vec<u8>, StorageError> {
+) -> Result<Option<Vec<u8>>, StorageError> {
     let actor = actor_of(peer_id);
     let epoch = 0u64;
     match intent {
@@ -332,7 +348,10 @@ pub(crate) fn apply_repository_intent(
                 ));
             }
             let operations = seed_operations(kind, value)?;
-            field.author(SEED_ACTOR, epoch, &operations)
+            if operations.is_empty() {
+                return Ok(None);
+            }
+            field.author(SEED_ACTOR, epoch, &operations).map(Some)
         }
         CrdtRepositoryIntentKind::Operation(operation) => {
             if actor == SEED_ACTOR {
@@ -350,10 +369,10 @@ pub(crate) fn apply_repository_intent(
                     ));
                 }
                 field.admit(update)?;
-                return Ok(update.clone());
+                return Ok(Some(update.clone()));
             }
             let operations = field_operations(field, kind, operation)?;
-            field.author(actor, epoch, &operations)
+            field.author(actor, epoch, &operations).map(Some)
         }
         CrdtRepositoryIntentKind::SeededOperation { operation, seed } => {
             if actor == SEED_ACTOR {
@@ -373,7 +392,7 @@ pub(crate) fn apply_repository_intent(
                 field.author(SEED_ACTOR, epoch, &seeded)?;
             }
             let operations = field_operations(field, kind, operation)?;
-            field.author(actor, epoch, &operations)
+            field.author(actor, epoch, &operations).map(Some)
         }
     }
 }
@@ -427,12 +446,13 @@ mod field_tests {
         peer: &str,
         operation: CrdtOperation,
     ) -> Result<Vec<u8>, StorageError> {
-        apply_repository_intent(
+        Ok(apply_repository_intent(
             field,
             kind,
             peer,
             &CrdtRepositoryIntentKind::Operation(operation),
-        )
+        )?
+        .expect("an authored operation writes a group"))
     }
 
     fn value(field: &CrdtField, kind: CrdtFieldKind) -> JsonValue {

@@ -741,7 +741,7 @@ mod tests {
     }
 
     fn seed_text_field(store: &storage::EmbeddedStore) {
-        store
+        let _ = store
             .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
                 effect_id: "seed".to_owned(),
                 peer_id: storage::crdt::SEED_PEER_TEXT.to_owned(),

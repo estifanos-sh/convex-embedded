@@ -8361,7 +8361,8 @@ mod tests {
                 ),
                 created_time: 2,
             })
-            .unwrap();
+            .unwrap()
+            .expect("the splice authors a pending effect");
 
         let mut envelope: serde_json::Value =
             serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash))
@@ -8558,7 +8559,8 @@ mod tests {
                 ),
                 created_time: 2,
             })
-            .unwrap();
+            .unwrap()
+            .expect("the splice authors a pending effect");
         let mut envelope: serde_json::Value =
             serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash))
                 .unwrap();

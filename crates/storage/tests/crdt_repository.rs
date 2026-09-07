@@ -1138,6 +1138,77 @@ fn operation(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
     CrdtRepositoryIntentKind::Operation(operation)
 }
 
+/// A row created with its collaborative field already at the kind's empty value is ordinary, so it
+/// must be seedable. The seed contributes no operations, a group with no operations has no
+/// encoding, and the manifest alone is the whole of that intent: the field is collaborative, holds
+/// nothing, and reads as the empty value it was seeded with.
+#[test]
+fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
+    for (kind, empty) in [
+        (CrdtFieldKind::Text, serde_json::json!("")),
+        (CrdtFieldKind::Count, serde_json::json!(0)),
+        (CrdtFieldKind::Set, serde_json::json!([])),
+        (CrdtFieldKind::Loro, serde_json::json!({})),
+    ] {
+        let store = store();
+        assert!(
+            store
+                .crdt_repository_intent_apply(&repository_intent(
+                    "initialize",
+                    kind,
+                    CrdtRepositoryIntentKind::Initializer { value: empty },
+                    1,
+                ))
+                .expect("an empty seed is not a failure")
+                .is_none(),
+            "kind {kind:?} authored an effect for an empty seed"
+        );
+        let manifest = store
+            .crdt_manifest_read("issues", "row-1", "body")
+            .expect("read manifest")
+            .expect("an empty seed still declares the field collaborative");
+        assert_eq!(manifest.kind, kind);
+        // Nothing was authored, so the version stays where `ensure` created it and the frontier
+        // names no actor.
+        assert_eq!(manifest.version, 1, "kind {kind:?}");
+        assert!(manifest.frontier.is_empty(), "kind {kind:?}");
+        assert_eq!(
+            store
+                .crdt_effect_page_read_after("issues", "row-1", "body", 0, None, 8)
+                .expect("read effects")
+                .entries
+                .len(),
+            0,
+            "kind {kind:?}"
+        );
+
+        // The field is still writable, and the edit that follows is an ordinary operation rather
+        // than a second seed. A text splice anchors at zero because the seed left no scalars.
+        let intent = match kind {
+            CrdtFieldKind::Text => CrdtRepositoryIntentKind::Operation(CrdtOperation::TextSplice {
+                index: 0,
+                delete: 0,
+                insert: "next".to_owned(),
+            }),
+            _ => operation(kind),
+        };
+        let effect = store
+            .crdt_repository_intent_apply(&repository_intent("next", kind, intent, 2))
+            .expect("apply an operation onto the empty seed")
+            .expect("an operation authors an effect");
+        assert_eq!(effect.epoch, 0);
+        assert_eq!(
+            store
+                .crdt_manifest_read("issues", "row-1", "body")
+                .expect("read manifest after the edit")
+                .expect("manifest exists")
+                .version,
+            2,
+            "kind {kind:?}"
+        );
+    }
+}
+
 #[test]
 fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
     for kind in [
@@ -1160,10 +1231,12 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
                 initializer(kind),
                 1,
             ))
-            .expect("apply initializer");
+            .expect("apply initializer")
+            .expect("a non-empty seed authors an effect");
         let second = store
             .crdt_repository_intent_apply(&repository_intent("next", kind, operation(kind), 2))
-            .expect("apply sequential operation");
+            .expect("apply sequential operation")
+            .expect("an operation authors an effect");
         assert_eq!(first.epoch, 0);
         assert_eq!(second.epoch, 0);
         let before_restart = store
@@ -1204,7 +1277,8 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
             initializer(CrdtFieldKind::Text),
             1,
         ))
-        .expect("apply initializer");
+        .expect("apply initializer")
+        .expect("a non-empty seed authors an effect");
     let manifest = store
         .crdt_manifest_read("issues", "row-1", "body")
         .expect("read manifest")
@@ -1278,7 +1352,8 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
                 CrdtRepositoryIntentKind::Operation(CrdtOperation::LoroApply { update }),
                 phase as i64 + 1,
             ))
-            .expect("apply a structural update authored on the field's existing history");
+            .expect("apply a structural update authored on the field's existing history")
+            .expect("a structural update authors an effect");
         assert_eq!(effect.peer_id.as_deref(), Some(peer.as_str()));
     }
     assert_eq!(
@@ -1304,7 +1379,7 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
 #[test]
 fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
     let store = store();
-    store
+    let _ = store
         .crdt_repository_intent_apply(&repository_intent(
             "initialize",
             CrdtFieldKind::Text,
@@ -1334,7 +1409,7 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
     for index in 0..10_000 {
         let quarter = usize::try_from(index / 2_500).expect("quarter fits");
         let edit_started = Instant::now();
-        store
+        let _ = store
             .crdt_repository_intent_apply(&repository_intent(
                 &format!("edit-{index}"),
                 CrdtFieldKind::Text,

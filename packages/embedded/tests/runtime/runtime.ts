@@ -1982,15 +1982,21 @@ describe("runtime", () => {
       await r.runMutation("docs:add", { id, delta: 2 });
       expect(await r.runQuery("docs:get", { id })).toMatchObject({ votes: 7 });
 
-      const big = (await r.runMutation("docs:seed", { votes: Number.MAX_VALUE })) as string;
-      await expect(r.runMutation("docs:add", { id: big, delta: Number.MAX_VALUE })).rejects.toThrow(
+      // The count is an exact integer, not a float. That is a convergence requirement rather than
+      // a limitation: f64 addition is not associative, so two replicas applying the same concurrent
+      // adds in different orders would reach different sums. Each delta must land inside the range,
+      // and so must the total they reach together.
+      const ceiling = 9_000_000_000_000_000_000;
+      const big = (await r.runMutation("docs:seed", { votes: ceiling })) as string;
+      await expect(r.runMutation("docs:add", { id: big, delta: 2.5 })).rejects.toThrow(
+        "delta must be a whole number",
+      );
+      await expect(r.runMutation("docs:add", { id: big, delta: ceiling })).rejects.toThrow(
         "result must be a finite number",
       );
-      expect(await r.runQuery("docs:get", { id: big })).toMatchObject({ votes: Number.MAX_VALUE });
+      expect(await r.runQuery("docs:get", { id: big })).toMatchObject({ votes: ceiling });
       await r.runMutation("docs:add", { id: big, delta: -1 });
-      expect(await r.runQuery("docs:get", { id: big })).toMatchObject({
-        votes: Number.MAX_VALUE - 1,
-      });
+      expect(await r.runQuery("docs:get", { id: big })).toMatchObject({ votes: ceiling - 1 });
 
       await expect(r.runMutation("docs:seedBad", {})).rejects.toThrow(
         "initial count must be a finite number",

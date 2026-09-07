@@ -5974,7 +5974,10 @@ impl EmbeddedStore {
                 let peer_id = self.ensure_peer_id_unlocked(result.commit_seq)?;
                 result.crdt_ops =
                     self.capture_initial_crdt_wire_ops_unlocked(&initial_crdt, result.commit_seq)?;
-                let offset = result.crdt_ops.len();
+                // The ordinal an effect id is derived from is the initializer's position in
+                // `initial_crdt`, not its position in the ops that survived, so an initializer
+                // that authored nothing must not slide the operations behind it onto its ordinal.
+                let offset = initial_crdt.len();
                 result.crdt_ops.extend(self.capture_crdt_wire_ops_unlocked(
                     batch,
                     peer_id,
@@ -7509,6 +7512,13 @@ impl EmbeddedStore {
         let (effect, manifest, doc, bytes) =
             self.transaction_unlocked(|| self.crdt_repository_intent_apply_unlocked(&request))?;
         lock(&self.hydrated_field_cache).insert(crdt_hydrated_field_key(&manifest), doc, bytes);
+        // This path carries an operation, and an operation the caller asked for that contributes
+        // nothing — an empty splice — is the caller's own no-op rather than a write to report.
+        let effect = effect.ok_or_else(|| {
+            StorageError::Unsatisfiable(
+                "CRDT repository intent produced an empty update".to_owned(),
+            )
+        })?;
         Ok(effect.payload)
     }
 
@@ -7632,7 +7642,11 @@ impl EmbeddedStore {
                     created_time: commit_seq,
                 })?
                 .0;
-            out.push(crdt_wire_op(effect)?);
+            // A seed that is already the kind's empty value authors nothing, so the field's
+            // manifest is the whole of this initializer and the push carries no wire op for it.
+            if let Some(effect) = effect {
+                out.push(crdt_wire_op(effect)?);
+            }
         }
         Ok(out)
     }
@@ -7716,7 +7730,12 @@ impl EmbeddedStore {
                     intent,
                     created_time: commit_seq,
                 })?
-                .0;
+                .0
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable(
+                        "CRDT repository intent produced an empty update".to_owned(),
+                    )
+                })?;
             out.push(crdt_wire_op(effect)?);
         }
         Ok(out)
@@ -8495,7 +8514,9 @@ impl EmbeddedStore {
             } else {
                 crate::types::CrdtRepositoryIntentKind::Operation(op.operation.clone())
             };
-            crate::crdt::apply_repository_intent(
+            // The fork keeps the merged document, not the group bytes: nothing durable is written
+            // here, so an intent that authored nothing still leaves a materializable fork.
+            let _ = crate::crdt::apply_repository_intent(
                 &mut doc,
                 field.kind,
                 &peer_id.to_string(),
@@ -8585,10 +8606,13 @@ impl EmbeddedStore {
     }
 
     /// Apply exactly one canonical intent through the immutable repository.
+    ///
+    /// The effect is `None` when the intent authored no operations. The manifest is still written,
+    /// because the field is collaborative from that point on; there is simply no group to record.
     pub fn crdt_repository_intent_apply(
         &self,
         request: &crate::types::CrdtRepositoryIntent,
-    ) -> Result<crate::types::CrdtEffectRecord, StorageError> {
+    ) -> Result<Option<crate::types::CrdtEffectRecord>, StorageError> {
         validate_crdt_repository_intent(request)?;
         let _guard = lock(&self.operation_lock);
         let (effect, manifest, doc, bytes) =
@@ -8602,7 +8626,7 @@ impl EmbeddedStore {
         request: &crate::types::CrdtRepositoryIntent,
     ) -> Result<
         (
-            crate::types::CrdtEffectRecord,
+            Option<crate::types::CrdtEffectRecord>,
             crate::types::CrdtFieldManifest,
             CrdtField,
             usize,
@@ -8636,6 +8660,12 @@ impl EmbeddedStore {
             &peer_id,
             &request.intent,
         )?;
+        // Nothing was authored, so there is no effect and the manifest describes the same state it
+        // did before. Advancing its version would invalidate every hydration cached against it and
+        // claim a transition that did not happen.
+        let Some(payload) = payload else {
+            return Ok((None, manifest, doc, prior_bytes));
+        };
         if payload.is_empty() {
             return Err(StorageError::Unsatisfiable(
                 "CRDT repository intent produced an empty update".to_owned(),
@@ -8664,7 +8694,7 @@ impl EmbeddedStore {
         next_manifest.frontier = doc.frontier();
         self.crdt_manifest_write_unlocked(&next_manifest)?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
-        Ok((effect, next_manifest, doc, bytes))
+        Ok((Some(effect), next_manifest, doc, bytes))
     }
 
     fn ensure_crdt_manifest_unlocked(

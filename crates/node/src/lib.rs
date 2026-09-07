@@ -4122,7 +4122,7 @@ mod tests {
         remote
             .run(|store| {
                 store.setup(&storage::testkit::schema())?;
-                store.crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+                let _ = store.crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
                     effect_id: "seed".to_owned(),
                     peer_id: storage::crdt::SEED_PEER_TEXT.to_owned(),
                     table: "issues".to_owned(),
