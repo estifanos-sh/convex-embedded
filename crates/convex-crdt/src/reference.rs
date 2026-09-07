@@ -289,39 +289,58 @@ fn winning_map_assignments<'a>(
     winners
 }
 
+/// The same walk over placements, with an explicit stack for the same reason.
+///
+/// One sibling at a time: the child is entered, its whole subtree finishes, and only then is the
+/// next sibling reached. Scheduling every sibling up front would emit them all before any subtree
+/// and would also mark them visited before they were reached, which changes what the cycle guard
+/// means.
 fn visit_sequence<'a>(
-    anchor: Option<&str>,
-    by_anchor: &HashMap<Option<&str>, Vec<Located<'a>>>,
+    anchor: Option<&'a str>,
+    by_anchor: &HashMap<Option<&'a str>, Vec<Located<'a>>>,
     winners: &HashMap<&str, Located<'a>>,
     removed: &HashSet<&str>,
     visiting: &mut HashSet<&'a str>,
     output: &mut Vec<&'a str>,
 ) {
-    for placement in by_anchor.get(&anchor).into_iter().flatten() {
-        if !visiting.insert(placement.operation.id()) {
-            continue;
+    enum Step<'a> {
+        /// The child at this index of this anchor, and everything after it.
+        Children(Option<&'a str>, usize),
+        /// This placement's subtree is finished, so it stops being on the path.
+        Leave(&'a str),
+    }
+    let mut pending = vec![Step::Children(anchor, 0)];
+    while let Some(step) = pending.pop() {
+        match step {
+            Step::Leave(id) => {
+                visiting.remove(id);
+            }
+            Step::Children(at, index) => {
+                let Some(placement) = by_anchor.get(&at).and_then(|list| list.get(index)) else {
+                    continue;
+                };
+                // The next sibling waits beneath this child's whole subtree.
+                pending.push(Step::Children(at, index + 1));
+                let id = placement.operation.id();
+                if !visiting.insert(id) {
+                    continue;
+                }
+                let element_id = match placement.operation {
+                    Operation::SequenceInsert { element_id, .. }
+                    | Operation::SequenceMove { element_id, .. } => element_id.as_str(),
+                    _ => unreachable!("only placements are indexed"),
+                };
+                if winners
+                    .get(element_id)
+                    .is_some_and(|winner| winner.operation.id() == placement.operation.id())
+                    && !removed.contains(element_id)
+                {
+                    output.push(element_id);
+                }
+                pending.push(Step::Leave(id));
+                pending.push(Step::Children(Some(id), 0));
+            }
         }
-        let element_id = match placement.operation {
-            Operation::SequenceInsert { element_id, .. }
-            | Operation::SequenceMove { element_id, .. } => element_id.as_str(),
-            _ => unreachable!("only placements are indexed"),
-        };
-        if winners
-            .get(element_id)
-            .is_some_and(|winner| winner.operation.id() == placement.operation.id())
-            && !removed.contains(element_id)
-        {
-            output.push(element_id);
-        }
-        visit_sequence(
-            Some(placement.operation.id()),
-            by_anchor,
-            winners,
-            removed,
-            visiting,
-            output,
-        );
-        visiting.remove(placement.operation.id());
     }
 }
 
@@ -388,6 +407,12 @@ struct TextScalar<'a> {
     source: Located<'a>,
 }
 
+/// Walk the anchor chain with an explicit stack rather than the call stack.
+///
+/// A document's scalars form one chain as long as the text itself — ten thousand appended
+/// characters are ten thousand links — so recursing per scalar overflows on documents people
+/// actually write. The traversal order is unchanged: children are pushed in reverse so they pop in
+/// the order they would have been recursed into.
 fn visit_text<'a>(
     anchor: Option<&str>,
     scalars: &[TextScalar<'a>],
@@ -395,12 +420,18 @@ fn visit_text<'a>(
     removed: &HashSet<&str>,
     output: &mut Vec<TextScalar<'a>>,
 ) {
-    for index in by_anchor.get(&anchor).into_iter().flatten() {
-        let scalar = &scalars[*index];
+    let mut pending: Vec<usize> = Vec::new();
+    if let Some(children) = by_anchor.get(&anchor) {
+        pending.extend(children.iter().rev().copied());
+    }
+    while let Some(index) = pending.pop() {
+        let scalar = &scalars[index];
         if !removed.contains(scalar.id.as_str()) {
             output.push(scalar.clone());
         }
-        visit_text(Some(&scalar.id), scalars, by_anchor, removed, output);
+        if let Some(children) = by_anchor.get(&Some(scalar.id.as_str())) {
+            pending.extend(children.iter().rev().copied());
+        }
     }
 }
 

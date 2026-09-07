@@ -3157,6 +3157,7 @@ name = "storage"
 version = "0.0.0"
 dependencies = [
  "base64 0.13.1",
+ "convex-crdt",
  "convex-loro",
  "criterion",
  "getrandom 0.2.17",
