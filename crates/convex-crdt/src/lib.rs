@@ -8,6 +8,7 @@
 
 pub mod checkpoint;
 mod encode;
+pub mod engine;
 mod identity;
 pub mod protocol;
 mod reference;
@@ -22,5 +23,6 @@ pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, Positio
 /// one test binary: a second copy of the engine compiled only for mutation would be mutating
 /// something the product does not ship.
 pub use encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader};
+pub use engine::{Engine, EngineError};
 pub use reference::{evaluate, evaluate_with_text_mark_mutant, TextMarkMutant};
 pub use wire::{decode_group, WireError};

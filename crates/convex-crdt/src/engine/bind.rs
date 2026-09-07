@@ -1,0 +1,226 @@
+//! Membership: which operations a container counts, and which containers exist at all.
+//!
+//! Two memberships, not one. The container-activation fixpoint reads every visible operation,
+//! because that is what decides whether a dynamic container's owner is materialized; a read then
+//! renders only the operations whose container references all resolve. Collapsing them would make
+//! activation depend on itself.
+
+use std::sync::Arc;
+
+use super::{
+    referenced_containers, CreateRecord, Engine, KindState, MarkWindow, OpKey, OpRef, Operation,
+    Slot,
+};
+use crate::protocol::ContainerKind;
+
+impl Engine {
+    /// Count one operation of a group that is visible.
+    pub(super) fn bind(&mut self, op: &OpRef) {
+        let operation = op.operation();
+        if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
+            return;
+        }
+        let key = op.key();
+        if !self.admitted.insert(key.clone()) {
+            return;
+        }
+        if let Operation::ContainerCreate { id, kind, owner } = operation {
+            let (id, kind, owner) = (id.clone(), *kind, owner.operation_id.clone());
+            self.creates
+                .insert(id.clone(), CreateRecord { kind, owner });
+            self.ensure_slot(&id, kind);
+        } else if let Some(container) = operation.container_id() {
+            let container = container.to_owned();
+            let kind = self.slot_kind(&container, operation);
+            self.ensure_slot(&container, kind);
+            self.op_container
+                .insert(operation.id().to_owned(), container.clone());
+            let coverage = self.frozen_coverage(operation);
+            if let Some(slot) = self.slots.get_mut(&container) {
+                add_raw(slot, op, &coverage);
+            }
+        }
+        for reference in referenced_containers(operation) {
+            self.references
+                .entry(reference)
+                .or_default()
+                .insert(key.clone());
+        }
+        self.resync(&key);
+    }
+
+    /// Stop counting one operation, because the group carrying it became hidden.
+    pub(super) fn unbind(&mut self, op: &OpRef) {
+        let operation = op.operation();
+        if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
+            return;
+        }
+        let key = op.key();
+        if !self.admitted.remove(&key) {
+            return;
+        }
+        self.resync(&key);
+        if let Operation::ContainerCreate { id, .. } = operation {
+            self.creates.remove(id);
+        } else if let Some(container) = operation.container_id() {
+            let container = container.to_owned();
+            self.op_container.remove(operation.id());
+            if let Some(slot) = self.slots.get_mut(&container) {
+                remove_raw(slot, op);
+            }
+        }
+        for reference in referenced_containers(operation) {
+            if let Some(keys) = self.references.get_mut(&reference) {
+                keys.remove(&key);
+            }
+        }
+    }
+
+    /// Bring one operation's rendered membership back in line with what activation now says.
+    pub(super) fn resync(&mut self, key: &OpKey) {
+        let Some(record) = self.reachable.get(key.0.as_ref()).cloned() else {
+            return;
+        };
+        let op = OpRef {
+            group: record,
+            ordinal: key.1,
+        };
+        let operation = op.operation();
+        let Some(container) = operation.container_id().map(str::to_owned) else {
+            return;
+        };
+        let wanted = self.admitted.contains(key)
+            && referenced_containers(operation)
+                .iter()
+                .all(|reference| self.active.contains(reference));
+        if wanted == self.rendered.contains(key) {
+            return;
+        }
+        let coverage = self.frozen_coverage(operation);
+        let window = self.frozen_mark(operation);
+        let Some(slot) = self.slots.get_mut(&container) else {
+            return;
+        };
+        if wanted {
+            self.rendered.insert(key.clone());
+            add_out(&mut slot.out, &op, &coverage, window);
+        } else {
+            self.rendered.remove(key);
+            remove_out(&mut slot.out, &op);
+        }
+    }
+
+    /// Recompute which containers exist, and re-render every operation the answer moved.
+    pub(super) fn sync_activity(&mut self) {
+        let next = self.compute_active();
+        if next == self.active {
+            return;
+        }
+        let changed: Vec<String> = next
+            .symmetric_difference(&self.active)
+            .cloned()
+            .collect::<Vec<_>>();
+        self.active = next;
+        let mut candidates: Vec<OpKey> = Vec::new();
+        for container in &changed {
+            if let Some(keys) = self.references.get(container) {
+                candidates.extend(keys.iter().cloned());
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        for key in candidates {
+            self.resync(&key);
+        }
+    }
+
+    fn compute_active(&self) -> std::collections::HashSet<String> {
+        let mut active: std::collections::HashSet<String> =
+            self.root_kinds.keys().cloned().collect();
+        loop {
+            let mut additions = Vec::new();
+            for (id, record) in &self.creates {
+                if active.contains(id) {
+                    continue;
+                }
+                let Some(container) = self.op_container.get(&record.owner) else {
+                    continue;
+                };
+                if !active.contains(container) {
+                    continue;
+                }
+                if self
+                    .slots
+                    .get(container)
+                    .is_some_and(|slot| slot.raw.is_materialized(&record.owner))
+                {
+                    additions.push(id.clone());
+                }
+            }
+            if additions.is_empty() {
+                return active;
+            }
+            active.extend(additions);
+        }
+    }
+
+    fn slot_kind(&self, container_id: &str, operation: &Operation) -> ContainerKind {
+        self.declared_kind(container_id)
+            .or_else(|| super::implied_kind(operation))
+            .unwrap_or(ContainerKind::Register)
+    }
+
+    fn frozen_coverage(&self, operation: &Operation) -> Vec<String> {
+        self.coverage
+            .get(operation.id())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn frozen_mark(&self, operation: &Operation) -> Option<Arc<MarkWindow>> {
+        self.windows.get(operation.id()).cloned()
+    }
+}
+
+fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &[String]) {
+    match &mut slot.raw {
+        KindState::Register(state) => state.add(op),
+        KindState::Set(state) => state.add(op, coverage),
+        KindState::Map(state) => state.add(op, coverage),
+        KindState::Count(_) | KindState::Text(_) => {}
+    }
+}
+
+fn remove_raw(slot: &mut Slot, op: &OpRef) {
+    match &mut slot.raw {
+        KindState::Register(state) => state.remove(op),
+        KindState::Set(state) => state.remove(op),
+        KindState::Map(state) => state.remove(op),
+        KindState::Count(_) | KindState::Text(_) => {}
+    }
+}
+
+fn add_out(
+    state: &mut KindState,
+    op: &OpRef,
+    coverage: &[String],
+    window: Option<Arc<MarkWindow>>,
+) {
+    match state {
+        KindState::Register(register) => register.add(op),
+        KindState::Count(count) => count.add(op),
+        KindState::Set(set) => set.add(op, coverage),
+        KindState::Map(map) => map.add(op, coverage),
+        KindState::Text(text) => text.add(op, window),
+    }
+}
+
+fn remove_out(state: &mut KindState, op: &OpRef) {
+    match state {
+        KindState::Register(register) => register.remove(op),
+        KindState::Count(count) => count.remove(op),
+        KindState::Set(set) => set.remove(op),
+        KindState::Map(map) => map.remove(op),
+        KindState::Text(text) => text.remove(op),
+    }
+}
