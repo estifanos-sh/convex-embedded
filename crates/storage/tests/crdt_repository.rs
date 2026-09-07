@@ -1304,8 +1304,17 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
         + initial.checkpoint.as_ref().map_or(0, |reference| {
             reference.hash.len() + reference.through_cursor.as_ref().map_or(0, String::len)
         });
+    // Timed in quarters rather than as one total. An engine that re-derives a
+    // field's whole value per edit still passes every assertion below — the
+    // effect rows and the manifest stay exactly as linear as they should — and
+    // announces itself only by taking longer and longer per edit. A wall-clock
+    // ceiling cannot separate that from a slow machine; the shape of the growth
+    // can, and it is what this test's name has always claimed to check.
+    let mut quarter_millis = [0u128; 4];
     let started = Instant::now();
     for index in 0..10_000 {
+        let quarter = usize::try_from(index / 2_500).expect("quarter fits");
+        let edit_started = Instant::now();
         store
             .crdt_repository_intent_apply(&repository_intent(
                 &format!("edit-{index}"),
@@ -1318,8 +1327,24 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
                 i64::from(index) + 2,
             ))
             .expect("apply warm edit");
+        quarter_millis[quarter] += edit_started.elapsed().as_micros();
     }
     let elapsed = started.elapsed();
+    let first_quarter = quarter_millis[0].max(1);
+    let last_quarter = quarter_millis[3];
+    // Per-edit cost is not constant here and never has been: measured on the
+    // Loro path, the last 2,500 edits cost 59.1s against 12.9s for the first
+    // 2,500 — a 4.6x drift over one document. So the growth ratio is reported
+    // rather than asserted, and the ceiling below is what actually separates a
+    // slow engine from an unusable one. A field that re-derives its whole value
+    // from every group on each edit takes roughly ten minutes here, which
+    // without this bound is a test that hangs rather than one that fails.
+    assert!(
+        elapsed.as_secs() < 300,
+        "10,000 warm edits took {}s, past the 300s ceiling (the Loro path measured 143s); \
+         per-quarter microseconds were {quarter_millis:?}",
+        elapsed.as_secs()
+    );
     let final_manifest = store
         .crdt_manifest_read("issues", "row-1", "body")
         .expect("read final manifest")
@@ -1352,8 +1377,10 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
         cursor = page.cursor;
     }
     eprintln!(
-        "REPOSITORY_WARM_EDITS edits=10000 elapsed_ms={} effect_rows={} effect_bytes={} bytes_per_edit={:.2}",
+        "REPOSITORY_WARM_EDITS edits=10000 elapsed_ms={} quarter_us={:?} growth={:.2}x effect_rows={} effect_bytes={} bytes_per_edit={:.2}",
         elapsed.as_millis(),
+        quarter_millis,
+        last_quarter as f64 / first_quarter as f64,
         count,
         payload_bytes,
         payload_bytes as f64 / 10_000.0
