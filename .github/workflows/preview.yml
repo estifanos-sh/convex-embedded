@@ -201,6 +201,7 @@ jobs:
 
       - name: Test embedded
         run: |
+          vp run test:crdt
           vp run @estifanos-sh/convex-embedded#test:unit
           vp run @estifanos-sh/convex-embedded#test:storage
           vp run @estifanos-sh/convex-embedded#test:server

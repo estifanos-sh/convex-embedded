@@ -2,16 +2,16 @@ mod str_arena;
 use self::str_arena::{StrArena, StrArenaCheckpoint};
 use crate::sync::{Mutex, MutexGuard, RwLock, RwLockWriteGuard};
 use crate::{
-    LoroValue,
     change::Lamport,
     container::{
-        ContainerID,
         idx::ContainerIdx,
         list::list_op::{InnerListOp, ListOp},
         map::MapSet,
+        ContainerID,
     },
     id::Counter,
     op::{InnerContent, ListSlice, Op, RawOp, RawOpContent, SliceRange},
+    LoroValue,
 };
 use append_only_bytes::BytesSlice;
 use loro_common::PeerID;

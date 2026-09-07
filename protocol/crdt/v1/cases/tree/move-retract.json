@@ -1,0 +1,95 @@
+{
+  "format": "convex-crdt-scenario/v1",
+  "law": "tree.stable-placement",
+  "name": "a move concurrent with retraction does not resurrect the node",
+  "epoch": "1",
+  "containers": [{ "id": "outline", "kind": "tree" }],
+  "groups": [
+    {
+      "id": "seed:1",
+      "actorId": "seed",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "treeInsert",
+          "id": "seed:1:0",
+          "containerId": "outline",
+          "nodeId": "seed:1:0",
+          "parentNodeId": null,
+          "afterPositionId": null,
+          "value": { "type": "string", "value": "P" }
+        },
+        {
+          "type": "treeInsert",
+          "id": "seed:1:1",
+          "containerId": "outline",
+          "nodeId": "seed:1:1",
+          "parentNodeId": null,
+          "afterPositionId": "seed:1:0",
+          "value": { "type": "string", "value": "Q" }
+        },
+        {
+          "type": "treeInsert",
+          "id": "seed:1:2",
+          "containerId": "outline",
+          "nodeId": "seed:1:2",
+          "parentNodeId": "seed:1:0",
+          "afterPositionId": null,
+          "value": { "type": "string", "value": "N" }
+        },
+        {
+          "type": "treeInsert",
+          "id": "seed:1:3",
+          "containerId": "outline",
+          "nodeId": "seed:1:3",
+          "parentNodeId": "seed:1:2",
+          "afterPositionId": null,
+          "value": { "type": "string", "value": "child" }
+        }
+      ]
+    },
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        {
+          "type": "treeMove",
+          "id": "alice:1:0",
+          "containerId": "outline",
+          "nodeId": "seed:1:2",
+          "parentNodeId": "seed:1:1",
+          "afterPositionId": null
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        { "type": "treeRetract", "id": "bob:1:0", "containerId": "outline", "nodeId": "seed:1:2" }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["seed:1", "alice:1", "bob:1"],
+    ["seed:1", "bob:1", "alice:1"],
+    ["seed:1", "bob:1", "alice:1", "bob:1"]
+  ],
+  "expected": {
+    "outline": {
+      "kind": "tree",
+      "roots": [
+        { "id": "seed:1:0", "value": { "type": "string", "value": "P" }, "children": [] },
+        { "id": "seed:1:1", "value": { "type": "string", "value": "Q" }, "children": [] }
+      ]
+    }
+  }
+}

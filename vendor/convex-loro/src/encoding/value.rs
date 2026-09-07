@@ -1,8 +1,8 @@
 use enum_as_inner::EnumAsInner;
 use fractional_index::FractionalIndex;
 use loro_common::{
-    ContainerID, ContainerType, Counter, ID, InternalString, LoroError, LoroResult, LoroValue,
-    PeerID, TreeID,
+    ContainerID, ContainerType, Counter, InternalString, LoroError, LoroResult, LoroValue, PeerID,
+    TreeID, ID,
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -1508,10 +1508,8 @@ mod tests {
         writer.write_value_type_and_content(&"value".into(), &mut TestRegisters::default());
         let bytes = writer.finish();
         let mut reader = ValueReader::new(&bytes);
-        assert!(
-            reader
-                .read_value_content(LoroValueKind::Map, &[], ID::new(1, 0))
-                .is_err()
-        );
+        assert!(reader
+            .read_value_content(LoroValueKind::Map, &[], ID::new(1, 0))
+            .is_err());
     }
 }

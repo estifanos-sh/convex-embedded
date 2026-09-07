@@ -1,0 +1,50 @@
+{
+  "format": "convex-crdt-scenario/v1",
+  "law": "set.observed-retraction",
+  "name": "retraction consumes only the value it names while a sibling value in the same container survives",
+  "epoch": "1",
+  "containers": [{ "id": "tags", "kind": "set" }],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "setAdd",
+          "id": "alice:1:0",
+          "containerId": "tags",
+          "value": { "type": "string", "value": "red" }
+        },
+        {
+          "type": "setAdd",
+          "id": "alice:1:1",
+          "containerId": "tags",
+          "value": { "type": "string", "value": "blue" }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "setRetract",
+          "id": "alice:2:0",
+          "containerId": "tags",
+          "value": { "type": "string", "value": "red" }
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "alice:2"],
+    ["alice:2", "alice:1"]
+  ],
+  "expected": { "tags": { "kind": "set", "values": [{ "type": "string", "value": "blue" }] } }
+}

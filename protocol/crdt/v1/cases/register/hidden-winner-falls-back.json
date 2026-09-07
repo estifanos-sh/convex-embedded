@@ -1,0 +1,74 @@
+{
+  "format": "convex-crdt-scenario/v1",
+  "law": "register.priority",
+  "name": "hiding the winning assignment falls back to the retained loser",
+  "epoch": "1",
+  "containers": [{ "id": "status", "kind": "register" }],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "registerAssign",
+          "id": "alice:1:0",
+          "containerId": "status",
+          "value": { "type": "string", "value": "alice" }
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "registerAssign",
+          "id": "bob:1:0",
+          "containerId": "status",
+          "value": { "type": "string", "value": "bob" }
+        }
+      ]
+    },
+    {
+      "id": "bob:2",
+      "actorId": "bob",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["bob:1"],
+      "operations": [
+        { "type": "groupVisibilityAssign", "id": "bob:2:0", "groupId": "bob:1", "visible": false }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "bob:1", "bob:2"],
+    ["bob:1", "bob:2", "alice:1"],
+    ["bob:1", "alice:1", "bob:2"],
+    ["bob:1", "alice:1", "bob:2", "alice:1"]
+  ],
+  "prefixes": [
+    {
+      "delivery": ["alice:1", "bob:1"],
+      "expected": {
+        "status": {
+          "kind": "register",
+          "assigned": true,
+          "value": { "type": "string", "value": "bob" }
+        }
+      }
+    }
+  ],
+  "expected": {
+    "status": {
+      "kind": "register",
+      "assigned": true,
+      "value": { "type": "string", "value": "alice" }
+    }
+  }
+}

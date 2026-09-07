@@ -1,0 +1,500 @@
+{
+  "format": "convex-crdt-production-operation-vectors/v1",
+  "cases": [
+    {
+      "name": "container create count",
+      "inputHex": "0001",
+      "expected": {
+        "status": "valid",
+        "type": "containerCreate"
+      }
+    },
+    {
+      "name": "register assign root null",
+      "inputHex": "010000",
+      "expected": {
+        "status": "valid",
+        "type": "registerAssign"
+      }
+    },
+    {
+      "name": "count add root one",
+      "inputHex": "02000101",
+      "expected": {
+        "status": "valid",
+        "type": "countAdd"
+      }
+    },
+    {
+      "name": "set add root string",
+      "inputHex": "0300030178",
+      "expected": {
+        "status": "valid",
+        "type": "setAdd"
+      }
+    },
+    {
+      "name": "set retract root string selector",
+      "inputHex": "0400030178",
+      "expected": {
+        "status": "valid",
+        "type": "setRetract"
+      }
+    },
+    {
+      "name": "map assign root",
+      "inputHex": "0500016b02",
+      "expected": {
+        "status": "valid",
+        "type": "mapAssign"
+      }
+    },
+    {
+      "name": "map retract root",
+      "inputHex": "0600016b",
+      "expected": {
+        "status": "valid",
+        "type": "mapRetract"
+      }
+    },
+    {
+      "name": "sequence insert at start",
+      "inputHex": "07000000",
+      "expected": {
+        "status": "valid",
+        "type": "sequenceInsert"
+      }
+    },
+    {
+      "name": "sequence move",
+      "inputHex": "08000000000000000000000000000000000100000000000000000000",
+      "expected": {
+        "status": "valid",
+        "type": "sequenceMove"
+      }
+    },
+    {
+      "name": "sequence retract",
+      "inputHex": "090000000000000000000000000000000001000000000000000000",
+      "expected": {
+        "status": "valid",
+        "type": "sequenceRetract"
+      }
+    },
+    {
+      "name": "text insert one scalar",
+      "inputHex": "0a00000141",
+      "expected": {
+        "status": "valid",
+        "type": "textInsert"
+      }
+    },
+    {
+      "name": "text retract one scalar",
+      "inputHex": "0b0001000000000000000000000000000000010000000000000000000000",
+      "expected": {
+        "status": "valid",
+        "type": "textRetract"
+      }
+    },
+    {
+      "name": "text mark assign",
+      "inputHex": "0c000100000000000000000000000000000001000000000000000000000001620200",
+      "expected": {
+        "status": "valid",
+        "type": "textMarkAssign"
+      }
+    },
+    {
+      "name": "text mark retract",
+      "inputHex": "0d0001000000000000000000000000000000010000000000000000000000016200",
+      "expected": {
+        "status": "valid",
+        "type": "textMarkRetract"
+      }
+    },
+    {
+      "name": "text mark fixed expand",
+      "inputHex": "0d0001000000000000000000000000000000010000000000000000000000016201",
+      "expected": {
+        "status": "valid",
+        "type": "textMarkRetract"
+      }
+    },
+    {
+      "name": "text mark expand fixed",
+      "inputHex": "0d0001000000000000000000000000000000010000000000000000000000016202",
+      "expected": {
+        "status": "valid",
+        "type": "textMarkRetract"
+      }
+    },
+    {
+      "name": "text mark expand expand",
+      "inputHex": "0d0001000000000000000000000000000000010000000000000000000000016203",
+      "expected": {
+        "status": "valid",
+        "type": "textMarkRetract"
+      }
+    },
+    {
+      "name": "text mark assign scalar list must not be empty",
+      "inputHex": "0c000001620200",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "text mark retract scalar list must not be empty",
+      "inputHex": "0d0000016200",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "text mark affinity absent",
+      "inputHex": "0d00010000000000000000000000000000000100000000000000000000000162",
+      "expected": {
+        "status": "rejected",
+        "code": "truncated"
+      }
+    },
+    {
+      "name": "text mark affinity sentinel rejected",
+      "inputHex": "0d00010000000000000000000000000000000100000000000000000000000162ff",
+      "expected": {
+        "status": "rejected",
+        "code": "unknownTag"
+      }
+    },
+    {
+      "name": "tree insert root",
+      "inputHex": "0e00000000",
+      "expected": {
+        "status": "valid",
+        "type": "treeInsert"
+      }
+    },
+    {
+      "name": "tree move",
+      "inputHex": "0f00000000000000000000000000000000010000000000000000000000",
+      "expected": {
+        "status": "valid",
+        "type": "treeMove"
+      }
+    },
+    {
+      "name": "tree retract",
+      "inputHex": "100000000000000000000000000000000001000000000000000000",
+      "expected": {
+        "status": "valid",
+        "type": "treeRetract"
+      }
+    },
+    {
+      "name": "actor local visibility",
+      "inputHex": "1100000000000000000000000000000001000000000000000000",
+      "expected": {
+        "status": "valid",
+        "type": "groupVisibilityAssign"
+      }
+    },
+    {
+      "name": "dynamic address",
+      "inputHex": "01010000000000000000000000000000000100000000000000000000",
+      "expected": {
+        "status": "valid",
+        "type": "registerAssign"
+      }
+    },
+    {
+      "name": "unknown operation tag",
+      "inputHex": "ff",
+      "expected": {
+        "status": "rejected",
+        "code": "unknownTag"
+      }
+    },
+    {
+      "name": "unknown container kind",
+      "inputHex": "00ff",
+      "expected": {
+        "status": "rejected",
+        "code": "unknownTag"
+      }
+    },
+    {
+      "name": "dynamic address truncated before allocation",
+      "inputHex": "0101",
+      "expected": {
+        "status": "rejected",
+        "code": "truncated"
+      }
+    },
+    {
+      "name": "dynamic address zero actor",
+      "inputHex": "01010000000000000000000000000000000000000000000000000000",
+      "expected": {
+        "status": "rejected",
+        "code": "zeroActor"
+      }
+    },
+    {
+      "name": "address marker unknown",
+      "inputHex": "0102",
+      "expected": {
+        "status": "rejected",
+        "code": "unknownTag"
+      }
+    },
+    {
+      "name": "nullable marker unknown",
+      "inputHex": "070002",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "text insert must not be empty",
+      "inputHex": "0a000000",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "scalar offset overflow",
+      "inputHex": "0b0001000000000000000000000000000000010000000000000000008000",
+      "expected": {
+        "status": "rejected",
+        "code": "scalarOffsetOverflow"
+      }
+    },
+    {
+      "name": "duplicate scalar ids",
+      "inputHex": "0b0002000000000000000000000000000000010000000000000000000000000000000000000000000000000000010000000000000000000000",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "scalar ids use raw counter byte order",
+      "inputHex": "0b000200000000000000000000000000000001000000000000000200000000000000000000000000000000000001000000000000000a000000",
+      "expected": {
+        "status": "valid",
+        "type": "textRetract"
+      }
+    },
+    {
+      "name": "scalar ids reject decimal-lexical counter order",
+      "inputHex": "0b000200000000000000000000000000000001000000000000000a000000000000000000000000000000000000010000000000000002000000",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "operation suffix is never ignored",
+      "inputHex": "000100",
+      "expected": {
+        "status": "rejected",
+        "code": "trailingBytes"
+      }
+    }
+  ],
+  "groupCases": [
+    {
+      "name": "minimal complete group",
+      "fullHex": "43475250010000004d0000000000000000000000000000000300000000000000000000000000000000424242424242424242424242424242424242424242424242424242424242424200010001",
+      "expected": {
+        "status": "valid"
+      }
+    },
+    {
+      "name": "all-zero context digest is structurally valid",
+      "fullHex": "43475250010000004d0000000000000000000000000000000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010001",
+      "expected": {
+        "status": "valid"
+      }
+    },
+    {
+      "name": "truncated author context root precedes declared length validation",
+      "fullHex": "434752500100000048000000000000000000000000000000030000000000000000000000000000000042424242424242424242424242424242424242424242424242424242424242",
+      "expected": {
+        "status": "rejected",
+        "code": "truncated",
+        "allocations": 0
+      }
+    },
+    {
+      "name": "partial operation count follows the complete author context root",
+      "fullHex": "43475250010000004a0000000000000000000000000000000300000000000000000000000000000000424242424242424242424242424242424242424242424242424242424242424200",
+      "expected": {
+        "status": "rejected",
+        "code": "truncated",
+        "allocations": 0
+      }
+    },
+    {
+      "name": "operation identity width one over precedes missing body",
+      "fullHex": "43475250010000004b000000000000000000000000000000030000000000000000000000000000000042424242424242424242424242424242424242424242424242424242424242420101",
+      "expected": {
+        "status": "rejected",
+        "code": "limitExceeded",
+        "meter": "operationsPerGroup",
+        "allocations": 0
+      }
+    },
+    {
+      "name": "minimum operation tags precede allocation and unknown tag",
+      "fullHex": "43475250010000004c000000000000000000000000000000030000000000000000000000000000000042424242424242424242424242424242424242424242424242424242424242420002ff",
+      "expected": {
+        "status": "rejected",
+        "code": "truncated",
+        "allocations": 0
+      }
+    },
+    {
+      "name": "complete declared frame does not ignore an operation suffix",
+      "fullHex": "43475250010000004e000000000000000000000000000000030000000000000000000000000000000042424242424242424242424242424242424242424242424242424242424242420001000100",
+      "expected": {
+        "status": "rejected",
+        "code": "trailingBytes",
+        "allocations": 1
+      }
+    }
+  ],
+  "semanticCases": [
+    {
+      "name": "one value publication owns a created container",
+      "rootKind": "register",
+      "fullHex": "4347525001000000860000000000000000000000000000000100000000000000000000000000000000424242424242424242424242424242424242424242424242424242424242424200030001010007000000000000000000000000000000010000000000000000000201000000000000000000000000000000010000000000000000000101",
+      "expected": {
+        "status": "valid",
+        "observation": {
+          "field": {
+            "kind": "register",
+            "assigned": true,
+            "value": {
+              "type": "container",
+              "containerId": "a1_00000000000000000000000000000001:0:0",
+              "kind": "count"
+            }
+          },
+          "a1_00000000000000000000000000000001:0:0": {
+            "kind": "count",
+            "value": "1"
+          }
+        }
+      }
+    },
+    {
+      "name": "nested value publication preserves the canonical owner path",
+      "rootKind": "register",
+      "fullHex": "43475250010000008800000000000000000000000000000001000000000000000000000000000000004242424242424242424242424242424242424242424242424242424242424242000300010100080107000000000000000000000000000000010000000000000000000201000000000000000000000000000000010000000000000000000101",
+      "expected": {
+        "status": "valid",
+        "observation": {
+          "field": {
+            "kind": "register",
+            "assigned": true,
+            "value": {
+              "type": "array",
+              "items": [
+                {
+                  "type": "container",
+                  "containerId": "a1_00000000000000000000000000000001:0:0",
+                  "kind": "count"
+                }
+              ]
+            }
+          },
+          "a1_00000000000000000000000000000001:0:0": {
+            "kind": "count",
+            "value": "1"
+          }
+        }
+      }
+    },
+    {
+      "name": "exact positive 256-bit count delta reaches readable semantics",
+      "rootKind": "register",
+      "fullHex": "4347525001000000a500000000000000000000000000000001000000000000000000000000000000004242424242424242424242424242424242424242424242424242424242424242000300010100070000000000000000000000000000000100000000000000000002010000000000000000000000000000000100000000000000000020ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expected": {
+        "status": "valid",
+        "observation": {
+          "field": {
+            "kind": "register",
+            "assigned": true,
+            "value": {
+              "type": "container",
+              "containerId": "a1_00000000000000000000000000000001:0:0",
+              "kind": "count"
+            }
+          },
+          "a1_00000000000000000000000000000001:0:0": {
+            "kind": "count",
+            "value": "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+          }
+        }
+      }
+    },
+    {
+      "name": "exact negative 256-bit count delta reaches readable semantics",
+      "rootKind": "register",
+      "fullHex": "4347525001000000a5000000000000000000000000000000010000000000000000000000000000000042424242424242424242424242424242424242424242424242424242424242420003000101000700000000000000000000000000000001000000000000000000020100000000000000000000000000000001000000000000000000a0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expected": {
+        "status": "valid",
+        "observation": {
+          "field": {
+            "kind": "register",
+            "assigned": true,
+            "value": {
+              "type": "container",
+              "containerId": "a1_00000000000000000000000000000001:0:0",
+              "kind": "count"
+            }
+          },
+          "a1_00000000000000000000000000000001:0:0": {
+            "kind": "count",
+            "value": "-115792089237316195423570985008687907853269984665640564039457584007913129639935"
+          }
+        }
+      }
+    },
+    {
+      "name": "selector ref does not publish an owner",
+      "rootKind": "set",
+      "fullHex": "434752500100000069000000000000000000000000000000010000000000000000000000000000000042424242424242424242424242424242424242424242424242424242424242420002000104000700000000000000000000000000000001000000000000000000",
+      "expected": {
+        "status": "rejected",
+        "code": "invalidGroup",
+        "cause": "ownerMissing"
+      }
+    },
+    {
+      "name": "created container with no publication has no derived owner",
+      "rootKind": "register",
+      "fullHex": "43475250010000004d0000000000000000000000000000000100000000000000000000000000000000424242424242424242424242424242424242424242424242424242424242424200010001",
+      "expected": {
+        "status": "rejected",
+        "code": "invalidGroup",
+        "cause": "ownerMissing"
+      }
+    },
+    {
+      "name": "two value publications do not choose an owner",
+      "rootKind": "register",
+      "fullHex": "43475250010000008500000000000000000000000000000001000000000000000000000000000000004242424242424242424242424242424242424242424242424242424242424242000300010100070000000000000000000000000000000100000000000000000001000700000000000000000000000000000001000000000000000000",
+      "expected": {
+        "status": "rejected",
+        "code": "invalidGroup",
+        "cause": "ownerNotUnique"
+      }
+    }
+  ]
+}

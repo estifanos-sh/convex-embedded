@@ -5,13 +5,11 @@
 //! effect it carries, then exports the folded history-preserving checkpoint back through it.
 
 use std::{
-    alloc::{Layout, alloc, dealloc, handle_alloc_error},
+    alloc::{alloc, dealloc, handle_alloc_error, Layout},
     cell::RefCell,
     ptr,
 };
 
-#[cfg(all(feature = "verify", not(any(feature = "scalar", feature = "loro"))))]
-use convex_loro::Compactor;
 #[cfg(feature = "scalar")]
 use convex_loro::hosted_state::{
     ExportMode, Handler, HandlerTrait, LoroDoc, LoroValue, ValueOrHandler,
@@ -24,6 +22,8 @@ use convex_loro::layout::JSON_LEAF;
 use convex_loro::layout::SEED_PEER;
 #[cfg(feature = "scalar")]
 use convex_loro::layout::{FIELD_VALUE, JSON_LEAF, ROOT, SET_MARKER};
+#[cfg(all(feature = "verify", not(any(feature = "scalar", feature = "loro"))))]
+use convex_loro::Compactor;
 #[cfg(any(feature = "scalar", feature = "verify"))]
 use serde::Deserialize;
 #[cfg(any(feature = "scalar", feature = "loro", feature = "verify"))]
@@ -661,8 +661,8 @@ pub extern "C" fn error_len() -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        FIELD_VALUE, ROOT, SEED_PEER, intent_verify, materialize_json, output_len, output_pointer,
-        verify_base_import, verify_reset,
+        intent_verify, materialize_json, output_len, output_pointer, verify_base_import,
+        verify_reset, FIELD_VALUE, ROOT, SEED_PEER,
     };
     use convex_loro::hosted_state::{ExportMode, LoroDoc};
     use convex_loro::{Compactor, CompactorError};

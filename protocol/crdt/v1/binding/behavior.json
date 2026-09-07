@@ -1,0 +1,1640 @@
+{
+  "format": "convex-crdt-binding/v5",
+  "candidateClaims": [
+    "binding.bounded-reads",
+    "binding.stable-position",
+    "binding.identity-provenance",
+    "binding.recovery",
+    "binding.position-token-v1",
+    "binding.group-token-v1",
+    "binding.identity-token-v1",
+    "binding.deterministic-list-order",
+    "binding.materialized-change",
+    "binding.direct-observation"
+  ],
+  "groupRejectionCodes": [
+    "identityConflict",
+    "staleEpoch",
+    "limitExceeded",
+    "dependencyRejected",
+    "dependencyExcluded",
+    "invalidGroup",
+    "bundleRejected"
+  ],
+  "surface": {
+    "register": ["assign", "get"],
+    "count": ["add", "get"],
+    "set": ["add", "retract", "has", "list"],
+    "map": ["assign", "retract", "get", "list"],
+    "sequence": ["insert", "move", "retract", "get", "list"],
+    "text": ["insert", "retract", "get", "list"],
+    "textMark": ["assign", "retract", "get", "list"],
+    "tree": ["insert", "move", "retract", "get", "list"],
+    "position": ["capture", "locate"],
+    "forbiddenNamespaces": ["read"]
+  },
+  "name": "candidate package-private binding behavior",
+  "sources": [
+    {
+      "id": "register",
+      "field": "register-field",
+      "epoch": "1",
+      "path": "cases/register/concurrent.json",
+      "containerId": "status"
+    },
+    {
+      "id": "count",
+      "field": "count-field",
+      "epoch": "1",
+      "path": "cases/count/exact.json",
+      "containerId": "count"
+    },
+    {
+      "id": "set",
+      "field": "set-field",
+      "epoch": "1",
+      "path": "cases/set/add-wins.json",
+      "containerId": "tags"
+    },
+    {
+      "id": "map",
+      "field": "map-field",
+      "epoch": "1",
+      "path": "cases/map/add-wins.json",
+      "containerId": "properties"
+    },
+    {
+      "id": "sequence",
+      "field": "sequence-field",
+      "epoch": "1",
+      "path": "cases/sequence/move-retract.json",
+      "containerId": "blocks"
+    },
+    {
+      "id": "sequence-peer",
+      "field": "sequence-peer-field",
+      "epoch": "1",
+      "path": "cases/sequence/move-retract.json",
+      "containerId": "blocks"
+    },
+    {
+      "id": "hidden-sequence",
+      "field": "hidden-sequence-field",
+      "epoch": "1",
+      "path": "cases/group/selective-visibility.json",
+      "containerId": "blocks",
+      "delivery": ["alice:1", "bob:1", "alice:2"]
+    },
+    {
+      "id": "text",
+      "field": "text-field",
+      "epoch": "1",
+      "path": "cases/text/unicode.json",
+      "containerId": "body"
+    },
+    {
+      "id": "marks",
+      "field": "marks-field",
+      "epoch": "1",
+      "path": "cases/text/marks.json",
+      "containerId": "body"
+    },
+    {
+      "id": "tree",
+      "field": "tree-field",
+      "epoch": "1",
+      "path": "cases/tree/losing-anchor.json",
+      "containerId": "tree"
+    },
+    {
+      "id": "hidden-tree",
+      "field": "hidden-tree-field",
+      "epoch": "1",
+      "path": "cases/tree/retract-descendant.json",
+      "containerId": "outline"
+    },
+    {
+      "id": "container",
+      "field": "container-field",
+      "epoch": "1",
+      "path": "cases/container/replacement.json",
+      "containerId": "page"
+    },
+    {
+      "id": "cycle-tree",
+      "field": "cycle-tree-field",
+      "epoch": "1",
+      "path": "cases/tree/two-disjoint-cycles.json",
+      "containerId": "outline"
+    },
+    {
+      "id": "prefix-container",
+      "field": "prefix-container-field",
+      "epoch": "1",
+      "path": "cases/container/replacement.json",
+      "containerId": "page",
+      "delivery": ["alice:1", "bob:1", "alice:2"]
+    }
+  ],
+  "expected": {
+    "register": {
+      "entry": {
+        "operationId": "bob:1:0",
+        "value": {
+          "type": "string",
+          "value": "bob"
+        }
+      }
+    },
+    "count": {
+      "value": "1"
+    },
+    "set": {
+      "values": [
+        {
+          "type": "string",
+          "value": "red"
+        }
+      ]
+    },
+    "map": {
+      "entries": [
+        {
+          "key": "color",
+          "operationId": "bob:1:0",
+          "value": {
+            "type": "string",
+            "value": "blue"
+          }
+        }
+      ]
+    },
+    "sequence": {
+      "entries": [
+        {
+          "id": "alice:2:0",
+          "positionId": "alice:2:0",
+          "value": {
+            "type": "string",
+            "value": "B"
+          }
+        }
+      ],
+      "captures": [null, "alice:2:0"],
+      "locates": [
+        ["alice:1:0", 0],
+        ["alice:2:0", 1],
+        ["alice:3:0", 1]
+      ]
+    },
+    "hiddenSequence": {
+      "entries": [],
+      "captures": [null],
+      "locates": [
+        ["alice:1:0", 0],
+        ["bob:1:0", 0]
+      ]
+    },
+    "text": {
+      "runs": [
+        {
+          "text": "A\u00e9",
+          "scalarIds": ["alice:1:0/0", "alice:1:0/2"]
+        }
+      ],
+      "gets": [
+        {
+          "id": "alice:1:0/0",
+          "value": "A"
+        },
+        {
+          "id": "alice:1:0/2",
+          "value": "\u00e9"
+        }
+      ],
+      "absent": "alice:1:0/1",
+      "captures": [null, "alice:1:0/0", "alice:1:0/2"],
+      "locates": [
+        ["alice:1:0/0", 1],
+        ["alice:1:0/1", 1],
+        ["alice:1:0/2", 2]
+      ]
+    },
+    "marks": {
+      "scalarId": "alice:1:0/0",
+      "entries": [
+        {
+          "key": "comment",
+          "operationId": "alice:2:1",
+          "value": {
+            "type": "null"
+          }
+        }
+      ]
+    },
+    "tree": {
+      "roots": [
+        {
+          "id": "alice:2:0",
+          "parentNodeId": null,
+          "positionId": "alice:3:0",
+          "value": {
+            "type": "string",
+            "value": "A"
+          }
+        },
+        {
+          "id": "alice:1:0",
+          "parentNodeId": null,
+          "positionId": "alice:1:0",
+          "value": {
+            "type": "string",
+            "value": "P"
+          }
+        }
+      ],
+      "parent": "alice:1:0",
+      "children": [
+        {
+          "id": "alice:4:0",
+          "parentNodeId": "alice:1:0",
+          "positionId": "alice:4:0",
+          "value": {
+            "type": "string",
+            "value": "X"
+          }
+        }
+      ],
+      "captures": [null, "alice:4:0"],
+      "locates": [
+        ["alice:2:0", 0],
+        ["alice:4:0", 1]
+      ]
+    },
+    "hiddenTree": {
+      "parent": "seed:1:1",
+      "children": [],
+      "losingPosition": "seed:1:2",
+      "locatedIndex": 0
+    },
+    "container": {
+      "active": {
+        "id": "alice:1:0",
+        "kind": "text",
+        "state": "active"
+      },
+      "dormant": {
+        "id": "alice:2:0",
+        "kind": "text",
+        "state": "dormant"
+      },
+      "unknown": {
+        "id": "ghost:1:0",
+        "kind": "text"
+      }
+    },
+    "cycleTree": {
+      "parent": "seed:1:1",
+      "children": [],
+      "suppressedPosition": "alice:1:0",
+      "locatedIndex": 0
+    },
+    "prefixContainer": {
+      "active": {
+        "id": "alice:2:0",
+        "kind": "text",
+        "state": "active"
+      },
+      "dormant": {
+        "id": "alice:1:0",
+        "kind": "text",
+        "state": "dormant"
+      },
+      "unknown": {
+        "id": "ghost:1:0",
+        "kind": "text"
+      }
+    }
+  },
+  "recovery": {
+    "field": "recovery-field",
+    "epoch": "9",
+    "actor": "local",
+    "groups": [
+      {
+        "id": "local:1",
+        "dependencies": [],
+        "bytes": "AQID",
+        "value": "A"
+      },
+      {
+        "id": "local:2",
+        "dependencies": ["local:1"],
+        "bytes": "BAUG",
+        "value": "B"
+      },
+      {
+        "id": "local:3",
+        "dependencies": ["local:2"],
+        "bytes": "BwgJ",
+        "value": "C"
+      },
+      {
+        "id": "local:4",
+        "dependencies": [],
+        "bytes": "CgsM",
+        "value": "D"
+      }
+    ],
+    "transientCause": {
+      "code": "EMBEDDED_REPLICATION",
+      "message": "worker stopped"
+    },
+    "terminalCause": {
+      "code": "APPLICATION_REFUSED",
+      "message": "policy refused"
+    },
+    "terminalCodeSamples": ["limitExceeded", "invalidGroup", "staleEpoch"],
+    "localWriteCause": {
+      "message": "local commit failed"
+    },
+    "refusalOrder": ["local:3", "local:2", "local:1"],
+    "materialized": ["A", "B", "C", "D"],
+    "incomparableOrder": {
+      "groups": [
+        {
+          "id": "zz:1",
+          "dependencies": [],
+          "bytes": "EBER",
+          "value": "P"
+        },
+        {
+          "id": "zz:2",
+          "dependencies": ["zz:1"],
+          "bytes": "EhMU",
+          "value": "Q"
+        },
+        {
+          "id": "aa:1",
+          "dependencies": [],
+          "bytes": "FRYX",
+          "value": "R"
+        },
+        {
+          "id": "aa:2",
+          "dependencies": ["aa:1"],
+          "bytes": "GBka",
+          "value": "S"
+        }
+      ],
+      "terminalIds": ["zz:1", "aa:1"],
+      "expected": ["zz:2", "zz:1", "aa:2", "aa:1"]
+    }
+  },
+  "position": {
+    "fieldLineageKeyHex": "edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0",
+    "epoch": "9",
+    "operationA": "11111111111111111111111111111111000000000000000100",
+    "operationB": "22222222222222222222222222222222000000000000000201",
+    "vectors": [
+      {
+        "name": "sequence-root-start-left",
+        "container": "root",
+        "kind": "sequence",
+        "parent": null,
+        "affinity": "left",
+        "anchor": "start",
+        "anchorId": null,
+        "bytesHex": "636f6e7665782d637264742f706f736974696f6e2f763100edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000900040000",
+        "key": "cp1_Y29udmV4LWNyZHQvcG9zaXRpb24vdjEA7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACQAEAAA"
+      },
+      {
+        "name": "sequence-dynamic-position-right",
+        "container": "operationA",
+        "kind": "sequence",
+        "parent": null,
+        "affinity": "right",
+        "anchor": "position",
+        "anchorId": "operationB",
+        "bytesHex": "636f6e7665782d637264742f706f736974696f6e2f763100edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a00000000000000009011111111111111111111111111111111100000000000000010004010222222222222222222222222222222222000000000000000201",
+        "key": "cp1_Y29udmV4LWNyZHQvcG9zaXRpb24vdjEA7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACQERERERERERERERERERERERAAAAAAAAAAEABAECIiIiIiIiIiIiIiIiIiIiIgAAAAAAAAACAQ"
+      },
+      {
+        "name": "text-unicode-scalar-right",
+        "container": "root",
+        "kind": "text",
+        "parent": null,
+        "affinity": "right",
+        "anchor": "scalar",
+        "anchorId": "operationA/1",
+        "bytesHex": "636f6e7665782d637264742f706f736974696f6e2f763100edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000900050103111111111111111111111111111111110000000000000001000001",
+        "key": "cp1_Y29udmV4LWNyZHQvcG9zaXRpb24vdjEA7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACQAFAQMRERERERERERERERERERERAAAAAAAAAAEAAAE"
+      },
+      {
+        "name": "tree-dynamic-parent-position-left",
+        "container": "operationA",
+        "kind": "tree",
+        "parent": "operationB",
+        "affinity": "left",
+        "anchor": "position",
+        "anchorId": "operationA",
+        "bytesHex": "636f6e7665782d637264742f706f736974696f6e2f763100edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a000000000000000090111111111111111111111111111111111000000000000000100060122222222222222222222222222222222000000000000000201000211111111111111111111111111111111000000000000000100",
+        "key": "cp1_Y29udmV4LWNyZHQvcG9zaXRpb24vdjEA7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACQERERERERERERERERERERERAAAAAAAAAAEABgEiIiIiIiIiIiIiIiIiIiIiAAAAAAAAAAIBAAIRERERERERERERERERERERAAAAAAAAAAEA"
+      },
+      {
+        "name": "text-root-end-right",
+        "container": "root",
+        "kind": "text",
+        "parent": null,
+        "affinity": "right",
+        "anchor": "end",
+        "anchorId": null,
+        "bytesHex": "636f6e7665782d637264742f706f736974696f6e2f763100edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000900050101",
+        "key": "cp1_Y29udmV4LWNyZHQvcG9zaXRpb24vdjEA7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACQAFAQE"
+      }
+    ],
+    "gapLengths": [0, 1, 2, 3],
+    "historicalAnchors": [
+      {
+        "state": "visible",
+        "visibleBefore": 2,
+        "emits": true,
+        "left": 3,
+        "right": 2
+      },
+      {
+        "state": "hidden",
+        "visibleBefore": 1,
+        "emits": false,
+        "left": 1,
+        "right": 1
+      },
+      {
+        "state": "retracted",
+        "visibleBefore": 3,
+        "emits": false,
+        "left": 3,
+        "right": 3
+      },
+      {
+        "state": "losing",
+        "visibleBefore": 2,
+        "emits": false,
+        "left": 2,
+        "right": 2
+      },
+      {
+        "state": "moved",
+        "visibleBefore": 1,
+        "emits": false,
+        "left": 1,
+        "right": 1
+      },
+      {
+        "state": "cycleSuppressed",
+        "visibleBefore": 4,
+        "emits": false,
+        "left": 4,
+        "right": 4
+      }
+    ],
+    "sameTokenTwice": {
+      "capturedLeft": "operationA",
+      "firstInserted": "operationB",
+      "leftPredecessors": ["operationA", "operationA"],
+      "rightPredecessors": ["operationA", "operationB"]
+    },
+    "viewport": {
+      "visibleLength": "1000000",
+      "startIndex": "500000",
+      "pageItems": 64,
+      "firstPageIndexes": [
+        "500000",
+        "500001",
+        "500002",
+        "500003",
+        "500004",
+        "500005",
+        "500006",
+        "500007",
+        "500008",
+        "500009",
+        "500010",
+        "500011",
+        "500012",
+        "500013",
+        "500014",
+        "500015",
+        "500016",
+        "500017",
+        "500018",
+        "500019",
+        "500020",
+        "500021",
+        "500022",
+        "500023",
+        "500024",
+        "500025",
+        "500026",
+        "500027",
+        "500028",
+        "500029",
+        "500030",
+        "500031",
+        "500032",
+        "500033",
+        "500034",
+        "500035",
+        "500036",
+        "500037",
+        "500038",
+        "500039",
+        "500040",
+        "500041",
+        "500042",
+        "500043",
+        "500044",
+        "500045",
+        "500046",
+        "500047",
+        "500048",
+        "500049",
+        "500050",
+        "500051",
+        "500052",
+        "500053",
+        "500054",
+        "500055",
+        "500056",
+        "500057",
+        "500058",
+        "500059",
+        "500060",
+        "500061",
+        "500062",
+        "500063"
+      ],
+      "continuationFirstIndex": "500064",
+      "prefixItemsRead": 0,
+      "exactIndexAboveJsSafe": "9007199254740993",
+      "invalidCases": ["staleEpoch", "crossParent", "cursorSelectorMismatch"]
+    },
+    "persistence": ["checkpoint", "reopen", "futureSuffix"],
+    "invalidCases": [
+      "empty",
+      "unsupportedVersion",
+      "unknownContainer",
+      "unknownKind",
+      "unknownParent",
+      "unknownAffinity",
+      "unknownAnchor",
+      "oldVariableLineage",
+      "trailingBytes",
+      "oversized",
+      "wrongKind",
+      "wrongSurface",
+      "crossContainer",
+      "crossLineage",
+      "crossEpoch",
+      "unknownAnchorIdentity",
+      "collectedAnchor",
+      "scalarOutOfRange",
+      "wrongTreeParent",
+      "invalidCaptureIndex",
+      "invalidCaptureAffinity"
+    ]
+  },
+  "groupToken": {
+    "format": "CCGI/v1",
+    "publicProperties": ["bytes", "key"],
+    "fieldLineageKeyHex": "edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0",
+    "otherLineageKeyHex": "2222222222222222222222222222222222222222222222222222222222222222",
+    "sourceEpoch": "9",
+    "restoredEpoch": "10",
+    "rawGroupIdHex": "111111111111111111111111111111110000000000000001",
+    "unknownGroupIdHex": "111111111111111111111111111111110000000000000002",
+    "sourceBytesHex": "4343474901edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a00000000000000009111111111111111111111111111111110000000000000001",
+    "restoredBytesHex": "4343474901edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000a111111111111111111111111111111110000000000000001",
+    "sourceKey": "cg1_Q0NHSQHtuA4YUju0wMUroT10Lj6TLivHO38A44HLxAiPdnqzoAAAAAAAAAAJEREREREREREREREREREREQAAAAAAAAAB",
+    "restoredKey": "cg1_Q0NHSQHtuA4YUju0wMUroT10Lj6TLivHO38A44HLxAiPdnqzoAAAAAAAAAAKEREREREREREREREREREREQAAAAAAAAAB",
+    "restoredIdentityKinds": ["sequence", "text", "tree", "container"],
+    "restoredUses": [
+      {
+        "kind": "sequence",
+        "action": "move",
+        "rawIdentityHex": "11111111111111111111111111111111000000000000000100",
+        "expected": "accepted"
+      },
+      {
+        "kind": "text",
+        "action": "retract",
+        "rawIdentityHex": "111111111111111111111111111111110000000000000001000001",
+        "expected": "accepted"
+      },
+      {
+        "kind": "tree",
+        "action": "move",
+        "rawIdentityHex": "22222222222222222222222222222222000000000000000201",
+        "expected": "accepted"
+      },
+      {
+        "kind": "container",
+        "action": "get",
+        "rawIdentityHex": "11111111111111111111111111111111000000000000000100",
+        "expected": "accepted"
+      }
+    ],
+    "expected": {
+      "structuredClone": "accepted",
+      "reopen": "accepted",
+      "crossScope": "scopeMismatch",
+      "forged": "unknownGroup",
+      "staleAfterRestore": "staleEpoch",
+      "freshReadAfterRestore": "accepted"
+    }
+  },
+  "identityToken": {
+    "format": "CCII/v1",
+    "publicProperties": ["bytes", "key"],
+    "fieldLineageKeyHex": "edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0",
+    "otherLineageKeyHex": "2222222222222222222222222222222222222222222222222222222222222222",
+    "sourceEpoch": "9",
+    "restoredEpoch": "10",
+    "rawIdentityHex": "11111111111111111111111111111111000000000000000100",
+    "unknownIdentityHex": "11111111111111111111111111111111000000000000000200",
+    "vectors": [
+      {
+        "kind": "operation",
+        "tag": 1,
+        "bytesHex": "434349490101edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000911111111111111111111111111111111000000000000000100",
+        "key": "ci1_Q0NJSQEB7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACREREREREREREREREREREREAAAAAAAAAAQA"
+      },
+      {
+        "kind": "container",
+        "tag": 2,
+        "bytesHex": "434349490102edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000911111111111111111111111111111111000000000000000100",
+        "key": "ci1_Q0NJSQEC7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACREREREREREREREREREREREAAAAAAAAAAQA"
+      },
+      {
+        "kind": "element",
+        "tag": 3,
+        "bytesHex": "434349490103edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000911111111111111111111111111111111000000000000000100",
+        "key": "ci1_Q0NJSQED7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACREREREREREREREREREREREAAAAAAAAAAQA"
+      },
+      {
+        "kind": "node",
+        "tag": 4,
+        "bytesHex": "434349490104edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000911111111111111111111111111111111000000000000000100",
+        "key": "ci1_Q0NJSQEE7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACREREREREREREREREREREREAAAAAAAAAAQA"
+      },
+      {
+        "kind": "position",
+        "tag": 5,
+        "bytesHex": "434349490105edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000911111111111111111111111111111111000000000000000100",
+        "key": "ci1_Q0NJSQEF7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAACREREREREREREREREREREREAAAAAAAAAAQA"
+      }
+    ],
+    "restoredOperationBytesHex": "434349490101edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000a11111111111111111111111111111111000000000000000100",
+    "restoredOperationKey": "ci1_Q0NJSQEB7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAAChEREREREREREREREREREREAAAAAAAAAAQA",
+    "scalarOffset": 32767,
+    "scalarBytesHex": "434349490101edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0000000000000000a111111111111111111111111111111110000000000000001007fff",
+    "scalarKey": "cs1_Q0NJSQEB7bgOGFI7tMDFK6E9dC4-ky4rxzt_AOOBy8QIj3Z6s6AAAAAAAAAAChEREREREREREREREREREREAAAAAAAAAAQB__w",
+    "expected": {
+      "structuredClone": "accepted",
+      "crossScope": "scopeMismatch",
+      "wrongKind": "wrongIdentityKind",
+      "forged": "unknownIdentity",
+      "staleAfterRestore": "staleEpoch",
+      "freshReadAfterRestore": "accepted"
+    }
+  },
+  "listOrder": {
+    "containerIdHex": "01010101010101010101010101010101010101010101010101",
+    "pageItems": 2,
+    "set": {
+      "entries": [
+        {
+          "name": "gamma",
+          "valueDigestHex": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
+        {
+          "name": "alpha",
+          "valueDigestHex": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "name": "beta",
+          "valueDigestHex": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      ],
+      "expectedPages": [["alpha", "beta"], ["gamma"]]
+    },
+    "map": {
+      "keys": ["\ue000", "\ud800\udc00", "a"],
+      "expectedPages": [["a", "\ud800\udc00"], ["\ue000"]]
+    },
+    "textMark": {
+      "keys": ["\ue000", "\ud800\udc00", "a"],
+      "expectedPages": [["a", "\ue000"], ["\ud800\udc00"]]
+    },
+    "mutants": ["javascriptUtf16", "insertionOrder", "cursorWithoutSelector"]
+  },
+  "pageEncoding": {
+    "maximumBytes": 262144,
+    "maximumValueBytes": 196608,
+    "cases": [
+      {
+        "name": "exact",
+        "itemCount": 2,
+        "itemByte": 97,
+        "itemBytes": 131072,
+        "expectedItems": 2,
+        "expectedBytes": 262144,
+        "continuation": false
+      },
+      {
+        "name": "oneOver",
+        "itemCount": 2,
+        "itemByte": 98,
+        "itemBytes": 131072,
+        "lastItemBytes": 131073,
+        "expectedItems": 1,
+        "expectedBytes": 131072,
+        "continuation": true
+      },
+      {
+        "name": "sixtyFourLarge",
+        "itemCount": 64,
+        "itemByte": 99,
+        "itemBytes": 4097,
+        "expectedItems": 63,
+        "expectedBytes": 258111,
+        "continuation": true
+      }
+    ],
+    "textRun": {
+      "text": "\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea\ud83e\uddea",
+      "pageScalars": 64,
+      "expectedScalars": 64,
+      "expectedUtf8Bytes": 256,
+      "continuation": true
+    },
+    "mutants": ["itemCountOnly", "postWriteOverfull"]
+  },
+  "change": {
+    "fieldLineage": "binding/\ud83e\uddea",
+    "replicaId": "33333333333333333333333333333333",
+    "cursorKey": "4444444444444444444444444444444444444444444444444444444444444444",
+    "lineageHash": "d64e40ea7376e6cb2d04a74702049de9ef7280c79815a2b01ae39d24e97655de",
+    "cursorVectors": [
+      {
+        "name": "baseline-start",
+        "phase": "baseline",
+        "version": "7",
+        "ordinal": 0,
+        "materializedKey": "",
+        "cursor": "Q0NDSAEzMzMzMzMzMzMzMzMzMzMzAAAADNZOQOpzdubLLQSnRwIEnenvcoDHmBWisBrjnSTpdlXeAAAAAAAAAAAHAC25F8IYdilSVxbqZydrVBs3BlFzJW4dFrfcA3CKYby9"
+      },
+      {
+        "name": "baseline-key",
+        "phase": "baseline",
+        "version": "7",
+        "ordinal": 0,
+        "materializedKey": "a0ff",
+        "cursor": "Q0NDSAEzMzMzMzMzMzMzMzMzMzMzAAAADNZOQOpzdubLLQSnRwIEnenvcoDHmBWisBrjnSTpdlXeAAAAAAAAAAAHAQKg_xoxj_t5DTyEuUSzEngUJib68GLiRFecTu7Fr4qHKRT3"
+      },
+      {
+        "name": "steady",
+        "phase": "steady",
+        "version": "11",
+        "ordinal": 4,
+        "materializedKey": "",
+        "cursor": "Q0NDSAEzMzMzMzMzMzMzMzMzMzMzAAAADNZOQOpzdubLLQSnRwIEnenvcoDHmBWisBrjnSTpdlXeAQAAAAAAAAALAAQoAoQiQv72b3mUQzSbqEOtyOQCIPNZIZYtWDB083VSjQ"
+      }
+    ],
+    "limits": {
+      "pageItems": 64,
+      "versionItems": 256,
+      "versionBytes": 262144,
+      "retainedVersions": 1024,
+      "retainedBytes": 8388608,
+      "ownerDepth": 64,
+      "cursorBytes": 256
+    },
+    "actions": [
+      {
+        "name": "author-register",
+        "source": "authoring",
+        "groupKind": "ordinary",
+        "groupId": "alice:1",
+        "operation": "register",
+        "wins": true
+      },
+      {
+        "name": "losing-register",
+        "source": "import",
+        "groupKind": "ordinary",
+        "groupId": "bob:1",
+        "operation": "register",
+        "wins": false
+      },
+      {
+        "name": "import-count",
+        "source": "import",
+        "groupKind": "ordinary",
+        "groupId": "bob:2",
+        "operation": "count",
+        "wins": true
+      },
+      {
+        "name": "author-set",
+        "source": "authoring",
+        "groupKind": "ordinary",
+        "groupId": "alice:2",
+        "operation": "set",
+        "wins": true
+      },
+      {
+        "name": "import-map",
+        "source": "import",
+        "groupKind": "ordinary",
+        "groupId": "bob:3",
+        "operation": "map",
+        "wins": true
+      },
+      {
+        "name": "author-sequence-insert",
+        "source": "authoring",
+        "groupKind": "ordinary",
+        "groupId": "alice:3",
+        "operation": "sequenceInsert",
+        "wins": true
+      },
+      {
+        "name": "author-sequence-move",
+        "source": "authoring",
+        "groupKind": "ordinary",
+        "groupId": "alice:4",
+        "operation": "sequenceMove",
+        "wins": true
+      },
+      {
+        "name": "author-sequence-retract",
+        "source": "authoring",
+        "groupKind": "ordinary",
+        "groupId": "alice:5",
+        "operation": "sequenceRetract",
+        "wins": true
+      },
+      {
+        "name": "import-text-insert-with-mark",
+        "source": "import",
+        "groupKind": "ordinary",
+        "groupId": "bob:4",
+        "operation": "textAndMark",
+        "wins": true
+      },
+      {
+        "name": "author-text-retract",
+        "source": "authoring",
+        "groupKind": "ordinary",
+        "groupId": "alice:6",
+        "operation": "textRetract",
+        "wins": true
+      },
+      {
+        "name": "author-mark-retract",
+        "source": "authoring",
+        "groupKind": "ordinary",
+        "groupId": "alice:7",
+        "operation": "markRetract",
+        "wins": true
+      },
+      {
+        "name": "import-tree-insert",
+        "source": "import",
+        "groupKind": "ordinary",
+        "groupId": "bob:5",
+        "operation": "treeInsert",
+        "wins": true
+      },
+      {
+        "name": "import-tree-move",
+        "source": "import",
+        "groupKind": "ordinary",
+        "groupId": "bob:6",
+        "operation": "treeMove",
+        "wins": true
+      },
+      {
+        "name": "import-tree-retract",
+        "source": "import",
+        "groupKind": "ordinary",
+        "groupId": "bob:7",
+        "operation": "treeRetract",
+        "wins": true
+      },
+      {
+        "name": "author-container-activate",
+        "source": "authoring",
+        "groupKind": "ordinary",
+        "groupId": "alice:8",
+        "operation": "containerActivate",
+        "wins": true
+      },
+      {
+        "name": "author-container-deactivate",
+        "source": "authoring",
+        "groupKind": "ordinary",
+        "groupId": "alice:9",
+        "operation": "containerDeactivate",
+        "wins": true
+      },
+      {
+        "name": "author-visibility",
+        "source": "authoring",
+        "groupKind": "visibility",
+        "groupId": "alice:10",
+        "targetGroupId": "alice:1",
+        "visible": false,
+        "operation": "register",
+        "wins": true
+      },
+      {
+        "name": "import-visibility",
+        "source": "import",
+        "groupKind": "visibility",
+        "groupId": "bob:8",
+        "targetGroupId": "alice:1",
+        "visible": true,
+        "operation": "register",
+        "wins": true
+      },
+      {
+        "name": "refusal-remove",
+        "source": "recovery",
+        "groupId": "alice:1",
+        "operation": "register",
+        "wins": true
+      },
+      {
+        "name": "restore",
+        "source": "restore",
+        "previousEpoch": "9",
+        "epoch": "10",
+        "operation": "reset",
+        "wins": true
+      }
+    ],
+    "ownerDepthCases": [
+      {
+        "depth": 0,
+        "outcome": "accepted"
+      },
+      {
+        "depth": 64,
+        "outcome": "accepted"
+      },
+      {
+        "depth": 65,
+        "outcome": "limitExceeded"
+      }
+    ],
+    "itemEncoding": {
+      "actors": {
+        "alice": "a11ce00000000000000000000000000a",
+        "bob": "b0b0000000000000000000000000000b",
+        "own": "0e10000000000000000000000000000c"
+      },
+      "vectors": [
+        {
+          "name": "reset-baseline",
+          "item": {
+            "type": "reset",
+            "version": "41",
+            "isLast": true,
+            "origin": {
+              "type": "baseline"
+            },
+            "container": {
+              "kind": "map",
+              "ref": null
+            },
+            "owners": []
+          },
+          "bytesHex": "0000000000000000290106000300",
+          "byteLength": 14
+        },
+        {
+          "name": "register-astral-value",
+          "item": {
+            "type": "register",
+            "version": "7",
+            "isLast": true,
+            "origin": {
+              "type": "authoring",
+              "groupKind": "ordinary",
+              "groupId": "alice:9"
+            },
+            "container": {
+              "kind": "register",
+              "ref": "alice:7:0"
+            },
+            "owners": [
+              {
+                "kind": "map",
+                "ref": null
+              }
+            ],
+            "value": {
+              "operationId": "alice:9:0",
+              "value": {
+                "type": "object",
+                "entries": [
+                  {
+                    "key": "note",
+                    "value": {
+                      "type": "string",
+                      "value": "\ud83e\uddea caf\u00e9"
+                    }
+                  },
+                  {
+                    "key": "weight",
+                    "value": {
+                      "type": "float",
+                      "bits": "3ff8000000000000"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "bytesHex": "0100000000000000070100a11ce00000000000000000000000000a000000000000000901a11ce00000000000000000000000000a0000000000000007000001000301a11ce00000000000000000000000000a0000000000000009000902046e6f7465030af09fa7aa20636166c3a906776569676874053ff8000000000000",
+          "byteLength": 126
+        },
+        {
+          "name": "count-negative-wide",
+          "item": {
+            "type": "count",
+            "version": "8",
+            "isLast": true,
+            "origin": {
+              "type": "import",
+              "groupKind": "ordinary",
+              "groupId": "bob:2"
+            },
+            "container": {
+              "kind": "count",
+              "ref": null
+            },
+            "owners": [],
+            "value": "-340282366920938463463374607431768211456"
+          },
+          "bytesHex": "0200000000000000080102b0b0000000000000000000000000000b000000000000000200010002110100000000000000000000000000000000",
+          "byteLength": 57
+        },
+        {
+          "name": "set-hidden-bytes",
+          "item": {
+            "type": "set",
+            "version": "9",
+            "isLast": false,
+            "origin": {
+              "type": "authoring",
+              "groupKind": "visibility",
+              "groupId": "alice:5",
+              "targetGroupId": "alice:4",
+              "visible": false
+            },
+            "container": {
+              "kind": "set",
+              "ref": null
+            },
+            "owners": [],
+            "value": {
+              "type": "bytes",
+              "base64": "3q2+7w=="
+            },
+            "present": false
+          },
+          "bytesHex": "0300000000000000090001a11ce00000000000000000000000000a0000000000000005a11ce00000000000000000000000000a0000000000000004000002000604deadbeef00",
+          "byteLength": 70
+        },
+        {
+          "name": "map-multilingual-entry",
+          "item": {
+            "type": "map",
+            "version": "10",
+            "isLast": true,
+            "origin": {
+              "type": "authoring",
+              "groupKind": "ordinary",
+              "groupId": "alice:3"
+            },
+            "container": {
+              "kind": "map",
+              "ref": null
+            },
+            "owners": [],
+            "key": "\u6807\u9898",
+            "value": {
+              "key": "\u6807\u9898",
+              "operationId": "bob:3:1",
+              "value": {
+                "type": "array",
+                "items": [
+                  {
+                    "type": "integer",
+                    "value": "42"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "bytesHex": "04000000000000000a0100a11ce00000000000000000000000000a000000000000000300030006e6a087e9a2980106e6a087e9a298b0b0000000000000000000000000000b000000000000000301080204012a00",
+          "byteLength": 84
+        },
+        {
+          "name": "sequence-container-value",
+          "item": {
+            "type": "sequence",
+            "version": "11",
+            "isLast": true,
+            "origin": {
+              "type": "import",
+              "groupKind": "visibility",
+              "groupId": "bob:7",
+              "targetGroupId": "alice:6",
+              "visible": true
+            },
+            "container": {
+              "kind": "sequence",
+              "ref": "bob:1:0"
+            },
+            "owners": [
+              {
+                "kind": "map",
+                "ref": null
+              }
+            ],
+            "left": "alice:2:0",
+            "right": null,
+            "removed": ["bob:2:1"],
+            "values": [
+              {
+                "id": "alice:6:0",
+                "positionId": "alice:6:0",
+                "value": {
+                  "type": "container",
+                  "containerId": "alice:6:1",
+                  "kind": "text"
+                }
+              }
+            ]
+          },
+          "bytesHex": "05000000000000000b0103b0b0000000000000000000000000000b0000000000000007a11ce00000000000000000000000000a00000000000000060101b0b0000000000000000000000000000b0000000000000001000401000301a11ce00000000000000000000000000a0000000000000002000001b0b0000000000000000000000000000b00000000000000020101a11ce00000000000000000000000000a000000000000000600a11ce00000000000000000000000000a00000000000000060007a11ce00000000000000000000000000a000000000000000601",
+          "byteLength": 220
+        },
+        {
+          "name": "text-astral-runs",
+          "item": {
+            "type": "text",
+            "version": "12",
+            "isLast": false,
+            "origin": {
+              "type": "import",
+              "groupKind": "ordinary",
+              "groupId": "bob:4"
+            },
+            "container": {
+              "kind": "text",
+              "ref": null
+            },
+            "owners": [],
+            "left": null,
+            "right": "bob:4:0/2",
+            "removed": ["bob:4:0/0", "bob:4:0/1"],
+            "values": [
+              {
+                "text": "a\ud83e\uddeab\ud800\udf48",
+                "scalarIds": ["bob:9:0/0", "bob:9:0/1", "bob:9:0/2", "bob:9:0/3"]
+              }
+            ]
+          },
+          "bytesHex": "06000000000000000c0002b0b0000000000000000000000000000b00000000000000040005000001b0b0000000000000000000000000000b000000000000000400000202b0b0000000000000000000000000000b0000000000000004000000b0b0000000000000000000000000000b0000000000000004000001010a61f09fa7aa62f0908d8804b0b0000000000000000000000000000b0000000000000009000000b0b0000000000000000000000000000b0000000000000009000001b0b0000000000000000000000000000b0000000000000009000002b0b0000000000000000000000000000b0000000000000009000003",
+          "byteLength": 243
+        },
+        {
+          "name": "textmark-retracted",
+          "item": {
+            "type": "textMark",
+            "version": "13",
+            "isLast": true,
+            "origin": {
+              "type": "recovery",
+              "groupId": "bob:6",
+              "action": "refusalRemove"
+            },
+            "container": {
+              "kind": "text",
+              "ref": null
+            },
+            "owners": [],
+            "key": "bold",
+            "scalarIds": ["alice:6:1/0"],
+            "value": null
+          },
+          "bytesHex": "07000000000000000d0104b0b0000000000000000000000000000b000000000000000600050004626f6c6401a11ce00000000000000000000000000a000000000000000601000000",
+          "byteLength": 72
+        },
+        {
+          "name": "tree-restore-move",
+          "item": {
+            "type": "tree",
+            "version": "14",
+            "isLast": true,
+            "origin": {
+              "type": "restore",
+              "previousEpoch": "1",
+              "epoch": "2"
+            },
+            "container": {
+              "kind": "tree",
+              "ref": "bob:5:1"
+            },
+            "owners": [
+              {
+                "kind": "map",
+                "ref": null
+              },
+              {
+                "kind": "map",
+                "ref": "own:1:0"
+              }
+            ],
+            "nodeId": "bob:5:0",
+            "previous": {
+              "id": "bob:5:0",
+              "parentNodeId": null,
+              "positionId": "bob:5:0",
+              "value": {
+                "type": "string",
+                "value": "node"
+              }
+            },
+            "value": {
+              "id": "bob:5:0",
+              "parentNodeId": "alice:3:0",
+              "positionId": "alice:9:1",
+              "value": {
+                "type": "string",
+                "value": "node"
+              }
+            }
+          },
+          "bytesHex": "08000000000000000e01050000000000000001000000000000000201b0b0000000000000000000000000000b00000000000000050106020003010e10000000000000000000000000000c00000000000000010003b0b0000000000000000000000000000b00000000000000050001b0b0000000000000000000000000000b00000000000000050000b0b0000000000000000000000000000b00000000000000050003046e6f646501b0b0000000000000000000000000000b00000000000000050001a11ce00000000000000000000000000a000000000000000300a11ce00000000000000000000000000a00000000000000090103046e6f6465",
+          "byteLength": 250
+        },
+        {
+          "name": "container-owner-depth-64",
+          "item": {
+            "type": "container",
+            "version": "15",
+            "isLast": true,
+            "origin": {
+              "type": "authoring",
+              "groupKind": "ordinary",
+              "groupId": "alice:8"
+            },
+            "container": {
+              "kind": "text",
+              "ref": "own:65:0"
+            },
+            "owners": [
+              {
+                "kind": "map",
+                "ref": null
+              },
+              {
+                "kind": "map",
+                "ref": "own:1:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:2:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:3:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:4:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:5:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:6:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:7:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:8:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:9:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:10:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:11:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:12:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:13:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:14:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:15:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:16:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:17:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:18:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:19:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:20:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:21:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:22:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:23:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:24:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:25:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:26:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:27:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:28:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:29:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:30:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:31:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:32:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:33:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:34:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:35:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:36:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:37:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:38:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:39:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:40:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:41:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:42:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:43:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:44:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:45:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:46:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:47:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:48:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:49:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:50:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:51:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:52:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:53:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:54:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:55:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:56:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:57:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:58:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:59:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:60:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:61:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:62:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:63:0"
+              },
+              {
+                "kind": "map",
+                "ref": "own:64:0"
+              }
+            ],
+            "state": "dormant"
+          },
+          "bytesHex": "09000000000000000f0100a11ce00000000000000000000000000a0000000000000008010e10000000000000000000000000000c00000000000000410005410003010e10000000000000000000000000000c00000000000000010003010e10000000000000000000000000000c00000000000000020003010e10000000000000000000000000000c00000000000000030003010e10000000000000000000000000000c00000000000000040003010e10000000000000000000000000000c00000000000000050003010e10000000000000000000000000000c00000000000000060003010e10000000000000000000000000000c00000000000000070003010e10000000000000000000000000000c00000000000000080003010e10000000000000000000000000000c00000000000000090003010e10000000000000000000000000000c000000000000000a0003010e10000000000000000000000000000c000000000000000b0003010e10000000000000000000000000000c000000000000000c0003010e10000000000000000000000000000c000000000000000d0003010e10000000000000000000000000000c000000000000000e0003010e10000000000000000000000000000c000000000000000f0003010e10000000000000000000000000000c00000000000000100003010e10000000000000000000000000000c00000000000000110003010e10000000000000000000000000000c00000000000000120003010e10000000000000000000000000000c00000000000000130003010e10000000000000000000000000000c00000000000000140003010e10000000000000000000000000000c00000000000000150003010e10000000000000000000000000000c00000000000000160003010e10000000000000000000000000000c00000000000000170003010e10000000000000000000000000000c00000000000000180003010e10000000000000000000000000000c00000000000000190003010e10000000000000000000000000000c000000000000001a0003010e10000000000000000000000000000c000000000000001b0003010e10000000000000000000000000000c000000000000001c0003010e10000000000000000000000000000c000000000000001d0003010e10000000000000000000000000000c000000000000001e0003010e10000000000000000000000000000c000000000000001f0003010e10000000000000000000000000000c00000000000000200003010e10000000000000000000000000000c00000000000000210003010e10000000000000000000000000000c00000000000000220003010e10000000000000000000000000000c00000000000000230003010e10000000000000000000000000000c00000000000000240003010e10000000000000000000000000000c00000000000000250003010e10000000000000000000000000000c00000000000000260003010e10000000000000000000000000000c00000000000000270003010e10000000000000000000000000000c00000000000000280003010e10000000000000000000000000000c00000000000000290003010e10000000000000000000000000000c000000000000002a0003010e10000000000000000000000000000c000000000000002b0003010e10000000000000000000000000000c000000000000002c0003010e10000000000000000000000000000c000000000000002d0003010e10000000000000000000000000000c000000000000002e0003010e10000000000000000000000000000c000000000000002f0003010e10000000000000000000000000000c00000000000000300003010e10000000000000000000000000000c00000000000000310003010e10000000000000000000000000000c00000000000000320003010e10000000000000000000000000000c00000000000000330003010e10000000000000000000000000000c00000000000000340003010e10000000000000000000000000000c00000000000000350003010e10000000000000000000000000000c00000000000000360003010e10000000000000000000000000000c00000000000000370003010e10000000000000000000000000000c00000000000000380003010e10000000000000000000000000000c00000000000000390003010e10000000000000000000000000000c000000000000003a0003010e10000000000000000000000000000c000000000000003b0003010e10000000000000000000000000000c000000000000003c0003010e10000000000000000000000000000c000000000000003d0003010e10000000000000000000000000000c000000000000003e0003010e10000000000000000000000000000c000000000000003f0003010e10000000000000000000000000000c0000000000000040000301",
+          "byteLength": 1794
+        }
+      ]
+    },
+    "overflowCases": [
+      {
+        "mode": "itemLimit",
+        "count": 256,
+        "outcome": "items"
+      },
+      {
+        "mode": "overItemLimit",
+        "count": 257,
+        "outcome": "reset"
+      },
+      {
+        "mode": "byteLimit",
+        "totalBytes": 262144,
+        "outcome": "items"
+      },
+      {
+        "mode": "overByteLimit",
+        "totalBytes": 262145,
+        "outcome": "reset"
+      }
+    ],
+    "retentionCases": [
+      {
+        "mode": "atBothLimits",
+        "versions": 1024,
+        "totalBytes": 8388608,
+        "floor": "1"
+      },
+      {
+        "mode": "overVersionLimit",
+        "versions": 1025,
+        "floor": "2"
+      },
+      {
+        "mode": "overByteLimit",
+        "versions": 2,
+        "totalBytes": 8388609,
+        "floor": "2"
+      },
+      {
+        "mode": "singleOversizedVersion",
+        "versions": 1,
+        "totalBytes": 8388609,
+        "floor": "1"
+      }
+    ],
+    "lifecycle": ["coalesced", "unsubscribed", "suspended", "reopen", "restore"],
+    "baseline": {
+      "highWater": "7",
+      "stableKeys": 130,
+      "writesDuringScan": 4,
+      "pageItems": 64
+    },
+    "authorResultBeforeCallback": true
+  }
+}

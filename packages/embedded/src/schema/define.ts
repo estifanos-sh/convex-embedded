@@ -1,3 +1,12 @@
+/**
+ * Shared schema types and schema conversion helpers for embedded Convex.
+ *
+ * @remarks
+ * Embedded schemas explicitly describe which tables and fields are replicated,
+ * remote-only, or device-only.
+ *
+ * @packageDocumentation
+ */
 import {
   defineSchema,
   defineTable,
@@ -24,6 +33,7 @@ import type {
 import componentSchema from "../component/schema";
 import {
   embeddedFieldMeta,
+  type EmbeddedCrdtMeta,
   type EmbeddedCrdtValidator,
   type EmbeddedFieldPlacement,
   type EmbeddedValidator,
@@ -295,6 +305,22 @@ export function defineEmbeddedSchema<Tables extends GenericSchema>(
   return schema as EmbeddedSchemaDefinition<Tables>;
 }
 
+/**
+ * Convex schema definition accepted by the embedded client.
+ *
+ * @remarks
+ * Pass the default export from a Convex `schema.ts` module to the Node client
+ * or worker runtime.
+ *
+ * @example
+ * ```ts
+ * // `schema` is your app's Convex schema definition
+ * const client = new ConvexEmbeddedClient({ schema, modules, path: "local.db" });
+ * await client.open();
+ * ```
+ *
+ * @public
+ */
 export type ConvexEmbeddedSchema = EmbeddedSchemaDefinition;
 type AnalyzableSchema = SchemaDefinition<GenericSchema, boolean>;
 
@@ -320,6 +346,7 @@ export interface EmbeddedSchemaPlacements {
   validators: Record<string, Record<string, ValidatorJSON>>;
 }
 
+/** Complete embedded interpretation of a Convex schema. @internal */
 export interface EmbeddedSchemaAnalysis {
   placements: EmbeddedSchemaPlacements;
   storageIdPaths: Record<string, string[]>;
@@ -411,6 +438,7 @@ function tablePlacement(table: TableDefinition | undefined): EmbeddedTablePlacem
   return (table as MarkedTable | undefined)?.[EMBEDDED_TABLE] ?? "remote";
 }
 
+/** Table definitions as authored, before `defineEmbeddedSchema` projects them for Convex. @internal */
 export function embeddedSourceTables(schema: AnalyzableSchema): GenericSchema {
   const meta = (schema as unknown as { [EMBEDDED_SCHEMA]?: EmbeddedSchemaRuntimeMeta })[
     EMBEDDED_SCHEMA
@@ -717,20 +745,42 @@ function deletePath(value: Record<string, unknown>, [head, ...tail]: readonly st
   }
 }
 
+/**
+ * Converts a Convex schema definition into the embedded storage schema.
+ *
+ * @param schema - Convex schema definition exported by `convex/schema`.
+ * @returns Storage schema used by the embedded runtime.
+ * @throws If the schema uses unsupported index types, reserved index names, or
+ * indexed field validators that cannot be represented by embedded storage.
+ *
+ * @internal
+ */
 export function toStoreSchema(schema: AnalyzableSchema): StoreSchema {
   return analyzeEmbeddedSchema(schema).storeSchema;
 }
 
+/** App schema plus package-owned private component tables used by a local runtime. @internal */
 export function toRuntimeStoreSchema(schema: AnalyzableSchema): StoreSchema {
   const app = toStoreSchema(schema);
   return withEmbeddedComponentTables(app);
 }
 
+/** Adds package-owned local component tables to an already generated app schema. @internal */
 export function withEmbeddedComponentTables(app: StoreSchema): StoreSchema {
   const tables = [...app.tables, ...embeddedComponentPhysicalTables()];
   return { ...app, hash: schemaFingerprint({ tables }), tables };
 }
 
+/**
+ * Derives every embedded runtime product from the app's Convex schema.
+ *
+ * @remarks
+ * Convex's exported schema JSON carries table/index/validator structure. CRDT
+ * field metadata is attached to the live validator objects, so this analyzer
+ * intentionally reads both views in one place.
+ *
+ * @internal
+ */
 export function analyzeEmbeddedSchema(schema: AnalyzableSchema): EmbeddedSchemaAnalysis {
   const tables = embeddedSourceTables(schema);
   const placements = analyzePlacement(
@@ -761,6 +811,7 @@ export function analyzeEmbeddedSchema(schema: AnalyzableSchema): EmbeddedSchemaA
   };
 }
 
+/** Logical schema used when the runner executes the installed Embedded component. @internal */
 export function embeddedComponentStoreSchema(): StoreSchema {
   const exported = exportSchema(componentSchema);
   const placements = analyzePlacement(componentSchema.tables, "replicated");
@@ -772,6 +823,7 @@ export function embeddedComponentStoreSchema(): StoreSchema {
   };
 }
 
+/** Physical private tables installed beside application tables in SQLite. @internal */
 function embeddedComponentPhysicalTables(): StoreSchema["tables"] {
   const prefix = "__e_";
   return embeddedComponentStoreSchema().tables.map((table) => {
@@ -1007,6 +1059,7 @@ function crdtFieldsForValidator(
   const meta = embeddedFieldMeta(validator);
   if (meta?.placement === "replicated" && prefix) {
     if (meta.crdt.kind === "loro") assertEmptyDocument(prefix, meta.crdt.projection);
+    assertNoStorageId(prefix, meta.crdt);
     const optional = (validator as { isOptional?: unknown }).isOptional === "optional";
     return [{ field: prefix, ...meta.crdt, ...(optional ? { optional: true as const } : {}) }];
   }
@@ -1018,6 +1071,11 @@ function crdtFieldsForValidator(
   );
 }
 
+/**
+ * A structural document holds no containers until the application authors one, so `{}` is the value
+ * every `e.doc` field materializes before its first edit. A projection that rejects `{}` therefore
+ * declares a field no reader can ever return; refuse it here rather than at the first read.
+ */
 function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
   const missing = requiredPathOf(projection, field);
   if (missing !== undefined) {
@@ -1027,6 +1085,34 @@ function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
   }
 }
 
+/**
+ * A collaborative field has no hosted-row representation, so the file reference counter — which
+ * diffs storage ids across a plain row's before and after images — can never see a reference
+ * declared inside one. The count stays at zero for a file the document still points at, and
+ * `file.remove` accepts it. Refuse the declaration where it is written rather than lose the bytes
+ * later; only `loro` and `set` can carry one, since `text` is a string and `count` a number.
+ */
+function assertNoStorageId(field: string, crdt: EmbeddedCrdtMeta): void {
+  const declared =
+    crdt.kind === "loro" ? crdt.projection : crdt.kind === "set" ? crdt.member : undefined;
+  if (declared === undefined) return;
+  const [path] = storageIdPathsForValidator(declared, field);
+  if (path !== undefined) {
+    throw new Error(
+      `Collaborative field ${field} declares a storage id at ${path}: a file referenced only from ` +
+        `collaborative state is never counted and can be removed while the document still points ` +
+        `at it. Hold the storage id in a plain replicated field.`,
+    );
+  }
+}
+
+/**
+ * The first path in a projection an empty object cannot supply, or `undefined` when it admits `{}`.
+ *
+ * @remarks
+ * This answers the same question `validateJson` would, but the schema zone may not reach the
+ * runtime one. `tests/unit/placement.ts` pins the two against each other so they cannot drift.
+ */
 function requiredPathOf(projection: ValidatorJSON, path: string): string | undefined {
   if (projection.type !== "object") return undefined;
   for (const [name, child] of Object.entries(projection.value)) {
@@ -1054,6 +1140,10 @@ function userIndex(
   };
 }
 
+/**
+ * Index columns store order-preserving keys, so any value type is indexable (including a union
+ * like `v.union(v.int64(), v.boolean())`). We only validate that the field exists in the schema.
+ */
 function assertIndexedFieldExists(table: ExportedTable, field: string): void {
   if (!fieldTypesForSegments(table.documentType, field.split(".")).length) {
     throw new Error(`index field ${table.tableName}.${field} is not present in the table schema`);

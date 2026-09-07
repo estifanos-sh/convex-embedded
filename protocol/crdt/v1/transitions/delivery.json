@@ -1,0 +1,128 @@
+{
+  "format": "convex-crdt-transition/v1",
+  "laws": [
+    "group.idempotent",
+    "group.identity-conflict",
+    "delivery.converges",
+    "delivery.pending-survives-reopen",
+    "epoch.reject-stale"
+  ],
+  "name": "delivery settlements survive reorder, retry, and reopen",
+  "epoch": "1",
+  "containers": [{ "id": "value", "kind": "register" }],
+  "attempts": [
+    {
+      "id": "child",
+      "group": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["zoe:1"],
+        "operations": [
+          {
+            "type": "registerAssign",
+            "id": "alice:1:0",
+            "containerId": "value",
+            "value": { "type": "string", "value": "child" }
+          }
+        ]
+      }
+    },
+    {
+      "id": "parent",
+      "group": {
+        "id": "zoe:1",
+        "actorId": "zoe",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "registerAssign",
+            "id": "zoe:1:0",
+            "containerId": "value",
+            "value": { "type": "string", "value": "parent" }
+          }
+        ]
+      }
+    },
+    {
+      "id": "conflicting-child",
+      "group": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["zoe:1"],
+        "operations": [
+          {
+            "type": "registerAssign",
+            "id": "alice:1:0",
+            "containerId": "value",
+            "value": { "type": "string", "value": "different bytes" }
+          }
+        ]
+      }
+    },
+    {
+      "id": "stale",
+      "group": {
+        "id": "old:1",
+        "actorId": "old",
+        "counter": "1",
+        "epoch": "0",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "registerAssign",
+            "id": "old:1:0",
+            "containerId": "value",
+            "value": { "type": "string", "value": "stale" }
+          }
+        ]
+      }
+    }
+  ],
+  "steps": [
+    { "type": "deliver", "attempt": "child", "expected": { "status": "pending" } },
+    { "type": "reopen" },
+    { "type": "observe", "expected": { "value": { "kind": "register", "assigned": false } } },
+    {
+      "type": "deliver",
+      "attempt": "parent",
+      "expected": { "status": "applied", "activated": ["alice:1"] }
+    },
+    {
+      "type": "observe",
+      "expected": {
+        "value": {
+          "kind": "register",
+          "assigned": true,
+          "value": { "type": "string", "value": "child" }
+        }
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "child",
+      "expected": { "status": "duplicate", "settlement": "applied" }
+    },
+    {
+      "type": "deliver",
+      "attempt": "conflicting-child",
+      "expected": { "status": "rejected", "code": "identityConflict" }
+    },
+    {
+      "type": "deliver",
+      "attempt": "stale",
+      "expected": { "status": "rejected", "code": "staleEpoch" }
+    },
+    { "type": "reopen" },
+    {
+      "type": "deliver",
+      "attempt": "stale",
+      "expected": { "status": "duplicate", "settlement": "rejected", "code": "staleEpoch" }
+    }
+  ]
+}

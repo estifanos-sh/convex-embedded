@@ -1,0 +1,106 @@
+{
+  "format": "convex-crdt-scenario/v1",
+  "law": "set.observed-retraction",
+  "name": "hiding one of two concurrent retractors cannot revive the target",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "tags",
+      "kind": "set"
+    }
+  ],
+  "groups": [
+    {
+      "id": "seed:1",
+      "actorId": "seed",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "setAdd",
+          "id": "seed:1:0",
+          "containerId": "tags",
+          "value": {
+            "type": "string",
+            "value": "red"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        {
+          "type": "setRetract",
+          "id": "alice:1:0",
+          "containerId": "tags",
+          "value": {
+            "type": "string",
+            "value": "red"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        {
+          "type": "setRetract",
+          "id": "bob:1:0",
+          "containerId": "tags",
+          "value": {
+            "type": "string",
+            "value": "red"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "groupVisibilityAssign",
+          "id": "alice:2:0",
+          "groupId": "alice:1",
+          "visible": false
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["seed:1", "alice:1", "bob:1", "alice:2"],
+    ["seed:1", "bob:1", "alice:1", "alice:2"],
+    ["seed:1", "alice:1", "alice:2", "bob:1"],
+    ["seed:1", "bob:1", "alice:1", "alice:2", "bob:1"]
+  ],
+  "prefixes": [
+    {
+      "delivery": ["seed:1", "alice:1", "bob:1"],
+      "expected": {
+        "tags": {
+          "kind": "set",
+          "values": []
+        }
+      }
+    }
+  ],
+  "expected": {
+    "tags": {
+      "kind": "set",
+      "values": []
+    }
+  }
+}

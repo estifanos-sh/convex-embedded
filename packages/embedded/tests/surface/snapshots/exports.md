@@ -67,8 +67,8 @@ native
 
 ## bundler — version-coupled tooling
 
+AppArtifact
 AppArtifactModule
-AppArtifactV1
 EMBEDDED_GENERATED_FORMAT_VERSION
 EmbeddedBundleInput
 EmbeddedBundleResult

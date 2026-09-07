@@ -1,0 +1,103 @@
+{
+  "format": "convex-crdt-scenario/v1",
+  "law": "tree.stable-placement",
+  "name": "concurrent sibling runs under one parent order by priority and never interleave",
+  "epoch": "1",
+  "containers": [{ "id": "outline", "kind": "tree" }],
+  "groups": [
+    {
+      "id": "seed:1",
+      "actorId": "seed",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "treeInsert",
+          "id": "seed:1:0",
+          "containerId": "outline",
+          "nodeId": "seed:1:0",
+          "parentNodeId": null,
+          "afterPositionId": null,
+          "value": { "type": "string", "value": "P" }
+        }
+      ]
+    },
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        {
+          "type": "treeInsert",
+          "id": "alice:1:0",
+          "containerId": "outline",
+          "nodeId": "alice:1:0",
+          "parentNodeId": "seed:1:0",
+          "afterPositionId": null,
+          "value": { "type": "string", "value": "a1" }
+        },
+        {
+          "type": "treeInsert",
+          "id": "alice:1:1",
+          "containerId": "outline",
+          "nodeId": "alice:1:1",
+          "parentNodeId": "seed:1:0",
+          "afterPositionId": "alice:1:0",
+          "value": { "type": "string", "value": "a2" }
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        {
+          "type": "treeInsert",
+          "id": "bob:1:0",
+          "containerId": "outline",
+          "nodeId": "bob:1:0",
+          "parentNodeId": "seed:1:0",
+          "afterPositionId": null,
+          "value": { "type": "string", "value": "b1" }
+        },
+        {
+          "type": "treeInsert",
+          "id": "bob:1:1",
+          "containerId": "outline",
+          "nodeId": "bob:1:1",
+          "parentNodeId": "seed:1:0",
+          "afterPositionId": "bob:1:0",
+          "value": { "type": "string", "value": "b2" }
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["seed:1", "alice:1", "bob:1"],
+    ["seed:1", "bob:1", "alice:1"],
+    ["seed:1", "bob:1", "alice:1", "bob:1"]
+  ],
+  "expected": {
+    "outline": {
+      "kind": "tree",
+      "roots": [
+        {
+          "id": "seed:1:0",
+          "value": { "type": "string", "value": "P" },
+          "children": [
+            { "id": "bob:1:0", "value": { "type": "string", "value": "b1" }, "children": [] },
+            { "id": "bob:1:1", "value": { "type": "string", "value": "b2" }, "children": [] },
+            { "id": "alice:1:0", "value": { "type": "string", "value": "a1" }, "children": [] },
+            { "id": "alice:1:1", "value": { "type": "string", "value": "a2" }, "children": [] }
+          ]
+        }
+      ]
+    }
+  }
+}

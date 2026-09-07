@@ -27,6 +27,7 @@ const generatedDirs = new Set([
 const generatedFiles = new Set(["package.json", "Cargo.toml", "tsconfig.json", "vite.config.ts"]);
 const toolRequiredFiles = new Set([
   "src/component/convex.config.ts",
+  "src/kernel/convex.config.ts",
   "tests/browser/vite-env.d.ts",
   "tests/fixture/convex/convex.config.ts",
 ]);
@@ -379,10 +380,18 @@ function auditVersionedNames(): void {
     resolve(repoDir, "crates/storage/src"),
     resolve(repoDir, "crates/remote/src"),
     resolve(repoDir, "crates/node/src"),
+    resolve(repoDir, "packages/convex-crdt/src"),
+    resolve(repoDir, "packages/convex-crdt/tests"),
+    resolve(repoDir, "crates/convex-crdt/src"),
+    resolve(repoDir, "crates/convex-crdt/tests"),
+    resolve(repoDir, "protocol"),
   ];
-  const pattern = /\b(?:embedded)?[vV]\d+[A-Z_][A-Za-z0-9_]*\b/g;
+  // Two shapes, because only the leading form was caught and the trailing form reappeared: a
+  // version before a name, and a version after one. A SCREAMING_CASE constant naming a wire format
+  // keeps its version, which is data rather than a design name.
+  const pattern = /\b(?:embedded)?[vV]\d+[A-Z_][A-Za-z0-9_]*\b|\b[A-Z][A-Za-z0-9]+V\d+\b/g;
   for (const root of roots) {
-    for (const file of walk(root, isAuditedSource)) {
+    for (const file of walk(root, isAuditedName)) {
       if (statSync(file).isDirectory()) continue;
       const rel = relative(repoDir, file);
       if (isGeneratedPath(rel)) continue;
@@ -719,6 +728,13 @@ function* lawCorpus(): Generator<{ file: string; source: string }> {
     resolve(repoDir, "crates/remote/src"),
     resolve(repoDir, "crates/storage/src"),
     resolve(repoDir, "crates/storage/tests"),
+    // The CRDT reference corpus is law evidence, and a registry blind to the package that executes
+    // those laws reports every one of them as unchecked. The `reference` class is what keeps that
+    // visibility from becoming a claim of gate-lane coverage.
+    resolve(repoDir, "packages/convex-crdt/src"),
+    resolve(repoDir, "packages/convex-crdt/tests"),
+    resolve(repoDir, "crates/convex-crdt/src"),
+    resolve(repoDir, "crates/convex-crdt/tests"),
   ];
   for (const root of roots) {
     for (const file of walk(root, isAuditedSource)) {
@@ -770,6 +786,11 @@ function fileStem(name: string): string {
 
 function isAuditedSource(path: string): boolean {
   return /\.(?:[cm]?[jt]sx?|rs)$/.test(path);
+}
+
+/** Adds the documents that declare names to the source that implements them. */
+function isAuditedName(path: string): boolean {
+  return isAuditedSource(path) || path.endsWith(".md");
 }
 
 function isGeneratedPath(path: string): boolean {

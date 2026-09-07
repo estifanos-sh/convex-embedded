@@ -51,12 +51,12 @@ use storage::{
     Bound, ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, CrdtCheckpoint,
     CrdtEffectCursor, CrdtEffectPage, CrdtEffectRecord, CrdtFieldDef, CrdtFieldKind,
     CrdtFieldManifest, CrdtMaterialization, CrdtOp, CrdtOperation, CrdtRestore, CrdtWireOp,
-    DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite, EmbeddedStore, FileMetadata,
-    FileStore, IdMapping, IdMappingContent, IndexDef, LocalFieldDef, LocalFieldDelete,
-    LocalFieldWrite, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
-    MutationStatus, Order, OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, ResultEntry,
-    RowChange, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StorageError,
-    StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
+    DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite, EmbeddedStore, FileMetadata, FileStore,
+    IdMapping, IdMappingContent, IndexDef, LocalFieldDef, LocalFieldDelete, LocalFieldWrite,
+    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
+    OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, ResultEntry, RowChange, RowHead,
+    RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StorageError, StoreSchema,
+    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
 };
 
 #[napi(js_name = "bindingContractId")]
@@ -3706,7 +3706,8 @@ fn js_crdt_materialization(value: CrdtMaterialization) -> JsCrdtMaterialization 
 fn crdt_value_json(value: Option<serde_json::Value>) -> napi::Result<Option<String>> {
     value
         .map(|value| {
-            serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
+            serde_json::to_string(&value)
+                .map_err(|error| napi::Error::from_reason(error.to_string()))
         })
         .transpose()
 }

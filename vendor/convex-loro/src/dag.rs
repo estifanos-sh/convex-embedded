@@ -21,13 +21,13 @@ mod mermaid;
 use crate::{
     change::Lamport,
     diff_calc::DiffMode,
-    id::{Counter, ID, PeerID},
+    id::{Counter, PeerID, ID},
     span::{CounterSpan, HasId, HasIdSpan, HasLamport, HasLamportSpan, IdSpan},
     version::{Frontiers, VersionVector, VersionVectorDiff},
 };
 
 use self::{
-    iter::{DagCausalIter, DagIterator, DagIteratorVV, iter_dag, iter_dag_with_vv},
+    iter::{iter_dag, iter_dag_with_vv, DagCausalIter, DagIterator, DagIteratorVV},
     mermaid::dag_to_mermaid,
 };
 

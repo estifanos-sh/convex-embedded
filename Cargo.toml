@@ -3,6 +3,7 @@ cargo-features = ["panic-immediate-abort"]
 [workspace]
 resolver = "2"
 members = [
+  "crates/convex-crdt",
   "crates/storage",
   "crates/remote",
   "crates/node",

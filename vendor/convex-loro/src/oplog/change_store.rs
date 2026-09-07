@@ -1,8 +1,7 @@
-use self::block_encode::{ChangesBlockHeader, decode_block, decode_header, encode_block};
-use super::{AppDagNode, loro_dag::AppDagNodeInner};
+use self::block_encode::{decode_block, decode_header, encode_block, ChangesBlockHeader};
+use super::{loro_dag::AppDagNodeInner, AppDagNode};
 use crate::sync::Mutex;
 use crate::{
-    VersionVector,
     arena::SharedArena,
     change::Change,
     estimated_size::EstimatedSize,
@@ -10,15 +9,16 @@ use crate::{
     op::Op,
     parent::register_container_and_parent_link,
     version::{Frontiers, ImVersionVector},
+    VersionVector,
 };
 use block_encode::decode_block_range;
 use bytes::Bytes;
 use itertools::Itertools;
 use loro_common::{
-    Counter, HasCounterSpan, HasId, HasIdSpan, HasLamportSpan, ID, IdLp, IdSpan, Lamport,
-    LoroError, LoroResult, PeerID,
+    Counter, HasCounterSpan, HasId, HasIdSpan, HasLamportSpan, IdLp, IdSpan, Lamport, LoroError,
+    LoroResult, PeerID, ID,
 };
-use loro_kv_store::{MemKvStore, mem_store::MemKvConfig};
+use loro_kv_store::{mem_store::MemKvConfig, MemKvStore};
 use once_cell::sync::OnceCell;
 use rle::{HasLength, Mergable, RlePush, RleVec, Sliceable};
 use std::sync::atomic::AtomicI64;
@@ -1685,8 +1685,8 @@ impl ChangesBlockBytes {
 mod test {
     use crate::cursor::PosType;
     use crate::{
-        ListHandler, LoroDoc, MovableListHandler, TextHandler, TreeHandler, loro::ExportMode,
-        oplog::convert_change_to_remote, state::TreeParentId,
+        loro::ExportMode, oplog::convert_change_to_remote, state::TreeParentId, ListHandler,
+        LoroDoc, MovableListHandler, TextHandler, TreeHandler,
     };
 
     use super::*;

@@ -1,0 +1,7 @@
+{
+  "format": "convex-crdt-invalid/v1",
+  "name": "counter with a leading zero",
+  "entrypoint": "groupBytes",
+  "inputHex": "4343524401016102303101300000",
+  "expected": { "code": "nonCanonical" }
+}
