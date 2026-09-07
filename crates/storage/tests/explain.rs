@@ -376,8 +376,10 @@ fn open_watermark_reads_keep_their_planned_shape() {
     println!("\nindexes on g1__embedded_mutations: {indexes:#?}");
     assert!(
         !indexes.iter().any(|row| {
-            row.last()
-                .is_some_and(|sql| sql.to_lowercase().contains("(\"identity_key\", \"commit_seq\""))
+            row.last().is_some_and(|sql| {
+                sql.to_lowercase()
+                    .contains("(\"identity_key\", \"commit_seq\"")
+            })
         }),
         "an index now leads with (identity_key, commit_seq); max_commit_seq's mutation walk is \
          fixed and this comment and test should be retired: {indexes:#?}"

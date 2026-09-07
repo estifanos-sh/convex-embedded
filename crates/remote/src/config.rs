@@ -193,10 +193,22 @@ mod tests {
     /// reject a deployment url that used to open and no other test would notice.
     #[test]
     fn parses_the_deployment_url_grammar_the_url_crate_accepted() {
-        assert_eq!(sync_of("https://x.convex.cloud"), "wss://x.convex.cloud/api/sync");
-        assert_eq!(sync_of("http://x.convex.cloud"), "ws://x.convex.cloud/api/sync");
-        assert_eq!(sync_of("https://x.convex.cloud/"), "wss://x.convex.cloud/api/sync");
-        assert_eq!(sync_of("http://localhost:3210"), "ws://localhost:3210/api/sync");
+        assert_eq!(
+            sync_of("https://x.convex.cloud"),
+            "wss://x.convex.cloud/api/sync"
+        );
+        assert_eq!(
+            sync_of("http://x.convex.cloud"),
+            "ws://x.convex.cloud/api/sync"
+        );
+        assert_eq!(
+            sync_of("https://x.convex.cloud/"),
+            "wss://x.convex.cloud/api/sync"
+        );
+        assert_eq!(
+            sync_of("http://localhost:3210"),
+            "ws://localhost:3210/api/sync"
+        );
         assert_eq!(sync_of("http://[::1]:3210"), "ws://[::1]:3210/api/sync");
     }
 
@@ -205,7 +217,10 @@ mod tests {
         for input in ["HTTPS://x.convex.cloud", "Https://x.convex.cloud"] {
             assert_eq!(sync_of(input), "wss://x.convex.cloud/api/sync");
         }
-        assert_eq!(sync_of("HTTP://x.convex.cloud"), "ws://x.convex.cloud/api/sync");
+        assert_eq!(
+            sync_of("HTTP://x.convex.cloud"),
+            "ws://x.convex.cloud/api/sync"
+        );
     }
 
     #[test]
@@ -221,7 +236,10 @@ mod tests {
             "https://user:pass@x.convex.cloud",
             "https://exämple.com",
         ] {
-            assert!(DeploymentUrl::parse(input).is_err(), "{input} should be refused");
+            assert!(
+                DeploymentUrl::parse(input).is_err(),
+                "{input} should be refused"
+            );
         }
     }
 

@@ -148,7 +148,10 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
 
     let mut target = active.clone();
     target.hash = "1".repeat(64);
-    target.tables[0].local_fields.push(LocalFieldDef { field: "migrated".into(), validator: None });
+    target.tables[0].local_fields.push(LocalFieldDef {
+        field: "migrated".into(),
+        validator: None,
+    });
     let upgrade_started = std::time::Instant::now();
     let candidate = store.migration_begin(&target).unwrap();
     let mut policy = r#"{"collectComplete":true,"thresholds":[]}"#.to_owned();

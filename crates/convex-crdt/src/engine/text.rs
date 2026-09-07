@@ -67,12 +67,14 @@ impl MarkWindow {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct MarkEntry {
     pub(super) op: OpRef,
     pub(super) key: String,
     pub(super) window: Arc<MarkWindow>,
 }
 
+#[derive(Clone)]
 struct ScalarNode {
     id: String,
     character: char,
@@ -83,7 +85,7 @@ struct ScalarNode {
     linked: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct TextState {
     nodes: Vec<ScalarNode>,
     index: HashMap<String, usize>,

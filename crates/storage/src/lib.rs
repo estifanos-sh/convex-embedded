@@ -15,7 +15,7 @@
 
 pub mod clock;
 pub mod contract;
-mod crdt;
+pub mod crdt;
 mod driver;
 pub mod error;
 /// The structural oracle: used by the in-flight `debug_assert` (debug builds) and by `testkit`

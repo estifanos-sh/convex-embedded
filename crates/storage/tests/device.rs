@@ -21,7 +21,10 @@ fn device_options() -> CommitOptions {
 
 fn schema() -> StoreSchema {
     let mut issues = storage::testkit::schema().tables.remove(0);
-    issues.local_fields = vec![LocalFieldDef { field: "expanded".into(), validator: None }];
+    issues.local_fields = vec![LocalFieldDef {
+        field: "expanded".into(),
+        validator: None,
+    }];
     StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
@@ -583,7 +586,10 @@ fn converting_an_indexed_field_to_device_only_preserves_the_store() {
     let mut after = schema();
     let indexed = after.tables[0].columns[0].clone();
     let field = indexed.field.clone().unwrap_or(indexed.name.clone());
-    after.tables[0].local_fields = vec![LocalFieldDef { field: field.clone(), validator: None }];
+    after.tables[0].local_fields = vec![LocalFieldDef {
+        field: field.clone(),
+        validator: None,
+    }];
     after.hash = "1".repeat(64);
     let error = store
         .setup(&after)

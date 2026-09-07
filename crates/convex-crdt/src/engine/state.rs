@@ -13,7 +13,7 @@ use super::{canonical_key, OpRef, Operation, Priority};
 
 /// Last writer wins by the canonical priority order, with every candidate retained so that hiding
 /// the winner exposes the runner-up instead of emptying the register.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct RegisterState {
     candidates: BTreeMap<Priority, OpRef>,
 }
@@ -46,7 +46,7 @@ impl RegisterState {
 }
 
 /// An exact signed sum. Taking a contribution back subtracts it; nothing is replayed.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct CountState {
     sum: BigInt,
 }
@@ -77,7 +77,7 @@ fn parse_delta(delta: &str) -> BigInt {
 
 /// Add-wins membership. A retraction carries the frozen set of contributions it covers, so
 /// applying one is a bounded decrement rather than a rescan.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct SetState {
     adds: HashMap<String, OpRef>,
     retracts: HashMap<String, Vec<String>>,
@@ -199,14 +199,14 @@ fn drop_member(live: &mut BTreeMap<String, BTreeSet<String>>, key: &str, id: &st
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct KeyEntry {
     live: BTreeMap<Priority, OpRef>,
     covered: BTreeMap<Priority, OpRef>,
 }
 
 /// Last writer wins per key, with retraction coverage handled the same way the set handles it.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct MapState {
     assigns: HashMap<String, (String, Priority)>,
     keys: BTreeMap<String, KeyEntry>,

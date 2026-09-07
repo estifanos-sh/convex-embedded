@@ -150,7 +150,8 @@ impl HostIngress {
         if self
             .bytes
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes).filter(|held| *held <= self.limit_bytes)
+                used.checked_add(bytes)
+                    .filter(|held| *held <= self.limit_bytes)
             })
             .is_err()
         {
@@ -194,7 +195,10 @@ impl HostIngressReceiver {
 
     /// The next signal already queued, or `None` when the host has produced nothing yet.
     pub fn try_next_event(&mut self) -> Option<RemoteResult<TransportEvent>> {
-        self.signals.try_recv().ok().map(|signal| self.decode(signal))
+        self.signals
+            .try_recv()
+            .ok()
+            .map(|signal| self.decode(signal))
     }
 
     /// Drop everything an earlier connection left behind, so its partial chunks cannot splice onto

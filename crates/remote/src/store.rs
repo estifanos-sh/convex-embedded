@@ -744,7 +744,7 @@ mod tests {
         store
             .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
                 effect_id: "seed".to_owned(),
-                peer_id: (u64::MAX - 1).to_string(),
+                peer_id: storage::crdt::SEED_PEER_TEXT.to_owned(),
                 table: "issues".to_owned(),
                 row_id: "row-1".to_owned(),
                 field: "body".to_owned(),

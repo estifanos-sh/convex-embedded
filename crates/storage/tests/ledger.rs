@@ -419,7 +419,12 @@ fn a_reopened_store_never_reissues_a_commit_sequence() {
             issued.push(
                 commit(
                     &store,
-                    doc_writes(vec![issue(&store, &format!("i{round}_{index}"), "t", "open")]),
+                    doc_writes(vec![issue(
+                        &store,
+                        &format!("i{round}_{index}"),
+                        "t",
+                        "open",
+                    )]),
                 )
                 .commit_seq,
             );
@@ -428,7 +433,11 @@ fn a_reopened_store_never_reissues_a_commit_sequence() {
     let mut sorted = issued.clone();
     sorted.sort_unstable();
     sorted.dedup();
-    assert_eq!(sorted.len(), issued.len(), "a sequence was reissued: {issued:?}");
+    assert_eq!(
+        sorted.len(),
+        issued.len(),
+        "a sequence was reissued: {issued:?}"
+    );
     assert!(issued.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
@@ -680,7 +689,11 @@ fn clear_is_refused_while_a_candidate_generation_is_bound() {
 
     store.migration_unbind().unwrap();
     assert_eq!(
-        store.origin_page_read(1, None, 1_000).unwrap().records.len(),
+        store
+            .origin_page_read(1, None, 1_000)
+            .unwrap()
+            .records
+            .len(),
         1,
         "the refused clear still took the published generation's replay source"
     );

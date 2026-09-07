@@ -272,7 +272,10 @@ fn main() {
         clock: store.clock_read().unwrap(),
     };
     assert!(store.result_write(&entry).unwrap());
-    assert!(store.result_read("resultkey:messages:list").unwrap().is_some());
+    assert!(store
+        .result_read("resultkey:messages:list")
+        .unwrap()
+        .is_some());
 
     // Replication tick, push side: pending work, envelope drain, settlements, receipts, trim.
     let pending = store.remote_pending_read().unwrap();

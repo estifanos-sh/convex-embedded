@@ -230,6 +230,7 @@ fn implied_kind(operation: &Operation) -> Option<ContainerKind> {
     }
 }
 
+#[derive(Clone)]
 enum KindState {
     Register(RegisterState),
     Count(CountState),
@@ -269,6 +270,7 @@ impl KindState {
     }
 }
 
+#[derive(Clone)]
 struct Slot {
     /// Membership as the container-activation fixpoint reads it: every visible operation, before
     /// any container reference is checked. The reference derives activation from exactly this set
@@ -287,12 +289,14 @@ impl Slot {
     }
 }
 
+#[derive(Clone)]
 struct CreateRecord {
     kind: ContainerKind,
     owner: String,
 }
 
 /// One field's materialized state, extended one group at a time.
+#[derive(Clone)]
 pub struct Engine {
     epoch: String,
     roots: Vec<Container>,

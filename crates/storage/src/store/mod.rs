@@ -5,7 +5,7 @@ use std::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs::OpenOptions, path::Path};
 
-use loro::{ExportMode, LoroDoc};
+use crate::crdt::CrdtField;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -333,7 +333,7 @@ pub struct EmbeddedStore {
     peer_id: Mutex<Option<u64>>,
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
-    hydrated_field_cache: Mutex<crate::crdt::HydratedFieldCache<LoroDoc>>,
+    hydrated_field_cache: Mutex<crate::crdt::HydratedFieldCache<CrdtField>>,
     /// Set only while a candidate materialization page is being written, and read only by
     /// [`Self::candidate_seed_keep_unlocked`].
     candidate_seed_source: Mutex<Option<Arc<StoreSchema>>>,
@@ -4926,7 +4926,10 @@ impl EmbeddedStore {
         if value <= stored {
             return Ok(());
         }
-        self.write_bootstrap_unlocked(&self.creation_time_floor_key(), value.to_string().as_bytes())
+        self.write_bootstrap_unlocked(
+            &self.creation_time_floor_key(),
+            value.to_string().as_bytes(),
+        )
     }
 
     /// Note a `creation_time_ms` about to be bound into a document row. Held in memory until the
@@ -4967,7 +4970,9 @@ impl EmbeddedStore {
         self.bootstrap_read_unlocked(&key)?
             .map(|bytes| {
                 let text = std::str::from_utf8(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!("bootstrap {key} is not UTF-8: {error}"))
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not UTF-8: {error}"
+                    ))
                 })?;
                 text.parse::<i64>().map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -5907,10 +5912,8 @@ impl EmbeddedStore {
                     "CRDT restore checkpoint hash mismatch".to_owned(),
                 ));
             }
-            let doc = LoroDoc::new();
-            doc.import(bytes)
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-            doc.commit();
+            let mut doc = CrdtField::default();
+            doc.admit_checkpoint(bytes)?;
             let existing = self.crdt_manifest_read_unlocked(
                 &restore.row.table,
                 &restore.row.document_id,
@@ -5946,7 +5949,7 @@ impl EmbeddedStore {
                 created_time: result.commit_seq,
             };
             self.crdt_checkpoint_write_unlocked(&checkpoint)?;
-            let frontier = doc.state_frontiers().encode();
+            let frontier = doc.frontier();
             let manifest = crate::types::CrdtFieldManifest {
                 table: restore.row.table.clone(),
                 row_id: restore.row.document_id.clone(),
@@ -7095,8 +7098,8 @@ impl EmbeddedStore {
             })?;
             let (accepted, _) = self.crdt_repository_hydrate_accepted_unlocked(&manifest)?;
             let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
-            manifest.accepted_frontier = accepted.state_frontiers().encode();
-            manifest.frontier = hydrated.state_frontiers().encode();
+            manifest.accepted_frontier = accepted.frontier();
+            manifest.frontier = hydrated.frontier();
             self.crdt_manifest_write_unlocked(&manifest)?;
             lock(&self.hydrated_field_cache).insert(
                 crdt_hydrated_field_key(&manifest),
@@ -7620,7 +7623,7 @@ impl EmbeddedStore {
                         &value.field,
                         &intent,
                     )?,
-                    peer_id: crate::crdt::SEED_PEER.to_string(),
+                    peer_id: crate::crdt::SEED_PEER_TEXT.to_owned(),
                     table: value.table.clone(),
                     row_id: value.row_id.clone(),
                     field: value.field.clone(),
@@ -8391,9 +8394,7 @@ impl EmbeddedStore {
             else {
                 continue;
             };
-            let bytes = doc
-                .export(ExportMode::snapshot())
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+            let bytes = doc.checkpoint_bytes();
             values.push(crate::types::CrdtMaterialization {
                 field: field.field.clone(),
                 kind: field.kind,
@@ -8451,7 +8452,7 @@ impl EmbeddedStore {
         field: &crate::types::CrdtFieldDef,
         ops: &[CrdtOp],
         peer_id: u64,
-    ) -> Result<Option<LoroDoc>, StorageError> {
+    ) -> Result<Option<CrdtField>, StorageError> {
         let field_ops = ops.iter().filter(|op| {
             op.row.table == table && op.row.document_id == row_id && op.field == field.field
         });
@@ -8477,8 +8478,9 @@ impl EmbeddedStore {
                         |cached| Ok(cached.fork()),
                     )?
             }
-            None => LoroDoc::new(),
+            None => CrdtField::default(),
         };
+        let mut doc = doc;
         let mut wrote = manifest.is_some();
         for op in field_ops {
             let intent = if !wrote && field.kind != crate::types::CrdtFieldKind::Loro {
@@ -8493,7 +8495,12 @@ impl EmbeddedStore {
             } else {
                 crate::types::CrdtRepositoryIntentKind::Operation(op.operation.clone())
             };
-            crate::crdt::apply_repository_intent(&doc, field.kind, peer_id, &intent)?;
+            crate::crdt::apply_repository_intent(
+                &mut doc,
+                field.kind,
+                &peer_id.to_string(),
+                &intent,
+            )?;
             wrote = true;
         }
         Ok(wrote.then_some(doc))
@@ -8507,7 +8514,7 @@ impl EmbeddedStore {
         field: &str,
         max_effects: usize,
         max_bytes: usize,
-    ) -> Result<Option<LoroDoc>, StorageError> {
+    ) -> Result<Option<CrdtField>, StorageError> {
         if max_effects == 0 || max_effects > READ_CAP || max_bytes == 0 {
             return Err(StorageError::Unsatisfiable(
                 "CRDT hydration bounds must be positive and within the repository page limit"
@@ -8597,7 +8604,7 @@ impl EmbeddedStore {
         (
             crate::types::CrdtEffectRecord,
             crate::types::CrdtFieldManifest,
-            LoroDoc,
+            CrdtField,
             usize,
         ),
         StorageError,
@@ -8611,19 +8618,24 @@ impl EmbeddedStore {
                 || self.crdt_repository_hydrate_unlocked(&manifest),
                 |(cached, bytes)| Ok((cached.fork(), bytes)),
             )?;
-        let device_peer = request.peer_id.parse::<u64>().map_err(|_| {
-            StorageError::Unsatisfiable("CRDT repository peer id is not a u64".to_owned())
-        })?;
+        // A peer is a durable spelling rather than a number: it names an actor, and hashing a
+        // numbering into one is what lets an existing store keep its identities.
+        let device_peer = request.peer_id.as_str();
         // A structural update is authored by an application-owned document, not by this store, so
-        // the effect is attributed to the peer its own bytes name. See `loro_update_peer`.
+        // the effect is attributed to the actor its own bytes name. See `update_actor`.
         let peer_id = match &request.intent {
             crate::types::CrdtRepositoryIntentKind::Operation(
                 crate::types::CrdtOperation::LoroApply { update },
-            ) => crate::crdt::loro_update_peer(&doc, update)?,
-            _ => device_peer,
+            ) => crate::crdt::update_actor(update)?,
+            _ => device_peer.to_owned(),
         };
-        let payload =
-            crate::crdt::apply_repository_intent(&doc, request.kind, peer_id, &request.intent)?;
+        let mut doc = doc;
+        let payload = crate::crdt::apply_repository_intent(
+            &mut doc,
+            request.kind,
+            &peer_id,
+            &request.intent,
+        )?;
         if payload.is_empty() {
             return Err(StorageError::Unsatisfiable(
                 "CRDT repository intent produced an empty update".to_owned(),
@@ -8649,7 +8661,7 @@ impl EmbeddedStore {
         next_manifest.version = next_manifest.version.checked_add(1).ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
         })?;
-        next_manifest.frontier = doc.state_frontiers().encode();
+        next_manifest.frontier = doc.frontier();
         self.crdt_manifest_write_unlocked(&next_manifest)?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((effect, next_manifest, doc, bytes))
@@ -8689,14 +8701,14 @@ impl EmbeddedStore {
     fn crdt_repository_hydrate_unlocked(
         &self,
         manifest: &crate::types::CrdtFieldManifest,
-    ) -> Result<(LoroDoc, usize), StorageError> {
+    ) -> Result<(CrdtField, usize), StorageError> {
         self.crdt_repository_hydrate_filtered_unlocked(manifest, true)
     }
 
     fn crdt_repository_hydrate_accepted_unlocked(
         &self,
         manifest: &crate::types::CrdtFieldManifest,
-    ) -> Result<(LoroDoc, usize), StorageError> {
+    ) -> Result<(CrdtField, usize), StorageError> {
         self.crdt_repository_hydrate_filtered_unlocked(manifest, false)
     }
 
@@ -8704,7 +8716,7 @@ impl EmbeddedStore {
         &self,
         manifest: &crate::types::CrdtFieldManifest,
         include_pending: bool,
-    ) -> Result<(LoroDoc, usize), StorageError> {
+    ) -> Result<(CrdtField, usize), StorageError> {
         let checkpoint = match &manifest.checkpoint {
             Some(reference) => {
                 let checkpoint = self
@@ -9004,8 +9016,8 @@ impl EmbeddedStore {
             })?;
             let (accepted, _) = self.crdt_repository_hydrate_accepted_unlocked(&manifest)?;
             let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
-            manifest.accepted_frontier = accepted.state_frontiers().encode();
-            manifest.frontier = hydrated.state_frontiers().encode();
+            manifest.accepted_frontier = accepted.frontier();
+            manifest.frontier = hydrated.frontier();
             self.crdt_manifest_write_unlocked(&manifest)?;
             lock(&self.hydrated_field_cache).insert(
                 crdt_hydrated_field_key(&manifest),
@@ -10735,8 +10747,8 @@ impl EmbeddedStore {
         })?;
         let (accepted, _) = self.crdt_repository_hydrate_accepted_unlocked(&manifest)?;
         let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
-        manifest.accepted_frontier = accepted.state_frontiers().encode();
-        manifest.frontier = hydrated.state_frontiers().encode();
+        manifest.accepted_frontier = accepted.frontier();
+        manifest.frontier = hydrated.frontier();
         self.crdt_manifest_write_unlocked(&manifest)?;
         lock(&self.hydrated_field_cache).insert(
             crdt_hydrated_field_key(&manifest),
@@ -12245,7 +12257,7 @@ impl EmbeddedStore {
                 // already at the path is the retained plain seed `law:seeded-conversion` leaves
                 // behind, and overwriting it would lose the value the first local edit seeds from.
                 if !field.optional && map_json_path(&row, &field.field).is_none() {
-                    let empty = crate::crdt::crdt_doc_value(&LoroDoc::new(), field.kind)?;
+                    let empty = crate::crdt::crdt_doc_value(&CrdtField::default(), field.kind)?;
                     set_json_path(&mut row, &field.field, empty);
                 }
                 continue;
@@ -14458,12 +14470,10 @@ fn validate_crdt_repository_intent(
             "CRDT repository effect id and creation time are invalid".to_owned(),
         ));
     }
-    let peer_id = request.peer_id.parse::<u64>().map_err(|_| {
-        StorageError::Unsatisfiable("CRDT repository peer id is not a u64".to_owned())
-    })?;
+    let peer_id = request.peer_id.as_str();
     match &request.intent {
         crate::types::CrdtRepositoryIntentKind::Initializer { .. }
-            if peer_id != crate::crdt::SEED_PEER =>
+            if peer_id != crate::crdt::SEED_PEER_TEXT =>
         {
             Err(StorageError::Unsatisfiable(
                 "CRDT initializer must use the reserved seed peer".to_owned(),
@@ -14471,7 +14481,7 @@ fn validate_crdt_repository_intent(
         }
         crate::types::CrdtRepositoryIntentKind::Operation(_)
         | crate::types::CrdtRepositoryIntentKind::SeededOperation { .. }
-            if peer_id == crate::crdt::SEED_PEER =>
+            if peer_id == crate::crdt::SEED_PEER_TEXT =>
         {
             Err(StorageError::Unsatisfiable(
                 "CRDT operation cannot use the reserved seed peer".to_owned(),
@@ -14859,12 +14869,11 @@ use helpers::{
     is_built_in_index, is_data_only_id, is_fresh_id, is_local_document_id_for_table,
     is_valid_ident, key_positions, lock, lock_key, materialized_row, max_commit_seq_params,
     optional_int_at, optional_text_at, order_col_value_at, path_lock, peer_id_from_bytes,
-    physical_index_columns,
-    projection_logical_clock, real_at, record_order, remote_doc_encode, remote_doc_id_encode,
-    require_terminal_mutation_call, rev_lifecycle_at, row_changes, row_to_dirty_head,
-    row_to_file_metadata, row_to_id_mapping, row_to_mutation_record, row_to_pending_upload,
-    row_to_rev_state, row_to_scheduled_job, schedule_lease_params, text_at, text_ref_at,
-    text_value, validate_ident, RecordOrder,
+    physical_index_columns, projection_logical_clock, real_at, record_order, remote_doc_encode,
+    remote_doc_id_encode, require_terminal_mutation_call, rev_lifecycle_at, row_changes,
+    row_to_dirty_head, row_to_file_metadata, row_to_id_mapping, row_to_mutation_record,
+    row_to_pending_upload, row_to_rev_state, row_to_scheduled_job, schedule_lease_params, text_at,
+    text_ref_at, text_value, validate_ident, RecordOrder,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

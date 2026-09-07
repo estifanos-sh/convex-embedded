@@ -33,15 +33,16 @@ use napi::{
 use napi_derive::napi;
 #[cfg(not(target_arch = "wasm32"))]
 use remote::RemoteClient;
-#[cfg(target_arch = "wasm32")]
-use remote::{remote_command_channel, RemoteCommands, RemoteDriver, RemoteHandle};
 use remote::RemoteStore;
 #[cfg(target_arch = "wasm32")]
 use remote::{
+    host_ingress,
     transport::{ConnectRequest, TransportEvent},
     upload::{RemoteUploadFuture, RemoteUploadReceipt, RemoteUploadRequest, RemoteUploader},
-    host_ingress, HostIngress, HostIngressReceiver, RemoteClock, RemoteResult, RemoteTransport,
+    HostIngress, HostIngressReceiver, RemoteClock, RemoteResult, RemoteTransport,
 };
+#[cfg(target_arch = "wasm32")]
+use remote::{remote_command_channel, RemoteCommands, RemoteDriver, RemoteHandle};
 use remote::{
     DeploymentUrl, RemoteAuth, RemoteConfig, RemoteCursor, RemoteError, RemoteScope,
     RemoteSubscription, RemoteTiming,
@@ -1841,12 +1842,11 @@ impl Store {
             _,
             ErrorStrategy::Fatal,
         >(0, |ctx| Ok(vec![ctx.value]))?;
-        let sleep = sleep.create_threadsafe_function::<
-            JsRemoteSleep,
-            JsRemoteSleep,
-            _,
-            ErrorStrategy::Fatal,
-        >(0, |ctx| Ok(vec![ctx.value]))?;
+        let sleep = sleep
+            .create_threadsafe_function::<JsRemoteSleep, JsRemoteSleep, _, ErrorStrategy::Fatal>(
+                0,
+                |ctx| Ok(vec![ctx.value]),
+            )?;
         let send = send
             .create_threadsafe_function::<JsRemoteSend, JsRemoteSend, _, ErrorStrategy::Fatal>(
                 0,
@@ -1914,7 +1914,10 @@ impl Store {
             driver
                 .run(commands, move |tick| {
                     if let Some(notify) = notify.as_ref() {
-                        notify.call(js_remote_tick(tick), ThreadsafeFunctionCallMode::NonBlocking);
+                        notify.call(
+                            js_remote_tick(tick),
+                            ThreadsafeFunctionCallMode::NonBlocking,
+                        );
                     }
                 })
                 .map(|result| result.map_err(map_remote_err))
@@ -4121,7 +4124,7 @@ mod tests {
                 store.setup(&storage::testkit::schema())?;
                 store.crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
                     effect_id: "seed".to_owned(),
-                    peer_id: (u64::MAX - 1).to_string(),
+                    peer_id: storage::crdt::SEED_PEER_TEXT.to_owned(),
                     table: "issues".to_owned(),
                     row_id: "row-1".to_owned(),
                     field: "body".to_owned(),

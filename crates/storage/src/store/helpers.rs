@@ -195,11 +195,13 @@ pub(crate) fn peer_id_from_bytes(bytes: &[u8]) -> Result<u64, StorageError> {
 }
 
 pub(crate) fn create_peer_id() -> u64 {
+    // No reserved range to avoid: a numeric peer is hashed into its actor, and the seed actor is a
+    // fixed constant rather than a hash, so no numbering can collide with it.
     let peer_id = uuid::Uuid::new_v4().as_u128() as u64;
-    match peer_id {
-        0 => 1,
-        peer_id if peer_id >= crate::crdt::SEED_PEER => crate::crdt::SEED_PEER - 1,
-        peer_id => peer_id,
+    if peer_id == 0 {
+        1
+    } else {
+        peer_id
     }
 }
 

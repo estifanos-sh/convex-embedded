@@ -168,7 +168,10 @@ pub struct RemoteCommands {
 #[must_use]
 pub fn remote_command_channel() -> (RemoteHandle, RemoteCommands) {
     let (sender, receiver) = mpsc::channel(REMOTE_COMMAND_CAPACITY);
-    (RemoteHandle { commands: sender }, RemoteCommands { receiver })
+    (
+        RemoteHandle { commands: sender },
+        RemoteCommands { receiver },
+    )
 }
 
 impl RemoteHandle {
@@ -4557,16 +4560,18 @@ mod tests {
     use tokio::sync::{mpsc, oneshot, Notify};
 
     use super::{
-        ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind,
-        PendingRemoteWrite, PreparedCrdt, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
-        RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission, function_result_error,
-        parse_identity_response, push_function_error_cause, rejected_target_should_retain,
-        rejected_write_targets,
+        function_result_error, parse_identity_response, push_function_error_cause,
+        rejected_target_should_retain, rejected_write_targets, ActiveRemoteWrite,
+        AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind, PendingRemoteWrite,
+        PreparedCrdt, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
+        RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
     };
     use crate::{
         config::{RemoteConfig, RemoteFunction},
+        transport::{
+            host_ingress, ConnectRequest, HostIngressReceiver, RemoteTransport, TransportEvent,
+        },
         RemoteError, RemotePending, RemoteResult, RemoteTick, SystemRemoteClock,
-        transport::{ConnectRequest, HostIngressReceiver, RemoteTransport, TransportEvent, host_ingress},
     };
     use convex::{base_client::FunctionResult, ConvexError, Value};
     use storage::PushOutcome;
@@ -5953,7 +5958,9 @@ mod tests {
         let error = driver
             .pull_ready_interruptible(true, || false)
             .await
-            .expect_err("local progress enters the lane, which reaches this upload's missing bytes");
+            .expect_err(
+                "local progress enters the lane, which reaches this upload's missing bytes",
+            );
         assert!(
             error.to_string().contains("missing local blob bytes"),
             "the lane got as far as reading the blob: {error}",
@@ -7326,7 +7333,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .waits_issued;
         assert_eq!(
-            delivered, FRAMES,
+            delivered,
+            FRAMES,
             "{issued} host waits issued, {delivered} reached `receive_event`, \
              {} dropped with a frame in hand",
             FRAMES - delivered
@@ -7411,7 +7419,8 @@ mod tests {
             .filter(|step| **step == "ingress")
             .count();
         assert_eq!(
-            delivered, FRAMES,
+            delivered,
+            FRAMES,
             "{delivered} of {FRAMES} host frames reached `receive_event`, \
              {} were dropped by a turn that abandoned its wait",
             FRAMES - delivered
@@ -9287,13 +9296,14 @@ mod tests {
     /// row fails the whole pull and strands every other row the page carried.
     #[tokio::test]
     async fn a_stale_causal_field_restarts_from_the_live_membership() {
-        let mut query_results = (0..4).map(|_| causal_page(None, true)).collect::<VecDeque<_>>();
+        let mut query_results = (0..4)
+            .map(|_| causal_page(None, true))
+            .collect::<VecDeque<_>>();
         query_results[3] = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
         let refreshed = documents_many_crdt_result(3);
         query_results.push_back(refreshed.clone());
         query_results.extend((0..3).map(|_| causal_page(None, true)));
-        let (mut driver, _trace) =
-            prefetch_driver("remote-stale-causal-restart.db", query_results);
+        let (mut driver, _trace) = prefetch_driver("remote-stale-causal-restart.db", query_results);
 
         let (page, prepared, result) = driver
             .prepare_pull_result(
@@ -9305,7 +9315,11 @@ mod tests {
             .expect("an evicted row is a restart signal, not a pull failure");
 
         assert_eq!(result, FunctionResult::Value(refreshed));
-        assert_eq!(page.members.len(), 3, "the restart adopts the live membership");
+        assert_eq!(
+            page.members.len(),
+            3,
+            "the restart adopts the live membership"
+        );
         assert_eq!(
             prepared.len(),
             3,

@@ -610,6 +610,4 @@ use value::{
 #[path = "field.rs"]
 mod field;
 
-pub(crate) use field::{
-    apply_repository_intent, crdt_doc_value, hydrate_field, loro_update_peer, SEED_PEER,
-};
+pub(crate) use field::{apply_repository_intent, crdt_doc_value, hydrate_field, update_actor};
