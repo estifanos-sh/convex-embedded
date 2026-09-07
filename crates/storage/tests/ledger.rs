@@ -419,7 +419,12 @@ fn a_reopened_store_never_reissues_a_commit_sequence() {
             issued.push(
                 commit(
                     &store,
-                    doc_writes(vec![issue(&store, &format!("i{round}_{index}"), "t", "open")]),
+                    doc_writes(vec![issue(
+                        &store,
+                        &format!("i{round}_{index}"),
+                        "t",
+                        "open",
+                    )]),
                 )
                 .commit_seq,
             );
@@ -428,7 +433,11 @@ fn a_reopened_store_never_reissues_a_commit_sequence() {
     let mut sorted = issued.clone();
     sorted.sort_unstable();
     sorted.dedup();
-    assert_eq!(sorted.len(), issued.len(), "a sequence was reissued: {issued:?}");
+    assert_eq!(
+        sorted.len(),
+        issued.len(),
+        "a sequence was reissued: {issued:?}"
+    );
     assert!(issued.windows(2).all(|pair| pair[0] < pair[1]));
 }
 

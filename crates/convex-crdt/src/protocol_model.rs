@@ -147,6 +147,26 @@ pub struct Scenario {
 }
 
 impl Scenario {
+    /// One field's state as the engine merges it.
+    ///
+    /// The fixture metadata a corpus file carries — its format, the law it exercises, the
+    /// deliveries it declares — is not input to merging. A product has none of it, and requiring it
+    /// would mean inventing values whose only purpose is to be ignored.
+    #[must_use]
+    pub fn field(epoch: String, container: Container, groups: Vec<Group>) -> Self {
+        Self {
+            format: FORMAT_V1.to_owned(),
+            law: "runtime".to_owned(),
+            name: "field".to_owned(),
+            epoch,
+            containers: vec![container],
+            groups,
+            deliveries: Vec::new(),
+            prefixes: Vec::new(),
+            expected: Value::Null,
+        }
+    }
+
     pub fn decode_json(bytes: &[u8]) -> Result<Self, ProtocolError> {
         let scenario: Self = serde_json::from_slice(bytes)
             .map_err(|error| ProtocolError::new(format!("invalid scenario JSON: {error}")))?;
