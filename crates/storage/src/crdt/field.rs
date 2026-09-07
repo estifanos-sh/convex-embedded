@@ -506,6 +506,31 @@ mod field_tests {
         );
     }
 
+    /// Passes on an actor-byte accident, not on causality — see the ignored
+    /// `many_front_splices_keep_their_order_across_a_restart`, which is the same edit sequence
+    /// under a peer whose actor sorts the other way and lands the splices after the seed.
+    #[test]
+    fn sixty_four_front_splices_accumulate_at_the_front() {
+        let mut field = CrdtField::default();
+        apply_repository_intent(
+            &mut field,
+            CrdtFieldKind::Text,
+            crate::crdt::SEED_PEER_TEXT,
+            &CrdtRepositoryIntentKind::Initializer {
+                value: JsonValue::from("history"),
+            },
+        )
+        .expect("seed the field");
+        for _ in 0..64 {
+            apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "x"))
+                .expect("splice at the front");
+        }
+        assert_eq!(
+            value(&field, CrdtFieldKind::Text),
+            JsonValue::from(format!("{}history", "x".repeat(64)))
+        );
+    }
+
     #[test]
     fn counter_and_set_materialize() {
         let mut counter = CrdtField::default();

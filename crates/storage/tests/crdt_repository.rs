@@ -1232,6 +1232,79 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
     }
 }
 
+/// Text authored through the store is ordered by actor id rather than by causality.
+///
+/// `decode_group` sets `dependency_group_ids` to an empty vector for every wire-decoded group —
+/// the frame commits to a causal-context root instead — and `engine/fold.rs` derives a group's
+/// priority height from exactly those dependencies. So every group that crosses the wire has
+/// height 0, every edit is mutually concurrent with every other, and RGA falls back to comparing
+/// actor bytes. Sixty-four splices at index 0 land after the seed here and before it in the
+/// in-crate `sixty_four_front_splices_accumulate_at_the_front`, which differ only in which peer
+/// authored them.
+///
+/// Ignored rather than deleted because it is a correct statement of what a splice must do. Fixing
+/// it needs the wire to carry reachability the engine can consume — dependency ids, or a
+/// context-root the field can resolve back to a group set — which is a format decision, not a
+/// patch.
+#[test]
+#[ignore = "wire-decoded groups carry no dependencies, so text is ordered by actor id"]
+fn many_front_splices_keep_their_order_across_a_restart() {
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "convex_embedded_crdt_front_splices_{}_{}.db",
+        std::process::id(),
+        sequence
+    ));
+    let store = store_at(&path);
+    store
+        .crdt_repository_intent_apply(&repository_intent(
+            "initialize",
+            CrdtFieldKind::Text,
+            CrdtRepositoryIntentKind::Initializer {
+                value: serde_json::json!("history"),
+            },
+            1,
+        ))
+        .expect("seed the field")
+        .expect("a non-empty seed authors an effect");
+    for index in 0..64u32 {
+        store
+            .crdt_repository_intent_apply(&repository_intent(
+                &format!("edit-{index}"),
+                CrdtFieldKind::Text,
+                CrdtRepositoryIntentKind::Operation(CrdtOperation::TextSplice {
+                    index: 0,
+                    delete: 0,
+                    insert: "x".to_owned(),
+                }),
+                i64::from(index) + 2,
+            ))
+            .expect("splice at the front")
+            .expect("a splice authors an effect");
+    }
+    let expected = serde_json::json!(format!("{}history", "x".repeat(64)));
+    let before = store
+        .crdt_field_hydrate("issues", "row-1", "body", 128, 1024 * 1024)
+        .expect("hydrate before restart")
+        .expect("field exists")
+        .value(CrdtFieldKind::Text)
+        .expect("materialize before restart");
+    assert_eq!(
+        before, expected,
+        "front splices must accumulate at the front"
+    );
+    drop(store);
+
+    let reopened = store_at(&path);
+    let after = reopened
+        .crdt_field_hydrate("issues", "row-1", "body", 128, 1024 * 1024)
+        .expect("hydrate after restart")
+        .expect("field exists")
+        .value(CrdtFieldKind::Text)
+        .expect("materialize after restart");
+    assert_eq!(after, expected, "a restart must not reorder the text");
+}
+
 #[test]
 fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
     for kind in [
