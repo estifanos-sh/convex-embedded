@@ -8349,24 +8349,27 @@ mod tests {
                 row_id: local_id.clone(),
                 field: "body".to_owned(),
                 kind: storage::CrdtFieldKind::Text,
+                // A splice that inserts nothing and retracts nothing contributes no operation, so
+                // there is no group to author and no effect to retry. The rebase this test drives
+                // needs a real pending edit.
                 intent: storage::CrdtRepositoryIntentKind::Operation(
                     storage::CrdtOperation::TextSplice {
                         index: 0,
                         delete: 0,
-                        insert: String::new(),
+                        insert: "z".to_owned(),
                     },
                 ),
                 created_time: 2,
             })
             .unwrap();
 
+        let mut envelope: serde_json::Value =
+            serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash))
+                .unwrap();
+        envelope["crdt"][0]["intent"] = pending.intent.clone().unwrap();
+        envelope["crdt"][0]["peerId"] = pending.peer_id.clone().unwrap().into();
         store
-            .remote_push_envelope_write(
-                "edit",
-                1,
-                &crdt_row_envelope_json("edit", 1, &local_id, &pending.hash),
-                1,
-            )
+            .remote_push_envelope_write("edit", 1, &envelope.to_string(), 1)
             .unwrap();
 
         let mut driver = RemoteDriver::open_with_store(

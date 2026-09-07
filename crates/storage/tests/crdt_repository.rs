@@ -447,14 +447,17 @@ fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
                 outbox_payload_matches: true,
                 restarted_value: serde_json::json!(["member"])
             },
+            // The map kind reads as its one schema-typed root's entries. `document_operation`
+            // assigns `title` into that root — `container: None` — so the field is that one key,
+            // not a `root` container nested inside another map.
             LocalCommitObservation {
                 kind: CrdtFieldKind::Loro,
                 effect_count: 1,
-                value: serde_json::json!({ "root": { "title": "local" } }),
+                value: serde_json::json!({ "title": "local" }),
                 durable_row_omits_value: true,
                 repository_effect_count: 1,
                 outbox_payload_matches: true,
-                restarted_value: serde_json::json!({ "root": { "title": "local" } })
+                restarted_value: serde_json::json!({ "title": "local" })
             },
         ]
     );
@@ -1284,11 +1287,15 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
             .expect("hydrate the structural field")
             .expect("repository document exists")
             .deep_value(),
-        // Both structural updates landed, and hydration reads them back as one map.
+        // Both structural updates landed, and hydration reads them back as one map: the two
+        // phases `phase_operations` authored, each assigning its own key into the field's root.
         serde_json::json!({
             "": {
                 "kind": "map",
-                "entries": [{ "key": "next", "value": { "type": "boolean", "value": true } }]
+                "entries": [
+                    { "key": "field-0", "value": { "type": "integer", "value": "0" } },
+                    { "key": "field-1", "value": { "type": "integer", "value": "1" } }
+                ]
             }
         }),
     );

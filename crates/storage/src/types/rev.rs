@@ -11,19 +11,20 @@ pub struct RevKey {
     pub rev_id: String,
 }
 
-/// Raw Loro rev state. Each application document is a set of revs (histories) with exactly
+/// Raw rev state. Each application document is a set of revs (histories) with exactly
 /// one `status == Current` rev projecting to the visible row; the others are archived/detached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevState {
     pub key: RevKey,
+    /// Content address of `snapshot`, as `sha256:<hex>` bytes.
     pub frontier: Vec<u8>,
-    /// The last full-snapshot checkpoint of this rev's Loro oplog. Reconstructing the rev's doc means
-    /// importing `snapshot` and then replaying `log` in order.
+    /// The rev's complete projected row state (`crdt::projection_to_state`). Self-contained: a rev
+    /// is read from this alone.
     pub snapshot: Vec<u8>,
-    /// Incremental Loro update deltas committed since the `snapshot` checkpoint, ordered oldest-first.
-    /// Empty for a freshly-checkpointed rev; grows per commit until a new checkpoint resets it. Keeping
-    /// the full chain (never trimming below `snapshot`) is what preserves convergence — a concurrent
-    /// peer update can never miss a dependency the rev once held.
+    /// Opaque per-rev tail payloads carried alongside `snapshot` by the durable rev-log tables.
+    /// No code path produces a non-empty log — the row snapshot is rebuilt whole on every write
+    /// rather than extended — so this exists only as storage plumbing an incremental encoding
+    /// could use.
     pub log: Vec<Vec<u8>>,
     pub lifecycle: RevLifecycle,
     pub updated_time: i64,

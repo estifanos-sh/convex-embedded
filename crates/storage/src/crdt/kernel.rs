@@ -90,7 +90,7 @@ impl CrdtField {
         let group = decode_group(frame).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
         })?;
-        if self.delivery.iter().any(|id| *id == group.id) {
+        if self.delivery.contains(&group.id) {
             return Ok(());
         }
         let cache = self.engine.get_mut();

@@ -301,7 +301,6 @@ pub fn fail_next_commit() {
     crate::driver::fail_next_commit();
 }
 
-/// Apply a staged Loro import to a rev history (crdt internals).
 /// Materialize the document a rev projects to, or `None` for a tombstone (crdt internals).
 pub fn rev_doc_read(state: &RevState, document_id: &str) -> Result<Option<String>, StorageError> {
     crate::crdt::rev_doc_read(state, document_id)

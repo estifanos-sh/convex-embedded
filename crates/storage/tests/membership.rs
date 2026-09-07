@@ -210,7 +210,7 @@ fn text_checkpoint(text: &str) -> RemoteCrdtCheckpoint {
     let source =
         EmbeddedStore::open(tmp_path("membership_crdt_source.db").to_str().unwrap()).unwrap();
     source.setup(&crdt_schema()).unwrap();
-    let committed = source
+    source
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -237,10 +237,17 @@ fn text_checkpoint(text: &str) -> RemoteCrdtCheckpoint {
             &CommitOptions::default(),
         )
         .unwrap();
-    let effect = &committed.crdt_ops[0];
+    // A checkpoint is the whole field, not one effect: the store's own materialization is what a
+    // server would have folded, and it is the only thing `admit_checkpoint` reads.
+    let materialized = source
+        .crdt_materialize_read("issues", "source", &[])
+        .unwrap()
+        .into_iter()
+        .find(|value| value.field == "body")
+        .expect("the source row holds the body field");
     RemoteCrdtCheckpoint {
-        bytes: effect.payload.clone(),
-        hash: effect.hash.clone(),
+        bytes: materialized.bytes,
+        hash: materialized.hash,
         through_cursor: None,
     }
 }

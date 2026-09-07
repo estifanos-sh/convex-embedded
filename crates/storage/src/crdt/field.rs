@@ -210,6 +210,19 @@ fn field_operations(
                     "count delta must be finite".to_owned(),
                 ));
             }
+            // The native count is an exact integer sum. `as i64` would take a fractional delta by
+            // truncation and an out-of-range one by saturation, either of which makes the field
+            // read as a number nobody added, so both are refused here instead.
+            if delta.fract() != 0.0 {
+                return Err(StorageError::Unsatisfiable(
+                    "count delta must be a whole number".to_owned(),
+                ));
+            }
+            if *delta < i64::MIN as f64 || *delta > i64::MAX as f64 {
+                return Err(StorageError::Unsatisfiable(
+                    "count delta is outside the representable range".to_owned(),
+                ));
+            }
             Ok(vec![AuthoredOperation::CountAdd {
                 container: None,
                 delta: format!("{}", *delta as i64),
@@ -390,4 +403,205 @@ pub(crate) fn crdt_doc_value(
         return Ok(empty_value(kind));
     }
     field.value(kind)
+}
+
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+    use crate::types::CrdtRepositoryIntentKind;
+
+    const PEER_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
+    const PEER_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
+
+    fn splice(index: i64, delete: i64, insert: &str) -> CrdtOperation {
+        CrdtOperation::TextSplice {
+            index,
+            delete,
+            insert: insert.to_owned(),
+        }
+    }
+
+    fn apply(
+        field: &mut CrdtField,
+        kind: CrdtFieldKind,
+        peer: &str,
+        operation: CrdtOperation,
+    ) -> Result<Vec<u8>, StorageError> {
+        apply_repository_intent(
+            field,
+            kind,
+            peer,
+            &CrdtRepositoryIntentKind::Operation(operation),
+        )
+    }
+
+    fn value(field: &CrdtField, kind: CrdtFieldKind) -> JsonValue {
+        crdt_doc_value(field, kind).expect("materialize field value")
+    }
+
+    #[test]
+    fn text_apply_then_materialize() {
+        let mut field = CrdtField::default();
+        apply(
+            &mut field,
+            CrdtFieldKind::Text,
+            PEER_A,
+            splice(0, 0, "hello"),
+        )
+        .expect("apply text splice");
+        assert_eq!(value(&field, CrdtFieldKind::Text), JsonValue::from("hello"));
+    }
+
+    #[test]
+    fn counter_and_set_materialize() {
+        let mut counter = CrdtField::default();
+        apply(
+            &mut counter,
+            CrdtFieldKind::Count,
+            PEER_A,
+            CrdtOperation::CountAdd { delta: 3.0 },
+        )
+        .expect("apply count add");
+        assert_eq!(value(&counter, CrdtFieldKind::Count), JsonValue::from(3.0));
+
+        let mut set = CrdtField::default();
+        apply(
+            &mut set,
+            CrdtFieldKind::Set,
+            PEER_A,
+            CrdtOperation::SetAdd {
+                value_json: r#""member""#.to_owned(),
+            },
+        )
+        .expect("apply set add");
+        assert_eq!(
+            value(&set, CrdtFieldKind::Set),
+            serde_json::json!(["member"])
+        );
+    }
+
+    #[test]
+    fn counter_rejects_non_finite_delta() {
+        let mut field = CrdtField::default();
+        let refused = apply(
+            &mut field,
+            CrdtFieldKind::Count,
+            PEER_A,
+            CrdtOperation::CountAdd {
+                delta: f64::INFINITY,
+            },
+        );
+        assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
+    }
+
+    #[test]
+    fn a_fractional_count_delta_is_refused_rather_than_truncated() {
+        let mut field = CrdtField::default();
+        let refused = apply(
+            &mut field,
+            CrdtFieldKind::Count,
+            PEER_A,
+            CrdtOperation::CountAdd { delta: 2.5 },
+        );
+        // The native count is an exact integer sum, so a fractional delta has no representation.
+        // Truncating it silently would make the field read as a number the caller never added.
+        assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
+    }
+
+    #[test]
+    fn authored_operations_cannot_use_the_reserved_seed_actor() {
+        let mut field = CrdtField::default();
+        let refused = apply(
+            &mut field,
+            CrdtFieldKind::Text,
+            crate::crdt::SEED_PEER_TEXT,
+            splice(0, 0, "x"),
+        );
+        assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
+    }
+
+    #[test]
+    fn self_echo_merge_is_idempotent() {
+        let mut field = CrdtField::default();
+        let frame = apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "abc"))
+            .expect("apply text splice");
+        let once = value(&field, CrdtFieldKind::Text);
+        field.admit(&frame).expect("re-admit the field's own group");
+        assert_eq!(value(&field, CrdtFieldKind::Text), once);
+    }
+
+    #[test]
+    fn concurrent_text_edits_converge_by_merge() {
+        let mut left = CrdtField::default();
+        let mut right = CrdtField::default();
+        let from_left = apply(&mut left, CrdtFieldKind::Text, PEER_A, splice(0, 0, "left"))
+            .expect("author on the left");
+        let from_right = apply(
+            &mut right,
+            CrdtFieldKind::Text,
+            PEER_B,
+            splice(0, 0, "right"),
+        )
+        .expect("author on the right");
+        left.admit(&from_right).expect("merge right into left");
+        right.admit(&from_left).expect("merge left into right");
+        assert_eq!(
+            value(&left, CrdtFieldKind::Text),
+            value(&right, CrdtFieldKind::Text),
+            "concurrent edits must converge whichever side merged which"
+        );
+    }
+
+    #[test]
+    fn merge_order_does_not_change_the_value() {
+        let mut first = CrdtField::default();
+        let mut second = CrdtField::default();
+        let mut source = CrdtField::default();
+        let one = apply(
+            &mut source,
+            CrdtFieldKind::Text,
+            PEER_A,
+            splice(0, 0, "one"),
+        )
+        .expect("author one");
+        let two = apply(
+            &mut source,
+            CrdtFieldKind::Text,
+            PEER_A,
+            splice(3, 0, "two"),
+        )
+        .expect("author two");
+        first.admit(&one).expect("admit one");
+        first.admit(&two).expect("admit two");
+        second.admit(&two).expect("admit two first");
+        second.admit(&one).expect("admit one second");
+        assert_eq!(
+            value(&first, CrdtFieldKind::Text),
+            value(&second, CrdtFieldKind::Text)
+        );
+    }
+
+    #[test]
+    fn a_seeded_operation_starts_from_the_supplied_value() {
+        let mut field = CrdtField::default();
+        apply_repository_intent(
+            &mut field,
+            CrdtFieldKind::Count,
+            PEER_A,
+            &CrdtRepositoryIntentKind::SeededOperation {
+                operation: CrdtOperation::CountAdd { delta: 2.0 },
+                seed: JsonValue::from(5.0),
+            },
+        )
+        .expect("apply seeded count");
+        assert_eq!(value(&field, CrdtFieldKind::Count), JsonValue::from(7.0));
+    }
+
+    #[test]
+    fn an_empty_field_reads_as_its_kinds_empty_value() {
+        let field = CrdtField::default();
+        assert_eq!(value(&field, CrdtFieldKind::Text), JsonValue::from(""));
+        assert_eq!(value(&field, CrdtFieldKind::Count), JsonValue::from(0));
+        assert_eq!(value(&field, CrdtFieldKind::Set), serde_json::json!([]));
+    }
 }
