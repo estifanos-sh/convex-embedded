@@ -1,5 +1,4 @@
 mod cache;
-mod kernel;
 mod row;
 
 pub(crate) use cache::{HydratedFieldCache, HydratedFieldKey};

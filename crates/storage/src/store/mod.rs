@@ -4891,10 +4891,7 @@ impl EmbeddedStore {
         if value <= stored {
             return Ok(());
         }
-        self.write_bootstrap_unlocked(
-            &self.creation_time_floor_key(),
-            value.to_string().as_bytes(),
-        )
+        self.write_bootstrap_unlocked(&self.creation_time_floor_key(), value.to_string().as_bytes())
     }
 
     /// Note a `creation_time_ms` about to be bound into a document row. Held in memory until the
@@ -4935,9 +4932,7 @@ impl EmbeddedStore {
         self.bootstrap_read_unlocked(&key)?
             .map(|bytes| {
                 let text = std::str::from_utf8(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not UTF-8: {error}"
-                    ))
+                    StorageError::IncompatibleStore(format!("bootstrap {key} is not UTF-8: {error}"))
                 })?;
                 text.parse::<i64>().map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -14801,11 +14796,12 @@ use helpers::{
     is_built_in_index, is_data_only_id, is_fresh_id, is_local_document_id_for_table,
     is_valid_ident, key_positions, lock, lock_key, materialized_row, max_commit_seq_params,
     optional_int_at, optional_text_at, order_col_value_at, path_lock, peer_id_from_bytes,
-    physical_index_columns, projection_logical_clock, real_at, record_order, remote_doc_encode,
-    remote_doc_id_encode, require_terminal_mutation_call, rev_lifecycle_at, row_changes,
-    row_to_dirty_head, row_to_file_metadata, row_to_id_mapping, row_to_mutation_record,
-    row_to_pending_upload, row_to_rev_state, row_to_scheduled_job, schedule_lease_params, text_at,
-    text_ref_at, text_value, validate_ident, RecordOrder,
+    physical_index_columns,
+    projection_logical_clock, real_at, record_order, remote_doc_encode, remote_doc_id_encode,
+    require_terminal_mutation_call, rev_lifecycle_at, row_changes, row_to_dirty_head,
+    row_to_file_metadata, row_to_id_mapping, row_to_mutation_record, row_to_pending_upload,
+    row_to_rev_state, row_to_scheduled_job, schedule_lease_params, text_at, text_ref_at,
+    text_value, validate_ident, RecordOrder,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
