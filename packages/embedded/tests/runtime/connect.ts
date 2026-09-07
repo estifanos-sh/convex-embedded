@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, v, type Infer } from "convex/values";
 import { LoroDoc } from "loro-crdt";
+import type { CollaborativeDocument } from "../../src/crdt/doc";
 import { describe, expect, test } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
@@ -40,6 +41,10 @@ import {
 import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule } from "../testkit/native";
+
+// Loro stands in as a sample document while convex-crdt's own document is built. Embedded's
+// runtime no longer names it: `CollaborativeDocument` is the whole contract src depends on.
+const sampleDoc = () => new LoroDoc() as unknown as CollaborativeDocument & LoroDoc;
 
 /** The two lifecycles' members, restated from `law:connection-lifecycles` rather than from code. */
 const LOCAL_STATUSES = ["idle", "starting", "ready", "failed", "closed"] as const;
@@ -305,7 +310,7 @@ async function refuseAnEdit(name: string): Promise<Refusal> {
     apply: draftApply,
     args: { id },
     capability: draftBody,
-    create: () => new LoroDoc(),
+    create: () => sampleDoc(),
   });
   handle.doc.getText("body").insert(0, "kept");
   handle.doc.commit();

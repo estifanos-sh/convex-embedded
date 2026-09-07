@@ -10,11 +10,13 @@ ComponentApi
 ## browser — stable app API
 
 AuthTokenFetcher
+CollaborativeDocument
 ConvexEmbeddedClient
 ConvexEmbeddedClientOptions
 ConvexEmbeddedSchema
 ConvexEmbeddedUploadFetch
 ConvexEmbeddedUploadFetchOptions
+DocumentVersion
 EMBEDDED_ERROR_CODES
 EMBEDDED_SETTLEMENT_CODES
 EMBEDDED_UPLOAD_PATH

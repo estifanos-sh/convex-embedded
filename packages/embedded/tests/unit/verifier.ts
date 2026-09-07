@@ -1,4 +1,5 @@
 import { LoroDoc } from "loro-crdt";
+import type { CollaborativeDocument } from "../../src/crdt/doc";
 import { describe, expect, test } from "vitest";
 
 import { instantiateLoro } from "../../src/component/crdt/loro";
@@ -7,6 +8,10 @@ import { instantiateVerify } from "../../src/component/crdt/verify";
 import { emptyCrdtValue } from "../../src/crdt/intent";
 import type { EmbeddedCrdtKind } from "../../src/schema/meta";
 import { bytesHash } from "../../src/lib/hash";
+
+// Loro stands in as a sample document while convex-crdt's own document is built. Embedded's
+// runtime no longer names it: `CollaborativeDocument` is the whole contract src depends on.
+const sampleDoc = () => new LoroDoc() as unknown as CollaborativeDocument & LoroDoc;
 
 interface VerifyExports {
   memory: WebAssembly.Memory;
@@ -92,7 +97,7 @@ function authored(doc: LoroDoc, write: (doc: LoroDoc) => void): Uint8Array {
 describe("structural Loro effect verification against the real verifier artifact", () => {
   test("accepts an update authored on causal history the base already holds", async () => {
     const verify = verifier();
-    const doc = new LoroDoc();
+    const doc = sampleDoc();
     const peerId = doc.peerIdStr;
     const first = authored(doc, (target) => target.getText("body").insert(0, "hello"));
     const second = authored(doc, (target) => target.getText("body").insert(5, " world"));
@@ -108,9 +113,9 @@ describe("structural Loro effect verification against the real verifier artifact
 
   test("refuses an update the declaring peer did not author", async () => {
     const verify = verifier();
-    const doc = new LoroDoc();
+    const doc = sampleDoc();
     const update = authored(doc, (target) => target.getText("body").insert(0, "mine"));
-    const other = new LoroDoc();
+    const other = sampleDoc();
 
     verify.reset();
     expect(verify.verify(await loroIntent(other.peerIdStr, update), update)).toBe(0);
@@ -118,15 +123,15 @@ describe("structural Loro effect verification against the real verifier artifact
 
   test("admits a span's authors only from the client's registered peer set", async () => {
     const verify = verifier();
-    const mine = new LoroDoc();
-    const foreign = new LoroDoc();
+    const mine = sampleDoc();
+    const foreign = sampleDoc();
     const first = authored(mine, (target) => target.getText("body").insert(0, "mine"));
     foreign.import(first);
     authored(foreign, (target) => target.getText("body").insert(4, "theirs"));
     // One span carrying both authors. Admission must read the authors out of the bytes: the
     // declaring peer wrote part of it, so trusting the declaration alone would let this client
     // relay operations minted under a peer it does not own.
-    const both = foreign.export({ mode: "update", from: new LoroDoc().version() });
+    const both = foreign.export({ mode: "update", from: sampleDoc().version() });
 
     verify.reset();
     expect(verify.verify(await loroIntent(mine.peerIdStr, both), both)).toBe(0);
@@ -138,7 +143,7 @@ describe("structural Loro effect verification against the real verifier artifact
 
   test("refuses an update whose causal dependencies the field never received", async () => {
     const verify = verifier();
-    const doc = new LoroDoc();
+    const doc = sampleDoc();
     const stranded = authored(doc, (target) => target.getText("body").insert(0, "first"));
     const dependent = authored(doc, (target) => target.getText("body").insert(5, "second"));
 

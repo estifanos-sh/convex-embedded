@@ -8,7 +8,7 @@ import type {
   UserIdentity,
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher, type QueryJournal } from "convex/browser";
-import type { LoroDoc } from "loro-crdt";
+import type { CollaborativeDocument } from "../crdt/doc";
 import { freezeNormalizedTree, normalizeObject } from "./codec";
 import {
   createRunner,
@@ -415,7 +415,7 @@ export class EmbeddedClient {
     Args extends Record<string, Value>,
     Projection extends Value,
     MutationResult,
-    Doc extends LoroDoc = LoroDoc,
+    Doc extends CollaborativeDocument = CollaborativeDocument,
   >(
     options: DocOptions<Args, Projection, MutationResult, Doc>,
   ): Promise<DocHandle<Projection, Doc>> {

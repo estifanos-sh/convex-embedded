@@ -1,10 +1,15 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { LoroDoc } from "loro-crdt";
+import type { CollaborativeDocument } from "../../src/crdt/doc";
 import { describe, expect, test } from "vitest";
 
 import type { EmbeddedClient, EmbeddedMutationSettlement, Watch } from "../../src/runtime/client";
 import { docField, openDocument, type DocFieldCapability } from "../../src/crdt/doc";
+
+// Loro stands in as a sample document while convex-crdt's own document is built. Embedded's
+// runtime no longer names it: `CollaborativeDocument` is the whole contract src depends on.
+const sampleDoc = () => new LoroDoc() as unknown as CollaborativeDocument & LoroDoc;
 
 const capabilityRef = makeFunctionReference<
   "query",
@@ -17,7 +22,7 @@ const applyRef = makeFunctionReference<"mutation", { id: string; update: ArrayBu
 
 describe("Loro document handle", () => {
   test("persists local updates, imports watched snapshots, and replaces on rejection", async () => {
-    let durable = new LoroDoc();
+    let durable = sampleDoc();
     let persistNext = true;
     let watchListener: (() => void) | undefined;
     let settlementListener: ((settlement: EmbeddedMutationSettlement) => void) | undefined;
@@ -55,7 +60,7 @@ describe("Loro document handle", () => {
         apply: applyRef,
         args: { id: "documents:1" },
         capability: capabilityRef,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       },
       async () => {
         const bytes = durable.export({ mode: "snapshot" });
@@ -71,7 +76,7 @@ describe("Loro document handle", () => {
     await handle.flush();
     expect(durable.toJSON()).toEqual({ body: "local" });
 
-    const remote = new LoroDoc();
+    const remote = sampleDoc();
     remote.import(durable.export({ mode: "snapshot" }));
     remote.getText("body").insert(5, " remote");
     remote.commit();
@@ -102,7 +107,7 @@ describe("Loro document handle", () => {
   });
 
   test("settles a terminal status when no durable snapshot remains to rebind to", async () => {
-    const durable = new LoroDoc();
+    const durable = sampleDoc();
     let snapshotExists = true;
     let settlementListener: ((settlement: EmbeddedMutationSettlement) => void) | undefined;
     const capability = () => docField("documents", "documents:1", "body", durable.toJSON());
@@ -134,7 +139,7 @@ describe("Loro document handle", () => {
         apply: applyRef,
         args: { id: "documents:1" },
         capability: capabilityRef,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       },
       async () => {
         if (!snapshotExists) return undefined;
@@ -168,7 +173,7 @@ describe("Loro document handle", () => {
   });
 
   test("re-offers text typed while the runtime was unreachable once it is readable again", async () => {
-    const durable = new LoroDoc();
+    const durable = sampleDoc();
     let reachable = true;
     let watchListener: (() => void) | undefined;
     const capability = () => docField("documents", "documents:1", "body", durable.toJSON());
@@ -200,7 +205,7 @@ describe("Loro document handle", () => {
         apply: applyRef,
         args: { id: "documents:1" },
         capability: capabilityRef,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       },
       async () => {
         if (!reachable) throw suspended();
@@ -236,7 +241,7 @@ describe("Loro document handle", () => {
   });
 
   test("rewinds only for a re-offer the store answered, never for one it failed to deliver", async () => {
-    const durable = new LoroDoc();
+    const durable = sampleDoc();
     let refuse: Error | undefined;
     const capability = () => docField("documents", "documents:1", "body", durable.toJSON());
     const client = {
@@ -261,7 +266,7 @@ describe("Loro document handle", () => {
         apply: applyRef,
         args: { id: "documents:1" },
         capability: capabilityRef,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       },
       async () => {
         const bytes = durable.export({ mode: "snapshot" });
@@ -314,7 +319,7 @@ describe("Loro document handle", () => {
           apply: applyRef,
           args: { id: "documents:1" },
           capability: capabilityRef,
-          create: () => new LoroDoc(),
+          create: () => sampleDoc(),
         },
         async () => undefined,
       ),

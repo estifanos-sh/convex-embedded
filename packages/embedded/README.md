@@ -902,7 +902,7 @@ export const insertText = replicated.mutation({
 });
 ```
 
-Use `e.doc(...)` when a binding needs a real structural `LoroDoc` rather than scalar text
+Use `e.doc(...)` when a binding needs a structural document rather than scalar text
 semantics. Keep `e.text()` and `ctx.db.text.splice()` for simple collaborative strings. `e.doc`'s
 validator describes the logical value returned to application code; it is never a durable CRDT
 projection.
@@ -929,17 +929,18 @@ Provide `client.loro` an app-authored apply mutation that authorizes the same fi
 opaque update to the CRDT writer.
 
 ```ts
-import { LoroDoc } from "loro-crdt";
+import type { CollaborativeDocument } from "@estifanos-sh/convex-embedded";
 
 const body = await client.doc({
   capability: api.documents.body,
   apply: api.documents.bodyApply,
   args: { id },
-  // Use the same Loro runtime as loro-prosemirror; the embedded worker never bundles it.
-  create: () => new LoroDoc(),
+  // You supply the document; Embedded never constructs one. It must satisfy
+  // `CollaborativeDocument` — import/export/commit/subscribeLocalUpdates/toJSON/oplogVersion.
+  create: () => myDocument(),
 });
 
-// A real loro-crdt LoroDoc, suitable for official bindings such as loro-prosemirror.
+// The document you created, typed as you created it.
 const doc = body.doc;
 await body.flush(); // every earlier local update is durable in the embedded store
 ```

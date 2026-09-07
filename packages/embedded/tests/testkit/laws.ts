@@ -203,7 +203,7 @@ export const laws: readonly Law[] = [
     class: "unchecked",
     checks: [],
     reason:
-      "Nothing reads the published surface for `loro-crdt` at all, so a second public type naming the implementation would be caught by review alone. The forcing clause is behavioural — that Embedded never constructs the document, and that the handle and an editor binding are one runtime instance — and no lane observes either.",
+      "The published surface no longer names `loro-crdt`: `src` depends only on `CollaborativeDocument`, the six members the runtime actually calls. What stays unread is the behavioural forcing clause — that Embedded never constructs the document, and that the handle and an editor binding are one runtime instance — which no lane observes.",
   },
   {
     id: "doc-loro-token",

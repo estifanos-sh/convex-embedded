@@ -13,10 +13,15 @@
  */
 import { makeFunctionReference } from "convex/server";
 import { LoroDoc } from "loro-crdt";
+import type { CollaborativeDocument } from "../../src/crdt/doc";
 import { describe, expect, test } from "vitest";
 
 import type { EmbeddedClient, EmbeddedMutationSettlement, Watch } from "../../src/runtime/client";
 import { docField, openDocument, type DocFieldCapability } from "../../src/crdt/doc";
+
+// Loro stands in as a sample document while convex-crdt's own document is built. Embedded's
+// runtime no longer names it: `CollaborativeDocument` is the whole contract src depends on.
+const sampleDoc = () => new LoroDoc() as unknown as CollaborativeDocument & LoroDoc;
 
 type Projection = { body?: string };
 
@@ -31,7 +36,7 @@ const applyRef = makeFunctionReference<"mutation", { id: string; update: ArrayBu
 
 describe("Loro repair", () => {
   test("close runs the repair a failed write enqueued instead of abandoning it", async () => {
-    const durable = new LoroDoc();
+    const durable = sampleDoc();
     let blocked = false;
     let reads = 0;
     let openGate: (() => void) | undefined;
@@ -78,7 +83,7 @@ describe("Loro repair", () => {
   });
 
   test("keeps the retry token when the re-offer it triggered never reached the store", async () => {
-    const durable = new LoroDoc();
+    const durable = sampleDoc();
     let mode: "unreachable" | "missing" | "ready" = "ready";
     const unreachable = (): Error =>
       new Error("ConvexEmbeddedClient browser runtime is suspended.");
@@ -122,8 +127,8 @@ describe("Loro repair", () => {
 
   test("rewinds only the handle whose own write a settlement refused", async () => {
     const rows = new Map([
-      ["documents:1", new LoroDoc()],
-      ["documents:2", new LoroDoc()],
+      ["documents:1", sampleDoc()],
+      ["documents:2", sampleDoc()],
     ]);
     const authoredFor = new Map<string, string>();
     const client = stubClient({
@@ -176,7 +181,7 @@ function options(id = "documents:1") {
     apply: applyRef,
     args: { id },
     capability: capabilityRef,
-    create: () => new LoroDoc(),
+    create: () => sampleDoc(),
   };
 }
 

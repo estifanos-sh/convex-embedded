@@ -352,9 +352,6 @@ importers:
       convex-helpers:
         specifier: 'catalog:'
         version: 0.1.123(@standard-schema/spec@1.1.0)(convex@1.45.0(react@19.2.8))(react@19.2.8)(typescript@6.0.3)
-      loro-crdt:
-        specifier: 'catalog:'
-        version: 1.13.1
       unplugin:
         specifier: 'catalog:'
         version: 2.3.11
@@ -401,21 +398,15 @@ importers:
       fast-check:
         specifier: 'catalog:'
         version: 4.9.0
-      loro-prosemirror:
+      loro-crdt:
         specifier: 'catalog:'
-        version: 0.4.4(loro-crdt@1.13.1)
+        version: 1.13.1
       oxc-resolver:
         specifier: 'catalog:'
         version: 11.24.2
       playwright:
         specifier: 'catalog:'
         version: 1.62.1
-      prosemirror-model:
-        specifier: 1.25.9
-        version: 1.25.9
-      prosemirror-state:
-        specifier: 'catalog:'
-        version: 1.4.4
       react-native:
         specifier: 'catalog:'
         version: 0.81.5(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.8)

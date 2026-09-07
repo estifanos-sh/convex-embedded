@@ -1,19 +1,32 @@
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
-import type { LoroDoc } from "loro-crdt";
-
 import type { EmbeddedClient, Watch } from "../runtime/client";
 import { EmbeddedError } from "../lib/error";
 import { isDocFieldCapability, type DocFieldCapability } from "./capability";
 
 export { docField, type DocFieldCapability } from "./capability";
 
+/// The document contract Embedded requires. Embedded never constructs one — a caller supplies
+/// it through `create` — so this names only what the runtime itself calls.
+export interface DocumentVersion {
+  toJSON(): ReadonlyMap<string, number>;
+}
+
+export interface CollaborativeDocument {
+  import(bytes: Uint8Array): unknown;
+  export(options: { readonly from: DocumentVersion; readonly mode: "update" }): Uint8Array;
+  commit(): unknown;
+  subscribeLocalUpdates(listener: (update: Uint8Array) => void): () => void;
+  toJSON(): Record<string, unknown>;
+  oplogVersion(): DocumentVersion;
+}
+
 export interface DocRewindCause {
   readonly code?: string;
   readonly message: string;
 }
 
-export type DocStatus<Doc extends LoroDoc = LoroDoc> =
+export type DocStatus<Doc extends CollaborativeDocument = CollaborativeDocument> =
   | { readonly state: "ready" }
   | { readonly state: "dirty" }
   | {
@@ -28,7 +41,7 @@ export interface DocOptions<
   Args extends Record<string, Value>,
   Projection extends Value,
   MutationResult,
-  Doc extends LoroDoc = LoroDoc,
+  Doc extends CollaborativeDocument = CollaborativeDocument,
 > {
   capability: FunctionReference<"query", "public", Args, DocFieldCapability<Projection>>;
   apply: FunctionReference<"mutation", "public", Args & { update: ArrayBuffer }, MutationResult>;
@@ -36,7 +49,7 @@ export interface DocOptions<
   create: () => Doc;
 }
 
-export interface DocHandle<Projection, Doc extends LoroDoc = LoroDoc> {
+export interface DocHandle<Projection, Doc extends CollaborativeDocument = CollaborativeDocument> {
   readonly doc: Doc;
   value(): Projection;
   flush(): Promise<void>;
@@ -49,7 +62,7 @@ export async function openDocument<
   Args extends Record<string, Value>,
   Projection extends Value,
   MutationResult,
-  Doc extends LoroDoc = LoroDoc,
+  Doc extends CollaborativeDocument = CollaborativeDocument,
 >(
   client: EmbeddedClient,
   options: DocOptions<Args, Projection, MutationResult, Doc>,
@@ -284,7 +297,7 @@ export async function openDocument<
 }
 
 function subscribeDocumentUpdates(
-  doc: LoroDoc,
+  doc: CollaborativeDocument,
   write: (update: Uint8Array) => Promise<void>,
 ): () => void {
   return doc.subscribeLocalUpdates((update) => {
@@ -309,7 +322,10 @@ function rewindCause(error: Error): DocRewindCause {
   return { code, message: truncateCause(error.message) };
 }
 
-function missingOperations(session: LoroDoc, durable: LoroDoc): Uint8Array | undefined {
+function missingOperations(
+  session: CollaborativeDocument,
+  durable: CollaborativeDocument,
+): Uint8Array | undefined {
   const durableVersion = durable.oplogVersion();
   const covered = durableVersion.toJSON();
   let ahead = false;
@@ -357,7 +373,7 @@ function assertSameCapability(
 function assertEmptyCapability(capability: DocFieldCapability<unknown>): void {
   if (!capability.empty) {
     throw new Error(
-      "A first-touch e.loro field must have an empty-object projection; initialize structure through the LoroDoc so its causal history is durable.",
+      "A first-touch e.loro field must have an empty-object projection; initialize structure through the CollaborativeDocument so its causal history is durable.",
     );
   }
 }

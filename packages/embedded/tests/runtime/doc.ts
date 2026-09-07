@@ -5,14 +5,7 @@ import { join } from "node:path";
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, v, type Infer } from "convex/values";
 import { LoroDoc } from "loro-crdt";
-import {
-  createNodeFromLoroObj,
-  updateLoroToPmState,
-  type LoroDocType,
-  type LoroNodeMapping,
-} from "loro-prosemirror";
-import { Schema } from "prosemirror-model";
-import { EditorState } from "prosemirror-state";
+import type { CollaborativeDocument } from "../../src/crdt/doc";
 import { describe, expect, test, vi } from "vitest";
 
 import type { EmbeddedClient } from "../../src/runtime/client";
@@ -26,6 +19,10 @@ import {
 } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { nativeModule } from "../testkit/native";
+
+// Loro stands in as a sample document while convex-crdt's own document is built. Embedded's
+// runtime no longer names it: `CollaborativeDocument` is the whole contract src depends on.
+const sampleDoc = () => new LoroDoc() as unknown as CollaborativeDocument & LoroDoc;
 
 const bodyProjection = v.record(v.string(), v.any());
 const narrowProjection = v.object({ pm: v.optional(v.any()) });
@@ -156,14 +153,6 @@ const get = makeFunctionReference<
   { body: Projection; title: string } | null
 >("documents:get");
 
-const editorSchema = new Schema({
-  nodes: {
-    doc: { content: "block+" },
-    paragraph: { content: "inline*", group: "block" },
-    text: { group: "inline" },
-  },
-});
-
 interface Device {
   client: EmbeddedClient;
   close(): Promise<void>;
@@ -201,7 +190,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       expect(handle.value()).toEqual({});
 
@@ -225,7 +214,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       expect(second.value()).toEqual({ body: "hello", meta: { kind: "note" } });
       second.doc.getText("body").insert(5, " world");
@@ -248,7 +237,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       handle.doc.getText("body").insert(0, "uncommitted");
       await handle.flush();
@@ -270,7 +259,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       const seen: string[] = [];
       const stop = handle.onStatus((status) => seen.push(status.state));
@@ -294,13 +283,13 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       const writer = await device.client.doc({
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       writer.doc.getText("body").insert(0, "from the writer");
       writer.doc.commit();
@@ -322,7 +311,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       handle.doc.getText("body").insert(0, "kept");
       handle.doc.commit();
@@ -367,7 +356,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       const documents: LoroDoc[] = [];
       const stopDocuments = handle.onDocument((next) => documents.push(next));
@@ -403,7 +392,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       handle.doc.getText("body").insert(0, "kept");
       handle.doc.commit();
@@ -438,43 +427,6 @@ describe("structural Loro documents against the local runtime", () => {
     }
   });
 
-  test("round-trips a ProseMirror document through the official Loro binding", async () => {
-    const device = await openDevice("prosemirror");
-    try {
-      const id = await device.client.mutation(create, { title: "prosemirror" });
-      const handle = await device.client.doc({
-        apply,
-        args: { id },
-        capability,
-        create: (): LoroDocType => new LoroDoc() as LoroDocType,
-      });
-      const editorState = EditorState.create({
-        doc: editorSchema.node("doc", null, [
-          editorSchema.node("paragraph", null, [editorSchema.text("Hello, editor.")]),
-        ]),
-        schema: editorSchema,
-      });
-      const mapping: LoroNodeMapping = new Map();
-      updateLoroToPmState(handle.doc, mapping, editorState);
-      await handle.flush();
-      await handle.close();
-
-      const reopened = await device.reopen();
-      const rebound = await reopened.doc({
-        apply,
-        args: { id },
-        capability,
-        create: (): LoroDocType => new LoroDoc() as LoroDocType,
-      });
-      const node = createNodeFromLoroObj(editorSchema, rebound.doc.getMap("doc"), new Map());
-      expect(node.toJSON()).toEqual(editorState.doc.toJSON());
-      expect(Object.keys(rebound.value())).toContain("doc");
-      await rebound.close();
-    } finally {
-      await device.close();
-    }
-  });
-
   test("refuses a root container the field's projection validator does not admit", async () => {
     const device = await openDevice("narrow-projection");
     try {
@@ -483,7 +435,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply: noteApply,
         args: { id },
         capability: noteCapability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       handle.doc.getText("prosemirrorWouldUseDoc").insert(0, "text");
       handle.doc.commit();
@@ -502,13 +454,13 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       const b = await device.client.doc({
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       // Two live documents on one device are two independent Loro sessions. Sharing a peer would
       // mint both edits under the same `(peer, counter)` and silently drop one of them.
@@ -568,7 +520,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       handle.doc.getText("body").insert(0, "x");
       handle.doc.commit();
@@ -591,7 +543,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply: flakyApply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       handle.doc.getText("body").insert(0, "durable");
       handle.doc.commit();
@@ -642,7 +594,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply: flakyApply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       handle.doc.getText("body").insert(0, "durable");
       handle.doc.commit();
@@ -699,7 +651,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       handle.doc.getText("body").insert(0, "kept");
       handle.doc.commit();
@@ -741,7 +693,7 @@ describe("structural Loro documents against the local runtime", () => {
         apply,
         args: { id },
         capability,
-        create: () => new LoroDoc(),
+        create: () => sampleDoc(),
       });
       handle.doc.getText("body").insert(0, "authored");
       handle.doc.commit();

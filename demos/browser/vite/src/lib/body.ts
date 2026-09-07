@@ -10,6 +10,7 @@
  * @packageDocumentation
  */
 import { createExtension } from "@blocknote/core";
+import type { CollaborativeDocument } from "@estifanos-sh/convex-embedded/browser";
 import { LoroDoc } from "loro-crdt";
 import { LoroSyncPlugin, LoroUndoPlugin, redo, undo, type LoroDocType } from "loro-prosemirror";
 import type { Node as ProsemirrorNode } from "prosemirror-model";
@@ -42,11 +43,13 @@ export function openBodyDocument(id: Id<"documents">) {
     apply: api.documents.bodyApply,
     args: { id },
     capability: api.documents.body,
-    create: (): LoroDocType => {
+    // The app supplies its own document. Embedded requires only `CollaborativeDocument`; Loro is
+    // this demo's choice of implementation and is not structurally assignable, so it is named here.
+    create: (): LoroDocType & CollaborativeDocument => {
       // Tag every session — the first and each rewind's replacement — with the row it was opened
       // against, so a retiring one can still be matched to the field it belongs to after the row
       // has traded its provisional id for a durable one.
-      const doc = new LoroDoc() as LoroDocType;
+      const doc = new LoroDoc() as LoroDocType & CollaborativeDocument;
       rememberSessionRow(doc, id);
       return doc;
     },

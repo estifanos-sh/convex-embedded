@@ -12,6 +12,7 @@
  * was discarded, with no throw, no status, and no `discarded` handover.
  */
 import { LoroDoc } from "loro-crdt";
+import type { CollaborativeDocument } from "../../src/crdt/doc";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -19,6 +20,10 @@ import {
   rememberSessionRow,
   type CarrySessionDeps,
 } from "../../../../demos/browser/vite/src/lib/session";
+
+// Loro stands in as a sample document while convex-crdt's own document is built. Embedded's
+// runtime no longer names it: `CollaborativeDocument` is the whole contract src depends on.
+const sampleDoc = () => new LoroDoc() as unknown as CollaborativeDocument & LoroDoc;
 
 const provisional = "documents|0000000000000000000000000000000a";
 const durableRow = "documents|0000000000000000000000000000000b";
@@ -122,7 +127,7 @@ describe("carrying a retiring Loro session", () => {
 });
 
 function session(rowId: string, text?: string): LoroDoc {
-  const doc = new LoroDoc();
+  const doc = sampleDoc();
   rememberSessionRow(doc, rowId);
   if (text !== undefined) {
     doc.getText("body").insert(0, text);

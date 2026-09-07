@@ -241,7 +241,6 @@
   "dependencies": {
     "@napi-rs/wasm-runtime": "catalog:",
     "convex-helpers": "catalog:",
-    "loro-crdt": "catalog:",
     "unplugin": "catalog:"
   },
   "devDependencies": {
@@ -259,11 +258,9 @@
     "expo": "catalog:",
     "expo-crypto": "catalog:",
     "fast-check": "catalog:",
-    "loro-prosemirror": "catalog:",
+    "loro-crdt": "catalog:",
     "oxc-resolver": "catalog:",
     "playwright": "catalog:",
-    "prosemirror-model": "catalog:",
-    "prosemirror-state": "catalog:",
     "react-native": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

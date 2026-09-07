@@ -14,6 +14,7 @@ export {
   isEmbeddedError,
 } from "./lib/error";
 export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
+export type { CollaborativeDocument, DocumentVersion } from "./crdt/doc";
 export {
   EMBEDDED_UPLOAD_PATH,
   createConvexEmbeddedUploadFetch,
