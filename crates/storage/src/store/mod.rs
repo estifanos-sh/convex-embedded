@@ -14523,9 +14523,11 @@ fn validate_crdt_repository_intent(
 
 fn validate_crdt_checkpoint(checkpoint: &crate::types::CrdtCheckpoint) -> Result<(), StorageError> {
     validate_crdt_repository_key(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?;
+    // Empty bytes are a checkpoint of a field that held nothing, which a revision taken right
+    // after an empty seed legitimately is. The hash below is what checks integrity; emptiness on
+    // its own says only that there were no groups to fold.
     if checkpoint.epoch < 0
         || checkpoint.created_time < 0
-        || checkpoint.bytes.is_empty()
         || !is_sha256_hex(&checkpoint.hash)
         || checkpoint
             .through_cursor

@@ -745,6 +745,29 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
 }
 
 #[test]
+fn a_checkpoint_of_a_field_that_held_nothing_installs_and_a_wrong_hash_does_not() {
+    let store = store();
+    let empty = CrdtField::default();
+    assert!(empty.checkpoint_bytes().is_empty());
+    // A revision taken straight after an empty seed folds no groups, so its bytes are empty. That
+    // is a checkpoint of a field that held nothing, not a malformed one — the hash is what decides.
+    let installable = checkpoint(CrdtFieldKind::Text, empty.checkpoint_bytes(), "applied:1");
+    store
+        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .expect("install empty manifest");
+    store
+        .crdt_checkpoint_write(&installable)
+        .expect("install the checkpoint of an empty field");
+
+    let mut corrupt = installable;
+    corrupt.hash = hash(b"not the bytes this checkpoint carries");
+    assert!(
+        store.crdt_checkpoint_write(&corrupt).is_err(),
+        "an empty checkpoint whose hash does not match its bytes must still be refused"
+    );
+}
+
+#[test]
 fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
     let store = store();
     let mut doc = CrdtField::default();

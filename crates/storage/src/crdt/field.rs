@@ -473,6 +473,40 @@ mod field_tests {
     }
 
     #[test]
+    fn a_splice_at_index_zero_lands_before_the_text_already_there() {
+        let mut field = CrdtField::default();
+        apply_repository_intent(
+            &mut field,
+            CrdtFieldKind::Text,
+            crate::crdt::SEED_PEER_TEXT,
+            &CrdtRepositoryIntentKind::Initializer {
+                value: JsonValue::from("history"),
+            },
+        )
+        .expect("seed the field");
+        apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "abc"))
+            .expect("splice at the front");
+        assert_eq!(
+            value(&field, CrdtFieldKind::Text),
+            JsonValue::from("abchistory"),
+            "an index-addressed splice must land where the index says"
+        );
+        apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "de"))
+            .expect("splice at the front again");
+        assert_eq!(
+            value(&field, CrdtFieldKind::Text),
+            JsonValue::from("deabchistory"),
+            "a second front splice must land ahead of the first"
+        );
+        apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "f"))
+            .expect("splice at the front a third time");
+        assert_eq!(
+            value(&field, CrdtFieldKind::Text),
+            JsonValue::from("fdeabchistory")
+        );
+    }
+
+    #[test]
     fn counter_and_set_materialize() {
         let mut counter = CrdtField::default();
         apply(
