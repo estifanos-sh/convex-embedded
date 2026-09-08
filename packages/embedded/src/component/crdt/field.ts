@@ -11,8 +11,8 @@ import schema from "../schema";
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type QueryCtx = GenericQueryCtx<DataModel>;
 type MutationCtx = GenericMutationCtx<DataModel>;
-type Field = DataModel["crdtFields"]["document"];
-type Checkpoint = DataModel["crdtCheckpoints"]["document"];
+type Field = DataModel["fields"]["document"];
+type Checkpoint = DataModel["checkpoints"]["document"];
 
 const compactionValidator = v.union(
   v.object({ state: v.literal("pending") }),
@@ -32,7 +32,7 @@ export const crdtValueValidator = v.object({
 
 export async function crdtValue(ctx: QueryCtx, field: Field) {
   const [checkpoint] = await ctx.db
-    .query("crdtCheckpoints")
+    .query("checkpoints")
     .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
       q.eq("fieldId", field._id).eq("epoch", field.epoch),
     )
@@ -65,7 +65,7 @@ export async function readyCheckpointRead(
   field: Field,
 ): Promise<Checkpoint | undefined> {
   const [checkpoint] = await ctx.db
-    .query("crdtCheckpoints")
+    .query("checkpoints")
     .withIndex("by_field_epoch_state_cursor", (q) =>
       q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("state", "ready"),
     )
@@ -80,32 +80,32 @@ export async function checkpointRemove(
   limit: number,
 ): Promise<{ deleted: number; isDone: boolean } | null> {
   const [reference] = await ctx.db
-    .query("revisionCrdt")
+    .query("pins")
     .withIndex("by_checkpointid", (q) => q.eq("checkpointId", checkpoint._id))
     .take(1);
   if (reference) return null;
   const blobId = checkpoint.blobId;
   if (!blobId) {
-    await ctx.db.delete("crdtCheckpoints", checkpoint._id);
+    await ctx.db.delete("checkpoints", checkpoint._id);
     return deleteResult(1, true);
   }
 
   const [checkpoints, staged, revisions] = await Promise.all([
     ctx.db
-      .query("crdtCheckpoints")
+      .query("checkpoints")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(2),
     ctx.db
-      .query("revisionStaging")
+      .query("staging")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(1),
     ctx.db
-      .query("revisionCrdt")
+      .query("pins")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(1),
   ]);
   if (checkpoints.length > 1 || staged.length > 0 || revisions.length > 0) {
-    await ctx.db.delete("crdtCheckpoints", checkpoint._id);
+    await ctx.db.delete("checkpoints", checkpoint._id);
     return deleteResult(1, true);
   }
 
@@ -116,14 +116,14 @@ export async function checkpointRemove(
     deleted = 1;
   }
   const chunks = await ctx.db
-    .query("blobChunks")
+    .query("chunks")
     .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
     .take(limit - deleted + 1);
   const chunkPage = chunks.slice(0, limit - deleted);
-  for (const chunk of chunkPage) await ctx.db.delete("blobChunks", chunk._id);
+  for (const chunk of chunkPage) await ctx.db.delete("chunks", chunk._id);
   deleted += chunkPage.length;
   if (chunks.length > chunkPage.length) return deleteResult(deleted, false);
   if (deleted >= limit) return deleteResult(deleted, false);
-  await ctx.db.delete("crdtCheckpoints", checkpoint._id);
+  await ctx.db.delete("checkpoints", checkpoint._id);
   return deleteResult(deleted + 1, true);
 }

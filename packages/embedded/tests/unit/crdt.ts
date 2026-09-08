@@ -239,17 +239,17 @@ function context(input: {
   links?: Link[];
 }) {
   const store = database({
-    crdtFields: input.field
+    fields: input.field
       ? [{ table: "documents", rowId: "documents:1", field: "body", kind: "doc", ...input.field }]
       : [],
-    crdtCheckpoints: (input.checkpoints ?? []) as Row[],
-    crdtPayloads: (input.payloads ?? []) as Row[],
+    checkpoints: (input.checkpoints ?? []) as Row[],
+    effects: (input.payloads ?? []) as Row[],
     blobs: (input.blobs ?? []).map(blobRow),
-    blobChunks: Object.entries(input.chunks ?? {}).flatMap(([blobId, ids]) =>
+    chunks: Object.entries(input.chunks ?? {}).flatMap(([blobId, ids]) =>
       ids.map((_id, ordinal) => ({ _id, blobId, ordinal })),
     ),
-    revisionStaging: (input.staging ?? []) as Row[],
-    revisionCrdt: (input.links ?? []) as Row[],
+    staging: (input.staging ?? []) as Row[],
+    pins: (input.links ?? []) as Row[],
   });
   return {
     ctx: { db: store.db },
@@ -262,15 +262,15 @@ function context(input: {
     get chunks() {
       const remaining = new Map<string, string[]>();
       for (const blobId of Object.keys(input.chunks ?? {})) remaining.set(blobId, []);
-      for (const row of store.table("blobChunks"))
+      for (const row of store.table("chunks"))
         remaining.set(String(row.blobId), [...(remaining.get(String(row.blobId)) ?? []), row._id]);
       return remaining;
     },
     get checkpoints() {
-      return store.table("crdtCheckpoints");
+      return store.table("checkpoints");
     },
     get payloads() {
-      return store.table("crdtPayloads");
+      return store.table("effects");
     },
   };
 }
@@ -343,8 +343,8 @@ describe("CRDT maintenance", () => {
     expect(store.inserted.map(({ table }) => table)).toEqual([
       "revisions",
       "blobs",
-      "blobChunks",
-      "revisionCrdt",
+      "chunks",
+      "pins",
     ]);
   });
 
@@ -366,7 +366,7 @@ describe("CRDT maintenance", () => {
       query: (table: string) => ({
         withIndex: () => ({
           unique: async () => (table === "revisions" ? existing : null),
-          take: async () => (table === "crdtFields" || table === "revisionCrdt" ? [] : []),
+          take: async () => (table === "fields" || table === "pins" ? [] : []),
         }),
       }),
       insert: async () => {
@@ -436,9 +436,9 @@ describe("CRDT maintenance", () => {
           status: "retained",
         },
       ],
-      revisionCrdt: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
+      pins: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
       blobs: [blobRow("blob:1")],
-      blobChunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0 }],
+      chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0 }],
     });
     await expect(
       handler(revisionRemove)(
@@ -454,8 +454,8 @@ describe("CRDT maintenance", () => {
     expect(store.deleted).toEqual([
       { table: "revisions", id: "revisions:1" },
       { table: "blobs", id: "blob:1" },
-      { table: "blobChunks", id: "blobChunks:1" },
-      { table: "revisionCrdt", id: "revisionCrdt:1" },
+      { table: "chunks", id: "blobChunks:1" },
+      { table: "pins", id: "revisionCrdt:1" },
     ]);
   });
 
@@ -475,7 +475,7 @@ describe("CRDT maintenance", () => {
           createdAt: 1,
         },
       ],
-      revisionCrdt: [
+      pins: [
         {
           _id: "revisionCrdt:1",
           revId: "revision:1",
@@ -485,7 +485,7 @@ describe("CRDT maintenance", () => {
         },
       ],
       blobs: [blobRow({ _id: "blob:1", bytes: 6, chunks: 2 })],
-      blobChunks: [
+      chunks: [
         { _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash: "hash:blob:1" },
         { _id: "blobChunks:2", blobId: "blob:1", ordinal: 1, bytes, hash: "hash:blob:1" },
       ],
@@ -496,7 +496,7 @@ describe("CRDT maintenance", () => {
       handler(revisionRemove)({ db: store.db }, { ...target, numItems: 1 }),
     ).resolves.toMatchObject({ isDone: false });
     expect(store.table("blobs")).toEqual([]);
-    expect(store.table("blobChunks")).toHaveLength(1);
+    expect(store.table("chunks")).toHaveLength(1);
 
     await expect(handler(revisionGet)({ db: store.db }, target)).resolves.toBeNull();
     await expect(handler(revisionRestore)({ db: store.db }, target)).rejects.toThrow(
@@ -506,8 +506,8 @@ describe("CRDT maintenance", () => {
     await expect(
       handler(revisionRemove)({ db: store.db }, { ...target, numItems: 10 }),
     ).resolves.toEqual({ deleted: 2, isDone: true });
-    expect(store.table("blobChunks")).toEqual([]);
-    expect(store.table("revisionCrdt")).toEqual([]);
+    expect(store.table("chunks")).toEqual([]);
+    expect(store.table("pins")).toEqual([]);
     expect(store.table("revisions")).toEqual([]);
 
     await expect(
@@ -526,7 +526,7 @@ describe("CRDT maintenance", () => {
           status: "retained",
         },
       ],
-      revisionCrdt: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
+      pins: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
     });
     await expect(
       handler(revisionRemove)(
@@ -625,7 +625,7 @@ describe("CRDT maintenance", () => {
             order: (_order: string) => page,
             unique: async () => null,
             first: async () => null,
-            take: async () => (table === "crdtFields" ? [field] : []),
+            take: async () => (table === "fields" ? [field] : []),
           };
           return page;
         },
@@ -687,7 +687,7 @@ describe("CRDT maintenance", () => {
       deleted: [],
       patches: [
         {
-          table: "crdtFields",
+          table: "fields",
           id: "field:1",
           value: { detached: true, updatedAt: expect.any(Number) },
         },
@@ -712,7 +712,7 @@ describe("CRDT maintenance", () => {
       deleted: 1,
       isDone: true,
     });
-    expect(detached.deleted).toEqual([{ table: "crdtFields", id: "field:1" }]);
+    expect(detached.deleted).toEqual([{ table: "fields", id: "field:1" }]);
   });
 
   test("preserves a blob while another checkpoint still references it", async () => {
@@ -728,8 +728,8 @@ describe("CRDT maintenance", () => {
 
     await expect(handler(remove)(state.ctx, args)).resolves.toEqual({ deleted: 2, isDone: true });
     expect(state.deleted).toEqual([
-      { table: "crdtCheckpoints", id: "checkpoint:1" },
-      { table: "crdtFields", id: "field:1" },
+      { table: "checkpoints", id: "checkpoint:1" },
+      { table: "fields", id: "field:1" },
     ]);
     expect(state.blobs).toEqual(new Set(["blob:1"]));
     expect(state.chunks.get("blob:1")).toEqual(["chunk:1"]);
@@ -753,11 +753,11 @@ describe("CRDT maintenance", () => {
     });
     expect(state.deleted).toEqual([
       { table: "blobs", id: "blob:1" },
-      { table: "blobChunks", id: "chunk:1" },
-      { table: "blobChunks", id: "chunk:2" },
-      { table: "blobChunks", id: "chunk:3" },
-      { table: "crdtCheckpoints", id: "checkpoint:1" },
-      { table: "crdtFields", id: "field:1" },
+      { table: "chunks", id: "chunk:1" },
+      { table: "chunks", id: "chunk:2" },
+      { table: "chunks", id: "chunk:3" },
+      { table: "checkpoints", id: "checkpoint:1" },
+      { table: "fields", id: "field:1" },
     ]);
   });
 
@@ -787,10 +787,10 @@ describe("CRDT maintenance", () => {
     });
     expect(state.deleted).toEqual([
       { table: "blobs", id: "blob:1" },
-      { table: "blobChunks", id: "chunk:1" },
-      { table: "blobChunks", id: "chunk:2" },
-      { table: "crdtCheckpoints", id: "checkpoint:1" },
-      { table: "crdtFields", id: "field:1" },
+      { table: "chunks", id: "chunk:1" },
+      { table: "chunks", id: "chunk:2" },
+      { table: "checkpoints", id: "checkpoint:1" },
+      { table: "fields", id: "field:1" },
     ]);
     expect(state.blobs).toEqual(new Set());
     expect(state.chunks.get("blob:1")).toEqual([]);
@@ -817,8 +817,8 @@ describe("CRDT maintenance", () => {
     });
     expect(state.deleted).toEqual([
       { table: "blobs", id: "blob:1" },
-      { table: "crdtCheckpoints", id: "checkpoint:1" },
-      { table: "crdtFields", id: "field:1" },
+      { table: "checkpoints", id: "checkpoint:1" },
+      { table: "fields", id: "field:1" },
     ]);
   });
 
@@ -848,8 +848,8 @@ describe("CRDT maintenance", () => {
     };
     const store = database({
       revisions: [revision],
-      crdtFields: [field],
-      revisionCrdt: [
+      fields: [field],
+      pins: [
         {
           _id: "revisionCrdt:1",
           revId: "revision:1",
@@ -859,7 +859,7 @@ describe("CRDT maintenance", () => {
         },
       ],
       blobs: [{ _id: "blob:1", hash, bytes: 3, chunks: 1, state: "ready" }],
-      blobChunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash }],
+      chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash }],
     });
 
     await expect(
@@ -871,7 +871,7 @@ describe("CRDT maintenance", () => {
 
     expect(store.patched).toEqual([
       {
-        table: "crdtFields",
+        table: "fields",
         id: "field:1",
         value: { epoch: 2, detached: false, updatedAt: expect.any(Number) },
       },
@@ -879,7 +879,7 @@ describe("CRDT maintenance", () => {
     ]);
     expect(store.inserted).toEqual([
       {
-        table: "crdtCheckpoints",
+        table: "checkpoints",
         value: {
           fieldId: "field:1",
           epoch: 2,
@@ -914,10 +914,10 @@ describe("CRDT maintenance", () => {
       isDone: true,
     });
     expect(state.deleted).toEqual([
-      { table: "crdtPayloads", id: "payload:1" },
+      { table: "effects", id: "payload:1" },
       { table: "blobs", id: "blob:1" },
-      { table: "blobChunks", id: "chunk:1" },
-      { table: "crdtCheckpoints", id: "checkpoint:1" },
+      { table: "chunks", id: "chunk:1" },
+      { table: "checkpoints", id: "checkpoint:1" },
     ]);
     expect(state.checkpoints).toEqual([
       { _id: "checkpoint:2", fieldId: "field:1", epoch: 2, state: "ready", blobId: "blob:2" },
@@ -991,8 +991,8 @@ describe("CRDT maintenance", () => {
       isDone: true,
     });
     expect(state.deleted).toEqual([
-      { table: "crdtPayloads", id: "payload:1" },
-      { table: "crdtCheckpoints", id: "checkpoint:1" },
+      { table: "effects", id: "payload:1" },
+      { table: "checkpoints", id: "checkpoint:1" },
     ]);
   });
 
@@ -1037,7 +1037,7 @@ describe("CRDT maintenance", () => {
       deleted: 1,
       isDone: true,
     });
-    expect(state.deleted).toEqual([{ table: "crdtCheckpoints", id: "checkpoint:1" }]);
+    expect(state.deleted).toEqual([{ table: "checkpoints", id: "checkpoint:1" }]);
     expect(state.blobs).toEqual(new Set(["blob:1", "blob:2"]));
     expect(state.chunks.get("blob:1")).toEqual(["chunk:1"]);
   });
@@ -1077,7 +1077,7 @@ describe("CRDT maintenance", () => {
       revId: created.revId,
     });
     expect(new Uint8Array(snapshots[0].bytes)).toEqual(new Uint8Array(bytes));
-    expect(state.store.table("revisionCrdt")[0].blobId).not.toBe("blob:1");
+    expect(state.store.table("pins")[0].blobId).not.toBe("blob:1");
   });
 
   test("never adopts a blob whose bytes a removal already released", async () => {
@@ -1104,7 +1104,7 @@ describe("CRDT maintenance", () => {
       handler(remove)(state.ctx, { ...args, expectedEpoch: 1, numItems: 1 }),
     ).resolves.toEqual({ deleted: 1, isDone: false });
     await handler(revisionCreateReplay)(state.ctx, capture);
-    expect(state.store.table("revisionCrdt")[0].blobId).not.toBe("blob:1");
+    expect(state.store.table("pins")[0].blobId).not.toBe("blob:1");
 
     const staging = context({
       field: null,
@@ -1133,7 +1133,7 @@ describe("CRDT maintenance", () => {
       bytes: new Uint8Array([index % 251]).buffer,
     }));
     const store = database({
-      crdtFields: [
+      fields: [
         {
           _id: "field:1",
           table: "documents",
@@ -1144,7 +1144,7 @@ describe("CRDT maintenance", () => {
           detached: false,
         },
       ],
-      crdtCheckpoints: [
+      checkpoints: [
         {
           _id: "checkpoint:1",
           fieldId: "field:1",
@@ -1154,9 +1154,9 @@ describe("CRDT maintenance", () => {
           blobId: "blob:1",
         },
       ],
-      crdtPayloads: payloads,
+      effects: payloads,
       blobs: [blobRow("blob:1")],
-      blobChunks: [
+      chunks: [
         { _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7, 7]).buffer },
       ],
     });
@@ -1188,7 +1188,7 @@ describe("CRDT maintenance", () => {
       bytes: new Uint8Array([index]).buffer,
     }));
     const store = database({
-      crdtFields: [
+      fields: [
         {
           _id: "field:1",
           table: "documents",
@@ -1199,12 +1199,12 @@ describe("CRDT maintenance", () => {
           detached: false,
         },
       ],
-      crdtCheckpoints: [
+      checkpoints: [
         { _id: "checkpoint:1", fieldId: "field:1", epoch: 1, state: "ready", blobId: "blob:1" },
       ],
-      crdtPayloads: payloads,
+      effects: payloads,
       blobs: [blobRow("blob:1")],
-      blobChunks: [0, 1, 2].map((ordinal) => ({
+      chunks: [0, 1, 2].map((ordinal) => ({
         _id: `chunk:${ordinal}`,
         blobId: "blob:1",
         ordinal,
@@ -1583,7 +1583,7 @@ describe("CRDT push fold", () => {
     const tail = options.tail ?? 3;
     const checkpointBytes = options.checkpointBytes ?? 2;
     return {
-      crdtFields: [
+      fields: [
         {
           _id: "field:1",
           table: "documents",
@@ -1594,7 +1594,7 @@ describe("CRDT push fold", () => {
           detached: false,
         },
       ],
-      crdtCheckpoints: [
+      checkpoints: [
         {
           _id: "checkpoint:1",
           fieldId: "field:1",
@@ -1604,7 +1604,7 @@ describe("CRDT push fold", () => {
           blobId: "blob:1",
         },
       ],
-      crdtPayloads: Array.from({ length: tail }, (_, index) => ({
+      effects: Array.from({ length: tail }, (_, index) => ({
         _id: `payload:${index}`,
         state: "applied",
         fieldId: "field:1",
@@ -1617,7 +1617,7 @@ describe("CRDT push fold", () => {
         bytes: new Uint8Array([1, 2, 3, 4]).buffer,
       })),
       blobs: [blobRow({ _id: "blob:1", bytes: checkpointBytes, chunks: 1 })],
-      blobChunks: [
+      chunks: [
         {
           _id: "chunk:1",
           blobId: "blob:1",
@@ -1625,8 +1625,8 @@ describe("CRDT push fold", () => {
           bytes: new Uint8Array(checkpointBytes).fill(9).buffer,
         },
       ],
-      revisionCrdt: links,
-      revisionStaging: [],
+      pins: links,
+      staging: [],
     };
   }
 
@@ -1657,23 +1657,23 @@ describe("CRDT push fold", () => {
 
   test("replaces the checkpoint it folded from and removes the superseded one", async () => {
     const store = await fold();
-    const checkpoints = store.table("crdtCheckpoints");
+    const checkpoints = store.table("checkpoints");
 
     expect(checkpoints).toHaveLength(1);
     expect(checkpoints[0]?._id).not.toBe("checkpoint:1");
     expect(checkpoints[0]).toMatchObject({ epoch: 1, fieldId: "field:1", state: "ready" });
     expect(checkpoints[0]?.sourceCheckpointId).toBeUndefined();
     expect(store.table("blobs").map((row) => row._id)).not.toContain("blob:1");
-    expect(store.table("blobChunks").map((row) => row._id)).not.toContain("chunk:1");
+    expect(store.table("chunks").map((row) => row._id)).not.toContain("chunk:1");
   });
 
   test("folds the checkpoint, its tail, and the effect into one causal base", async () => {
     const store = await fold();
     const [blobId] = store
-      .table("crdtCheckpoints")
+      .table("checkpoints")
       .map((row) => row.blobId as string | undefined)
       .filter(Boolean);
-    const [chunk] = store.table("blobChunks").filter((row) => row.blobId === blobId);
+    const [chunk] = store.table("chunks").filter((row) => row.blobId === blobId);
 
     // The fake verifier encodes what it imported: one checkpoint, three tail effects, this effect.
     expect(new Uint8Array(chunk?.bytes as ArrayBuffer)[0]).toBe(5);
@@ -1681,9 +1681,9 @@ describe("CRDT push fold", () => {
 
   test("carries the committed effect's cursor as the new causal boundary", async () => {
     const store = await fold();
-    const [folded] = store.table("crdtCheckpoints");
+    const [folded] = store.table("checkpoints");
     const newest = store
-      .table("crdtPayloads")
+      .table("effects")
       .map((row) => row.appendCursor as string)
       .sort()
       .at(-1);
@@ -1694,24 +1694,24 @@ describe("CRDT push fold", () => {
   test("leaves a tail below the minimum effect count unfolded", async () => {
     const store = await fold([], { tail: 2 });
 
-    expect(store.table("crdtCheckpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
+    expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
   });
 
   test("leaves a tail that has not paid for the rewrite unfolded", async () => {
     const store = await fold([], { checkpointBytes: 100 });
 
-    expect(store.table("crdtCheckpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
+    expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
   });
 
   test("refuses a fold the transaction has no headroom to write", async () => {
     const store = await fold([], { headroom: 1 });
 
-    expect(store.table("crdtCheckpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
+    expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
   });
 
   test("folds once for a batch of effects landing on one field", async () => {
     const store = await fold([], { effects: 3 });
-    const checkpoints = store.table("crdtCheckpoints");
+    const checkpoints = store.table("checkpoints");
 
     expect(checkpoints).toHaveLength(1);
     expect(checkpoints[0]?._id).not.toBe("checkpoint:1");
@@ -1722,7 +1722,7 @@ describe("CRDT push fold", () => {
     const store = await fold([
       { _id: "link:1", revId: "revision:1", checkpointId: "checkpoint:1" },
     ]);
-    const checkpoints = store.table("crdtCheckpoints");
+    const checkpoints = store.table("checkpoints");
     const folded = checkpoints.find((row) => row._id !== "checkpoint:1");
 
     expect(checkpoints.map((row) => row._id)).toContain("checkpoint:1");

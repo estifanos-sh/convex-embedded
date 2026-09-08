@@ -49,8 +49,8 @@ import { nativeEngine, type NativeEngine } from "./crdt/native";
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type MutationCtx = GenericMutationCtx<DataModel>;
 type QueryCtx = GenericQueryCtx<DataModel>;
-type CrdtField = DataModel["crdtFields"]["document"];
-type CrdtPayload = DataModel["crdtPayloads"]["document"];
+type CrdtField = DataModel["fields"]["document"];
+type CrdtPayload = DataModel["effects"]["document"];
 
 const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
 const query = queryGeneric as QueryBuilder<DataModel, "public">;
@@ -346,7 +346,7 @@ async function witnessAssert(
     if (seen.has(key)) throw new Error("Embedded commit carries a duplicate CRDT witness.");
     seen.add(key);
     const current = await ctx.db
-      .query("crdtFields")
+      .query("fields")
       .withIndex("by_table_and_rowid_and_field", (q) =>
         q.eq("table", witness.table).eq("rowId", witness.rowId).eq("field", witness.field),
       )
@@ -664,13 +664,13 @@ async function replayDelete(ctx: MutationCtx): Promise<void> {
 
 async function stagedEffectsDelete(ctx: MutationCtx, replayId: string): Promise<void> {
   const staged = await ctx.db
-    .query("crdtPayloads")
+    .query("effects")
     .withIndex("by_replayid_and_effectid", (q) => q.eq("replayId", replayId))
     .take(MAX_VERIFY_EFFECTS + 1);
   if (staged.length > MAX_VERIFY_EFFECTS)
     throw new Error("Replay has too many staged CRDT effects.");
   for (const effect of staged)
-    if (effect.state === "staged") await ctx.db.delete("crdtPayloads", effect._id);
+    if (effect.state === "staged") await ctx.db.delete("effects", effect._id);
 }
 
 type RevisionCheckpointInput = {
@@ -709,7 +709,7 @@ async function revisionCheckpointsStage(
     }
     const captureId = `${replayId}:${checkpoint.ordinal}`;
     const staged = await ctx.db
-      .query("revisionStaging")
+      .query("staging")
       .withIndex("by_captureid", (q) => q.eq("captureId", captureId))
       .take(MAX_REPLAY_REVISION_FIELDS + 1);
     if (staged.length > MAX_REPLAY_REVISION_FIELDS) {
@@ -742,7 +742,7 @@ async function revisionCheckpointsStage(
         throw new Error("Revision checkpoint capture changed.");
       }
       if (!existing) {
-        await ctx.db.insert("revisionStaging", {
+        await ctx.db.insert("staging", {
           captureId,
           table: checkpoint.table,
           rowId: checkpoint.rowId,
@@ -776,7 +776,7 @@ async function revisionCheckpointsRead(
   return await Promise.all(
     checkpoints.map(async (checkpoint) => {
       const staged = await ctx.db
-        .query("revisionStaging")
+        .query("staging")
         .withIndex("by_captureid", (q) => q.eq("captureId", checkpoint.captureId))
         .take(MAX_REPLAY_REVISION_FIELDS + 1);
       if (staged.length !== checkpoint.snapshots.length) {
@@ -815,14 +815,14 @@ async function revisionCheckpointsDelete(
 ): Promise<void> {
   for (const checkpoint of checkpoints) {
     const staged = await ctx.db
-      .query("revisionStaging")
+      .query("staging")
       .withIndex("by_captureid", (q) => q.eq("captureId", checkpoint.captureId))
       .take(MAX_REPLAY_REVISION_FIELDS + 1);
     if (staged.length > MAX_REPLAY_REVISION_FIELDS) {
       throw new Error("Revision checkpoint capture has too many fields.");
     }
     for (const entry of staged) {
-      await ctx.db.delete("revisionStaging", entry._id);
+      await ctx.db.delete("staging", entry._id);
       await revisionBlobDeleteIfUnreferenced(ctx, entry.blobId);
     }
   }
@@ -852,7 +852,7 @@ async function revisionBlobRead(
     throw new Error("Revision checkpoint blob is unavailable.");
   }
   const chunks = await ctx.db
-    .query("blobChunks")
+    .query("chunks")
     .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
     .take(2);
   if (
@@ -873,15 +873,15 @@ async function revisionBlobDeleteIfUnreferenced(
 ): Promise<void> {
   const [checkpoint, revision, staging] = await Promise.all([
     ctx.db
-      .query("crdtCheckpoints")
+      .query("checkpoints")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .first(),
     ctx.db
-      .query("revisionCrdt")
+      .query("pins")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .first(),
     ctx.db
-      .query("revisionStaging")
+      .query("staging")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .first(),
   ]);
@@ -889,11 +889,11 @@ async function revisionBlobDeleteIfUnreferenced(
   const blob = await ctx.db.get("blobs", blobId);
   if (!blob) return;
   const chunks = await ctx.db
-    .query("blobChunks")
+    .query("chunks")
     .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
     .take(blob.chunks + 1);
   if (chunks.length !== blob.chunks) throw new Error("Revision checkpoint blob is corrupt.");
-  for (const chunk of chunks) await ctx.db.delete("blobChunks", chunk._id);
+  for (const chunk of chunks) await ctx.db.delete("chunks", chunk._id);
   await ctx.db.delete("blobs", blobId);
 }
 
@@ -1020,14 +1020,14 @@ export const causalRead = query({
   ),
   handler: async (ctx, args) => {
     const field = await ctx.db
-      .query("crdtFields")
+      .query("fields")
       .withIndex("by_table_and_rowid_and_field", (q) =>
         q.eq("table", args.table).eq("rowId", args.rowId).eq("field", args.field),
       )
       .unique();
     if (!field || field.detached || field.epoch !== args.epoch) return { kind: "stale" as const };
     const page = await ctx.db
-      .query("crdtPayloads")
+      .query("effects")
       .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
         const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
         return args.cursor === null ? range : range.gt("appendCursor", args.cursor);
@@ -1057,7 +1057,7 @@ export const checkpointRead = query({
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
-    checkpointId: v.id("crdtCheckpoints"),
+    checkpointId: v.id("checkpoints"),
     epoch: v.number(),
     cursor: v.union(v.string(), v.null()),
   },
@@ -1074,7 +1074,7 @@ export const checkpointRead = query({
     }),
   ),
   handler: async (ctx, args) => {
-    const checkpoint = await ctx.db.get("crdtCheckpoints", args.checkpointId);
+    const checkpoint = await ctx.db.get("checkpoints", args.checkpointId);
     if (
       !checkpoint ||
       checkpoint.state !== "ready" ||
@@ -1082,7 +1082,7 @@ export const checkpointRead = query({
       checkpoint.epoch !== args.epoch
     )
       return { kind: "stale" as const };
-    const field = await ctx.db.get("crdtFields", checkpoint.fieldId);
+    const field = await ctx.db.get("fields", checkpoint.fieldId);
     if (
       !field ||
       field.detached ||
@@ -1097,7 +1097,7 @@ export const checkpointRead = query({
     const phase = checkpointPullPhase(args.cursor);
     if (phase.kind === "chunks") {
       const page = await ctx.db
-        .query("blobChunks")
+        .query("chunks")
         .withIndex("by_blobid_and_ordinal", (q) =>
           phase.ordinal === 0
             ? q.eq("blobId", blob._id)
@@ -1126,7 +1126,7 @@ export const checkpointRead = query({
       };
     }
     const page = await ctx.db
-      .query("crdtPayloads")
+      .query("effects")
       .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
         const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
         const floor = phase.cursor || checkpoint.throughCursor;
@@ -1204,7 +1204,7 @@ export const materialize = query({
     const result: Array<{ table: string; rowId: string; values: Record<string, unknown> }> = [];
     for (const request of requests.values()) {
       const fields = await ctx.db
-        .query("crdtFields")
+        .query("fields")
         .withIndex("by_table_and_rowid_and_field", (q) =>
           q.eq("table", request.table).eq("rowId", request.rowId),
         )
@@ -1308,7 +1308,7 @@ async function crdtRead(
     }
     for (const fieldName of row.crdtFields) {
       const field = await ctx.db
-        .query("crdtFields")
+        .query("fields")
         .withIndex("by_table_and_rowid_and_field", (q) =>
           q.eq("table", row.table).eq("rowId", row.rowId).eq("field", fieldName),
         )
@@ -1349,7 +1349,7 @@ function effectTailRead(
   limit: number,
 ) {
   return ctx.db
-    .query("crdtPayloads")
+    .query("effects")
     .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
       throughCursor === undefined
         ? q.eq("fieldId", field._id).eq("epoch", field.epoch)
@@ -1363,7 +1363,7 @@ async function latestCursorRead(
   field: CrdtField,
 ): Promise<string | undefined> {
   const [latest] = await ctx.db
-    .query("crdtPayloads")
+    .query("effects")
     .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
       q.eq("fieldId", field._id).eq("epoch", field.epoch),
     )
@@ -1396,7 +1396,7 @@ export const witnessRead = query({
     return await Promise.all(
       args.rows.map(async (address) => {
         const crdt = await ctx.db
-          .query("crdtFields")
+          .query("fields")
           .withIndex("by_table_and_rowid_and_field", (q) =>
             q.eq("table", address.table).eq("rowId", address.rowId),
           )
@@ -1431,7 +1431,7 @@ async function crdtDetach(
   for (const change of changes) {
     if (change.op !== "del") continue;
     const crdtFields = await ctx.db
-      .query("crdtFields")
+      .query("fields")
       .withIndex("by_table_and_rowid_and_field", (q) =>
         q.eq("table", change.table).eq("rowId", change.rowId),
       )
@@ -1443,7 +1443,7 @@ async function crdtDetach(
     }
     for (const field of crdtFields) {
       if (!field.detached) {
-        await ctx.db.patch("crdtFields", field._id, {
+        await ctx.db.patch("fields", field._id, {
           detached: true,
           updatedAt: readTime(),
         });
@@ -1485,7 +1485,7 @@ async function crdtWrite(
     peers = await peerAssert(ctx, clientId, effect.peerId);
   }
   let field = await ctx.db
-    .query("crdtFields")
+    .query("fields")
     .withIndex("by_table_and_rowid_and_field", (q) =>
       q.eq("table", effect.table).eq("rowId", effect.rowId).eq("field", effect.field),
     )
@@ -1494,7 +1494,7 @@ async function crdtWrite(
     throw new Error("CRDT field kind or epoch does not match the active field.");
   }
   if (!field) {
-    const fieldId = await ctx.db.insert("crdtFields", {
+    const fieldId = await ctx.db.insert("fields", {
       key: JSON.stringify([effect.table, effect.rowId, effect.field]),
       table: effect.table,
       rowId: effect.rowId,
@@ -1505,11 +1505,11 @@ async function crdtWrite(
       createdAt: readTime(),
       updatedAt: readTime(),
     });
-    field = await ctx.db.get("crdtFields", fieldId);
+    field = await ctx.db.get("fields", fieldId);
     if (!field) throw new Error("Created CRDT field was not readable.");
   }
   const prior = await ctx.db
-    .query("crdtPayloads")
+    .query("effects")
     .withIndex("by_fieldid_and_epoch_and_effectid", (q) =>
       q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("effectId", effect.effectId),
     )
@@ -1531,7 +1531,7 @@ async function crdtWrite(
     if (staged.state !== "staged" || !effectMatches(staged, effect))
       throw new Error("CRDT staged effect changed before commit.");
     const cursor = await appendCursor(ctx, field);
-    await ctx.db.patch("crdtPayloads", staged._id, {
+    await ctx.db.patch("effects", staged._id, {
       state: "applied",
       fieldId: field._id,
       epoch: field.epoch,
@@ -1542,7 +1542,7 @@ async function crdtWrite(
     return cursor;
   }
   const cursor = await appendCursor(ctx, field);
-  await ctx.db.insert("crdtPayloads", {
+  await ctx.db.insert("effects", {
     ...effectColumns(effect),
     state: "applied",
     fieldId: field._id,
@@ -1566,14 +1566,14 @@ async function stagedEffectWrite(
       throw new Error("CRDT staged effect ID was reused.");
     return;
   }
-  await ctx.db.insert("crdtPayloads", { ...effectColumns(effect), replayId, state: "staged" });
+  await ctx.db.insert("effects", { ...effectColumns(effect), replayId, state: "staged" });
 }
 
 async function replayEffectsRead(ctx: MutationCtx, replay: DataModel["replays"]["document"]) {
   return await Promise.all(
     replay.crdt.map(async (ref) => {
       const effect = await ctx.db
-        .query("crdtPayloads")
+        .query("effects")
         .withIndex("by_replayid_and_effectid", (q) =>
           q.eq("replayId", replay.replayId).eq("effectId", ref.effectId),
         )
@@ -1622,7 +1622,7 @@ async function stagedEffectRead(
   effect: Parameters<typeof crdtWrite>[2],
 ) {
   return await ctx.db
-    .query("crdtPayloads")
+    .query("effects")
     .withIndex("by_replayid_and_effectid", (q) =>
       q.eq("replayId", replayId).eq("effectId", effect.effectId),
     )
@@ -1676,7 +1676,7 @@ async function effectVerify(
   const checkpoint = await readyCheckpointRead(ctx, field);
   if (checkpoint?.blobId) {
     const chunks = await ctx.db
-      .query("blobChunks")
+      .query("chunks")
       .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
       .take(MAX_VERIFY_CHECKPOINT_CHUNKS + 1);
     if (chunks.length > MAX_VERIFY_CHECKPOINT_CHUNKS)
@@ -1727,7 +1727,7 @@ async function effectVerify(
 
 interface VerifiedBase {
   checkpointBytes: number;
-  checkpointId?: DataModel["crdtCheckpoints"]["document"]["_id"];
+  checkpointId?: DataModel["checkpoints"]["document"]["_id"];
   tail: number;
   tailBytes: number;
 }
@@ -1784,7 +1784,7 @@ async function tailFold(
       const chunk = new Uint8Array(
         snapshot.subarray(start, Math.min(start + WIRE_BLOB_CHUNK_BYTES, bytes)),
       ).buffer;
-      await ctx.db.insert("blobChunks", {
+      await ctx.db.insert("chunks", {
         blobId,
         ordinal,
         bytes: chunk,
@@ -1793,7 +1793,7 @@ async function tailFold(
     }
   }
   if (!blobId) return null;
-  const checkpointId = await ctx.db.insert("crdtCheckpoints", {
+  const checkpointId = await ctx.db.insert("checkpoints", {
     fieldId: field._id,
     epoch: field.epoch,
     throughCursor,
@@ -1803,13 +1803,13 @@ async function tailFold(
     updatedAt: now,
   });
   const superseded =
-    base.checkpointId === undefined ? null : await ctx.db.get("crdtCheckpoints", base.checkpointId);
+    base.checkpointId === undefined ? null : await ctx.db.get("checkpoints", base.checkpointId);
   const supersededBlob = superseded?.blobId ? await ctx.db.get("blobs", superseded.blobId) : null;
   if (
     superseded &&
     !(await checkpointRemove(ctx, superseded, removeRows(supersededBlob?.chunks ?? 0)))?.isDone
   ) {
-    await ctx.db.patch("crdtCheckpoints", checkpointId, { sourceCheckpointId: superseded._id });
+    await ctx.db.patch("checkpoints", checkpointId, { sourceCheckpointId: superseded._id });
   }
   return bytes;
 }
@@ -1842,7 +1842,7 @@ async function fieldMaterialize(
       Math.ceil(byteBudget / WIRE_BLOB_CHUNK_BYTES),
     );
     const chunks = await ctx.db
-      .query("blobChunks")
+      .query("chunks")
       .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
       .take(chunkBudget + 1);
     if (chunks.length > chunkBudget)

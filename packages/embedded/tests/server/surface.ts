@@ -999,7 +999,7 @@ describe("v5 server surface", () => {
       },
     );
 
-    expect(queries).toEqual(["crdtFields"]);
+    expect(queries).toEqual(["fields"]);
     expect(equality).toEqual([
       ["table", "documents"],
       ["rowId", "documents:1"],
@@ -2854,7 +2854,7 @@ describe("v5 server surface", () => {
     ];
     const tables: Record<string, Array<Record<string, any>>> = {
       revisions,
-      revisionCrdt: [],
+      pins: [],
       crdtFields: [],
     };
     const db = {

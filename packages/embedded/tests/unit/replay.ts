@@ -28,13 +28,13 @@ function memory() {
       if (index === "by_expiresat")
         return all.filter((row) => Number(row.expiresAt) < Number(values.expiresAt));
     }
-    if (table === "revisionStaging") {
+    if (table === "staging") {
       if (index === "by_captureid") return all.filter((row) => row.captureId === values.captureId);
       if (index === "by_blobid") return all.filter((row) => row.blobId === values.blobId);
     }
     if (table === "blobs") return all.filter((row) => row.hash === values.hash);
-    if (table === "blobChunks") return all.filter((row) => row.blobId === values.blobId);
-    if (table === "revisionCrdt") return all.filter((row) => row.blobId === values.blobId);
+    if (table === "chunks") return all.filter((row) => row.blobId === values.blobId);
+    if (table === "pins") return all.filter((row) => row.blobId === values.blobId);
     return [];
   };
   const db = {
@@ -158,12 +158,12 @@ describe("replay revision captures", () => {
     const reference = (replay.revisionCheckpoints as Array<Record<string, unknown>>)[0]!;
     expect(reference.snapshots).toEqual([expect.objectContaining({ field: "body", kind: "text" })]);
     expect((reference.snapshots as Array<Record<string, unknown>>)[0]).not.toHaveProperty("bytes");
-    expect(state.table("blobChunks")).toHaveLength(1);
-    expect(state.table("revisionStaging")).toHaveLength(1);
+    expect(state.table("chunks")).toHaveLength(1);
+    expect(state.table("staging")).toHaveLength(1);
 
     await handler<null>(replayWrite)(ctx, input);
-    expect(state.table("blobChunks")).toHaveLength(1);
-    expect(state.table("revisionStaging")).toHaveLength(1);
+    expect(state.table("chunks")).toHaveLength(1);
+    expect(state.table("staging")).toHaveLength(1);
 
     const consumed = await handler<Record<string, unknown> | null>(replayConsume)(ctx, {
       requestId: "request:1",
@@ -203,11 +203,11 @@ describe("replay revision captures", () => {
       ctx,
       await request("trigger", "request:trigger", readTime() + 60_000, []),
     );
-    expect(state.table("revisionStaging").map((row) => row.captureId)).toEqual(["live:0"]);
-    expect(state.table("blobChunks")).toHaveLength(1);
+    expect(state.table("staging").map((row) => row.captureId)).toEqual(["live:0"]);
+    expect(state.table("chunks")).toHaveLength(1);
 
     const blobId = state.table("blobs")[0]!._id as string;
-    await state.db.insert("revisionCrdt", {
+    await state.db.insert("pins", {
       revId: "retained",
       field: "body",
       kind: "text",
@@ -218,8 +218,8 @@ describe("replay revision captures", () => {
       ctx,
       await request("trigger:2", "request:trigger:2", readTime() + 60_000, []),
     );
-    expect(state.table("revisionStaging")).toHaveLength(0);
+    expect(state.table("staging")).toHaveLength(0);
     expect(state.table("blobs")).toHaveLength(1);
-    expect(state.table("blobChunks")).toHaveLength(1);
+    expect(state.table("chunks")).toHaveLength(1);
   });
 });

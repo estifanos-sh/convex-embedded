@@ -74,7 +74,7 @@ export default defineSchema({
     .index("by_clientid_and_requestid_and_functionname", ["clientId", "requestId", "functionName"])
     .index("by_expiresat", ["expiresAt"]),
 
-  crdtFields: defineTable({
+  fields: defineTable({
     key: v.optional(v.string()),
     table: v.string(),
     rowId: v.string(),
@@ -90,10 +90,10 @@ export default defineSchema({
     .index("by_table_and_rowid_and_field", ["table", "rowId", "field"])
     .index("by_detached_and_updatedat", ["detached", "updatedAt"]),
 
-  crdtPayloads: defineTable({
+  effects: defineTable({
     replayId: v.optional(v.string()),
     state: v.union(v.literal("staged"), v.literal("applied")),
-    fieldId: v.optional(v.id("crdtFields")),
+    fieldId: v.optional(v.id("fields")),
     epoch: v.optional(v.number()),
     effectId: v.string(),
     table: v.string(),
@@ -112,10 +112,10 @@ export default defineSchema({
     .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
     .index("by_replayid_and_effectid", ["replayId", "effectId"]),
 
-  crdtCheckpoints: defineTable({
-    fieldId: v.id("crdtFields"),
+  checkpoints: defineTable({
+    fieldId: v.id("fields"),
     epoch: v.number(),
-    sourceCheckpointId: v.optional(v.id("crdtCheckpoints")),
+    sourceCheckpointId: v.optional(v.id("checkpoints")),
     throughCursor: v.optional(v.string()),
     state: v.union(v.literal("requested"), v.literal("ready"), v.literal("failed")),
     blobId: v.optional(v.id("blobs")),
@@ -138,7 +138,7 @@ export default defineSchema({
     .index("by_hash", ["hash"])
     .index("by_updatedat", ["updatedAt"]),
 
-  blobChunks: defineTable({
+  chunks: defineTable({
     blobId: v.id("blobs"),
     ordinal: v.number(),
     bytes: v.bytes(),
@@ -194,18 +194,18 @@ export default defineSchema({
       "createdAt",
     ]),
 
-  revisionCrdt: defineTable({
+  pins: defineTable({
     revId: v.string(),
     field: v.string(),
     kind: crdtKindValidator,
-    checkpointId: v.optional(v.id("crdtCheckpoints")),
+    checkpointId: v.optional(v.id("checkpoints")),
     blobId: v.optional(v.id("blobs")),
   })
     .index("by_revid", ["revId"])
     .index("by_checkpointid", ["checkpointId"])
     .index("by_blobid", ["blobId"]),
 
-  revisionStaging: defineTable({
+  staging: defineTable({
     captureId: v.string(),
     table: v.string(),
     rowId: v.string(),

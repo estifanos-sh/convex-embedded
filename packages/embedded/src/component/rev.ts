@@ -139,7 +139,7 @@ export const restoreRead = internalQuery({
     const row = await rowRead(ctx, args.table, args.rowId, args.revId);
     if (!row) throw new Error("Revision not found.");
     const links = await ctx.db
-      .query("revisionCrdt")
+      .query("pins")
       .withIndex("by_revid", (q) => q.eq("revId", row.revId))
       .take(MAX_CRDT_FIELDS + 1);
     if (links.length > MAX_CRDT_FIELDS) throw new Error("Revision has too many CRDT fields.");
@@ -150,7 +150,7 @@ export const restoreRead = internalQuery({
           return { field: link.field, kind: link.kind, bytes, hash: await bytesHash(bytes) };
         }
         if (!link.checkpointId) throw new Error("Revision CRDT link is incomplete.");
-        const checkpoint = await ctx.db.get("crdtCheckpoints", link.checkpointId);
+        const checkpoint = await ctx.db.get("checkpoints", link.checkpointId);
         if (!checkpoint?.blobId || checkpoint.state !== "ready")
           throw new Error("Revision CRDT checkpoint is unavailable.");
         const bytes = await blobBytes(ctx, checkpoint.blobId);
@@ -314,7 +314,7 @@ export const restore = mutation({
     if (!target) throw new Error("Revision not found.");
     if (target.status === "active") return value(ctx, target);
     const links = await ctx.db
-      .query("revisionCrdt")
+      .query("pins")
       .withIndex("by_revid", (q) => q.eq("revId", target.revId))
       .take(MAX_CRDT_FIELDS + 1);
     for (const link of links) {
@@ -328,7 +328,7 @@ export const restore = mutation({
       let field = await fieldRead(ctx, args.table, args.rowId, link.field);
       const existing = field !== null;
       if (!field) {
-        const id = await ctx.db.insert("crdtFields", {
+        const id = await ctx.db.insert("fields", {
           key: JSON.stringify([args.table, args.rowId, link.field]),
           table: args.table,
           rowId: args.rowId,
@@ -339,9 +339,9 @@ export const restore = mutation({
           createdAt: readTime(),
           updatedAt: readTime(),
         });
-        field = await ctx.db.get("crdtFields", id);
+        field = await ctx.db.get("fields", id);
       } else
-        await ctx.db.patch("crdtFields", field._id, {
+        await ctx.db.patch("fields", field._id, {
           epoch: field.epoch + 1,
           detached: false,
           updatedAt: readTime(),
@@ -349,7 +349,7 @@ export const restore = mutation({
       if (!field) throw new Error("CRDT revision field is unavailable.");
       const epoch = field.epoch + (existing ? 1 : 0);
       const blobId = await inlineBlob(ctx, bytes, hash);
-      await ctx.db.insert("crdtCheckpoints", {
+      await ctx.db.insert("checkpoints", {
         fieldId: field._id,
         epoch,
         state: "ready",
@@ -400,7 +400,7 @@ export const remove = mutation({
     let deleted = 0;
     while (deleted < limit) {
       const [link] = await ctx.db
-        .query("revisionCrdt")
+        .query("pins")
         .withIndex("by_revid", (q) => q.eq("revId", args.revId))
         .take(1);
       if (!link) return deleteResult(removed + deleted, true);
@@ -409,7 +409,7 @@ export const remove = mutation({
       if (!result.isDone) return deleteResult(removed + deleted, false);
     }
     const [remaining] = await ctx.db
-      .query("revisionCrdt")
+      .query("pins")
       .withIndex("by_revid", (q) => q.eq("revId", args.revId))
       .take(1);
     return deleteResult(removed + deleted, remaining === undefined);
@@ -418,41 +418,41 @@ export const remove = mutation({
 
 async function removeRevisionLink(
   ctx: MutationCtx,
-  link: DataModel["revisionCrdt"]["document"],
+  link: DataModel["pins"]["document"],
   limit: number,
 ): Promise<{ deleted: number; isDone: boolean }> {
   if (!link.blobId) {
-    await ctx.db.delete("revisionCrdt", link._id);
+    await ctx.db.delete("pins", link._id);
     return deleteResult(1, true);
   }
   const [checkpoints, staging, revisions] = await Promise.all([
     ctx.db
-      .query("crdtCheckpoints")
+      .query("checkpoints")
       .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
       .take(1),
     ctx.db
-      .query("revisionStaging")
+      .query("staging")
       .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
       .take(1),
     ctx.db
-      .query("revisionCrdt")
+      .query("pins")
       .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
       .take(2),
   ]);
   if (checkpoints[0] || staging[0] || revisions.some((reference) => reference._id !== link._id)) {
-    await ctx.db.delete("revisionCrdt", link._id);
+    await ctx.db.delete("pins", link._id);
     return deleteResult(1, true);
   }
   const blob = await ctx.db.get(link.blobId);
   if (blob) await ctx.db.delete("blobs", blob._id);
   const chunks = await ctx.db
-    .query("blobChunks")
+    .query("chunks")
     .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", link.blobId!))
     .take(limit + 1);
   const page = chunks.slice(0, limit);
-  for (const chunk of page) await ctx.db.delete("blobChunks", chunk._id);
+  for (const chunk of page) await ctx.db.delete("chunks", chunk._id);
   if (chunks.length > page.length) return deleteResult(page.length + (blob ? 1 : 0), false);
-  await ctx.db.delete("revisionCrdt", link._id);
+  await ctx.db.delete("pins", link._id);
   return deleteResult(page.length + (blob ? 2 : 1), true);
 }
 
@@ -479,7 +479,7 @@ async function insert(
     args.captureId === undefined
       ? undefined
       : await ctx.db
-          .query("revisionStaging")
+          .query("staging")
           .withIndex("by_captureid", (q) => q.eq("captureId", args.captureId!))
           .take(MAX_CRDT_FIELDS + 1);
   if (staged && staged.length > MAX_CRDT_FIELDS)
@@ -527,9 +527,9 @@ async function insert(
   });
   for (const item of snapshots) {
     const blobId = await inlineBlob(ctx, item.bytes, item.hash);
-    await ctx.db.insert("revisionCrdt", { revId, field: item.field, kind: item.kind, blobId });
+    await ctx.db.insert("pins", { revId, field: item.field, kind: item.kind, blobId });
   }
-  for (const entry of staged ?? []) await ctx.db.delete("revisionStaging", entry._id);
+  for (const entry of staged ?? []) await ctx.db.delete("staging", entry._id);
   const row = await rowRead(ctx, args.table, args.rowId, revId);
   if (!row) throw new Error("Created revision was not readable.");
   return value(ctx, row);
@@ -537,7 +537,7 @@ async function insert(
 
 async function liveSnapshots(ctx: MutationCtx, table: string, rowId: string) {
   const fields = await ctx.db
-    .query("crdtFields")
+    .query("fields")
     .withIndex("by_table_and_rowid_and_field", (q) => q.eq("table", table).eq("rowId", rowId))
     .take(MAX_CRDT_FIELDS + 1);
   if (fields.length > MAX_CRDT_FIELDS) throw new Error("Revision has too many CRDT fields.");
@@ -555,7 +555,7 @@ async function liveSnapshots(ctx: MutationCtx, table: string, rowId: string) {
 }
 async function value(ctx: QueryCtx, row: any) {
   const crdt = await ctx.db
-    .query("revisionCrdt")
+    .query("pins")
     .withIndex("by_revid", (q) => q.eq("revId", row.revId))
     .take(MAX_CRDT_FIELDS + 1);
   return {
@@ -609,7 +609,7 @@ async function rowRead(ctx: QueryCtx | MutationCtx, table: string, rowId: string
 }
 async function fieldRead(ctx: QueryCtx | MutationCtx, table: string, rowId: string, field: string) {
   return await ctx.db
-    .query("crdtFields")
+    .query("fields")
     .withIndex("by_table_and_rowid_and_field", (q) =>
       q.eq("table", table).eq("rowId", rowId).eq("field", field),
     )
@@ -634,7 +634,7 @@ async function blobBytes(ctx: QueryCtx | MutationCtx, blobId: any): Promise<Arra
   const blob = await ctx.db.get("blobs", blobId);
   if (!blob || blob.state !== "ready") throw new Error("Revision checkpoint blob is unavailable.");
   const chunks = await ctx.db
-    .query("blobChunks")
+    .query("chunks")
     .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
     .take(blob.chunks + 1);
   const out = new Uint8Array(blob.bytes);
@@ -648,12 +648,12 @@ async function blobBytes(ctx: QueryCtx | MutationCtx, blobId: any): Promise<Arra
   return out.buffer;
 }
 async function checkpointBytes(ctx: MutationCtx, checkpointId: any) {
-  const checkpoint = await ctx.db.get("crdtCheckpoints", checkpointId);
+  const checkpoint = await ctx.db.get("checkpoints", checkpointId);
   if (!checkpoint?.blobId || checkpoint.state !== "ready") return undefined;
   return blobBytes(ctx, checkpoint.blobId);
 }
 async function checkpointHash(ctx: QueryCtx, checkpointId: any) {
-  const checkpoint = checkpointId ? await ctx.db.get("crdtCheckpoints", checkpointId) : null;
+  const checkpoint = checkpointId ? await ctx.db.get("checkpoints", checkpointId) : null;
   if (!checkpoint?.blobId) throw new Error("Revision checkpoint is unavailable.");
   const blob = await ctx.db.get("blobs", checkpoint.blobId);
   if (!blob) throw new Error("Revision checkpoint blob is unavailable.");

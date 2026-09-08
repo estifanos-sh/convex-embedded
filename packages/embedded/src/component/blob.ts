@@ -20,6 +20,6 @@ export async function inlineBlobInsert(
     createdAt: now,
     updatedAt: now,
   });
-  await ctx.db.insert("blobChunks", { blobId, ordinal: 0, bytes, hash });
+  await ctx.db.insert("chunks", { blobId, ordinal: 0, bytes, hash });
   return blobId;
 }

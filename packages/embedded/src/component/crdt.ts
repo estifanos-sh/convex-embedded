@@ -17,8 +17,8 @@ import schema from "./schema";
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type QueryCtx = GenericQueryCtx<DataModel>;
 type MutationCtx = GenericMutationCtx<DataModel>;
-type Field = DataModel["crdtFields"]["document"];
-type Checkpoint = DataModel["crdtCheckpoints"]["document"];
+type Field = DataModel["fields"]["document"];
+type Checkpoint = DataModel["checkpoints"]["document"];
 const query = queryGeneric as QueryBuilder<DataModel, "public">;
 const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
 const MAX_REMOVE = 1_024;
@@ -34,7 +34,7 @@ export const get = query({
   returns: v.union(crdtValueValidator, v.null()),
   handler: async (ctx, args) => {
     const field = await ctx.db
-      .query("crdtFields")
+      .query("fields")
       .withIndex("by_table_and_rowid_and_field", (q) =>
         q.eq("table", args.table).eq("rowId", args.rowId).eq("field", args.field),
       )
@@ -54,7 +54,7 @@ export const list = query({
     if (args.where === undefined) {
       return await pageResult(
         ctx,
-        await paginator(ctx.db, schema).query("crdtFields").paginate(args.paginationOpts),
+        await paginator(ctx.db, schema).query("fields").paginate(args.paginationOpts),
       );
     }
     if ("detached" in args.where) {
@@ -62,7 +62,7 @@ export const list = query({
       return await pageResult(
         ctx,
         await paginator(ctx.db, schema)
-          .query("crdtFields")
+          .query("fields")
           .withIndex("by_detached_and_updatedat", (q) => q.eq("detached", where.detached))
           .paginate(args.paginationOpts),
       );
@@ -72,7 +72,7 @@ export const list = query({
       return await pageResult(
         ctx,
         await paginator(ctx.db, schema)
-          .query("crdtFields")
+          .query("fields")
           .withIndex("by_table_and_rowid_and_field", (q) =>
             q.eq("table", where.table).eq("rowId", where.rowId),
           )
@@ -83,7 +83,7 @@ export const list = query({
     return await pageResult(
       ctx,
       await paginator(ctx.db, schema)
-        .query("crdtFields")
+        .query("fields")
         .withIndex("by_table_and_key", (q) => q.eq("table", where.table))
         .paginate(args.paginationOpts),
     );
@@ -101,7 +101,7 @@ export const remove = mutation({
   returns: deleteResultValidator,
   handler: async (ctx, args) => {
     const field = await ctx.db
-      .query("crdtFields")
+      .query("fields")
       .withIndex("by_table_and_rowid_and_field", (q) =>
         q.eq("table", args.table).eq("rowId", args.rowId).eq("field", args.field),
       )
@@ -115,26 +115,26 @@ export const remove = mutation({
 
     const limit = removeLimit(args.numItems);
     const payloads = await ctx.db
-      .query("crdtPayloads")
+      .query("effects")
       .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
         q.eq("fieldId", field._id).eq("epoch", epoch),
       )
       .take(limit + 1);
     const payloadPage = payloads.slice(0, limit);
-    for (const payload of payloadPage) await ctx.db.delete("crdtPayloads", payload._id);
+    for (const payload of payloadPage) await ctx.db.delete("effects", payload._id);
     if (payloads.length > limit) return deleteResult(payloadPage.length, false);
 
     let deleted = payloadPage.length;
     while (deleted < limit) {
       const [checkpoint] = await ctx.db
-        .query("crdtCheckpoints")
+        .query("checkpoints")
         .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
           q.eq("fieldId", field._id).eq("epoch", epoch),
         )
         .take(1);
       if (!checkpoint) {
         if (historical) return deleteResult(deleted, true);
-        await ctx.db.delete("crdtFields", field._id);
+        await ctx.db.delete("fields", field._id);
         return deleteResult(deleted + 1, true);
       }
       const result = await removeCheckpoint(ctx, checkpoint, limit - deleted);
