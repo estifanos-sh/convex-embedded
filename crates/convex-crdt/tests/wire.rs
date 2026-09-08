@@ -148,7 +148,7 @@ fn operation_id(operation: &convex_crdt::protocol::Operation) -> String {
 mod authoring {
     use convex_crdt::{
         decode_group, encode_group,
-        protocol::{CanonicalValue, ContainerKind, Operation},
+        protocol::{CanonicalValue, Container, ContainerKind, Operation, Scenario},
         AuthoredOperation, EncodeError, GroupHeader,
     };
 
@@ -244,6 +244,59 @@ mod authoring {
         );
         assert_ne!(&owner.operation_id, id);
         assert_eq!(owner.path, Vec::new());
+    }
+
+    /// The point of deriving the owner: the published container actually materializes.
+    ///
+    /// Naming itself, a create can never be a materialized winner of any container — it belongs to
+    /// none — so activation never reaches it and the root renders no entry at all. This walks the
+    /// whole path a real frame takes: authored, encoded, decoded, then evaluated by the reference,
+    /// which is the oracle both engines are held to.
+    #[test]
+    fn a_published_container_materializes_after_a_round_trip_through_the_wire() {
+        let container = "11111111111111111111111111111111:7:0".to_owned();
+        let operations = vec![
+            AuthoredOperation::ContainerCreate { kind: 5 },
+            AuthoredOperation::MapAssign {
+                container: None,
+                key: "body".to_owned(),
+                value: CanonicalValue::Container {
+                    container_id: container.clone(),
+                    kind: ContainerKind::Text,
+                },
+            },
+        ];
+        let frame = encode_group(&header(), &operations).expect("encodes");
+        let decoded = decode_group(&frame).expect("decodes");
+        let scenario = Scenario {
+            format: "convex-crdt-scenario/v1".to_owned(),
+            law: "wire.container-owner".to_owned(),
+            name: "published-container".to_owned(),
+            epoch: "3".to_owned(),
+            containers: vec![Container {
+                id: String::new(),
+                kind: ContainerKind::Map,
+            }],
+            groups: vec![decoded.clone()],
+            deliveries: Vec::new(),
+            prefixes: Vec::new(),
+            expected: serde_json::Value::Null,
+        };
+        let observed = convex_crdt::evaluate(&scenario, std::slice::from_ref(&decoded.id));
+        let entries = observed
+            .get("")
+            .and_then(|root| root.get("entries"))
+            .and_then(serde_json::Value::as_array)
+            .expect("the root map renders entries");
+        assert_eq!(
+            entries.len(),
+            1,
+            "the published container has to reach the root; an owner naming itself renders nothing"
+        );
+        assert_eq!(
+            entries[0].get("key").and_then(serde_json::Value::as_str),
+            Some("body")
+        );
     }
 
     #[test]

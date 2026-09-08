@@ -362,7 +362,9 @@ fn derive_container_owners(operations: &mut [Operation]) {
         if publications != 1 {
             continue;
         }
-        let Some((operation_id, path)) = found else { continue };
+        let Some((operation_id, path)) = found else {
+            continue;
+        };
         for operation in operations.iter_mut() {
             if let Operation::ContainerCreate { id, owner, .. } = operation {
                 if *id == create {
