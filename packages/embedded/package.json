@@ -181,7 +181,7 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
-    "build:ts": "node scripts/compactor.ts && vp pack",
+    "build:ts": "vp pack",
     "prepack": "vp run build",
     "mobile": "node scripts/mobile.ts",
     "mobile:android": "node scripts/mobile.ts android",
@@ -195,7 +195,6 @@
     "test:node": "node scripts/node/smoke.ts",
     "test:stress:node": "node scripts/node/stress.ts",
     "wasm": "node scripts/wasm.ts",
-    "wasm:compactor": "node scripts/compactor.ts",
     "style": "node scripts/style.ts",
     "dev": "vp pack --watch",
     "test": "vp pack && vp test run --config vite/tests.ts --project unit --project storage --project server --project surface && vp test run --config vite/tests.ts --project runtime --maxWorkers=1",

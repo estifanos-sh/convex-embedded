@@ -1,9 +1,6 @@
 import { defineConfig } from "vite-plus";
 
-import { crdtWasm } from "./wasm.js";
-
 export const benchProject = {
-  plugins: [crdtWasm()],
   test: {
     benchmark: {
       include: ["tests/bench/runtime.bench.ts"],

@@ -228,10 +228,9 @@ export const laws: readonly Law[] = [
     covers: [
       "law:doc-empty-value — a new required CRDT field opens and every existing row reads the empty document",
       "reads a required CRDT field with no causal state as empty and takes its first edit",
-      "agrees with the artifact that materializes a field holding no causal state",
     ],
     uncovered:
-      "Two of the four kinds reach a real read path: `text` as an empty string and `loro` as an empty object. Nothing exercises a required `count` or `set` field holding no causal state, so those two values are pinned only as the constants the verifier compares.",
+      "Two of the four kinds reach a real read path: `text` as an empty string and `loro` as an empty object. Nothing exercises a required `count` or `set` field holding no causal state. A third cover named the wasm compactor agreeing on the same empty field; it went with that artifact, and component and client now read through one kernel.",
   },
   {
     id: "doc-optional-absent",

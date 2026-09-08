@@ -722,7 +722,6 @@ function* lawCorpus(): Generator<{ file: string; source: string }> {
     resolve(packageDir, "src"),
     resolve(packageDir, "tests"),
     resolve(packageDir, "scripts"),
-    resolve(repoDir, "crates/compactor/src"),
     resolve(repoDir, "crates/mobile/src"),
     resolve(repoDir, "crates/node/src"),
     resolve(repoDir, "crates/remote/src"),

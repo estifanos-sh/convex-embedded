@@ -2,15 +2,7 @@ cargo-features = ["panic-immediate-abort"]
 
 [workspace]
 resolver = "2"
-members = [
-  "crates/convex-crdt",
-  "crates/storage",
-  "crates/remote",
-  "crates/node",
-  "crates/mobile",
-  "crates/compactor",
-  "vendor/convex-loro",
-]
+members = ["crates/convex-crdt", "crates/storage", "crates/remote", "crates/node", "crates/mobile"]
 exclude = ["vendor/convex", "vendor/turso-core"]
 
 [workspace.package]

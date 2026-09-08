@@ -1,8 +1,6 @@
 import { shuffledSequence } from "./sequence.js";
-import { crdtWasm } from "./wasm.js";
 
 export const runtimeProject = {
-  plugins: [crdtWasm()],
   test: {
     environment: "node",
     include: ["tests/runtime/**/*.ts"],

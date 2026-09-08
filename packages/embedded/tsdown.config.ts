@@ -16,7 +16,6 @@ import { defineConfig } from "vite-plus/pack";
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ) as { version: string };
-const crdtArtifacts = ["scalar", "verify", "loro"] as const;
 
 const main = defineConfig({
   define: { __EMBEDDED_PACKAGE_VERSION__: JSON.stringify(version) },
@@ -104,24 +103,6 @@ const main = defineConfig({
       if (existsSync(componentSchema)) {
         copyFileSync(componentSchema, new URL("./dist/component/schema.js", import.meta.url));
         unlinkSync(componentSchema);
-      }
-      for (const artifact of crdtArtifacts) {
-        const source = new URL(`./src/component/crdt/${artifact}.wasm`, import.meta.url);
-        if (existsSync(source)) {
-          copyFileSync(source, new URL(`./dist/component/crdt/${artifact}.wasm`, import.meta.url));
-        }
-      }
-      const outputArtifacts = readdirSync(new URL("./dist/component/crdt/", import.meta.url))
-        .filter((entry) => entry.endsWith(".wasm"))
-        .sort();
-      if (
-        outputArtifacts.join("\\n") !==
-        crdtArtifacts
-          .map((artifact) => `${artifact}.wasm`)
-          .sort()
-          .join("\\n")
-      ) {
-        throw new Error(`CRDT package artifact audit failed: ${outputArtifacts.join(", ")}`);
       }
       const componentModules = [
         "crdt",

@@ -1,7 +1,4 @@
-import { crdtWasm } from "./wasm.js";
-
 export const causalProject = {
-  plugins: [crdtWasm()],
   test: {
     environment: "node",
     fileParallelism: false,

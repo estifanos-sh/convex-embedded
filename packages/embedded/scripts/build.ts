@@ -6,7 +6,6 @@ import { workspaceVp } from "../../../config/build.ts";
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 run(process.execPath, ["scripts/contract.ts", "--check"], packageDir);
-await import("./compactor.ts");
 run(workspaceVp(), ["pack"], packageDir);
 await import("./wasm.ts");
 await import("./native.ts");
