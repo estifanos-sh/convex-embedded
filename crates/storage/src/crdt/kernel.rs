@@ -86,7 +86,21 @@ impl CrdtField {
     /// A repeat of a group already held is dropped rather than applied twice — the same group
     /// delivered twice is one contribution, and counting it twice is exactly the defect an
     /// idempotent merge exists to prevent.
-    pub fn admit(&mut self, frame: &[u8]) -> Result<(), StorageError> {
+    /// Admit one canonical frame, or a container of them.
+    ///
+    /// A frame opens with `CGRP`; a container opens with a `u32` length, whose first byte would have
+    /// to be `C` for the two to be confusable — a frame past a gigabyte, well beyond every bound
+    /// here. One intent can therefore author more than one group and still travel as one effect,
+    /// which is what a seeded operation needs: its seed is a separate group under the reserved
+    /// actor, and the operation that follows anchors to a scalar that group created.
+    pub fn admit(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        if bytes.starts_with(b"CGRP") {
+            return self.admit_frame(bytes);
+        }
+        self.admit_container(bytes)
+    }
+
+    fn admit_frame(&mut self, frame: &[u8]) -> Result<(), StorageError> {
         let group = decode_group(frame).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
         })?;
@@ -213,6 +227,10 @@ impl CrdtField {
     }
 
     pub fn admit_checkpoint(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        self.admit_container(bytes)
+    }
+
+    fn admit_container(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
         let mut at = 0usize;
         while at < bytes.len() {
             if at + 4 > bytes.len() {
@@ -232,7 +250,7 @@ impl CrdtField {
                     "CRDT checkpoint frame runs past its end".to_owned(),
                 ));
             }
-            self.admit(&bytes[at..end])?;
+            self.admit_frame(&bytes[at..end])?;
             at = end;
         }
         Ok(())

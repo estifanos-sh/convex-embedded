@@ -322,6 +322,19 @@ fn text_splice(
     Ok(operations)
 }
 
+/// Frames as one self-describing byte string, each behind its `u32` length.
+///
+/// The same shape `CrdtField::checkpoint_bytes` writes and `admit` accepts beside a bare frame.
+fn container(frames: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for frame in frames {
+        let length = u32::try_from(frame.len()).unwrap_or(0);
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(frame);
+    }
+    out
+}
+
 fn parse_json(text: &str) -> Result<JsonValue, StorageError> {
     serde_json::from_str(text).map_err(|error| StorageError::Unsatisfiable(error.to_string()))
 }
@@ -388,11 +401,19 @@ pub(crate) fn apply_repository_intent(
             // The seed is its own group under the reserved actor, so every device that seeds the
             // same plain value writes the same bytes and the merge keeps one of them.
             let seeded = seed_operations(kind, seed)?;
-            if !seeded.is_empty() {
-                field.author(SEED_ACTOR, epoch, &seeded)?;
-            }
+            let seed_frame = if seeded.is_empty() {
+                None
+            } else {
+                Some(field.author(SEED_ACTOR, epoch, &seeded)?)
+            };
             let operations = field_operations(field, kind, operation)?;
-            field.author(actor, epoch, &operations).map(Some)
+            let frame = field.author(actor, epoch, &operations)?;
+            // Both groups travel, seed first. The operation anchors to a scalar the seed created,
+            // so a peer handed only the second frame cannot place it and reads the field as empty.
+            Ok(Some(match seed_frame {
+                None => frame,
+                Some(seed_frame) => container(&[&seed_frame, &frame]),
+            }))
         }
     }
 }
@@ -531,21 +552,14 @@ mod field_tests {
         );
     }
 
-    /// A seeded operation authors two groups and returns one.
+    /// A seeded operation authors two groups, and both have to travel.
     ///
-    /// The seed is deliberately its own group under the reserved actor, so that two devices seeding
-    /// the same plain value write identical bytes and the merge keeps one. But `apply_repository_intent`
-    /// calls `field.author(SEED_ACTOR, ..)` for its effect on the local field and drops the frame,
-    /// returning only the group that follows. A peer replaying what was pushed does not get the
-    /// seed, and because the following splice anchors to a scalar the seed created, it cannot place
-    /// that either: the field reads empty rather than merely unseeded.
-    ///
-    /// Ignored rather than deleted. Fixing it means one intent yielding two effects, which changes
-    /// the shape `crdt_repository_intent_apply` returns and the ordinals effect ids hash - not a
-    /// patch. Folding the seed into the device's own group instead would make two devices seeding
-    /// the same value author different bytes, which is the duplication the split exists to prevent.
+    /// The seed is its own group under the reserved actor so that two devices seeding the same
+    /// plain value write identical bytes and the merge keeps one. Returning only the group that
+    /// follows lost more than the seed: that group anchors to a scalar the seed created, so a peer
+    /// replaying the push could not place it either and read the field as empty rather than
+    /// unseeded.
     #[test]
-    #[ignore = "a seeded operation authors the seed under the reserved actor and drops its frame"]
     fn a_seeded_operation_pushes_every_group_it_authored() {
         let mut authored = CrdtField::default();
         let returned = apply_repository_intent(
