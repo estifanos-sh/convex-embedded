@@ -16,7 +16,8 @@ import { encodeGroup } from "../../kernel/author.js";
 import { sha256 } from "../../kernel/hash.js";
 import type { ContainerKind, CrdtScalar, Group } from "../../kernel/merge.js";
 import type { AuthoredOperation } from "../../kernel/operation.js";
-import { materialize as materializeScenario, type Scenario } from "../../kernel/state.js";
+import { materialize as materializeScenario } from "../../kernel/materialize.js";
+import { type Scenario } from "../../kernel/state.js";
 import { Refusal, valuesEqual, type CrdtValue } from "../../kernel/value.js";
 import { decodeFrame, ROOT, type DecodedFrame } from "./frame.js";
 
@@ -400,9 +401,9 @@ export class NativeEngine {
    * A field holding no causal state reads as its kind's empty value rather than as absent: the
    * empty value is what the field holds, not a stand-in for what it does not.
    */
-  async materialize(kind: CrdtKind): Promise<unknown> {
+  materialize(kind: CrdtKind): unknown {
     if (this.#groups.length === 0) return emptyValue(kind);
-    return readContainer(kind, await this.#observe(kind));
+    return readContainer(kind, this.#observe(kind));
   }
 
   /**
@@ -567,13 +568,13 @@ export class NativeEngine {
     return this.#groups[0]?.epoch ?? "0";
   }
 
-  async #observe(kind: CrdtKind): Promise<Observed> {
+  #observe(kind: CrdtKind): Observed {
     const scenario: Scenario = {
       epoch: this.#epoch(),
       containers: [{ id: ROOT, kind: rootKind(kind) }],
       groups: this.#groups,
     };
-    const output = await materializeScenario(
+    const output = materializeScenario(
       scenario,
       this.#groups.map((group) => group.id),
     );
@@ -593,7 +594,7 @@ export class NativeEngine {
       return [{ type: intent.op === "add" ? "setAdd" : "setRetract", address: null, value }];
     }
     if (kind === "text" && intent.op === "splice") {
-      const observed = this.#groups.length === 0 ? {} : await this.#observe("text");
+      const observed = this.#groups.length === 0 ? {} : this.#observe("text");
       const scalars = observed["scalars"];
       return textSplice(Array.isArray(scalars) ? (scalars as string[]) : [], intent);
     }

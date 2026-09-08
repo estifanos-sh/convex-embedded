@@ -14,7 +14,8 @@
  * across the restore, because that answer was true when it was given.
  */
 
-import { materialize, type Scenario } from "./state.js";
+import { materialize } from "./materialize.js";
+import { type Scenario } from "./state.js";
 import { type Container, type Group } from "./merge.js";
 
 export type DeliveryStatus = "applied" | "pending" | "duplicate" | "rejected";

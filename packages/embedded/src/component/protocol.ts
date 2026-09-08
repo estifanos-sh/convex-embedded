@@ -1877,7 +1877,7 @@ async function fieldMaterialize(
   }
   engine.reset();
   for (const source of sources) engine.import(source);
-  return { value: await engine.materialize(field.kind), bytes, effects: page.length };
+  return { value: engine.materialize(field.kind), bytes, effects: page.length };
 }
 
 /**

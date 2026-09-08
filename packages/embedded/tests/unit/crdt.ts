@@ -28,7 +28,7 @@ const engines = vi.hoisted(() => {
         const snapshot = new Uint8Array([sources, bytes]);
         return snapshot.byteLength > max ? null : snapshot;
       },
-      materialize: async () => ({ sources, bytes }),
+      materialize: () => ({ sources, bytes }),
     };
   }
   return { created, nativeEngine };

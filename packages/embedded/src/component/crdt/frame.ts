@@ -137,7 +137,7 @@ const affinityOf = (bits: number) => ({
  * Point each `container.create` at the operation that publishes its ref, and at where inside that
  * operation's value it sits.
  *
- * `law:crdt-field-scope`: a create "accepts no owner path: the engine derives the owner operation
+ * `law:crdt-container-ref`: a create "accepts no owner path: the engine derives the owner operation
  * and canonical path from exactly one publication of that ref in the same group". The frame carries
  * only the kind, so the owner has to be recovered here. Left naming itself, a create can never
  * activate — activation asks whether the owner is a materialized winner among some container's
@@ -158,8 +158,9 @@ const withDerivedOwners = (operations: readonly Operation[]): Operation[] => {
       const value = publishedValue(candidate);
       if (value === undefined) continue;
       const path: ValuePath = [];
-      if (!publishes(value, operation.id, path)) continue;
-      publications += 1;
+      const occurrences = publicationsIn(value, operation.id, path);
+      if (occurrences === 0) continue;
+      publications += occurrences;
       found = { operationId: candidate.id, path };
     }
     if (publications !== 1 || found === undefined) continue;
@@ -170,30 +171,51 @@ const withDerivedOwners = (operations: readonly Operation[]): Operation[] => {
 
 type ValuePath = ({ readonly key: string } | { readonly index: string })[];
 
-/** The value an operation publishes, for the operations that carry one. */
-const publishedValue = (operation: Operation): CrdtScalar | undefined =>
-  "value" in operation ? (operation.value as CrdtScalar) : undefined;
+/**
+ * The value an operation publishes, for the operations that may own a container.
+ *
+ * The set `validate.ts` allows as owners, and no wider: a set retraction or a text mark carries a
+ * value but cannot own what it names. `wire.rs` admits exactly these too, or the two decoders can
+ * disagree about which operation owns a container in one frame.
+ */
+const OWNING_OPERATIONS = new Set([
+  "registerAssign",
+  "setAdd",
+  "mapAssign",
+  "sequenceInsert",
+  "treeInsert",
+]);
 
-/** Whether `value` names `container`, recording the path taken to reach it. */
-const publishes = (value: CrdtScalar, container: string, path: ValuePath): boolean => {
-  if (value.type === "container") return value.containerId === container;
+const publishedValue = (operation: Operation): CrdtScalar | undefined =>
+  OWNING_OPERATIONS.has(operation.type) && "value" in operation
+    ? (operation.value as CrdtScalar)
+    : undefined;
+
+/**
+ * How many times `value` names `container`, recording the path to the first occurrence.
+ *
+ * Counted rather than short-circuited: two references inside one array would otherwise look like
+ * one publication and take an owner the law refuses.
+ */
+const publicationsIn = (value: CrdtScalar, container: string, path: ValuePath): number => {
+  if (value.type === "container") return value.containerId === container ? 1 : 0;
   if (value.type === "array") {
-    return value.items.some((item, index) => {
-      path.push({ index: String(index) });
-      if (publishes(item, container, path)) return true;
-      path.pop();
-      return false;
-    });
+    return value.items.reduce((total, item, index) => {
+      const here: ValuePath = [{ index: String(index) }];
+      const found = publicationsIn(item, container, here);
+      if (found > 0 && path.length === 0) path.push(...here);
+      return total + found;
+    }, 0);
   }
   if (value.type === "object") {
-    return value.entries.some((entry) => {
-      path.push({ key: entry.key });
-      if (publishes(entry.value, container, path)) return true;
-      path.pop();
-      return false;
-    });
+    return value.entries.reduce((total, entry) => {
+      const here: ValuePath = [{ key: entry.key }];
+      const found = publicationsIn(entry.value, container, here);
+      if (found > 0 && path.length === 0) path.push(...here);
+      return total + found;
+    }, 0);
   }
-  return false;
+  return 0;
 };
 
 const operationOf = (authored: AuthoredOperation, id: string): Operation => {

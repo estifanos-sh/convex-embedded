@@ -246,6 +246,38 @@ mod authoring {
         assert_eq!(owner.path, Vec::new());
     }
 
+    /// Two references to one create inside a single value are two publications, not one.
+    ///
+    /// `law:crdt-container-ref` allows exactly one, and a scan that stopped at the first match
+    /// inside an array would count this as one and hand the create an owner the law refuses.
+    #[test]
+    fn two_references_in_one_value_are_not_a_single_publication() {
+        let container = "11111111111111111111111111111111:7:0".to_owned();
+        let reference = CanonicalValue::Container {
+            container_id: container,
+            kind: ContainerKind::Text,
+        };
+        let operations = vec![
+            AuthoredOperation::ContainerCreate { kind: 5 },
+            AuthoredOperation::MapAssign {
+                container: None,
+                key: "body".to_owned(),
+                value: CanonicalValue::Array {
+                    items: vec![reference.clone(), reference],
+                },
+            },
+        ];
+        let frame = encode_group(&header(), &operations).expect("encodes");
+        let decoded = decode_group(&frame).expect("decodes");
+        let Operation::ContainerCreate { id, owner, .. } = &decoded.operations[0] else {
+            panic!("the first operation is the create");
+        };
+        assert_eq!(
+            &owner.operation_id, id,
+            "two occurrences are not one publication, so the create keeps no derived owner"
+        );
+    }
+
     /// The point of deriving the owner: the published container actually materializes.
     ///
     /// Naming itself, a create can never be a materialized winner of any container — it belongs to

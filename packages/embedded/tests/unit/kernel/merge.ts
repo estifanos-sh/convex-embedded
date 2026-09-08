@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { materialize, type Scenario } from "../../../src/kernel/state.js";
+import { materialize } from "../../../src/kernel/materialize.js";
+import { type Scenario } from "../../../src/kernel/state.js";
 
 /**
  * Drives the production merge engine against the semantic corpus.

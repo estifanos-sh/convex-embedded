@@ -327,7 +327,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
 /// Point each `container.create` at the operation that publishes its ref, and at where inside that
 /// operation's value it sits.
 ///
-/// `law:crdt-field-scope`: create "accepts no owner path: the engine derives the owner operation and
+/// `law:crdt-container-ref`: create "accepts no owner path: the engine derives the owner operation and
 /// canonical path from exactly one publication of that ref in the same group". The frame carries
 /// only the kind, so the owner has to be recovered here. Left naming itself — which is what a
 /// decoder that skipped this step produced — a create can never activate: activation asks whether
@@ -354,8 +354,9 @@ fn derive_container_owners(operations: &mut [Operation]) {
             };
             let id = operation.id();
             let mut path = Vec::new();
-            if publishes(value, &create, &mut path) {
-                publications += 1;
+            let occurrences = publications_in(value, &create, &mut path);
+            if occurrences > 0 {
+                publications += occurrences;
                 found = Some((id.to_owned(), path));
             }
         }
@@ -376,44 +377,61 @@ fn derive_container_owners(operations: &mut [Operation]) {
     }
 }
 
-/// The value an operation publishes, for the operations that carry one.
+/// The value an operation publishes, for the operations that may own a container.
+///
+/// The set `validate.rs`/`validate.ts` allow as owners, and no wider: a set retraction or a text
+/// mark carries a value but cannot own what it names. `frame.ts` has to admit exactly these, or the
+/// two decoders can disagree about which operation owns a container in one frame.
 fn operation_value(operation: &Operation) -> Option<&CanonicalValue> {
     match operation {
         Operation::RegisterAssign { value, .. }
         | Operation::SetAdd { value, .. }
-        | Operation::SetRetract { value, .. }
         | Operation::MapAssign { value, .. }
         | Operation::SequenceInsert { value, .. }
-        | Operation::TextMarkAssign { value, .. } => Some(value),
+        | Operation::TreeInsert { value, .. } => Some(value),
         _ => None,
     }
 }
 
-/// Whether `value` names `container`, recording the path taken to reach it.
-fn publishes(value: &CanonicalValue, container: &str, path: &mut Vec<ValuePathSegment>) -> bool {
+/// How many times `value` names `container`, recording the path to the first occurrence.
+///
+/// Counted rather than short-circuited: two references inside one array would otherwise look like
+/// one publication and take an owner the law refuses.
+fn publications_in(
+    value: &CanonicalValue,
+    container: &str,
+    path: &mut Vec<ValuePathSegment>,
+) -> usize {
     match value {
-        CanonicalValue::Container { container_id, .. } => container_id == container,
-        CanonicalValue::Array { items } => items.iter().enumerate().any(|(index, item)| {
-            path.push(ValuePathSegment::Index(ValuePathIndex {
-                index: index.to_string(),
-            }));
-            if publishes(item, container, path) {
-                return true;
-            }
-            path.pop();
-            false
-        }),
-        CanonicalValue::Object { entries } => entries.iter().any(|entry| {
-            path.push(ValuePathSegment::Key(ValuePathKey {
-                key: entry.key.clone(),
-            }));
-            if publishes(&entry.value, container, path) {
-                return true;
-            }
-            path.pop();
-            false
-        }),
-        _ => false,
+        CanonicalValue::Container { container_id, .. } => usize::from(container_id == container),
+        CanonicalValue::Array { items } => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let mut here = vec![ValuePathSegment::Index(ValuePathIndex {
+                    index: index.to_string(),
+                })];
+                let found = publications_in(item, container, &mut here);
+                if found > 0 && path.is_empty() {
+                    path.extend(here);
+                }
+                found
+            })
+            .sum(),
+        CanonicalValue::Object { entries } => entries
+            .iter()
+            .map(|entry| {
+                let mut here = vec![ValuePathSegment::Key(ValuePathKey {
+                    key: entry.key.clone(),
+                })];
+                let found = publications_in(&entry.value, container, &mut here);
+                if found > 0 && path.is_empty() {
+                    path.extend(here);
+                }
+                found
+            })
+            .sum(),
+        _ => 0,
     }
 }
 
