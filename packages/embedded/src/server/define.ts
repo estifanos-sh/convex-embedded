@@ -108,7 +108,7 @@ const MAX_TRACKED_RANGES = 1_024;
 const MAX_TRACKED_SCAN = 8_192;
 const MAX_CRDT_WITNESSES = 8_192;
 const REPLAY_TTL_MS = 60_000;
-const SEED_PEER = "18446744073709551614";
+const SEED_PEER = "73656564000000000000000000000001";
 
 type EmbeddedRegisteredFunction = {
   __embeddedHandler?: (ctx: unknown, args: Record<string, unknown>) => unknown;

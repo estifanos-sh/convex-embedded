@@ -531,6 +531,46 @@ mod field_tests {
         );
     }
 
+    /// A seeded operation authors two groups and returns one.
+    ///
+    /// The seed is deliberately its own group under the reserved actor, so that two devices seeding
+    /// the same plain value write identical bytes and the merge keeps one. But `apply_repository_intent`
+    /// calls `field.author(SEED_ACTOR, ..)` for its effect on the local field and drops the frame,
+    /// returning only the group that follows. A peer replaying what was pushed does not get the
+    /// seed, and because the following splice anchors to a scalar the seed created, it cannot place
+    /// that either: the field reads empty rather than merely unseeded.
+    ///
+    /// Ignored rather than deleted. Fixing it means one intent yielding two effects, which changes
+    /// the shape `crdt_repository_intent_apply` returns and the ordinals effect ids hash - not a
+    /// patch. Folding the seed into the device's own group instead would make two devices seeding
+    /// the same value author different bytes, which is the duplication the split exists to prevent.
+    #[test]
+    #[ignore = "a seeded operation authors the seed under the reserved actor and drops its frame"]
+    fn a_seeded_operation_pushes_every_group_it_authored() {
+        let mut authored = CrdtField::default();
+        let returned = apply_repository_intent(
+            &mut authored,
+            CrdtFieldKind::Text,
+            PEER_A,
+            &CrdtRepositoryIntentKind::SeededOperation {
+                operation: splice(7, 0, "!"),
+                seed: JsonValue::from("history"),
+            },
+        )
+        .expect("apply the seeded operation")
+        .expect("a seeded operation authors an effect");
+
+        // What a peer receiving only the pushed bytes would hold. The seed is authored under the
+        // reserved actor as its own group, so a caller handed one frame cannot reconstruct it.
+        let mut received = CrdtField::default();
+        received.admit(&returned).expect("admit the pushed frame");
+        assert_eq!(
+            value(&received, CrdtFieldKind::Text),
+            value(&authored, CrdtFieldKind::Text),
+            "every group a seeded operation authored has to reach the peer that replays it"
+        );
+    }
+
     #[test]
     fn counter_and_set_materialize() {
         let mut counter = CrdtField::default();

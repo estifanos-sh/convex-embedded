@@ -1459,7 +1459,7 @@ describe("v5 server surface", () => {
     const payload = new TextEncoder().encode(`seed:${effectOrdinal}`).buffer as ArrayBuffer;
     return {
       effectId: `effect:${effectOrdinal}`,
-      peerId: "18446744073709551614",
+      peerId: "73656564000000000000000000000001",
       table,
       rowId,
       field,

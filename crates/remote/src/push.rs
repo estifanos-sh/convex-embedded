@@ -803,13 +803,21 @@ fn decode_crdt_effect(value: &serde_json::Value) -> RemoteResult<CrdtEffect> {
     })
 }
 
+/// A peer names either a device, spelled as an exact unsigned decimal, or an actor directly,
+/// spelled as thirty-two lowercase hex digits.
+///
+/// The second spelling is what the reserved seed uses, and a row whose collaborative field is
+/// seeded non-empty puts it straight into this envelope. Admitting only the first meant the store
+/// could not push its own initializer.
 fn exact_peer_id(value: String) -> RemoteResult<String> {
-    if value.is_empty()
-        || (value.len() > 1 && value.starts_with('0'))
-        || value.parse::<u64>().is_err()
-    {
+    let decimal = !value.is_empty()
+        && !(value.len() > 1 && value.starts_with('0'))
+        && value.parse::<u64>().is_ok();
+    let actor = value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !decimal && !actor {
         return Err(RemoteError::Protocol(
-            "CRDT effect peerId must be an exact unsigned decimal string".to_owned(),
+            "CRDT effect peerId must be an exact unsigned decimal string or a 32-hex actor"
+                .to_owned(),
         ));
     }
     Ok(value)
@@ -1253,6 +1261,35 @@ mod tests {
             "revisionCheckpoints": [],
         })
         .to_string()
+    }
+
+    fn envelope_with_crdt(peer_id: &str) -> String {
+        // Empty payload bytes, so the hash is the SHA-256 of nothing and the fixture needs no
+        // crypto of its own; the peer id is the only thing under test here.
+        let base = envelope_with_after_images(&serde_json::json!([]));
+        let mut value: serde_json::Value = serde_json::from_str(&base).expect("parse envelope");
+        value["crdt"] = serde_json::json!([{
+            "effectId": "e1",
+            "peerId": peer_id,
+            "table": "documents",
+            "rowId": "documents|1",
+            "field": "body",
+            "kind": "text",
+            "epoch": 0,
+            "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "payload": { "$bytes": "" },
+            "intent": { "type": "operation" },
+        }]);
+        value.to_string()
+    }
+
+    /// The reserved seed peer is a 32-hex actor, and a non-empty seeded field puts it straight into
+    /// the push envelope. A gate that admits only decimal cannot carry the store's own initializer.
+    #[test]
+    fn the_reserved_seed_peer_survives_a_push_envelope() {
+        decode_envelope(&envelope_with_crdt("7")).expect("a decimal peer decodes");
+        decode_envelope(&envelope_with_crdt(storage::crdt::SEED_PEER_TEXT))
+            .expect("the reserved seed peer decodes");
     }
 
     #[test]

@@ -1225,7 +1225,8 @@ describe("CRDT maintenance", () => {
 });
 
 // The reserved initialization peer; an `initialize` effect must carry it.
-const SEED_PEER = "18446744073709551614";
+// The actor the store spells SEED_PEER_TEXT, not Loro's reserved u64 peer it replaced.
+const SEED_PEER = "73656564000000000000000000000001";
 
 type CommitEffect = {
   effectId: string;

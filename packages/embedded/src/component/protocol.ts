@@ -61,7 +61,7 @@ const MAX_CRDT_PAYLOAD_BYTES = 1_048_576;
 const MAX_PULL_CRDT_PAYLOADS = 512;
 const MAX_PULL_CHECKPOINT_CHUNKS = 16;
 const MAX_CRDT_FIELDS_PER_ROW = 64;
-const SEED_PEER = "18446744073709551614";
+const SEED_PEER = "73656564000000000000000000000001";
 const MAX_MATERIALIZE_ROWS = 128;
 const MAX_MATERIALIZE_FIELDS = 128; // Counted per row: N declared fields cap a table at 128/N rows.
 const CONVEX_TRANSACTION_BYTES = 16 * 1024 * 1024;
@@ -1470,8 +1470,8 @@ async function crdtWrite(
   if (effect.hash !== (await bytesHash(effect.payload))) {
     throw new Error("CRDT effect hash does not match its causal bytes.");
   }
-  if (!/^[0-9]+$/.test(effect.peerId)) {
-    throw new Error("CRDT peer ID must be a decimal u64 string.");
+  if (!/^[0-9]+$/.test(effect.peerId) && !/^[0-9a-f]{32}$/.test(effect.peerId)) {
+    throw new Error("CRDT peer ID must be a decimal string or a 32-hex actor.");
   }
   const initialize =
     typeof effect.intent === "object" &&

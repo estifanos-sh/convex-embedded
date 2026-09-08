@@ -211,7 +211,10 @@ describe("native CRDT verification", () => {
   test("admits a seeded initialization only against an empty causal base", async () => {
     const engine = nativeEngine();
     const seed = frame(SEED_ACTOR, 0n, [textInsert(null, "abc")]);
-    const intent = request("text", "18446744073709551614", { op: "initialize", value: "abc" });
+    const intent = request("text", "73656564000000000000000000000001", {
+      op: "initialize",
+      value: "abc",
+    });
     expect(await engine.verify(intent, buffer(seed))).toBe(true);
 
     engine.import(buffer(frame(fromHex(PEER), 0n, [textInsert(null, "hi")])));
