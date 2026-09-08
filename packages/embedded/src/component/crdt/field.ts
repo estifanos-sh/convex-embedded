@@ -80,7 +80,7 @@ export async function checkpointRemove(
   limit: number,
 ): Promise<{ deleted: number; isDone: boolean } | null> {
   const [reference] = await ctx.db
-    .query("pins")
+    .query("snapshots")
     .withIndex("by_checkpointid", (q) => q.eq("checkpointId", checkpoint._id))
     .take(1);
   if (reference) return null;
@@ -96,11 +96,11 @@ export async function checkpointRemove(
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(2),
     ctx.db
-      .query("staging")
+      .query("captures")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(1),
     ctx.db
-      .query("pins")
+      .query("snapshots")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(1),
   ]);

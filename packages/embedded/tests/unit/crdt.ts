@@ -235,8 +235,8 @@ function context(input: {
   payloads?: Payload[];
   chunks?: Record<string, string[]>;
   blobs?: Array<string | Blob>;
-  staging?: Staged[];
-  links?: Link[];
+  captures?: Staged[];
+  snapshots?: Link[];
 }) {
   const store = database({
     fields: input.field
@@ -248,8 +248,8 @@ function context(input: {
     chunks: Object.entries(input.chunks ?? {}).flatMap(([blobId, ids]) =>
       ids.map((_id, ordinal) => ({ _id, blobId, ordinal })),
     ),
-    staging: (input.staging ?? []) as Row[],
-    pins: (input.links ?? []) as Row[],
+    captures: (input.captures ?? []) as Row[],
+    snapshots: (input.snapshots ?? []) as Row[],
   });
   return {
     ctx: { db: store.db },
@@ -344,7 +344,7 @@ describe("CRDT maintenance", () => {
       "revisions",
       "blobs",
       "chunks",
-      "pins",
+      "snapshots",
     ]);
   });
 
@@ -366,7 +366,7 @@ describe("CRDT maintenance", () => {
       query: (table: string) => ({
         withIndex: () => ({
           unique: async () => (table === "revisions" ? existing : null),
-          take: async () => (table === "fields" || table === "pins" ? [] : []),
+          take: async () => (table === "fields" || table === "snapshots" ? [] : []),
         }),
       }),
       insert: async () => {
@@ -436,7 +436,7 @@ describe("CRDT maintenance", () => {
           status: "retained",
         },
       ],
-      pins: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
+      snapshots: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
       blobs: [blobRow("blob:1")],
       chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0 }],
     });
@@ -455,7 +455,7 @@ describe("CRDT maintenance", () => {
       { table: "revisions", id: "revisions:1" },
       { table: "blobs", id: "blob:1" },
       { table: "chunks", id: "blobChunks:1" },
-      { table: "pins", id: "revisionCrdt:1" },
+      { table: "snapshots", id: "revisionCrdt:1" },
     ]);
   });
 
@@ -475,7 +475,7 @@ describe("CRDT maintenance", () => {
           createdAt: 1,
         },
       ],
-      pins: [
+      snapshots: [
         {
           _id: "revisionCrdt:1",
           revId: "revision:1",
@@ -507,7 +507,7 @@ describe("CRDT maintenance", () => {
       handler(revisionRemove)({ db: store.db }, { ...target, numItems: 10 }),
     ).resolves.toEqual({ deleted: 2, isDone: true });
     expect(store.table("chunks")).toEqual([]);
-    expect(store.table("pins")).toEqual([]);
+    expect(store.table("snapshots")).toEqual([]);
     expect(store.table("revisions")).toEqual([]);
 
     await expect(
@@ -526,7 +526,7 @@ describe("CRDT maintenance", () => {
           status: "retained",
         },
       ],
-      pins: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
+      snapshots: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
     });
     await expect(
       handler(revisionRemove)(
@@ -849,7 +849,7 @@ describe("CRDT maintenance", () => {
     const store = database({
       revisions: [revision],
       fields: [field],
-      pins: [
+      snapshots: [
         {
           _id: "revisionCrdt:1",
           revId: "revision:1",
@@ -1023,7 +1023,7 @@ describe("CRDT maintenance", () => {
       ],
       chunks: { "blob:1": ["chunk:1"], "blob:2": ["chunk:2"] },
       blobs: ["blob:1", "blob:2"],
-      staging: [
+      captures: [
         {
           _id: "revisionStaging:1",
           captureId: "replay:1:0",
@@ -1077,7 +1077,7 @@ describe("CRDT maintenance", () => {
       revId: created.revId,
     });
     expect(new Uint8Array(snapshots[0].bytes)).toEqual(new Uint8Array(bytes));
-    expect(state.store.table("pins")[0].blobId).not.toBe("blob:1");
+    expect(state.store.table("snapshots")[0].blobId).not.toBe("blob:1");
   });
 
   test("never adopts a blob whose bytes a removal already released", async () => {
@@ -1104,7 +1104,7 @@ describe("CRDT maintenance", () => {
       handler(remove)(state.ctx, { ...args, expectedEpoch: 1, numItems: 1 }),
     ).resolves.toEqual({ deleted: 1, isDone: false });
     await handler(revisionCreateReplay)(state.ctx, capture);
-    expect(state.store.table("pins")[0].blobId).not.toBe("blob:1");
+    expect(state.store.table("snapshots")[0].blobId).not.toBe("blob:1");
 
     const staging = context({
       field: null,
@@ -1625,8 +1625,8 @@ describe("CRDT push fold", () => {
           bytes: new Uint8Array(checkpointBytes).fill(9).buffer,
         },
       ],
-      pins: links,
-      staging: [],
+      snapshots: links,
+      captures: [],
     };
   }
 

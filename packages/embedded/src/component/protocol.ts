@@ -709,7 +709,7 @@ async function revisionCheckpointsStage(
     }
     const captureId = `${replayId}:${checkpoint.ordinal}`;
     const staged = await ctx.db
-      .query("staging")
+      .query("captures")
       .withIndex("by_captureid", (q) => q.eq("captureId", captureId))
       .take(MAX_REPLAY_REVISION_FIELDS + 1);
     if (staged.length > MAX_REPLAY_REVISION_FIELDS) {
@@ -742,7 +742,7 @@ async function revisionCheckpointsStage(
         throw new Error("Revision checkpoint capture changed.");
       }
       if (!existing) {
-        await ctx.db.insert("staging", {
+        await ctx.db.insert("captures", {
           captureId,
           table: checkpoint.table,
           rowId: checkpoint.rowId,
@@ -776,7 +776,7 @@ async function revisionCheckpointsRead(
   return await Promise.all(
     checkpoints.map(async (checkpoint) => {
       const staged = await ctx.db
-        .query("staging")
+        .query("captures")
         .withIndex("by_captureid", (q) => q.eq("captureId", checkpoint.captureId))
         .take(MAX_REPLAY_REVISION_FIELDS + 1);
       if (staged.length !== checkpoint.snapshots.length) {
@@ -815,14 +815,14 @@ async function revisionCheckpointsDelete(
 ): Promise<void> {
   for (const checkpoint of checkpoints) {
     const staged = await ctx.db
-      .query("staging")
+      .query("captures")
       .withIndex("by_captureid", (q) => q.eq("captureId", checkpoint.captureId))
       .take(MAX_REPLAY_REVISION_FIELDS + 1);
     if (staged.length > MAX_REPLAY_REVISION_FIELDS) {
       throw new Error("Revision checkpoint capture has too many fields.");
     }
     for (const entry of staged) {
-      await ctx.db.delete("staging", entry._id);
+      await ctx.db.delete("captures", entry._id);
       await revisionBlobDeleteIfUnreferenced(ctx, entry.blobId);
     }
   }
@@ -877,11 +877,11 @@ async function revisionBlobDeleteIfUnreferenced(
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .first(),
     ctx.db
-      .query("pins")
+      .query("snapshots")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .first(),
     ctx.db
-      .query("staging")
+      .query("captures")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .first(),
   ]);

@@ -139,7 +139,7 @@ export const restoreRead = internalQuery({
     const row = await rowRead(ctx, args.table, args.rowId, args.revId);
     if (!row) throw new Error("Revision not found.");
     const links = await ctx.db
-      .query("pins")
+      .query("snapshots")
       .withIndex("by_revid", (q) => q.eq("revId", row.revId))
       .take(MAX_CRDT_FIELDS + 1);
     if (links.length > MAX_CRDT_FIELDS) throw new Error("Revision has too many CRDT fields.");
@@ -314,7 +314,7 @@ export const restore = mutation({
     if (!target) throw new Error("Revision not found.");
     if (target.status === "active") return value(ctx, target);
     const links = await ctx.db
-      .query("pins")
+      .query("snapshots")
       .withIndex("by_revid", (q) => q.eq("revId", target.revId))
       .take(MAX_CRDT_FIELDS + 1);
     for (const link of links) {
@@ -400,7 +400,7 @@ export const remove = mutation({
     let deleted = 0;
     while (deleted < limit) {
       const [link] = await ctx.db
-        .query("pins")
+        .query("snapshots")
         .withIndex("by_revid", (q) => q.eq("revId", args.revId))
         .take(1);
       if (!link) return deleteResult(removed + deleted, true);
@@ -409,7 +409,7 @@ export const remove = mutation({
       if (!result.isDone) return deleteResult(removed + deleted, false);
     }
     const [remaining] = await ctx.db
-      .query("pins")
+      .query("snapshots")
       .withIndex("by_revid", (q) => q.eq("revId", args.revId))
       .take(1);
     return deleteResult(removed + deleted, remaining === undefined);
@@ -418,11 +418,11 @@ export const remove = mutation({
 
 async function removeRevisionLink(
   ctx: MutationCtx,
-  link: DataModel["pins"]["document"],
+  link: DataModel["snapshots"]["document"],
   limit: number,
 ): Promise<{ deleted: number; isDone: boolean }> {
   if (!link.blobId) {
-    await ctx.db.delete("pins", link._id);
+    await ctx.db.delete("snapshots", link._id);
     return deleteResult(1, true);
   }
   const [checkpoints, staging, revisions] = await Promise.all([
@@ -431,16 +431,16 @@ async function removeRevisionLink(
       .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
       .take(1),
     ctx.db
-      .query("staging")
+      .query("captures")
       .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
       .take(1),
     ctx.db
-      .query("pins")
+      .query("snapshots")
       .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
       .take(2),
   ]);
   if (checkpoints[0] || staging[0] || revisions.some((reference) => reference._id !== link._id)) {
-    await ctx.db.delete("pins", link._id);
+    await ctx.db.delete("snapshots", link._id);
     return deleteResult(1, true);
   }
   const blob = await ctx.db.get(link.blobId);
@@ -452,7 +452,7 @@ async function removeRevisionLink(
   const page = chunks.slice(0, limit);
   for (const chunk of page) await ctx.db.delete("chunks", chunk._id);
   if (chunks.length > page.length) return deleteResult(page.length + (blob ? 1 : 0), false);
-  await ctx.db.delete("pins", link._id);
+  await ctx.db.delete("snapshots", link._id);
   return deleteResult(page.length + (blob ? 2 : 1), true);
 }
 
@@ -479,7 +479,7 @@ async function insert(
     args.captureId === undefined
       ? undefined
       : await ctx.db
-          .query("staging")
+          .query("captures")
           .withIndex("by_captureid", (q) => q.eq("captureId", args.captureId!))
           .take(MAX_CRDT_FIELDS + 1);
   if (staged && staged.length > MAX_CRDT_FIELDS)
@@ -527,9 +527,9 @@ async function insert(
   });
   for (const item of snapshots) {
     const blobId = await inlineBlob(ctx, item.bytes, item.hash);
-    await ctx.db.insert("pins", { revId, field: item.field, kind: item.kind, blobId });
+    await ctx.db.insert("snapshots", { revId, field: item.field, kind: item.kind, blobId });
   }
-  for (const entry of staged ?? []) await ctx.db.delete("staging", entry._id);
+  for (const entry of staged ?? []) await ctx.db.delete("captures", entry._id);
   const row = await rowRead(ctx, args.table, args.rowId, revId);
   if (!row) throw new Error("Created revision was not readable.");
   return value(ctx, row);
@@ -555,7 +555,7 @@ async function liveSnapshots(ctx: MutationCtx, table: string, rowId: string) {
 }
 async function value(ctx: QueryCtx, row: any) {
   const crdt = await ctx.db
-    .query("pins")
+    .query("snapshots")
     .withIndex("by_revid", (q) => q.eq("revId", row.revId))
     .take(MAX_CRDT_FIELDS + 1);
   return {

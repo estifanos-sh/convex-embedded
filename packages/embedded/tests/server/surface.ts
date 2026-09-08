@@ -2854,7 +2854,7 @@ describe("v5 server surface", () => {
     ];
     const tables: Record<string, Array<Record<string, any>>> = {
       revisions,
-      pins: [],
+      snapshots: [],
       crdtFields: [],
     };
     const db = {

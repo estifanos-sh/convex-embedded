@@ -194,7 +194,7 @@ export default defineSchema({
       "createdAt",
     ]),
 
-  pins: defineTable({
+  snapshots: defineTable({
     revId: v.string(),
     field: v.string(),
     kind: crdtKindValidator,
@@ -205,7 +205,7 @@ export default defineSchema({
     .index("by_checkpointid", ["checkpointId"])
     .index("by_blobid", ["blobId"]),
 
-  staging: defineTable({
+  captures: defineTable({
     captureId: v.string(),
     table: v.string(),
     rowId: v.string(),
