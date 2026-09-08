@@ -147,8 +147,9 @@ fn operation_id(operation: &convex_crdt::protocol::Operation) -> String {
 
 mod authoring {
     use convex_crdt::{
-        decode_group, encode_group, protocol::CanonicalValue, AuthoredOperation, EncodeError,
-        GroupHeader,
+        decode_group, encode_group,
+        protocol::{CanonicalValue, ContainerKind, Operation},
+        AuthoredOperation, EncodeError, GroupHeader,
     };
 
     fn header() -> GroupHeader {
@@ -210,6 +211,39 @@ mod authoring {
         assert_eq!(decoded.operations.len(), operations.len());
         assert_eq!(decoded.epoch, "3");
         assert_eq!(decoded.counter, "7");
+    }
+
+    /// `law:crdt-field-scope`: a create "accepts no owner path: the engine derives the owner
+    /// operation and canonical path from exactly one publication of that ref in the same group".
+    ///
+    /// Left naming itself, a create can never activate — activation asks whether the owner is a
+    /// materialized winner among some container's operations, and a create belongs to no container.
+    /// Every dynamic container would stay inert however it was published.
+    #[test]
+    fn a_create_takes_its_owner_from_the_operation_that_publishes_it() {
+        let operations = vec![
+            AuthoredOperation::ContainerCreate { kind: 5 },
+            AuthoredOperation::MapAssign {
+                container: None,
+                key: "body".to_owned(),
+                value: CanonicalValue::Container {
+                    container_id: "11111111111111111111111111111111:7:0".to_owned(),
+                    kind: ContainerKind::Text,
+                },
+            },
+        ];
+        let frame = encode_group(&header(), &operations).expect("encodes");
+        let decoded = decode_group(&frame).expect("decodes");
+        let Operation::ContainerCreate { id, owner, .. } = &decoded.operations[0] else {
+            panic!("the first operation is the create");
+        };
+        assert_eq!(
+            owner.operation_id,
+            decoded.operations[1].id(),
+            "the create must name the assignment that published it, not itself"
+        );
+        assert_ne!(&owner.operation_id, id);
+        assert_eq!(owner.path, Vec::new());
     }
 
     #[test]

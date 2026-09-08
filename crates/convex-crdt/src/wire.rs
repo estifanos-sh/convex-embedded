@@ -11,7 +11,10 @@
 
 use base64::Engine as _;
 
-use crate::protocol::{CanonicalValue, ContainerKind, ContainerOwner, Group, Operation};
+use crate::protocol::{
+    CanonicalValue, ContainerKind, ContainerOwner, Group, Operation, ValuePathIndex, ValuePathKey,
+    ValuePathSegment,
+};
 
 const MAGIC: &[u8; 4] = b"CGRP";
 const VERSION: u8 = 1;
@@ -321,6 +324,97 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
 ///
 /// The frame's declared length is checked against the bytes actually received, because it is the
 /// only field that can catch a frame reassembled from the wrong pieces.
+/// Point each `container.create` at the operation that publishes its ref, and at where inside that
+/// operation's value it sits.
+///
+/// `law:crdt-field-scope`: create "accepts no owner path: the engine derives the owner operation and
+/// canonical path from exactly one publication of that ref in the same group". The frame carries
+/// only the kind, so the owner has to be recovered here. Left naming itself — which is what a
+/// decoder that skipped this step produced — a create can never activate: activation asks whether
+/// the owner is a materialized winner among some container's operations, and a create belongs to no
+/// container, so it is never among them and every dynamic container stays inert.
+///
+/// Zero or several publications leave the create naming itself. The law rejects the whole group for
+/// that, but rejecting here would refuse frames this decoder has always accepted; the container
+/// simply stays inactive, which is what it already did.
+fn derive_container_owners(operations: &mut [Operation]) {
+    let creates: Vec<String> = operations
+        .iter()
+        .filter_map(|operation| match operation {
+            Operation::ContainerCreate { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    for create in creates {
+        let mut found: Option<(String, Vec<ValuePathSegment>)> = None;
+        let mut publications = 0usize;
+        for operation in operations.iter() {
+            let Some(value) = operation_value(operation) else {
+                continue;
+            };
+            let id = operation.id();
+            let mut path = Vec::new();
+            if publishes(value, &create, &mut path) {
+                publications += 1;
+                found = Some((id.to_owned(), path));
+            }
+        }
+        if publications != 1 {
+            continue;
+        }
+        let Some((operation_id, path)) = found else { continue };
+        for operation in operations.iter_mut() {
+            if let Operation::ContainerCreate { id, owner, .. } = operation {
+                if *id == create {
+                    *owner = ContainerOwner { operation_id, path };
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// The value an operation publishes, for the operations that carry one.
+fn operation_value(operation: &Operation) -> Option<&CanonicalValue> {
+    match operation {
+        Operation::RegisterAssign { value, .. }
+        | Operation::SetAdd { value, .. }
+        | Operation::SetRetract { value, .. }
+        | Operation::MapAssign { value, .. }
+        | Operation::SequenceInsert { value, .. }
+        | Operation::TextMarkAssign { value, .. } => Some(value),
+        _ => None,
+    }
+}
+
+/// Whether `value` names `container`, recording the path taken to reach it.
+fn publishes(value: &CanonicalValue, container: &str, path: &mut Vec<ValuePathSegment>) -> bool {
+    match value {
+        CanonicalValue::Container { container_id, .. } => container_id == container,
+        CanonicalValue::Array { items } => items.iter().enumerate().any(|(index, item)| {
+            path.push(ValuePathSegment::Index(ValuePathIndex {
+                index: index.to_string(),
+            }));
+            if publishes(item, container, path) {
+                return true;
+            }
+            path.pop();
+            false
+        }),
+        CanonicalValue::Object { entries } => entries.iter().any(|entry| {
+            path.push(ValuePathSegment::Key(ValuePathKey {
+                key: entry.key.clone(),
+            }));
+            if publishes(&entry.value, container, path) {
+                return true;
+            }
+            path.pop();
+            false
+        }),
+        _ => false,
+    }
+}
+
 pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     if bytes.len() < PRELUDE_BYTES {
         return Err(WireError::Truncated);
@@ -365,6 +459,7 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     if !reader.done() {
         return Err(WireError::TrailingBytes);
     }
+    derive_container_owners(&mut operations);
 
     Ok(Group {
         id: group_id,

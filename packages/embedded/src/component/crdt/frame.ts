@@ -133,6 +133,69 @@ const affinityOf = (bits: number) => ({
  * operation's name is where it sits in the group that carried it, and a payload-chosen one could
  * claim an ordinal another operation already spent.
  */
+/**
+ * Point each `container.create` at the operation that publishes its ref, and at where inside that
+ * operation's value it sits.
+ *
+ * `law:crdt-field-scope`: a create "accepts no owner path: the engine derives the owner operation
+ * and canonical path from exactly one publication of that ref in the same group". The frame carries
+ * only the kind, so the owner has to be recovered here. Left naming itself, a create can never
+ * activate — activation asks whether the owner is a materialized winner among some container's
+ * operations, and a create belongs to no container, so every dynamic container stays inert.
+ *
+ * Zero or several publications leave the create naming itself. The law rejects the whole group for
+ * that; refusing here would reject frames this decoder has always accepted, and the container stays
+ * inactive either way. The mirror of `derive_container_owners` in `crates/convex-crdt/src/wire.rs`
+ * — the two decoders have to agree, or a client and the component read one frame differently.
+ */
+const withDerivedOwners = (operations: readonly Operation[]): Operation[] => {
+  const derived = [...operations];
+  for (const [index, operation] of derived.entries()) {
+    if (operation.type !== "containerCreate") continue;
+    let found: { operationId: string; path: ValuePath } | undefined;
+    let publications = 0;
+    for (const candidate of derived) {
+      const value = publishedValue(candidate);
+      if (value === undefined) continue;
+      const path: ValuePath = [];
+      if (!publishes(value, operation.id, path)) continue;
+      publications += 1;
+      found = { operationId: candidate.id, path };
+    }
+    if (publications !== 1 || found === undefined) continue;
+    derived[index] = { ...operation, owner: found };
+  }
+  return derived;
+};
+
+type ValuePath = ({ readonly key: string } | { readonly index: string })[];
+
+/** The value an operation publishes, for the operations that carry one. */
+const publishedValue = (operation: Operation): CrdtScalar | undefined =>
+  "value" in operation ? (operation.value as CrdtScalar) : undefined;
+
+/** Whether `value` names `container`, recording the path taken to reach it. */
+const publishes = (value: CrdtScalar, container: string, path: ValuePath): boolean => {
+  if (value.type === "container") return value.containerId === container;
+  if (value.type === "array") {
+    return value.items.some((item, index) => {
+      path.push({ index: String(index) });
+      if (publishes(item, container, path)) return true;
+      path.pop();
+      return false;
+    });
+  }
+  if (value.type === "object") {
+    return value.entries.some((entry) => {
+      path.push({ key: entry.key });
+      if (publishes(entry.value, container, path)) return true;
+      path.pop();
+      return false;
+    });
+  }
+  return false;
+};
+
 const operationOf = (authored: AuthoredOperation, id: string): Operation => {
   switch (authored.type) {
     case "containerCreate":
@@ -303,7 +366,9 @@ export const decodeFrame = (frame: Uint8Array): DecodedFrame => {
       counter: u64(groupId.subarray(ACTOR_BYTES)).toString(10),
       epoch: prelude.epoch,
       dependencyGroupIds: [],
-      operations: operations.map((authored, ordinal) => operationOf(authored, `${id}:${ordinal}`)),
+      operations: withDerivedOwners(
+        operations.map((authored, ordinal) => operationOf(authored, `${id}:${ordinal}`)),
+      ),
     },
     operations,
     actor: groupId.slice(0, ACTOR_BYTES),
