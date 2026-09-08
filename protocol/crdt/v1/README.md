@@ -23,7 +23,7 @@ design: the local outbox orders unacknowledged work and Convex stores no pending
 manifest-listed `hosted/durability.json` and `hosted/transaction.json` fixtures execute its
 language-neutral state machine independently in TypeScript and Rust; real local-store and Convex
 transaction integration remains gated. The
-[current-system audit](./CURRENT-SYSTEM-AUDIT.md) traces the actual Loro/Wasm validation transaction,
+[current-system audit](./CURRENT-SYSTEM-AUDIT.md) traces the Loro/Wasm validation transaction as it was,
 artifact roles, recent architectural direction, and scale mismatches. The
 [registered law amendments](./LAW-AMENDMENTS.md) explain the identity, replay-member, settlement,
 lineage, actor-binding, removal, and rejection laws already carried by `AGENTS.md`. `AGENTS.md` is

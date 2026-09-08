@@ -422,7 +422,7 @@ These amendments do not change `law:maintenance-vocabulary`, `law:no-removal-pol
 
 The relevant semantics and closed group-code mapping are registered in `AGENTS.md`. The accepted
 `REPLAY-BUNDLE.md` design is now exercised by the manifest-listed hosted transaction and durability
-fixtures through independent TypeScript and Rust subjects. The current Loro path remains active and
+fixtures through independent TypeScript and Rust subjects. The Loro path has since been removed and
 production adoption stays blocked until the real local-store and Convex
 rollback/removal/serialization/OCC cases above pass. The quarantined research model must not be
 cited as that evidence.

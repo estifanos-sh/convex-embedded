@@ -64,7 +64,7 @@ operation and position instead of dropping whichever update happened to arrive l
 
 ## Convex storage shape
 
-The hosted kernel is an isolated packaged Convex component, not a port of the current Loro storage
+The hosted kernel is an isolated packaged Convex component, not a port of the retired Loro storage
 adapter. Its app-facing wrapper and component have different trust and identity boundaries:
 
 - the application wrapper reads `ctx.auth`, validates the application's `v.id` and field
@@ -862,13 +862,14 @@ packed under the 33-byte `PriorityKey` in bounded immutable pages or projections
 page codec must prove that hidden, retracted, owner-inactive, and cycle-suppressed candidates cannot
 be returned as false winners.
 
-This replaces, rather than renames, the Loro-shaped component roles. Current field-wide opaque
+This replaced, rather than renamed, the Loro-shaped component roles. Current field-wide opaque
 `crdtPayloads` split into terminal identity and normalized feed-capsule roles; requested/ready/failed Wasm
 checkpoint jobs become immutable exact-prefix manifests; `clients.peerId/peerIds` become replica
-accumulators and actor-local guards; generic CRDT blob chunks are retained only for legacy Loro
-migration. Existing revision and file ownership remain, while revision CRDT state becomes explicit
-root pins. The durable string token `"loro"` remains readable legacy data and is never
-reinterpreted as the native format.
+accumulators and actor-local guards; generic CRDT blob chunks were retained only for that path. Existing revision and file ownership remain, while revision CRDT state becomes explicit
+root pins. The durable string token is `"doc"`. It was `"loro"` while a vendored engine of that
+name was the implementation; that engine is gone, the token names the kind rather than
+the library, and the rename is a breaking change to stored data rather than a
+reinterpretation of it.
 
 | Current component role                        | Native disposition                                                         |
 | --------------------------------------------- | -------------------------------------------------------------------------- |
@@ -878,7 +879,7 @@ reinterpreted as the native format.
 | `crdtFields` mutable cursor/checkpoint head   | lifecycle/address only; ordinary edits do not patch it                     |
 | `crdtPayloads` opaque field effect log        | `crdtGroups` plus bounded normalized feed capsules; no source-body table   |
 | `crdtCheckpoints` Wasm request/result job     | immutable, already-normalized exact-prefix manifest                        |
-| generic `blobs` / `blobChunks` for CRDT state | legacy Loro read/migration only; native pages use typed bounded records    |
+| generic `blobs` / `blobChunks` for CRDT state | retired with the Loro path; native pages use typed bounded records         |
 | `revisionCrdt`                                | `revisionFields` plus explicit immutable root pins                         |
 | `revisionStaging`                             | unnecessary for native immutable roots; outer transaction owns publication |
 | file tables                                   | unchanged; file effects remain members of the same outer settlement        |
@@ -888,7 +889,7 @@ reinterpreted as the native format.
 Native fields do not pretend to be eagerly materialized columns of the application row. The
 environment adapter returns an authorized field whose `get`/`has`/`list` reads are bounded; a native
 `ctx.db.get` does not synthesize an unbounded text, sequence, tree, or structural document. The
-current Loro eager row overlay remains migration behavior only.
+Loro eager row overlay it replaced is gone.
 
 A hosted read captures an immutable cut from three independent bounded index queries in one query
 snapshot: the latest feed entry, the greatest `crdtCheckpoints` row, and the greatest

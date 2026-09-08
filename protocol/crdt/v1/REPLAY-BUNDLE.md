@@ -724,7 +724,7 @@ model. Production remains blocked on these real-adapter and real-Convex obligati
 - preserve the ratified length-plus-SHA-256 equality and domain separation from `IDENTITY.md` in
   every local and hosted adapter.
 
-Until then, the current Loro path remains active. The legacy descendant-activation and pending-group
+That path has since been removed. The descendant-activation and pending-group
 cases remain executable behavior of the current test oracle, but they are superseded for the hosted
 design and provide no production guidance. They may be removed or rewritten only when a normative
 bundle replacement covers the same general CRDT semantics and the manifest changes deliberately.

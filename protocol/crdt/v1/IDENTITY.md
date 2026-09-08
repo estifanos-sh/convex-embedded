@@ -428,7 +428,7 @@ Migration of the suite should:
 3. make production codec vectors carry raw actor bytes only;
 4. use a distinct durable production codec discriminator rather than repurposing test-only
    `CCRD/v1`; and
-5. leave durable `"loro"` histories untouched, applying this identity only to new custom-CRDT
+5. leave durable histories written before the rename untouched, applying this identity only to new custom-CRDT
    fields.
 
 There is no durable-data migration from the test actor contract because it has not been a production

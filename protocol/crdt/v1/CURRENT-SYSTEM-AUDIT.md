@@ -1,6 +1,9 @@
 # Current CRDT path audit
 
-> **Status: non-normative implementation audit.** This records the current Loro/Wasm path and the
+> **Status: historical, non-normative.** This recorded the Loro/Wasm path as it was shipped. That
+> path has since been removed — the vendored engine, the compactor crate and its three Wasm
+> artifacts are deleted, and the hosted component reads through the TypeScript kernel. It is kept
+> as a record of what the measurements below were taken against. It records the path and the
 > direction visible in recent repository history. It changes no public API, durable token, protocol
 > law, or production implementation gate.
 
