@@ -1,7 +1,7 @@
 /**
  * The hosted component's CRDT engine, in TypeScript.
  *
- * The component used to reach three WebAssembly modules built from a vendored Loro to check and
+ * The component used to reach three WebAssembly modules built from a vendored engine to check and
  * read causal bytes. It reaches `src/kernel` instead: the field's durable representation is
  * canonical `CGRP/v1` group frames, and every question the component asks of them — is this the
  * group the application authorised, what does the field read as, what may be folded into a
@@ -20,7 +20,7 @@ import { materialize as materializeScenario, type Scenario } from "../../kernel/
 import { Refusal, valuesEqual, type CrdtValue } from "../../kernel/value.js";
 import { decodeFrame, ROOT, type DecodedFrame } from "./frame.js";
 
-export type CrdtKind = "text" | "count" | "loro" | "set";
+export type CrdtKind = "text" | "count" | "doc" | "set";
 
 /**
  * The reserved actor for the deterministic seed group.
@@ -205,7 +205,7 @@ const operationAdmits = (derived: AuthoredOperation, candidate: AuthoredOperatio
 };
 
 const rootKind = (kind: CrdtKind): ContainerKind =>
-  kind === "loro" ? "map" : kind === "text" ? "text" : kind === "count" ? "count" : "set";
+  kind === "doc" ? "map" : kind === "text" ? "text" : kind === "count" ? "count" : "set";
 
 /** The value a field of each kind reads as while it holds nothing. */
 const emptyValue = (kind: CrdtKind): unknown =>
@@ -408,8 +408,8 @@ export class NativeEngine {
   /**
    * Whether `candidate` is the group the application authorised.
    *
-   * Under Loro this re-derived the exact update the intent implied and compared it byte for byte,
-   * because a Loro update is opaque: nothing about it could be checked except that it was the one
+   * Under the previous engine this re-derived the exact update the intent implied and compared it byte for byte,
+   * because that engine’s update was opaque: nothing about it could be checked except that it was the one
    * the intent produced. A `CGRP/v1` frame is not opaque, so the check is made of the parts that
    * statement was standing in for, and each is now checked directly:
    *
@@ -419,7 +419,7 @@ export class NativeEngine {
    *   operations.
    * - It names the author the client declared. A group names exactly one actor in its prelude and
    *   every operation identity derives from it, so there is no way to smuggle a second peer's work
-   *   inside one. This is strictly stronger than the Loro check, which had to enumerate the peers
+   *   inside one. This is strictly stronger than the previous check, which had to enumerate the peers
    *   that had contributed operations and require each to be registered.
    * - Its identity is unspent. A group whose `(actor, counter)` the field already holds would claim
    *   an identity that names different bytes everywhere else.
@@ -431,7 +431,7 @@ export class NativeEngine {
    *
    * A structural update (`op: "apply"`) is authored by an application-owned document rather than by
    * an intent this component can replay, so it is admitted on its identity and its declared digest
-   * instead. That is what the Loro verifier did with it too.
+   * instead. That is what the previous verifier did with it too.
    */
   async verify(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<boolean> {
     // An intent the derivation cannot author is an intent this group does not carry, so a refusal
@@ -469,7 +469,7 @@ export class NativeEngine {
     if (this.#delivery.has(frame.group.id)) return false;
 
     if (declared.op === "apply") {
-      if (kind !== "loro" || typeof declared["updateHash"] !== "string") return false;
+      if (kind !== "doc" || typeof declared["updateHash"] !== "string") return false;
       if (hex(await sha256(bytes)) !== declared["updateHash"]) return false;
       const actor = await actorOf(peerId);
       return !sameBytes(actor, SEED_ACTOR) && sameBytes(actor, frame.actor);
@@ -609,6 +609,6 @@ const groupIdOf = (actor: Uint8Array, counter: bigint): Uint8Array => {
 };
 
 const isKind = (value: unknown): value is CrdtKind =>
-  value === "text" || value === "count" || value === "set" || value === "loro";
+  value === "text" || value === "count" || value === "set" || value === "doc";
 
 export const nativeEngine = (): NativeEngine => new NativeEngine();

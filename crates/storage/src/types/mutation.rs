@@ -22,7 +22,7 @@ pub struct ReadEquality {
 }
 
 /// An ephemeral export of a causal field. It is produced from the repository for a retained
-/// revision or local Loro binding and is never persisted as an active document projection.
+/// revision or local Doc binding and is never persisted as an active document projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrdtMaterialization {
     pub field: String,
@@ -117,7 +117,7 @@ pub enum RevisionContent {
     Deleted,
 }
 
-/// One immutable CRDT effect. Its payload is opaque Loro causal bytes; no materialized value,
+/// One immutable CRDT effect. Its payload is opaque Doc causal bytes; no materialized value,
 /// sequence-derived base, or projection hash crosses this boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrdtWireOp {
@@ -328,7 +328,7 @@ impl CrdtFieldKind {
         match self {
             CrdtFieldKind::Text => "text",
             CrdtFieldKind::Count => "count",
-            CrdtFieldKind::Loro => "loro",
+            CrdtFieldKind::Doc => "doc",
             CrdtFieldKind::Set => "set",
         }
     }
@@ -338,7 +338,7 @@ impl CrdtFieldKind {
         match value {
             "text" => Some(CrdtFieldKind::Text),
             "count" => Some(CrdtFieldKind::Count),
-            "loro" => Some(CrdtFieldKind::Loro),
+            "doc" => Some(CrdtFieldKind::Doc),
             "set" => Some(CrdtFieldKind::Set),
             _ => None,
         }
@@ -792,7 +792,7 @@ pub struct CommitResult {
     pub commit_ts: Option<i64>,
     pub changed_tables: Vec<String>,
     pub changes: Vec<RowChange>,
-    /// CRDT-field edits this local commit produced, each carrying the Loro update delta the driver
+    /// CRDT-field edits this local commit produced, each carrying the Doc update delta the driver
     /// carries verbatim on the one push (`PushCall.crdt_ops`, §1/§8-A). Empty for remote-sourced
     /// commits and for commits with no collaborative-field edits.
     pub crdt_ops: Vec<CrdtWireOp>,

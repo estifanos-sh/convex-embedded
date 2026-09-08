@@ -65,7 +65,7 @@ otherwise produces aliases such as `export { deletion as delete }`. <!-- law:pub
 A workflow that is more specific than CRUD uses a domain verb whose semantics
 are registered here. Do not hide a meaningful state transition behind `write`.
 The custom CRDT authoring handles use exactly the receiver-scoped vocabulary
-below; these meanings do not rename current Loro APIs, storage methods, Convex
+below; these meanings do not rename current CRDT APIs, storage methods, Convex
 primitives, or versioned protocol data. No custom CRDT handle exposes `undo`,
 `redo`, `transact`, `commit`, or `abort`. `group.create` is the sole ordinary
 atomic authoring boundary and returns its primary `id`.
@@ -1206,7 +1206,7 @@ no application-row after-image; a mutation that also changes plain state commits
 that ordinary row write atomically with its CRDT members. An indexable preview,
 timestamp, or aggregate is an explicit app-owned projection whose chosen key may
 serialize writers; the kernel never patches one implicitly. This does not alter
-the legacy Loro `e.doc` row-overlay contract during migration. Within one outer
+the earlier `e.doc` row-overlay contract during migration. Within one outer
 handler, a private transaction-local overlay makes earlier staged groups visible
 to later bounded native reads; abort publishes neither the overlay nor a partial
 group.
@@ -1280,7 +1280,7 @@ sequence, and final hosted row id are excluded from the derivation. <!-- law:crd
   the authorization capability an app query returns, `ctx.db.doc.apply` durably
   imports one authored update, and `client.doc(...)` opens a `DocHandle`. <!-- law:doc-field -->
 
-  The handle's nouns are `doc` (the caller's own `loro-crdt` document), `value` (the
+  The handle's nouns are `doc` (the caller's own collaborative document), `value` (the
   materialized projection), and the `dirty` / `rebind` / `error` statuses. <!-- law:doc-handle-nouns -->
 
   That one property is the only place a public type names the CRDT implementation,
@@ -1288,11 +1288,14 @@ sequence, and final hosted row id are excluded from the derivation. <!-- law:crd
   editor binding are one runtime instance and no wrapper can stand in for it without
   destroying the property the field exists for. Everything else an application reads
   or writes is implementation-neutral, including the `kind` that `crdt.get` and
-  `crdt.list` report. <!-- law:doc-loro-exposure -->
+  `crdt.list` report. <!-- law:doc-engine-exposure -->
 
-  The durable token stays `"loro"` — it is a column of four component tables,
-  a local SQLite value, and a push-wire discriminator, so it is data rather than
-  vocabulary, and it is translated at the read instead of migrated. <!-- law:doc-loro-token -->
+  The durable token is `"doc"`, the same word the public `e.doc` schema type uses.
+  It was `"loro"`, translated at the read rather than migrated, while a vendored
+  engine of that name was the implementation. That engine is gone, so the token
+  names the kind rather than the library, and the rename is a breaking change to
+  a column of four component tables, a local SQLite value, and a push-wire
+  discriminator — data, not vocabulary. <!-- law:doc-engine-token -->
 
   Do not name any of this `crdt.*`. <!-- law:doc-crdt-naming -->
 
@@ -1397,7 +1400,7 @@ Compaction is representation, not application data, so it is internal and has no
 public entry point. It is the one operation Embedded starts on its own, and only
 in the bounded form named here: a push may fold one CRDT field's own checkpoint
 and tail into a new checkpoint because that mutation already read and verified
-both. Legacy Loro verification imports them into Wasm; the native kernel verifies
+both. The retired wasm verifier imported them into Wasm; the native kernel verifies
 canonical bytes directly in TypeScript. The fold reads nothing the push did not already read or
 create as required semantic work, except the affected-key retention-cut range proofs registered by
 `law:crdt-physical-node-lifetimes`; it never
@@ -1447,7 +1450,7 @@ or a kind change. <!-- law:checkpoint-identity -->
 A CRDT field's `kind` is part of its durable identity, not a property of the
 schema that declares it. Kind is immutable for as long as the field holds causal
 state, on the device and on the server alike: a `text`, `count`, or `set` history
-is a single mergeable container at the reserved value key, a `loro` history is
+is a single mergeable container at the reserved value key, a `doc` history is
 whatever containers the application authored, and neither can be read as the
 other. The hosted field already refuses a pushed effect whose kind differs from
 the one it records; the local store applies the same rule to durable state. <!-- law:kind-immutability -->

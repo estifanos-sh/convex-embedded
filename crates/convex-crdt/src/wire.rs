@@ -342,6 +342,11 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     let actor_id = hex(&group_bytes[..ACTOR_BYTES]);
     let counter = u64_be(&group_bytes[ACTOR_BYTES..]).to_string();
     let epoch = u64_be(&bytes[33..41]).to_string();
+    // The all-zero root is the absence of one rather than a context: it is what a frame written
+    // before the author derived its clock carries, and what an author with no clock to derive still
+    // writes. Reading it as a real context would claim its author had seen nothing.
+    let root: [u8; 32] = bytes[41..73].try_into().expect("thirty-two prelude bytes");
+    let context_root = (root != [0u8; 32]).then_some(root);
     let operation_count = usize::from(u16::from_be_bytes([bytes[73], bytes[74]]));
     if operation_count == 0 {
         return Err(WireError::EmptyGroup);
@@ -366,10 +371,11 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
         actor_id,
         counter,
         epoch,
-        // The wire commits to a causal-context root rather than a dependency array; the engine's
-        // readable model expresses reachability as dependencies, and a decoded group carries none
-        // of its own. Reachability comes from the delivery the caller replays.
+        // The wire commits to a causal-context root rather than a dependency array. The readable
+        // model's dependency labels are the oracle's notation, so a decoded group has none; its
+        // reachability is the root below, which the engine resolves against its own actor clock.
         dependency_group_ids: Vec::new(),
+        context_root,
         operations,
     })
 }

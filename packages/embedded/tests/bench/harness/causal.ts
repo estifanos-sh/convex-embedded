@@ -282,7 +282,7 @@ export async function runCausalBench(
       "rebases come from the remote diagnostic tick counter pushRebases summed per case. EmbeddedMutationSettlement deliberately omits rebases because a rebase is an internal retry, so this counter is the only rebase signal.",
       "Each device keeps at most one outstanding mutation, so settlements correlate to mutations by per-device FIFO order.",
       "contention.different gives every writer its own row, so no two writers share a CRDT witness; it is the contention-free control for the same-field case.",
-      "Splices target documents.title, which became the schema's CRDT text field; runs before that change spliced documents.body and keyed rows by title. The splice shape is identical, but every row now also carries an empty structural Loro body field that the pull enumerates, so these numbers are a new series and are not continuous with earlier artifacts.",
+      "Splices target documents.title, which became the schema's CRDT text field; runs before that change spliced documents.body and keyed rows by title. The splice shape is identical, but every row now also carries an empty structural document body field that the pull enumerates, so these numbers are a new series and are not continuous with earlier artifacts.",
     ],
     remoteErrors: [...new Set(devices.flatMap((device) => device.remoteErrors))].slice(0, 10),
     runId,

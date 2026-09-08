@@ -108,7 +108,7 @@ export async function openDocument<
     );
   };
   const write = (update: Uint8Array): Promise<void> => {
-    if (closed) return Promise.reject(new Error("Loro document handle is closed."));
+    if (closed) return Promise.reject(new Error("Collaborative document handle is closed."));
     writeEpoch += 1;
     pendingWrites += 1;
     const detached = update.slice();
@@ -156,7 +156,7 @@ export async function openDocument<
       if (observedEpoch !== writeEpoch) continue;
       if (snapshot === undefined) {
         throw new Error(
-          `Durable Loro state for ${capability.table}.${capability.field} on ${capability.rowId} no longer exists, so this handle cannot rewind to it.`,
+          `Durable document state for ${capability.table}.${capability.field} on ${capability.rowId} no longer exists, so this handle cannot rewind to it.`,
         );
       }
       const replacement = options.create();
@@ -350,7 +350,7 @@ function retainedRevisionSuffix(
 
 function assertCapability(value: unknown): asserts value is DocFieldCapability<unknown> {
   if (!isDocFieldCapability(value)) {
-    throw new Error("Authorized Loro query did not return a Loro field capability.");
+    throw new Error("Authorized document query did not return a Collaborative field capability.");
   }
 }
 
@@ -365,7 +365,7 @@ function assertSameCapability(
     initial.field !== next.field
   ) {
     throw new Error(
-      "Authorized Loro capability changed its field address while the handle was open.",
+      "Authorized document capability changed its field address while the handle was open.",
     );
   }
 }
@@ -373,7 +373,7 @@ function assertSameCapability(
 function assertEmptyCapability(capability: DocFieldCapability<unknown>): void {
   if (!capability.empty) {
     throw new Error(
-      "A first-touch e.loro field must have an empty-object projection; initialize structure through the CollaborativeDocument so its causal history is durable.",
+      "A first-touch e.doc field must have an empty-object projection; initialize structure through the CollaborativeDocument so its causal history is durable.",
     );
   }
 }

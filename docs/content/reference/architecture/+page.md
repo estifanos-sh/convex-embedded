@@ -34,7 +34,7 @@ The Rust, native, or WASM runtime owns:
 - local query and mutation execution
 - optimistic replicated mutations
 - scheduling state for local-capable work
-- Loro CRDT computation
+- CRDT computation
 - push, pull, and settlement persistence
 
 Browser JavaScript communicates with this runtime through a module worker.

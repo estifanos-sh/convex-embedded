@@ -240,7 +240,7 @@ function context(input: {
 }) {
   const store = database({
     crdtFields: input.field
-      ? [{ table: "documents", rowId: "documents:1", field: "body", kind: "loro", ...input.field }]
+      ? [{ table: "documents", rowId: "documents:1", field: "body", kind: "doc", ...input.field }]
       : [],
     crdtCheckpoints: (input.checkpoints ?? []) as Row[],
     crdtPayloads: (input.payloads ?? []) as Row[],
@@ -309,7 +309,7 @@ describe("CRDT maintenance", () => {
         table: "documents",
         rowId: "documents:1",
         field: "body",
-        kind: "loro",
+        kind: "doc",
         epoch: 2,
         detached: false,
       } as never,
@@ -480,7 +480,7 @@ describe("CRDT maintenance", () => {
           _id: "revisionCrdt:1",
           revId: "revision:1",
           field: "body",
-          kind: "loro",
+          kind: "doc",
           blobId: "blob:1",
         },
       ],
@@ -604,7 +604,7 @@ describe("CRDT maintenance", () => {
       table: "documents",
       rowId: "documents:1",
       field: "body",
-      kind: "loro",
+      kind: "doc",
       epoch: 1,
       headSeq: 3,
       projectionHash: "projection:3",
@@ -842,7 +842,7 @@ describe("CRDT maintenance", () => {
       table: "documents",
       rowId: "documents:1",
       field: "body",
-      kind: "loro",
+      kind: "doc",
       epoch: 1,
       detached: false,
     };
@@ -854,7 +854,7 @@ describe("CRDT maintenance", () => {
           _id: "revisionCrdt:1",
           revId: "revision:1",
           field: "body",
-          kind: "loro",
+          kind: "doc",
           blobId: "blob:1",
         },
       ],
@@ -935,7 +935,7 @@ describe("CRDT maintenance", () => {
       table: "documents",
       rowId: "documents:1",
       field: "body",
-      kind: "loro",
+      kind: "doc",
       epoch: 2,
       detached: false,
     };
@@ -1064,7 +1064,7 @@ describe("CRDT maintenance", () => {
       value: { title: "draft" },
       deleted: false,
       replay: { mutationId: "mutation:1", ordinal: 0, createdAt: 1 },
-      snapshots: [{ field: "body", kind: "loro", bytes, hash }],
+      snapshots: [{ field: "body", kind: "doc", bytes, hash }],
     });
 
     await expect(
@@ -1097,7 +1097,7 @@ describe("CRDT maintenance", () => {
       value: { title: "draft" },
       deleted: false,
       replay: { mutationId: "mutation:1", ordinal: 0, createdAt: 1 },
-      snapshots: [{ field: "body", kind: "loro", bytes, hash }],
+      snapshots: [{ field: "body", kind: "doc", bytes, hash }],
     };
 
     await expect(
@@ -1173,7 +1173,7 @@ describe("CRDT maintenance", () => {
   });
 
   test("imports a checkpoint spanning several chunks as one source, not one import per chunk", async () => {
-    // A chunk is a fixed-width slice of one Loro update, so importing chunks individually fails the
+    // A chunk is a fixed-width slice of one update, so importing chunks individually fails the
     // whole-blob checksum as soon as a checkpoint outgrows WIRE_BLOB_CHUNK_BYTES.
     const payloads = Array.from({ length: 3 }, (_, index) => ({
       _id: `payload:${index}`,
@@ -1225,7 +1225,7 @@ describe("CRDT maintenance", () => {
 });
 
 // The reserved initialization peer; an `initialize` effect must carry it.
-// The actor the store spells SEED_PEER_TEXT, not Loro's reserved u64 peer it replaced.
+// The actor the store spells SEED_PEER_TEXT, not the reserved u64 peer it replaced.
 const SEED_PEER = "73656564000000000000000000000001";
 
 type CommitEffect = {
@@ -1234,7 +1234,7 @@ type CommitEffect = {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "set" | "loro";
+  kind: "text" | "count" | "set" | "doc";
   payload: ArrayBuffer;
   hash: string;
   intent: unknown;
@@ -1243,7 +1243,7 @@ type CommitEffect = {
 async function commitEffect(input: {
   effectId: string;
   field: string;
-  kind: "text" | "count" | "set" | "loro";
+  kind: "text" | "count" | "set" | "doc";
   peerId: string;
   intent: unknown;
 }): Promise<CommitEffect> {
@@ -1315,7 +1315,7 @@ describe("CRDT verification engine", () => {
           await commitEffect({
             effectId: "effect:1",
             field: "body",
-            kind: "loro",
+            kind: "doc",
             peerId: SEED_PEER,
             intent: { op: "initialize", value: {} },
           }),
@@ -1335,7 +1335,7 @@ describe("CRDT verification engine", () => {
           await commitEffect({
             effectId: "effect:1",
             field: "body",
-            kind: "loro",
+            kind: "doc",
             peerId: SEED_PEER,
             intent: { op: "initialize", value: {} },
           }),
@@ -1364,7 +1364,7 @@ describe("CRDT verification engine", () => {
           await commitEffect({
             effectId: "effect:1",
             field: "body",
-            kind: "loro",
+            kind: "doc",
             peerId: "42",
             intent: { op: "apply", updateHash: "update:1" },
           }),
@@ -1589,7 +1589,7 @@ describe("CRDT push fold", () => {
           table: "documents",
           rowId: "documents:1",
           field: "body",
-          kind: "loro",
+          kind: "doc",
           epoch: 1,
           detached: false,
         },
@@ -1612,7 +1612,7 @@ describe("CRDT push fold", () => {
         table: "documents",
         rowId: "documents:1",
         field: "body",
-        kind: "loro",
+        kind: "doc",
         appendCursor: cursor(index + 1),
         bytes: new Uint8Array([1, 2, 3, 4]).buffer,
       })),
@@ -1644,7 +1644,7 @@ describe("CRDT push fold", () => {
             commitEffect({
               effectId: `effect:${index + 1}`,
               field: "body",
-              kind: "loro",
+              kind: "doc",
               peerId: "42",
               intent: { op: "apply", updateHash: `update:${index + 1}` },
             }),

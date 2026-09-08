@@ -32,14 +32,14 @@ const schema = defineEmbeddedSchema({
 });
 
 describe("embedded schema placement", () => {
-  test("carries structural Loro projection metadata into the storage contract", () => {
+  test("carries structural document projection metadata into the storage contract", () => {
     const structural = defineEmbeddedSchema({
       docs: replicatedTable({ body: e.doc(v.record(v.string(), v.any())) }),
     });
     expect(analyzeEmbeddedSchema(structural).storeSchema.tables[0]?.crdtFields).toEqual([
       {
         field: "body",
-        kind: "loro",
+        kind: "doc",
         projection: {
           keys: { type: "string" },
           type: "record",

@@ -26,7 +26,7 @@ export type EmbeddedFieldPlacement = "replicated" | "remote" | "local";
 export type EmbeddedCrdtMeta =
   | { kind: "text" }
   | { kind: "count" }
-  | { kind: "loro"; projection: ValidatorJSON }
+  | { kind: "doc"; projection: ValidatorJSON }
   | { kind: "set"; member: ValidatorJSON };
 
 export type EmbeddedCrdtKind = EmbeddedCrdtMeta["kind"];

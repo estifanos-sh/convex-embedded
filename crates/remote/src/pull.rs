@@ -26,7 +26,7 @@ pub enum PullChangeBody {
 }
 
 /// One carried CRDT op in the pull response (§1 `{ op:"crdt", table, id, field, kind, update }`). `update`
-/// is the raw Loro update bytes (Convex `$bytes` on the JSON wire) the client imports/merges into
+/// is the raw canonical group bytes (Convex `$bytes` on the JSON wire) the client imports/merges into
 /// the field's local document — commutative, order-independent, never a conflict (§3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullCrdt {

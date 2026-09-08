@@ -2262,7 +2262,7 @@ void modules.messages;
       expect(chunks.some((chunk) => chunk.code.includes("data:text/javascript"))).toBe(false);
 
       const emitted = generated.map((file) => file.fileName).join("\n");
-      for (const verifier of ["loro", "scalar", "verify"]) {
+      for (const verifier of ["doc", "scalar", "verify"]) {
         expect(emitted).not.toMatch(new RegExp(`${verifier}-[^/]*\\.wasm`));
         expect(chunks.some((chunk) => chunk.code.includes(`${verifier}.wasm`))).toBe(false);
       }

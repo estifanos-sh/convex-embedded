@@ -320,9 +320,24 @@ fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
     (actor[depth / 8] >> (7 - depth % 8)) & 1
 }
 
+/// The empty-subtree hash at one depth. There are 129 of them and each is a constant, which is
+/// what makes memoizing them a derivation detail rather than a second definition: a sparse clock
+/// over one or two actors is mostly empty siblings, and the engine rederives its root once per
+/// applied group.
+fn empty_subtree(depth: usize) -> [u8; 32] {
+    static EMPTY: std::sync::OnceLock<[[u8; 32]; 129]> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(|| {
+        let mut table = [[0u8; 32]; 129];
+        for (at, slot) in table.iter_mut().enumerate() {
+            *slot = sha256(&[&[2, u8::try_from(at).expect("depth fits")]]);
+        }
+        table
+    })[depth]
+}
+
 fn clock_trie_hash(leaves: &[ActorClockLeaf], depth: usize) -> ([u8; 32], u64) {
     if leaves.is_empty() {
-        return (sha256(&[&[2, u8::try_from(depth).expect("depth fits")]]), 0);
+        return (empty_subtree(depth), 0);
     }
     if depth == 128 {
         let leaf = &leaves[0];

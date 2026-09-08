@@ -227,6 +227,7 @@ fn set_group_at(
         counter: counter.to_owned(),
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
+        context_root: None,
         operations,
     }
 }

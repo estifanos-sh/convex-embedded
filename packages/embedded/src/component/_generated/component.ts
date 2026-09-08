@@ -35,7 +35,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         detached: boolean;
         epoch: number;
         field: string;
-        kind: "text" | "count" | "loro" | "set";
+        kind: "text" | "count" | "doc" | "set";
         rowId: string;
         table: string;
       } | null,
@@ -66,7 +66,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           detached: boolean;
           epoch: number;
           field: string;
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
           rowId: string;
           table: string;
         }>;
@@ -276,7 +276,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { op: "add" | "delete"; seed?: string; value: any }
                   | { op: "apply"; updateHash: string }
                   | { op: "initialize"; value: any };
-                kind: "text" | "count" | "loro" | "set";
+                kind: "text" | "count" | "doc" | "set";
                 payload: ArrayBuffer;
                 peerId: string;
                 rowId: string;
@@ -289,7 +289,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               logicalFingerprint: string;
               replayId: string;
               runtime: {
-                contractId: "sha256:27f06c74257bb9e16379ef29f881e0e91802854f3d2ed99bc823ec823c72a78c";
+                contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -361,7 +361,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { content: "deleted"; rowId: string; table: string }
               >;
               runtime: {
-                contractId: "sha256:27f06c74257bb9e16379ef29f881e0e91802854f3d2ed99bc823ec823c72a78c";
+                contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -435,7 +435,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             effectId: string;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
             rowId: string;
             table: string;
           }>;
@@ -463,7 +463,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             effectId: string;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
             rowId: string;
             table: string;
           }>;
@@ -491,7 +491,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             effectId: string;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
             rowId: string;
             table: string;
           }>;
@@ -519,7 +519,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             effectId: string;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
             rowId: string;
             table: string;
           }>;
@@ -553,7 +553,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:27f06c74257bb9e16379ef29f881e0e91802854f3d2ed99bc823ec823c72a78c";
+          contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -579,7 +579,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           epoch: number;
           field: string;
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
           latestCursor?: string;
           rowId: string;
           table: string;
@@ -611,7 +611,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "add" | "delete"; seed?: string; value: any }
             | { op: "apply"; updateHash: string }
             | { op: "initialize"; value: any };
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
           payload: ArrayBuffer;
           peerId: string;
           rowId: string;
@@ -668,12 +668,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             bytes: ArrayBuffer;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
           }>;
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:27f06c74257bb9e16379ef29f881e0e91802854f3d2ed99bc823ec823c72a78c";
+          contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -704,7 +704,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "add" | "delete"; seed?: string; value: any }
             | { op: "apply"; updateHash: string }
             | { op: "initialize"; value: any };
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
           payload: ArrayBuffer;
           peerId: string;
           rowId: string;
@@ -765,12 +765,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             bytes: ArrayBuffer;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
           }>;
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:27f06c74257bb9e16379ef29f881e0e91802854f3d2ed99bc823ec823c72a78c";
+          contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -794,7 +794,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             effectId: string;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
             rowId: string;
             table: string;
           }>;
@@ -822,7 +822,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             effectId: string;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
             rowId: string;
             table: string;
           }>;
@@ -850,7 +850,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             effectId: string;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
             rowId: string;
             table: string;
           }>;
@@ -878,7 +878,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             effectId: string;
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
             rowId: string;
             table: string;
           }>;
@@ -921,7 +921,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 effectId: string;
                 field: string;
                 hash: string;
-                kind: "text" | "count" | "loro" | "set";
+                kind: "text" | "count" | "doc" | "set";
                 rowId: string;
                 table: string;
               }>;
@@ -958,7 +958,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 effectId: string;
                 field: string;
                 hash: string;
-                kind: "text" | "count" | "loro" | "set";
+                kind: "text" | "count" | "doc" | "set";
                 rowId: string;
                 table: string;
               }>;
@@ -995,7 +995,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 effectId: string;
                 field: string;
                 hash: string;
-                kind: "text" | "count" | "loro" | "set";
+                kind: "text" | "count" | "doc" | "set";
                 rowId: string;
                 table: string;
               }>;
@@ -1032,7 +1032,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 effectId: string;
                 field: string;
                 hash: string;
-                kind: "text" | "count" | "loro" | "set";
+                kind: "text" | "count" | "doc" | "set";
                 rowId: string;
                 table: string;
               }>;
@@ -1089,7 +1089,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           isDone: boolean;
           page: Array<{
             clientId: string;
-            contractId: "sha256:27f06c74257bb9e16379ef29f881e0e91802854f3d2ed99bc823ec823c72a78c";
+            contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
             identity?: string;
             lastPushAt?: number;
             lastSeenAt: number;
@@ -1122,7 +1122,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         crdt: Array<{
           field: string;
           hash: string;
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
         }>;
         createdAt: number;
         deleted: boolean;
@@ -1149,7 +1149,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           bytes: ArrayBuffer;
           field: string;
           hash: string;
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
         }>;
         table: string;
         value?: any;
@@ -1158,7 +1158,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         crdt: Array<{
           field: string;
           hash: string;
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
         }>;
         createdAt: number;
         deleted: boolean;
@@ -1181,7 +1181,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         crdt: Array<{
           field: string;
           hash: string;
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
         }>;
         createdAt: number;
         deleted: boolean;
@@ -1223,7 +1223,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           crdt: Array<{
             field: string;
             hash: string;
-            kind: "text" | "count" | "loro" | "set";
+            kind: "text" | "count" | "doc" | "set";
           }>;
           createdAt: number;
           deleted: boolean;
@@ -1254,7 +1254,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         crdt: Array<{
           field: string;
           hash: string;
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
         }>;
         createdAt: number;
         deleted: boolean;
@@ -1284,7 +1284,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         crdt: Array<{
           field: string;
           hash: string;
-          kind: "text" | "count" | "loro" | "set";
+          kind: "text" | "count" | "doc" | "set";
         }>;
         createdAt: number;
         deleted: boolean;

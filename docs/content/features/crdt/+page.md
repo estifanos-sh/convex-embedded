@@ -1,6 +1,6 @@
 ---
 title: CRDT fields
-description: Model simple collaborative text or application-owned Loro documents, then maintain their history explicitly.
+description: Model simple collaborative text or application-owned collaborative documents, then maintain their history explicitly.
 ---
 
 # CRDT fields
@@ -47,9 +47,9 @@ For large editors, keep page metadata separate and store each mutable block in
 its own replicated row. Put a CRDT field on the block so reads, writes, and
 materialization scale with selected blocks rather than with an entire page.
 
-## Structural Loro documents
+## Structural collaborative documents
 
-Use `e.doc(...)` when an editor binding needs a real `loro-crdt` `LoroDoc`,
+Use `e.doc(...)` when an editor binding needs a real `convex-crdt` `collaborative document`,
 for example `loro-prosemirror`. Its validator describes the logical value made
 available to application code; it is not durable CRDT projection storage.
 
@@ -83,18 +83,18 @@ export const body = replicated.query({
 Provide `client.loro` an app-authored apply mutation that authorizes the same
 field and forwards the opaque update to the CRDT writer.
 
-`client.loro` opens that capability as a real application-owned `LoroDoc`. The
+`client.loro` opens that capability as a real application-owned `collaborative document`. The
 embedded worker stores and replicates updates; it does not bundle or own the
-editor's Loro runtime.
+editor's the CRDT engine runtime.
 
 ```ts
-import { LoroDoc } from "loro-crdt";
+import { collaborative document } from "convex-crdt";
 
 const body = await client.doc({
   capability: api.documents.body,
   apply: api.documents.bodyApply,
   args: { id },
-  create: () => new LoroDoc(),
+  create: () => new collaborative document(),
 });
 
 const doc = body.doc;
@@ -105,21 +105,21 @@ await body.flush();
 reaches the binding without a cast at the call site. For `loro-prosemirror`:
 
 ```ts
-import type { LoroDocType } from "loro-prosemirror";
+import type { collaborative documentType } from "loro-prosemirror";
 
 const body = await client.doc({
   capability: api.documents.body,
   apply: api.documents.bodyApply,
   args: { id },
-  create: (): LoroDocType => new LoroDoc() as LoroDocType,
+  create: (): collaborative documentType => new collaborative document() as collaborative documentType,
 });
 
-const editor = EditorState.create({ schema, plugins: [LoroSyncPlugin({ doc: body.doc })] });
+const editor = EditorState.create({ schema, plugins: [the CRDT engineSyncPlugin({ doc: body.doc })] });
 ```
 
-`loro-crdt` is a peer dependency of `loro-prosemirror` and Embedded never
-constructs a `LoroDoc` itself, so the binding and the handle share one Loro
-runtime instance as long as the app resolves a single `loro-crdt` copy.
+`convex-crdt` is a peer dependency of `loro-prosemirror` and Embedded never
+constructs a `collaborative document` itself, so the binding and the handle share one the CRDT engine
+runtime instance as long as the app resolves a single `convex-crdt` copy.
 
 `flush()` waits until updates observed before the call are durable locally.
 Use `onDocument` to rebind an editor if an authoritative rejection replaces the

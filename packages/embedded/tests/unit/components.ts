@@ -204,7 +204,7 @@ describe("mutationReplaySettlement", () => {
 
   test("does not rewrite an acknowledgement with a different CRDT kind", () => {
     expect(
-      mutationReplaySettlement(settlement, [{ ...current[0]!, kind: "loro" as const }]),
+      mutationReplaySettlement(settlement, [{ ...current[0]!, kind: "doc" as const }]),
     ).toEqual(settlement);
   });
 

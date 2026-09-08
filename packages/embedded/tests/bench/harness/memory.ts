@@ -3,7 +3,7 @@
  * `bench:compare`) but records the wasm heap high-water per scenario instead of throughput.
  *
  * The measured quantity is `WebAssembly.Memory.buffer.byteLength`: turso's page-cache arena is
- * `std::alloc::alloc_zeroed` on wasm (an `mmap` arena only on native), and the Rust + loro heap sit
+ * `std::alloc::alloc_zeroed` on wasm (an `mmap` arena only on native), and the Rust + engine heap sit
  * in the same linear memory, so `byteLength` is the whole embedded runtime footprint the browser must
  * back — and the number iOS kills a tab over. Linear memory only ever grows, so this is a true
  * high-water mark; `peakKiB` samples it during the scenario and `settledKiB` reads it once the

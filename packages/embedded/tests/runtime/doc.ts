@@ -181,7 +181,7 @@ async function openDevice(name: string): Promise<Device> {
   } as Device;
 }
 
-describe("structural Loro documents against the local runtime", () => {
+describe("structural documents against the local runtime", () => {
   test("authors, durably persists, and rehydrates a structural document", async () => {
     const device = await openDevice("durable");
     try {
@@ -413,7 +413,7 @@ describe("structural Loro documents against the local runtime", () => {
       // settled handle rather than a moment at which a rewind happens not to have run yet.
       await handle.close().catch(() => undefined);
 
-      // `loro.apply: document not found` is a bare `Error`, so it names no verdict this handle can
+      // `doc.apply: document not found` is a bare `Error`, so it names no verdict this handle can
       // read. The write can never land, but the text stays reachable and reported rather than
       // deleted on the strength of a failure shaped exactly like a terminated worker.
       expect(authored.toJSON()).toEqual({ body: "kept orphan" });

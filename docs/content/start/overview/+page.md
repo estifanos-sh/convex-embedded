@@ -18,7 +18,7 @@ Your application still owns ordinary Convex code:
 - hosted deployment and file storage
 
 Embedded adds explicit data placement, device-only functions, optimistic local
-execution, native and WASM storage, and a private replication protocol. Loro
+execution, native and WASM storage, and a private replication protocol. the CRDT engine
 CRDT computation stays in the local Rust or WASM runtime; hosted Convex stores
 opaque CRDT payloads and materialized values.
 

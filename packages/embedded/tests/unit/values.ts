@@ -36,7 +36,7 @@ describe("embedded values", () => {
     });
     expect(embeddedFieldMeta(document)).toEqual({
       crdt: {
-        kind: "loro",
+        kind: "doc",
         projection: {
           type: "object",
           value: {

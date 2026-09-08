@@ -14,6 +14,7 @@ fn value_group(value: CanonicalValue) -> Group {
         counter: "1".to_owned(),
         epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
+        context_root: None,
         operations: vec![Operation::RegisterAssign {
             id: "a:1:0".to_owned(),
             container_id: "value".to_owned(),

@@ -272,7 +272,7 @@ pub struct JsCommitResult {
     pub commit_seq: i64,
     /// Decimal signed int64 allocated atomically for a commit that used `db.vars.commitTs`.
     pub commit_ts: Option<String>,
-    /// CRDT-field edits this commit produced (§1/§8-A). `update` is base64 Loro bytes; the client
+    /// CRDT-field edits this commit produced (§1/§8-A). `update` is base64 Doc bytes; the client
     /// carries them on the one push (`crdtOps`) — a pure-CRDT commit forms a `fn:""` push call.
     pub crdt_ops: Vec<JsCrdtWireOp>,
 }
@@ -3142,7 +3142,7 @@ fn json_i64(value: &serde_json::Value, field: &str) -> napi::Result<i64> {
 fn to_crdt_field(field: JsCrdtField) -> napi::Result<CrdtFieldDef> {
     let kind = match field.kind.as_str() {
         "count" => CrdtFieldKind::Count,
-        "loro" => CrdtFieldKind::Loro,
+        "doc" => CrdtFieldKind::Doc,
         "set" => CrdtFieldKind::Set,
         "text" => CrdtFieldKind::Text,
         other => {
@@ -3340,10 +3340,10 @@ fn to_crdt_op(op: JsCrdtOp) -> napi::Result<CrdtOp> {
                 .delta
                 .ok_or_else(|| napi::Error::from_reason("count.add CRDT op missing delta"))?,
         },
-        "loro.apply" => CrdtOperation::LoroApply {
+        "doc.apply" => CrdtOperation::DocApply {
             update: op
                 .update
-                .ok_or_else(|| napi::Error::from_reason("loro.apply CRDT op missing update"))?
+                .ok_or_else(|| napi::Error::from_reason("doc.apply CRDT op missing update"))?
                 .to_vec(),
         },
         "set.add" => CrdtOperation::SetAdd {

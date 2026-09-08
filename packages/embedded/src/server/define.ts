@@ -116,7 +116,7 @@ type EmbeddedRegisteredFunction = {
 };
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
-type CrdtKind = "text" | "count" | "loro" | "set";
+type CrdtKind = "text" | "count" | "doc" | "set";
 
 type CrdtEffect = Infer<typeof crdtEffectValidator>;
 
@@ -2427,18 +2427,18 @@ class EffectCursor {
           field: string,
           change: { update: ArrayBuffer },
         ) => {
-          assertIntentField(table, field, "loro", this.crdtFields.get(table)?.get(field));
+          assertIntentField(table, field, "doc", this.crdtFields.get(table)?.get(field));
           if (!(await this.current(table, id))) {
-            throw new Error(`loro.apply: document not found: ${id}`);
+            throw new Error(`doc.apply: document not found: ${id}`);
           }
           const effect = this.intentEffects[this.index];
           if (effect === undefined || !bytesEqual(effect.payload, change.update)) {
             throw new ConvexError({
               code: "EMBEDDED_CRDT_EFFECT",
-              message: "Loro update bytes do not match the carried CRDT effect.",
+              message: "Update bytes do not match the carried CRDT effect.",
             });
           }
-          await this.consume("loro", table, id, field, {
+          await this.consume("doc", table, id, field, {
             op: "apply",
             updateHash: await bytesHash(change.update),
           });

@@ -257,7 +257,9 @@ function insertedRow(docWrite: DocWrite): InsertedRow | undefined {
 
 function encodedOrderKey(values: ColValue[]): EncodedKey[] | undefined {
   for (const value of values) if (isPendingCommitTsColumn(value)) return undefined;
-  const frame = encodeColKeys(values.map((value, index) => [String(index), value]));
+  const frame = encodeColKeys(
+    values.map((value, index): [name: string, value: ColValue] => [String(index), value]),
+  );
   const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
   const keys: EncodedKey[] = [];
   let offset = 4;

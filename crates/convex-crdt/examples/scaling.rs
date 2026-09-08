@@ -46,6 +46,7 @@ fn group(index: usize, operations: Vec<Operation>) -> Group {
         } else {
             vec![format!("a:{}", index - 1)]
         },
+        context_root: None,
         operations,
     }
 }

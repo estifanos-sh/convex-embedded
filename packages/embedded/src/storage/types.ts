@@ -76,7 +76,7 @@ export interface DeleteIn {
 
 export type CrdtOp =
   | { table: string; id: string; field: string; kind: "count.add"; delta: number }
-  | { table: string; id: string; field: string; kind: "loro.apply"; update: ArrayBuffer }
+  | { table: string; id: string; field: string; kind: "doc.apply"; update: ArrayBuffer }
   | { table: string; id: string; field: string; kind: "set.add"; value: unknown }
   | { table: string; id: string; field: string; kind: "set.delete"; value: unknown }
   | {
@@ -124,7 +124,7 @@ export type CrdtRestore =
       table: string;
       id: string;
       field: string;
-      kind: "text" | "count" | "loro" | "set";
+      kind: "text" | "count" | "doc" | "set";
       clear: true;
     };
 
@@ -208,7 +208,7 @@ export interface CommitCrdtWireOp {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   payload: string;
   hash: string;
   intent: CrdtWireIntent;
@@ -366,7 +366,7 @@ export interface DocSurface {
 
 export interface CrdtRevisionSnapshot {
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   bytes: ArrayBuffer;
   hash: string;
 }
@@ -375,7 +375,7 @@ export interface CrdtManifest {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   epoch: number;
   version: number;
   frontier: Uint8Array;
@@ -388,7 +388,7 @@ export interface CrdtCheckpoint {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   epoch: number;
   hash: string;
   throughCursor?: string;
@@ -402,7 +402,7 @@ export interface CrdtEffect {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   epoch: number;
   hash: string;
   intent?: CrdtWireIntent;

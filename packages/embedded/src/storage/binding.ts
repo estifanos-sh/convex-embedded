@@ -139,13 +139,13 @@ export type BindingCrdtRestore =
       table: string;
       id: string;
       field: string;
-      kind: "text" | "count" | "loro" | "set";
+      kind: "text" | "count" | "doc" | "set";
       clear: true;
     };
 
 export interface BindingCrdtRevisionSnapshot {
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   bytes: Uint8Array;
   hash: string;
 }
@@ -157,7 +157,7 @@ export interface BindingCrdtFieldRef {
 }
 
 export interface BindingCrdtManifest extends BindingCrdtFieldRef {
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   epoch: number | bigint;
   version: number | bigint;
   frontier: Uint8Array;
@@ -169,7 +169,7 @@ export interface BindingCrdtManifest extends BindingCrdtFieldRef {
 }
 
 export interface BindingCrdtCheckpoint extends BindingCrdtFieldRef {
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   epoch: number | bigint;
   hash: string;
   throughCursor: string | null;
@@ -180,7 +180,7 @@ export interface BindingCrdtCheckpoint extends BindingCrdtFieldRef {
 export interface BindingCrdtEffect extends BindingCrdtFieldRef {
   effectId: string;
   peerId: string | null;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   epoch: number | bigint;
   hash: string;
   intent: unknown | null;
@@ -211,7 +211,7 @@ export interface BindingCrdtEffectPage {
 
 export type BindingCrdtOp =
   | { table: string; id: string; field: string; kind: "count.add"; delta: number }
-  | { table: string; id: string; field: string; kind: "loro.apply"; update: Uint8Array }
+  | { table: string; id: string; field: string; kind: "doc.apply"; update: Uint8Array }
   | { table: string; id: string; field: string; kind: "set.add"; valueJson: string }
   | { table: string; id: string; field: string; kind: "set.delete"; valueJson: string }
   | {
@@ -1291,7 +1291,7 @@ function fromBindingCommitResult(result: BindingCommitResult): CommitResult {
 }
 
 function fromBindingCrdtWireOp(op: BindingCrdtWireOp): CommitCrdtWireOp {
-  if (op.kind !== "text" && op.kind !== "count" && op.kind !== "loro" && op.kind !== "set") {
+  if (op.kind !== "text" && op.kind !== "count" && op.kind !== "doc" && op.kind !== "set") {
     throw new Error(`unknown crdt wire op kind: ${op.kind}`);
   }
   let intent: CommitCrdtWireOp["intent"];
@@ -1346,7 +1346,7 @@ function toBindingCrdtOp(op: NonNullable<WriteBatch["crdtOps"]>[number]): Bindin
   switch (op.kind) {
     case "count.add":
       return op;
-    case "loro.apply":
+    case "doc.apply":
       return { ...op, update: new Uint8Array(op.update) };
     case "set.add":
     case "set.delete":

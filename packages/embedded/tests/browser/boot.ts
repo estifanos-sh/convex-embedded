@@ -429,7 +429,7 @@ function seedFields(index: number): {
   updatedAt: number;
 } {
   // `title` is the table's only CRDT text field, so the filler that makes the seeded store
-  // multi-megabyte has to ride there; `body` is a Loro document and takes no string.
+  // multi-megabyte has to ride there; `body` is a collaborative document and takes no string.
   const filler = "x".repeat(512);
   return {
     slug: `seed-${index}`,

@@ -66,7 +66,7 @@ export function emptyCrdtValue(kind: EmbeddedCrdtKind): unknown {
       return 0;
     case "set":
       return [];
-    case "loro":
+    case "doc":
       return {};
   }
 }

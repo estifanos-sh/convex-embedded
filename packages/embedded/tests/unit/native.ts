@@ -53,7 +53,7 @@ const scalarId = (
 };
 
 const request = (
-  kind: "text" | "count" | "set" | "loro",
+  kind: "text" | "count" | "set" | "doc",
   peerId: string,
   intent: unknown,
 ): ArrayBuffer =>
@@ -241,16 +241,16 @@ describe("native CRDT verification", () => {
     ]);
     const updateHash = await bytesHash(buffer(candidate));
     expect(
-      await engine.verify(request("loro", PEER, { op: "apply", updateHash }), buffer(candidate)),
+      await engine.verify(request("doc", PEER, { op: "apply", updateHash }), buffer(candidate)),
     ).toBe(true);
     expect(
       await engine.verify(
-        request("loro", PEER, { op: "apply", updateHash: "0".repeat(64) }),
+        request("doc", PEER, { op: "apply", updateHash: "0".repeat(64) }),
         buffer(candidate),
       ),
     ).toBe(false);
     expect(
-      await engine.verify(request("loro", OTHER, { op: "apply", updateHash }), buffer(candidate)),
+      await engine.verify(request("doc", OTHER, { op: "apply", updateHash }), buffer(candidate)),
     ).toBe(false);
   });
 
@@ -262,10 +262,7 @@ describe("native CRDT verification", () => {
     const updateHash = await bytesHash(buffer(candidate));
     const seedPeer = "73656564000000000000000000000001";
     expect(
-      await engine.verify(
-        request("loro", seedPeer, { op: "apply", updateHash }),
-        buffer(candidate),
-      ),
+      await engine.verify(request("doc", seedPeer, { op: "apply", updateHash }), buffer(candidate)),
     ).toBe(false);
   });
 
@@ -276,12 +273,12 @@ describe("native CRDT verification", () => {
     // A splice against a structural field, an initialization whose seed the kind cannot carry, and
     // an edit that authors nothing are all answers rather than faults: the caller asked whether
     // these bytes are the ones the application authorised.
-    expect(await engine.verify(request("loro", PEER, splice(0, 0, "hi")), buffer(candidate))).toBe(
+    expect(await engine.verify(request("doc", PEER, splice(0, 0, "hi")), buffer(candidate))).toBe(
       false,
     );
     expect(
       await engine.verify(
-        request("loro", PEER, { op: "initialize", value: "not an object" }),
+        request("doc", PEER, { op: "initialize", value: "not an object" }),
         buffer(candidate),
       ),
     ).toBe(false);
@@ -310,7 +307,7 @@ describe("native CRDT materialization", () => {
     expect(await engine.materialize("text")).toBe("");
     expect(await engine.materialize("count")).toBe(0);
     expect(await engine.materialize("set")).toEqual([]);
-    expect(await engine.materialize("loro")).toEqual({});
+    expect(await engine.materialize("doc")).toEqual({});
   });
 
   test("merges the text a field's groups add up to", async () => {
@@ -357,7 +354,7 @@ describe("native CRDT materialization", () => {
         ]),
       ),
     );
-    expect(await maps.materialize("loro")).toEqual({ k: "v" });
+    expect(await maps.materialize("doc")).toEqual({ k: "v" });
   });
 
   test("is idempotent under a group delivered twice", async () => {

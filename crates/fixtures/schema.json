@@ -62,7 +62,7 @@
               },
               {
                 "field": "body",
-                "kind": "loro",
+                "kind": "doc",
                 "optional": false
               },
               {
@@ -90,10 +90,10 @@
         ]
       },
       "mobile": {
-        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], crdt_fields: [CrdtFieldDef { field: \"title\", kind: Text, optional: true }, CrdtFieldDef { field: \"body\", kind: Loro, optional: false }, CrdtFieldDef { field: \"views\", kind: Count, optional: false }, CrdtFieldDef { field: \"tags\", kind: Set, optional: false }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
+        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], crdt_fields: [CrdtFieldDef { field: \"title\", kind: Text, optional: true }, CrdtFieldDef { field: \"body\", kind: Doc, optional: false }, CrdtFieldDef { field: \"views\", kind: Count, optional: false }, CrdtFieldDef { field: \"tags\", kind: Set, optional: false }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
       },
       "node": {
-        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], crdt_fields: [CrdtFieldDef { field: \"title\", kind: Text, optional: true }, CrdtFieldDef { field: \"body\", kind: Loro, optional: false }, CrdtFieldDef { field: \"views\", kind: Count, optional: false }, CrdtFieldDef { field: \"tags\", kind: Set, optional: false }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
+        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], crdt_fields: [CrdtFieldDef { field: \"title\", kind: Text, optional: true }, CrdtFieldDef { field: \"body\", kind: Doc, optional: false }, CrdtFieldDef { field: \"views\", kind: Count, optional: false }, CrdtFieldDef { field: \"tags\", kind: Set, optional: false }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
       }
     },
     {
@@ -269,7 +269,7 @@
         ]
       },
       "mobile": {
-        "error": "unknown variant `rope`, expected one of `count`, `set`, `loro`, `text`"
+        "error": "unknown variant `rope`, expected one of `count`, `set`, `doc`, `text`"
       },
       "node": {
         "error": "unknown embedded CRDT field kind rope"
@@ -298,7 +298,7 @@
         ]
       },
       "mobile": {
-        "error": "unknown variant `Text`, expected one of `count`, `set`, `loro`, `text`"
+        "error": "unknown variant `Text`, expected one of `count`, `set`, `doc`, `text`"
       },
       "node": {
         "error": "unknown embedded CRDT field kind Text"

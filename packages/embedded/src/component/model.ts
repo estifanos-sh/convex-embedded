@@ -3,7 +3,7 @@ import { v } from "convex/values";
 export const crdtKindValidator = v.union(
   v.literal("text"),
   v.literal("count"),
-  v.literal("loro"),
+  v.literal("doc"),
   v.literal("set"),
 );
 
@@ -14,8 +14,8 @@ export const publicCrdtKindValidator = v.union(
   v.literal("set"),
 );
 
-export function publicCrdtKind(kind: "text" | "count" | "loro" | "set") {
-  return kind === "loro" ? ("doc" as const) : kind;
+export function publicCrdtKind(kind: "text" | "count" | "doc" | "set") {
+  return kind === "doc" ? ("doc" as const) : kind;
 }
 
 export const deleteResultValidator = v.object({ deleted: v.number(), isDone: v.boolean() });

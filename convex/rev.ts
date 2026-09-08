@@ -24,7 +24,7 @@ export const revValidator = v.object({
   crdt: v.array(
     v.object({
       field: v.string(),
-      kind: v.union(v.literal("text"), v.literal("count"), v.literal("loro"), v.literal("set")),
+      kind: v.union(v.literal("text"), v.literal("count"), v.literal("doc"), v.literal("set")),
       hash: v.string(),
     }),
   ),

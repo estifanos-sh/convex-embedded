@@ -133,8 +133,8 @@ fn candidate_crdt_manifest_cursor(
 }
 
 /// Refuse to carry one field's causal state into a generation whose schema declares a different
-/// kind for it. Kind is part of a CRDT field's durable identity: a `text` history is a `LoroText`
-/// at the reserved value container, a `loro` history is whatever containers the application
+/// kind for it. Kind is part of a CRDT field's durable identity: a `text` history is a text container
+/// at the reserved value container, a `doc` history is whatever containers the application
 /// authored, and neither can be read as the other. Copying the state forward would hand the target
 /// generation a manifest its own schema contradicts, so the store refuses here — before anything is
 /// published or discarded — instead of at the first read, where the failure is unrecoverable.
@@ -7489,7 +7489,7 @@ impl EmbeddedStore {
         now_ms: i64,
         seed: Option<&serde_json::Value>,
     ) -> Result<Vec<u8>, StorageError> {
-        let intent = (kind != crate::types::CrdtFieldKind::Loro)
+        let intent = (kind != crate::types::CrdtFieldKind::Doc)
             .then_some(seed)
             .flatten()
             .map_or_else(
@@ -7524,7 +7524,7 @@ impl EmbeddedStore {
 
     /// Snapshot each first-touch CRDT field's PRE-batch plain value so a seed reflects the value
     /// before this commit's own `doc_write` materialized the edit into the row (§8-A). A field that
-    /// already has Loro state is not first-touch and needs no seed; the seed for it stays absent.
+    /// already has Doc state is not first-touch and needs no seed; the seed for it stays absent.
     fn pre_capture_crdt_seeds_unlocked(
         &self,
         batch: &WriteBatch,
@@ -7652,7 +7652,7 @@ impl EmbeddedStore {
     }
 
     /// Read the row's current plain value for a (possibly nested) field from the durable
-    /// `doc__<table>.data` column, used to deterministically seed a CRDT field's first Loro op.
+    /// `doc__<table>.data` column, used to deterministically seed a CRDT field's first Doc op.
     fn read_plain_field_value_unlocked(
         &self,
         table: &str,
@@ -7682,7 +7682,7 @@ impl EmbeddedStore {
     }
 
     /// Apply this batch's CRDT intents to their per-field docs and collect the update deltas the
-    /// push carries (§1/§8-A). Runs inside the commit transaction so a field's Loro state and its
+    /// push carries (§1/§8-A). Runs inside the commit transaction so a field's Doc state and its
     /// wire delta commit atomically with the row.
     fn capture_crdt_wire_ops_unlocked(
         &self,
@@ -7702,7 +7702,7 @@ impl EmbeddedStore {
                     op.field
                 )));
             };
-            let seed = (kind != crate::types::CrdtFieldKind::Loro)
+            let seed = (kind != crate::types::CrdtFieldKind::Doc)
                 .then(|| seeds.get(&(table.clone(), id.clone(), op.field.clone())))
                 .flatten();
             let intent = seed.map_or_else(
@@ -8502,7 +8502,7 @@ impl EmbeddedStore {
         let mut doc = doc;
         let mut wrote = manifest.is_some();
         for op in field_ops {
-            let intent = if !wrote && field.kind != crate::types::CrdtFieldKind::Loro {
+            let intent = if !wrote && field.kind != crate::types::CrdtFieldKind::Doc {
                 self.read_plain_field_value_unlocked(table, row_id, &field.field)?
                     .map_or_else(
                         || crate::types::CrdtRepositoryIntentKind::Operation(op.operation.clone()),
@@ -8649,7 +8649,7 @@ impl EmbeddedStore {
         // the effect is attributed to the actor its own bytes name. See `update_actor`.
         let peer_id = match &request.intent {
             crate::types::CrdtRepositoryIntentKind::Operation(
-                crate::types::CrdtOperation::LoroApply { update },
+                crate::types::CrdtOperation::DocApply { update },
             ) => crate::crdt::update_actor(update)?,
             _ => device_peer.to_owned(),
         };
@@ -9427,7 +9427,7 @@ impl EmbeddedStore {
                     // The batched cold-pull seed is still an ordinary durable row write. An
                     // authoritative row carries a CRDT field's plain projection, never its causal
                     // state, so it must be stripped here exactly as `doc_write_unlocked` does;
-                    // leaving it behind lets a read surface a value the field's Loro doc does not
+                    // leaving it behind lets a read surface a value the field's Doc doc does not
                     // contain. `durable_doc_data` validates the row on the way through.
                     let data = durable_doc_data(&table.def, &doc.data, &[])?;
                     self.creation_time_note_unlocked(doc.creation_time);
@@ -14721,7 +14721,7 @@ fn crdt_intent_json(
                 got: error.to_string(),
             })?,
         }),
-        CrdtOperation::LoroApply { update } => serde_json::json!({
+        CrdtOperation::DocApply { update } => serde_json::json!({
             "op": "apply",
             "updateHash": hex(&Sha256::digest(update)),
         }),

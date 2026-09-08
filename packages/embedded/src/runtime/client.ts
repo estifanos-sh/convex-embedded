@@ -422,10 +422,10 @@ export class EmbeddedClient {
     this.ensureOpen();
     return openDocument(this, options, async (table, rowId, field) => {
       const runner = await this.openRunner();
-      if (runner.loro === undefined) {
-        throw new Error("This embedded runtime does not expose structural Loro snapshots.");
+      if (runner.doc === undefined) {
+        throw new Error("This embedded runtime does not expose structural document snapshots.");
       }
-      return await runner.loro.read(table, rowId, field);
+      return await runner.doc.read(table, rowId, field);
     });
   }
 

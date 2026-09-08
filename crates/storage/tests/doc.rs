@@ -823,7 +823,7 @@ fn a_required_crdt_field_without_causal_state_materializes_its_empty_value() {
         (CrdtFieldKind::Text, serde_json::json!("")),
         (CrdtFieldKind::Count, serde_json::json!(0)),
         (CrdtFieldKind::Set, serde_json::json!([])),
-        (CrdtFieldKind::Loro, serde_json::json!({})),
+        (CrdtFieldKind::Doc, serde_json::json!({})),
     ] {
         let store = EmbeddedStore::open(tmp_path("rs_crdt_empty.db").to_str().unwrap()).unwrap();
         store.setup(&crdt_note_schema('1', false, kind)).unwrap();

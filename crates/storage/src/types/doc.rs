@@ -280,8 +280,8 @@ pub enum CrdtFieldKind {
     Count,
     #[serde(rename = "set")]
     Set,
-    #[serde(rename = "loro")]
-    Loro,
+    #[serde(rename = "doc")]
+    Doc,
     #[serde(rename = "text")]
     Text,
 }
@@ -616,8 +616,8 @@ impl<'de> Deserialize<'de> for CrdtOp {
             "count.add" => CrdtOperation::CountAdd {
                 delta: required(wire.delta, "count.add missing delta")?,
             },
-            "loro.apply" => CrdtOperation::LoroApply {
-                update: required(wire.update, "loro.apply missing update")?,
+            "doc.apply" => CrdtOperation::DocApply {
+                update: required(wire.update, "doc.apply missing update")?,
             },
             "set.add" => CrdtOperation::SetAdd {
                 value_json: required(wire.value_json, "set.add missing valueJson")?,
@@ -647,7 +647,7 @@ pub enum CrdtOperation {
     CountAdd {
         delta: f64,
     },
-    LoroApply {
+    DocApply {
         update: Vec<u8>,
     },
     SetAdd {
@@ -782,7 +782,7 @@ impl IdMapping {
     }
 }
 
-/// Row identity for one projected Loro document.
+/// Row identity for one projected Doc document.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 pub struct RowKey {
     pub table: String,

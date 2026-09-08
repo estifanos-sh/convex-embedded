@@ -308,7 +308,7 @@ const ABSORBED_STORAGE_VERBS = [
 ];
 
 /** Nouns `AGENTS.md` registers with a `dedicated noun` clause; a namespace naming one is not mere file organization. */
-const REGISTERED_NOUNS = ["crdt", "doc", "loro", "rev", "storage"];
+const REGISTERED_NOUNS = ["crdt", "doc", "doc", "rev", "storage"];
 
 describe("the published vocabulary was read", () => {
   test("the component namespaces, the CRDT field writers, and the storage roots are all present", () => {

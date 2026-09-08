@@ -48,7 +48,7 @@ export const WorkerCommand = {
   RemoteNetworkWrite: 16,
   StorageOwnerWrite: 17,
   Action: 18,
-  LoroRead: 19,
+  DocRead: 19,
 } as const;
 
 export type WorkerCommandCode = (typeof WorkerCommand)[keyof typeof WorkerCommand];
@@ -160,7 +160,7 @@ export type WorkerRequest =
       clientId?: string;
       field: string;
       id: number;
-      op: typeof WorkerCommand.LoroRead;
+      op: typeof WorkerCommand.DocRead;
       rowId: string;
       table: string;
     }

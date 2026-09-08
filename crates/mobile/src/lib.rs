@@ -1118,7 +1118,7 @@ mod tests {
                     columns: vec![],
                     crdt_fields: vec![storage::CrdtFieldDef {
                         field: "body".to_owned(),
-                        kind: storage::CrdtFieldKind::Loro,
+                        kind: storage::CrdtFieldKind::Doc,
                         optional: false,
                     }],
                     local_fields: vec![],
@@ -1133,7 +1133,7 @@ mod tests {
                 table: "documents".to_owned(),
                 row_id: "document-1".to_owned(),
                 field: "body".to_owned(),
-                kind: storage::CrdtFieldKind::Loro,
+                kind: storage::CrdtFieldKind::Doc,
                 epoch: 2,
                 version: 1,
                 frontier: vec![1, 2],

@@ -680,7 +680,7 @@ type RevisionCheckpointInput = {
   rowId: string;
   snapshots: Array<{
     field: string;
-    kind: "text" | "count" | "loro" | "set";
+    kind: "text" | "count" | "doc" | "set";
     bytes: ArrayBuffer;
     hash: string;
   }>;
@@ -1295,7 +1295,7 @@ async function crdtRead(
     table: string;
     rowId: string;
     field: string;
-    kind: "text" | "count" | "loro" | "set";
+    kind: "text" | "count" | "doc" | "set";
     epoch: number;
     checkpoint?: { id: string; epoch: number; bytes: number; hash: string; throughCursor?: string };
     latestCursor?: string;
@@ -1661,7 +1661,7 @@ async function effectVerify(
   field: CrdtField,
   effect: {
     peerId: string;
-    kind: "text" | "count" | "loro" | "set";
+    kind: "text" | "count" | "doc" | "set";
     payload: ArrayBuffer;
     intent: unknown;
   },

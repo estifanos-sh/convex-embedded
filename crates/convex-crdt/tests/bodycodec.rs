@@ -1172,6 +1172,7 @@ fn decode_semantic_group(
             counter: counter.to_string(),
             epoch: epoch.to_string(),
             dependency_group_ids: Vec::new(),
+            context_root: None,
             operations,
         },
         vec![Container {

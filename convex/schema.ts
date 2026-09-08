@@ -7,7 +7,7 @@ import { defineTable } from "convex/server";
 import { v } from "convex/values";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
-// A structural Loro document's top-level containers belong to whichever editor binding opens it,
+// A structural document's top-level containers belong to whichever editor binding opens it,
 // so the projection stays an open record instead of a shape the schema would have to guess.
 // `e.doc` annotates the validator it is handed, so each field needs its own instance.
 const bodyProjection = () => v.record(v.string(), v.any());

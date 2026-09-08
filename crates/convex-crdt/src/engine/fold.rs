@@ -12,24 +12,38 @@ use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
 
 impl Engine {
     pub(super) fn enqueue(&mut self, group: &Group) {
+        self.withheld.insert(group.id.clone(), group.clone());
+        self.schedule(&group.id);
+    }
+
+    /// Queue one withheld group, or park it on whatever it is still waiting for.
+    fn schedule(&mut self, id: &str) {
+        let Some(group) = self.withheld.get(id) else {
+            return;
+        };
+        if let Some(root) = group.context_root {
+            if self.context.resolve(&root).is_none() {
+                self.unresolved.push(id.to_owned());
+                return;
+            }
+        }
         let unmet: HashSet<String> = group
             .dependency_group_ids
             .iter()
-            .filter(|id| !self.reachable.contains_key(*id))
+            .filter(|dependency| !self.reachable.contains_key(*dependency))
             .cloned()
             .collect();
-        self.withheld.insert(group.id.clone(), group.clone());
         if unmet.is_empty() {
-            self.ready.push(group.id.clone());
+            self.ready.push(id.to_owned());
             return;
         }
         for dependency in &unmet {
             self.waiters
                 .entry(dependency.clone())
                 .or_default()
-                .push(group.id.clone());
+                .push(id.to_owned());
         }
-        self.blocked.insert(group.id.clone(), unmet);
+        self.blocked.insert(id.to_owned(), unmet);
     }
 
     pub(super) fn drain(&mut self) {
@@ -38,6 +52,17 @@ impl Engine {
                 continue;
             };
             self.admit_group(&group);
+            self.resolve_contexts();
+        }
+    }
+
+    /// Release the groups whose context root the clock has now reached.
+    ///
+    /// One pass per admission: a released group advances the clock again, and `drain` calls this
+    /// after each, so a chain held out of order unwinds a group at a time.
+    fn resolve_contexts(&mut self) {
+        for id in std::mem::take(&mut self.unresolved) {
+            self.schedule(&id);
         }
     }
 
@@ -46,6 +71,8 @@ impl Engine {
         let changed = self.apply_controls(&record);
         self.reachable.insert(group.id.clone(), Arc::clone(&record));
         self.order.push(Arc::clone(&record));
+        self.context
+            .apply(&group.actor_id, &group.counter, record.height as u64);
         for target in changed {
             if target != group.id && self.reachable.contains_key(&target) {
                 self.set_visible(&target);
@@ -78,20 +105,41 @@ impl Engine {
     }
 
     fn record(&mut self, group: &Group) -> Arc<GroupRecord> {
-        let height = group
-            .dependency_group_ids
-            .iter()
-            .filter_map(|id| self.reachable.get(id))
-            .map(|record| record.height)
-            .max()
-            .map_or(0, |height| height + 1);
-        let chained = self.chain_intact
-            && match &self.chain_last {
-                None => self.order.is_empty(),
-                Some(last) => group.dependency_group_ids.iter().any(|id| id == last),
-            };
+        // A group carrying a context root is placed by what that root resolves to; only a group
+        // spelling its reachability the oracle's way is placed by dependency labels. `enqueue`
+        // withholds a root this clock cannot resolve, so a rooted group here always resolves.
+        let context = group
+            .context_root
+            .and_then(|root| self.context.resolve(&root));
+        let (height, prefix_closed) = match context {
+            Some(context) => (
+                usize::try_from(context.maximum_height).unwrap_or(usize::MAX) + 1,
+                context.applied == self.order.len(),
+            ),
+            None => (
+                group
+                    .dependency_group_ids
+                    .iter()
+                    .filter_map(|id| self.reachable.get(id))
+                    .map(|record| record.height)
+                    .max()
+                    .map_or(0, |height| height + 1),
+                match &self.chain_last {
+                    None => self.order.is_empty(),
+                    Some(last) => group.dependency_group_ids.iter().any(|id| id == last),
+                },
+            ),
+        };
+        let chained = self.chain_intact && prefix_closed;
         let closure = if chained {
             Closure::Prefix
+        } else if let Some(context) = context {
+            Closure::Explicit(
+                self.order[..context.applied]
+                    .iter()
+                    .map(|record| Arc::clone(&record.id))
+                    .collect(),
+            )
         } else {
             Closure::Explicit(self.closure_of(&group.dependency_group_ids))
         };

@@ -127,6 +127,7 @@ fn count_group(actor_id: &str, dependency_group_ids: Vec<String>) -> Group {
         counter: "1".to_owned(),
         epoch: "1".to_owned(),
         dependency_group_ids,
+        context_root: None,
         operations: vec![Operation::CountAdd {
             id: format!("{actor_id}:1:0"),
             container_id: "count".to_owned(),
@@ -149,6 +150,7 @@ fn tree_group(counter: &str, length: usize, parent_node_id: Option<&str>) -> Gro
                 counter.parse::<u64>().expect("test counter") - 1
             )]
         },
+        context_root: None,
         operations: (0..length)
             .map(|ordinal| {
                 let id = format!("tree:{counter}:{ordinal}");

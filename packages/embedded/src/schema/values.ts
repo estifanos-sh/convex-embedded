@@ -36,7 +36,7 @@ function doc<T extends Validator<any, "required", any>>(
 ): EmbeddedValue<T, "replicated", true> {
   const json = (projection as unknown as { json: ValidatorJSON }).json;
   return withEmbeddedFieldMeta(projection, {
-    crdt: { kind: "loro", projection: json },
+    crdt: { kind: "doc", projection: json },
     placement: "replicated",
   }) as EmbeddedValue<T, "replicated", true>;
 }

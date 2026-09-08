@@ -17,7 +17,7 @@ type ReplayCrdtIdentity = {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   hash: string;
 };
 
@@ -26,7 +26,7 @@ type SettledCrdtIdentity = {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "loro" | "set";
+  kind: "text" | "count" | "doc" | "set";
   hash: string;
   cursor: string;
 };

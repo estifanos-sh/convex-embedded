@@ -26,11 +26,13 @@ use crate::protocol::{
 };
 
 mod bind;
+mod context;
 mod fold;
 mod state;
 mod text;
 mod view;
 
+use context::ContextClock;
 use state::{CountState, MapState, RegisterState, SetState};
 use text::{MarkWindow, TextState};
 
@@ -304,6 +306,9 @@ pub struct Engine {
     withheld: HashMap<String, Group>,
     blocked: HashMap<String, HashSet<String>>,
     waiters: HashMap<String, Vec<String>>,
+    /// Groups held because their causal-context root names a state this engine has never been in.
+    unresolved: Vec<String>,
+    context: ContextClock,
     ready: Vec<String>,
     reachable: HashMap<String, Arc<GroupRecord>>,
     order: Vec<Arc<GroupRecord>>,
@@ -341,6 +346,8 @@ impl Engine {
             withheld: HashMap::new(),
             blocked: HashMap::new(),
             waiters: HashMap::new(),
+            unresolved: Vec::new(),
+            context: ContextClock::new(epoch.parse().unwrap_or(0)),
             ready: Vec::new(),
             reachable: HashMap::new(),
             order: Vec::new(),
@@ -366,10 +373,23 @@ impl Engine {
         Ok(engine)
     }
 
+    /// The causal-context root a group authored against this engine's state commits to.
+    ///
+    /// `None` while the engine holds a group whose actor is not a wire identity: the clock cannot
+    /// represent that group, so no root derived here would name the set this engine actually has.
+    #[must_use]
+    pub fn context_root(&self) -> Option<[u8; 32]> {
+        self.context.root()
+    }
+
     /// Fold one delivered group into the materialized state.
     ///
     /// A group whose causal dependencies have not arrived is withheld and promoted when they do,
-    /// so a caller may deliver in whatever order the transport produces.
+    /// so a caller may deliver in whatever order the transport produces. A group carrying a
+    /// causal-context root is withheld the same way until this engine reaches the state that root
+    /// names — which, for a root no delivery can produce here, is never. That is a refusal rather
+    /// than a guess: placing a group whose author's view cannot be resolved would order it one way
+    /// on this replica and another on one that could resolve it.
     pub fn deliver(&mut self, group: &Group) -> Result<(), EngineError> {
         for operation in &group.operations {
             if let Some(kind) = operation_kind(operation) {
@@ -470,6 +490,7 @@ mod tests {
             counter: "1".to_owned(),
             epoch: "1".to_owned(),
             dependency_group_ids: Vec::new(),
+            context_root: None,
             operations: vec![Operation::CountAdd {
                 id: format!("{id}:0"),
                 container_id: "cnt".to_owned(),
@@ -590,6 +611,7 @@ mod tests {
             counter: counter.to_owned(),
             epoch: "1".to_owned(),
             dependency_group_ids: dependencies,
+            context_root: None,
             operations: vec![Operation::RegisterAssign {
                 id: format!("{id}:0"),
                 container_id: "reg".to_owned(),

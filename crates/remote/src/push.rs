@@ -176,7 +176,7 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
                                     match snapshot.kind {
                                         CrdtFieldKind::Text => "text",
                                         CrdtFieldKind::Count => "count",
-                                        CrdtFieldKind::Loro => "loro",
+                                        CrdtFieldKind::Doc => "doc",
                                         CrdtFieldKind::Set => "set",
                                     }
                                     .to_owned(),
@@ -374,7 +374,7 @@ fn encode_crdt_effect(effect: &CrdtEffect) -> RemoteResult<Value> {
                 match effect.kind {
                     CrdtFieldKind::Text => "text",
                     CrdtFieldKind::Count => "count",
-                    CrdtFieldKind::Loro => "loro",
+                    CrdtFieldKind::Doc => "doc",
                     CrdtFieldKind::Set => "set",
                 }
                 .to_owned(),

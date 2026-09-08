@@ -1,5 +1,5 @@
 /**
- * The repair path a Loro handle takes when a write did not land, held to the one rule that governs
+ * The repair path a document handle takes when a write did not land, held to the one rule that governs
  * it: authored text is never discarded on anything short of a verdict about that text.
  *
  * @remarks

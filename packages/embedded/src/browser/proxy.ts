@@ -249,7 +249,7 @@ export class WorkerRunner implements Runner {
     scope: { write: async () => undefined },
   };
 
-  readonly loro = {
+  readonly doc = {
     read: async (table: string, rowId: string, field: string) => {
       await this.ready;
       return await this.request<ArrayBuffer | undefined>(
@@ -257,7 +257,7 @@ export class WorkerRunner implements Runner {
           clientId: this.clientId,
           field,
           id: this.allocateId(),
-          op: WorkerCommand.LoroRead,
+          op: WorkerCommand.DocRead,
           rowId,
           table,
         },
@@ -830,7 +830,7 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
   [WorkerCommand.Init, "init"],
   [WorkerCommand.Query, "query"],
   [WorkerCommand.Action, "action"],
-  [WorkerCommand.LoroRead, "loroRead"],
+  [WorkerCommand.DocRead, "docRead"],
   [WorkerCommand.Mutation, "mutation"],
   [WorkerCommand.Upload, "upload"],
   [WorkerCommand.Devtools, "devtools"],

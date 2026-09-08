@@ -20,7 +20,7 @@ const applyRef = makeFunctionReference<"mutation", { id: string; update: ArrayBu
   "documents:bodyApply",
 );
 
-describe("Loro document handle", () => {
+describe("Collaborative document handle", () => {
   test("persists local updates, imports watched snapshots, and replaces on rejection", async () => {
     let durable = sampleDoc();
     let persistNext = true;
@@ -323,7 +323,7 @@ describe("Loro document handle", () => {
         },
         async () => undefined,
       ),
-    ).rejects.toThrow("first-touch e.loro field");
+    ).rejects.toThrow("first-touch e.doc field");
   });
 });
 

@@ -199,14 +199,14 @@ export const laws: readonly Law[] = [
       "Both halves are read with `arrayContaining`, so the list is pinned as a floor rather than as the set and a fifth handle noun or a fourth status is refused by nothing. That `doc` is the caller's own document and `value` the materialized projection is unread.",
   },
   {
-    id: "doc-loro-exposure",
+    id: "doc-engine-exposure",
     class: "unchecked",
     checks: [],
     reason:
-      "The published surface no longer names `loro-crdt`: `src` depends only on `CollaborativeDocument`, the six members the runtime actually calls. What stays unread is the behavioural forcing clause — that Embedded never constructs the document, and that the handle and an editor binding are one runtime instance — which no lane observes.",
+      "The published surface no longer names any engine package: `src` depends only on `CollaborativeDocument`, the six members the runtime actually calls. What stays unread is the behavioural forcing clause — that Embedded never constructs the document, and that the handle and an editor binding are one runtime instance — which no lane observes.",
   },
   {
-    id: "doc-loro-token",
+    id: "doc-engine-token",
     class: "unchecked",
     checks: [],
     covers: ["keeps replication cursors out of public CRDT metadata"],

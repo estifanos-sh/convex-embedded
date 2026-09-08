@@ -61,7 +61,7 @@ function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
 }
 
 /**
- * Document metadata without the Loro body. `title` is a CRDT string, so it cannot back an index:
+ * Document metadata without the document body. `title` is a CRDT string, so it cannot back an index:
  * `prefix` ranges over `slug`, which the demo derives from the title.
  */
 export const read = replicated.query({
@@ -127,7 +127,7 @@ function documentLimit(value: number | undefined): number {
 
 /**
  * Persist a document's metadata. Without `id`, inserts a new document whose `title` seeds the CRDT
- * string and whose `body` starts as an empty Loro document. With `id`, the arguments must carry
+ * string and whose `body` starts as an empty document. With `id`, the arguments must carry
  * exactly one write intent: `splices` against the collaborative `title`, a `slug` change, or an
  * `updatedAt` patch. Combining intents throws rather than silently dropping the extra fields, and
  * an `id` that names no intent throws too. `title` is create-only once a document exists — an
@@ -192,8 +192,8 @@ export const write = replicated.mutation({
 });
 
 /**
- * Authorization boundary for opening `documents.body` as a real `LoroDoc`. The returned capability
- * addresses exactly one field; its change marker keeps `client.loro`'s watch subscribed.
+ * Authorization boundary for opening `documents.body` as a real collaborative document. The returned capability
+ * addresses exactly one field; its change marker keeps `client.doc`'s watch subscribed.
  */
 export const body = replicated.query({
   args: { id: v.id("documents") },
@@ -206,7 +206,7 @@ export const body = replicated.query({
 });
 
 /**
- * Second authorization boundary: re-checks the same field before forwarding one opaque LoroDoc
+ * Second authorization boundary: re-checks the same field before forwarding one opaque collaborative document
  * update to the CRDT writer. The update is the whole write — the projection it produces is
  * recomputed from the field's own causal state. `updatedAt` deliberately does not move here: a
  * body keystroke must not rewrite the indexed column the document list is ordered by.

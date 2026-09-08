@@ -13,7 +13,7 @@ The app requires an Expo development build or a release build. Expo Go cannot lo
 every keystroke becomes a guarded splice against `documents:write`, and a title that changes
 elsewhere is adopted as the new baseline.
 
-`documents.body` is an `e.doc()` structural document and this demo does not open it. `client.loro`
+`documents.body` is an `e.doc()` structural document and this demo does not open it. `client.doc`
 needs a real `loro-crdt` `LoroDoc` in the process that owns the embedded client, `loro-crdt` is
 WebAssembly, and Hermes has no `WebAssembly`. The body is also unreachable indirectly: `documents:read`
 returns metadata only, and `documents:body` returns an authorization capability rather than the

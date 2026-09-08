@@ -199,7 +199,7 @@ function explicitCrdtField(
 function assertCrdtField(
   def: TableDef,
   field: string,
-  kind: "count" | "loro" | "set" | "text",
+  kind: "count" | "doc" | "set" | "text",
 ): void {
   assertIntentField(def.name, field, kind, explicitCrdtField(def, field)?.kind);
 }
@@ -505,18 +505,18 @@ export function createWriter<DM extends GenericDataModel>(
       ): Promise<void> {
         if (view === "device")
           throw new Error("Local functions cannot write replicated CRDT fields.");
-        if (tableFromId(id) !== table) throw new Error(`loro.apply: id is not in ${table}`);
+        if (tableFromId(id) !== table) throw new Error(`doc.apply: id is not in ${table}`);
         const def = tableDef(schema, table);
-        assertCrdtField(def, field, "loro");
+        assertCrdtField(def, field, "doc");
         const current = await read(id);
-        if (!current) throw new Error(`loro.apply: document not found: ${id}`);
+        if (!current) throw new Error(`doc.apply: document not found: ${id}`);
         const bytes = new Uint8Array(change.update);
-        if (bytes.byteLength === 0) throw new Error("loro.apply: update must not be empty");
+        if (bytes.byteLength === 0) throw new Error("doc.apply: update must not be empty");
         const op = {
           table,
           id,
           field,
-          kind: "loro.apply",
+          kind: "doc.apply",
           update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
         } as const;
         const projection = await store.crdt.value.read(table, id, field, [...crdtOps, op]);
@@ -966,14 +966,14 @@ function assertCrdtInitialValues(def: TableDef, value: Record<string, unknown>):
       );
     }
     if (
-      meta.kind === "loro" &&
+      meta.kind === "doc" &&
       (typeof initial !== "object" ||
         initial === null ||
         Array.isArray(initial) ||
         Object.keys(initial).length !== 0)
     ) {
       throw new Error(
-        `insert: ${def.name}.${meta.field} initial Loro projection must be an empty object; initialize causal structure through ctx.db.doc.apply`,
+        `insert: ${def.name}.${meta.field} initial document projection must be an empty object; initialize causal structure through ctx.db.doc.apply`,
       );
     }
   }

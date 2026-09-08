@@ -420,6 +420,13 @@ pub struct Group {
     pub counter: String,
     pub epoch: String,
     pub dependency_group_ids: Vec<String>,
+    /// The canonical causal-context root a production group commits to, when it has one.
+    ///
+    /// Never a fixture field: the readable codec spells reachability as dependency labels, which
+    /// `protocol/crdt/v1/IDENTITY.md` calls current-oracle notation rather than the production
+    /// frontier shape. A group decoded from `CGRP/v1` carries this instead.
+    #[serde(skip)]
+    pub context_root: Option<[u8; 32]>,
     pub operations: Vec<Operation>,
 }
 

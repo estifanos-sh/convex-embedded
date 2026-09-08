@@ -18,7 +18,7 @@ struct Entry<T> {
 }
 
 /// Strictly bounded transient cache for hydrated field documents. It is deliberately generic so
-/// the repository layer can test eviction independently of the Loro runtime.
+/// the repository layer can test eviction independently of the merge engine.
 #[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct HydratedFieldCache<T> {

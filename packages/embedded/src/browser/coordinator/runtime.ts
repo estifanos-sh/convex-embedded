@@ -181,7 +181,7 @@ const localRequestHandlers = new Map<WorkerCommandCode, LocalRequestHandler>([
   [WorkerCommand.Mutation, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
   [WorkerCommand.Action, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
   [WorkerCommand.Query, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-  [WorkerCommand.LoroRead, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
+  [WorkerCommand.DocRead, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
   [WorkerCommand.Route, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
   [
     WorkerCommand.IdentityRead,

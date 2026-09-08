@@ -236,6 +236,7 @@ impl Builder {
             counter: counter.to_string(),
             epoch: "1".to_owned(),
             dependency_group_ids: dependencies,
+            context_root: None,
             operations,
         });
     }

@@ -78,6 +78,7 @@ fn group_with_operation(operation: Operation) -> Group {
         counter: "1".to_owned(),
         epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
+        context_root: None,
         operations: vec![operation],
     }
 }

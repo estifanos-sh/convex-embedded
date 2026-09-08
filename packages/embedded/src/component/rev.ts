@@ -469,7 +469,7 @@ async function insert(
     retryIdempotent?: boolean;
     snapshots?: Array<{
       field: string;
-      kind: "text" | "count" | "loro" | "set";
+      kind: "text" | "count" | "doc" | "set";
       bytes: ArrayBuffer;
       hash: string;
     }>;

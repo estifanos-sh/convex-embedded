@@ -1,6 +1,6 @@
 //! memory — native heap-residency harness behind the `testkit` feature. A net-tracking global
 //! allocator records live bytes and peak per thread across four modeled scenarios (boot, steady
-//! N=100, heavy pull of 10k rows, and the loro-residency verdict at 500 docs) plus the page-cache
+//! N=100, heavy pull of 10k rows, and the document-residency verdict at 500 docs) plus the page-cache
 //! bound the `cache_size` pragma enforces. Counters are thread-local, so scenarios stay isolated
 //! under `cargo test`'s default parallelism (each test measures its own thread), matching the
 //! `read.rs` allocator: `cargo test -p storage --features testkit --test memory -- --nocapture`.
@@ -321,14 +321,14 @@ fn scenario_heavy_pull_10k_rows() {
     );
 }
 
-/// The loro-residency verdict. `EmbeddedStore` holds no resident `LoroDoc`: every CRDT field is
-/// materialized transiently per read and dropped (`crdt::field` constructs `LoroDoc::new()` then
+/// The document-residency verdict. `EmbeddedStore` holds no resident document: every CRDT field is
+/// materialized transiently per read and dropped (`crdt::field` builds a fresh engine then
 /// imports on each call). So the live heap of a store must not scale with the number of docs kept
 /// "open" — there is no open. A 500-doc store's retained heap stays within a small constant of a
 /// 100-doc store (both dominated by the bounded page cache, not per-doc CRDT state), and reading one
 /// doc 500 times is flat.
 #[test]
-fn scenario_loro_residency_flat_across_doc_count() {
+fn scenario_document_residency_flat_across_doc_count() {
     let small = EmbeddedStore::open(tmp_path("mem_resident_100.db").to_str().unwrap()).unwrap();
     small.setup(&crdt_schema()).unwrap();
     let (small_net, _, ()) = measure(|| {
@@ -369,7 +369,7 @@ fn scenario_loro_residency_flat_across_doc_count() {
     assert!(
         large_net <= small_net.saturating_mul(3) + 4 * 1024,
         "500-doc store retained {large_net} KiB vs {small_net} KiB for 100 docs: residency scales \
-         with doc count, so LoroDocs are being held resident"
+         with doc count, so documents are being held resident"
     );
 }
 

@@ -1058,7 +1058,7 @@ function crdtFieldsForValidator(
   if (validator === undefined) return [];
   const meta = embeddedFieldMeta(validator);
   if (meta?.placement === "replicated" && prefix) {
-    if (meta.crdt.kind === "loro") assertEmptyDocument(prefix, meta.crdt.projection);
+    if (meta.crdt.kind === "doc") assertEmptyDocument(prefix, meta.crdt.projection);
     assertNoStorageId(prefix, meta.crdt);
     const optional = (validator as { isOptional?: unknown }).isOptional === "optional";
     return [{ field: prefix, ...meta.crdt, ...(optional ? { optional: true as const } : {}) }];
@@ -1090,11 +1090,11 @@ function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
  * diffs storage ids across a plain row's before and after images — can never see a reference
  * declared inside one. The count stays at zero for a file the document still points at, and
  * `file.remove` accepts it. Refuse the declaration where it is written rather than lose the bytes
- * later; only `loro` and `set` can carry one, since `text` is a string and `count` a number.
+ * later; only `doc` and `set` can carry one, since `text` is a string and `count` a number.
  */
 function assertNoStorageId(field: string, crdt: EmbeddedCrdtMeta): void {
   const declared =
-    crdt.kind === "loro" ? crdt.projection : crdt.kind === "set" ? crdt.member : undefined;
+    crdt.kind === "doc" ? crdt.projection : crdt.kind === "set" ? crdt.member : undefined;
   if (declared === undefined) return;
   const [path] = storageIdPathsForValidator(declared, field);
   if (path !== undefined) {

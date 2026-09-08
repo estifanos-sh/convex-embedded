@@ -72,7 +72,7 @@ export interface DemoDocument {
   updatedAt: number;
 }
 
-/** The deployment's own view of one structural Loro field. */
+/** The deployment's own view of one structural document field. */
 export interface DemoBodyField {
   digest: string;
   empty: boolean;
@@ -378,7 +378,7 @@ export async function readDemoTitleDraft(page: Page): Promise<string> {
   return await page.locator('input[aria-label="Document title"]').inputValue();
 }
 
-/** Type into the BlockNote body, which is bound to `documents.body` through the Loro handle. */
+/** Type into the BlockNote body, which is bound to `documents.body` through the document handle. */
 export async function writeDemoBody(page: Page, text: string): Promise<void> {
   const editor = page.locator(".ProseMirror").first();
   await editor.waitFor({ state: "visible" });

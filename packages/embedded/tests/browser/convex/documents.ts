@@ -7,7 +7,7 @@ import {
   write as documentsWrite,
 } from "../../../../../convex/documents";
 
-/** Mirrors the demo's own (unexported) summary shape: metadata without the Loro `body`. */
+/** Mirrors the demo's own (unexported) summary shape: metadata without the document `body`. */
 const documentSummaryValidator = v.object({
   _creationTime: v.number(),
   _id: v.id("documents"),

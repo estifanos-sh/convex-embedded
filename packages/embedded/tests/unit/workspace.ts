@@ -277,9 +277,9 @@ describe("candidate setup workspace", () => {
     );
   });
 
-  test("admits a persisted structural Loro envelope when the target field matches", async () => {
+  test("admits a persisted structural document envelope when the target field matches", async () => {
     const targetSchema: StoreSchema = {
-      hash: "target-loro-queue",
+      hash: "target-doc-queue",
       tables: [
         {
           name: "docs",
@@ -288,7 +288,7 @@ describe("candidate setup workspace", () => {
           crdtFields: [
             {
               field: "body",
-              kind: "loro",
+              kind: "doc",
               projection: { type: "object", value: {} },
             },
           ],
@@ -320,7 +320,7 @@ describe("candidate setup workspace", () => {
                   crdt: [
                     {
                       field: "body",
-                      kind: "loro",
+                      kind: "doc",
                       rowId: "docs:1",
                       table: "docs",
                       update: "AQID",

@@ -236,24 +236,24 @@ async function publishedRejections(): Promise<EmbeddedMutationSettlement[]> {
 }
 
 const bodyProjection = v.record(v.string(), v.any());
-const loroSchema = defineEmbeddedSchema({
+const docSchema = defineEmbeddedSchema({
   drafts: replicatedTable({
     body: e.doc(bodyProjection),
     title: v.string(),
   }),
 });
-type LoroDataModel = ReplicatedDataModel<typeof loroSchema>;
-const loro = defineFunctions<LoroDataModel>().replicated;
+type DocDataModel = ReplicatedDataModel<typeof docSchema>;
+const replicated = defineFunctions<DocDataModel>().replicated;
 
 /** Far past the 512 characters `law:cause-shape` bounds a reported cause's message to. */
 const REFUSAL = `this device may not publish the draft: ${"detail ".repeat(300)}`;
 
 const drafts = {
-  create: loro.mutation({
+  create: replicated.mutation({
     args: { title: v.string() },
     handler: (ctx, args) => ctx.db.insert("drafts", { body: {}, title: args.title }),
   }),
-  body: loro.query({
+  body: replicated.query({
     args: { id: v.id("drafts") },
     returns: v.any(),
     handler: async (ctx, args) => {
@@ -262,7 +262,7 @@ const drafts = {
       return docField("drafts", args.id, "body", row.body);
     },
   }),
-  bodyApply: loro.mutation({
+  bodyApply: replicated.mutation({
     args: { id: v.id("drafts"), update: v.bytes() },
     returns: v.null(),
     handler: async (ctx, args) => {
@@ -301,7 +301,7 @@ async function refuseAnEdit(name: string): Promise<Refusal> {
   const client = new ConvexEmbeddedClient({
     modules: { drafts },
     path,
-    schema: loroSchema,
+    schema: docSchema,
     native: nativeModule(),
   });
   await client.open();

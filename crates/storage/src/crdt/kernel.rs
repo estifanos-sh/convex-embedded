@@ -135,9 +135,26 @@ impl CrdtField {
             .map_or(0, |greatest| greatest.saturating_add(1))
     }
 
+    /// The causal context this field would author against: the clock over what it has applied.
+    ///
+    /// Read off the merge engine rather than kept beside it, because the engine is what resolves
+    /// the root again on the receiving side, and a second derivation could disagree with it —
+    /// including about which groups are applied at all, since the engine withholds a group whose
+    /// own context it cannot resolve. Any kind's engine answers the same: a group's causal
+    /// placement is derived from group identities and roots, never from what its operations touch.
+    fn context_root(&self, kind: CrdtFieldKind) -> [u8; 32] {
+        self.materialized(kind).ok();
+        self.engine
+            .borrow()
+            .as_ref()
+            .and_then(|(_, engine)| engine.context_root())
+            .unwrap_or([0u8; 32])
+    }
+
     /// Author one group into this field and return its canonical bytes.
     pub fn author(
         &mut self,
+        kind: CrdtFieldKind,
         actor: [u8; 16],
         epoch: u64,
         operations: &[AuthoredOperation],
@@ -146,9 +163,11 @@ impl CrdtField {
             actor,
             counter: self.next_counter(&hex(&actor)),
             epoch,
-            // Root-only production commits to a causal context; a local author's context is
-            // everything it has already applied, which the delivery order already records.
-            context_root: [0u8; 32],
+            // Root-only production commits to one engine-derived causal-context root rather than a
+            // dependency-head list, per `protocol/crdt/v1/AUTHORING.md`. It is what carries this
+            // author's view across the wire: delivery order is a property of one transport, and a
+            // receiver replaying the same groups in another order has to reach the same text.
+            context_root: self.context_root(kind),
         };
         let frame = encode_group(&header, operations).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group cannot be authored: {error:?}"))
@@ -261,20 +280,32 @@ impl CrdtField {
     /// Only ever called with groups held: a field holding nothing reads as its kind's empty value
     /// without an engine at all.
     fn observe(&self, kind: CrdtFieldKind) -> Result<JsonValue, StorageError> {
-        let mut slot = self.engine.borrow_mut();
-        if !matches!(slot.as_ref(), Some((cached, _)) if *cached == kind) {
-            let epoch = self
-                .groups
-                .first()
-                .map_or_else(|| "0".to_owned(), |group| group.epoch.clone());
-            let mut engine = Engine::new(&epoch, &[root_container(kind)]).map_err(engine_error)?;
-            for group in &self.groups {
-                engine.deliver(group).map_err(engine_error)?;
-            }
-            *slot = Some((kind, engine));
-        }
+        self.materialized(kind)?;
+        let slot = self.engine.borrow();
         let (_, engine) = slot.as_ref().expect("engine installed above");
         Ok(engine.observe())
+    }
+
+    /// Install the engine for this kind, without rendering anything through it.
+    ///
+    /// Separate from [`Self::observe`] because a caller that only needs the merge state — the
+    /// causal context an author commits to — would otherwise pay to materialize the whole value,
+    /// which for text grows with the document and turns an edit into a linear read.
+    fn materialized(&self, kind: CrdtFieldKind) -> Result<(), StorageError> {
+        let mut slot = self.engine.borrow_mut();
+        if matches!(slot.as_ref(), Some((cached, _)) if *cached == kind) {
+            return Ok(());
+        }
+        let epoch = self
+            .groups
+            .first()
+            .map_or_else(|| "0".to_owned(), |group| group.epoch.clone());
+        let mut engine = Engine::new(&epoch, &[root_container(kind)]).map_err(engine_error)?;
+        for group in &self.groups {
+            engine.deliver(group).map_err(engine_error)?;
+        }
+        *slot = Some((kind, engine));
+        Ok(())
     }
 
     /// Everything this field holds, as one comparable value.
@@ -286,7 +317,7 @@ impl CrdtField {
         if self.groups.is_empty() {
             return JsonValue::Null;
         }
-        self.observe(CrdtFieldKind::Loro).unwrap_or(JsonValue::Null)
+        self.observe(CrdtFieldKind::Doc).unwrap_or(JsonValue::Null)
     }
 
     /// The scalar identities of this field's text, in visible order.
@@ -336,7 +367,7 @@ fn root_container(kind: CrdtFieldKind) -> convex_crdt::protocol::Container {
             CrdtFieldKind::Text => ContainerKind::Text,
             CrdtFieldKind::Count => ContainerKind::Count,
             CrdtFieldKind::Set => ContainerKind::Set,
-            CrdtFieldKind::Loro => ContainerKind::Map,
+            CrdtFieldKind::Doc => ContainerKind::Map,
         },
     }
 }
@@ -351,7 +382,7 @@ pub(crate) fn empty_value(kind: CrdtFieldKind) -> JsonValue {
         CrdtFieldKind::Text => JsonValue::String(String::new()),
         CrdtFieldKind::Count => json!(0),
         CrdtFieldKind::Set => JsonValue::Array(Vec::new()),
-        CrdtFieldKind::Loro => JsonValue::Object(JsonMap::new()),
+        CrdtFieldKind::Doc => JsonValue::Object(JsonMap::new()),
     }
 }
 
@@ -381,7 +412,7 @@ fn read_container(kind: CrdtFieldKind, observed: &JsonValue) -> Result<JsonValue
                 .map(|values| values.iter().map(canonical_to_json).collect())
                 .unwrap_or_default(),
         ),
-        CrdtFieldKind::Loro => {
+        CrdtFieldKind::Doc => {
             let mut object = JsonMap::new();
             for entry in observed
                 .get("entries")

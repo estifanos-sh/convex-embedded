@@ -309,7 +309,7 @@ export interface Runner {
   handleUpload(url: string, blob: Blob): Promise<{ storageId: string }>;
   devtools(request: RunnerDevtoolsRequest): Promise<unknown>;
   close?(): void;
-  readonly loro?: {
+  readonly doc?: {
     read(table: string, id: string, field: string): Promise<ArrayBuffer | undefined>;
   };
   invalidate(changedTables: string[], source: "local" | "remote"): void;
@@ -1940,10 +1940,10 @@ export function createRunner(
     async devtools(request) {
       return enqueueMutation(() => runSpan("runtime.devtools", () => handleDevtools(request)));
     },
-    loro: {
+    doc: {
       read: async (table, id, field) => {
         const snapshot = (await store.crdt.materialize.read(table, id)).find(
-          (candidate) => candidate.field === field && candidate.kind === "loro",
+          (candidate) => candidate.field === field && candidate.kind === "doc",
         );
         return snapshot?.bytes;
       },
@@ -2374,7 +2374,7 @@ export function createRunner(
             table: table.name,
             rowId,
             field: declaration.field,
-            kind: manifest.kind === "loro" ? ("doc" as const) : manifest.kind,
+            kind: manifest.kind === "doc" ? ("doc" as const) : manifest.kind,
             epoch: manifest.epoch,
             version: manifest.version,
             ...(manifest.acceptedCursor === undefined

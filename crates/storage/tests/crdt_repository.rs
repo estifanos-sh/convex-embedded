@@ -77,7 +77,7 @@ fn document_input(kind: CrdtFieldKind) -> &'static str {
         CrdtFieldKind::Text => r#"{"body":"","title":"draft"}"#,
         CrdtFieldKind::Count => r#"{"body":0,"title":"draft"}"#,
         CrdtFieldKind::Set => r#"{"body":[],"title":"draft"}"#,
-        CrdtFieldKind::Loro => r#"{"body":{},"title":"draft"}"#,
+        CrdtFieldKind::Doc => r#"{"body":{},"title":"draft"}"#,
     }
 }
 
@@ -93,12 +93,13 @@ fn document_operation(kind: CrdtFieldKind) -> CrdtOperation {
         CrdtFieldKind::Set => CrdtOperation::SetAdd {
             value_json: r#""member""#.to_owned(),
         },
-        CrdtFieldKind::Loro => {
+        CrdtFieldKind::Doc => {
             // The update a map-kind apply carries is a canonical group frame, which is what the
             // field authors natively; there is no separate export step to take it through.
             let mut field = CrdtField::default();
             let update = field
                 .author(
+                    CrdtFieldKind::Doc,
                     FIXTURE_ACTOR,
                     0,
                     &[convex_crdt::AuthoredOperation::MapAssign {
@@ -110,7 +111,7 @@ fn document_operation(kind: CrdtFieldKind) -> CrdtOperation {
                     }],
                 )
                 .expect("author map test update");
-            CrdtOperation::LoroApply { update }
+            CrdtOperation::DocApply { update }
         }
     }
 }
@@ -232,7 +233,7 @@ fn phase_operations(kind: CrdtFieldKind, phase: usize) -> Vec<convex_crdt::Autho
                 value: format!("member-{phase}"),
             },
         }],
-        CrdtFieldKind::Loro => vec![AuthoredOperation::MapAssign {
+        CrdtFieldKind::Doc => vec![AuthoredOperation::MapAssign {
             container: None,
             key: format!("field-{phase}"),
             value: CanonicalValue::Integer {
@@ -250,7 +251,7 @@ fn phase_operations(kind: CrdtFieldKind, phase: usize) -> Vec<convex_crdt::Autho
 const FIXTURE_ACTOR: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9];
 
 fn next_update(doc: &mut CrdtField, kind: CrdtFieldKind, phase: usize) -> Vec<u8> {
-    doc.author(FIXTURE_ACTOR, 0, &phase_operations(kind, phase))
+    doc.author(kind, FIXTURE_ACTOR, 0, &phase_operations(kind, phase))
         .expect("author a phase")
 }
 
@@ -411,7 +412,7 @@ fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
         CrdtFieldKind::Text,
         CrdtFieldKind::Count,
         CrdtFieldKind::Set,
-        CrdtFieldKind::Loro,
+        CrdtFieldKind::Doc,
     ]
     .into_iter()
     .enumerate()
@@ -451,7 +452,7 @@ fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
             // assigns `title` into that root — `container: None` — so the field is that one key,
             // not a `root` container nested inside another map.
             LocalCommitObservation {
-                kind: CrdtFieldKind::Loro,
+                kind: CrdtFieldKind::Doc,
                 effect_count: 1,
                 value: serde_json::json!({ "title": "local" }),
                 durable_row_omits_value: true,
@@ -1048,7 +1049,7 @@ fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
         CrdtFieldKind::Text,
         CrdtFieldKind::Count,
         CrdtFieldKind::Set,
-        CrdtFieldKind::Loro,
+        CrdtFieldKind::Doc,
     ] {
         let store = store();
         let mut doc = CrdtField::default();
@@ -1122,7 +1123,7 @@ fn initializer(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
         CrdtFieldKind::Text => serde_json::json!("base"),
         CrdtFieldKind::Count => serde_json::json!(1),
         CrdtFieldKind::Set => serde_json::json!(["base"]),
-        CrdtFieldKind::Loro => serde_json::json!({ "base": true }),
+        CrdtFieldKind::Doc => serde_json::json!({ "base": true }),
     };
     CrdtRepositoryIntentKind::Initializer { value }
 }
@@ -1138,7 +1139,7 @@ fn operation(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
         CrdtFieldKind::Set => CrdtOperation::SetAdd {
             value_json: "\"next\"".to_owned(),
         },
-        CrdtFieldKind::Loro => {
+        CrdtFieldKind::Doc => {
             let mut authored = CrdtField::default();
             // A structural update authored by an application-owned field, not by the store: the
             // effect is attributed to the actor its own bytes name.
@@ -1146,6 +1147,7 @@ fn operation(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
             actor[15] = 42;
             let update = authored
                 .author(
+                    CrdtFieldKind::Doc,
                     actor,
                     0,
                     &[convex_crdt::AuthoredOperation::MapAssign {
@@ -1155,7 +1157,7 @@ fn operation(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
                     }],
                 )
                 .expect("author a structural update");
-            CrdtOperation::LoroApply { update }
+            CrdtOperation::DocApply { update }
         }
     };
     CrdtRepositoryIntentKind::Operation(operation)
@@ -1171,7 +1173,7 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
         (CrdtFieldKind::Text, serde_json::json!("")),
         (CrdtFieldKind::Count, serde_json::json!(0)),
         (CrdtFieldKind::Set, serde_json::json!([])),
-        (CrdtFieldKind::Loro, serde_json::json!({})),
+        (CrdtFieldKind::Doc, serde_json::json!({})),
     ] {
         let store = store();
         assert!(
@@ -1232,22 +1234,13 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
     }
 }
 
-/// Text authored through the store is ordered by actor id rather than by causality.
+/// Text authored through the store is ordered by causality rather than by actor id.
 ///
-/// `decode_group` sets `dependency_group_ids` to an empty vector for every wire-decoded group —
-/// the frame commits to a causal-context root instead — and `engine/fold.rs` derives a group's
-/// priority height from exactly those dependencies. So every group that crosses the wire has
-/// height 0, every edit is mutually concurrent with every other, and RGA falls back to comparing
-/// actor bytes. Sixty-four splices at index 0 land after the seed here and before it in the
-/// in-crate `sixty_four_front_splices_accumulate_at_the_front`, which differ only in which peer
-/// authored them.
-///
-/// Ignored rather than deleted because it is a correct statement of what a splice must do. Fixing
-/// it needs the wire to carry reachability the engine can consume — dependency ids, or a
-/// context-root the field can resolve back to a group set — which is a format decision, not a
-/// patch.
+/// The peer this fixture authors under hashes to an actor that sorts below the reserved seed
+/// actor, so under an actor-byte tie-break every splice lands after the seed and the field reads
+/// `historyxxxx…`. It passes only while the frame's causal-context root reaches the engine and the
+/// engine derives a height from it, which is what makes the sixty-fourth splice outrank the first.
 #[test]
-#[ignore = "wire-decoded groups carry no dependencies, so text is ordered by actor id"]
 fn many_front_splices_keep_their_order_across_a_restart() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
@@ -1311,7 +1304,7 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
         CrdtFieldKind::Text,
         CrdtFieldKind::Count,
         CrdtFieldKind::Set,
-        CrdtFieldKind::Loro,
+        CrdtFieldKind::Doc,
     ] {
         let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
@@ -1440,12 +1433,12 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
         "the fixture's device peer must not be the author"
     );
     for phase in 0..2 {
-        let update = next_update(&mut authored, CrdtFieldKind::Loro, phase);
+        let update = next_update(&mut authored, CrdtFieldKind::Doc, phase);
         let effect = store
             .crdt_repository_intent_apply(&repository_intent(
                 &format!("effect-{phase}"),
-                CrdtFieldKind::Loro,
-                CrdtRepositoryIntentKind::Operation(CrdtOperation::LoroApply { update }),
+                CrdtFieldKind::Doc,
+                CrdtRepositoryIntentKind::Operation(CrdtOperation::DocApply { update }),
                 phase as i64 + 1,
             ))
             .expect("apply a structural update authored on the field's existing history")
@@ -1539,7 +1532,7 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
     let first_quarter = quarter_millis[0].max(1);
     let last_quarter = quarter_millis[3];
     // Per-edit cost is not constant here and never has been: measured on the
-    // Loro path, the last 2,500 edits cost 59.1s against 12.9s for the first
+    // Doc path, the last 2,500 edits cost 59.1s against 12.9s for the first
     // 2,500 — a 4.6x drift over one document. So the growth ratio is reported
     // rather than asserted, and the ceiling below is what actually separates a
     // slow engine from an unusable one. A field that re-derives its whole value
@@ -1547,7 +1540,7 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
     // without this bound is a test that hangs rather than one that fails.
     assert!(
         elapsed.as_secs() < 300,
-        "10,000 warm edits took {}s, past the 300s ceiling (the Loro path measured 143s); \
+        "10,000 warm edits took {}s, past the 300s ceiling (the Doc path measured 143s); \
          per-quarter microseconds were {quarter_millis:?}",
         elapsed.as_secs()
     );
@@ -1798,7 +1791,7 @@ fn a_crdt_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store(
     ));
     let store = document_store(&path, CrdtFieldKind::Text);
     seed_text_document(&store);
-    let target = document_target('3', CrdtFieldKind::Loro);
+    let target = document_target('3', CrdtFieldKind::Doc);
     let candidate = store.migration_prepare(&target).expect("prepare candidate");
     let generation = candidate.candidate_generation;
     let error = loop {
@@ -1812,7 +1805,7 @@ fn a_crdt_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store(
         "issues.body",
         "row-1",
         "text",
-        "loro",
+        "doc",
         &format!("generation {generation}"),
         "new field name",
     ] {
@@ -1905,12 +1898,12 @@ fn a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant(
         .expect("read source manifest")
         .expect("source manifest is present");
 
-    // `body: e.text()` is replaced by `note: e.loro()` under a new name, exactly the remedy the
+    // `body: e.text()` is replaced by `note: e.doc()` under a new name, exactly the remedy the
     // kind-change refusal names.
     let mut target = document_target('5', CrdtFieldKind::Text);
     target.tables[0].crdt_fields = vec![CrdtFieldDef {
         field: "note".to_owned(),
-        kind: CrdtFieldKind::Loro,
+        kind: CrdtFieldKind::Doc,
         optional: false,
     }];
     let candidate = store.migration_begin(&target).expect("copy candidate");

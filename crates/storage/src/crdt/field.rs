@@ -174,10 +174,10 @@ fn seed_operations(
                     .collect()
             })
             .unwrap_or_default(),
-        CrdtFieldKind::Loro => {
+        CrdtFieldKind::Doc => {
             let JsonValue::Object(entries) = seed else {
                 return Err(StorageError::Unsatisfiable(
-                    "loro initial value must be a JSON object".to_owned(),
+                    "doc initial value must be a JSON object".to_owned(),
                 ));
             };
             entries
@@ -364,7 +364,7 @@ pub(crate) fn apply_repository_intent(
             if operations.is_empty() {
                 return Ok(None);
             }
-            field.author(SEED_ACTOR, epoch, &operations).map(Some)
+            field.author(kind, SEED_ACTOR, epoch, &operations).map(Some)
         }
         CrdtRepositoryIntentKind::Operation(operation) => {
             if actor == SEED_ACTOR {
@@ -375,8 +375,8 @@ pub(crate) fn apply_repository_intent(
             // A structural update arrives already authored, by an application-owned field rather
             // than by this store. It is admitted as it stands: re-authoring it would mint a second
             // identity for operations that already have one, which is the divergence no merge heals.
-            if let CrdtOperation::LoroApply { update } = operation {
-                if kind != CrdtFieldKind::Loro {
+            if let CrdtOperation::DocApply { update } = operation {
+                if kind != CrdtFieldKind::Doc {
                     return Err(StorageError::Unsatisfiable(
                         "crdt op does not match field kind".to_owned(),
                     ));
@@ -385,7 +385,7 @@ pub(crate) fn apply_repository_intent(
                 return Ok(Some(update.clone()));
             }
             let operations = field_operations(field, kind, operation)?;
-            field.author(actor, epoch, &operations).map(Some)
+            field.author(kind, actor, epoch, &operations).map(Some)
         }
         CrdtRepositoryIntentKind::SeededOperation { operation, seed } => {
             if actor == SEED_ACTOR {
@@ -404,10 +404,10 @@ pub(crate) fn apply_repository_intent(
             let seed_frame = if seeded.is_empty() {
                 None
             } else {
-                Some(field.author(SEED_ACTOR, epoch, &seeded)?)
+                Some(field.author(kind, SEED_ACTOR, epoch, &seeded)?)
             };
             let operations = field_operations(field, kind, operation)?;
-            let frame = field.author(actor, epoch, &operations)?;
+            let frame = field.author(kind, actor, epoch, &operations)?;
             // Both groups travel, seed first. The operation anchors to a scalar the seed created,
             // so a peer handed only the second frame cannot place it and reads the field as empty.
             Ok(Some(match seed_frame {
@@ -452,6 +452,8 @@ mod field_tests {
 
     const PEER_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
     const PEER_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
+    /// A legacy numeric peer, whose hashed actor sorts below the reserved seed actor.
+    const PEER_BELOW_SEED: &str = "7";
 
     fn splice(index: i64, delete: i64, insert: &str) -> CrdtOperation {
         CrdtOperation::TextSplice {
@@ -527,29 +529,39 @@ mod field_tests {
         );
     }
 
-    /// Passes on an actor-byte accident, not on causality — see the ignored
-    /// `many_front_splices_keep_their_order_across_a_restart`, which is the same edit sequence
-    /// under a peer whose actor sorts the other way and lands the splices after the seed.
+    /// Under both peer spellings, because one of them used to pass on an actor-byte accident.
+    ///
+    /// The splices and the seed are ordered by causal height, so which actor sorts above the
+    /// reserved seed actor decides nothing. The straddle is asserted first: without it a later
+    /// change to `actor_of` could put both peers on the same side of the seed and leave this
+    /// reading as one case twice.
     #[test]
     fn sixty_four_front_splices_accumulate_at_the_front() {
-        let mut field = CrdtField::default();
-        apply_repository_intent(
-            &mut field,
-            CrdtFieldKind::Text,
-            crate::crdt::SEED_PEER_TEXT,
-            &CrdtRepositoryIntentKind::Initializer {
-                value: JsonValue::from("history"),
-            },
-        )
-        .expect("seed the field");
-        for _ in 0..64 {
-            apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "x"))
-                .expect("splice at the front");
-        }
-        assert_eq!(
-            value(&field, CrdtFieldKind::Text),
-            JsonValue::from(format!("{}history", "x".repeat(64)))
+        assert!(
+            actor_of(PEER_BELOW_SEED) < SEED_ACTOR && SEED_ACTOR < actor_of(PEER_A),
+            "the two peers must straddle the seed actor for this to test both tie-breaks"
         );
+        for peer in [PEER_BELOW_SEED, PEER_A] {
+            let mut field = CrdtField::default();
+            apply_repository_intent(
+                &mut field,
+                CrdtFieldKind::Text,
+                crate::crdt::SEED_PEER_TEXT,
+                &CrdtRepositoryIntentKind::Initializer {
+                    value: JsonValue::from("history"),
+                },
+            )
+            .expect("seed the field");
+            for _ in 0..64 {
+                apply(&mut field, CrdtFieldKind::Text, peer, splice(0, 0, "x"))
+                    .expect("splice at the front");
+            }
+            assert_eq!(
+                value(&field, CrdtFieldKind::Text),
+                JsonValue::from(format!("{}history", "x".repeat(64))),
+                "peer {peer}"
+            );
+        }
     }
 
     /// A seeded operation authors two groups, and both have to travel.

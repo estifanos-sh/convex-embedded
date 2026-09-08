@@ -98,6 +98,7 @@ fn group(actor: &str, dependencies: Vec<String>, operations: Vec<Operation>) -> 
         counter: "1".to_owned(),
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
+        context_root: None,
         operations,
     }
 }

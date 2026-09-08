@@ -28,7 +28,7 @@ export function docField<Projection>(
   projection: Projection,
 ): DocFieldCapability<Projection> {
   if (table.length === 0 || rowId.length === 0 || field.length === 0) {
-    throw new Error("Loro field capability address segments must not be empty.");
+    throw new Error("Collaborative field capability address segments must not be empty.");
   }
   return Object.freeze({
     digest: projectionDigest(projection),
