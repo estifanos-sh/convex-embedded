@@ -1,0 +1,614 @@
+/**
+ * The hosted component's CRDT engine, in TypeScript.
+ *
+ * The component used to reach three WebAssembly modules built from a vendored Loro to check and
+ * read causal bytes. It reaches `src/kernel` instead: the field's durable representation is
+ * canonical `CGRP/v1` group frames, and every question the component asks of them — is this the
+ * group the application authorised, what does the field read as, what may be folded into a
+ * checkpoint — is answered by decoding and merging those frames here.
+ *
+ * A field is its frames and the order they arrived in. Nothing is cached across a `reset`, and
+ * nothing materialized is stored: the value is derived from the groups every time, so a component
+ * that received the same groups in a different order still reads the same field.
+ */
+
+import { encodeGroup } from "../../kernel/author.js";
+import { sha256 } from "../../kernel/hash.js";
+import type { ContainerKind, CrdtScalar, Group } from "../../kernel/merge.js";
+import type { AuthoredOperation } from "../../kernel/operation.js";
+import { materialize as materializeScenario, type Scenario } from "../../kernel/state.js";
+import { Refusal, valuesEqual, type CrdtValue } from "../../kernel/value.js";
+import { decodeFrame, ROOT, type DecodedFrame } from "./frame.js";
+
+export type CrdtKind = "text" | "count" | "loro" | "set";
+
+/**
+ * The reserved actor for the deterministic seed group.
+ *
+ * A field can hold a plain value written before it became collaborative. The first edit seeds that
+ * value under this fixed actor so every device produces byte-identical seed bytes and the merge
+ * dedups them; a per-device actor would make one seed per device.
+ */
+const SEED_ACTOR = Uint8Array.of(0x73, 0x65, 0x65, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+const ACTOR_BYTES = 16;
+const OPERATION_ID_BYTES = 25;
+const SCALAR_ID_BYTES = 27;
+const CGRP = Uint8Array.of(0x43, 0x47, 0x52, 0x50);
+const ZERO_CONTEXT_ROOT = "0".repeat(64);
+const MAX_I64 = 9_223_372_036_854_775_807n;
+const MIN_I64 = -9_223_372_036_854_775_808n;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const hex = (bytes: Uint8Array): string =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
+  left.length === right.length && left.every((byte, index) => byte === right[index]);
+
+const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
+  const shared = Math.min(left.length, right.length);
+  for (let index = 0; index < shared; index += 1) {
+    if (left[index] !== right[index]) return left[index]! - right[index]!;
+  }
+  return left.length - right.length;
+};
+
+/**
+ * Sixteen actor bytes from the durable peer spelling.
+ *
+ * A peer that already spells an actor is used as it stands; anything else is hashed into one, so a
+ * numeric peer keeps a stable identity rather than being renumbered into a collision. This is the
+ * client's own derivation and must stay it: an actor derived differently here would make every
+ * group the component checks belong to somebody else.
+ */
+export const actorOf = async (peer: string): Promise<Uint8Array> => {
+  if (/^[0-9a-fA-F]{32}$/.test(peer)) {
+    const bytes = Uint8Array.from(peer.match(/../g)!, (pair) => Number.parseInt(pair, 16));
+    if (bytes.some((byte) => byte !== 0)) return bytes;
+  }
+  const digest = await sha256(encoder.encode(`convex-embedded/peer/v1\0${peer}`));
+  const actor = digest.slice(0, ACTOR_BYTES);
+  if (actor.every((byte) => byte === 0)) actor[ACTOR_BYTES - 1] = 1;
+  return actor;
+};
+
+/** A scalar identity's twenty-seven bytes from its `actor:counter:ordinal/offset` spelling. */
+const scalarBytes = (text: string): Uint8Array | null => {
+  const slash = text.lastIndexOf("/");
+  if (slash < 0) return null;
+  const parts = text.slice(0, slash).split(":");
+  if (parts.length !== 3 || !/^[0-9a-f]{32}$/.test(parts[0]!)) return null;
+  const counter = Number(parts[1]);
+  const ordinal = Number(parts[2]);
+  const offset = Number(text.slice(slash + 1));
+  if (!Number.isSafeInteger(counter) || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
+    return null;
+  }
+  const out = new Uint8Array(SCALAR_ID_BYTES);
+  out.set(Uint8Array.from(parts[0]!.match(/../g)!, (pair) => Number.parseInt(pair, 16)));
+  new DataView(out.buffer).setBigUint64(ACTOR_BYTES, BigInt(counter), false);
+  out[OPERATION_ID_BYTES - 1] = ordinal & 0xff;
+  out[OPERATION_ID_BYTES] = (offset >> 8) & 0xff;
+  out[OPERATION_ID_BYTES + 1] = offset & 0xff;
+  return out;
+};
+
+/**
+ * One plain JSON value as the value currency.
+ *
+ * The client parses its intents from JSON text, where `1` is an exact integer and `1.0` is a float;
+ * the intent reaches the component through Convex, which carries every JSON number as a float64, so
+ * the distinction is gone by the time it arrives. An integral number is therefore spelled as the
+ * exact integer it reads as, and {@link valueAdmits} accepts the float spelling of the same
+ * magnitude — the one place the component cannot re-derive the client's bytes exactly.
+ */
+const valueOf = (json: unknown): CrdtValue => {
+  if (json === null || json === undefined) return { kind: "null" };
+  if (typeof json === "boolean") return { kind: "boolean", value: json };
+  if (typeof json === "string") return { kind: "string", value: json };
+  if (typeof json === "bigint") return { kind: "bigint", value: json };
+  if (typeof json === "number") {
+    if (Number.isInteger(json) && Math.abs(json) <= Number.MAX_SAFE_INTEGER) {
+      return { kind: "bigint", value: BigInt(json) };
+    }
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, json, false);
+    return { kind: "number", bits: view.getBigUint64(0, false) };
+  }
+  if (Array.isArray(json)) return { kind: "array", items: json.map(valueOf) };
+  const entries = Object.entries(json as Record<string, unknown>)
+    .map(([key, value]) => ({ key, value: valueOf(value) }))
+    // Ordered by the key's raw UTF-8 bytes, because that is the only order the decoder accepts and
+    // the order the client's own map gives it.
+    .sort((left, right) => compareBytes(encoder.encode(left.key), encoder.encode(right.key)));
+  return { kind: "object", entries };
+};
+
+const integral = (value: CrdtValue): bigint | null => {
+  if (value.kind === "bigint") return value.value;
+  if (value.kind !== "number") return null;
+  const view = new DataView(new ArrayBuffer(8));
+  view.setBigUint64(0, value.bits, false);
+  const number = view.getFloat64(0, false);
+  return Number.isInteger(number) ? BigInt(number) : null;
+};
+
+/**
+ * Whether a candidate value is one the derived value admits.
+ *
+ * Byte equality, with one latitude: an integral magnitude may be spelled as the exact integer or as
+ * the float that denotes it, because the intent that reached the component no longer says which the
+ * author used. Everything else — a string, a float with a fraction, a nested shape — is compared
+ * exactly, and the frame it came in was already checked to be the one canonical encoding of itself.
+ */
+const valueAdmits = (derived: CrdtValue, candidate: CrdtValue): boolean => {
+  if (derived.kind !== candidate.kind) {
+    const left = integral(derived);
+    return left !== null && left === integral(candidate);
+  }
+  if (derived.kind === "array" && candidate.kind === "array") {
+    return (
+      derived.items.length === candidate.items.length &&
+      derived.items.every((item, index) => valueAdmits(item, candidate.items[index]!))
+    );
+  }
+  if (derived.kind === "object" && candidate.kind === "object") {
+    return (
+      derived.entries.length === candidate.entries.length &&
+      derived.entries.every(
+        (entry, index) =>
+          entry.key === candidate.entries[index]!.key &&
+          valueAdmits(entry.value, candidate.entries[index]!.value),
+      )
+    );
+  }
+  return valuesEqual(derived, candidate);
+};
+
+/** The same admission over one operation. Identities and text are exact; only values have latitude. */
+const operationAdmits = (derived: AuthoredOperation, candidate: AuthoredOperation): boolean => {
+  if (derived.type !== candidate.type) return false;
+  switch (derived.type) {
+    case "countAdd":
+      return derived.delta === (candidate as typeof derived).delta;
+    case "setAdd":
+    case "setRetract":
+      return valueAdmits(derived.value, (candidate as typeof derived).value);
+    case "mapAssign": {
+      const other = candidate as typeof derived;
+      return sameBytes(derived.key, other.key) && valueAdmits(derived.value, other.value);
+    }
+    case "textInsert": {
+      const other = candidate as typeof derived;
+      const after = derived.after;
+      return (
+        (after === null
+          ? other.after === null
+          : other.after !== null && sameBytes(after, other.after)) &&
+        sameBytes(derived.text, other.text)
+      );
+    }
+    case "textRetract": {
+      const other = candidate as typeof derived;
+      return (
+        derived.scalarIds.length === other.scalarIds.length &&
+        derived.scalarIds.every((id, index) => sameBytes(id, other.scalarIds[index]!))
+      );
+    }
+    default:
+      // The derivation authors only the operations above; anything else is not something an
+      // application intent can ask for, so it cannot be admitted by one.
+      return false;
+  }
+};
+
+const rootKind = (kind: CrdtKind): ContainerKind =>
+  kind === "loro" ? "map" : kind === "text" ? "text" : kind === "count" ? "count" : "set";
+
+/** The value a field of each kind reads as while it holds nothing. */
+const emptyValue = (kind: CrdtKind): unknown =>
+  kind === "text" ? "" : kind === "count" ? 0 : kind === "set" ? [] : {};
+
+/** One merged scalar as plain JSON, the shape the application reads. */
+const jsonOf = (value: CrdtScalar): unknown => {
+  switch (value.type) {
+    case "null":
+      return null;
+    case "boolean":
+    case "string":
+      return value.value;
+    case "bigint":
+      return Number(value.value);
+    case "number":
+      return value.value;
+    case "array":
+      return value.items.map(jsonOf);
+    case "object": {
+      const object: Record<string, unknown> = {};
+      for (const entry of value.entries) object[entry.key] = jsonOf(entry.value);
+      return object;
+    }
+    default:
+      // Bytes and container references have no plain rendering; they cross as themselves, which is
+      // what the client's own reader does with them.
+      return value;
+  }
+};
+
+type Observed = Record<string, unknown>;
+
+/** Turn one observed root container into the shape the application reads. */
+const readContainer = (kind: CrdtKind, observed: Observed): unknown => {
+  if (kind === "text") return typeof observed["text"] === "string" ? observed["text"] : "";
+  if (kind === "count") return Number(observed["value"] ?? "0");
+  if (kind === "set") {
+    const values = observed["values"];
+    return Array.isArray(values) ? values.map((value) => jsonOf(value as CrdtScalar)) : [];
+  }
+  const entries = observed["entries"];
+  const object: Record<string, unknown> = {};
+  if (Array.isArray(entries)) {
+    for (const entry of entries as Array<{ key?: unknown; value?: CrdtScalar }>) {
+      if (typeof entry.key !== "string") continue;
+      object[entry.key] = entry.value === undefined ? null : jsonOf(entry.value);
+    }
+  }
+  return object;
+};
+
+/**
+ * The operations that seed a field with the plain value it held before it became collaborative.
+ *
+ * `null` is a seed the kind cannot carry; an empty list is a value that seeds nothing, which is not
+ * a group — a group with an identity and nothing to say would spend a counter to record that.
+ */
+const seedOperations = (kind: CrdtKind, seed: unknown): AuthoredOperation[] | null => {
+  if (kind === "text") {
+    if (typeof seed !== "string" || seed.length === 0) return [];
+    return [{ type: "textInsert", address: null, after: null, text: encoder.encode(seed) }];
+  }
+  if (kind === "count") {
+    if (typeof seed !== "number" || seed === 0 || !Number.isFinite(seed)) return [];
+    return [{ type: "countAdd", address: null, delta: saturate(seed) }];
+  }
+  if (kind === "set") {
+    if (!Array.isArray(seed)) return [];
+    return seed.map((member) => ({ type: "setAdd", address: null, value: valueOf(member) }));
+  }
+  if (typeof seed !== "object" || seed === null || Array.isArray(seed)) return null;
+  return Object.entries(seed as Record<string, unknown>)
+    .sort(([left], [right]) => compareBytes(encoder.encode(left), encoder.encode(right)))
+    .map(([key, value]) => ({
+      type: "mapAssign",
+      address: null,
+      key: encoder.encode(key),
+      value: valueOf(value),
+    }));
+};
+
+/** A count delta crosses as a whole `i64`; the client saturates rather than wrapping. */
+const saturate = (value: number): bigint => {
+  const exact = BigInt(Math.trunc(value));
+  return exact > MAX_I64 ? MAX_I64 : exact < MIN_I64 ? MIN_I64 : exact;
+};
+
+type Intent = Record<string, unknown> & { readonly op?: unknown };
+
+/**
+ * A text splice as the causal edit it has to become.
+ *
+ * The index is resolved against the text as the field currently reads it, and what is authored is
+ * "after this scalar" and "retract these scalars" — which is what makes the edit mean the same
+ * thing on a peer whose indexes have since moved, and what makes it re-derivable here.
+ */
+const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperation[] | null => {
+  const index = intent["index"];
+  const remove = intent["delete"];
+  const insert = intent["insert"];
+  if (typeof index !== "number" || typeof remove !== "number" || typeof insert !== "string") {
+    return null;
+  }
+  if (!Number.isInteger(index) || !Number.isInteger(remove) || index < 0 || remove < 0) return null;
+  if (index > scalars.length || index + remove > scalars.length) return null;
+  const operations: AuthoredOperation[] = [];
+  if (remove > 0) {
+    const retracted = scalars
+      .slice(index, index + remove)
+      .map(scalarBytes)
+      .filter((bytes): bytes is Uint8Array => bytes !== null)
+      // The encoder writes a retraction's identities ascending and refuses a repeat, so the
+      // derivation has to name them the same way to be comparable with what arrived.
+      .sort(compareBytes);
+    if (retracted.length !== remove) return null;
+    operations.push({ type: "textRetract", address: null, scalarIds: retracted });
+  }
+  if (insert.length > 0) {
+    const anchor = index === 0 ? null : scalarBytes(scalars[index - 1]!);
+    if (index > 0 && anchor === null) return null;
+    operations.push({
+      type: "textInsert",
+      address: null,
+      after: anchor,
+      text: encoder.encode(insert),
+    });
+  }
+  return operations;
+};
+
+/**
+ * A CRDT field's causal state, as the component holds it while checking or reading one push.
+ *
+ * `import` takes either one group frame or a checkpoint — the frames it folds, each behind its own
+ * length — because the component feeds both through the same door and a checkpoint is exactly the
+ * groups it folds rather than a second encoding that could disagree with them.
+ */
+export class NativeEngine {
+  #frames: Uint8Array[] = [];
+  #groups: Group[] = [];
+  #delivery = new Set<string>();
+
+  reset(): void {
+    this.#frames = [];
+    this.#groups = [];
+    this.#delivery = new Set();
+  }
+
+  import(bytes: ArrayBuffer): void {
+    const source = new Uint8Array(bytes);
+    if (source.length === 0) throw new Error("CRDT verification base is empty.");
+    // A frame announces itself; a checkpoint opens with a `u32` length, whose first byte would have
+    // to be `C` for the two to be confusable — a frame of over a gigabyte, past every bound here.
+    if (CGRP.every((byte, index) => source[index] === byte)) {
+      this.#admit(source);
+      return;
+    }
+    let at = 0;
+    while (at < source.length) {
+      if (at + 4 > source.length) throw new Error("CRDT checkpoint is truncated.");
+      const length =
+        source[at]! * 0x100_0000 +
+        (source[at + 1]! << 16) +
+        (source[at + 2]! << 8) +
+        source[at + 3]!;
+      at += 4;
+      if (at + length > source.length) throw new Error("CRDT checkpoint frame runs past its end.");
+      this.#admit(source.subarray(at, at + length));
+      at += length;
+    }
+  }
+
+  /** Every group this field holds, as one self-describing byte string. */
+  snapshot(max: number): Uint8Array | null {
+    const bytes = this.#frames.reduce((total, frame) => total + frame.length + 4, 0);
+    if (bytes === 0 || bytes > max) return null;
+    const out = new Uint8Array(bytes);
+    const view = new DataView(out.buffer);
+    let at = 0;
+    for (const frame of this.#frames) {
+      view.setUint32(at, frame.length, false);
+      out.set(frame, at + 4);
+      at += frame.length + 4;
+    }
+    return out;
+  }
+
+  /**
+   * This field's one root container, read as the value its kind reads as.
+   *
+   * A field holding no causal state reads as its kind's empty value rather than as absent: the
+   * empty value is what the field holds, not a stand-in for what it does not.
+   */
+  async materialize(kind: CrdtKind): Promise<unknown> {
+    if (this.#groups.length === 0) return emptyValue(kind);
+    return readContainer(kind, await this.#observe(kind));
+  }
+
+  /**
+   * Whether `candidate` is the group the application authorised.
+   *
+   * Under Loro this re-derived the exact update the intent implied and compared it byte for byte,
+   * because a Loro update is opaque: nothing about it could be checked except that it was the one
+   * the intent produced. A `CGRP/v1` frame is not opaque, so the check is made of the parts that
+   * statement was standing in for, and each is now checked directly:
+   *
+   * - The frame is canonical. The decoder is the canonicality check — a minimal varint, one
+   *   spelling of zero, ordered object keys, ascending scalar identities, a declared length equal
+   *   to the frame — so a frame that decodes at all is the only frame that could carry these
+   *   operations.
+   * - It names the author the client declared. A group names exactly one actor in its prelude and
+   *   every operation identity derives from it, so there is no way to smuggle a second peer's work
+   *   inside one. This is strictly stronger than the Loro check, which had to enumerate the peers
+   *   that had contributed operations and require each to be registered.
+   * - Its identity is unspent. A group whose `(actor, counter)` the field already holds would claim
+   *   an identity that names different bytes everywhere else.
+   * - It belongs to this epoch and commits to the empty causal context this protocol's authors
+   *   publish.
+   * - Its operations are exactly the ones the intent authorises, derived here from the same causal
+   *   base and the same rules the client authored from. Because the encoding is canonical, equal
+   *   operations mean equal bytes — with the single documented latitude in {@link valueAdmits}.
+   *
+   * A structural update (`op: "apply"`) is authored by an application-owned document rather than by
+   * an intent this component can replay, so it is admitted on its identity and its declared digest
+   * instead. That is what the Loro verifier did with it too.
+   */
+  async verify(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<boolean> {
+    // An intent the derivation cannot author is an intent this group does not carry, so a refusal
+    // raised while deriving is the answer rather than a fault: the caller asked whether these bytes
+    // are the ones the application authorised, and they are not.
+    try {
+      return await this.#admissible(intent, candidate);
+    } catch (error) {
+      if (error instanceof Refusal) return false;
+      throw error;
+    }
+  }
+
+  async #admissible(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<boolean> {
+    const bytes = new Uint8Array(candidate);
+    let request: { kind?: unknown; peerId?: unknown; intent?: unknown };
+    try {
+      request = JSON.parse(decoder.decode(new Uint8Array(intent))) as typeof request;
+    } catch {
+      return false;
+    }
+    const kind = request.kind;
+    const peerId = request.peerId;
+    if (!isKind(kind) || typeof peerId !== "string") return false;
+    const declared = (request.intent ?? {}) as Intent;
+
+    let frame: DecodedFrame;
+    try {
+      frame = decodeFrame(bytes);
+    } catch {
+      return false;
+    }
+    if (frame.contextRootHex !== ZERO_CONTEXT_ROOT) return false;
+    if (frame.group.epoch !== this.#epoch()) return false;
+    if (this.#delivery.has(frame.group.id)) return false;
+
+    if (declared.op === "apply") {
+      if (kind !== "loro" || typeof declared["updateHash"] !== "string") return false;
+      if (hex(await sha256(bytes)) !== declared["updateHash"]) return false;
+      const actor = await actorOf(peerId);
+      return !sameBytes(actor, SEED_ACTOR) && sameBytes(actor, frame.actor);
+    }
+
+    const working = this.#fork();
+    if (declared.op === "initialize") {
+      if (working.#groups.length !== 0) return false;
+      const operations = seedOperations(kind, declared["value"]);
+      if (operations === null || operations.length === 0) return false;
+      return working.#authored(SEED_ACTOR, operations, frame);
+    }
+
+    const seed = declared["seed"];
+    if (seed !== undefined) {
+      if (working.#groups.length !== 0) return false;
+      const seeded = seedOperations(kind, seed);
+      if (seeded === null) return false;
+      // The client authors the seed as its own group under the reserved actor before it writes, so
+      // the derivation has to stand on the same base — the seed decides both the next counter and
+      // the scalars a splice index resolves against.
+      if (seeded.length > 0) working.#author(SEED_ACTOR, seeded);
+    }
+
+    const actor = await actorOf(peerId);
+    if (sameBytes(actor, SEED_ACTOR)) return false;
+    const operations = await working.#intentOperations(kind, declared);
+    if (operations === null || operations.length === 0) return false;
+    return working.#authored(actor, operations, frame);
+  }
+
+  #admit(frame: Uint8Array): void {
+    const decoded = decodeFrame(frame);
+    // A repeat of a group already held is one contribution, not a second: counting it twice is
+    // exactly the defect an idempotent merge exists to prevent.
+    if (this.#delivery.has(decoded.group.id)) return;
+    this.#delivery.add(decoded.group.id);
+    this.#groups.push(decoded.group);
+    this.#frames.push(frame.slice());
+  }
+
+  #fork(): NativeEngine {
+    const copy = new NativeEngine();
+    copy.#frames = [...this.#frames];
+    copy.#groups = [...this.#groups];
+    copy.#delivery = new Set(this.#delivery);
+    return copy;
+  }
+
+  /** Author one group into this working copy, so what follows stands on it. */
+  #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): void {
+    this.#admit(
+      encodeGroup(
+        {
+          groupId: groupIdOf(actor, this.#nextCounter(hex(actor))),
+          epoch: BigInt(this.#epoch()),
+          authorContextRoot: new Uint8Array(32),
+        },
+        operations,
+      ),
+    );
+  }
+
+  /** Whether the frame is the group these operations, authored by this actor, would have been. */
+  #authored(
+    actor: Uint8Array,
+    operations: readonly AuthoredOperation[],
+    frame: DecodedFrame,
+  ): boolean {
+    return (
+      sameBytes(actor, frame.actor) &&
+      frame.counter === this.#nextCounter(hex(actor)) &&
+      frame.operations.length === operations.length &&
+      operations.every((operation, index) => operationAdmits(operation, frame.operations[index]!))
+    );
+  }
+
+  /**
+   * The next counter for one actor: one past the greatest this field has seen it use.
+   *
+   * Derived from the groups rather than stored, because the groups are what a peer can check, and
+   * because a maximum does not depend on the order they arrived in.
+   */
+  #nextCounter(actor: string): bigint {
+    let next = 0n;
+    for (const group of this.#groups) {
+      if (group.actorId !== actor) continue;
+      const counter = BigInt(group.counter) + 1n;
+      if (counter > next) next = counter;
+    }
+    return next;
+  }
+
+  #epoch(): string {
+    return this.#groups[0]?.epoch ?? "0";
+  }
+
+  async #observe(kind: CrdtKind): Promise<Observed> {
+    const scenario: Scenario = {
+      epoch: this.#epoch(),
+      containers: [{ id: ROOT, kind: rootKind(kind) }],
+      groups: this.#groups,
+    };
+    const output = await materializeScenario(
+      scenario,
+      this.#groups.map((group) => group.id),
+    );
+    return (output[ROOT] ?? {}) as Observed;
+  }
+
+  async #intentOperations(kind: CrdtKind, intent: Intent): Promise<AuthoredOperation[] | null> {
+    if (kind === "count" && intent.op === "add") {
+      const delta = intent["delta"];
+      if (typeof delta !== "number" || !Number.isFinite(delta) || !Number.isInteger(delta)) {
+        return null;
+      }
+      return [{ type: "countAdd", address: null, delta: saturate(delta) }];
+    }
+    if (kind === "set" && (intent.op === "add" || intent.op === "delete")) {
+      const value = valueOf(intent["value"]);
+      return [{ type: intent.op === "add" ? "setAdd" : "setRetract", address: null, value }];
+    }
+    if (kind === "text" && intent.op === "splice") {
+      const observed = this.#groups.length === 0 ? {} : await this.#observe("text");
+      const scalars = observed["scalars"];
+      return textSplice(Array.isArray(scalars) ? (scalars as string[]) : [], intent);
+    }
+    return null;
+  }
+}
+
+const groupIdOf = (actor: Uint8Array, counter: bigint): Uint8Array => {
+  const out = new Uint8Array(24);
+  out.set(actor);
+  new DataView(out.buffer).setBigUint64(ACTOR_BYTES, counter, false);
+  return out;
+};
+
+const isKind = (value: unknown): value is CrdtKind =>
+  value === "text" || value === "count" || value === "set" || value === "loro";
+
+export const nativeEngine = (): NativeEngine => new NativeEngine();

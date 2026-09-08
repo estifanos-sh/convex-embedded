@@ -44,9 +44,7 @@ import {
 } from "../contract/wire";
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 import { checkpointRemove, readyCheckpointRead } from "./crdt/field";
-import { instantiateLoro } from "./crdt/loro";
-import { instantiateScalar } from "./crdt/scalar";
-import { instantiateVerify } from "./crdt/verify";
+import { nativeEngine, type NativeEngine } from "./crdt/native";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type MutationCtx = GenericMutationCtx<DataModel>;
@@ -261,7 +259,7 @@ export const commit = mutation({
     const appendCursors = new Map<string, string>();
     if (request.kind === "apply") {
       await crdtDetach(ctx, request.changes);
-      const verifiers = verifierCache();
+      const engines = engineCache();
       const headroom = (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining;
       const foldBudget = { bytes: Math.floor((headroom * 3) / 4) };
       const lastOfField = new Map<string, string>();
@@ -269,8 +267,6 @@ export const commit = mutation({
         lastOfField.set(`${effect.table} ${effect.rowId} ${effect.field}`, effect.effectId);
       }
       for (const effect of request.crdt) {
-        const initialize = (effect.intent as { op?: unknown }).op === "initialize";
-        const verifier = verifiers(crdtArtifact(effect.kind, "verify", initialize));
         const foldable =
           lastOfField.get(`${effect.table} ${effect.rowId} ${effect.field}`) === effect.effectId;
         appendCursors.set(
@@ -279,7 +275,7 @@ export const commit = mutation({
             ctx,
             request.clientId,
             effect,
-            verifier,
+            engines(),
             foldable ? foldBudget : undefined,
             request.replayId,
           ),
@@ -1204,7 +1200,7 @@ export const materialize = query({
       throw new Error("CRDT materialization exceeds its field bound; fields count per row.");
     let remainingEffects = MAX_MATERIALIZE_EFFECTS;
     let remainingBytes = MAX_MATERIALIZE_BYTES;
-    const verifiers = verifierCache();
+    const engines = engineCache();
     const result: Array<{ table: string; rowId: string; values: Record<string, unknown> }> = [];
     for (const request of requests.values()) {
       const fields = await ctx.db
@@ -1218,11 +1214,10 @@ export const materialize = query({
       const values: Record<string, unknown> = {};
       for (const field of fields) {
         if (field.detached || !request.fields.has(field.field)) continue;
-        const verifier = verifiers(crdtArtifact(field.kind, "materialize"));
         const materialized = await fieldMaterialize(
           ctx,
           field,
-          verifier,
+          engines(),
           remainingEffects,
           remainingBytes,
         );
@@ -1461,7 +1456,7 @@ async function crdtWrite(
   ctx: MutationCtx,
   clientId: string,
   effect: Infer<typeof crdtEffectValidator>,
-  verifier: Verifier,
+  engine: NativeEngine,
   foldBudget: FoldBudget | undefined,
   replayId?: string,
 ): Promise<string> {
@@ -1530,7 +1525,7 @@ async function crdtWrite(
     }
     return prior.appendCursor;
   }
-  const base = await effectVerify(ctx, field, effect, verifier, peers);
+  const base = await effectVerify(ctx, field, effect, engine, peers);
   const staged = replayId === undefined ? null : await stagedEffectRead(ctx, replayId, effect);
   if (staged) {
     if (staged.state !== "staged" || !effectMatches(staged, effect))
@@ -1543,7 +1538,7 @@ async function crdtWrite(
       rowId: effect.rowId,
       appendCursor: cursor,
     });
-    if (foldBudget) await tailFold(ctx, field, effect, verifier, base, foldBudget, cursor);
+    if (foldBudget) await tailFold(ctx, field, effect, engine, base, foldBudget, cursor);
     return cursor;
   }
   const cursor = await appendCursor(ctx, field);
@@ -1554,7 +1549,7 @@ async function crdtWrite(
     epoch: field.epoch,
     appendCursor: cursor,
   });
-  if (foldBudget) await tailFold(ctx, field, effect, verifier, base, foldBudget, cursor);
+  if (foldBudget) await tailFold(ctx, field, effect, engine, base, foldBudget, cursor);
   return cursor;
 }
 
@@ -1670,7 +1665,7 @@ async function effectVerify(
     payload: ArrayBuffer;
     intent: unknown;
   },
-  verifier: Verifier,
+  engine: NativeEngine,
   peers: Set<string>,
 ): Promise<VerifiedBase> {
   const sources: ArrayBuffer[] = [];
@@ -1709,8 +1704,8 @@ async function effectVerify(
   if (bytes > MAX_VERIFY_BYTES) {
     throw new Error("CRDT verification bytes exceed the bounded source.");
   }
-  verifier.reset();
-  for (const source of sources) verifier.import(source);
+  engine.reset();
+  for (const source of sources) engine.import(source);
   const intent = new TextEncoder().encode(
     JSON.stringify({
       kind: effect.kind,
@@ -1719,7 +1714,7 @@ async function effectVerify(
       intent: effect.intent,
     }),
   );
-  if (!verifier.verify(intent.buffer, effect.payload)) {
+  if (!(await engine.verify(intent.buffer, effect.payload))) {
     throw new Error("CRDT causal bytes do not match the application-authorized intent.");
   }
   return {
@@ -1754,14 +1749,14 @@ async function tailFold(
   ctx: MutationCtx,
   field: CrdtField,
   effect: { payload: ArrayBuffer },
-  verifier: Verifier,
+  engine: NativeEngine,
   base: VerifiedBase,
   budget: FoldBudget,
   throughCursor: string,
 ): Promise<number | null> {
   if (!foldDue(base)) return null;
-  verifier.import(effect.payload);
-  const snapshot = verifier.snapshot(Math.min(budget.bytes, WIRE_CHECKPOINT_MAX_BYTES));
+  engine.import(effect.payload);
+  const snapshot = engine.snapshot(Math.min(budget.bytes, WIRE_CHECKPOINT_MAX_BYTES));
   if (!snapshot || snapshot.byteLength < 1) return null;
   const bytes = snapshot.byteLength;
   budget.bytes -= bytes;
@@ -1835,7 +1830,7 @@ function checkpointJoin(chunks: Array<{ ordinal: number; bytes: ArrayBuffer }>):
 async function fieldMaterialize(
   ctx: QueryCtx,
   field: CrdtField,
-  verifier: Verifier,
+  engine: NativeEngine,
   effectBudget = MAX_VERIFY_EFFECTS,
   byteBudget = MAX_VERIFY_BYTES,
 ): Promise<{ value: unknown; bytes: number; effects: number }> {
@@ -1880,143 +1875,21 @@ async function fieldMaterialize(
           : "CRDT materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.",
     );
   }
-  verifier.reset();
-  for (const source of sources) verifier.import(source);
-  return { value: verifier.materialize(field.kind), bytes, effects: page.length };
+  engine.reset();
+  for (const source of sources) engine.import(source);
+  return { value: await engine.materialize(field.kind), bytes, effects: page.length };
 }
 
-interface VerifierExports {
-  memory: WebAssembly.Memory;
-  input_alloc(len: number): number;
-  input_free(pointer: number, len: number): void;
-  verify_reset(): void;
-  verify_base_import(pointer: number, len: number): number;
-  intent_verify?(
-    intentPointer: number,
-    intentLen: number,
-    candidatePointer: number,
-    candidateLen: number,
-  ): number;
-  materialize_json?(pointer: number, len: number): number;
-  snapshot_export?(maxLen: number): number;
-  output_pointer(): number;
-  output_len(): number;
-  error_pointer(): number;
-  error_len(): number;
-}
-
-class Verifier {
-  readonly #exports: VerifierExports;
-
-  constructor(instance: WebAssembly.Instance) {
-    this.#exports = instance.exports as unknown as VerifierExports;
-  }
-
-  reset(): void {
-    this.#exports.verify_reset();
-  }
-
-  import(bytes: ArrayBuffer): void {
-    const pointer = this.write(bytes);
-    try {
-      if (this.#exports.verify_base_import(pointer, bytes.byteLength) !== 0) this.fail();
-    } finally {
-      this.#exports.input_free(pointer, bytes.byteLength);
-    }
-  }
-
-  verify(intent: ArrayBuffer, candidate: ArrayBuffer): boolean {
-    const intentPointer = this.write(intent);
-    const candidatePointer = this.write(candidate);
-    try {
-      const verify = this.#exports.intent_verify;
-      if (!verify) throw new Error("CRDT Wasm does not support intent verification.");
-      return verify(intentPointer, intent.byteLength, candidatePointer, candidate.byteLength) === 1;
-    } finally {
-      this.#exports.input_free(intentPointer, intent.byteLength);
-      this.#exports.input_free(candidatePointer, candidate.byteLength);
-    }
-  }
-
-  snapshot(max: number): Uint8Array | null {
-    const snapshot = this.#exports.snapshot_export;
-    if (!snapshot) throw new Error("CRDT Wasm does not support checkpoint export.");
-    if (snapshot(max) !== 0) return null;
-    return new Uint8Array(
-      this.#exports.memory.buffer,
-      this.#exports.output_pointer(),
-      this.#exports.output_len(),
-    ).slice();
-  }
-
-  materialize(kind: "text" | "count" | "loro" | "set"): unknown {
-    const bytes = new TextEncoder().encode(kind);
-    const pointer = this.write(bytes.buffer);
-    try {
-      const materialize = this.#exports.materialize_json;
-      if (!materialize) throw new Error("CRDT Wasm does not support materialization.");
-      if (materialize(pointer, bytes.byteLength) !== 0) this.fail();
-      return JSON.parse(
-        new TextDecoder().decode(
-          new Uint8Array(
-            this.#exports.memory.buffer,
-            this.#exports.output_pointer(),
-            this.#exports.output_len(),
-          ),
-        ),
-      );
-    } finally {
-      this.#exports.input_free(pointer, bytes.byteLength);
-    }
-  }
-
-  private write(bytes: ArrayBuffer): number {
-    const pointer = this.#exports.input_alloc(bytes.byteLength);
-    if (pointer === 0) this.fail();
-    new Uint8Array(this.#exports.memory.buffer, pointer, bytes.byteLength).set(
-      new Uint8Array(bytes),
-    );
-    return pointer;
-  }
-
-  private fail(): never {
-    const message = new TextDecoder().decode(
-      new Uint8Array(
-        this.#exports.memory.buffer,
-        this.#exports.error_pointer(),
-        this.#exports.error_len(),
-      ),
-    );
-    throw new Error(`CRDT verifier failed: ${message}`);
-  }
-}
-
-type CrdtArtifact = "verify" | "scalar" | "loro";
-
-function crdtArtifact(
-  kind: "text" | "count" | "set" | "loro",
-  purpose: "verify" | "materialize",
-  initialize = false,
-): CrdtArtifact {
-  if (purpose === "verify") return kind === "loro" && !initialize ? "verify" : "scalar";
-  return kind === "loro" ? "loro" : "scalar";
-}
-
-function verifierCache(): (artifact: CrdtArtifact) => Verifier {
-  const instances = new Map<CrdtArtifact, Verifier>();
-  return (artifact) => {
-    const existing = instances.get(artifact);
-    if (existing) return existing;
-    const created = verifierFor(artifact);
-    instances.set(artifact, created);
-    return created;
-  };
-}
-
-function verifierFor(artifact: CrdtArtifact): Verifier {
-  if (artifact === "verify") return new Verifier(instantiateVerify());
-  if (artifact === "loro") return new Verifier(instantiateLoro());
-  return new Verifier(instantiateScalar());
+/**
+ * The engine one push or one read runs against.
+ *
+ * One instance rather than one per field: every entry point resets it before importing that field's
+ * causal base, so the state it holds never outlives the field it was built for, and a push touching
+ * many fields does not pay to stand a new engine up for each.
+ */
+function engineCache(): () => NativeEngine {
+  let engine: NativeEngine | undefined;
+  return () => (engine ??= nativeEngine());
 }
 
 async function clientRead(ctx: MutationCtx, clientId: string) {

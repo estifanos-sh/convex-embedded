@@ -11,7 +11,14 @@ export type CrdtScalar =
   | { readonly type: "boolean"; readonly value: boolean }
   | { readonly type: "string"; readonly value: string }
   | { readonly type: "bigint"; readonly value: string }
-  | { readonly type: "number"; readonly value: number }
+  /**
+   * A float, and — when it was read from the wire — the raw bits it was carried as.
+   *
+   * Equality is over the value currency's own bytes, and `+0` and `-0` are one number but two
+   * values. A scenario written by hand carries no bits and compares by the number alone.
+   */
+  | { readonly type: "number"; readonly value: number; readonly bits?: string }
+  | { readonly type: "bytes"; readonly base64: string }
   | { readonly type: "container"; readonly containerId: string; readonly kind: ContainerKind }
   | { readonly type: "array"; readonly items: readonly CrdtScalar[] }
   | {

@@ -1,75 +1,40 @@
 import { describe, expect, test, vi } from "vitest";
 
-vi.mock("../../src/component/crdt/scalar.wasm", () => ({ default: {} }));
-vi.mock("../../src/component/crdt/verify.wasm", () => ({ default: {} }));
-vi.mock("../../src/component/crdt/loro.wasm", () => ({ default: {} }));
-
-// The fake verifier reports what it was fed, so a materialization assertion states exactly which
-// causal sources the read path selected.
-const wasm = vi.hoisted(() => {
-  const output = 512 * 1024;
-  const heap = 1024;
-  const instantiated: string[] = [];
-  function instance(artifact: "scalar" | "verify" | "loro") {
-    instantiated.push(artifact);
-    const memory = new WebAssembly.Memory({ initial: 16 });
-    let next = heap;
+/**
+ * The fake engine reports what it was fed, so a materialization assertion states exactly which
+ * causal sources the read path selected.
+ *
+ * These tests are about the component's plumbing — which sources one entry point imports, which
+ * budget it folds under, which cursor it appends — not about what a group means. The real engine
+ * runs against real `CGRP/v1` frames in `tests/unit/native.ts`.
+ */
+const engines = vi.hoisted(() => {
+  const created: string[] = [];
+  function nativeEngine() {
+    created.push("native");
     let sources = 0;
     let bytes = 0;
-    let length = 0;
-    const exports: Record<string, unknown> = {
-      memory,
-      input_alloc: (len: number) => {
-        const pointer = next;
-        next += len + 8;
-        return pointer;
-      },
-      input_free: () => undefined,
-      verify_reset: () => {
+    return {
+      reset() {
         sources = 0;
         bytes = 0;
-        next = heap;
       },
-      verify_base_import: (_pointer: number, len: number) => {
+      import(source: ArrayBuffer) {
         sources += 1;
-        bytes += len;
-        return 0;
+        bytes += source.byteLength;
       },
-      output_pointer: () => output,
-      output_len: () => length,
-      error_pointer: () => output,
-      error_len: () => 0,
-    };
-    // Mirrors the real builds: only scalar.wasm and verify.wasm export intent verification and
-    // checkpoint export, and only scalar.wasm and loro.wasm export materialization.
-    if (artifact !== "loro") exports.intent_verify = () => 1;
-    if (artifact !== "loro")
-      exports.snapshot_export = (max: number) => {
+      verify: async () => true,
+      snapshot(max: number) {
         const snapshot = new Uint8Array([sources, bytes]);
-        if (snapshot.byteLength > max) return -1;
-        new Uint8Array(memory.buffer, output, snapshot.byteLength).set(snapshot);
-        length = snapshot.byteLength;
-        return 0;
-      };
-    if (artifact !== "verify")
-      exports.materialize_json = () => {
-        const json = new TextEncoder().encode(JSON.stringify({ sources, bytes }));
-        new Uint8Array(memory.buffer, output, json.byteLength).set(json);
-        length = json.byteLength;
-        return 0;
-      };
-    return { exports };
+        return snapshot.byteLength > max ? null : snapshot;
+      },
+      materialize: async () => ({ sources, bytes }),
+    };
   }
-  return { instance, instantiated };
+  return { created, nativeEngine };
 });
 
-vi.mock("../../src/component/crdt/scalar", () => ({
-  instantiateScalar: () => wasm.instance("scalar"),
-}));
-vi.mock("../../src/component/crdt/loro", () => ({ instantiateLoro: () => wasm.instance("loro") }));
-vi.mock("../../src/component/crdt/verify", () => ({
-  instantiateVerify: () => wasm.instance("verify"),
-}));
+vi.mock("../../src/component/crdt/native", () => ({ nativeEngine: engines.nativeEngine }));
 
 import { remove } from "../../src/component/crdt";
 import { crdtValue } from "../../src/component/crdt/field";
@@ -1339,9 +1304,9 @@ function commitContext() {
   };
 }
 
-describe("CRDT verifier artifacts", () => {
-  test("verifies a loro initialize effect with the artifact that exports intent verification", async () => {
-    wasm.instantiated.length = 0;
+describe("CRDT verification engine", () => {
+  test("settles a loro initialize effect through the native engine", async () => {
+    engines.created.length = 0;
     const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(
       commitContext(),
       {
@@ -1357,11 +1322,11 @@ describe("CRDT verifier artifacts", () => {
       },
     );
     expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1"]);
-    expect(wasm.instantiated).toEqual(["scalar"]);
+    expect(engines.created).toEqual(["native"]);
   });
 
-  test("shares one scalar instance between a loro initialize and a later scalar effect", async () => {
-    wasm.instantiated.length = 0;
+  test("shares one engine between a loro initialize and a later scalar effect", async () => {
+    engines.created.length = 0;
     const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(
       commitContext(),
       {
@@ -1384,23 +1349,29 @@ describe("CRDT verifier artifacts", () => {
       },
     );
     expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1", "effect:2"]);
-    expect(wasm.instantiated).toEqual(["scalar"]);
+    // One engine, not one per kind: a native engine is reset before each field's causal base is
+    // imported, so nothing it holds outlives the field it was built for.
+    expect(engines.created).toEqual(["native"]);
   });
 
-  test("verifies a loro apply effect with the verify artifact", async () => {
-    wasm.instantiated.length = 0;
-    await handler(commit)(commitContext(), {
-      request: commitRequest([
-        await commitEffect({
-          effectId: "effect:1",
-          field: "body",
-          kind: "loro",
-          peerId: "42",
-          intent: { op: "apply", updateHash: "update:1" },
-        }),
-      ]),
-    });
-    expect(wasm.instantiated).toEqual(["verify"]);
+  test("settles a loro apply effect through the same engine", async () => {
+    engines.created.length = 0;
+    const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(
+      commitContext(),
+      {
+        request: commitRequest([
+          await commitEffect({
+            effectId: "effect:1",
+            field: "body",
+            kind: "loro",
+            peerId: "42",
+            intent: { op: "apply", updateHash: "update:1" },
+          }),
+        ]),
+      },
+    );
+    expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1"]);
+    expect(engines.created).toEqual(["native"]);
   });
 
   test("advances the append cursor for an effect whose ID sorts below the prior one", async () => {

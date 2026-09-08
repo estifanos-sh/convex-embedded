@@ -42,7 +42,9 @@ export const scalarKey = (value: CrdtScalar): string => {
     case "bigint":
       return `bigint:${value.value}`;
     case "number":
-      return `number:${value.value}`;
+      return `number:${value.bits ?? value.value}`;
+    case "bytes":
+      return `bytes:${value.base64}`;
     case "container":
       return `container:${value.containerId}`;
     case "array":
