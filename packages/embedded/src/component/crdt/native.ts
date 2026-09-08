@@ -14,11 +14,13 @@
 
 import { encodeGroup } from "../../kernel/author.js";
 import { sha256 } from "../../kernel/hash.js";
-import type { ContainerKind, CrdtScalar, Group } from "../../kernel/merge.js";
+import type { ContainerKind, Group } from "../../kernel/merge.js";
+import { projectContainer, type ObservationTable } from "../../kernel/project.js";
 import type { AuthoredOperation } from "../../kernel/operation.js";
 import { materialize as materializeScenario } from "../../kernel/materialize.js";
 import { type Scenario } from "../../kernel/state.js";
 import { Refusal, valuesEqual, type CrdtValue } from "../../kernel/value.js";
+import { contextClock, type ClockGroup, type ContextClock } from "./context.js";
 import { decodeFrame, ROOT, type DecodedFrame } from "./frame.js";
 
 export type CrdtKind = "text" | "count" | "doc" | "set";
@@ -35,12 +37,16 @@ const ACTOR_BYTES = 16;
 const OPERATION_ID_BYTES = 25;
 const SCALAR_ID_BYTES = 27;
 const CGRP = Uint8Array.of(0x43, 0x47, 0x52, 0x50);
-const ZERO_CONTEXT_ROOT = "0".repeat(64);
 const MAX_I64 = 9_223_372_036_854_775_807n;
 const MIN_I64 = -9_223_372_036_854_775_808n;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+const fromHex = (text: string): Uint8Array =>
+  Uint8Array.from({ length: text.length / 2 }, (_, at) =>
+    Number.parseInt(text.slice(at * 2, at * 2 + 2), 16),
+  );
 
 const hex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -212,52 +218,7 @@ const rootKind = (kind: CrdtKind): ContainerKind =>
 const emptyValue = (kind: CrdtKind): unknown =>
   kind === "text" ? "" : kind === "count" ? 0 : kind === "set" ? [] : {};
 
-/** One merged scalar as plain JSON, the shape the application reads. */
-const jsonOf = (value: CrdtScalar): unknown => {
-  switch (value.type) {
-    case "null":
-      return null;
-    case "boolean":
-    case "string":
-      return value.value;
-    case "bigint":
-      return Number(value.value);
-    case "number":
-      return value.value;
-    case "array":
-      return value.items.map(jsonOf);
-    case "object": {
-      const object: Record<string, unknown> = {};
-      for (const entry of value.entries) object[entry.key] = jsonOf(entry.value);
-      return object;
-    }
-    default:
-      // Bytes and container references have no plain rendering; they cross as themselves, which is
-      // what the client's own reader does with them.
-      return value;
-  }
-};
-
 type Observed = Record<string, unknown>;
-
-/** Turn one observed root container into the shape the application reads. */
-const readContainer = (kind: CrdtKind, observed: Observed): unknown => {
-  if (kind === "text") return typeof observed["text"] === "string" ? observed["text"] : "";
-  if (kind === "count") return Number(observed["value"] ?? "0");
-  if (kind === "set") {
-    const values = observed["values"];
-    return Array.isArray(values) ? values.map((value) => jsonOf(value as CrdtScalar)) : [];
-  }
-  const entries = observed["entries"];
-  const object: Record<string, unknown> = {};
-  if (Array.isArray(entries)) {
-    for (const entry of entries as Array<{ key?: unknown; value?: CrdtScalar }>) {
-      if (typeof entry.key !== "string") continue;
-      object[entry.key] = entry.value === undefined ? null : jsonOf(entry.value);
-    }
-  }
-  return object;
-};
 
 /**
  * The operations that seed a field with the plain value it held before it became collaborative.
@@ -349,11 +310,20 @@ export class NativeEngine {
   #frames: Uint8Array[] = [];
   #groups: Group[] = [];
   #delivery = new Set<string>();
+  /**
+   * Each group's author-context root, in delivery order.
+   *
+   * Kept beside the groups rather than on them because the merge engine's readable group carries
+   * no root — it is causal placement, not an operation — while the clock needs one per group to
+   * derive that group's height.
+   */
+  #contextRoots: string[] = [];
 
   reset(): void {
     this.#frames = [];
     this.#groups = [];
     this.#delivery = new Set();
+    this.#contextRoots = [];
   }
 
   import(bytes: ArrayBuffer): void {
@@ -403,7 +373,8 @@ export class NativeEngine {
    */
   materialize(kind: CrdtKind): unknown {
     if (this.#groups.length === 0) return emptyValue(kind);
-    return readContainer(kind, this.#observe(kind));
+    const table = this.#observe(kind);
+    return ROOT in table ? projectContainer(table, ROOT) : emptyValue(kind);
   }
 
   /**
@@ -424,8 +395,10 @@ export class NativeEngine {
    *   that had contributed operations and require each to be registered.
    * - Its identity is unspent. A group whose `(actor, counter)` the field already holds would claim
    *   an identity that names different bytes everywhere else.
-   * - It belongs to this epoch and commits to the empty causal context this protocol's authors
-   *   publish.
+   * - It belongs to this epoch, and the causal context it commits to is one this field has stood
+   *   in. A root is proven rather than trusted: it is the digest of the clock over what its author
+   *   had applied, so only a set this field has actually held can produce it, and a client cannot
+   *   claim a context it never had. The one exception is `op: "apply"`, noted where it is taken.
    * - Its operations are exactly the ones the intent authorises, derived here from the same causal
    *   base and the same rules the client authored from. Because the encoding is canonical, equal
    *   operations mean equal bytes — with the single documented latitude in {@link valueAdmits}.
@@ -465,13 +438,19 @@ export class NativeEngine {
     } catch {
       return false;
     }
-    if (frame.contextRootHex !== ZERO_CONTEXT_ROOT) return false;
     if (frame.group.epoch !== this.#epoch()) return false;
     if (this.#delivery.has(frame.group.id)) return false;
 
     if (declared.op === "apply") {
       if (kind !== "doc" || typeof declared["updateHash"] !== "string") return false;
       if (hex(await sha256(bytes)) !== declared["updateHash"]) return false;
+      // NOT CHECKED HERE: this frame's author-context root. A structural update is authored by an
+      // application-owned document rather than by an intent this component can replay, so there is
+      // no derivation to compare its root against — the application's declared digest covers the
+      // whole frame, the root included, and that is what stands behind it. The root is therefore
+      // trusted for admission and never believed afterwards: `contextClock` leaves a group whose
+      // root it cannot resolve out of the clock, so an unproven context can never become one
+      // another group is allowed to claim.
       const actor = await actorOf(peerId);
       return !sameBytes(actor, SEED_ACTOR) && sameBytes(actor, frame.actor);
     }
@@ -481,7 +460,7 @@ export class NativeEngine {
       if (working.#groups.length !== 0) return false;
       const operations = seedOperations(kind, declared["value"]);
       if (operations === null || operations.length === 0) return false;
-      return working.#authored(SEED_ACTOR, operations, frame);
+      return await working.#authored(SEED_ACTOR, operations, frame);
     }
 
     const seed = declared["seed"];
@@ -492,14 +471,14 @@ export class NativeEngine {
       // The client authors the seed as its own group under the reserved actor before it writes, so
       // the derivation has to stand on the same base — the seed decides both the next counter and
       // the scalars a splice index resolves against.
-      if (seeded.length > 0) working.#author(SEED_ACTOR, seeded);
+      if (seeded.length > 0) await working.#author(SEED_ACTOR, seeded);
     }
 
     const actor = await actorOf(peerId);
     if (sameBytes(actor, SEED_ACTOR)) return false;
     const operations = await working.#intentOperations(kind, declared);
     if (operations === null || operations.length === 0) return false;
-    return working.#authored(actor, operations, frame);
+    return await working.#authored(actor, operations, frame);
   }
 
   #admit(frame: Uint8Array): void {
@@ -510,6 +489,7 @@ export class NativeEngine {
     this.#delivery.add(decoded.group.id);
     this.#groups.push(decoded.group);
     this.#frames.push(frame.slice());
+    this.#contextRoots.push(decoded.contextRootHex);
   }
 
   #fork(): NativeEngine {
@@ -517,17 +497,51 @@ export class NativeEngine {
     copy.#frames = [...this.#frames];
     copy.#groups = [...this.#groups];
     copy.#delivery = new Set(this.#delivery);
+    copy.#contextRoots = [...this.#contextRoots];
     return copy;
   }
 
+  /**
+   * This field's clock: every author-context root it has passed through, and its current one.
+   *
+   * Derived from the groups on demand rather than carried alongside them, for the reason nothing
+   * materialized is stored either — a clock kept beside the groups could disagree with them, and
+   * this one is what decides whether a group is admitted at all.
+   */
+  async #clock(): Promise<ContextClock> {
+    const groups: ClockGroup[] = this.#groups.map((group, index) => ({
+      actorId: group.actorId,
+      counter: group.counter,
+      contextRootHex: this.#contextRoots[index]!,
+    }));
+    return contextClock(BigInt(this.#epoch()), groups);
+  }
+
+  /**
+   * Whether this field has stood where `root` says its author stood.
+   *
+   * The root is proven, not trusted: an author claiming a causal context is claiming to have
+   * applied a particular set of groups, and only a set this field has actually held can produce
+   * the digest. A root the clock has never reached names nothing here, which is the refusal
+   * `law:crdt-group-rejections` requires of an unknown author-context root.
+   */
+  async #recognizes(root: string): Promise<boolean> {
+    const clock = await this.#clock();
+    return clock.usable && clock.known.has(root);
+  }
+
   /** Author one group into this working copy, so what follows stands on it. */
-  #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): void {
+  async #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): Promise<void> {
+    // The client's seed commits to the root its own engine derived, so a working copy that seeded
+    // against a zero root would reach a different clock than the author did and refuse every group
+    // standing on the seed.
+    const { root } = await this.#clock();
     this.#admit(
       encodeGroup(
         {
           groupId: groupIdOf(actor, this.#nextCounter(hex(actor))),
           epoch: BigInt(this.#epoch()),
-          authorContextRoot: new Uint8Array(32),
+          authorContextRoot: fromHex(root),
         },
         operations,
       ),
@@ -535,16 +549,19 @@ export class NativeEngine {
   }
 
   /** Whether the frame is the group these operations, authored by this actor, would have been. */
-  #authored(
+  async #authored(
     actor: Uint8Array,
     operations: readonly AuthoredOperation[],
     frame: DecodedFrame,
-  ): boolean {
+  ): Promise<boolean> {
     return (
       sameBytes(actor, frame.actor) &&
       frame.counter === this.#nextCounter(hex(actor)) &&
       frame.operations.length === operations.length &&
-      operations.every((operation, index) => operationAdmits(operation, frame.operations[index]!))
+      operations.every((operation, index) =>
+        operationAdmits(operation, frame.operations[index]!),
+      ) &&
+      (await this.#recognizes(frame.contextRootHex))
     );
   }
 
@@ -568,17 +585,22 @@ export class NativeEngine {
     return this.#groups[0]?.epoch ?? "0";
   }
 
-  #observe(kind: CrdtKind): Observed {
+  /**
+   * Every active container's observation, not only the root's.
+   *
+   * A `doc` field's nested containers sit beside the root in this table, so the projection needs
+   * the whole of it to resolve the references the root's own entries carry.
+   */
+  #observe(kind: CrdtKind): ObservationTable {
     const scenario: Scenario = {
       epoch: this.#epoch(),
       containers: [{ id: ROOT, kind: rootKind(kind) }],
       groups: this.#groups,
     };
-    const output = materializeScenario(
+    return materializeScenario(
       scenario,
       this.#groups.map((group) => group.id),
     );
-    return (output[ROOT] ?? {}) as Observed;
   }
 
   async #intentOperations(kind: CrdtKind, intent: Intent): Promise<AuthoredOperation[] | null> {
@@ -594,8 +616,10 @@ export class NativeEngine {
       return [{ type: intent.op === "add" ? "setAdd" : "setRetract", address: null, value }];
     }
     if (kind === "text" && intent.op === "splice") {
-      const observed = this.#groups.length === 0 ? {} : this.#observe("text");
-      const scalars = observed["scalars"];
+      const root = (
+        this.#groups.length === 0 ? {} : (this.#observe("text")[ROOT] ?? {})
+      ) as Observed;
+      const scalars = root["scalars"];
       return textSplice(Array.isArray(scalars) ? (scalars as string[]) : [], intent);
     }
     return null;

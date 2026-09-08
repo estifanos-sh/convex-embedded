@@ -369,9 +369,10 @@ export type DecodedFrame = {
  * zero, ordered object keys, ascending scalar identities — so a frame that decodes at all is the
  * only frame that could have carried these operations.
  *
- * The wire commits to a causal-context root rather than to a dependency array, and this protocol's
- * authors publish an empty one: a local author's context is everything it has already applied, and
- * the delivery order the component replays records that. So a decoded group depends on nothing.
+ * The wire commits to a causal-context root rather than to a dependency array, so a decoded group
+ * carries no dependency labels. Its causal placement travels in `contextRootHex` instead — the
+ * digest of the clock over what its author had applied — which `component/crdt/context.ts` resolves
+ * against the groups this field holds.
  */
 export const decodeFrame = (frame: Uint8Array): DecodedFrame => {
   const prelude = decodeGroupPrelude(frame, frame.length);

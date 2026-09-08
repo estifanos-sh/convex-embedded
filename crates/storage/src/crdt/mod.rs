@@ -1,6 +1,7 @@
 mod cache;
 mod field;
 mod kernel;
+mod project;
 mod row;
 
 pub use kernel::{CrdtField, SEED_PEER_TEXT};

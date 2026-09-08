@@ -17,6 +17,7 @@ use convex_crdt::{
 };
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
+use crate::crdt::project::project_container;
 use crate::error::StorageError;
 use crate::types::CrdtFieldKind;
 
@@ -348,14 +349,18 @@ impl CrdtField {
     /// Materialize this field's one root container as the value its kind reads as.
     ///
     /// A field holding no causal state reads as its kind's empty value rather than as absent: the
-    /// empty value is what the field holds, not a stand-in for what it does not.
+    /// empty value is what the field holds, not a stand-in for what it does not. A `doc` field's
+    /// nested containers sit beside the root in the observation, so the whole table is handed to
+    /// the projection rather than the root's entry alone.
     pub fn value(&self, kind: CrdtFieldKind) -> Result<JsonValue, StorageError> {
         if self.groups.is_empty() {
             return Ok(empty_value(kind));
         }
         let observed = self.observe(kind)?;
-        let root = observed.get(ROOT).cloned().unwrap_or(JsonValue::Null);
-        read_container(kind, &root)
+        if observed.get(ROOT).is_none() {
+            return Ok(empty_value(kind));
+        }
+        project_container(&observed, ROOT)
     }
 }
 
@@ -383,101 +388,6 @@ pub(crate) fn empty_value(kind: CrdtFieldKind) -> JsonValue {
         CrdtFieldKind::Count => json!(0),
         CrdtFieldKind::Set => JsonValue::Array(Vec::new()),
         CrdtFieldKind::Doc => JsonValue::Object(JsonMap::new()),
-    }
-}
-
-/// Turn one observed container into the shape the application reads.
-fn read_container(kind: CrdtFieldKind, observed: &JsonValue) -> Result<JsonValue, StorageError> {
-    Ok(match kind {
-        CrdtFieldKind::Text => JsonValue::String(
-            observed
-                .get("text")
-                .and_then(JsonValue::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-        ),
-        CrdtFieldKind::Count => {
-            let exact = observed
-                .get("value")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("0");
-            // An exact sum crosses into the application as a number, which is the shape the field
-            // has always had; a total past the safe range is a limit the count itself must carry.
-            json!(exact.parse::<f64>().unwrap_or(0.0))
-        }
-        CrdtFieldKind::Set => JsonValue::Array(
-            observed
-                .get("values")
-                .and_then(JsonValue::as_array)
-                .map(|values| values.iter().map(canonical_to_json).collect())
-                .unwrap_or_default(),
-        ),
-        CrdtFieldKind::Doc => {
-            let mut object = JsonMap::new();
-            for entry in observed
-                .get("entries")
-                .and_then(JsonValue::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-            {
-                let Some(key) = entry.get("key").and_then(JsonValue::as_str) else {
-                    continue;
-                };
-                object.insert(
-                    key.to_owned(),
-                    entry
-                        .get("value")
-                        .map_or(JsonValue::Null, canonical_to_json),
-                );
-            }
-            JsonValue::Object(object)
-        }
-    })
-}
-
-/// One canonical value as plain JSON.
-fn canonical_to_json(value: &JsonValue) -> JsonValue {
-    match value.get("type").and_then(JsonValue::as_str) {
-        Some("null") => JsonValue::Null,
-        Some("boolean") => value.get("value").cloned().unwrap_or(JsonValue::Null),
-        Some("string") => value.get("value").cloned().unwrap_or(JsonValue::Null),
-        Some("integer") => value
-            .get("value")
-            .and_then(JsonValue::as_str)
-            .and_then(|text| text.parse::<f64>().ok())
-            .map_or(JsonValue::Null, |number| json!(number)),
-        Some("float") => value
-            .get("bits")
-            .and_then(JsonValue::as_str)
-            .and_then(|bits| u64::from_str_radix(bits, 16).ok())
-            .map_or(JsonValue::Null, |raw| json!(f64::from_bits(raw))),
-        Some("array") => JsonValue::Array(
-            value
-                .get("items")
-                .and_then(JsonValue::as_array)
-                .map(|items| items.iter().map(canonical_to_json).collect())
-                .unwrap_or_default(),
-        ),
-        Some("object") => {
-            let mut object = JsonMap::new();
-            for entry in value
-                .get("entries")
-                .and_then(JsonValue::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-            {
-                if let Some(key) = entry.get("key").and_then(JsonValue::as_str) {
-                    object.insert(
-                        key.to_owned(),
-                        entry
-                            .get("value")
-                            .map_or(JsonValue::Null, canonical_to_json),
-                    );
-                }
-            }
-            JsonValue::Object(object)
-        }
-        _ => value.clone(),
     }
 }
 
