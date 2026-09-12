@@ -106,4 +106,4 @@ jobs:
           EAS_BUILD_PLATFORM: android
         run: |
           node demos/expo/scripts/native.ts eas
-          node packages/embedded/scripts/mobilecompile.ts android
+          node packages/embedded/tests/commands/mobile.ts android

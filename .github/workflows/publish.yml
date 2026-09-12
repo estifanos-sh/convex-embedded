@@ -199,9 +199,9 @@ jobs:
       - name: Verify production WASM OPFS conformance, recovery, stress, and memory ceilings
         working-directory: packages/embedded
         run: |
-          vp test run --config vite/tests.ts --project browser tests/browser/runtime.ts -t "truncates the OPFS write-ahead log on wal.write|reopens after unclean worker termination every round|preserves data when the OPFS owner dies during open, commit, wal write, and close"
-          vp test run --config vite/tests.ts --project browser tests/browser/stress.ts
-          vp test run --config vite/tests.ts --project browser tests/browser/memory.ts
+          vp test run --config tests/vite.config.ts --project browser tests/browser/runtime.ts -t "truncates the OPFS write-ahead log on wal.write|reopens after unclean worker termination every round|preserves data when the OPFS owner dies during open, commit, wal write, and close"
+          vp test run --config tests/vite.config.ts --project browser tests/browser/stress.ts
+          vp test run --config tests/vite.config.ts --project browser tests/browser/memory.ts
 
   javascript:
     name: JavaScript
@@ -242,10 +242,12 @@ jobs:
         run: |
           node packages/embedded/scripts/publish.ts prepare-build
           vp run '@estifanos-sh/convex-embedded#build:ts'
-          vp run '@estifanos-sh/convex-embedded#test:surface'
 
       - name: Build WASM
         run: vp run '@estifanos-sh/convex-embedded#wasm'
+
+      - name: Verify the packaged surface
+        run: vp run '@estifanos-sh/convex-embedded#test:surface'
 
       - name: Upload JavaScript and WASM
         uses: actions/upload-artifact@v7
@@ -331,6 +333,14 @@ jobs:
           vp run "@estifanos-sh/convex-embedded#native"
           vp run "@estifanos-sh/convex-embedded#test:node"
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Verify Bun addon and compiled binary
+        run: vp run '@estifanos-sh/convex-embedded#test:bun'
+
       - name: Verify packaged Linux Node durability
         if: matrix.target == 'linux-x64-gnu'
         run: |
@@ -387,7 +397,7 @@ jobs:
         run: node demos/expo/scripts/native.ts eas
 
       - name: Compile Expo Apple autolinking smoke app
-        run: node packages/embedded/scripts/mobilecompile.ts ios
+        run: node packages/embedded/tests/commands/mobile.ts ios
 
       - name: Upload Apple XCFramework
         uses: actions/upload-artifact@v7
@@ -450,7 +460,7 @@ jobs:
         run: node demos/expo/scripts/native.ts eas
 
       - name: Compile Expo Android autolinking smoke app
-        run: node packages/embedded/scripts/mobilecompile.ts android
+        run: node packages/embedded/tests/commands/mobile.ts android
 
       - name: Upload Android libraries
         uses: actions/upload-artifact@v7

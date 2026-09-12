@@ -73,7 +73,7 @@ jobs:
         run: node demos/expo/scripts/native.ts eas
 
       - name: Compile Expo iOS consumer
-        run: node packages/embedded/scripts/mobilecompile.ts ios
+        run: node packages/embedded/tests/commands/mobile.ts ios
 
       - name: Upload XCFramework
         uses: actions/upload-artifact@v7
@@ -136,7 +136,7 @@ jobs:
         run: node demos/expo/scripts/native.ts eas
 
       - name: Compile Expo Android consumer
-        run: node packages/embedded/scripts/mobilecompile.ts android
+        run: node packages/embedded/tests/commands/mobile.ts android
 
       - name: Upload Android libraries
         uses: actions/upload-artifact@v7
