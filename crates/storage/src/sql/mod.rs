@@ -6,6 +6,7 @@
 pub(crate) mod assets;
 pub(crate) mod core;
 pub(crate) mod documents;
+pub(crate) mod schedules;
 
 /// Hard ceiling on rows in one page. Mirrors `READ_CAP` in the TS.
 pub const READ_CAP: usize = 32_768;
@@ -15,14 +16,14 @@ pub const DEFAULT_READ_PAGE: usize = 1_024;
 
 use self::assets::{create_files, create_uploads};
 use self::core::{
-    alias, all, any, blob_col, delete_where, eq, expr, integer_col, lt, lte, merge, ne,
-    nullable_integer_col, nullable_text_col, pin_index, pin_pk_autoindex, placeholder, real_col,
-    select_where, strict, text_col, write, ARGS, BYTES, COMMIT_SEQ, CREATED_TIME, DOCUMENT_ID,
-    FRONTIER, IDENTITY_KEY, KEY, KIND, LEASE_UNTIL, LOGICAL_CLOCK, NAME, REV_NODE_ID, REV_ROOT_ID,
-    SERVER_BASE, SERVER_DOCUMENT_ID, SHA256, SOURCE, STATE, STATUS, TABLE_NAME, UPDATED_COMMIT_SEQ,
-    UPDATED_TIME, WATERMARK,
+    alias, all, blob_col, delete_where, eq, integer_col, lte, ne, nullable_integer_col,
+    nullable_text_col, pin_index, pin_pk_autoindex, placeholder, real_col, select_where, strict,
+    text_col, write, ARGS, BYTES, COMMIT_SEQ, CREATED_TIME, DOCUMENT_ID, FRONTIER, IDENTITY_KEY,
+    KEY, KIND, LOGICAL_CLOCK, NAME, REV_NODE_ID, REV_ROOT_ID, SERVER_BASE, SERVER_DOCUMENT_ID,
+    SHA256, SOURCE, STATE, STATUS, TABLE_NAME, UPDATED_COMMIT_SEQ, UPDATED_TIME, WATERMARK,
 };
 use self::documents::{create_doc_index, create_doc_table};
+use self::schedules::{create_schedules, create_schedules_state_index};
 use crate::types::{ColumnDef, TableDef, TablePlacement};
 use sea_query::{
     Asterisk, ConditionalStatement, Expr, ExprTrait, Index, Order as SqlOrder, Query,
@@ -344,7 +345,6 @@ pub(super) const CRDT_CHECKPOINT: &str = "__embedded_crdt_checkpoint";
 const LOCAL_FIELDS: &str = "__embedded_local_fields";
 pub(super) const REPLICAS: &str = "__embedded_replicas";
 const ID_MAPPINGS: &str = "__embedded_id_mappings";
-const SCHEDULES: &str = "__embedded_schedules";
 pub(super) const REMOTE: &str = "__embedded_remote";
 pub(super) const PROJECTIONS: &str = "__embedded_projections";
 const MEMBERSHIPS: &str = "__embedded_memberships";
@@ -360,8 +360,6 @@ const REPLICA_ID: &str = "replica_id";
 const ACTOR_ID: &str = "actor_id";
 const LOCAL_ID: &str = "local_id";
 const CONVEX_ID: &str = "convex_id";
-const JOB_ID: &str = "job_id";
-const DUE_TIME: &str = "due_time_ms";
 const CURSOR: &str = "cursor";
 const EFFECT_ID: &str = "effect_id";
 const INTENT_JSON: &str = "intent_json";
@@ -2025,132 +2023,6 @@ static READ_REMOTE_PENDING: LazyLock<String> = LazyLock::new(|| {
 });
 static CLEAR_REMOTE: LazyLock<String> = LazyLock::new(|| delete_where(REMOTE, [eq(IDENTITY_KEY)]));
 
-static CREATE_SCHEDULES: LazyLock<String> = LazyLock::new(|| {
-    strict(
-        &Table::create()
-            .table(alias(SCHEDULES))
-            .if_not_exists()
-            .col(text_col(IDENTITY_KEY))
-            .col(text_col(JOB_ID))
-            .col(text_col(KIND))
-            .col(text_col(NAME))
-            .col(text_col(ARGS))
-            .col(integer_col(DUE_TIME))
-            .col(text_col(STATE))
-            .col(nullable_integer_col(LEASE_UNTIL))
-            .col(integer_col(CREATED_TIME))
-            .col(integer_col(UPDATED_TIME))
-            .primary_key(Index::create().col(alias(IDENTITY_KEY)).col(alias(JOB_ID)))
-            .to_string(SqliteQueryBuilder),
-    )
-});
-static WRITE_SCHEDULE: LazyLock<String> = LazyLock::new(|| {
-    write(
-        SCHEDULES,
-        [
-            IDENTITY_KEY,
-            JOB_ID,
-            KIND,
-            NAME,
-            ARGS,
-            DUE_TIME,
-            STATE,
-            LEASE_UNTIL,
-            CREATED_TIME,
-            UPDATED_TIME,
-        ],
-        10,
-        true,
-    )
-});
-static SCHEDULE_LEASE_READ: LazyLock<String> = LazyLock::new(|| {
-    let mut query = Query::select();
-    schedule_select(&mut query);
-    query
-        .from(alias(SCHEDULES))
-        .cond_where(merge(
-            expr(eq(IDENTITY_KEY)),
-            any([
-                all([eq(STATE), lte(DUE_TIME)]),
-                all([eq(STATE), lt(LEASE_UNTIL)]),
-            ]),
-        ))
-        .order_by(alias(DUE_TIME), SqlOrder::Asc)
-        .order_by(alias(JOB_ID), SqlOrder::Asc);
-    query.build(SqliteQueryBuilder).0
-});
-static READ_SCHEDULES: LazyLock<String> = LazyLock::new(|| {
-    let mut query = Query::select();
-    schedule_select(&mut query);
-    query
-        .from(alias(SCHEDULES))
-        .cond_where(eq(IDENTITY_KEY))
-        .order_by(alias(DUE_TIME), SqlOrder::Asc)
-        .order_by(alias(JOB_ID), SqlOrder::Asc);
-    query.build(SqliteQueryBuilder).0
-});
-static READ_SCHEDULE: LazyLock<String> = LazyLock::new(|| {
-    let mut query = Query::select();
-    schedule_select(&mut query);
-    query
-        .from(alias(SCHEDULES))
-        .cond_where(all([eq(IDENTITY_KEY), eq(JOB_ID)]));
-    pin_pk_autoindex(&query.build(SqliteQueryBuilder).0, SCHEDULES)
-});
-
-static CREATE_SCHEDULES_STATE_INDEX: LazyLock<String> = LazyLock::new(|| {
-    Index::create()
-        .name("ix__embedded_schedules__by_state_due")
-        .table(alias(SCHEDULES))
-        .col(alias(IDENTITY_KEY))
-        .col(alias(STATE))
-        .col(alias(DUE_TIME))
-        .col(alias(LEASE_UNTIL))
-        .to_string(SqliteQueryBuilder)
-});
-
-static SCHEDULE_NEXT_STATE_DUE: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "SELECT MIN(\"{DUE_TIME}\") FROM \"{SCHEDULES}\" WHERE \"{IDENTITY_KEY}\" = ? AND \"{STATE}\" = ?"
-    )
-});
-
-/// Earliest `lease_until_ms` among this identity's rows in one state, the companion to
-/// [`SCHEDULE_NEXT_STATE_DUE`] for leases that must be reclaimed once they expire.
-static SCHEDULE_NEXT_STATE_LEASE: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "SELECT MIN(\"{LEASE_UNTIL}\") FROM \"{SCHEDULES}\" WHERE \"{IDENTITY_KEY}\" = ? AND \"{STATE}\" = ?"
-    )
-});
-static WRITE_SCHEDULE_STATE: LazyLock<String> = LazyLock::new(|| {
-    let mut query = Query::update();
-    query
-        .table(alias(SCHEDULES))
-        .value(alias(STATE), placeholder())
-        .value(alias(UPDATED_TIME), placeholder())
-        .value(alias(LEASE_UNTIL), placeholder())
-        .cond_where(all([eq(IDENTITY_KEY), eq(JOB_ID), eq(STATE)]));
-    query.build(SqliteQueryBuilder).0
-});
-static SCHEDULE_LEASE_WRITE: LazyLock<String> = LazyLock::new(|| {
-    let mut query = Query::update();
-    query
-        .table(alias(SCHEDULES))
-        .value(alias(STATE), placeholder())
-        .value(alias(UPDATED_TIME), placeholder())
-        .value(alias(LEASE_UNTIL), placeholder())
-        .cond_where(merge(
-            all([eq(IDENTITY_KEY), eq(JOB_ID)]),
-            any([
-                all([eq(STATE), lte(DUE_TIME)]),
-                all([eq(STATE), lt(LEASE_UNTIL)]),
-            ]),
-        ));
-    query.build(SqliteQueryBuilder).0
-});
-static CLEAR_SCHEDULES: LazyLock<String> =
-    LazyLock::new(|| delete_where(SCHEDULES, [eq(IDENTITY_KEY)]));
-
 pub(crate) fn create_commits() -> &'static str {
     &CREATE_COMMITS
 }
@@ -2739,50 +2611,6 @@ pub(crate) fn clear_remote() -> &'static str {
     &CLEAR_REMOTE
 }
 
-pub(crate) fn create_schedules() -> &'static str {
-    &CREATE_SCHEDULES
-}
-
-pub(crate) fn write_schedule() -> &'static str {
-    &WRITE_SCHEDULE
-}
-
-pub(crate) fn schedule_lease_read() -> &'static str {
-    &SCHEDULE_LEASE_READ
-}
-
-pub(crate) fn read_schedules() -> &'static str {
-    &READ_SCHEDULES
-}
-
-pub(crate) fn read_schedule() -> &'static str {
-    &READ_SCHEDULE
-}
-
-pub(crate) fn write_schedule_state() -> &'static str {
-    &WRITE_SCHEDULE_STATE
-}
-
-pub(crate) fn write_schedule_lease() -> &'static str {
-    &SCHEDULE_LEASE_WRITE
-}
-
-pub(crate) fn create_schedules_state_index() -> &'static str {
-    &CREATE_SCHEDULES_STATE_INDEX
-}
-
-pub(crate) fn schedule_next_state_due() -> &'static str {
-    &SCHEDULE_NEXT_STATE_DUE
-}
-
-pub(crate) fn schedule_next_state_lease() -> &'static str {
-    &SCHEDULE_NEXT_STATE_LEASE
-}
-
-pub(crate) fn clear_schedules() -> &'static str {
-    &CLEAR_SCHEDULES
-}
-
 pub(crate) fn write_id_mappings(count: usize) -> String {
     let values = std::iter::repeat_n("(?, ?, ?, ?, ?, ?, ?)", count)
         .collect::<Vec<_>>()
@@ -2811,19 +2639,6 @@ pub(crate) fn remote_seed_has_state() -> &'static str {
      EXISTS(SELECT 1 FROM __embedded_projections WHERE identity_key = ? LIMIT 1) OR \
      EXISTS(SELECT 1 FROM __embedded_id_mappings WHERE identity_key = ? LIMIT 1) OR \
      EXISTS(SELECT 1 FROM __embedded_dirty_heads WHERE identity_key = ? LIMIT 1)"
-}
-
-fn schedule_select(query: &mut sea_query::SelectStatement) {
-    query
-        .expr(Expr::col(alias(JOB_ID)))
-        .expr(Expr::col(alias(KIND)))
-        .expr(Expr::col(alias(NAME)))
-        .expr(Expr::col(alias(ARGS)))
-        .expr(Expr::col(alias(DUE_TIME)))
-        .expr(Expr::col(alias(STATE)))
-        .expr(Expr::col(alias(LEASE_UNTIL)))
-        .expr(Expr::col(alias(CREATED_TIME)))
-        .expr(Expr::col(alias(UPDATED_TIME)));
 }
 
 #[cfg(test)]

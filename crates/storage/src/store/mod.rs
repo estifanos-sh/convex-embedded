@@ -2400,7 +2400,7 @@ impl EmbeddedStore {
                 sql::clear_id_mappings(),
                 sql::assets::clear_uploads(),
                 sql::clear_remote(),
-                sql::clear_schedules(),
+                sql::schedules::clear_schedules(),
             ] {
                 self.driver
                     .execute(sql, vec![text_value(self.identity_key.clone())])?;
@@ -11072,7 +11072,7 @@ impl EmbeddedStore {
 
     fn schedule_write_unlocked(&self, job: &ScheduledJob) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::write_schedule(),
+            sql::schedules::write_schedule(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(job.job_id.clone()),
@@ -11093,7 +11093,7 @@ impl EmbeddedStore {
         let mut out = Vec::new();
         let _guard = lock(&self.operation_lock);
         self.driver.run_rows(
-            sql::schedule_lease_read(),
+            sql::schedules::schedule_lease_read(),
             schedule_lease_params(&self.identity_key.clone(), now_ms),
             |row| {
                 out.push(row_to_scheduled_job(row)?);
@@ -11119,12 +11119,12 @@ impl EmbeddedStore {
     pub fn schedule_wake_read(&self) -> Result<Option<i64>, StorageError> {
         let _guard = lock(&self.operation_lock);
         let pending = self.schedule_next_bound_unlocked(
-            sql::schedule_next_state_due(),
+            sql::schedules::schedule_next_state_due(),
             ScheduledState::PENDING,
         )?;
         let running = self
             .schedule_next_bound_unlocked(
-                sql::schedule_next_state_lease(),
+                sql::schedules::schedule_next_state_lease(),
                 ScheduledState::RUNNING,
             )?
             .map(|lease| lease.saturating_add(1));
@@ -11155,7 +11155,7 @@ impl EmbeddedStore {
         let mut out = Vec::new();
         let _guard = lock(&self.operation_lock);
         self.driver.run_rows(
-            sql::read_schedules(),
+            sql::schedules::read_schedules(),
             vec![text_value(self.identity_key.clone())],
             |row| {
                 out.push(row_to_scheduled_job(row)?);
@@ -11170,7 +11170,7 @@ impl EmbeddedStore {
         self.transaction_unlocked(|| {
             let mut candidates = Vec::new();
             self.driver.run_rows(
-                sql::schedule_lease_read(),
+                sql::schedules::schedule_lease_read(),
                 schedule_lease_params(&self.identity_key.clone(), now_ms),
                 |row| {
                     candidates.push(row_to_scheduled_job(row)?);
@@ -11180,7 +11180,7 @@ impl EmbeddedStore {
             let lease_until = now_ms.saturating_add(SCHEDULE_LEASE_MS);
             for candidate in candidates {
                 self.driver.execute(
-                    sql::write_schedule_lease(),
+                    sql::schedules::write_schedule_lease(),
                     vec![
                         text_value(ScheduledState::RUNNING.to_owned()),
                         Value::from_i64(now_ms),
@@ -11248,7 +11248,7 @@ impl EmbeddedStore {
             }
 
             let current = self.driver.run_row(
-                sql::read_schedule(),
+                sql::schedules::read_schedule(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(job_id.clone()),
@@ -11263,7 +11263,7 @@ impl EmbeddedStore {
             match &current.state {
                 ScheduledState::Pending | ScheduledState::Running { .. } => {
                     self.driver.execute(
-                        sql::write_schedule_state(),
+                        sql::schedules::write_schedule_state(),
                         vec![
                             text_value(ScheduledState::Complete.as_str().to_owned()),
                             Value::from_i64(now_ms),
@@ -11305,7 +11305,7 @@ impl EmbeddedStore {
             let job = self
                 .driver
                 .run_row(
-                    sql::read_schedule(),
+                    sql::schedules::read_schedule(),
                     vec![
                         text_value(self.identity_key.clone()),
                         text_value(job_id.clone()),
@@ -11421,7 +11421,7 @@ impl EmbeddedStore {
         now_ms: i64,
     ) -> Result<Option<ScheduledJob>, StorageError> {
         self.driver.execute(
-            sql::write_schedule_state(),
+            sql::schedules::write_schedule_state(),
             vec![
                 text_value(state.as_str().to_owned()),
                 Value::from_i64(now_ms),
@@ -11435,7 +11435,7 @@ impl EmbeddedStore {
             return Ok(None);
         }
         self.driver.run_row(
-            sql::read_schedule(),
+            sql::schedules::read_schedule(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(job_id.to_owned()),
