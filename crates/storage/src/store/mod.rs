@@ -2392,9 +2392,9 @@ impl EmbeddedStore {
                 sql::crdt_state::clear_crdt_effects(),
                 sql::crdt_state::clear_crdt_checkpoint(),
                 sql::crdt_state::clear_local_fields(),
-                sql::clear_projections(),
-                sql::clear_memberships(),
-                sql::clear_results(),
+                sql::projections::clear_projections(),
+                sql::projections::clear_memberships(),
+                sql::projections::clear_results(),
                 sql::clear_replicas(),
                 sql::assets::clear_files(),
                 sql::clear_id_mappings(),
@@ -3730,7 +3730,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         let mut subscriptions = Vec::new();
         self.driver.run_rows(
-            sql::read_subscriptions(),
+            sql::projections::read_subscriptions(),
             vec![text_value(self.identity_key.clone())],
             |row| {
                 subscriptions.push(text_at(row, 0)?);
@@ -3748,7 +3748,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         let mut members = Vec::new();
         self.driver.run_rows(
-            sql::read_membership(),
+            sql::projections::read_membership(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(subscription.to_owned()),
@@ -4525,7 +4525,7 @@ impl EmbeddedStore {
 
     fn result_read_unlocked(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
         self.driver.run_row(
-            sql::read_result(),
+            sql::projections::read_result(),
             vec![text_value(key.to_owned())],
             |row| {
                 Ok(ResultEntry {
@@ -4553,7 +4553,7 @@ impl EmbeddedStore {
 
     pub(crate) fn result_write_unlocked(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let stored = self.driver.run_row(
-            sql::read_result_write_gate(),
+            sql::projections::read_result_write_gate(),
             vec![text_value(entry.key.clone())],
             |row| Ok((text_at(row, 0)?, blob_at(row, 1)?)),
         )?;
@@ -4576,7 +4576,7 @@ impl EmbeddedStore {
             return Ok(false);
         }
         self.driver.execute(
-            sql::write_result(),
+            sql::projections::write_result(),
             vec![
                 text_value(entry.key.clone()),
                 text_value(entry.function.clone()),
@@ -4601,8 +4601,10 @@ impl EmbeddedStore {
     }
 
     pub(crate) fn result_delete_unlocked(&self, key: &str) -> Result<(), StorageError> {
-        self.driver
-            .execute(sql::delete_result(), vec![text_value(key.to_owned())])?;
+        self.driver.execute(
+            sql::projections::delete_result(),
+            vec![text_value(key.to_owned())],
+        )?;
         self.origin_delete_unlocked(OriginKind::RemoteResult, key.as_bytes())
     }
 
@@ -4618,7 +4620,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         let mut stale = Vec::new();
         self.driver.run_rows(
-            sql::result_stale_read(),
+            sql::projections::result_stale_read(),
             vec![text_value(self.identity_key.clone())],
             |row| {
                 let key = text_at(row, 0)?;
@@ -4650,7 +4652,7 @@ impl EmbeddedStore {
     ) -> Result<Option<MembershipRange>, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.driver.run_row(
-            sql::read_membership_range(),
+            sql::projections::read_membership_range(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(subscription.to_owned()),
@@ -7760,7 +7762,7 @@ impl EmbeddedStore {
                 ]);
             }
             self.driver
-                .execute(&sql::write_projections(chunk.len()), params)?;
+                .execute(&sql::projections::write_projections(chunk.len()), params)?;
         }
         Ok(())
     }
@@ -7824,7 +7826,7 @@ impl EmbeddedStore {
     ) -> Result<usize, StorageError> {
         let mut previous = FxHashSet::default();
         self.driver.run_rows(
-            sql::read_membership(),
+            sql::projections::read_membership(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(subscription.to_owned()),
@@ -7868,7 +7870,7 @@ impl EmbeddedStore {
         self.remote_subscription_state_cache_invalidate_unlocked(subscription);
 
         self.driver.execute(
-            sql::delete_subscription_membership(),
+            sql::projections::delete_subscription_membership(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(subscription.to_owned()),
@@ -7895,7 +7897,7 @@ impl EmbeddedStore {
                 ]);
             }
             self.driver
-                .execute(&sql::write_memberships(chunk.len()), params)?;
+                .execute(&sql::projections::write_memberships(chunk.len()), params)?;
         }
         self.origin_remote_memberships_write_unlocked(subscription, &current)?;
 
@@ -7932,7 +7934,7 @@ impl EmbeddedStore {
         Ok(self
             .driver
             .run_row(
-                sql::membership_has_row(),
+                sql::projections::membership_has_row(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(member.table.clone()),
@@ -7961,7 +7963,7 @@ impl EmbeddedStore {
         }
         let mut members = Vec::new();
         self.driver.run_rows(
-            sql::read_membership(),
+            sql::projections::read_membership(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(subscription.to_owned()),
@@ -8045,7 +8047,7 @@ impl EmbeddedStore {
         let total = self
             .driver
             .run_row(
-                &sql::count_table_projections(),
+                &sql::projections::count_table_projections(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -8077,7 +8079,7 @@ impl EmbeddedStore {
             .collect::<FxHashSet<_>>();
         let mut found = 0;
         self.driver.run_rows(
-            &sql::read_table_projections(),
+            &sql::projections::read_table_projections(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -8139,8 +8141,10 @@ impl EmbeddedStore {
                 .map(|member| member.server_document_id.clone())
                 .collect::<FxHashSet<_>>();
             let mut found = 0;
-            self.driver
-                .run_rows(&sql::read_result_projections(chunk.len()), params, |row| {
+            self.driver.run_rows(
+                &sql::projections::read_result_projections(chunk.len()),
+                params,
+                |row| {
                     let table = text_at(row, 0)?;
                     let server_document_id = text_at(row, 1)?;
                     missing.remove(&server_document_id);
@@ -8162,7 +8166,8 @@ impl EmbeddedStore {
                     digest.count += 1;
                     found += 1;
                     Ok(())
-                })?;
+                },
+            )?;
             if let Some(server_document_id) = missing.into_iter().next() {
                 return Err(StorageError::IncompatibleStore(format!(
                     "{owner} references missing projection {table}:{server_document_id}"
@@ -8189,7 +8194,7 @@ impl EmbeddedStore {
     ) -> Result<FxHashSet<RemoteMember>, StorageError> {
         let mut edges = FxHashSet::default();
         self.driver.run_rows(
-            sql::read_result_paths(),
+            sql::projections::read_result_paths(),
             vec![text_value(self.identity_key.clone())],
             |row| {
                 let key = text_at(row, 0)?;
@@ -8210,7 +8215,7 @@ impl EmbeddedStore {
         server_document_id: &str,
     ) -> Result<Option<String>, StorageError> {
         self.driver.run_row(
-            sql::read_projection_by_server(),
+            sql::projections::read_projection_by_server(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -9608,7 +9613,7 @@ impl EmbeddedStore {
         let previous = self.remote_doc_read_unlocked(&state.table, &state.local_document_id)?;
         let mut subscriptions = Vec::new();
         self.driver.run_rows(
-            sql::read_membership_subscriptions_for_row(),
+            sql::projections::read_membership_subscriptions_for_row(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(state.table.clone()),
@@ -9620,7 +9625,7 @@ impl EmbeddedStore {
             },
         )?;
         self.driver.execute(
-            sql::write_projection(),
+            sql::projections::write_projection(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(state.table.clone()),
@@ -9838,7 +9843,7 @@ impl EmbeddedStore {
             ]
         };
         self.driver
-            .execute(sql::delete_projection_row(), params())?;
+            .execute(sql::projections::delete_projection_row(), params())?;
         self.remote_subscription_state_cache_clear_unlocked();
         Ok(())
     }
@@ -9900,7 +9905,7 @@ impl EmbeddedStore {
         local_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
         self.driver.run_row(
-            sql::read_projection(),
+            sql::projections::read_projection(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -9930,7 +9935,7 @@ impl EmbeddedStore {
         server_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
         self.driver.run_row(
-            sql::read_projection_head_by_server(),
+            sql::projections::read_projection_head_by_server(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),

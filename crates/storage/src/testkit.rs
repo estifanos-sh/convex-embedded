@@ -697,7 +697,7 @@ pub fn generation_sql(sql: &str) -> String {
 /// Point-read SQL on the internal tables that share the composite-PK mis-planning hazard, exposed so
 /// the `explain` regression test can assert their query plans seek the intended index.
 pub fn read_projection_sql() -> &'static str {
-    crate::sql::read_projection()
+    crate::sql::projections::read_projection()
 }
 
 /// Scheduler pump SQL, exposed so the `explain` regression test can assert the wake-time queries
@@ -720,7 +720,7 @@ pub fn read_schedules_sql() -> &'static str {
 }
 
 pub fn delete_projection_row_sql() -> &'static str {
-    crate::sql::delete_projection_row()
+    crate::sql::projections::delete_projection_row()
 }
 
 /// Compile a page read and return its SQL view (Docs projection).

@@ -466,7 +466,7 @@ impl EmbeddedStore {
                     )));
                 }
                 self.driver.execute(
-                    sql::write_membership(),
+                    sql::projections::write_membership(),
                     vec![
                         text_value(record.identity_key.clone()),
                         text_value(json_str(value, "subscription")?.to_owned()),
