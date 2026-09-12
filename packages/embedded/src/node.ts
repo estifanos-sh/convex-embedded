@@ -6,12 +6,32 @@ export {
   isEmbeddedError,
 } from "./lib/error";
 export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
+export type {
+  CountHandle,
+  CountOptions,
+  DocHandle,
+  DocOptions,
+  DocStatus,
+  SetHandle,
+  SetOptions,
+  TextHandle,
+  TextOptions,
+} from "./runtime/client";
+export type {
+  PlanContainer,
+  PlanGroup,
+  PlanPlacementAnchor,
+  PlanScalar,
+  PlanTarget,
+  PlanTextAnchor,
+  PlanToken,
+} from "./merge/plan";
 export {
   EMBEDDED_UPLOAD_PATH,
   createConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetchOptions,
-} from "./browser/upload";
+} from "./runtime/upload";
 export type {
   AuthTokenFetcher,
   ConvexEmbeddedClientOptions,

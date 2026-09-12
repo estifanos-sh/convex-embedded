@@ -4,7 +4,7 @@ const FLOAT = "$float";
 const INTEGER = "$integer";
 const FLOAT_VIEW = new DataView(new ArrayBuffer(8));
 
-export interface NativeEnvelope {
+interface NativeEnvelope {
   bridgeContractId: string;
   buffers: Uint8Array[];
   json: string;
@@ -35,19 +35,9 @@ export function encodeRequest(operation: string, value?: unknown): Uint8Array {
   });
 }
 
-export function decodeRequest(bytes: Uint8Array): NativeEnvelope {
-  const request = decodeMessage(bytes) as NativeEnvelope;
-  if (
-    !request ||
-    typeof request !== "object" ||
-    request.bridgeContractId !== CURRENT_MOBILE_BRIDGE_CONTRACT_ID ||
-    typeof request.operation !== "string" ||
-    typeof request.json !== "string" ||
-    !Array.isArray(request.buffers)
-  ) {
-    throw new Error("Convex Embedded native binding received an invalid request envelope.");
-  }
-  return request;
+function hasKeys(value: object, expected: string[]): boolean {
+  const keys = Object.keys(value);
+  return keys.length === expected.length && expected.every((key) => keys.includes(key));
 }
 
 export function decodeResponse<T>(bytes: Uint8Array): T {
@@ -55,10 +45,18 @@ export function decodeResponse<T>(bytes: Uint8Array): T {
   if (
     !response ||
     typeof response !== "object" ||
+    !hasKeys(response, ["ok", "json", "buffers", "error", "bridgeContractId"]) ||
     response.bridgeContractId !== CURRENT_MOBILE_BRIDGE_CONTRACT_ID ||
     typeof response.ok !== "boolean" ||
     typeof response.json !== "string" ||
-    !Array.isArray(response.buffers)
+    !Array.isArray(response.buffers) ||
+    !response.buffers.every((buffer) => buffer instanceof Uint8Array) ||
+    (response.error !== null &&
+      (!response.error ||
+        typeof response.error !== "object" ||
+        !hasKeys(response.error, ["code", "message"]) ||
+        typeof response.error.code !== "string" ||
+        typeof response.error.message !== "string"))
   ) {
     throw new Error("Convex Embedded native binding returned an invalid response envelope.");
   }

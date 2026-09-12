@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, extname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { errorMessage } from "../lib/error";
 import { validateStorageArtifact, type StorageArtifactModule } from "../storage/artifact";
 
-const require = createRequire(import.meta.url);
+// A static `node:module` import is hoisted into browser entry chunks when this package is packed.
+const require = process.getBuiltinModule("module").createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url));
 
 const platformPackagePrefix = "@estifanos-sh/convex-embedded-";

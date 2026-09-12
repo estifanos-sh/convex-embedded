@@ -1,7 +1,15 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { normalizeStorageError } from "../lib/error";
 import { StoreAdapter, type StoreBinding } from "../storage/binding";
-import type { RemoteStartOptions, RemoteTick } from "../storage/types";
+import type {
+  NativeFieldAuthorExecution,
+  NativeFieldAuthorPlan,
+  NativeFieldAuthorRequest,
+  NativeFieldToken,
+  NativeVisibilityGroup,
+  RemoteStartOptions,
+  RemoteTick,
+} from "../storage/types";
 import { decodeResponse, encodeRequest } from "./codec";
 import type { NativeStoreObject } from "./module";
 import { loadNativeModule } from "./native";
@@ -26,13 +34,28 @@ export class ExpoStoreBinding implements StoreBinding {
 
   constructor(private readonly native: NativeStoreObject) {}
 
+  crdtFieldAuthorExecute = (
+    request: NativeFieldAuthorRequest,
+    plan: NativeFieldAuthorPlan,
+  ): Promise<NativeFieldAuthorExecution> => this.invoke("crdtFieldAuthorExecute", [request, plan]);
+
+  crdtFieldHasPending: NonNullable<StoreBinding["crdtFieldHasPending"]> = (field) =>
+    this.invoke("crdtFieldHasPending", [field]);
+
+  crdtFieldVisibilityEncode = (
+    request: NativeFieldAuthorRequest,
+    targetGroupId: NativeFieldToken,
+    visible: boolean,
+  ): Promise<NativeVisibilityGroup> =>
+    this.invoke("crdtFieldVisibilityEncode", [request, targetGroupId, visible]);
+
   setup: StoreBinding["setup"] = (schema) => this.invoke("setup", [schema]);
-  migrationBegin: StoreBinding["migrationBegin"] = (schema) =>
-    this.invoke("migrationBegin", [schema]);
+  migrationPrepare: StoreBinding["migrationPrepare"] = (schema) =>
+    this.invoke("migrationPrepare", [schema]);
   migrationCopyStep: StoreBinding["migrationCopyStep"] = (generation) =>
     this.invoke("migrationCopyStep", [generation]);
-  migrationBind: StoreBinding["migrationBind"] = (schema, generation) =>
-    this.invoke("migrationBind", [schema, generation]);
+  migrationBindPrepare: StoreBinding["migrationBindPrepare"] = (schema, generation) =>
+    this.invoke("migrationBindPrepare", [schema, generation]);
   migrationMaterializeStep: StoreBinding["migrationMaterializeStep"] = (generation) =>
     this.invoke("migrationMaterializeStep", [generation]);
   migrationUnbind: StoreBinding["migrationUnbind"] = () => this.invoke("migrationUnbind", []);
@@ -64,12 +87,10 @@ export class ExpoStoreBinding implements StoreBinding {
     this.invoke("migrationQueuePolicyStateRead", [generation]);
   migrationFinalizePrepare: StoreBinding["migrationFinalizePrepare"] = (schema, generation) =>
     this.invoke("migrationFinalizePrepare", [schema, generation]);
-  migrationCommit: StoreBinding["migrationCommit"] = (schema, generation) =>
-    this.invoke("migrationCommit", [schema, generation]);
-  migrationRetire: StoreBinding["migrationRetire"] = (generation) =>
-    this.invoke("migrationRetire", [generation]);
-  migrationRetireStep: StoreBinding["migrationRetireStep"] = (generation) =>
-    this.invoke("migrationRetireStep", [generation]);
+  migrationCutover: StoreBinding["migrationCutover"] = (schema, generation) =>
+    this.invoke("migrationCutover", [schema, generation]);
+  migrationDeleteStep: StoreBinding["migrationDeleteStep"] = (generation) =>
+    this.invoke("migrationDeleteStep", [generation]);
   identityRead: NonNullable<StoreBinding["identityRead"]> = () => this.invoke("identityRead", []);
   identityWrite: NonNullable<StoreBinding["identityWrite"]> = (identityKey, identityJson) =>
     this.invoke("identityWrite", [identityKey, identityJson]);
@@ -91,14 +112,32 @@ export class ExpoStoreBinding implements StoreBinding {
     this.invoke("docVersionRead", [table, id]);
   crdtManifestRead: StoreBinding["crdtManifestRead"] = (field) =>
     this.invoke("crdtManifestRead", [field]);
+  crdtMaterializedRead: NonNullable<StoreBinding["crdtMaterializedRead"]> = (
+    table,
+    rowId,
+    field,
+    requestJson,
+  ) => this.invoke("crdtMaterializedRead", [table, rowId, field, requestJson]);
   crdtCheckpointRead: StoreBinding["crdtCheckpointRead"] = (field) =>
     this.invoke("crdtCheckpointRead", [field]);
   crdtEffectRead: StoreBinding["crdtEffectRead"] = (field) =>
     this.invoke("crdtEffectRead", [field]);
   crdtEffectPageRead: StoreBinding["crdtEffectPageRead"] = (request) =>
     this.invoke("crdtEffectPageRead", [request]);
+  crdtRefusalCount: NonNullable<StoreBinding["crdtRefusalCount"]> = (field) =>
+    this.invoke("crdtRefusalCount", [field]);
+  crdtRefusalGet: NonNullable<StoreBinding["crdtRefusalGet"]> = (field) =>
+    this.invoke("crdtRefusalGet", [field]);
+  crdtRefusalList: NonNullable<StoreBinding["crdtRefusalList"]> = (field) =>
+    this.invoke("crdtRefusalList", [field]);
+  crdtChangeList: NonNullable<StoreBinding["crdtChangeList"]> = (field) =>
+    this.invoke("crdtChangeList", [field]);
+  crdtRefusalRemove: NonNullable<StoreBinding["crdtRefusalRemove"]> = (field) =>
+    this.invoke("crdtRefusalRemove", [field]);
   crdtMaterializeRead: StoreBinding["crdtMaterializeRead"] = (table, rowId, ops) =>
     this.invoke("crdtMaterializeRead", [table, rowId, ops]);
+  crdtObservationRead: StoreBinding["crdtObservationRead"] = (table, rowId, field) =>
+    this.invoke("crdtObservationRead", [table, rowId, field]);
   crdtValueRead: StoreBinding["crdtValueRead"] = (table, rowId, field, ops) =>
     this.invoke("crdtValueRead", [table, rowId, field, ops]);
   docPageRead: StoreBinding["docPageRead"] = (spec) => this.invoke("docPageRead", [spec]);

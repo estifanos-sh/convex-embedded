@@ -1,11 +1,10 @@
-import { createRequire } from "node:module";
-
 import { errorMessage } from "../lib/error";
 import { validateStorageArtifact, type StorageArtifactModule } from "../storage/artifact";
 
 const platformPackagePrefix = "@estifanos-sh/convex-embedded-";
 
-const require = createRequire(import.meta.url);
+// A static `node:module` import is hoisted into browser entry chunks when this package is packed.
+const require = process.getBuiltinModule("module").createRequire(import.meta.url);
 
 export function loadBunNativeModule(): StorageArtifactModule {
   const explicit = process.env.CONVEX_EMBEDDED_NATIVE;
