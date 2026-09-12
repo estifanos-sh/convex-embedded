@@ -25,11 +25,6 @@ pub enum StorageError {
     #[error("incompatible store: {0}")]
     IncompatibleStore(String),
 
-    #[error(
-        "store epoch {found} predates the supported library baseline {minimum}; the store was preserved"
-    )]
-    PreBaselineStore { found: i64, minimum: i64 },
-
     #[error("unsatisfiable: {0}")]
     Unsatisfiable(String),
 
@@ -64,7 +59,6 @@ impl StorageError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::PreBaselineStore { .. } => "EMBEDDED_PRE_BASELINE_STORE",
             Self::Desync { .. } => "EMBEDDED_DESYNC",
             _ => "EMBEDDED_STORAGE",
         }
@@ -87,7 +81,6 @@ impl StorageError {
             | Self::Decode { .. }
             | Self::Desync { .. }
             | Self::IncompatibleStore(_)
-            | Self::PreBaselineStore { .. }
             | Self::InvalidCursor(_)
             | Self::InvalidIdent(_)
             | Self::ReservedColumn(_)
@@ -164,5 +157,11 @@ mod tests {
 impl From<turso_core::LimboError> for StorageError {
     fn from(source: turso_core::LimboError) -> Self {
         Self::Turso(Box::new(source))
+    }
+}
+
+impl From<merge::EncodeError> for StorageError {
+    fn from(source: merge::EncodeError) -> Self {
+        Self::Unsatisfiable(format!("CRDT group cannot be authored: {source:?}"))
     }
 }

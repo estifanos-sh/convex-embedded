@@ -1,5 +1,4 @@
 {
-  "format": "convex-embedded-read-conversion-fixture/v1",
   "cases": [
     {
       "name": "a minimal ascending scan",

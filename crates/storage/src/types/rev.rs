@@ -21,11 +21,6 @@ pub struct RevState {
     /// The rev's complete projected row state (`crdt::projection_to_state`). Self-contained: a rev
     /// is read from this alone.
     pub snapshot: Vec<u8>,
-    /// Opaque per-rev tail payloads carried alongside `snapshot` by the durable rev-log tables.
-    /// No code path produces a non-empty log — the row snapshot is rebuilt whole on every write
-    /// rather than extended — so this exists only as storage plumbing an incremental encoding
-    /// could use.
-    pub log: Vec<Vec<u8>>,
     pub lifecycle: RevLifecycle,
     pub updated_time: i64,
 }

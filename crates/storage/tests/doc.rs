@@ -278,8 +278,8 @@ fn supports_camel_case_indexed_fields() {
 }
 
 #[test]
-fn setup_preserves_nonempty_store_when_format_version_changes() {
-    let store = EmbeddedStore::open(tmp_path("rs_format_reset.db").to_str().unwrap()).unwrap();
+fn setup_preserves_nonempty_store_when_layout_identity_changes() {
+    let store = EmbeddedStore::open(tmp_path("rs_layout_reset.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -287,27 +287,19 @@ fn setup_preserves_nonempty_store_when_format_version_changes() {
     );
     assert!(read_doc(&store, "issues", "i1").is_some());
 
-    store.force_user_version_for_test(0);
+    store
+        .contract_layout_hash_debug_write("sha256:foreign-layout")
+        .unwrap();
     assert!(matches!(
         store.setup(&schema()),
-        Err(StorageError::PreBaselineStore {
-            found: 0,
-            minimum: 1
-        })
-    ));
-    assert!(read_doc(&store, "issues", "i1").is_some());
-
-    store.force_user_version_for_test(2);
-    assert!(matches!(
-        store.setup(&schema()),
-        Err(StorageError::IncompatibleStore(message)) if message.contains("unsupported store epoch 2")
+        Err(StorageError::IncompatibleStore(message)) if message.contains("exact physical layout")
     ));
     assert!(read_doc(&store, "issues", "i1").is_some());
 }
 
 #[test]
-fn setup_preserves_data_when_format_version_matches() {
-    let store = EmbeddedStore::open(tmp_path("rs_format_match.db").to_str().unwrap()).unwrap();
+fn setup_preserves_data_when_exact_layout_identity_matches() {
+    let store = EmbeddedStore::open(tmp_path("rs_layout_match.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -344,11 +336,9 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
     ));
     assert!(read_doc(&store, "issues", "i1").is_some());
 
-    let candidate = store.migration_begin(&changed).unwrap();
+    let candidate = storage::testkit::prepare_migration(&store, &changed).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
-    store
-        .migration_commit(&changed, candidate.candidate_generation)
-        .unwrap();
+    storage::testkit::cutover_migration(&store, &changed, candidate.candidate_generation).unwrap();
     assert!(read_doc(&store, "issues", "i1").is_none());
     commit(
         &store,
@@ -392,11 +382,9 @@ fn migration_rebuilds_new_index_columns_from_originated_documents() {
         .unwrap();
 
     let current = current_document_schema();
-    let candidate = store.migration_begin(&current).unwrap();
+    let candidate = storage::testkit::prepare_migration(&store, &current).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
-    store
-        .migration_commit(&current, candidate.candidate_generation)
-        .unwrap();
+    storage::testkit::cutover_migration(&store, &current, candidate.candidate_generation).unwrap();
     let page = store
         .doc_page_read(&ReadSpec {
             table: "documents".into(),
@@ -846,7 +834,7 @@ fn an_optional_crdt_field_without_causal_state_stays_absent() {
     assert!(row.get("body").is_none(), "optional field materialized");
 }
 
-/// `law:seeded-conversion` leaves the plain value of a newly collaborative field in the durable row
+/// the rule leaves the plain value of a newly collaborative field in the durable row
 /// so the first local edit can seed from it. Materialization must not replace it with the empty
 /// value, which would lose the value outright.
 #[test]
@@ -895,11 +883,9 @@ fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
         .unwrap();
 
     let target = crdt_note_schema('2', false, CrdtFieldKind::Text);
-    let candidate = store.migration_begin(&target).unwrap();
+    let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
-    store
-        .migration_commit(&target, candidate.candidate_generation)
-        .unwrap();
+    storage::testkit::cutover_migration(&store, &target, candidate.candidate_generation).unwrap();
 
     let row = read_doc(&store, "notes", "n1").expect("row survives the conversion");
     assert_eq!(row["body"], "seed");

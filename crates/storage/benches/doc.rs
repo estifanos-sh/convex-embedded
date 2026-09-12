@@ -132,10 +132,6 @@ fn options(source: &str) -> CommitOptions {
     }
 }
 
-fn options_no_changes(source: &str) -> CommitOptions {
-    options(source).omit_changes()
-}
-
 #[allow(
     clippy::too_many_lines,
     reason = "all commit cases share one benchmark group and setup for comparable output"
@@ -213,47 +209,6 @@ fn commit_benches(c: &mut Criterion) {
                 batch
             },
             |batch| black_box(store.commit(batch, &CommitOptions::default()).unwrap()),
-            BatchSize::SmallInput,
-        );
-    });
-
-    c.bench_function("doc/commit_one_doc_write_local_hot_fresh", |b| {
-        let store = fresh();
-        let mut next = 0usize;
-        b.iter_batched(
-            || {
-                let doc_write = doc_write_from(&store, next);
-                next += 1;
-                doc_write
-            },
-            |doc_write| {
-                black_box(
-                    store
-                        .commit_one_doc_write(doc_write, &CommitOptions::default(), true, false)
-                        .unwrap(),
-                )
-            },
-            BatchSize::SmallInput,
-        );
-    });
-
-    c.bench_function("doc/commit_one_doc_write_local_hot_fresh_no_changes", |b| {
-        let store = fresh();
-        let options = options_no_changes("local");
-        let mut next = 0usize;
-        b.iter_batched(
-            || {
-                let doc_write = doc_write_from(&store, next);
-                next += 1;
-                doc_write
-            },
-            |doc_write| {
-                black_box(
-                    store
-                        .commit_one_doc_write(doc_write, &options, true, false)
-                        .unwrap(),
-                )
-            },
             BatchSize::SmallInput,
         );
     });

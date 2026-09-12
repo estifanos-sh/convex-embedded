@@ -1,5 +1,4 @@
 {
-  "format": "convex-embedded-schema-conversion-fixture/v1",
   "cases": [
     {
       "name": "a replicated table with one extracted column and an unbacked index",
@@ -272,7 +271,7 @@
         "error": "unknown variant `rope`, expected one of `count`, `set`, `doc`, `text`"
       },
       "node": {
-        "error": "unknown embedded CRDT field kind rope"
+        "error": "unknown CRDT field kind"
       }
     },
     {
@@ -301,7 +300,7 @@
         "error": "unknown variant `Text`, expected one of `count`, `set`, `doc`, `text`"
       },
       "node": {
-        "error": "unknown embedded CRDT field kind Text"
+        "error": "unknown CRDT field kind"
       }
     },
     {

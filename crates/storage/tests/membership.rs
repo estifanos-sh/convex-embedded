@@ -153,7 +153,7 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
         validator: None,
     });
     let upgrade_started = std::time::Instant::now();
-    let candidate = store.migration_begin(&target).unwrap();
+    let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let mut policy = r#"{"collectComplete":true,"thresholds":[]}"#.to_owned();
     while !store
         .migration_queue_policy_write(candidate.candidate_generation, &policy)
@@ -161,9 +161,7 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
     {
         policy = r#"{"collectComplete":true,"thresholds":[]}"#.to_owned();
     }
-    store
-        .migration_commit(&target, candidate.candidate_generation)
-        .unwrap();
+    storage::testkit::cutover_migration(&store, &target, candidate.candidate_generation).unwrap();
     let upgrade_elapsed = upgrade_started.elapsed();
     assert!(
         upgrade_elapsed <= UPGRADE_BUDGET,
@@ -226,6 +224,7 @@ fn text_checkpoint(text: &str) -> RemoteCrdtCheckpoint {
                         document_id: "source".into(),
                     },
                     field: "body".into(),
+                    seed: None,
                     operation: CrdtOperation::TextSplice {
                         index: 0,
                         delete: 0,
@@ -308,6 +307,7 @@ fn text_increment(checkpoint: &RemoteCrdtCheckpoint) -> RemoteCrdtEffect {
                         document_id: source_id.clone(),
                     },
                     field: "body".into(),
+                    seed: None,
                     operation: CrdtOperation::TextSplice {
                         index: 6,
                         delete: 0,
@@ -326,6 +326,88 @@ fn text_increment(checkpoint: &RemoteCrdtCheckpoint) -> RemoteCrdtEffect {
         payload: effect.payload.clone(),
         hash: effect.hash.clone(),
     }
+}
+
+fn text_increment_pair(checkpoint: &RemoteCrdtCheckpoint) -> [RemoteCrdtEffect; 2] {
+    let source = EmbeddedStore::open_with_identity_key(
+        tmp_path("membership_crdt_increment_pair_source.db")
+            .to_str()
+            .unwrap(),
+        "increment-pair",
+    )
+    .unwrap();
+    source.setup(&crdt_schema()).unwrap();
+    source
+        .remote_page_write(&crdt_pull(SERVER_ID, checkpoint, 1.0))
+        .unwrap();
+    let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
+    let commit = |index, insert| {
+        source
+            .commit(
+                WriteBatch {
+                    crdt_ops: vec![CrdtOp {
+                        row: RowKey {
+                            table: "issues".into(),
+                            document_id: source_id.clone(),
+                        },
+                        field: "body".into(),
+                        seed: None,
+                        operation: CrdtOperation::TextSplice {
+                            index,
+                            delete: 0,
+                            insert,
+                        },
+                    }],
+                    ..WriteBatch::default()
+                },
+                &CommitOptions::default(),
+            )
+            .unwrap()
+            .crdt_ops
+            .into_iter()
+            .next()
+            .unwrap()
+    };
+    let effects = [commit(6, "A".into()), commit(0, "B".into())];
+    effects.map(|effect| RemoteCrdtEffect {
+        effect_id: effect.effect_id,
+        cursor: String::new(),
+        payload: effect.payload,
+        hash: effect.hash,
+    })
+}
+
+#[test]
+fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        tmp_path("membership_crdt_import_versions.db")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    store.setup(&crdt_schema()).unwrap();
+    store
+        .remote_page_write(&crdt_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+
+    let [mut first, mut second] = text_increment_pair(&checkpoint);
+    assert_ne!(first.effect_id, second.effect_id);
+    first.cursor = "cursor:incremental:1".to_owned();
+    second.cursor = "cursor:incremental:2".to_owned();
+    let mut page = crdt_pull(SERVER_ID, &checkpoint, 1.0);
+    page.cursor = Some("cursor:incremental".to_owned());
+    page.crdt[0].checkpoint = None;
+    page.crdt[0].effects = vec![first, second];
+    page.crdt[0].accepted_cursor = Some("cursor:incremental:2".to_owned());
+    store.remote_page_write(&page).unwrap();
+
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let manifest = store
+        .crdt_manifest_read("issues", &local_id, "body")
+        .unwrap()
+        .unwrap();
+    assert_eq!(manifest.version, 3);
 }
 
 #[test]
@@ -349,6 +431,7 @@ fn queued_crdt_effects_restart_from_exact_causal_log_references() {
                             document_id: local_id.clone(),
                         },
                         field: "body".into(),
+                        seed: None,
                         operation: CrdtOperation::TextSplice {
                             index: 6,
                             delete: 0,
@@ -369,6 +452,7 @@ fn queued_crdt_effects_restart_from_exact_causal_log_references() {
                             document_id: local_id.clone(),
                         },
                         field: "body".into(),
+                        seed: None,
                         operation: CrdtOperation::TextSplice {
                             index: 7,
                             delete: 0,
@@ -391,7 +475,7 @@ fn queued_crdt_effects_restart_from_exact_causal_log_references() {
                         "commitSeq": committed.commit_seq,
                         "crdt": [{
                             "effectId": effect.effect_id,
-                            "peerId": effect.peer_id,
+                            "actorId": effect.actor_id,
                             "table": effect.table,
                             "rowId": effect.row_id,
                             "field": effect.field,
@@ -439,12 +523,11 @@ fn queued_crdt_effects_restart_from_exact_causal_log_references() {
         assert_eq!(bytes, effect.payload);
         assert_eq!(envelope["crdt"][0]["effectId"], effect.effect_id);
     }
-    assert_eq!(
-        reopened
-            .crdt_field_value("issues", &local_id, "body", CrdtFieldKind::Text)
-            .unwrap(),
-        Some(serde_json::json!("remoteAB"))
-    );
+    let value = reopened
+        .crdt_field_value("issues", &local_id, "body", CrdtFieldKind::Text)
+        .unwrap()
+        .expect("field value");
+    assert_eq!(value.as_json(), &serde_json::json!("remoteAB"));
 }
 
 /// The release that stopped declaring `issues.body` as a collaborative field.
@@ -978,6 +1061,19 @@ fn duplicate_and_stale_crdt_heads_are_idempotent_and_divergence_fails_closed() {
         accepted_cursor: Some("cursor:incremental".to_owned()),
     }];
     store.remote_page_write(&incremental).unwrap();
+    let effects = store
+        .crdt_effect_page_read_after("issues", &local_id, "body", 1, None, 8)
+        .unwrap();
+    assert_eq!(effects.entries.len(), 1);
+    assert_eq!(effects.entries[0].epoch, 1);
+    let hydrated = store
+        .crdt_field_hydrate("issues", &local_id, "body", 8, 1024 * 1024)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hydrated.value(CrdtFieldKind::Text).unwrap(),
+        serde_json::json!("remoteA")
+    );
     assert_eq!(rows(&store)[0]["body"], "remoteA");
     assert_eq!(
         store
@@ -1017,6 +1113,30 @@ fn duplicate_and_stale_crdt_heads_are_idempotent_and_divergence_fails_closed() {
             .as_deref(),
         Some("cursor:stale")
     );
+}
+
+#[test]
+fn first_remote_crdt_cursor_is_written_with_its_manifest() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        tmp_path("membership_crdt_initial_cursor.db")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    store.setup(&crdt_schema()).unwrap();
+    let mut pull = crdt_pull(SERVER_ID, &checkpoint, 1.0);
+    pull.crdt[0].checkpoint = None;
+    pull.crdt[0].accepted_cursor = Some("cursor:accepted".into());
+    store.remote_page_write(&pull).unwrap();
+
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let manifest = store
+        .crdt_manifest_read("issues", &local_id, "body")
+        .unwrap()
+        .unwrap();
+    assert_eq!(manifest.version, 1);
+    assert_eq!(manifest.accepted_cursor.as_deref(), Some("cursor:accepted"));
 }
 
 #[test]
@@ -1196,6 +1316,7 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
                             document_id: local_id.into(),
                         },
                         field: "body".into(),
+                        seed: None,
                         operation: CrdtOperation::TextSplice {
                             index: 0,
                             delete: 0,
@@ -1215,7 +1336,7 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
                     "mutationId": mutation_id,
                     "crdt": [{
                         "effectId": committed.crdt_ops[0].effect_id,
-                        "peerId": committed.crdt_ops[0].peer_id,
+                        "actorId": committed.crdt_ops[0].actor_id,
                         "table": committed.crdt_ops[0].table,
                         "rowId": committed.crdt_ops[0].row_id,
                         "field": committed.crdt_ops[0].field,
@@ -1256,12 +1377,12 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
                 &committed.crdt_ops[0],
             ))
             .unwrap();
-        assert_applied_settlement_after(&store, mutation_id, local_id);
+        assert_applied_settlement_after(&store, local_id);
     }
 
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     reopened.setup(&crdt_schema()).unwrap();
-    assert_applied_settlement_after(&reopened, mutation_id, local_id);
+    assert_applied_settlement_after(&reopened, local_id);
 }
 
 fn applied_settlement(
@@ -1344,11 +1465,10 @@ fn assert_applied_settlement_before(store: &EmbeddedStore, mutation_id: &str, lo
     );
     assert_eq!(store.dirty_heads_debug_read().unwrap().len(), 1);
     assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
-    assert!(store.remote_receipt_read(10).unwrap().is_empty());
     assert!(store.remote_push_envelope_read(10).unwrap()[0].contains(mutation_id));
 }
 
-fn assert_applied_settlement_after(store: &EmbeddedStore, mutation_id: &str, local_id: &str) {
+fn assert_applied_settlement_after(store: &EmbeddedStore, local_id: &str) {
     assert_eq!(
         store.schedule_read().unwrap()[0].state,
         ScheduledState::Complete
@@ -1380,10 +1500,6 @@ fn assert_applied_settlement_after(store: &EmbeddedStore, mutation_id: &str, loc
     );
     assert!(store.dirty_heads_debug_read().unwrap().is_empty());
     assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
-    assert_eq!(
-        store.remote_receipt_read(10).unwrap(),
-        vec![mutation_id.to_owned()]
-    );
 }
 
 fn batched_splice_settlement(
@@ -1444,6 +1560,7 @@ fn batched_splice_store(
                             document_id: local_id.into(),
                         },
                         field: "body".into(),
+                        seed: None,
                         operation: CrdtOperation::TextSplice {
                             index: 0,
                             delete: 0,
@@ -1472,7 +1589,7 @@ fn batched_splice_store(
                     .iter()
                     .map(|op| serde_json::json!({
                         "effectId": op.effect_id,
-                        "peerId": op.peer_id,
+                        "actorId": op.actor_id,
                         "table": op.table,
                         "rowId": op.row_id,
                         "field": op.field,
@@ -1632,12 +1749,12 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
             .remote_settlement_write(&rejected_settlement(mutation_id, commit_seq, &local_id))
             .unwrap();
         assert_eq!(result.projection.reroots.len(), 1);
-        assert_rejected_settlement_after(&store, mutation_id, &local_id);
+        assert_rejected_settlement_after(&store, &local_id);
     }
 
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     reopened.setup(&schema()).unwrap();
-    assert_rejected_settlement_after(&reopened, mutation_id, &local_id);
+    assert_rejected_settlement_after(&reopened, &local_id);
 }
 
 #[test]
@@ -1724,6 +1841,7 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
                     retain: false,
                 }],
                 projections: vec![],
+                crdt: None,
             },
         })
         .unwrap();
@@ -1755,6 +1873,7 @@ fn rejected_settlement(
                 retain: true,
             }],
             projections: Vec::new(),
+            crdt: None,
         },
     }
 }
@@ -1775,10 +1894,9 @@ fn assert_rejected_settlement_before(store: &EmbeddedStore, mutation_id: &str, l
         .iter()
         .all(|revision| !matches!(revision.lifecycle, RevLifecycle::Archived(_))));
     assert!(store.remote_push_envelope_read(10).unwrap()[0].contains(mutation_id));
-    assert!(store.remote_receipt_read(10).unwrap().is_empty());
 }
 
-fn assert_rejected_settlement_after(store: &EmbeddedStore, mutation_id: &str, local_id: &str) {
+fn assert_rejected_settlement_after(store: &EmbeddedStore, local_id: &str) {
     assert_eq!(rows(store)[0]["title"], "server base");
     assert!(store.dirty_heads_debug_read().unwrap().is_empty());
     assert_eq!(
@@ -1804,10 +1922,6 @@ fn assert_rejected_settlement_after(store: &EmbeddedStore, mutation_id: &str, lo
             if metadata.server_rev_id.as_deref() == Some("rev:rejected")
     )));
     assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
-    assert_eq!(
-        store.remote_receipt_read(10).unwrap(),
-        vec![mutation_id.to_owned()]
-    );
 }
 
 #[test]
@@ -1870,6 +1984,7 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
                     retain: false,
                 }],
                 projections: vec![authoritative],
+                crdt: None,
             },
         })
         .unwrap();
@@ -1885,10 +2000,6 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
         .as_deref()
         .is_some_and(|row| row.contains("new server base")));
     assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
-    assert_eq!(
-        store.remote_receipt_read(10).unwrap(),
-        vec![mutation_id.to_owned()]
-    );
 }
 
 #[test]
@@ -1920,6 +2031,7 @@ fn rejected_crdt_settlement_restores_the_accepted_opaque_state() {
                             document_id: local_id.clone(),
                         },
                         field: "body".into(),
+                        seed: None,
                         operation: CrdtOperation::TextSplice {
                             index: 6,
                             delete: 0,
@@ -1941,7 +2053,7 @@ fn rejected_crdt_settlement_restores_the_accepted_opaque_state() {
                     "mutationId": mutation_id,
                     "crdt": [{
                         "effectId": committed.crdt_ops[0].effect_id,
-                        "peerId": committed.crdt_ops[0].peer_id,
+                        "actorId": committed.crdt_ops[0].actor_id,
                         "table": committed.crdt_ops[0].table,
                         "rowId": committed.crdt_ops[0].row_id,
                         "field": committed.crdt_ops[0].field,
@@ -1969,6 +2081,7 @@ fn rejected_crdt_settlement_restores_the_accepted_opaque_state() {
                         retain: true,
                     }],
                     projections: Vec::new(),
+                    crdt: None,
                 },
             })
             .unwrap();
@@ -1983,12 +2096,11 @@ fn rejected_crdt_settlement_restores_the_accepted_opaque_state() {
 
 fn assert_rejected_crdt_base(store: &EmbeddedStore, local_id: &str) {
     assert_eq!(rows(store)[0]["body"], "remote");
-    assert_eq!(
-        store
-            .crdt_field_value("issues", local_id, "body", CrdtFieldKind::Text)
-            .unwrap(),
-        Some(serde_json::json!("remote"))
-    );
+    let value = store
+        .crdt_field_value("issues", local_id, "body", CrdtFieldKind::Text)
+        .unwrap()
+        .expect("field value");
+    assert_eq!(value.as_json(), &serde_json::json!("remote"));
     let epoch = store
         .crdt_manifest_read("issues", local_id, "body")
         .unwrap()

@@ -105,6 +105,7 @@ fn seed_crdt_docs(store: &EmbeddedStore, count: usize) {
                 document_id: format!("doc{i:05}"),
             },
             field: "body".into(),
+            seed: None,
             operation: CrdtOperation::TextSplice {
                 index: 0,
                 delete: 0,
@@ -434,7 +435,7 @@ fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
         .unwrap();
     let effect = CrdtEffectRecord {
         effect_id: "effect-1".into(),
-        peer_id: Some("7".into()),
+        actor_id: Some("00000000000000000000000000000007".into()),
         table: "issues".into(),
         row_id: "row-1".into(),
         field: "body".into(),

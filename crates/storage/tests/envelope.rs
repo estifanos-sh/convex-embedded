@@ -110,10 +110,7 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
             },
         })
         .unwrap();
-    assert_eq!(store.remote_receipt_read(10).unwrap(), vec!["op-a"]);
     assert_eq!(store.remote_pending_read().unwrap().mutations, 1);
-    assert_eq!(store.remote_pending_read().unwrap().settlements, 1);
-    store.remote_receipt_delete(&["op-a".to_owned()]).unwrap();
     let second = store.remote_push_envelope_read(1).unwrap().remove(0);
     assert!(second.contains(r#""mutationId":"op-b""#));
 
@@ -131,9 +128,6 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
         })
         .unwrap();
     assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
-    assert_eq!(store.remote_receipt_read(10).unwrap(), vec!["op-b"]);
-    store.remote_receipt_delete(&["op-b".to_owned()]).unwrap();
-    assert!(store.remote_receipt_read(10).unwrap().is_empty());
     assert_eq!(
         store.remote_pending_read().unwrap(),
         RemotePending::default()
@@ -184,6 +178,39 @@ fn reopen_seeds_commit_sequence_after_the_durable_push_tail() {
     assert_eq!(queued.len(), 2);
     assert!(queued[0].contains(r#""mutationId":"retained""#));
     assert!(queued[1].contains(r#""mutationId":"after-reopen""#));
+}
+
+#[test]
+fn consumed_watermark_advances_across_gaps_and_an_empty_queue() {
+    let store =
+        EmbeddedStore::open(tmp_path("envelope_consumed_watermark.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    store
+        .remote_push_envelope_write(
+            "gap",
+            7,
+            r#"{"mutationId":"gap","commitSeq":7,"crdt":[]}"#,
+            1,
+        )
+        .unwrap();
+
+    assert_eq!(store.remote_consumed_seq().unwrap(), 6);
+
+    store
+        .remote_settlement_write(&RemoteSettlementWrite {
+            mutation_id: "gap".to_owned(),
+            expected_commit_seq: 7,
+            now_ms: 2,
+            outcome: RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                schedules: Vec::new(),
+                projections: Vec::new(),
+                crdt: Vec::new(),
+            },
+        })
+        .unwrap();
+
+    assert_eq!(store.remote_consumed_seq().unwrap(), 7);
 }
 
 #[test]
@@ -584,6 +611,7 @@ fn rejected_equal_after_image_settles_without_archiving_a_conflict() {
                     retain: false,
                 }],
                 projections: vec![authoritative],
+                crdt: None,
             },
         })
         .unwrap();

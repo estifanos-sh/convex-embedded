@@ -1,5 +1,4 @@
 {
-  "format": "convex-embedded-write-conversion-fixture/v1",
   "cases": [
     {
       "name": "a batch carrying only its required collections",
@@ -241,6 +240,7 @@
             "table": "documents",
             "id": "documents|1",
             "field": "views",
+            "seedJson": "0",
             "kind": "count.add",
             "delta": 1.5
           },
@@ -248,13 +248,15 @@
             "table": "documents",
             "id": "documents|1",
             "field": "body",
-            "kind": "doc.apply",
+            "seedJson": "{}",
+            "kind": "merge.apply",
             "update": [1, 2, 255]
           },
           {
             "table": "documents",
             "id": "documents|1",
             "field": "tags",
+            "seedJson": "[]",
             "kind": "set.add",
             "valueJson": "\"red\""
           },
@@ -262,6 +264,7 @@
             "table": "documents",
             "id": "documents|1",
             "field": "tags",
+            "seedJson": "[]",
             "kind": "set.delete",
             "valueJson": "\"blue\""
           },
@@ -269,6 +272,7 @@
             "table": "documents",
             "id": "documents|1",
             "field": "title",
+            "seedJson": "\"ab\"",
             "kind": "text.splice",
             "index": 2,
             "delete": 1,
@@ -277,10 +281,10 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"views\", operation: CountAdd { delta: 1.5 } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", operation: DocApply { update: [1, 2, 255] } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", operation: SetAdd { value_json: \"\\\"red\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", operation: SetDelete { value_json: \"\\\"blue\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", operation: TextSplice { index: 2, delete: 1, insert: \"abc\" } }], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"views\", seed: Some(Number(0)), operation: CountAdd { delta: 1.5 } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", seed: Some(Object {}), operation: MergeApply { update: [1, 2, 255] } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetAdd { value_json: \"\\\"red\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetDelete { value_json: \"\\\"blue\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", seed: Some(String(\"ab\")), operation: TextSplice { index: 2, delete: 1, insert: \"abc\" } }], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"views\", operation: CountAdd { delta: 1.5 } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", operation: DocApply { update: [1, 2, 255] } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", operation: SetAdd { value_json: \"\\\"red\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", operation: SetDelete { value_json: \"\\\"blue\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", operation: TextSplice { index: 2, delete: 1, insert: \"abc\" } }], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"views\", seed: Some(Number(0)), operation: CountAdd { delta: 1.5 } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", seed: Some(Object {}), operation: MergeApply { update: [1, 2, 255] } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetAdd { value_json: \"\\\"red\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetDelete { value_json: \"\\\"blue\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", seed: Some(String(\"ab\")), operation: TextSplice { index: 2, delete: 1, insert: \"abc\" } }], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {

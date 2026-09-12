@@ -155,11 +155,14 @@ fn point_read_seeks_by_id_index() {
 
     let (io, _db, conn) = raw_conn(&path);
 
-    println!("\nindexes on doc__vals:");
+    let docs_table = testkit::generation_sql("doc__vals");
+    println!("\nindexes on {docs_table}:");
     for r in rows(
         &io,
         &conn,
-        "SELECT type, name FROM sqlite_master WHERE tbl_name = 'g1__doc__vals' AND type IN ('index','table') ORDER BY type, name",
+        &format!(
+            "SELECT type, name FROM sqlite_master WHERE tbl_name = '{docs_table}' AND type IN ('index','table') ORDER BY type, name"
+        ),
     ) {
         println!("  {}", r.join("  "));
     }
@@ -271,16 +274,16 @@ fn internal_point_reads_seek_pk_autoindex() {
         (
             "READ_PROJECTION",
             testkit::generation_sql(testkit::read_projection_sql()),
-            "g1__embedded_projections",
+            testkit::generation_sql("__embedded_projections"),
             &["identity_key=?", "table_name=?", "document_id=?"],
-            "g1__idx__embedded_projections__seen",
+            testkit::generation_sql("ix__embedded_projections__seen"),
         ),
         (
             "DELETE_PROJECTION_ROW",
             testkit::generation_sql(testkit::delete_projection_row_sql()),
-            "g1__embedded_projections",
+            testkit::generation_sql("__embedded_projections"),
             &["identity_key=?", "table_name=?", "document_id=?"],
-            "g1__idx__embedded_projections__seen",
+            testkit::generation_sql("ix__embedded_projections__seen"),
         ),
     ];
 
@@ -320,7 +323,9 @@ fn deleted_id_mapping_read_seeks_the_deleted_partial_index() {
     println!("\ndeleted-mapping read plan:\n  {read_sql}\n  -> {point}");
     let lower = point.to_lowercase();
     assert!(
-        lower.contains("g1__ix__embedded_id_mappings__convex_deleted"),
+        lower.contains(&testkit::generation_sql(
+            "ix__embedded_id_mappings__convex_deleted"
+        )),
         "deleted-mapping read does not seek the deleted partial index: {point}"
     );
 }
@@ -371,9 +376,15 @@ fn open_watermark_reads_keep_their_planned_shape() {
     let indexes = rows(
         &io,
         &conn,
-        "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'g1__embedded_mutations' AND type = 'index'",
+        &format!(
+            "SELECT name, sql FROM sqlite_master WHERE tbl_name = '{}' AND type = 'index'",
+            testkit::generation_sql("__embedded_mutations")
+        ),
     );
-    println!("\nindexes on g1__embedded_mutations: {indexes:#?}");
+    println!(
+        "\nindexes on {}: {indexes:#?}",
+        testkit::generation_sql("__embedded_mutations")
+    );
     assert!(
         !indexes.iter().any(|row| {
             row.last().is_some_and(|sql| {
@@ -387,10 +398,10 @@ fn open_watermark_reads_keep_their_planned_shape() {
 
     let seq_lower = seq_plan.to_lowercase();
     for table in [
-        "g1__embedded_commits",
-        "g1__embedded_dirty_heads",
-        "g1__embedded_mutations",
-        "g1__embedded_remote",
+        testkit::generation_sql("__embedded_commits"),
+        testkit::generation_sql("__embedded_dirty_heads"),
+        testkit::generation_sql("__embedded_mutations"),
+        testkit::generation_sql("__embedded_remote"),
     ] {
         assert!(
             !seq_lower.contains(&format!("scan {table}")),
@@ -463,12 +474,15 @@ fn scheduler_wake_queries_seek_the_state_partition() {
     assert_eq!(store.schedule_wake_read().unwrap(), Some(8_500_001));
 
     let (io, _db, conn) = raw_conn(&path);
-    println!("\nindexes on g1__embedded_schedules:");
+    let schedules_table = testkit::generation_sql("__embedded_schedules");
+    println!("\nindexes on {schedules_table}:");
     let mut state_index = String::new();
     for r in rows(
         &io,
         &conn,
-        "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'g1__embedded_schedules' AND type = 'index' ORDER BY name",
+        &format!(
+            "SELECT name, sql FROM sqlite_master WHERE tbl_name = '{schedules_table}' AND type = 'index' ORDER BY name"
+        ),
     ) {
         println!("  {}", r.join("  "));
         if r[0].contains("by_state_due") {
@@ -501,7 +515,9 @@ fn scheduler_wake_queries_seek_the_state_partition() {
         println!("\n{label}:\n  {statement}\n  -> {wake}");
         let lower = wake.to_lowercase();
         assert!(
-            lower.contains("ix__embedded_schedules__by_state_due"),
+            lower.contains(&testkit::generation_sql(
+                "ix__embedded_schedules__by_state_due"
+            )),
             "{label} stopped using the scheduler state index: {wake}"
         );
         assert!(
@@ -509,7 +525,7 @@ fn scheduler_wake_queries_seek_the_state_partition() {
             "{label} no longer seeks (identity_key, state); it walks the partition again: {wake}"
         );
         assert!(
-            !lower.contains("scan g1__embedded_schedules"),
+            !lower.contains(&format!("scan {schedules_table}")),
             "{label} fell back to a table scan: {wake}"
         );
     }

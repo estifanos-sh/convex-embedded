@@ -216,7 +216,7 @@ fn opening_an_unchanged_store_never_scans_a_doc_table_for_the_high_water_mark() 
     }
 
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
-    store.migration_begin(&schema()).unwrap();
+    storage::testkit::prepare_migration(&store, &schema()).unwrap();
 
     let issued = store.statement_sql_debug();
     assert!(

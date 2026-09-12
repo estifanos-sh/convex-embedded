@@ -58,10 +58,8 @@ impl TursoDriver {
         Self::open_tuned(path, io)
     }
 
-    /// Open, tune, and prove the physical store is readable. The version probe forces turso to parse
-    /// the database header inside this boundary, so a pre-existing store written by an incompatible
-    /// build fails closed here rather than escaping later from schema setup. The caller preserves
-    /// the unreadable bytes for recovery or a future compatible runtime.
+    /// Open, tune, and prove the physical store is readable. The first read forces turso to parse
+    /// the database header inside this boundary, so unreadable bytes fail before schema setup.
     fn open_tuned(path: &str, io: Arc<dyn IO>) -> Result<Self, StorageError> {
         let opened = Instant::now();
         let driver = Self::open_with_io(path, io)?;
@@ -70,7 +68,7 @@ impl TursoDriver {
         driver.tune()?;
         crate::log_open_phase("pragmas", tuned);
         let probed = Instant::now();
-        driver.run_rows(sql::READ_USER_VERSION, Vec::new(), |_| Ok(()))?;
+        driver.run_rows(sql::LIST_TABLES, Vec::new(), |_| Ok(()))?;
         crate::log_open_phase("first_read", probed);
         Ok(driver)
     }

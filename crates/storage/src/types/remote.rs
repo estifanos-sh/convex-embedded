@@ -55,7 +55,7 @@ pub struct RemoteBlob {
     pub bytes: Vec<u8>,
 }
 
-/// One retained authored-result cache entry (Cut 7 §3). `key` is the precomputed `ResultKey` hash
+/// One retained authored-result cache entry. `key` is the precomputed `ResultKey` hash
 /// and sole primary key; the store fills the partition column from its active identity, and
 /// `skeleton_hash` gates the zero-write fast path.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,7 +71,7 @@ pub struct ResultEntry {
     pub clock: f64,
 }
 
-/// The authorized page's index-range descriptor stored on a subscription's membership edges (§4.5)
+/// The authorized page's index-range descriptor stored on a subscription's membership edges
 /// for S4's range-coverage check. Fields are opaque codec text (`None` until S4 wires population).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MembershipRange {
@@ -91,7 +91,7 @@ pub struct RemotePageWrite {
     pub blobs: Vec<RemoteBlob>,
     pub cursor: Option<String>,
     pub received_time: i64,
-    /// The retained authored-result cache entry (Cut 7 §5), written inside this page's transaction so
+    /// The retained authored-result cache entry, written inside this page's transaction so
     /// it commits atomically with membership/projection/CRDT and a rollback strands no results row.
     /// Boxed so a resultless pull keeps `RemotePageWrite` small (the common projection/CRDT page).
     pub result: Option<Box<ResultEntry>>,
@@ -112,11 +112,6 @@ pub struct RetainedRevision {
     pub local_document_id: String,
     pub archived_rev_id: String,
     pub server_rev_id: Option<String>,
-    pub server_document_id: Option<String>,
-    pub base_root_id: Option<String>,
-    pub base_node_id: Option<String>,
-    pub attached_node_id: Option<String>,
-    pub current_root_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +119,7 @@ pub struct RemotePageWriteResult {
     pub projection: AuthoritativeApplyResult,
     pub projection_deleted: usize,
     pub crdt: Vec<super::doc::RowChange>,
-    /// The retained-result cache key this page durably rewrote (Cut 7 §5), or `None` when the page
+    /// The retained-result cache key this page durably rewrote, or `None` when the page
     /// carried no result or hit the zero-write fast path. Surfaces the membership-free result change
     /// so the tick can re-emit a watch whose reconstruction changed with no member/projection row.
     pub result_changed: Option<String>,
@@ -175,6 +170,7 @@ pub enum RemoteSettlementOutcome {
         schedules: Vec<String>,
         targets: Vec<RemoteRowTarget>,
         projections: Vec<AuthoritativeRow>,
+        crdt: Option<crate::crdt::CrdtRejection>,
     },
 }
 

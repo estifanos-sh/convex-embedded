@@ -34,14 +34,6 @@ pub(crate) const PRAGMAS: [&str; 5] = [
     "PRAGMA locking_mode = EXCLUSIVE",
 ];
 
-// The sole durable-layout baseline, generated from config/epoch.json so Rust and TypeScript cannot
-// drift. It is stamped into the database header via PRAGMA user_version and the store contract;
-// an unsupported layout fails closed without resetting bytes.
-include!(concat!(env!("OUT_DIR"), "/durable_baseline.rs"));
-
-/// Reads the database's stored format version (0 on a brand-new database).
-pub(crate) const READ_USER_VERSION: &str = "PRAGMA user_version";
-
 /// Lists every table name so startup can distinguish a new store from an incompatible one and
 /// reconcile app-owned tables without touching detached data.
 pub(crate) const LIST_TABLES: &str = "SELECT name FROM sqlite_master WHERE type = 'table'";
@@ -50,12 +42,10 @@ pub(crate) const BEGIN_TRANSACTION: &str = "BEGIN";
 pub(crate) const COMMIT: &str = "COMMIT";
 pub(crate) const ROLLBACK: &str = "ROLLBACK";
 
-pub(crate) const BOOTSTRAP_VERSION: i64 = 1;
 pub(crate) const BOOTSTRAP: &str = "__embedded_bootstrap";
 pub(crate) const ORIGIN: &str = "__embedded_origin";
 pub(crate) const ORIGIN_PAYLOAD: &str = "__embedded_origin_payload";
 pub(crate) const ACTIVE_GENERATION_KEY: &str = "active_generation";
-pub(crate) const BOOTSTRAP_VERSION_KEY: &str = "bootstrap_version";
 pub(crate) const NEXT_GENERATION_KEY: &str = "next_generation";
 pub(crate) const ACTIVE_CONTRACT_KEY: &str = "active_contract";
 /// Setup-plan identity is deliberately separate from the durable `StoreContract`.
@@ -73,8 +63,8 @@ pub(crate) const CANDIDATE_COPY_CURSOR_KEY: &str = "candidate_copy_cursor";
 pub(crate) const CANDIDATE_MATERIALIZE_CURSOR_KEY: &str = "candidate_materialize_cursor";
 pub(crate) const CANDIDATE_QUEUE_POLICY_STATE_KEY: &str = "candidate_queue_policy_state";
 pub(crate) const CANDIDATE_QUEUE_POLICY_CURSOR_KEY: &str = "candidate_queue_policy_cursor";
-pub(crate) const CANDIDATE_RETIRE_STATE_KEY: &str = "candidate_retire_state";
-pub(crate) const RETIRED_GENERATIONS_KEY: &str = "retired_generations";
+pub(crate) const CANDIDATE_DELETE_STATE_KEY: &str = "candidate_delete_state";
+pub(crate) const DELETED_GENERATIONS_KEY: &str = "deleted_generations";
 pub(crate) const PAYLOAD_CLEANUP_GENERATION_KEY: &str = "payload_cleanup_generation";
 pub(crate) const PAYLOAD_CLEANUP_STATE_KEY: &str = "payload_cleanup_state";
 pub(crate) const PAYLOAD_CLEANUP_CURSOR_KEY: &str = "payload_cleanup_cursor";
@@ -89,9 +79,9 @@ pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 /// into an `identity_key`-partition walk on every open. Suffixed with the identity key so the
 /// clock domain stays per-identity exactly as the scan it replaces was.
 ///
-/// Deliberately absent from [`kernel_layout_manifest`]: the manifest is frozen, so listing a key
-/// changes `kernel_layout_hash` and rejects every store written before this build. Lazily created
-/// keys (`candidate_retire_state`, `payload_cleanup_*`) are unlisted for the same reason.
+/// Deliberately absent from [`bootstrap_layout_manifest`]: the manifest is frozen, so listing a key
+/// changes its fingerprint and rejects every store written before this build. Lazily created
+/// keys (`candidate_delete_state`, `payload_cleanup_*`) are unlisted for the same reason.
 pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
 /// Prefix of the per-identity commit-sequence high-water mark, maintained on commit rather than
 /// recomputed. [`max_commit_seq`] unions four aggregates, and the `embedded_mutations` term is the
@@ -106,8 +96,8 @@ pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
 /// transition that legitimately lowers it (`clear`, which deletes the rows in the same
 /// transaction) deletes the key rather than writing a smaller value.
 ///
-/// Deliberately absent from [`kernel_layout_manifest`], for the same reason
-/// [`CREATION_TIME_FLOOR_PREFIX`] is: the manifest is frozen and hashed into `kernel_layout_hash`,
+/// Deliberately absent from [`bootstrap_layout_manifest`], for the same reason
+/// [`CREATION_TIME_FLOOR_PREFIX`] is: the manifest is frozen and hashed into the store contract,
 /// so listing a key rejects every store written before this build.
 pub(crate) const COMMIT_SEQ_HIGH_PREFIX: &str = "commit_seq_high:";
 
@@ -122,7 +112,6 @@ generation INTEGER NOT NULL,\
 identity_key TEXT NOT NULL,\
 kind INTEGER NOT NULL,\
 record_key BLOB NOT NULL,\
-codec INTEGER NOT NULL,\
 flags INTEGER NOT NULL,\
 payload BLOB NOT NULL,\
 payload_hash BLOB NOT NULL,\
@@ -140,24 +129,24 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 pub(crate) const DELETE_BOOTSTRAP: &str = "DELETE FROM __embedded_bootstrap WHERE key = ?";
 pub(crate) const WRITE_ORIGIN: &str = "\
 INSERT INTO __embedded_origin \
-(generation, identity_key, kind, record_key, codec, flags, payload, payload_hash) \
-VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+(generation, identity_key, kind, record_key, flags, payload, payload_hash) \
+VALUES (?, ?, ?, ?, ?, ?, ?) \
 ON CONFLICT(generation, identity_key, kind, record_key) DO UPDATE SET \
-codec = excluded.codec, flags = excluded.flags, payload = excluded.payload, \
+flags = excluded.flags, payload = excluded.payload, \
 payload_hash = excluded.payload_hash";
 
 /// Batch originated records so large pull pages do not pay one interpreter/driver crossing per
 /// membership edge. Callers keep chunks bounded to stay below `SQLite`'s parameter limit.
 pub(crate) fn write_origins(count: usize) -> String {
-    let values = std::iter::repeat_n("(?, ?, ?, ?, ?, ?, ?, ?)", count)
+    let values = std::iter::repeat_n("(?, ?, ?, ?, ?, ?, ?)", count)
         .collect::<Vec<_>>()
         .join(", ");
     format!(
         "INSERT INTO __embedded_origin \
-         (generation, identity_key, kind, record_key, codec, flags, payload, payload_hash) \
+         (generation, identity_key, kind, record_key, flags, payload, payload_hash) \
          VALUES {values} \
          ON CONFLICT(generation, identity_key, kind, record_key) DO UPDATE SET \
-         codec = excluded.codec, flags = excluded.flags, payload = excluded.payload, \
+         flags = excluded.flags, payload = excluded.payload, \
          payload_hash = excluded.payload_hash"
     )
 }
@@ -165,18 +154,18 @@ pub(crate) const DELETE_ORIGIN: &str = "\
 DELETE FROM __embedded_origin \
 WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?";
 /// Deliberately unscoped by generation. A candidate carries a copy of every source record, and a
-/// retired generation's records outlive it until its cleanup runs, so a clear that named one
+/// deleted generation's records outlive it until its cleanup runs, so a clear that named one
 /// generation would leave the identity's replay source standing in the others.
 pub(crate) const CLEAR_ORIGIN: &str = "DELETE FROM __embedded_origin WHERE identity_key = ?";
 pub(crate) const READ_ORIGIN: &str = "\
-SELECT identity_key, kind, record_key, codec, flags, payload, payload_hash \
+SELECT identity_key, kind, record_key, flags, payload, payload_hash \
 FROM __embedded_origin \
 WHERE generation = ? AND \
 (identity_key > ? OR (identity_key = ? AND kind > ?) OR \
 (identity_key = ? AND kind = ? AND record_key > ?)) \
 ORDER BY identity_key, kind, record_key LIMIT ?";
 pub(crate) const READ_ORIGIN_ONE: &str = "\
-SELECT identity_key, kind, record_key, codec, flags, payload, payload_hash \
+SELECT identity_key, kind, record_key, flags, payload, payload_hash \
 FROM __embedded_origin \
 WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?";
 pub(crate) const DELETE_ORIGIN_GENERATION_PAGE: &str = "\
@@ -211,10 +200,10 @@ ON CONFLICT(hash) DO NOTHING";
 pub(crate) const HAS_ORIGIN_PAYLOAD_REACHABLE_SENTINEL: &str = "\
 SELECT 1 FROM temp.__embedded_origin_payload_reachable WHERE hash = X''";
 pub(crate) const READ_ORIGIN_PAYLOAD_REFERENCE_PAGE: &str = "\
-SELECT rowid, kind, codec, flags, payload FROM __embedded_origin \
+SELECT rowid, kind, flags, payload FROM __embedded_origin \
 WHERE rowid > ? ORDER BY rowid LIMIT 512";
 pub(crate) const READ_ORIGIN_PAYLOAD_REFERENCE_ONE_AT: &str = "\
-SELECT rowid, kind, codec, flags, payload FROM __embedded_origin WHERE rowid = ?";
+SELECT rowid, kind, flags, payload FROM __embedded_origin WHERE rowid = ?";
 pub(crate) const DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE: &str = "\
 DELETE FROM __embedded_origin_payload WHERE rowid IN (\
 SELECT payload.rowid FROM __embedded_origin_payload AS payload \
@@ -228,14 +217,12 @@ LEFT JOIN temp.__embedded_origin_payload_reachable AS reachable \
 ON reachable.hash = payload.hash \
 WHERE reachable.hash IS NULL LIMIT 1";
 
-/// Public locating plane. These tables and bootstrap meanings are frozen and append-only: a
-/// candidate may rebuild generation tables, but it never repairs or replaces this kernel.
-pub(crate) fn kernel_layout_manifest() -> Vec<String> {
+/// These tables and bootstrap meanings are frozen and append-only across generation rebuilds.
+pub(crate) fn bootstrap_layout_manifest() -> Vec<String> {
     let mut manifest = vec![
         CREATE_BOOTSTRAP.to_owned(),
         CREATE_ORIGIN.to_owned(),
         CREATE_ORIGIN_PAYLOAD.to_owned(),
-        "bootstrap:bootstrap_version=kernel-format".to_owned(),
         "bootstrap:active_generation=published-pointer".to_owned(),
         "bootstrap:next_generation=monotonic-allocation".to_owned(),
         "bootstrap:active_contract=published-semantic-contract".to_owned(),
@@ -252,15 +239,14 @@ pub(crate) fn kernel_layout_manifest() -> Vec<String> {
         "bootstrap:candidate_materialize_cursor=origin-materialize-cursor".to_owned(),
         "bootstrap:candidate_queue_policy_state=queue-policy-phase".to_owned(),
         "bootstrap:candidate_queue_policy_cursor=queue-policy-cursor".to_owned(),
-        "bootstrap:retired_generations=deferred-cleanup-set".to_owned(),
+        "bootstrap:deleted_generations=deferred-cleanup-set".to_owned(),
         "bootstrap:commit_ts_floor_ns=store-global-timestamp-floor".to_owned(),
     ];
     manifest.push("bootstrap:leader_fence=browser-coordinator-monotonic-fence".to_owned());
     manifest
 }
 
-/// Rebuildable, candidate-owned physical layout. Changes here require a new package epoch and are
-/// realized only in an unpublished generation.
+/// Rebuildable, candidate-owned physical layout, realized only in an unpublished generation.
 pub(crate) fn generation_contract_manifest() -> Vec<String> {
     let mut manifest = generation_layout_manifest()
         .into_iter()
@@ -309,10 +295,11 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         create_commits_mutation_index(),
         create_blobs(),
         create_revs(),
-        create_rev_log(),
         create_dirty_heads(),
         create_dirty_heads_seq_index(),
         create_crdt_manifest(),
+        create_crdt_change_versions(),
+        create_crdt_refusals(),
         create_crdt_effects(),
         create_crdt_effects_cursor_index(),
         create_crdt_checkpoint(),
@@ -322,7 +309,7 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         create_memberships(),
         create_memberships_row_index(),
         create_results(),
-        create_peers(),
+        create_replicas(),
         create_files(),
         create_id_mappings(),
         create_id_mappings_convex_index(),
@@ -330,6 +317,7 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         create_uploads(),
         create_remote(),
         create_schedules(),
+        create_schedules_state_index(),
     ]
 }
 
@@ -339,13 +327,14 @@ pub(crate) const META_TABLE: &str = META;
 const MUTATIONS: &str = "__embedded_mutations";
 const BLOBS: &str = "__embedded_blobs";
 const REVS: &str = "__embedded_revs";
-const REV_LOG: &str = "__embedded_rev_log";
 const DIRTY_HEADS: &str = "__embedded_dirty_heads";
 const CRDT_MANIFEST: &str = "__embedded_crdt_manifest";
+const CRDT_CHANGE_VERSIONS: &str = "__embedded_crdt_change_versions";
+const CRDT_REFUSALS: &str = "__embedded_crdt_refusals";
 const CRDT_EFFECTS: &str = "__embedded_crdt_effects";
 const CRDT_CHECKPOINT: &str = "__embedded_crdt_checkpoint";
 const LOCAL_FIELDS: &str = "__embedded_local_fields";
-const PEERS: &str = "__embedded_peers";
+const REPLICAS: &str = "__embedded_replicas";
 const FILES: &str = "__embedded_files";
 const ID_MAPPINGS: &str = "__embedded_id_mappings";
 const UPLOADS: &str = "__embedded_uploads";
@@ -376,7 +365,8 @@ const BYTES: &str = "bytes";
 const REV_ID: &str = "rev_id";
 const FRONTIER: &str = "frontier";
 const SNAPSHOT: &str = "snapshot";
-const PEER_ID: &str = "peer_id";
+const REPLICA_ID: &str = "replica_id";
+const ACTOR_ID: &str = "actor_id";
 const DOCUMENT_ID: &str = "document_id";
 const LOCAL_ID: &str = "local_id";
 const CONVEX_ID: &str = "convex_id";
@@ -401,6 +391,15 @@ const ACCEPTED_FRONTIER: &str = "accepted_frontier";
 const ACCEPTED_CURSOR: &str = "accepted_cursor";
 const CHECKPOINT_HASH: &str = "checkpoint_hash";
 const CHECKPOINT_CURSOR: &str = "checkpoint_cursor";
+const AFTER_IMAGE: &str = "after_image";
+const ITEMS: &str = "items";
+const ITEM_COUNT: &str = "item_count";
+const ITEM_BYTES: &str = "item_bytes";
+const RESET: &str = "reset";
+const GROUP_ID: &str = "group_id";
+const REJECTION_CODE: &str = "rejection_code";
+const CAUSE_CODE: &str = "cause_code";
+const CAUSE_MESSAGE: &str = "cause_message";
 const SERVER_DOCUMENT_ID: &str = "server_document_id";
 const SUBSCRIPTION: &str = "subscription";
 const BASE_PROJECTION_HASH: &str = "base_projection_hash";
@@ -418,7 +417,6 @@ const LOGICAL_CLOCK: &str = "logical_clock";
 const CURRENT_REV_ID: &str = "current_rev_id";
 const FIRST_COMMIT_SEQ: &str = "first_commit_seq";
 const UPDATED_COMMIT_SEQ: &str = "updated_commit_seq";
-const SEQ: &str = "seq";
 const FIELD: &str = "field";
 const VALUE_JSON: &str = "value_json";
 const IDENTITY: &str = "identity";
@@ -513,6 +511,10 @@ pub(crate) fn crdt_repository_tables(generation: i64) -> [String; 3] {
         generation_identifier(CRDT_EFFECTS, generation),
         generation_identifier(CRDT_CHECKPOINT, generation),
     ]
+}
+
+pub(crate) fn replica_table(generation: i64) -> String {
+    generation_identifier(REPLICAS, generation)
 }
 
 static CREATE_COMMITS: LazyLock<String> = LazyLock::new(|| {
@@ -877,97 +879,7 @@ static DELETE_REV: LazyLock<String> = LazyLock::new(|| {
         ],
     )
 });
-static CREATE_REV_LOG: LazyLock<String> = LazyLock::new(|| {
-    strict(
-        &Table::create()
-            .table(alias(REV_LOG))
-            .if_not_exists()
-            .col(text_col(IDENTITY_KEY))
-            .col(text_col(TABLE_NAME))
-            .col(text_col(DOCUMENT_ID))
-            .col(text_col(REV_ID))
-            .col(integer_col(SEQ))
-            .col(blob_col(BYTES))
-            .col(integer_col(CREATED_TIME))
-            .primary_key(
-                Index::create()
-                    .col(alias(IDENTITY_KEY))
-                    .col(alias(TABLE_NAME))
-                    .col(alias(DOCUMENT_ID))
-                    .col(alias(REV_ID))
-                    .col(alias(SEQ)),
-            )
-            .to_string(SqliteQueryBuilder),
-    )
-});
-static WRITE_REV_LOG: LazyLock<String> = LazyLock::new(|| {
-    write(
-        REV_LOG,
-        [
-            IDENTITY_KEY,
-            TABLE_NAME,
-            DOCUMENT_ID,
-            REV_ID,
-            SEQ,
-            BYTES,
-            CREATED_TIME,
-        ],
-        7,
-        true,
-    )
-});
-static READ_REV_LOG: LazyLock<String> = LazyLock::new(|| {
-    let mut query = Query::select();
-    query
-        .expr(Expr::col(alias(BYTES)))
-        .from(alias(REV_LOG))
-        .cond_where(eq(IDENTITY_KEY))
-        .cond_where(eq(TABLE_NAME))
-        .cond_where(eq(DOCUMENT_ID))
-        .cond_where(eq(REV_ID))
-        .order_by(alias(SEQ), SqlOrder::Asc);
-    query.build(SqliteQueryBuilder).0
-});
-static DELETE_REV_LOG: LazyLock<String> = LazyLock::new(|| {
-    delete_where(
-        REV_LOG,
-        [
-            eq(IDENTITY_KEY),
-            eq(TABLE_NAME),
-            eq(DOCUMENT_ID),
-            eq(REV_ID),
-        ],
-    )
-});
-static COUNT_REV_LOG: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "SELECT COUNT(*) FROM {REV_LOG} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? \
-         AND {DOCUMENT_ID} = ? AND {REV_ID} = ?"
-    )
-});
-static EXISTS_REV: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "SELECT 1 FROM {REVS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? \
-         AND {DOCUMENT_ID} = ? AND {REV_ID} = ? LIMIT 1"
-    )
-});
-static UPDATE_REV_META: LazyLock<String> = LazyLock::new(|| {
-    let mut query = Query::update();
-    query
-        .table(alias(REVS))
-        .value(alias(FRONTIER), placeholder())
-        .value(alias(UPDATED_TIME), placeholder())
-        .cond_where(all([
-            eq(IDENTITY_KEY),
-            eq(TABLE_NAME),
-            eq(DOCUMENT_ID),
-            eq(REV_ID),
-        ]));
-    query.build(SqliteQueryBuilder).0
-});
 static CLEAR_REVS: LazyLock<String> = LazyLock::new(|| delete_where(REVS, [eq(IDENTITY_KEY)]));
-static CLEAR_REV_LOG: LazyLock<String> =
-    LazyLock::new(|| delete_where(REV_LOG, [eq(IDENTITY_KEY)]));
 
 static CREATE_DIRTY_HEADS_SEQ_INDEX: LazyLock<String> = LazyLock::new(|| {
     Index::create()
@@ -1261,6 +1173,178 @@ static DELETE_CRDT_MANIFEST: LazyLock<String> = LazyLock::new(|| {
 static CLEAR_CRDT_MANIFEST: LazyLock<String> =
     LazyLock::new(|| delete_where(CRDT_MANIFEST, [eq(IDENTITY_KEY)]));
 
+static CREATE_CRDT_CHANGE_VERSIONS: LazyLock<String> = LazyLock::new(|| {
+    strict(
+        &Table::create()
+            .table(alias(CRDT_CHANGE_VERSIONS))
+            .if_not_exists()
+            .col(text_col(IDENTITY_KEY))
+            .col(text_col(TABLE_NAME))
+            .col(text_col(DOCUMENT_ID))
+            .col(text_col(FIELD))
+            .col(text_col(KIND))
+            .col(integer_col(EPOCH))
+            .col(integer_col(MANIFEST_VERSION))
+            .col(blob_col(AFTER_IMAGE).null())
+            .col(blob_col(ITEMS))
+            .col(integer_col(ITEM_COUNT))
+            .col(integer_col(ITEM_BYTES))
+            .col(integer_col(RESET))
+            .primary_key(
+                Index::create()
+                    .col(alias(IDENTITY_KEY))
+                    .col(alias(TABLE_NAME))
+                    .col(alias(DOCUMENT_ID))
+                    .col(alias(FIELD))
+                    .col(alias(MANIFEST_VERSION)),
+            )
+            .to_string(SqliteQueryBuilder),
+    )
+});
+static WRITE_CRDT_CHANGE_VERSION: LazyLock<String> = LazyLock::new(|| {
+    write(
+        CRDT_CHANGE_VERSIONS,
+        [
+            IDENTITY_KEY,
+            TABLE_NAME,
+            DOCUMENT_ID,
+            FIELD,
+            KIND,
+            EPOCH,
+            MANIFEST_VERSION,
+            AFTER_IMAGE,
+            ITEMS,
+            ITEM_COUNT,
+            ITEM_BYTES,
+            RESET,
+        ],
+        12,
+        false,
+    )
+});
+static WRITE_CRDT_CHANGE_AFTER_IMAGE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "UPDATE {CRDT_CHANGE_VERSIONS} SET {AFTER_IMAGE} = ? \
+         WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {MANIFEST_VERSION} = ?"
+    )
+});
+static READ_CRDT_CHANGE_BASELINE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT 1 FROM {CRDT_CHANGE_VERSIONS} \
+         WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? \
+         AND {AFTER_IMAGE} IS NOT NULL LIMIT 1"
+    )
+});
+static READ_CRDT_CHANGE_VERSIONS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {KIND}, {EPOCH}, {MANIFEST_VERSION}, {AFTER_IMAGE}, {ITEMS}, {ITEM_COUNT}, {ITEM_BYTES}, {RESET} \
+         FROM {CRDT_CHANGE_VERSIONS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {MANIFEST_VERSION} >= ? \
+         ORDER BY {MANIFEST_VERSION} LIMIT ?"
+    )
+});
+static DELETE_CRDT_CHANGE_VERSIONS_BEFORE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "DELETE FROM {CRDT_CHANGE_VERSIONS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {MANIFEST_VERSION} < ?"
+    )
+});
+static CLEAR_CRDT_CHANGE_VERSIONS: LazyLock<String> =
+    LazyLock::new(|| delete_where(CRDT_CHANGE_VERSIONS, [eq(IDENTITY_KEY)]));
+
+static CREATE_CRDT_REFUSALS: LazyLock<String> = LazyLock::new(|| {
+    strict(
+        &Table::create()
+            .table(alias(CRDT_REFUSALS))
+            .if_not_exists()
+            .col(text_col(IDENTITY_KEY))
+            .col(text_col(TABLE_NAME))
+            .col(text_col(DOCUMENT_ID))
+            .col(text_col(FIELD))
+            .col(integer_col(EPOCH))
+            .col(blob_col(GROUP_ID))
+            .col(text_col(EFFECT_ID))
+            .col(text_col(REJECTION_CODE))
+            .col(nullable_text_col(CAUSE_CODE))
+            .col(text_col(CAUSE_MESSAGE))
+            .primary_key(
+                Index::create()
+                    .col(alias(IDENTITY_KEY))
+                    .col(alias(TABLE_NAME))
+                    .col(alias(DOCUMENT_ID))
+                    .col(alias(FIELD))
+                    .col(alias(EPOCH))
+                    .col(alias(GROUP_ID)),
+            )
+            .to_string(SqliteQueryBuilder),
+    )
+});
+static WRITE_CRDT_REFUSAL: LazyLock<String> = LazyLock::new(|| {
+    write(
+        CRDT_REFUSALS,
+        [
+            IDENTITY_KEY,
+            TABLE_NAME,
+            DOCUMENT_ID,
+            FIELD,
+            EPOCH,
+            GROUP_ID,
+            EFFECT_ID,
+            REJECTION_CODE,
+            CAUSE_CODE,
+            CAUSE_MESSAGE,
+        ],
+        10,
+        true,
+    )
+});
+static READ_CRDT_REFUSALS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {GROUP_ID}, {EFFECT_ID}, {REJECTION_CODE}, {CAUSE_CODE}, {CAUSE_MESSAGE} FROM {CRDT_REFUSALS} \
+         WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {EPOCH} = ? \
+         ORDER BY {GROUP_ID} DESC"
+    )
+});
+static COUNT_CRDT_REFUSALS: LazyLock<String> = LazyLock::new(|| {
+    select_where(
+        CRDT_REFUSALS,
+        [Expr::col(Asterisk).count()],
+        [
+            eq(IDENTITY_KEY),
+            eq(TABLE_NAME),
+            eq(DOCUMENT_ID),
+            eq(FIELD),
+            eq(EPOCH),
+        ],
+    )
+});
+static DELETE_CRDT_REFUSAL: LazyLock<String> = LazyLock::new(|| {
+    delete_where(
+        CRDT_REFUSALS,
+        [
+            eq(IDENTITY_KEY),
+            eq(TABLE_NAME),
+            eq(DOCUMENT_ID),
+            eq(FIELD),
+            eq(EPOCH),
+            eq(GROUP_ID),
+        ],
+    )
+});
+static DELETE_CRDT_EFFECT: LazyLock<String> = LazyLock::new(|| {
+    delete_where(
+        CRDT_EFFECTS,
+        [
+            eq(IDENTITY_KEY),
+            eq(TABLE_NAME),
+            eq(DOCUMENT_ID),
+            eq(FIELD),
+            eq(EPOCH),
+            eq(EFFECT_ID),
+        ],
+    )
+});
+static CLEAR_CRDT_REFUSALS: LazyLock<String> =
+    LazyLock::new(|| delete_where(CRDT_REFUSALS, [eq(IDENTITY_KEY)]));
+
 static CREATE_CRDT_EFFECTS: LazyLock<String> = LazyLock::new(|| {
     strict(
         &Table::create()
@@ -1272,7 +1356,7 @@ static CREATE_CRDT_EFFECTS: LazyLock<String> = LazyLock::new(|| {
             .col(text_col(FIELD))
             .col(integer_col(EPOCH))
             .col(text_col(EFFECT_ID))
-            .col(text_col(PEER_ID).null())
+            .col(text_col(ACTOR_ID).null())
             .col(text_col(KIND))
             .col(text_col(SHA256))
             .col(text_col(INTENT_JSON).null())
@@ -1315,7 +1399,7 @@ static WRITE_CRDT_EFFECT: LazyLock<String> = LazyLock::new(|| {
             FIELD,
             EPOCH,
             EFFECT_ID,
-            PEER_ID,
+            ACTOR_ID,
             KIND,
             SHA256,
             INTENT_JSON,
@@ -1330,7 +1414,7 @@ static WRITE_CRDT_EFFECT: LazyLock<String> = LazyLock::new(|| {
 });
 static READ_CRDT_EFFECTS: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT {EFFECT_ID}, {PEER_ID}, {KIND}, {SHA256}, {INTENT_JSON}, {STATUS}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
+        "SELECT {EFFECT_ID}, {ACTOR_ID}, {KIND}, {SHA256}, {INTENT_JSON}, {STATUS}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
          FROM {CRDT_EFFECTS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {EPOCH} = ? \
          AND ({CREATED_TIME} > ? OR ({CREATED_TIME} = ? AND {EFFECT_ID} > ?)) \
          ORDER BY {CREATED_TIME}, {EFFECT_ID} LIMIT ?"
@@ -1338,13 +1422,13 @@ static READ_CRDT_EFFECTS: LazyLock<String> = LazyLock::new(|| {
 });
 static READ_CRDT_EFFECT_BY_ID: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT {EFFECT_ID}, {PEER_ID}, {KIND}, {SHA256}, {INTENT_JSON}, {STATUS}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
+        "SELECT {EFFECT_ID}, {ACTOR_ID}, {KIND}, {SHA256}, {INTENT_JSON}, {STATUS}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
          FROM {CRDT_EFFECTS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? AND {DOCUMENT_ID} = ? AND {FIELD} = ? AND {EPOCH} = ? AND {EFFECT_ID} = ?"
     )
 });
 static READ_CRDT_EFFECTS_AFTER_GLOBAL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {EPOCH}, {EFFECT_ID}, {PEER_ID}, {KIND}, {SHA256}, {INTENT_JSON}, {STATUS}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
+        "SELECT {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {EPOCH}, {EFFECT_ID}, {ACTOR_ID}, {KIND}, {SHA256}, {INTENT_JSON}, {STATUS}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
          FROM {CRDT_EFFECTS} WHERE {IDENTITY_KEY} = ? AND ({TABLE_NAME} > ? OR ({TABLE_NAME} = ? AND ({DOCUMENT_ID} > ? OR ({DOCUMENT_ID} = ? AND ({FIELD} > ? OR ({FIELD} = ? AND ({EPOCH} > ? OR ({EPOCH} = ? AND {EFFECT_ID} > ?)))))))) \
          ORDER BY {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {EPOCH}, {EFFECT_ID} LIMIT ?"
     )
@@ -1436,18 +1520,6 @@ static READ_CRDT_CHECKPOINTS_AFTER: LazyLock<String> = LazyLock::new(|| {
         "SELECT {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {EPOCH}, {KIND}, {SHA256}, {APPEND_CURSOR}, {BYTES}, {CREATED_TIME} \
          FROM {CRDT_CHECKPOINT} WHERE {IDENTITY_KEY} = ? AND ({TABLE_NAME} > ? OR ({TABLE_NAME} = ? AND ({DOCUMENT_ID} > ? OR ({DOCUMENT_ID} = ? AND ({FIELD} > ? OR ({FIELD} = ? AND {EPOCH} > ?)))))) \
          ORDER BY {TABLE_NAME}, {DOCUMENT_ID}, {FIELD}, {EPOCH} LIMIT ?"
-    )
-});
-static DELETE_CRDT_CHECKPOINT: LazyLock<String> = LazyLock::new(|| {
-    delete_where(
-        CRDT_CHECKPOINT,
-        [
-            eq(IDENTITY_KEY),
-            eq(TABLE_NAME),
-            eq(DOCUMENT_ID),
-            eq(FIELD),
-            eq(EPOCH),
-        ],
     )
 });
 static CLEAR_CRDT_CHECKPOINT: LazyLock<String> =
@@ -1746,30 +1818,29 @@ static DELETE_RESULT: LazyLock<String> = LazyLock::new(|| delete_where(RESULTS, 
 // `RESULTS` spells its identity column `identity`, not `identity_key`, and holds the same value.
 static CLEAR_RESULTS: LazyLock<String> = LazyLock::new(|| delete_where(RESULTS, [eq(IDENTITY)]));
 
-static CREATE_PEERS: LazyLock<String> = LazyLock::new(|| {
+static CREATE_REPLICAS: LazyLock<String> = LazyLock::new(|| {
     strict(
         &Table::create()
-            .table(alias(PEERS))
+            .table(alias(REPLICAS))
             .if_not_exists()
             .col(text_col(IDENTITY_KEY))
-            .col(blob_col(PEER_ID))
-            .col(integer_col(CREATED_TIME))
-            .col(integer_col(UPDATED_TIME))
+            .col(blob_col(REPLICA_ID))
             .primary_key(Index::create().col(alias(IDENTITY_KEY)))
             .to_string(SqliteQueryBuilder),
     )
 });
-static READ_PEER: LazyLock<String> =
-    LazyLock::new(|| select_where(PEERS, [Expr::col(alias(PEER_ID))], [eq(IDENTITY_KEY)]));
-static WRITE_PEER: LazyLock<String> = LazyLock::new(|| {
-    write(
-        PEERS,
-        [IDENTITY_KEY, PEER_ID, CREATED_TIME, UPDATED_TIME],
-        4,
-        true,
+static READ_REPLICA: LazyLock<String> =
+    LazyLock::new(|| select_where(REPLICAS, [Expr::col(alias(REPLICA_ID))], [eq(IDENTITY_KEY)]));
+static READ_REPLICAS_AFTER: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {IDENTITY_KEY}, {REPLICA_ID} FROM {REPLICAS} \
+         WHERE {IDENTITY_KEY} > ? ORDER BY {IDENTITY_KEY} LIMIT ?"
     )
 });
-static CLEAR_PEERS: LazyLock<String> = LazyLock::new(|| delete_where(PEERS, [eq(IDENTITY_KEY)]));
+static WRITE_REPLICA: LazyLock<String> =
+    LazyLock::new(|| write(REPLICAS, [IDENTITY_KEY, REPLICA_ID], 2, true));
+static CLEAR_REPLICAS: LazyLock<String> =
+    LazyLock::new(|| delete_where(REPLICAS, [eq(IDENTITY_KEY)]));
 
 static CREATE_ID_MAPPINGS: LazyLock<String> = LazyLock::new(|| {
     strict(
@@ -2243,20 +2314,8 @@ static READ_SCHEDULE: LazyLock<String> = LazyLock::new(|| {
     pin_pk_autoindex(&query.build(SqliteQueryBuilder).0, SCHEDULES)
 });
 
-/// Seeks the state partition the scheduler pump actually asks about, so its wake-time query costs
-/// what the actionable set costs rather than what the table has ever held. Terminal rows accumulate
-/// for the life of the store — nothing removes them, by design (see `schedule_wake_read`) — and
-/// without this index every `state` predicate degrades into an `identity_key`-partition walk.
-///
-/// Deliberately absent from [`generation_layout_manifest`], for the same reason
-/// [`CREATION_TIME_FLOOR_PREFIX`] is absent from [`kernel_layout_manifest`]: that manifest is hashed
-/// into `generation_layout_hash`, so listing this index would demand an epoch advance and reject
-/// every store written before this build. It is created idempotently on open and after each
-/// generation's manifest instead. Correctness never depends on it — every statement it accelerates
-/// returns the same rows without it — so a store that somehow misses it degrades in speed alone.
 static CREATE_SCHEDULES_STATE_INDEX: LazyLock<String> = LazyLock::new(|| {
     Index::create()
-        .if_not_exists()
         .name("ix__embedded_schedules__by_state_due")
         .table(alias(SCHEDULES))
         .col(alias(IDENTITY_KEY))
@@ -2266,8 +2325,6 @@ static CREATE_SCHEDULES_STATE_INDEX: LazyLock<String> = LazyLock::new(|| {
         .to_string(SqliteQueryBuilder)
 });
 
-/// Earliest `due_time_ms` among this identity's rows in one state. The pump asks this instead of
-/// reading every row, so `CREATE_SCHEDULES_STATE_INDEX` can answer it from the state partition.
 static SCHEDULE_NEXT_STATE_DUE: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT MIN(\"{DUE_TIME}\") FROM \"{SCHEDULES}\" WHERE \"{IDENTITY_KEY}\" = ? AND \"{STATE}\" = ?"
@@ -2425,34 +2482,6 @@ pub(crate) fn create_revs() -> &'static str {
     &CREATE_REVS
 }
 
-pub(crate) fn create_rev_log() -> &'static str {
-    &CREATE_REV_LOG
-}
-
-pub(crate) fn write_rev_log() -> &'static str {
-    &WRITE_REV_LOG
-}
-
-pub(crate) fn read_rev_log() -> &'static str {
-    &READ_REV_LOG
-}
-
-pub(crate) fn delete_rev_log() -> &'static str {
-    &DELETE_REV_LOG
-}
-
-pub(crate) fn rev_log_count_read() -> &'static str {
-    &COUNT_REV_LOG
-}
-
-pub(crate) fn exists_rev() -> &'static str {
-    &EXISTS_REV
-}
-
-pub(crate) fn update_rev_meta() -> &'static str {
-    &UPDATE_REV_META
-}
-
 pub(crate) fn create_dirty_heads() -> &'static str {
     &CREATE_DIRTY_HEADS
 }
@@ -2493,8 +2522,8 @@ pub(crate) fn clear_dirty_heads() -> &'static str {
     &CLEAR_DIRTY_HEADS
 }
 
-pub(crate) fn create_peers() -> &'static str {
-    &CREATE_PEERS
+pub(crate) fn create_replicas() -> &'static str {
+    &CREATE_REPLICAS
 }
 
 pub(crate) fn write_rev() -> &'static str {
@@ -2522,16 +2551,20 @@ pub(crate) fn clear_revs() -> &'static str {
     &CLEAR_REVS
 }
 
-pub(crate) fn clear_rev_log() -> &'static str {
-    &CLEAR_REV_LOG
-}
-
-pub(crate) fn clear_peers() -> &'static str {
-    &CLEAR_PEERS
+pub(crate) fn clear_replicas() -> &'static str {
+    &CLEAR_REPLICAS
 }
 
 pub(crate) fn create_crdt_manifest() -> &'static str {
     &CREATE_CRDT_MANIFEST
+}
+
+pub(crate) fn create_crdt_change_versions() -> &'static str {
+    &CREATE_CRDT_CHANGE_VERSIONS
+}
+
+pub(crate) fn create_crdt_refusals() -> &'static str {
+    &CREATE_CRDT_REFUSALS
 }
 
 pub(crate) fn create_crdt_effects() -> &'static str {
@@ -2564,6 +2597,54 @@ pub(crate) fn delete_crdt_manifest() -> &'static str {
 
 pub(crate) fn clear_crdt_manifest() -> &'static str {
     &CLEAR_CRDT_MANIFEST
+}
+
+pub(crate) fn write_crdt_change_version() -> &'static str {
+    &WRITE_CRDT_CHANGE_VERSION
+}
+
+pub(crate) fn write_crdt_change_after_image() -> &'static str {
+    &WRITE_CRDT_CHANGE_AFTER_IMAGE
+}
+
+pub(crate) fn read_crdt_change_baseline() -> &'static str {
+    &READ_CRDT_CHANGE_BASELINE
+}
+
+pub(crate) fn read_crdt_change_versions() -> &'static str {
+    &READ_CRDT_CHANGE_VERSIONS
+}
+
+pub(crate) fn delete_crdt_change_versions_before() -> &'static str {
+    &DELETE_CRDT_CHANGE_VERSIONS_BEFORE
+}
+
+pub(crate) fn clear_crdt_change_versions() -> &'static str {
+    &CLEAR_CRDT_CHANGE_VERSIONS
+}
+
+pub(crate) fn write_crdt_refusal() -> &'static str {
+    &WRITE_CRDT_REFUSAL
+}
+
+pub(crate) fn read_crdt_refusals() -> &'static str {
+    &READ_CRDT_REFUSALS
+}
+
+pub(crate) fn count_crdt_refusals() -> &'static str {
+    &COUNT_CRDT_REFUSALS
+}
+
+pub(crate) fn delete_crdt_refusal() -> &'static str {
+    &DELETE_CRDT_REFUSAL
+}
+
+pub(crate) fn delete_crdt_effect() -> &'static str {
+    &DELETE_CRDT_EFFECT
+}
+
+pub(crate) fn clear_crdt_refusals() -> &'static str {
+    &CLEAR_CRDT_REFUSALS
 }
 
 pub(crate) fn write_crdt_effect() -> &'static str {
@@ -2608,10 +2689,6 @@ pub(crate) fn read_crdt_checkpoint() -> &'static str {
 
 pub(crate) fn read_crdt_checkpoints_after() -> &'static str {
     &READ_CRDT_CHECKPOINTS_AFTER
-}
-
-pub(crate) fn delete_crdt_checkpoint() -> &'static str {
-    &DELETE_CRDT_CHECKPOINT
 }
 
 pub(crate) fn clear_crdt_checkpoint() -> &'static str {
@@ -2793,12 +2870,16 @@ pub(crate) fn read_projection_head_by_server() -> &'static str {
     &READ_PROJECTION_HEAD_BY_SERVER
 }
 
-pub(crate) fn read_peer() -> &'static str {
-    &READ_PEER
+pub(crate) fn read_replica() -> &'static str {
+    &READ_REPLICA
 }
 
-pub(crate) fn write_peer() -> &'static str {
-    &WRITE_PEER
+pub(crate) fn read_replicas_after() -> &'static str {
+    &READ_REPLICAS_AFTER
+}
+
+pub(crate) fn write_replica() -> &'static str {
+    &WRITE_REPLICA
 }
 
 pub(crate) fn create_id_mappings() -> &'static str {
@@ -3816,12 +3897,6 @@ fn doc_table(table: &str) -> String {
     format!("doc__{table}")
 }
 
-/// Stamps one validated store epoch into the database header. The value cannot be a bind parameter
-/// in a PRAGMA, so callers pass only an internal contract discriminator.
-pub(crate) fn write_user_version(epoch: i64) -> String {
-    format!("PRAGMA user_version = {epoch}")
-}
-
 pub(crate) fn drop_table(table: &str) -> String {
     Table::drop()
         .table(alias(table))
@@ -3868,7 +3943,7 @@ fn pin_index(sql: &str, from_table: &str, index: &str) -> String {
 ///
 /// `sqlite_autoindex_<table>_1` is `SQLite`'s stable name for the implicit index backing a composite
 /// `PRIMARY KEY` (these tables carry rowids, so the PK is a separate unique index, not the rowid).
-/// Pinning it adds no storage and needs no schema change, so the durable baseline is untouched —
+/// Pinning it adds no storage and needs no schema change, so the physical layout is untouched —
 /// every database that ever created these tables already carries the auto-index. This differs from
 /// the doc-table `by_id` fix, which builds an *explicit* index: that one is also reused by
 /// `withIndex("by_id")` and its PK is only two columns, so duplication is cheap and earns its keep;
@@ -3989,18 +4064,48 @@ fn merge(left: Cond, right: Cond) -> Cond {
 
 #[cfg(test)]
 mod generation_tests {
-    use super::{generation_contract_manifest, generation_sql, kernel_layout_manifest};
+    use super::{
+        bootstrap_layout_manifest, generation_contract_manifest, generation_sql, CREATE_ORIGIN,
+    };
 
     #[test]
-    fn kernel_and_generation_contracts_are_separate() {
-        let kernel = kernel_layout_manifest().join("\n");
+    fn originated_ledger_has_no_codec_selector() {
+        assert!(!CREATE_ORIGIN.contains("codec"));
+        assert!(!bootstrap_layout_manifest().join("\n").contains("codec"));
+    }
+
+    #[test]
+    fn bootstrap_and_generation_contracts_are_separate() {
+        let bootstrap = bootstrap_layout_manifest().join("\n");
         let generation = generation_contract_manifest().join("\n");
-        assert!(kernel.contains("__embedded_bootstrap"));
-        assert!(kernel.contains("__embedded_origin"));
-        assert!(!kernel.contains("g1__"));
+        assert!(bootstrap.contains("__embedded_bootstrap"));
+        assert!(bootstrap.contains("__embedded_origin"));
+        assert!(!bootstrap.contains("g__"));
         assert!(generation.contains("g1__embedded_mutations"));
         assert!(generation.contains("g1__doc__contract_probe"));
         assert!(!generation.contains("__embedded_bootstrap"));
+    }
+
+    #[test]
+    fn bootstrap_contract_uses_deleted_generation_keys() {
+        let bootstrap = bootstrap_layout_manifest().join("\n");
+        assert!(bootstrap.contains("bootstrap:deleted_generations=deferred-cleanup-set"));
+        assert!(!bootstrap.contains("bootstrap:retired_generations=deferred-cleanup-set"));
+    }
+
+    #[test]
+    fn generation_contract_hashes_the_strict_replica_layout() {
+        let generation = generation_contract_manifest().join("\n");
+        assert!(generation.contains("g1__embedded_replicas"));
+        assert!(generation.contains("replica_id"));
+        assert!(!generation.contains("__embedded_peers"));
+    }
+
+    #[test]
+    fn generation_contract_includes_scheduler_state_index() {
+        let generation = generation_contract_manifest().join("\n");
+        assert!(generation.contains("g1__ix__embedded_schedules__by_state_due"));
+        assert!(generation.contains("g1__embedded_schedules"));
     }
 
     #[test]

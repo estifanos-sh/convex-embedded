@@ -3,7 +3,7 @@ use serde_json::Value as JsonValue;
 use super::doc::{CrdtFieldKind, CrdtOperation, Order, RowChange};
 
 /// A read-set bound: a Convex value plus its inclusivity. Mirrors the wire `Bound`
-/// (`{ value, inclusive }`) shared by the push read-set (§2) and the pull read-range scope (§4).
+/// (`{ value, inclusive }`) shared by the push read-set and pull read-range scope.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReadBound {
     pub field: String,
@@ -59,7 +59,7 @@ pub struct CrdtReadWitness {
 
 /// One member of a mutation's read-set: the row or index range the optimistic run read, tagged
 /// with the version (pull `seq` / adoption `logicalClock`) it observed. The server re-run raises a
-/// conflict when any member advanced past `version` before it committed (e1-determinism §4/§6).
+/// conflict when any member advanced past `version` before it committed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BaseVersion {
     /// A point read; `version` is the row's `logicalClock`/seq.
@@ -98,12 +98,6 @@ pub struct InsertRef {
     pub table: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ArgRef {
-    Insert { path: String, insert: InsertRef },
-    Schedule { path: String, schedule: ScheduleRef },
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct RevisionCandidate {
     pub table: String,
@@ -122,7 +116,7 @@ pub enum RevisionContent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrdtWireOp {
     pub effect_id: String,
-    pub peer_id: String,
+    pub actor_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -139,7 +133,7 @@ pub struct CrdtEffectRecord {
     pub effect_id: String,
     /// Present only for effects originated locally. Remote applied effects are opaque causal
     /// bytes and do not disclose their author.
-    pub peer_id: Option<String>,
+    pub actor_id: Option<String>,
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -177,6 +171,106 @@ pub struct CrdtFieldManifest {
     pub checkpoint: Option<CrdtCheckpointRef>,
 }
 
+pub struct CrdtObservation {
+    pub kind: CrdtFieldKind,
+    pub epoch: i64,
+    pub version: i64,
+    pub observation: JsonValue,
+}
+
+impl std::fmt::Debug for CrdtObservation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CrdtObservation")
+            .field("kind", &self.kind)
+            .field("epoch", &self.epoch)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CrdtObservation {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.epoch == other.epoch
+            && self.version == other.version
+            && crate::crdt::json_equal_iteratively(&self.observation, &other.observation)
+    }
+}
+
+impl CrdtObservation {
+    #[must_use]
+    pub fn into_json(mut self) -> String {
+        let mut envelope = serde_json::Map::new();
+        envelope.insert(
+            "kind".to_owned(),
+            JsonValue::String(self.kind.as_wire().to_owned()),
+        );
+        envelope.insert("epoch".to_owned(), JsonValue::from(self.epoch));
+        envelope.insert("version".to_owned(), JsonValue::from(self.version));
+        envelope.insert(
+            "observation".to_owned(),
+            std::mem::take(&mut self.observation),
+        );
+        crate::crdt::encode_json_iteratively(JsonValue::Object(envelope))
+    }
+}
+
+impl Drop for CrdtObservation {
+    fn drop(&mut self) {
+        crate::crdt::drop_json_iteratively(std::mem::take(&mut self.observation));
+    }
+}
+
+pub struct CrdtProjectedValue {
+    value: JsonValue,
+}
+
+impl std::fmt::Debug for CrdtProjectedValue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_tuple("CrdtProjectedValue").finish()
+    }
+}
+
+impl CrdtProjectedValue {
+    #[must_use]
+    pub fn from_json(value: JsonValue) -> Self {
+        Self { value }
+    }
+
+    #[must_use]
+    pub fn as_json(&self) -> &JsonValue {
+        &self.value
+    }
+
+    pub(crate) fn as_json_mut(&mut self) -> &mut JsonValue {
+        &mut self.value
+    }
+
+    #[must_use]
+    pub fn into_json(mut self) -> String {
+        crate::crdt::encode_json_iteratively(std::mem::take(&mut self.value))
+    }
+}
+
+impl PartialEq for CrdtProjectedValue {
+    fn eq(&self, other: &Self) -> bool {
+        crate::crdt::json_equal_iteratively(&self.value, &other.value)
+    }
+}
+
+impl PartialEq<JsonValue> for CrdtProjectedValue {
+    fn eq(&self, other: &JsonValue) -> bool {
+        crate::crdt::json_equal_iteratively(&self.value, other)
+    }
+}
+
+impl Drop for CrdtProjectedValue {
+    fn drop(&mut self) {
+        crate::crdt::drop_json_iteratively(std::mem::take(&mut self.value));
+    }
+}
+
 /// One immutable checkpoint payload belonging to a manifest epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrdtCheckpoint {
@@ -211,7 +305,7 @@ pub struct CrdtEffectCursor {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrdtRepositoryIntent {
     pub effect_id: String,
-    pub peer_id: String,
+    pub actor_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -264,7 +358,7 @@ impl CrdtEffectStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrdtEffect {
     pub effect_id: String,
-    pub peer_id: String,
+    pub actor_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -322,7 +416,7 @@ pub struct CrdtRemoteWrite {
 }
 
 impl CrdtFieldKind {
-    /// The `crdt` `RowChange` / `crdtOps` wire spelling (§1: `"text" | "count" | "set"`).
+    /// The `crdt` `RowChange` / `crdtOps` wire spelling.
     #[must_use]
     pub fn as_wire(self) -> &'static str {
         match self {
@@ -373,7 +467,6 @@ pub struct PushEnvelope {
     pub id_allocations: Vec<String>,
     pub local_schedule_ids: Vec<String>,
     pub inserts: Vec<InsertRef>,
-    pub arg_refs: Vec<ArgRef>,
     pub read_set: Vec<BaseVersion>,
     pub schedules: Vec<ScheduleRef>,
     pub uploads: Vec<UploadRef>,
@@ -394,7 +487,7 @@ pub struct UploadRef {
     pub ordinal: usize,
 }
 
-/// The server re-run verdict for one call (§2).
+/// The server re-run verdict for one call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushOutcome {
     Applied,
@@ -793,7 +886,7 @@ pub struct CommitResult {
     pub changed_tables: Vec<String>,
     pub changes: Vec<RowChange>,
     /// CRDT-field edits this local commit produced, each carrying the Doc update delta the driver
-    /// carries verbatim on the one push (`PushCall.crdt_ops`, §1/§8-A). Empty for remote-sourced
+    /// carries verbatim on the one push (`PushCall.crdt_ops`). Empty for remote-sourced
     /// commits and for commits with no collaborative-field edits.
     pub crdt_ops: Vec<CrdtWireOp>,
 }

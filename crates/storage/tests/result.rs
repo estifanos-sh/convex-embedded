@@ -13,8 +13,8 @@ fn entry(key: &str, skeleton_hash: &str, clock: f64) -> ResultEntry {
         key: key.into(),
         function: "stats:list".into(),
         args: r#"{"owner":"a"}"#.into(),
-        schema_hash: "schema-v1".into(),
-        module_hash: "module-v1".into(),
+        schema_hash: "schema-current".into(),
+        module_hash: "module-current".into(),
         skeleton: format!("skeleton::{skeleton_hash}").into_bytes(),
         paths: br#"[{"path":"/latest"}]"#.to_vec(),
         skeleton_hash: skeleton_hash.into(),
@@ -146,7 +146,7 @@ fn result_delete_stale_deletes_orphaned_and_stale_runtime_entries() {
     keep.insert("key-stale-module".to_owned());
 
     let deleted = store
-        .result_stale_delete(&keep, "schema-v1", "module-v1")
+        .result_stale_delete(&keep, "schema-current", "module-current")
         .unwrap();
     assert_eq!(deleted, 3);
 

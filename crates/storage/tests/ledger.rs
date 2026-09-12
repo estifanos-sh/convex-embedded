@@ -458,7 +458,7 @@ fn opening_an_unchanged_store_never_aggregates_the_mutation_table() {
     };
 
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
-    store.migration_begin(&schema()).unwrap();
+    storage::testkit::prepare_migration(&store, &schema()).unwrap();
 
     assert_eq!(
         store.commit_seq_high_debug_read().unwrap(),
@@ -483,7 +483,7 @@ fn opening_an_unchanged_store_never_aggregates_the_mutation_table() {
 }
 
 #[test]
-fn clear_removes_the_rev_log_of_a_cleared_rev() {
+fn clear_removes_a_cleared_rev() {
     let store = EmbeddedStore::open(tmp_path("rs_clear_rev_log.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     let key = RevKey {
@@ -498,7 +498,6 @@ fn clear_removes_the_rev_log_of_a_cleared_rev() {
             key: key.clone(),
             frontier: vec![1],
             snapshot: vec![2],
-            log: vec![vec![3], vec![4]],
             lifecycle: RevLifecycle::Archived(ArchivedRev {
                 parent: "main".into(),
                 server_rev_id: None,
@@ -515,21 +514,11 @@ fn clear_removes_the_rev_log_of_a_cleared_rev() {
         1,
         "setup did not retain the rev record"
     );
-    assert_eq!(
-        store.rev_log_debug_read(&key).unwrap(),
-        vec![vec![3], vec![4]],
-        "setup did not write the rev's log deltas"
-    );
-
     store.clear().unwrap();
 
     assert!(
         store.rev_read(&key.row).unwrap().is_empty(),
         "clear left the rev record behind"
-    );
-    assert!(
-        store.rev_log_debug_read(&key).unwrap().is_empty(),
-        "clear stranded the rev's log under the rev record it deleted"
     );
 }
 
@@ -543,7 +532,11 @@ fn commit_candidate(store: &EmbeddedStore, schema: &StoreSchema, generation: i64
     {
         r#"{"collectComplete":true,"thresholds":[]}"#.clone_into(&mut request);
     }
-    store.migration_commit(schema, generation).unwrap();
+    storage::testkit::cutover_migration(store, schema, generation).unwrap();
+}
+
+fn delete_generation(store: &EmbeddedStore, generation: i64) {
+    while !store.migration_delete_step(generation).unwrap().done {}
 }
 
 #[test]
@@ -562,7 +555,6 @@ fn clear_leaves_no_origin_for_a_later_migration_to_rebuild() {
             key: key.clone(),
             frontier: vec![1],
             snapshot: vec![2],
-            log: vec![vec![3], vec![4]],
             lifecycle: RevLifecycle::Archived(ArchivedRev {
                 parent: "main".into(),
                 server_rev_id: None,
@@ -584,17 +576,13 @@ fn clear_leaves_no_origin_for_a_later_migration_to_rebuild() {
 
     let mut target = schema();
     target.hash = "9".repeat(64);
-    let candidate = store.migration_begin(&target).unwrap();
+    let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation);
-    store.migration_retire(candidate.active_generation).unwrap();
+    delete_generation(&store, candidate.active_generation);
 
     assert!(
         store.rev_read(&key.row).unwrap().is_empty(),
         "a migration rebuilt a revision the user cleared"
-    );
-    assert!(
-        store.rev_log_debug_read(&key).unwrap().is_empty(),
-        "a migration rebuilt the log of a revision the user cleared"
     );
     assert!(
         store
@@ -659,7 +647,6 @@ fn clear_is_refused_while_a_candidate_generation_is_bound() {
             key: key.clone(),
             frontier: vec![1],
             snapshot: vec![2],
-            log: vec![vec![3], vec![4]],
             lifecycle: RevLifecycle::Archived(ArchivedRev {
                 parent: "main".into(),
                 server_rev_id: None,
@@ -674,10 +661,8 @@ fn clear_is_refused_while_a_candidate_generation_is_bound() {
     let mut target = schema();
     target.hash = "9".repeat(64);
     target.setup_hash = "setup:bound".to_owned();
-    let candidate = store.migration_begin(&target).unwrap();
-    store
-        .migration_bind(&target, candidate.candidate_generation)
-        .unwrap();
+    let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
+    storage::testkit::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
 
     let error = store.clear().err().unwrap();
     assert!(
@@ -705,7 +690,7 @@ fn clear_is_refused_while_a_candidate_generation_is_bound() {
 }
 
 #[test]
-fn tombstoning_a_document_removes_the_log_of_the_rev_it_dropped() {
+fn tombstoning_a_document_removes_the_rev_it_dropped() {
     let store = EmbeddedStore::open(tmp_path("rs_tombstone_rev_log.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     let local_id = "issues|44444444444444444444444444444444";
@@ -748,17 +733,10 @@ fn tombstoning_a_document_removes_the_log_of_the_rev_it_dropped() {
             key: key.clone(),
             frontier: vec![1],
             snapshot: vec![2],
-            log: vec![vec![3], vec![4]],
             lifecycle: RevLifecycle::Current,
             updated_time: 10,
         })
         .unwrap();
-    assert_eq!(
-        store.rev_log_debug_read(&key).unwrap(),
-        vec![vec![3], vec![4]],
-        "setup did not write the current rev's log deltas"
-    );
-
     store
         .remote_subscription_delete("issues:tombstone", 20)
         .unwrap();
@@ -766,9 +744,5 @@ fn tombstoning_a_document_removes_the_log_of_the_rev_it_dropped() {
     assert!(
         store.rev_read(&key.row).unwrap().is_empty(),
         "the tombstone left the current rev record behind"
-    );
-    assert!(
-        store.rev_log_debug_read(&key).unwrap().is_empty(),
-        "the tombstone stranded the current rev's log under the document it deleted"
     );
 }

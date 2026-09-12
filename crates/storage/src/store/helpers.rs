@@ -184,25 +184,31 @@ pub(crate) fn is_fresh_id(fresh_ids: &[RowKey], table: &str, id: &str) -> bool {
         .any(|row| row.table == table && row.document_id == id)
 }
 
-pub(crate) fn peer_id_from_bytes(bytes: &[u8]) -> Result<u64, StorageError> {
-    Ok(u64::from_be_bytes(bytes.try_into().map_err(|_| {
-        StorageError::Decode {
-            expected: "u64 peer id",
-            index: 0,
-            got: format!("{} bytes", bytes.len()),
-        }
-    })?))
+pub(crate) fn replica_id_from_bytes(bytes: &[u8]) -> Result<[u8; 16], StorageError> {
+    let replica: [u8; 16] = bytes.try_into().map_err(|_| {
+        StorageError::IncompatibleStore(format!(
+            "durable replica identity has invalid width {}; the store was preserved",
+            bytes.len()
+        ))
+    })?;
+    if replica == [0; 16] {
+        return Err(StorageError::IncompatibleStore(
+            "durable replica identity is all zero; the store was preserved".to_owned(),
+        ));
+    }
+    Ok(replica)
 }
 
-pub(crate) fn create_peer_id() -> u64 {
-    // No reserved range to avoid: a numeric peer is hashed into its actor, and the seed actor is a
-    // fixed constant rather than a hash, so no numbering can collide with it.
-    let peer_id = uuid::Uuid::new_v4().as_u128() as u64;
-    if peer_id == 0 {
-        1
-    } else {
-        peer_id
+pub(crate) fn create_replica_id() -> Result<[u8; 16], StorageError> {
+    for _ in 0..16 {
+        let replica = *uuid::Uuid::new_v4().as_bytes();
+        if replica != [0; 16] {
+            return Ok(replica);
+        }
     }
+    Err(StorageError::Unsatisfiable(
+        "durable replica identity entropy exhausted".to_owned(),
+    ))
 }
 
 pub(crate) fn row_changes(batch: &WriteBatch) -> Result<Vec<RowChange>, StorageError> {
@@ -296,7 +302,7 @@ pub(crate) fn remote_doc_encode(
 
 pub(crate) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"embedded:projection-local-id:v1");
+    hash.update(b"embedded:projection-local-id");
     hash.update([0]);
     hash.update(table.as_bytes());
     hash.update([0]);
@@ -534,7 +540,6 @@ pub(crate) fn row_to_rev_state(row: &Row) -> Result<RevState, StorageError> {
             rev_id: text_at(row, 2)?,
         },
         snapshot: blob_at(row, 3)?,
-        log: Vec::new(),
         frontier: blob_at(row, 4)?,
         lifecycle,
         updated_time: int_at(row, 12)?,

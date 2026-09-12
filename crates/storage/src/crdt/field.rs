@@ -1,6 +1,6 @@
 //! Hydrating, authoring, and reading one CRDT field through the Convex-native engine.
 //!
-//! The durable representation is canonical `CGRP/v1` group frames. Every effect payload is one
+//! The durable representation is canonical group frames. Every effect payload is one
 //! group; a checkpoint is the groups it folds, carried verbatim. That is what lets a peer check
 //! what it received: there is one encoding of a group, and the bytes a device hashed are the bytes
 //! every other device merges.
@@ -10,13 +10,13 @@ use std::fmt::Write as _;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
-use crate::crdt::kernel::{actor_of, empty_value, scalar_bytes, CrdtField, SEED_ACTOR};
+use crate::crdt::state::{actor_id_bytes, empty_value, scalar_bytes, CrdtField, SEED_ACTOR};
 use crate::error::StorageError;
 use crate::types::{
     CrdtCheckpoint, CrdtEffectRecord, CrdtEffectStatus, CrdtFieldKind, CrdtFieldManifest,
     CrdtOperation, CrdtRepositoryIntentKind,
 };
-use convex_crdt::{protocol::CanonicalValue, AuthoredOperation};
+use merge::{protocol::CanonicalValue, AuthoredOperation};
 
 /// Rebuild a field from its checkpoint and the effects after it.
 ///
@@ -132,7 +132,7 @@ fn canonical(value: &JsonValue) -> CanonicalValue {
         JsonValue::Object(entries) => CanonicalValue::Object {
             entries: entries
                 .iter()
-                .map(|(key, value)| convex_crdt::protocol::ObjectEntry {
+                .map(|(key, value)| merge::protocol::ObjectEntry {
                     key: key.clone(),
                     value: canonical(value),
                 })
@@ -344,19 +344,38 @@ fn parse_json(text: &str) -> Result<JsonValue, StorageError> {
 /// `None` is an intent that authored nothing. An initializer whose seed is already the kind's
 /// empty value contributes no operations, and a group with no operations has no encoding — the
 /// empty field is what that seed means, so there is nothing to record.
+fn author_operations(
+    field: &mut CrdtField,
+    kind: CrdtFieldKind,
+    actor: [u8; 16],
+    counter: Option<u64>,
+    epoch: u64,
+    operations: &[AuthoredOperation],
+) -> Result<Vec<u8>, StorageError> {
+    match counter {
+        Some(counter) => field.author_reserved(kind, actor, counter, epoch, operations),
+        None => field.author(kind, actor, epoch, operations),
+    }
+}
+
 pub(crate) fn apply_repository_intent(
     field: &mut CrdtField,
     kind: CrdtFieldKind,
-    peer_id: &str,
+    actor_id: &str,
+    epoch: u64,
+    reserved_counter: Option<u64>,
     intent: &CrdtRepositoryIntentKind,
 ) -> Result<Option<Vec<u8>>, StorageError> {
-    let actor = actor_of(peer_id);
-    let epoch = 0u64;
+    let actor = actor_id_bytes(actor_id).ok_or_else(|| {
+        StorageError::Unsatisfiable(
+            "CRDT actor ID must be a nonzero lowercase 32-hex string".to_owned(),
+        )
+    })?;
     match intent {
         CrdtRepositoryIntentKind::Initializer { value } => {
             if actor != SEED_ACTOR || !field.is_empty() {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT initializer requires the empty document and reserved seed peer"
+                    "CRDT initializer requires the empty document and reserved seed actor"
                         .to_owned(),
                 ));
             }
@@ -369,28 +388,24 @@ pub(crate) fn apply_repository_intent(
         CrdtRepositoryIntentKind::Operation(operation) => {
             if actor == SEED_ACTOR {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT operation cannot use the reserved seed peer".to_owned(),
+                    "CRDT operation cannot use the reserved seed actor".to_owned(),
                 ));
             }
             // A structural update arrives already authored, by an application-owned field rather
             // than by this store. It is admitted as it stands: re-authoring it would mint a second
             // identity for operations that already have one, which is the divergence no merge heals.
-            if let CrdtOperation::DocApply { update } = operation {
-                if kind != CrdtFieldKind::Doc {
-                    return Err(StorageError::Unsatisfiable(
-                        "crdt op does not match field kind".to_owned(),
-                    ));
-                }
+            if let CrdtOperation::MergeApply { update } = operation {
+                field.validate_update(kind, update)?;
                 field.admit(update)?;
                 return Ok(Some(update.clone()));
             }
             let operations = field_operations(field, kind, operation)?;
-            field.author(kind, actor, epoch, &operations).map(Some)
+            author_operations(field, kind, actor, reserved_counter, epoch, &operations).map(Some)
         }
         CrdtRepositoryIntentKind::SeededOperation { operation, seed } => {
             if actor == SEED_ACTOR {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT operation cannot use the reserved seed peer".to_owned(),
+                    "CRDT operation cannot use the reserved seed actor".to_owned(),
                 ));
             }
             if !field.is_empty() {
@@ -407,7 +422,8 @@ pub(crate) fn apply_repository_intent(
                 Some(field.author(kind, SEED_ACTOR, epoch, &seeded)?)
             };
             let operations = field_operations(field, kind, operation)?;
-            let frame = field.author(kind, actor, epoch, &operations)?;
+            let frame =
+                author_operations(field, kind, actor, reserved_counter, epoch, &operations)?;
             // Both groups travel, seed first. The operation anchors to a scalar the seed created,
             // so a peer handed only the second frame cannot place it and reads the field as empty.
             Ok(Some(match seed_frame {
@@ -418,21 +434,123 @@ pub(crate) fn apply_repository_intent(
     }
 }
 
-/// The actor that authored one group frame.
+/// The actor that authored one structural update.
 ///
 /// A group names exactly one author, and that author is the group's own identity rather than
 /// whichever device relayed it: attributing a relayed group to the relay would let two devices mint
 /// operations under one `(actor, counter)` and diverge permanently.
+///
+/// The update is a bare frame or a container of them, the same two shapes [`CrdtField::admit`]
+/// already takes, because one authored edit is one group but a re-offer is however many groups
+/// durable state is missing — and two groups cannot be merged into one without changing their
+/// identities. Every frame in a container must name the same author, since the effect is attributed
+/// to one and a container spanning two would attribute half of itself to the wrong peer.
 pub(crate) fn update_actor(update: &[u8]) -> Result<String, StorageError> {
-    let group = convex_crdt::decode_group(update).map_err(|error| {
-        StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
-    })?;
-    if group.actor_id == crate::crdt::kernel::hex(&SEED_ACTOR) {
-        return Err(StorageError::Unsatisfiable(
-            "an authored group cannot use the reserved seed actor".to_owned(),
-        ));
+    let mut actor: Option<String> = None;
+    for frame in update_frames(update)? {
+        let group = merge::decode_group(frame).map_err(|error| {
+            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+        })?;
+        if group.actor_id == crate::crdt::state::hex(&SEED_ACTOR) {
+            return Err(StorageError::Unsatisfiable(
+                "an authored group cannot use the reserved seed actor".to_owned(),
+            ));
+        }
+        match &actor {
+            None => actor = Some(group.actor_id),
+            Some(held) if *held == group.actor_id => {}
+            Some(_) => {
+                return Err(StorageError::Unsatisfiable(
+                    "a CRDT update cannot carry groups from more than one actor".to_owned(),
+                ));
+            }
+        }
     }
-    Ok(group.actor_id)
+    actor.ok_or_else(|| {
+        StorageError::Unsatisfiable("a CRDT update must carry at least one group".to_owned())
+    })
+}
+
+pub(crate) fn update_change_origin(
+    update: &[u8],
+    source: merge::change::OriginSource,
+) -> Result<merge::change::ChangeOrigin, StorageError> {
+    let group = update_frames(update)?
+        .into_iter()
+        .next_back()
+        .ok_or_else(|| {
+            StorageError::Unsatisfiable("a CRDT update must carry at least one group".to_owned())
+        })
+        .and_then(|frame| {
+            merge::decode_group(frame).map_err(|error| {
+                StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+            })
+        })?;
+    match group.operations.as_slice() {
+        [merge::protocol::Operation::GroupVisibilityAssign {
+            group_id, visible, ..
+        }] => Ok(merge::change::ChangeOrigin::Visibility(
+            merge::change::VisibilityOrigin {
+                source,
+                group_kind: merge::change::VisibilityKindTag::Visibility,
+                group_id: group.id,
+                target_group_id: group_id.clone(),
+                visible: *visible,
+            },
+        )),
+        operations
+            if operations.iter().all(|operation| {
+                !matches!(
+                    operation,
+                    merge::protocol::Operation::GroupVisibilityAssign { .. }
+                )
+            }) =>
+        {
+            Ok(merge::change::ChangeOrigin::Ordinary(
+                merge::change::OrdinaryOrigin {
+                    source,
+                    group_kind: merge::change::OrdinaryKindTag::Ordinary,
+                    group_id: group.id,
+                },
+            ))
+        }
+        _ => Err(StorageError::Unsatisfiable(
+            "a CRDT visibility update must contain one visibility assignment".to_owned(),
+        )),
+    }
+}
+
+/// The frames one update carries: itself, or each frame a length-prefixed container holds.
+///
+/// A complete group is structurally distinct from a length-delimited container.
+pub(crate) fn update_frames(update: &[u8]) -> Result<Vec<&[u8]>, StorageError> {
+    if merge::decode_group_id(update).is_ok() {
+        return Ok(vec![update]);
+    }
+    let mut frames = Vec::new();
+    let mut at = 0usize;
+    while at < update.len() {
+        if at + 4 > update.len() {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT update is truncated".to_owned(),
+            ));
+        }
+        let length =
+            u32::from_be_bytes([update[at], update[at + 1], update[at + 2], update[at + 3]])
+                as usize;
+        at += 4;
+        let end = at.checked_add(length).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT update length overflows".to_owned())
+        })?;
+        if end > update.len() {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT update frame runs past its end".to_owned(),
+            ));
+        }
+        frames.push(&update[at..end]);
+        at = end;
+    }
+    Ok(frames)
 }
 
 pub(crate) fn crdt_doc_value(
@@ -442,7 +560,7 @@ pub(crate) fn crdt_doc_value(
     if field.is_empty() {
         return Ok(empty_value(kind));
     }
-    field.value(kind)
+    field.value_json(kind)
 }
 
 #[cfg(test)]
@@ -450,10 +568,9 @@ mod field_tests {
     use super::*;
     use crate::types::CrdtRepositoryIntentKind;
 
-    const PEER_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
-    const PEER_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
-    /// A legacy numeric peer, whose hashed actor sorts below the reserved seed actor.
-    const PEER_BELOW_SEED: &str = "7";
+    const ACTOR_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
+    const ACTOR_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2";
+    const ACTOR_BELOW_SEED: &str = "00000000000000000000000000000001";
 
     fn splice(index: i64, delete: i64, insert: &str) -> CrdtOperation {
         CrdtOperation::TextSplice {
@@ -466,13 +583,15 @@ mod field_tests {
     fn apply(
         field: &mut CrdtField,
         kind: CrdtFieldKind,
-        peer: &str,
+        actor_id: &str,
         operation: CrdtOperation,
     ) -> Result<Vec<u8>, StorageError> {
         Ok(apply_repository_intent(
             field,
             kind,
-            peer,
+            actor_id,
+            0,
+            None,
             &CrdtRepositoryIntentKind::Operation(operation),
         )?
         .expect("an authored operation writes a group"))
@@ -488,7 +607,7 @@ mod field_tests {
         apply(
             &mut field,
             CrdtFieldKind::Text,
-            PEER_A,
+            ACTOR_A,
             splice(0, 0, "hello"),
         )
         .expect("apply text splice");
@@ -501,27 +620,34 @@ mod field_tests {
         apply_repository_intent(
             &mut field,
             CrdtFieldKind::Text,
-            crate::crdt::SEED_PEER_TEXT,
+            crate::crdt::SEED_ACTOR_ID,
+            0,
+            None,
             &CrdtRepositoryIntentKind::Initializer {
                 value: JsonValue::from("history"),
             },
         )
         .expect("seed the field");
-        apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "abc"))
-            .expect("splice at the front");
+        apply(
+            &mut field,
+            CrdtFieldKind::Text,
+            ACTOR_A,
+            splice(0, 0, "abc"),
+        )
+        .expect("splice at the front");
         assert_eq!(
             value(&field, CrdtFieldKind::Text),
             JsonValue::from("abchistory"),
             "an index-addressed splice must land where the index says"
         );
-        apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "de"))
+        apply(&mut field, CrdtFieldKind::Text, ACTOR_A, splice(0, 0, "de"))
             .expect("splice at the front again");
         assert_eq!(
             value(&field, CrdtFieldKind::Text),
             JsonValue::from("deabchistory"),
             "a second front splice must land ahead of the first"
         );
-        apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "f"))
+        apply(&mut field, CrdtFieldKind::Text, ACTOR_A, splice(0, 0, "f"))
             .expect("splice at the front a third time");
         assert_eq!(
             value(&field, CrdtFieldKind::Text),
@@ -529,37 +655,33 @@ mod field_tests {
         );
     }
 
-    /// Under both peer spellings, because one of them used to pass on an actor-byte accident.
-    ///
-    /// The splices and the seed are ordered by causal height, so which actor sorts above the
-    /// reserved seed actor decides nothing. The straddle is asserted first: without it a later
-    /// change to `actor_of` could put both peers on the same side of the seed and leave this
-    /// reading as one case twice.
     #[test]
     fn sixty_four_front_splices_accumulate_at_the_front() {
         assert!(
-            actor_of(PEER_BELOW_SEED) < SEED_ACTOR && SEED_ACTOR < actor_of(PEER_A),
-            "the two peers must straddle the seed actor for this to test both tie-breaks"
+            actor_id_bytes(ACTOR_BELOW_SEED).unwrap() < SEED_ACTOR
+                && SEED_ACTOR < actor_id_bytes(ACTOR_A).unwrap()
         );
-        for peer in [PEER_BELOW_SEED, PEER_A] {
+        for actor_id in [ACTOR_BELOW_SEED, ACTOR_A] {
             let mut field = CrdtField::default();
             apply_repository_intent(
                 &mut field,
                 CrdtFieldKind::Text,
-                crate::crdt::SEED_PEER_TEXT,
+                crate::crdt::SEED_ACTOR_ID,
+                0,
+                None,
                 &CrdtRepositoryIntentKind::Initializer {
                     value: JsonValue::from("history"),
                 },
             )
             .expect("seed the field");
             for _ in 0..64 {
-                apply(&mut field, CrdtFieldKind::Text, peer, splice(0, 0, "x"))
+                apply(&mut field, CrdtFieldKind::Text, actor_id, splice(0, 0, "x"))
                     .expect("splice at the front");
             }
             assert_eq!(
                 value(&field, CrdtFieldKind::Text),
                 JsonValue::from(format!("{}history", "x".repeat(64))),
-                "peer {peer}"
+                "actor {actor_id}"
             );
         }
     }
@@ -577,7 +699,9 @@ mod field_tests {
         let returned = apply_repository_intent(
             &mut authored,
             CrdtFieldKind::Text,
-            PEER_A,
+            ACTOR_A,
+            0,
+            None,
             &CrdtRepositoryIntentKind::SeededOperation {
                 operation: splice(7, 0, "!"),
                 seed: JsonValue::from("history"),
@@ -603,7 +727,7 @@ mod field_tests {
         apply(
             &mut counter,
             CrdtFieldKind::Count,
-            PEER_A,
+            ACTOR_A,
             CrdtOperation::CountAdd { delta: 3.0 },
         )
         .expect("apply count add");
@@ -613,7 +737,7 @@ mod field_tests {
         apply(
             &mut set,
             CrdtFieldKind::Set,
-            PEER_A,
+            ACTOR_A,
             CrdtOperation::SetAdd {
                 value_json: r#""member""#.to_owned(),
             },
@@ -631,7 +755,7 @@ mod field_tests {
         let refused = apply(
             &mut field,
             CrdtFieldKind::Count,
-            PEER_A,
+            ACTOR_A,
             CrdtOperation::CountAdd {
                 delta: f64::INFINITY,
             },
@@ -645,7 +769,7 @@ mod field_tests {
         let refused = apply(
             &mut field,
             CrdtFieldKind::Count,
-            PEER_A,
+            ACTOR_A,
             CrdtOperation::CountAdd { delta: 2.5 },
         );
         // The native count is an exact integer sum, so a fractional delta has no representation.
@@ -659,7 +783,7 @@ mod field_tests {
         let refused = apply(
             &mut field,
             CrdtFieldKind::Text,
-            crate::crdt::SEED_PEER_TEXT,
+            crate::crdt::SEED_ACTOR_ID,
             splice(0, 0, "x"),
         );
         assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
@@ -668,23 +792,60 @@ mod field_tests {
     #[test]
     fn self_echo_merge_is_idempotent() {
         let mut field = CrdtField::default();
-        let frame = apply(&mut field, CrdtFieldKind::Text, PEER_A, splice(0, 0, "abc"))
-            .expect("apply text splice");
+        let frame = apply(
+            &mut field,
+            CrdtFieldKind::Text,
+            ACTOR_A,
+            splice(0, 0, "abc"),
+        )
+        .expect("apply text splice");
         let once = value(&field, CrdtFieldKind::Text);
         field.admit(&frame).expect("re-admit the field's own group");
         assert_eq!(value(&field, CrdtFieldKind::Text), once);
     }
 
     #[test]
+    fn a_field_rejects_a_group_from_a_different_wire_epoch() {
+        let mut field = CrdtField::default();
+        apply(
+            &mut field,
+            CrdtFieldKind::Text,
+            ACTOR_A,
+            splice(0, 0, "local"),
+        )
+        .expect("author local group");
+
+        let mut foreign = CrdtField::default();
+        let frame = apply_repository_intent(
+            &mut foreign,
+            CrdtFieldKind::Text,
+            ACTOR_B,
+            1,
+            None,
+            &CrdtRepositoryIntentKind::Operation(splice(0, 0, "foreign")),
+        )
+        .expect("author foreign group")
+        .expect("foreign operation writes a group");
+
+        assert!(field.admit(&frame).is_err());
+        assert_eq!(value(&field, CrdtFieldKind::Text), JsonValue::from("local"));
+    }
+
+    #[test]
     fn concurrent_text_edits_converge_by_merge() {
         let mut left = CrdtField::default();
         let mut right = CrdtField::default();
-        let from_left = apply(&mut left, CrdtFieldKind::Text, PEER_A, splice(0, 0, "left"))
-            .expect("author on the left");
+        let from_left = apply(
+            &mut left,
+            CrdtFieldKind::Text,
+            ACTOR_A,
+            splice(0, 0, "left"),
+        )
+        .expect("author on the left");
         let from_right = apply(
             &mut right,
             CrdtFieldKind::Text,
-            PEER_B,
+            ACTOR_B,
             splice(0, 0, "right"),
         )
         .expect("author on the right");
@@ -705,14 +866,14 @@ mod field_tests {
         let one = apply(
             &mut source,
             CrdtFieldKind::Text,
-            PEER_A,
+            ACTOR_A,
             splice(0, 0, "one"),
         )
         .expect("author one");
         let two = apply(
             &mut source,
             CrdtFieldKind::Text,
-            PEER_A,
+            ACTOR_A,
             splice(3, 0, "two"),
         )
         .expect("author two");
@@ -732,7 +893,9 @@ mod field_tests {
         apply_repository_intent(
             &mut field,
             CrdtFieldKind::Count,
-            PEER_A,
+            ACTOR_A,
+            0,
+            None,
             &CrdtRepositoryIntentKind::SeededOperation {
                 operation: CrdtOperation::CountAdd { delta: 2.0 },
                 seed: JsonValue::from(5.0),
@@ -748,5 +911,54 @@ mod field_tests {
         assert_eq!(value(&field, CrdtFieldKind::Text), JsonValue::from(""));
         assert_eq!(value(&field, CrdtFieldKind::Count), JsonValue::from(0));
         assert_eq!(value(&field, CrdtFieldKind::Set), serde_json::json!([]));
+    }
+
+    /// A re-offer carries however many groups durable state is missing, and they cannot be merged
+    /// into one without changing their identities, so the update it offers is a container.
+    #[test]
+    fn an_update_carrying_several_groups_is_attributed_to_their_one_author() {
+        let mut source = CrdtField::default();
+        let one = apply(
+            &mut source,
+            CrdtFieldKind::Text,
+            ACTOR_A,
+            splice(0, 0, "one"),
+        )
+        .expect("author one");
+        let two = apply(
+            &mut source,
+            CrdtFieldKind::Text,
+            ACTOR_A,
+            splice(3, 0, "two"),
+        )
+        .expect("author two");
+        let actor = update_actor(&container(&[&one, &two])).expect("attribute the container");
+        assert_eq!(actor, update_actor(&one).expect("attribute one frame"));
+    }
+
+    #[test]
+    fn an_update_spanning_two_authors_is_refused() {
+        let mut source = CrdtField::default();
+        let mine = apply(
+            &mut source,
+            CrdtFieldKind::Text,
+            ACTOR_A,
+            splice(0, 0, "mine"),
+        )
+        .expect("author mine");
+        let theirs = apply(
+            &mut source,
+            CrdtFieldKind::Text,
+            ACTOR_B,
+            splice(4, 0, "theirs"),
+        )
+        .expect("author theirs");
+        let error = update_actor(&container(&[&mine, &theirs])).expect_err("refuse two authors");
+        assert!(format!("{error:?}").contains("more than one actor"));
+    }
+
+    #[test]
+    fn an_update_carrying_no_group_is_refused() {
+        update_actor(&[]).expect_err("refuse an empty update");
     }
 }

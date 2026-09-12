@@ -12,7 +12,7 @@
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use sha2::{Digest, Sha256};
 
-use super::kernel::hex;
+use super::state::hex;
 use crate::error::StorageError;
 use crate::types::{ColValue, RevLifecycle, RevState, RowKey, TableDef};
 
@@ -51,7 +51,6 @@ pub(crate) fn projection_to_state(
             row: row.clone(),
         },
         snapshot,
-        log: Vec::new(),
         lifecycle: RevLifecycle::Current,
         updated_time: now_ms,
     })

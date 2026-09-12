@@ -202,11 +202,9 @@ fn removed_local_field_origins_remain_dormant_without_blocking_cutover() {
     let mut next = schema();
     next.hash = "1".repeat(64);
     next.tables[0].local_fields.clear();
-    let candidate = store.migration_begin(&next).unwrap();
+    let candidate = storage::testkit::prepare_migration(&store, &next).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
-    store
-        .migration_commit(&next, candidate.candidate_generation)
-        .unwrap();
+    storage::testkit::cutover_migration(&store, &next, candidate.candidate_generation).unwrap();
     assert!(store.local_fields_read("issues", "i1").unwrap().is_empty());
     store.identity_write("", Some("null")).unwrap();
     assert!(store.local_fields_read("issues", "i1").unwrap().is_empty());
@@ -351,12 +349,6 @@ fn replicated_base_rows_reject_declared_device_fields() {
         .commit(doc_writes(vec![row.clone()]), &CommitOptions::remote())
         .is_err());
     assert!(store.doc_read("issues", "i1").unwrap().is_none());
-
-    row.id = "i2".into();
-    assert!(store
-        .commit_one_doc_write(row, &CommitOptions::remote(), false, false)
-        .is_err());
-    assert!(store.doc_read("issues", "i2").unwrap().is_none());
 
     assert!(store
         .commit_one_doc_write_encoded(
@@ -544,11 +536,9 @@ fn adding_a_device_field_uses_a_new_generation() {
         store.setup(&after),
         Err(storage::StorageError::IncompatibleStore(_))
     ));
-    let candidate = store.migration_begin(&after).unwrap();
+    let candidate = storage::testkit::prepare_migration(&store, &after).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
-    store
-        .migration_commit(&after, candidate.candidate_generation)
-        .unwrap();
+    storage::testkit::cutover_migration(&store, &after, candidate.candidate_generation).unwrap();
 
     assert!(store.doc_read("issues", "i1").unwrap().is_none());
     store

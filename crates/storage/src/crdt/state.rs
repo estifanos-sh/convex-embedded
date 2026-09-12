@@ -1,0 +1,959 @@
+//! A CRDT field's local state, merged by the merge engine.
+//!
+//! A field retains canonical group frames and incrementally materializes the merge engine that
+//! reads them. The frames remain authoritative, so identical groups converge regardless of their
+//! arrival order.
+//!
+//! Effect payloads are canonical group frames. A checkpoint is those frames concatenated with
+//! their own lengths, so a checkpoint is exactly the groups it folds rather than a second encoding
+//! that could disagree with them.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use merge::{
+    decode_group, encode_group,
+    protocol::{ContainerKind, Group, Operation as ProtocolOperation},
+    AuthoredOperation, Engine, GroupHeader,
+};
+use serde_json::{json, Map as JsonMap, Value as JsonValue};
+
+use crate::crdt::project::project_container;
+use crate::error::StorageError;
+use crate::types::CrdtFieldKind;
+
+/// The reserved actor for the deterministic seed group.
+///
+/// A field can hold a plain value written before it became collaborative. The first edit seeds that
+/// value under this fixed actor so every device produces byte-identical seed bytes and the merge
+/// dedups them; a per-device actor would make one seed per device, and the field would read as the
+/// value repeated once per replica.
+pub(crate) const SEED_ACTOR: [u8; 16] =
+    [0x73, 0x65, 0x65, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+pub const SEED_ACTOR_ID: &str = "73656564000000000000000000000001";
+
+/// The reserved address of a field's one schema-typed root container.
+const ROOT: &str = "";
+
+#[derive(Clone, Default)]
+pub struct CrdtField {
+    groups: Vec<Group>,
+    delivery: Vec<String>,
+    /// The exact frames the groups were decoded from.
+    ///
+    /// Kept rather than re-encoded on demand, because a decoded group has already lost the one
+    /// thing a checkpoint must preserve: the bytes a peer signed and hashed. Re-encoding would
+    /// produce something that merges the same and hashes differently, which is the shape of a
+    /// checkpoint nobody can verify.
+    frames: Vec<Vec<u8>>,
+    /// The engine is keyed by root kind so map and text reads cannot share incompatible state.
+    engine: std::cell::RefCell<Option<(CrdtFieldKind, Engine)>>,
+}
+
+impl std::fmt::Debug for CrdtField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CrdtField")
+            .field("groups", &self.groups)
+            .field("delivery", &self.delivery)
+            .field("frames", &self.frames)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CrdtField {
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        self.clone()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+
+    /// Admit one canonical frame.
+    ///
+    /// A repeat of a group already held is dropped rather than applied twice — the same group
+    /// delivered twice is one contribution, and counting it twice is exactly the defect an
+    /// idempotent merge exists to prevent.
+    /// Admit one canonical frame, or a container of them.
+    pub fn admit(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        if decode_group(bytes).is_ok() {
+            return self.admit_frame(bytes);
+        }
+        self.admit_container(bytes)
+    }
+
+    fn established_epoch(&self) -> Option<&str> {
+        self.groups.first().map(|group| group.epoch.as_str())
+    }
+
+    fn validate_epoch(&self, group: &Group) -> Result<(), StorageError> {
+        if let Some(epoch) = self.established_epoch() {
+            if group.epoch != epoch {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT group wire epoch does not match the field wire epoch".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn held_frame_matches(&self, id: &str, frame: &[u8]) -> Result<bool, StorageError> {
+        let Some(index) = self.delivery.iter().position(|held| held == id) else {
+            return Ok(false);
+        };
+        if self.frames.get(index).is_some_and(|held| held == frame) {
+            return Ok(true);
+        }
+        Err(StorageError::Unsatisfiable(
+            "CRDT group ID was reused with different canonical bytes".to_owned(),
+        ))
+    }
+
+    pub(crate) fn authoring_epoch(&self, fallback: u64) -> Result<u64, StorageError> {
+        self.established_epoch().map_or(Ok(fallback), |epoch| {
+            epoch.parse::<u64>().map_err(|_| {
+                StorageError::Unsatisfiable("CRDT field wire epoch is invalid".to_owned())
+            })
+        })
+    }
+
+    fn admit_frame(&mut self, frame: &[u8]) -> Result<(), StorageError> {
+        let group = decode_group(frame).map_err(|error| {
+            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+        })?;
+        self.validate_epoch(&group)?;
+        if self.held_frame_matches(&group.id, frame)? {
+            return Ok(());
+        }
+        let cache = self.engine.get_mut();
+        if self.groups.is_empty() {
+            *cache = None;
+        } else if let Some((_, engine)) = cache.as_mut() {
+            // A group the engine refuses leaves it half-extended, so the cache is dropped and the
+            // next read rebuilds from the groups, which stay the record of what this field holds.
+            if engine.deliver(&group).is_err() {
+                *cache = None;
+            }
+        }
+        self.delivery.push(group.id.clone());
+        self.groups.push(group);
+        self.frames.push(frame.to_vec());
+        Ok(())
+    }
+
+    /// The next counter for one actor: one past the greatest this field has seen it use.
+    ///
+    /// Derived from the groups rather than stored, because the groups are what a peer can check. A
+    /// counter kept beside them could disagree with them after a crash, and the disagreement would
+    /// only show when two groups claimed one identity.
+    fn next_counter(&self, actor: &str) -> u64 {
+        self.groups
+            .iter()
+            .filter(|group| group.actor_id == actor)
+            .filter_map(|group| group.counter.parse::<u64>().ok())
+            .max()
+            .map_or(0, |greatest| greatest.saturating_add(1))
+    }
+
+    /// The causal context this field would author against: the clock over what it has applied.
+    ///
+    /// Read off the merge engine rather than kept beside it, because the engine is what resolves
+    /// the root again on the receiving side, and a second derivation could disagree with it —
+    /// including about which groups are applied at all, since the engine withholds a group whose
+    /// own context it cannot resolve. Any kind's engine answers the same: a group's causal
+    /// placement is derived from group identities and roots, never from what its operations touch.
+    fn context_root(&self, kind: CrdtFieldKind) -> [u8; 32] {
+        if self.groups.is_empty() {
+            return [0; 32];
+        }
+        self.materialized(kind).ok();
+        self.engine
+            .borrow()
+            .as_ref()
+            .and_then(|(_, engine)| engine.context_root())
+            .unwrap_or([0u8; 32])
+    }
+
+    pub(crate) fn author_context_root(&self, kind: CrdtFieldKind) -> [u8; 32] {
+        self.context_root(kind)
+    }
+
+    /// Author one group into this field and return its canonical bytes.
+    pub fn author(
+        &mut self,
+        kind: CrdtFieldKind,
+        actor: [u8; 16],
+        epoch: u64,
+        operations: &[AuthoredOperation],
+    ) -> Result<Vec<u8>, StorageError> {
+        self.author_reserved(
+            kind,
+            actor,
+            self.next_counter(&hex(&actor)),
+            epoch,
+            operations,
+        )
+    }
+
+    pub(crate) fn author_reserved(
+        &mut self,
+        kind: CrdtFieldKind,
+        actor: [u8; 16],
+        counter: u64,
+        epoch: u64,
+        operations: &[AuthoredOperation],
+    ) -> Result<Vec<u8>, StorageError> {
+        let epoch = self.authoring_epoch(epoch)?;
+        let header = GroupHeader {
+            actor,
+            counter,
+            epoch,
+            // Root-only production commits to one engine-derived causal-context root rather than a
+            // dependency-head list. It is what carries this
+            // author's view across the wire: delivery order is a property of one transport, and a
+            // receiver replaying the same groups in another order has to reach the same text.
+            context_root: self.context_root(kind),
+        };
+        let frame = encode_group(&header, operations).map_err(|error| {
+            StorageError::Unsatisfiable(format!("CRDT group cannot be authored: {error:?}"))
+        })?;
+        self.admit(&frame)?;
+        Ok(frame)
+    }
+
+    /// What this field has applied, as a comparable byte string.
+    ///
+    /// Per actor, the contiguous runs of counters held, so two replicas holding the same groups
+    /// produce the same frontier whatever order they arrived in. Arrival order is not a property of
+    /// the state, and a frontier that depended on it would make identical replicas look divergent.
+    ///
+    /// Runs preserve gaps that a highest-counter-per-actor vector would hide.
+    pub fn frontier(&self) -> Vec<u8> {
+        let mut runs: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+        for group in &self.groups {
+            let Ok(counter) = group.counter.parse::<u64>() else {
+                return self.frontier_by_id();
+            };
+            runs.entry(group.actor_id.as_str())
+                .or_default()
+                .push(counter);
+        }
+        let mut out = Vec::new();
+        for (actor, mut counters) in runs {
+            counters.sort_unstable();
+            counters.dedup();
+            let mut pairs: Vec<(u64, u64)> = Vec::new();
+            for counter in counters {
+                match pairs.last_mut() {
+                    Some(last) if counter == last.1 + 1 => last.1 = counter,
+                    _ => pairs.push((counter, counter)),
+                }
+            }
+            let length = u32::try_from(actor.len()).unwrap_or(0);
+            out.extend_from_slice(&length.to_be_bytes());
+            out.extend_from_slice(actor.as_bytes());
+            out.extend_from_slice(&u32::try_from(pairs.len()).unwrap_or(0).to_be_bytes());
+            for (first, last) in pairs {
+                out.extend_from_slice(&first.to_be_bytes());
+                out.extend_from_slice(&last.to_be_bytes());
+            }
+        }
+        out
+    }
+
+    /// The frontier a non-numeric counter forces: every id, sorted. Exact but not compact.
+    fn frontier_by_id(&self) -> Vec<u8> {
+        let mut ids: Vec<&str> = self.delivery.iter().map(String::as_str).collect();
+        ids.sort_unstable();
+        let mut out = Vec::new();
+        for id in ids {
+            let length = u32::try_from(id.len()).unwrap_or(0);
+            out.extend_from_slice(&length.to_be_bytes());
+            out.extend_from_slice(id.as_bytes());
+        }
+        out
+    }
+
+    /// Every group this field holds, as one self-describing byte string.
+    pub fn checkpoint_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for frame in &self.frames {
+            let length = u32::try_from(frame.len()).unwrap_or(0);
+            out.extend_from_slice(&length.to_be_bytes());
+            out.extend_from_slice(frame);
+        }
+        out
+    }
+
+    pub fn admit_checkpoint(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        self.admit_container(bytes)
+    }
+
+    fn admit_container(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        let mut at = 0usize;
+        let mut frames = Vec::new();
+        let mut by_id = BTreeMap::new();
+        let mut epoch = self.established_epoch().map(str::to_owned);
+        while at < bytes.len() {
+            if at + 4 > bytes.len() {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT checkpoint is truncated".to_owned(),
+                ));
+            }
+            let length =
+                u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+                    as usize;
+            at += 4;
+            let end = at.checked_add(length).ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT checkpoint length overflows".to_owned())
+            })?;
+            if end > bytes.len() {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT checkpoint frame runs past its end".to_owned(),
+                ));
+            }
+            let frame = &bytes[at..end];
+            let group = decode_group(frame).map_err(|error| {
+                StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+            })?;
+            match &epoch {
+                Some(held) if held != &group.epoch => {
+                    return Err(StorageError::Unsatisfiable(
+                        "CRDT group wire epoch does not match the field wire epoch".to_owned(),
+                    ));
+                }
+                Some(_) => {}
+                None => epoch = Some(group.epoch),
+            }
+            self.held_frame_matches(&group.id, frame)?;
+            if let Some(held) = by_id.insert(group.id, frame) {
+                if held != frame {
+                    return Err(StorageError::Unsatisfiable(
+                        "CRDT group ID was reused with different canonical bytes".to_owned(),
+                    ));
+                }
+            }
+            frames.push(frame);
+            at = end;
+        }
+        for frame in frames {
+            self.admit_frame(frame)?;
+        }
+        Ok(())
+    }
+
+    /// This field read as one container kind, through the engine it keeps materialized.
+    ///
+    /// Only ever called with groups held: a field holding nothing reads as its kind's empty value
+    /// without an engine at all.
+    pub(crate) fn observation(&self, kind: CrdtFieldKind) -> Result<JsonValue, StorageError> {
+        self.materialized(kind)?;
+        let slot = self.engine.borrow();
+        let (_, engine) = slot.as_ref().expect("engine installed above");
+        Ok(engine.observe())
+    }
+
+    pub(crate) fn author_observation(
+        &self,
+        kind: CrdtFieldKind,
+    ) -> Result<JsonValue, StorageError> {
+        let mut observation = self.observation(kind)?;
+        let Some(containers) = observation.as_object_mut() else {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT author observation is not an object".to_owned(),
+            ));
+        };
+        AuthorHistory::from_groups(&self.groups).write_into(containers);
+        Ok(observation)
+    }
+
+    /// Install the engine for this kind, without rendering anything through it.
+    ///
+    /// Separate from [`Self::observation`] because a caller that only needs the merge state — the
+    /// causal context an author commits to — would otherwise pay to materialize the whole value,
+    /// which for text grows with the document and turns an edit into a linear read.
+    fn materialized(&self, kind: CrdtFieldKind) -> Result<(), StorageError> {
+        let mut slot = self.engine.borrow_mut();
+        if matches!(slot.as_ref(), Some((cached, _)) if *cached == kind) {
+            return Ok(());
+        }
+        let epoch = self
+            .groups
+            .first()
+            .map_or_else(|| "0".to_owned(), |group| group.epoch.clone());
+        let mut engine =
+            Engine::new(&epoch, &[root_container(kind)]).map_err(|error| engine_error(&error))?;
+        for group in &self.groups {
+            engine
+                .deliver(group)
+                .map_err(|error| engine_error(&error))?;
+        }
+        *slot = Some((kind, engine));
+        Ok(())
+    }
+
+    pub(crate) fn with_materialized_engine<T>(
+        &self,
+        kind: CrdtFieldKind,
+        read: impl FnOnce(&Engine) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.materialized(kind)?;
+        let slot = self.engine.borrow();
+        let (_, engine) = slot.as_ref().expect("engine installed above");
+        read(engine)
+    }
+
+    pub(crate) fn validate_group(
+        &self,
+        kind: CrdtFieldKind,
+        frame: &[u8],
+    ) -> Result<(), StorageError> {
+        let group = decode_group(frame).map_err(|error| {
+            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+        })?;
+        self.validate_epoch(&group)?;
+        if self.held_frame_matches(&group.id, frame)? {
+            return Ok(());
+        }
+        if self.groups.is_empty() {
+            let mut candidate = Engine::new(&group.epoch, &[root_container(kind)])
+                .map_err(|error| engine_error(&error))?;
+            return candidate
+                .deliver(&group)
+                .map_err(|error| engine_error(&error));
+        }
+        self.with_materialized_engine(kind, |engine| {
+            let mut candidate = engine.clone();
+            candidate
+                .deliver(&group)
+                .map_err(|error| engine_error(&error))?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn validate_update(
+        &self,
+        kind: CrdtFieldKind,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        let mut candidate = self.fork();
+        candidate.admit(bytes)?;
+        let root = root_container(kind).kind;
+        for frame in crate::crdt::update_frames(bytes)? {
+            let group = decode_group(frame).map_err(|error| {
+                StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+            })?;
+            if group.operations.iter().any(|operation| {
+                operation.container_id() == Some(ROOT) && operation.target_kind() != Some(root)
+            }) {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT update root does not match the field kind".to_owned(),
+                ));
+            }
+        }
+        candidate.materialized(kind)
+    }
+
+    /// Everything this field holds, as one comparable value.
+    ///
+    /// A field's whole state rather than one container's reading, so two fields can be compared
+    /// without first agreeing on which kind to read them as. Derived from the groups like every
+    /// other observation: there is no stored snapshot that could answer differently.
+    pub fn deep_value(&self) -> crate::types::CrdtProjectedValue {
+        if self.groups.is_empty() {
+            return crate::types::CrdtProjectedValue::from_json(JsonValue::Null);
+        }
+        crate::types::CrdtProjectedValue::from_json(
+            self.observation(CrdtFieldKind::Doc)
+                .unwrap_or(JsonValue::Null),
+        )
+    }
+
+    /// The scalar identities of this field's text, in visible order.
+    ///
+    /// An index-addressed edit — "splice at 3" — has to become a causal anchor before it can be
+    /// authored, because an index means something different on every replica within one round trip.
+    /// This is where that translation gets its input.
+    pub fn text_scalars(&self) -> Vec<String> {
+        if self.groups.is_empty() {
+            return Vec::new();
+        }
+        let Ok(observed) = self.observation(CrdtFieldKind::Text) else {
+            return Vec::new();
+        };
+        observed
+            .get(ROOT)
+            .and_then(|root| root.get("scalars"))
+            .and_then(JsonValue::as_array)
+            .map(|scalars| {
+                scalars
+                    .iter()
+                    .filter_map(|scalar| scalar.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Materialize this field's one root container as the value its kind reads as.
+    ///
+    /// A field holding no causal state reads as its kind's empty value rather than as absent: the
+    /// empty value is what the field holds, not a stand-in for what it does not. A `doc` field's
+    /// nested containers sit beside the root in the observation, so the whole table is handed to
+    /// the projection rather than the root's entry alone.
+    pub fn value(
+        &self,
+        kind: CrdtFieldKind,
+    ) -> Result<crate::types::CrdtProjectedValue, StorageError> {
+        self.value_json(kind)
+            .map(crate::types::CrdtProjectedValue::from_json)
+    }
+
+    pub(crate) fn value_json(&self, kind: CrdtFieldKind) -> Result<JsonValue, StorageError> {
+        if self.groups.is_empty() {
+            return Ok(empty_value(kind));
+        }
+        let observed = self.observation(kind)?;
+        if observed.get(ROOT).is_none() {
+            return Ok(empty_value(kind));
+        }
+        let projected = project_container(&observed, ROOT);
+        super::project::drop_json_iteratively(observed);
+        projected
+    }
+}
+
+struct AuthorHistory {
+    kinds: BTreeMap<String, ContainerKind>,
+    sequences: BTreeMap<String, Vec<String>>,
+    scalars: BTreeMap<String, Vec<String>>,
+    tree_nodes: BTreeMap<String, BTreeSet<String>>,
+    tree_orders: BTreeMap<(String, Option<String>), Vec<String>>,
+}
+
+impl AuthorHistory {
+    fn from_groups(groups: &[Group]) -> Self {
+        let mut history = Self {
+            kinds: BTreeMap::new(),
+            sequences: BTreeMap::new(),
+            scalars: BTreeMap::new(),
+            tree_nodes: BTreeMap::new(),
+            tree_orders: BTreeMap::new(),
+        };
+        for group in groups {
+            for operation in &group.operations {
+                history.record(operation);
+            }
+        }
+        history
+    }
+
+    fn record(&mut self, operation: &ProtocolOperation) {
+        match operation {
+            ProtocolOperation::ContainerCreate { id, kind, .. } => {
+                self.kinds.insert(id.clone(), *kind);
+            }
+            ProtocolOperation::SequenceInsert {
+                container_id,
+                element_id,
+                after_position_id,
+                ..
+            }
+            | ProtocolOperation::SequenceMove {
+                container_id,
+                element_id,
+                after_position_id,
+                ..
+            } => historical_place(
+                self.sequences.entry(container_id.clone()).or_default(),
+                element_id,
+                after_position_id.as_deref(),
+            ),
+            ProtocolOperation::TextInsert {
+                id,
+                container_id,
+                after_scalar_id,
+                text,
+            } => {
+                let entry = self.scalars.entry(container_id.clone()).or_default();
+                let index = after_scalar_id
+                    .as_ref()
+                    .and_then(|anchor| entry.iter().position(|scalar| scalar == anchor))
+                    .map_or(0, |index| index + 1);
+                let inserted = text
+                    .chars()
+                    .enumerate()
+                    .map(|(offset, _)| format!("{id}/{offset}"));
+                entry.splice(index..index, inserted);
+            }
+            ProtocolOperation::TreeInsert {
+                container_id,
+                node_id,
+                parent_node_id,
+                after_position_id,
+                ..
+            }
+            | ProtocolOperation::TreeMove {
+                container_id,
+                node_id,
+                parent_node_id,
+                after_position_id,
+                ..
+            } => {
+                self.tree_nodes
+                    .entry(container_id.clone())
+                    .or_default()
+                    .insert(node_id.clone());
+                for ((candidate_container, _), order) in &mut self.tree_orders {
+                    if candidate_container == container_id {
+                        order.retain(|candidate| candidate != node_id);
+                    }
+                }
+                historical_place(
+                    self.tree_orders
+                        .entry((container_id.clone(), parent_node_id.clone()))
+                        .or_default(),
+                    node_id,
+                    after_position_id.as_deref(),
+                );
+                self.tree_orders
+                    .entry((container_id.clone(), Some(node_id.clone())))
+                    .or_default();
+            }
+            _ => {}
+        }
+    }
+
+    fn write_into(self, containers: &mut JsonMap<String, JsonValue>) {
+        for (container, kind) in self.kinds {
+            containers
+                .entry(container)
+                .or_insert_with(|| author_container(kind));
+        }
+        for (container, elements) in self.sequences {
+            if let Some(value) = containers.get_mut(&container) {
+                value["elements"] =
+                    JsonValue::Array(elements.into_iter().map(|id| json!({ "id": id })).collect());
+            }
+        }
+        for (container, scalars) in self.scalars {
+            if let Some(value) = containers.get_mut(&container) {
+                value["scalars"] =
+                    JsonValue::Array(scalars.into_iter().map(JsonValue::String).collect());
+            }
+        }
+        for (container, nodes) in self.tree_nodes {
+            if let Some(value) = containers.get_mut(&container) {
+                value["roots"] = JsonValue::Array(historical_tree(
+                    &container,
+                    None,
+                    &nodes,
+                    &self.tree_orders,
+                    &mut BTreeSet::new(),
+                ));
+            }
+        }
+    }
+}
+
+fn historical_place(order: &mut Vec<String>, id: &str, after: Option<&str>) {
+    order.retain(|candidate| candidate != id);
+    let index = after
+        .and_then(|anchor| order.iter().position(|candidate| candidate == anchor))
+        .map_or(0, |index| index + 1);
+    order.insert(index, id.to_owned());
+}
+
+fn historical_tree(
+    container: &str,
+    parent: Option<&str>,
+    nodes: &BTreeSet<String>,
+    orders: &BTreeMap<(String, Option<String>), Vec<String>>,
+    seen: &mut BTreeSet<String>,
+) -> Vec<JsonValue> {
+    let mut entries = orders
+        .get(&(container.to_owned(), parent.map(str::to_owned)))
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|node| nodes.contains(node))
+        .filter_map(|node| {
+            if !seen.insert(node.clone()) {
+                return None;
+            }
+            Some(json!({
+                "id": node.clone(),
+                "children": historical_tree(container, Some(&node), nodes, orders, seen),
+            }))
+        })
+        .collect::<Vec<_>>();
+    if parent.is_none() {
+        for node in nodes {
+            if seen.insert(node.clone()) {
+                entries.push(json!({
+                    "id": node.clone(),
+                    "children": historical_tree(container, Some(node), nodes, orders, seen),
+                }));
+            }
+        }
+    }
+    entries
+}
+
+fn author_container(kind: ContainerKind) -> JsonValue {
+    match kind {
+        ContainerKind::Register => json!({ "kind": "register", "value": null }),
+        ContainerKind::Count => json!({ "kind": "count", "value": "0" }),
+        ContainerKind::Set => json!({ "kind": "set", "values": [] }),
+        ContainerKind::Map => json!({ "kind": "map", "entries": [] }),
+        ContainerKind::Sequence => json!({ "kind": "sequence", "elements": [] }),
+        ContainerKind::Text => json!({ "kind": "text", "scalars": [] }),
+        ContainerKind::Tree => json!({ "kind": "tree", "roots": [] }),
+    }
+}
+
+fn root_container(kind: CrdtFieldKind) -> merge::protocol::Container {
+    use merge::protocol::{Container, ContainerKind};
+    Container {
+        id: ROOT.to_owned(),
+        kind: match kind {
+            CrdtFieldKind::Text => ContainerKind::Text,
+            CrdtFieldKind::Count => ContainerKind::Count,
+            CrdtFieldKind::Set => ContainerKind::Set,
+            CrdtFieldKind::Doc => ContainerKind::Map,
+        },
+    }
+}
+
+fn engine_error(error: &merge::EngineError) -> StorageError {
+    StorageError::Unsatisfiable(format!("CRDT field does not merge: {error:?}"))
+}
+
+/// The value a field of each kind reads as while it holds nothing.
+pub(crate) fn empty_value(kind: CrdtFieldKind) -> JsonValue {
+    match kind {
+        CrdtFieldKind::Text => JsonValue::String(String::new()),
+        CrdtFieldKind::Count => json!(0),
+        CrdtFieldKind::Set => JsonValue::Array(Vec::new()),
+        CrdtFieldKind::Doc => JsonValue::Object(JsonMap::new()),
+    }
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(out, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    out
+}
+
+pub(crate) fn actor_id_bytes(actor_id: &str) -> Option<[u8; 16]> {
+    if actor_id.len() != 32
+        || !actor_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let actor = decode_hex16(actor_id)?;
+    (actor != [0; 16]).then_some(actor)
+}
+
+/// A scalar identity's twenty-seven bytes from its `actor:counter:ordinal/offset` spelling.
+pub(crate) fn scalar_bytes(text: &str) -> Option<[u8; 27]> {
+    let (operation, offset) = text.rsplit_once('/')?;
+    let mut parts = operation.split(':');
+    let actor = decode_hex16(parts.next()?)?;
+    let counter: u64 = parts.next()?.parse().ok()?;
+    let ordinal: u8 = parts.next()?.parse().ok()?;
+    let offset: u16 = offset.parse().ok()?;
+    let mut out = [0u8; 27];
+    out[..16].copy_from_slice(&actor);
+    out[16..24].copy_from_slice(&counter.to_be_bytes());
+    out[24] = ordinal;
+    out[25..27].copy_from_slice(&offset.to_be_bytes());
+    Some(out)
+}
+
+fn decode_hex16(text: &str) -> Option<[u8; 16]> {
+    let mut out = [0u8; 16];
+    for (at, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(text.get(at * 2..at * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{actor_id_bytes, CrdtField};
+    use crate::types::CrdtFieldKind;
+    use merge::{encode_group, AuthoredOperation, GroupHeader};
+
+    fn group(header: GroupHeader, text: &str) -> Vec<u8> {
+        encode_group(
+            &header,
+            &[AuthoredOperation::TextInsert {
+                container: None,
+                after: None,
+                text: text.to_owned(),
+            }],
+        )
+        .expect("encode group")
+    }
+
+    #[test]
+    fn actor_id_requires_nonzero_lowercase_hex() {
+        assert!(actor_id_bytes("00000000000000000000000000000001").is_some());
+        for actor_id in [
+            "7",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "00000000000000000000000000000000",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0",
+        ] {
+            assert!(actor_id_bytes(actor_id).is_none(), "{actor_id}");
+        }
+    }
+
+    #[test]
+    fn mixed_epoch_checkpoint_is_rejected_without_admitting_its_prefix() {
+        let operation = AuthoredOperation::TextInsert {
+            container: None,
+            after: None,
+            text: "x".to_owned(),
+        };
+        let mut first = CrdtField::default();
+        first
+            .author(
+                CrdtFieldKind::Text,
+                [1; 16],
+                7,
+                std::slice::from_ref(&operation),
+            )
+            .expect("author first frame");
+        let mut foreign = CrdtField::default();
+        foreign
+            .author(CrdtFieldKind::Text, [2; 16], 8, &[operation])
+            .expect("author foreign frame");
+        let mut checkpoint = first.checkpoint_bytes();
+        checkpoint.extend(foreign.checkpoint_bytes());
+
+        let mut target = CrdtField::default();
+        assert!(target.admit_checkpoint(&checkpoint).is_err());
+        assert!(target.is_empty());
+    }
+
+    #[test]
+    fn first_nonzero_epoch_group_validates_after_an_empty_read() {
+        let operation = AuthoredOperation::TextInsert {
+            container: None,
+            after: None,
+            text: "x".to_owned(),
+        };
+        let mut source = CrdtField::default();
+        let frame = source
+            .author(CrdtFieldKind::Text, [1; 16], 7, &[operation])
+            .expect("author source frame");
+
+        let mut target = CrdtField::default();
+        target
+            .observation(CrdtFieldKind::Text)
+            .expect("materialize empty field");
+        target
+            .validate_group(CrdtFieldKind::Text, &frame)
+            .expect("validate first frame");
+        target.admit(&frame).expect("admit first frame");
+        assert_eq!(
+            target.value(CrdtFieldKind::Text).expect("read first frame"),
+            serde_json::json!("x")
+        );
+    }
+
+    #[test]
+    fn conflicting_group_id_after_checkpoint_is_rejected() {
+        let header = GroupHeader {
+            actor: [1; 16],
+            counter: 0,
+            epoch: 7,
+            context_root: [0; 32],
+        };
+        let first = group(header, "x");
+        let conflicting = group(header, "y");
+        let mut source = CrdtField::default();
+        source.admit(&first).expect("admit first frame");
+
+        let mut target = CrdtField::default();
+        target
+            .admit_checkpoint(&source.checkpoint_bytes())
+            .expect("hydrate checkpoint");
+        target
+            .validate_group(CrdtFieldKind::Text, &conflicting)
+            .expect_err("reject conflicting group validation");
+        target
+            .admit(&conflicting)
+            .expect_err("reject conflicting group admission");
+        assert_eq!(
+            target.value(CrdtFieldKind::Text).expect("read held group"),
+            serde_json::json!("x")
+        );
+    }
+
+    #[test]
+    fn conflicting_group_id_checkpoint_is_rejected_without_admitting_its_prefix() {
+        let header = GroupHeader {
+            actor: [1; 16],
+            counter: 0,
+            epoch: 7,
+            context_root: [0; 32],
+        };
+        let first = group(header, "x");
+        let conflicting = group(header, "y");
+        let mut checkpoint = Vec::new();
+        for frame in [&first, &conflicting] {
+            checkpoint.extend_from_slice(
+                &u32::try_from(frame.len())
+                    .expect("frame length")
+                    .to_be_bytes(),
+            );
+            checkpoint.extend_from_slice(frame);
+        }
+
+        let mut target = CrdtField::default();
+        target
+            .admit_checkpoint(&checkpoint)
+            .expect_err("reject conflicting checkpoint");
+        assert!(target.is_empty());
+    }
+
+    #[test]
+    fn root_kind_validation_rejects_a_wrong_root_replay() {
+        let frame = group(
+            GroupHeader {
+                actor: [1; 16],
+                counter: 0,
+                epoch: 7,
+                context_root: [0; 32],
+            },
+            "x",
+        );
+        let mut field = CrdtField::default();
+        field
+            .admit(&frame)
+            .expect("admit text-root frame without field validation");
+
+        field
+            .validate_update(CrdtFieldKind::Doc, &frame)
+            .expect_err("reject wrong-root replay");
+        field
+            .validate_update(CrdtFieldKind::Text, &frame)
+            .expect("keep valid exact replay idempotent");
+        assert_eq!(
+            field
+                .value(CrdtFieldKind::Text)
+                .expect("read retained frame"),
+            serde_json::json!("x")
+        );
+    }
+}

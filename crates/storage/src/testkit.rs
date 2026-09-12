@@ -1,20 +1,190 @@
-//! Internal test support shared by this crate's integration tests (`tests/*.rs`) and the model
-//! simulator. `#[doc(hidden)]` and behind the `testkit` feature, so it never enters the shipped
-//! napi/wasm/native binary: `storage` is an internal build-input crate with no external consumer.
-//! This is the white-box seam that lets out-of-crate integration tests reach the structural oracle,
-//! the fixtures, and the few `pub(crate)` internals they need — without widening the real API.
 #![allow(clippy::must_use_candidate)]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::crdt::CrdtField;
 use crate::{
-    ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, DocWrite, EmbeddedStore, IndexDef,
-    Page, ReadSpec, RevState, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, CrdtFieldKind,
+    CrdtMaterializedReadRequest, CrdtMaterializedReadResult, DocWrite, EmbeddedStore, IndexDef,
+    MigrationCandidate, Page, ReadSpec, RevState, StorageError, StoreSchema, TableDef,
+    TablePlacement, WriteBatch,
 };
 
 /// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
 pub const DOMINATING_CLOCK: f64 = 4.0e15;
+
+pub fn prepare_migration(
+    store: &EmbeddedStore,
+    schema: &StoreSchema,
+) -> Result<MigrationCandidate, StorageError> {
+    let mut candidate = store.migration_prepare(schema)?;
+    while let Some(generation) = candidate.cleanup_generation {
+        while !store.migration_delete_step(generation)?.done {}
+        candidate = store.migration_prepare(schema)?;
+    }
+    if candidate.required {
+        while !store
+            .migration_copy_step(candidate.candidate_generation)?
+            .done
+        {}
+    }
+    Ok(candidate)
+}
+
+pub fn bind_migration(
+    store: &EmbeddedStore,
+    schema: &StoreSchema,
+    generation: i64,
+) -> Result<(), StorageError> {
+    store.migration_bind_prepare(schema, generation)?;
+    while !store.migration_materialize_step(generation)?.done {}
+    Ok(())
+}
+
+pub fn cutover_migration(
+    store: &EmbeddedStore,
+    schema: &StoreSchema,
+    generation: i64,
+) -> Result<(), StorageError> {
+    store.migration_finalize_prepare(schema, generation)?;
+    bind_migration(store, schema, generation)?;
+    store.migration_unbind()?;
+    store.migration_cutover(schema, generation)
+}
+
+pub fn crdt_lineage_ensure(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    field: &str,
+) -> Result<merge::checkpoint::CausalScope, StorageError> {
+    store.crdt_lineage_ensure(table, row_id, field)
+}
+
+pub fn crdt_lineage_read(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    field: &str,
+) -> Result<Option<merge::checkpoint::CausalScope>, StorageError> {
+    store.crdt_lineage_read(table, row_id, field)
+}
+
+pub fn crdt_lineage_rekey(
+    store: &EmbeddedStore,
+    table: &str,
+    from: &str,
+    to: &str,
+) -> Result<(), StorageError> {
+    store.crdt_lineage_rekey_for_testkit(table, from, to)
+}
+
+pub fn crdt_hydrated_cache_clear(store: &EmbeddedStore) {
+    store.crdt_hydrated_cache_clear_for_testkit();
+}
+
+pub fn crdt_hydrated_cache_len(store: &EmbeddedStore) -> usize {
+    store.crdt_hydrated_cache_len_for_testkit()
+}
+
+pub fn replica_id_read(store: &EmbeddedStore) -> Result<[u8; 16], StorageError> {
+    store.replica_id()
+}
+
+pub fn replica_raw_read(store: &EmbeddedStore) -> Result<Option<Vec<u8>>, StorageError> {
+    store.replica_raw_read_for_testkit()
+}
+
+pub fn replica_raw_write(store: &EmbeddedStore, bytes: &[u8]) -> Result<(), StorageError> {
+    store.replica_raw_write_for_testkit(bytes)
+}
+
+pub fn replica_raw_delete(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.replica_raw_delete_for_testkit()
+}
+
+pub fn crdt_read_transaction(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.crdt_read_transaction_for_testkit()
+}
+
+pub fn crdt_read_metadata(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.crdt_read_metadata_for_testkit()
+}
+
+pub fn crdt_forked_field(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    field: &str,
+) -> Result<Option<CrdtField>, StorageError> {
+    store.crdt_forked_field_for_testkit(table, row_id, field)
+}
+
+pub struct CrdtMaterializedReaderFixture {
+    field: CrdtField,
+    kind: CrdtFieldKind,
+    scope: merge::checkpoint::CausalScope,
+    version: i64,
+}
+
+impl CrdtMaterializedReaderFixture {
+    pub fn execute(
+        &self,
+        request: CrdtMaterializedReadRequest,
+    ) -> Result<CrdtMaterializedReadResult, StorageError> {
+        crate::crdt::CrdtMaterializedReader::new(
+            &self.field,
+            self.kind,
+            self.scope,
+            self.version,
+            [0x71; 32],
+        )
+        .execute(request)
+    }
+}
+
+pub fn crdt_materialized_reader_fixture(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    field: &str,
+) -> Result<Option<CrdtMaterializedReaderFixture>, StorageError> {
+    let Some(manifest) = store.crdt_manifest_read(table, row_id, field)? else {
+        return Ok(None);
+    };
+    let Some(scope) = crdt_lineage_read(store, table, row_id, field)? else {
+        return Ok(None);
+    };
+    let Some(field) = store.crdt_field_hydrate(table, row_id, field, 128, 1024 * 1024)? else {
+        return Ok(None);
+    };
+    Ok(Some(CrdtMaterializedReaderFixture {
+        field,
+        kind: manifest.kind,
+        scope,
+        version: manifest.version,
+    }))
+}
+
+pub fn install_crdt_insert_provenance(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    identity_key: &[u8; 32],
+    mutation_id: &str,
+    insert_ordinal: u32,
+) -> Result<(), StorageError> {
+    store.install_crdt_insert_provenance_for_testkit(
+        table,
+        row_id,
+        field,
+        identity_key,
+        mutation_id,
+        insert_ordinal,
+    )
+}
 
 pub fn dominating_clock() -> Option<f64> {
     Some(DOMINATING_CLOCK)
@@ -299,6 +469,171 @@ pub fn paged_ids(store: &EmbeddedStore, spec: &ReadSpec, page_size: usize) -> Ve
 /// Arm the driver to fail the next commit — fault injection for rollback tests.
 pub fn fail_next_commit() {
     crate::driver::fail_next_commit();
+}
+
+pub fn fail_next_crdt_publish() {
+    crate::store::fail_next_crdt_publish();
+}
+
+pub struct CrdtGroupRequest {
+    pub effect_id: String,
+    pub actor_id: String,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: CrdtFieldKind,
+    pub created_time: i64,
+}
+
+pub struct CrdtGroupDraft(crate::store::CrdtGroupDraft);
+
+pub struct CrdtPublishedGroup {
+    pub group_id: merge::GroupId,
+    pub operation_ids: Vec<merge::OperationId>,
+}
+
+impl CrdtGroupDraft {
+    pub const fn group_id(&self) -> &merge::GroupId {
+        self.0.group_id()
+    }
+
+    pub fn container_create(
+        &mut self,
+        kind: merge::protocol::ContainerKind,
+    ) -> Result<merge::ContainerId, StorageError> {
+        self.0.container_create(kind)
+    }
+
+    pub fn container_value(
+        &self,
+        container: &merge::ContainerId,
+    ) -> Result<merge::protocol::CanonicalValue, StorageError> {
+        self.0.container_value(container)
+    }
+
+    pub fn map_assign(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        key: impl Into<String>,
+        value: merge::protocol::CanonicalValue,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.0.map_assign(container, key, value)
+    }
+
+    pub fn tree_insert(
+        &mut self,
+        container: &merge::ContainerId,
+        parent: Option<&merge::NodeId>,
+        after: Option<&merge::NodeId>,
+        value: merge::protocol::CanonicalValue,
+    ) -> Result<merge::NodeId, StorageError> {
+        self.0.tree_insert(container, parent, after, value)
+    }
+
+    pub fn text_insert(
+        &mut self,
+        container: &merge::ContainerId,
+        after: Option<&merge::ScalarId>,
+        text: impl Into<String>,
+    ) -> Result<merge::TextInsertion, StorageError> {
+        self.0.text_insert(container, after, text)
+    }
+
+    pub fn text_mark_assign(
+        &mut self,
+        container: &merge::ContainerId,
+        scalars: &[merge::ScalarId],
+        key: impl Into<String>,
+        value: merge::protocol::CanonicalValue,
+        affinity: merge::protocol::TextMarkAffinity,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.0
+            .text_mark_assign(Some(container), scalars, key, value, affinity)
+    }
+}
+
+pub fn crdt_group_begin(
+    store: &EmbeddedStore,
+    request: CrdtGroupRequest,
+) -> Result<CrdtGroupDraft, StorageError> {
+    store
+        .crdt_group_begin(crate::store::CrdtGroupRequest {
+            effect_id: request.effect_id,
+            actor_id: request.actor_id,
+            table: request.table,
+            row_id: request.row_id,
+            field: request.field,
+            kind: request.kind,
+            created_time: request.created_time,
+        })
+        .map(CrdtGroupDraft)
+}
+
+pub fn crdt_group_publish(
+    store: &EmbeddedStore,
+    draft: CrdtGroupDraft,
+) -> Result<CrdtPublishedGroup, StorageError> {
+    store
+        .crdt_group_publish(draft.0)
+        .map(|published| CrdtPublishedGroup {
+            group_id: published.group_id,
+            operation_ids: published.operation_ids,
+        })
+}
+
+pub fn crdt_encoded_group(group_id: crate::CrdtToken, update: Vec<u8>) -> crate::CrdtEncodedGroup {
+    crate::CrdtEncodedGroup::new(group_id, update)
+}
+
+pub fn set_crdt_actor_draws(draws: Vec<[u8; 16]>) {
+    crate::store::set_crdt_actor_draws(draws);
+}
+
+pub fn crdt_writer_record_encode(actor: [u8; 16], next_counter: Option<u64>) -> (Vec<u8>, String) {
+    crate::store::crdt_writer_record_encode(actor, next_counter)
+}
+
+pub fn crdt_writer_record_read(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    epoch: i64,
+) -> Result<Option<(Vec<u8>, String)>, StorageError> {
+    store.crdt_writer_record_read_for_testkit(table, row_id, field, epoch)
+}
+
+pub fn crdt_writer_record_write(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    epoch: i64,
+    actor: [u8; 16],
+    next_counter: Option<u64>,
+) -> Result<(), StorageError> {
+    store.crdt_writer_record_write_for_testkit(table, row_id, field, epoch, actor, next_counter)
+}
+
+pub fn crdt_writer_record_raw_read(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    epoch: i64,
+) -> Result<Option<Vec<u8>>, StorageError> {
+    store.crdt_writer_record_raw_read_for_testkit(table, row_id, field, epoch)
+}
+
+pub fn crdt_writer_record_raw_write(
+    store: &EmbeddedStore,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    epoch: i64,
+    encoded: &[u8],
+) -> Result<(), StorageError> {
+    store.crdt_writer_record_raw_write_for_testkit(table, row_id, field, epoch, encoded)
 }
 
 /// Materialize the document a rev projects to, or `None` for a tombstone (crdt internals).

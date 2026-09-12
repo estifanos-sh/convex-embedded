@@ -1,0 +1,2620 @@
+use super::{CrdtField, CrdtScalarSelector, CrdtToken, ScopedCursor};
+use crate::{CrdtFieldKind, StorageError};
+use merge::{
+    checkpoint::CausalScope,
+    engine::{ContainerActivity, Engine},
+    protocol::{CanonicalValue, ContainerKind},
+    token::{
+        decode_identity_token, decode_position_token, encode_container_id_token,
+        encode_element_id_token, encode_node_id_token, encode_operation_id_token,
+        encode_position_id_token, encode_position_token, identity_token_key, position_token_key,
+        scalar_identity_bytes, scalar_identity_key, validate_position_token_scope, IdentityKind,
+        PositionAffinity, PositionAnchor, PositionContainer, PositionKind, PositionTokenValue,
+    },
+    ContainerId, ElementId, NodeId, OperationId, PositionId, ScalarId,
+};
+use serde::{Deserialize, Serialize};
+
+const MAX_PAGE_ITEMS: usize = 64;
+const MAX_PAGE_BYTES: usize = 262_144;
+const MAX_VALUE_BYTES: usize = 196_608;
+const MAX_CURSOR_BYTES: usize = 256;
+const CURSOR_DOMAIN: &[u8] = b"convex-embedded/merge/materialized-read-cursor\0";
+
+#[derive(Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum CrdtReadContainer {
+    Root { kind: ContainerKind },
+    Dynamic { id: CrdtToken, kind: ContainerKind },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CrdtReadValue {
+    Null,
+    Boolean { value: bool },
+    String { value: String },
+    Integer { value: String },
+    Float { bits: String },
+    Bytes { base64: String },
+    Container { id: CrdtToken, kind: ContainerKind },
+    Array { items: Vec<Self> },
+    Object { entries: Vec<CrdtReadObjectEntry> },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CrdtReadObjectEntry {
+    pub key: String,
+    pub value: CrdtReadValue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CrdtReadMapEntry {
+    key: String,
+    operation_id: CrdtToken,
+    value: CrdtReadValue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CrdtReadSequenceEntry {
+    id: CrdtToken,
+    position_id: CrdtToken,
+    value: CrdtReadValue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CrdtReadTreeEntry {
+    id: CrdtToken,
+    parent_node_id: Option<CrdtToken>,
+    position_id: CrdtToken,
+    value: CrdtReadValue,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CrdtReadScalarId {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) key: String,
+    pub(crate) operation_id: CrdtToken,
+    pub(crate) scalar_offset: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct CrdtReadTextScalar {
+    id: CrdtReadScalarId,
+    value: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CrdtReadTextRun {
+    text: String,
+    scalar_ids: Vec<CrdtReadScalarId>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CrdtReadTextMark {
+    key: String,
+    operation_id: CrdtToken,
+    value: CrdtReadValue,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CrdtReadPagination {
+    pub num_items: usize,
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CrdtReadPage<T> {
+    pub page: Vec<T>,
+    pub is_done: bool,
+    pub continue_cursor: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CrdtMaterializedReadRequest {
+    address: CrdtReadAddress,
+    method: String,
+    args: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CrdtReadAddress {
+    kind: ContainerKind,
+    #[serde(rename = "ref")]
+    reference: Option<CrdtReadReference>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrdtReadReference {
+    id: CrdtToken,
+    kind: ContainerKind,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyArgs {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyArgs {
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ValueArgs {
+    value: CrdtReadValue,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListArgs {
+    pagination_opts: CrdtReadPagination,
+    #[serde(default)]
+    position: Option<CrdtToken>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdentityArgs {
+    id: CrdtToken,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PositionArgs {
+    position: CrdtToken,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PositionCaptureArgs {
+    index: String,
+    affinity: String,
+    #[serde(default)]
+    parent_node_id: Option<CrdtToken>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextIdentityArgs {
+    id: CrdtReadScalarId,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TreeListArgs {
+    parent_node_id: Option<CrdtToken>,
+    pagination_opts: CrdtReadPagination,
+    #[serde(default)]
+    position: Option<CrdtToken>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TextMarkArgs {
+    scalar_id: CrdtScalarSelector,
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TextMarkListArgs {
+    scalar_id: CrdtScalarSelector,
+    pagination_opts: CrdtReadPagination,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VisibilityArgs {
+    id: CrdtToken,
+}
+
+enum CrdtMaterializedReadOutput {
+    Activity(Option<String>),
+    Register(Option<(CrdtToken, CrdtReadValue)>),
+    Count(String),
+    Present(bool),
+    SetPage(CrdtReadPage<CrdtReadValue>),
+    Map(Option<CrdtReadMapEntry>),
+    MapPage(CrdtReadPage<CrdtReadMapEntry>),
+    Sequence(Option<CrdtReadSequenceEntry>),
+    SequencePage(CrdtReadPage<CrdtReadSequenceEntry>),
+    Tree(Option<CrdtReadTreeEntry>),
+    TreePage(CrdtReadPage<CrdtReadTreeEntry>),
+    Text(Option<CrdtReadTextScalar>),
+    TextPage(CrdtReadPage<CrdtReadTextRun>),
+    TextMark(Option<CrdtReadTextMark>),
+    TextMarkPage(CrdtReadPage<CrdtReadTextMark>),
+    Visibility(Option<CrdtReadVisibility>),
+    PositionCapture(CrdtToken),
+    PositionIndex(String),
+    TreePosition(CrdtReadTreePosition),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CrdtReadTreePosition {
+    parent_node_id: Option<CrdtToken>,
+    index: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CrdtReadVisibility {
+    id: CrdtToken,
+    visible: bool,
+}
+
+pub struct CrdtMaterializedReadResult(String);
+
+impl CrdtMaterializedReadRequest {
+    pub fn from_json(value: &str) -> Result<Self, StorageError> {
+        serde_json::from_str(value)
+            .map_err(|error| read_error(format!("invalid read request: {error}")))
+    }
+
+    fn into_parts(
+        self,
+    ) -> Result<(ContainerKind, CrdtReadContainer, String, serde_json::Value), StorageError> {
+        let kind = self.address.kind;
+        let address = match self.address.reference {
+            None => CrdtReadContainer::Root { kind },
+            Some(reference) if reference.kind == kind => CrdtReadContainer::Dynamic {
+                id: reference.id,
+                kind,
+            },
+            Some(_) => return Err(read_error("container reference kind mismatch")),
+        };
+        Ok((kind, address, self.method, self.args))
+    }
+}
+
+impl CrdtMaterializedReadResult {
+    #[must_use]
+    pub fn into_json(self) -> String {
+        self.0
+    }
+}
+
+impl CrdtMaterializedReadOutput {
+    fn encode(self) -> Result<CrdtMaterializedReadResult, StorageError> {
+        let json = match self {
+            Self::Activity(value) => serde_json::to_string(&value),
+            Self::Count(value) | Self::PositionIndex(value) => serde_json::to_string(&value),
+            Self::Register(value) => match value {
+                None => serde_json::to_string(&Option::<()>::None),
+                Some((operation_id, value)) => serde_json::to_string(&serde_json::json!({
+                    "operationId": operation_id,
+                    "value": value,
+                })),
+            },
+            Self::Present(value) => serde_json::to_string(&value),
+            Self::SetPage(value) => serde_json::to_string(&value),
+            Self::Map(value) => serde_json::to_string(&value),
+            Self::MapPage(value) => serde_json::to_string(&value),
+            Self::Sequence(value) => serde_json::to_string(&value),
+            Self::SequencePage(value) => serde_json::to_string(&value),
+            Self::Tree(value) => serde_json::to_string(&value),
+            Self::TreePage(value) => serde_json::to_string(&value),
+            Self::Text(value) => serde_json::to_string(&value),
+            Self::TextPage(value) => serde_json::to_string(&value),
+            Self::TextMark(value) => serde_json::to_string(&value),
+            Self::TextMarkPage(value) => serde_json::to_string(&value),
+            Self::Visibility(value) => serde_json::to_string(&value),
+            Self::PositionCapture(value) => serde_json::to_string(&value),
+            Self::TreePosition(value) => serde_json::to_string(&value),
+        }
+        .map_err(read_error)?;
+        Ok(CrdtMaterializedReadResult(json))
+    }
+}
+
+pub(crate) struct CrdtMaterializedReader<'a> {
+    field: &'a CrdtField,
+    root_kind: CrdtFieldKind,
+    scope: CausalScope,
+    version: i64,
+    cursor_key: [u8; 32],
+}
+
+impl<'a> CrdtMaterializedReader<'a> {
+    pub(crate) fn new(
+        field: &'a CrdtField,
+        root_kind: CrdtFieldKind,
+        scope: CausalScope,
+        version: i64,
+        cursor_key: [u8; 32],
+    ) -> Self {
+        Self {
+            field,
+            root_kind,
+            scope,
+            version,
+            cursor_key,
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn execute(
+        &self,
+        request: CrdtMaterializedReadRequest,
+    ) -> Result<CrdtMaterializedReadResult, StorageError> {
+        let (kind, address, method, args) = request.into_parts()?;
+        let output = match (kind, method.as_str()) {
+            (_, "activity") => {
+                decode_args::<EmptyArgs>(args)?;
+                let activity = self.activity(&address)?.map(|activity| match activity {
+                    ContainerActivity::Active => "active".to_owned(),
+                    ContainerActivity::Dormant => "dormant".to_owned(),
+                });
+                CrdtMaterializedReadOutput::Activity(activity)
+            }
+            (ContainerKind::Register, "get") => {
+                decode_args::<EmptyArgs>(args)?;
+                CrdtMaterializedReadOutput::Register(self.register_get(&address)?)
+            }
+            (ContainerKind::Count, "get") => {
+                decode_args::<EmptyArgs>(args)?;
+                CrdtMaterializedReadOutput::Count(self.count_get(&address)?)
+            }
+            (ContainerKind::Set, "has") => {
+                let args = decode_args::<ValueArgs>(args)?;
+                let value = self.with_engine(|engine| self.input_value(engine, args.value, 0))?;
+                CrdtMaterializedReadOutput::Present(self.set_has(&address, &value)?)
+            }
+            (ContainerKind::Set, "list") => {
+                let args = decode_list_args(args)?;
+                CrdtMaterializedReadOutput::SetPage(self.set_list(&address, args.pagination_opts)?)
+            }
+            (ContainerKind::Map, "get") => {
+                let args = decode_args::<KeyArgs>(args)?;
+                CrdtMaterializedReadOutput::Map(self.map_get(&address, &args.key)?)
+            }
+            (ContainerKind::Map, "list") => {
+                let args = decode_list_args(args)?;
+                CrdtMaterializedReadOutput::MapPage(self.map_list(&address, args.pagination_opts)?)
+            }
+            (ContainerKind::Sequence, "get") => {
+                let args = decode_args::<IdentityArgs>(args)?;
+                CrdtMaterializedReadOutput::Sequence(self.sequence_get(&address, &args.id)?)
+            }
+            (ContainerKind::Sequence, "list") => {
+                let args = decode_list_args(args)?;
+                CrdtMaterializedReadOutput::SequencePage(self.sequence_list(
+                    &address,
+                    args.position.as_ref(),
+                    args.pagination_opts,
+                )?)
+            }
+            (ContainerKind::Tree, "get") => {
+                let args = decode_args::<IdentityArgs>(args)?;
+                CrdtMaterializedReadOutput::Tree(self.tree_get(&address, &args.id)?)
+            }
+            (ContainerKind::Tree, "list") => {
+                let args = decode_args::<TreeListArgs>(args)?;
+                CrdtMaterializedReadOutput::TreePage(self.tree_list(
+                    &address,
+                    args.parent_node_id.as_ref(),
+                    args.position.as_ref(),
+                    args.pagination_opts,
+                )?)
+            }
+            (ContainerKind::Text, "get") => {
+                let args = decode_args::<TextIdentityArgs>(args)?;
+                CrdtMaterializedReadOutput::Text(self.text_get(&address, &args.id)?)
+            }
+            (ContainerKind::Text, "list") => {
+                let args = decode_list_args(args)?;
+                CrdtMaterializedReadOutput::TextPage(self.text_list(
+                    &address,
+                    args.position.as_ref(),
+                    args.pagination_opts,
+                )?)
+            }
+            (ContainerKind::Text, "mark.get") => {
+                let args = decode_args::<TextMarkArgs>(args)?;
+                CrdtMaterializedReadOutput::TextMark(self.text_mark_get(
+                    &address,
+                    &args.scalar_id,
+                    &args.key,
+                )?)
+            }
+            (ContainerKind::Text, "mark.list") => {
+                let args = decode_args::<TextMarkListArgs>(args)?;
+                CrdtMaterializedReadOutput::TextMarkPage(self.text_mark_list(
+                    &address,
+                    &args.scalar_id,
+                    args.pagination_opts,
+                )?)
+            }
+            (_, "visibility.get") => {
+                let args = decode_args::<VisibilityArgs>(args)?;
+                CrdtMaterializedReadOutput::Visibility(self.group_visibility(&args.id)?)
+            }
+            (
+                kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
+                "position.capture",
+            ) => CrdtMaterializedReadOutput::PositionCapture(
+                self.position_capture(&address, args, kind)?,
+            ),
+            (
+                kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
+                "position.locate",
+            ) => self.position_output(&address, args, kind)?,
+            _ => return Err(read_error(format!("unsupported read {kind:?}.{method}"))),
+        };
+        output.encode()
+    }
+
+    fn position_output(
+        &self,
+        address: &CrdtReadContainer,
+        args: serde_json::Value,
+        kind: ContainerKind,
+    ) -> Result<CrdtMaterializedReadOutput, StorageError> {
+        let args = decode_args::<PositionArgs>(args)?;
+        let kind = match kind {
+            ContainerKind::Sequence => PositionKind::Sequence,
+            ContainerKind::Text => PositionKind::Text,
+            ContainerKind::Tree => PositionKind::Tree,
+            _ => unreachable!(),
+        };
+        let (parent_node_id, index) = self.position_locate(address, &args.position, kind)?;
+        Ok(if kind == PositionKind::Tree {
+            CrdtMaterializedReadOutput::TreePosition(CrdtReadTreePosition {
+                parent_node_id,
+                index: index.to_string(),
+            })
+        } else {
+            CrdtMaterializedReadOutput::PositionIndex(index.to_string())
+        })
+    }
+
+    pub(crate) fn activity(
+        &self,
+        address: &CrdtReadContainer,
+    ) -> Result<Option<ContainerActivity>, StorageError> {
+        self.with_engine(|engine| match address {
+            CrdtReadContainer::Root { kind } => {
+                if engine.container_kind("") != Some(*kind) {
+                    return Err(read_error("container kind mismatch"));
+                }
+                Ok(engine.container_activity(""))
+            }
+            CrdtReadContainer::Dynamic { id, kind } => {
+                let identity = self.checked_identity(id, IdentityKind::Container)?;
+                let container = identity.container_id().map_err(read_error)?;
+                let Some(name) = engine.production_container_name(&container) else {
+                    return Ok(None);
+                };
+                if engine.container_kind(name) != Some(*kind) {
+                    return Err(read_error("container kind mismatch"));
+                }
+                Ok(engine.container_activity(name))
+            }
+        })
+    }
+
+    pub(crate) fn register_get(
+        &self,
+        address: &CrdtReadContainer,
+    ) -> Result<Option<(CrdtToken, CrdtReadValue)>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Register)?;
+            engine
+                .materialized_register(container)
+                .ok_or_else(|| read_error("register is not active"))?
+                .map(|entry| {
+                    let value = self.value(engine, entry.value)?;
+                    if 25 + value.binding_bytes()?.len() > MAX_PAGE_BYTES {
+                        return Err(read_error("materialized result exceeds its byte bound"));
+                    }
+                    Ok((
+                        self.operation_token(&required(
+                            entry.production_operation_id,
+                            &entry.operation_id,
+                        )?)?,
+                        value,
+                    ))
+                })
+                .transpose()
+        })
+    }
+
+    pub(crate) fn count_get(&self, address: &CrdtReadContainer) -> Result<String, StorageError> {
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Count)?;
+            let value = engine
+                .materialized_count(container)
+                .ok_or_else(|| read_error("count is not active"))?;
+            checked_count(value)
+        })
+    }
+
+    pub(crate) fn set_has(
+        &self,
+        address: &CrdtReadContainer,
+        value: &CanonicalValue,
+    ) -> Result<bool, StorageError> {
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Set)?;
+            Ok(engine
+                .materialized_set(container)
+                .ok_or_else(|| read_error("set is not active"))?
+                .contains(value))
+        })
+    }
+
+    pub(crate) fn set_list(
+        &self,
+        address: &CrdtReadContainer,
+        pagination: CrdtReadPagination,
+    ) -> Result<CrdtReadPage<CrdtReadValue>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Set)?;
+            let values = engine
+                .materialized_set(container)
+                .ok_or_else(|| read_error("set is not active"))?
+                .into_iter()
+                .map(|value| self.value(engine, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.page(&format!("{selector}:set.list"), values, pagination)
+        })
+    }
+
+    pub(crate) fn map_get(
+        &self,
+        address: &CrdtReadContainer,
+        key: &str,
+    ) -> Result<Option<CrdtReadMapEntry>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Map)?;
+            engine
+                .materialized_map(container)
+                .ok_or_else(|| read_error("map is not active"))?
+                .into_iter()
+                .find(|entry| entry.key == key)
+                .map(|entry| self.map_entry(engine, entry).and_then(checked_result))
+                .transpose()
+        })
+    }
+
+    pub(crate) fn map_list(
+        &self,
+        address: &CrdtReadContainer,
+        pagination: CrdtReadPagination,
+    ) -> Result<CrdtReadPage<CrdtReadMapEntry>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Map)?;
+            let entries = engine
+                .materialized_map(container)
+                .ok_or_else(|| read_error("map is not active"))?
+                .into_iter()
+                .map(|entry| self.map_entry(engine, entry))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.page(&format!("{selector}:map.list"), entries, pagination)
+        })
+    }
+
+    pub(crate) fn sequence_get(
+        &self,
+        address: &CrdtReadContainer,
+        id: &CrdtToken,
+    ) -> Result<Option<CrdtReadSequenceEntry>, StorageError> {
+        let wanted = self
+            .checked_identity(id, IdentityKind::Element)?
+            .element_id();
+        let wanted = wanted.map_err(read_error)?;
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Sequence)?;
+            engine
+                .materialized_sequence(container)
+                .ok_or_else(|| read_error("sequence is not active"))?
+                .into_iter()
+                .find(|entry| entry.production_element_id.as_ref() == Some(&wanted))
+                .map(|entry| self.sequence_entry(engine, entry).and_then(checked_result))
+                .transpose()
+        })
+    }
+
+    pub(crate) fn sequence_list(
+        &self,
+        address: &CrdtReadContainer,
+        position: Option<&CrdtToken>,
+        pagination: CrdtReadPagination,
+    ) -> Result<CrdtReadPage<CrdtReadSequenceEntry>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, selector) =
+                self.resolve_kind(engine, address, ContainerKind::Sequence)?;
+            let position_selector = position.map_or("start", |value| value.key.as_str());
+            let start = self.position_start(
+                engine,
+                address,
+                container,
+                (None, None),
+                PositionKind::Sequence,
+                position,
+            )?;
+            let entries = engine
+                .materialized_sequence(container)
+                .ok_or_else(|| read_error("sequence is not active"))?
+                .into_iter()
+                .skip(start)
+                .map(|entry| self.sequence_entry(engine, entry))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.page(
+                &format!("{selector}:sequence.list:{position_selector}"),
+                entries,
+                pagination,
+            )
+        })
+    }
+
+    pub(crate) fn tree_get(
+        &self,
+        address: &CrdtReadContainer,
+        id: &CrdtToken,
+    ) -> Result<Option<CrdtReadTreeEntry>, StorageError> {
+        let wanted = self.checked_identity(id, IdentityKind::Node)?.node_id();
+        let wanted = wanted.map_err(read_error)?;
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Tree)?;
+            engine
+                .materialized_tree(container)
+                .map_err(engine_error)?
+                .ok_or_else(|| read_error("tree is not active"))?
+                .into_iter()
+                .find(|entry| entry.production_node_id.as_ref() == Some(&wanted))
+                .map(|entry| self.tree_entry(engine, entry).and_then(checked_result))
+                .transpose()
+        })
+    }
+
+    pub(crate) fn tree_list(
+        &self,
+        address: &CrdtReadContainer,
+        parent: Option<&CrdtToken>,
+        position: Option<&CrdtToken>,
+        pagination: CrdtReadPagination,
+    ) -> Result<CrdtReadPage<CrdtReadTreeEntry>, StorageError> {
+        let parent_selector = parent.map_or_else(|| "root".to_owned(), |value| value.key.clone());
+        let (parent, parent_raw) = parent
+            .map(|value| {
+                let identity = self.checked_identity(value, IdentityKind::Node)?;
+                Ok::<_, StorageError>((
+                    identity.node_id().map_err(read_error)?,
+                    identity.raw_identity,
+                ))
+            })
+            .transpose()?
+            .map_or((None, None), |(id, raw)| (Some(id), Some(raw)));
+        self.with_engine(|engine| {
+            let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Tree)?;
+            let parent_name = parent
+                .as_ref()
+                .map(|parent| {
+                    engine
+                        .production_node_name(parent)
+                        .map(str::to_owned)
+                        .ok_or_else(|| read_error("unknown tree parent"))
+                })
+                .transpose()?;
+            let position_selector = position.map_or("start", |value| value.key.as_str());
+            let start = self.position_start(
+                engine,
+                address,
+                container,
+                (parent_name.as_deref(), parent_raw),
+                PositionKind::Tree,
+                position,
+            )?;
+            let entries = engine
+                .materialized_tree(container)
+                .map_err(engine_error)?
+                .ok_or_else(|| read_error("tree is not active"))?
+                .into_iter()
+                .filter(|entry| entry.production_parent_node_id.as_ref() == parent.as_ref())
+                .skip(start)
+                .map(|entry| self.tree_entry(engine, entry))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.page(
+                &format!("{selector}:tree.list:{parent_selector}:{position_selector}"),
+                entries,
+                pagination,
+            )
+        })
+    }
+
+    pub(crate) fn text_get(
+        &self,
+        address: &CrdtReadContainer,
+        id: &CrdtReadScalarId,
+    ) -> Result<Option<CrdtReadTextScalar>, StorageError> {
+        let id = self.checked_scalar_id(id)?;
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
+            engine
+                .materialized_plain_text(container)
+                .ok_or_else(|| read_error("text is not active"))?
+                .into_iter()
+                .find(|scalar| scalar.production_scalar_id.as_ref() == Some(&id))
+                .map(|scalar| self.text_scalar(scalar).and_then(checked_result))
+                .transpose()
+        })
+    }
+
+    pub(crate) fn text_list(
+        &self,
+        address: &CrdtReadContainer,
+        position: Option<&CrdtToken>,
+        pagination: CrdtReadPagination,
+    ) -> Result<CrdtReadPage<CrdtReadTextRun>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
+            let position_selector = position.map_or("start", |value| value.key.as_str());
+            let start = self.position_start(
+                engine,
+                address,
+                container,
+                (None, None),
+                PositionKind::Text,
+                position,
+            )?;
+            let scalars = engine
+                .materialized_plain_text(container)
+                .ok_or_else(|| read_error("text is not active"))?
+                .into_iter()
+                .skip(start)
+                .collect::<Vec<_>>();
+            if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
+                return Err(read_error("page item bound is invalid"));
+            }
+            let selector = format!("{selector}:text.list:{position_selector}");
+            let length = scalars.len();
+            let offset = self.page_offset(&selector, pagination.cursor, length)?;
+            let mut run = CrdtReadTextRun {
+                text: String::new(),
+                scalar_ids: Vec::new(),
+            };
+            let mut next = offset;
+            for scalar in scalars.into_iter().skip(offset).take(pagination.num_items) {
+                let scalar = self.text_scalar(scalar)?;
+                run.text.push_str(&scalar.value);
+                run.scalar_ids.push(scalar.id);
+                if run.binding_bytes()?.len() > MAX_PAGE_BYTES {
+                    run.text.pop();
+                    run.scalar_ids.pop();
+                    break;
+                }
+                next += 1;
+            }
+            let is_done = next == length;
+            if !is_done && run.scalar_ids.is_empty() {
+                return Err(read_error("one text scalar exceeds the page byte bound"));
+            }
+            Ok(CrdtReadPage {
+                page: (!run.scalar_ids.is_empty())
+                    .then_some(run)
+                    .into_iter()
+                    .collect(),
+                is_done,
+                continue_cursor: if is_done {
+                    String::new()
+                } else {
+                    self.encode_cursor(&selector, next)?
+                },
+            })
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn position_capture(
+        &self,
+        address: &CrdtReadContainer,
+        args: serde_json::Value,
+        container_kind: ContainerKind,
+    ) -> Result<CrdtToken, StorageError> {
+        let parent_supplied = args
+            .as_object()
+            .is_some_and(|object| object.contains_key("parentNodeId"));
+        let args = decode_args::<PositionCaptureArgs>(args)?;
+        let index = capture_index(&args.index)?;
+        let affinity = capture_affinity(&args.affinity)?;
+        let position_kind = match container_kind {
+            ContainerKind::Sequence => PositionKind::Sequence,
+            ContainerKind::Text => PositionKind::Text,
+            ContainerKind::Tree => PositionKind::Tree,
+            _ => unreachable!(),
+        };
+        if position_kind != PositionKind::Tree && parent_supplied {
+            return Err(read_error("non-tree position capture carries a parent"));
+        }
+        if position_kind == PositionKind::Tree && !parent_supplied {
+            return Err(read_error("tree position capture requires parentNodeId"));
+        }
+        let (parent, parent_id) = args
+            .parent_node_id
+            .as_ref()
+            .map(|token| {
+                let identity = self.checked_identity(token, IdentityKind::Node)?;
+                Ok::<_, StorageError>((
+                    Some(identity.raw_identity),
+                    Some(identity.node_id().map_err(read_error)?),
+                ))
+            })
+            .transpose()?
+            .unwrap_or((None, None));
+        let anchor = self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, container_kind)?;
+            match position_kind {
+                PositionKind::Sequence => {
+                    let entries = engine
+                        .materialized_sequence(container)
+                        .ok_or_else(|| read_error("sequence is not active"))?;
+                    capture_anchor(&entries, index, affinity, |entry| {
+                        let id =
+                            required(entry.production_position_id.clone(), &entry.position_id)?;
+                        self.position_capture_anchor(&id)
+                    })
+                }
+                PositionKind::Text => {
+                    let entries = engine
+                        .materialized_plain_text(container)
+                        .ok_or_else(|| read_error("text is not active"))?;
+                    capture_anchor(&entries, index, affinity, |entry| {
+                        let id = required(entry.production_scalar_id.clone(), &entry.scalar_id)?;
+                        self.scalar_capture_anchor(&id)
+                    })
+                }
+                PositionKind::Tree => {
+                    let _parent_name = parent_id
+                        .as_ref()
+                        .map(|parent| {
+                            engine
+                                .production_node_name(parent)
+                                .ok_or_else(|| read_error("unknown tree parent"))
+                        })
+                        .transpose()?;
+                    let entries = engine
+                        .materialized_tree(container)
+                        .map_err(engine_error)?
+                        .ok_or_else(|| read_error("tree is not active"))?
+                        .into_iter()
+                        .filter(|entry| {
+                            entry.production_parent_node_id.as_ref() == parent_id.as_ref()
+                        })
+                        .collect::<Vec<_>>();
+                    capture_anchor(&entries, index, affinity, |entry| {
+                        let id =
+                            required(entry.production_position_id.clone(), &entry.position_id)?;
+                        self.position_capture_anchor(&id)
+                    })
+                }
+            }
+        })?;
+        let container = match address {
+            CrdtReadContainer::Root { .. } => PositionContainer::Root,
+            CrdtReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
+                self.checked_identity(id, IdentityKind::Container)?
+                    .raw_identity,
+            ),
+        };
+        let bytes = encode_position_token(&PositionTokenValue {
+            field_lineage_key: self.scope.lineage_key,
+            epoch: self.scope.epoch,
+            container,
+            kind: position_kind,
+            parent,
+            affinity,
+            anchor,
+        })
+        .map_err(read_error)?;
+        Ok(CrdtToken {
+            key: position_token_key(&bytes),
+            bytes,
+        })
+    }
+
+    fn position_capture_anchor(&self, id: &PositionId) -> Result<PositionAnchor, StorageError> {
+        let token = self.position_token(id)?;
+        Ok(PositionAnchor::Position(
+            self.checked_identity(&token, IdentityKind::Position)?
+                .raw_identity,
+        ))
+    }
+
+    fn scalar_capture_anchor(&self, id: &ScalarId) -> Result<PositionAnchor, StorageError> {
+        let operation = self.operation_token(&id.operation_id)?;
+        let identity = self.checked_identity(&operation, IdentityKind::Operation)?;
+        let mut bytes = [0; 27];
+        bytes[..25].copy_from_slice(&identity.raw_identity);
+        bytes[25..].copy_from_slice(&id.scalar_offset.to_be_bytes());
+        Ok(PositionAnchor::Scalar(bytes))
+    }
+
+    fn position_start(
+        &self,
+        engine: &Engine,
+        address: &CrdtReadContainer,
+        container: &str,
+        parent: (Option<&str>, Option<[u8; 25]>),
+        kind: PositionKind,
+        token: Option<&CrdtToken>,
+    ) -> Result<usize, StorageError> {
+        let Some(token) = token else {
+            return Ok(0);
+        };
+        if position_token_key(&token.bytes) != token.key {
+            return Err(read_error("forged position token"));
+        }
+        let value = decode_position_token(&token.bytes).map_err(read_error)?;
+        let expected_container = match address {
+            CrdtReadContainer::Root { .. } => PositionContainer::Root,
+            CrdtReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
+                self.checked_identity(id, IdentityKind::Container)?
+                    .raw_identity,
+            ),
+        };
+        validate_position_token_scope(
+            &value,
+            &self.scope.lineage_key,
+            self.scope.epoch,
+            &expected_container,
+            kind,
+            parent.1,
+        )
+        .map_err(read_error)?;
+        engine
+            .materialized_position_token_index(container, parent.0, &value)
+            .map_err(engine_error)?
+            .ok_or_else(|| read_error("ordered container is not active"))
+    }
+
+    fn position_locate(
+        &self,
+        address: &CrdtReadContainer,
+        token: &CrdtToken,
+        kind: PositionKind,
+    ) -> Result<(Option<CrdtToken>, u64), StorageError> {
+        if position_token_key(&token.bytes) != token.key {
+            return Err(read_error("forged position token"));
+        }
+        let value = decode_position_token(&token.bytes).map_err(read_error)?;
+        let expected_container = match address {
+            CrdtReadContainer::Root { .. } => PositionContainer::Root,
+            CrdtReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
+                self.checked_identity(id, IdentityKind::Container)?
+                    .raw_identity,
+            ),
+        };
+        validate_position_token_scope(
+            &value,
+            &self.scope.lineage_key,
+            self.scope.epoch,
+            &expected_container,
+            kind,
+            value.parent,
+        )
+        .map_err(read_error)?;
+        let parent = value.parent_node_id().map_err(read_error)?;
+        self.with_engine(|engine| {
+            let expected_kind = match kind {
+                PositionKind::Sequence => ContainerKind::Sequence,
+                PositionKind::Text => ContainerKind::Text,
+                PositionKind::Tree => ContainerKind::Tree,
+            };
+            let (container, _) = self.resolve_kind(engine, address, expected_kind)?;
+            let parent_name = parent
+                .as_ref()
+                .map(|parent| {
+                    engine
+                        .production_node_name(parent)
+                        .ok_or_else(|| read_error("unknown tree parent"))
+                })
+                .transpose()?;
+            let index = engine
+                .materialized_position_token_index(container, parent_name, &value)
+                .map_err(engine_error)?
+                .ok_or_else(|| read_error("ordered container is not active"))?;
+            Ok((
+                parent
+                    .as_ref()
+                    .map(|parent| self.node_token(parent))
+                    .transpose()?,
+                u64::try_from(index).map_err(read_error)?,
+            ))
+        })
+    }
+
+    pub(crate) fn text_mark_list(
+        &self,
+        address: &CrdtReadContainer,
+        scalar: &CrdtScalarSelector,
+        pagination: CrdtReadPagination,
+    ) -> Result<CrdtReadPage<CrdtReadTextMark>, StorageError> {
+        let scalar = self.checked_scalar_selector(scalar)?;
+        self.with_engine(|engine| {
+            let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
+            let marks = engine
+                .materialized_text(container)
+                .ok_or_else(|| read_error("text is not active"))?
+                .into_iter()
+                .find(|entry| entry.production_scalar_id.as_ref() == Some(&scalar))
+                .map_or_else(Vec::new, |entry| entry.marks)
+                .into_iter()
+                .map(|mark| {
+                    Ok(CrdtReadTextMark {
+                        key: mark.key,
+                        operation_id: self.operation_token(&required(
+                            mark.production_operation_id,
+                            &mark.operation_id,
+                        )?)?,
+                        value: self.value(engine, mark.value)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, StorageError>>()?;
+            self.page(&format!("{selector}:text.mark.list"), marks, pagination)
+        })
+    }
+
+    pub(crate) fn text_mark_get(
+        &self,
+        address: &CrdtReadContainer,
+        scalar: &CrdtScalarSelector,
+        key: &str,
+    ) -> Result<Option<CrdtReadTextMark>, StorageError> {
+        let scalar = self.checked_scalar_selector(scalar)?;
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
+            engine
+                .materialized_text(container)
+                .ok_or_else(|| read_error("text is not active"))?
+                .into_iter()
+                .find(|entry| entry.production_scalar_id.as_ref() == Some(&scalar))
+                .and_then(|entry| entry.marks.into_iter().find(|mark| mark.key == key))
+                .map(|mark| {
+                    checked_result(CrdtReadTextMark {
+                        key: mark.key,
+                        operation_id: self.operation_token(&required(
+                            mark.production_operation_id,
+                            &mark.operation_id,
+                        )?)?,
+                        value: self.value(engine, mark.value)?,
+                    })
+                })
+                .transpose()
+        })
+    }
+
+    fn with_engine<T>(
+        &self,
+        read: impl FnOnce(&Engine) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.field.with_materialized_engine(self.root_kind, read)
+    }
+
+    fn group_visibility(
+        &self,
+        token: &CrdtToken,
+    ) -> Result<Option<CrdtReadVisibility>, StorageError> {
+        let group = super::decode_group_token(self.scope, token)?;
+        self.with_engine(|engine| {
+            engine
+                .ordinary_group_visibility(&group)
+                .map(|visible| {
+                    Ok(CrdtReadVisibility {
+                        id: super::group_token(self.scope, &group)?,
+                        visible,
+                    })
+                })
+                .transpose()
+        })
+    }
+
+    fn resolve<'engine>(
+        &self,
+        engine: &'engine Engine,
+        address: &CrdtReadContainer,
+    ) -> Result<(&'engine str, String), StorageError> {
+        match address {
+            CrdtReadContainer::Root { kind } => {
+                if engine.container_kind("") != Some(*kind) {
+                    return Err(read_error("container kind mismatch"));
+                }
+                Ok(("", "root".to_owned()))
+            }
+            CrdtReadContainer::Dynamic { id, kind } => {
+                let identity = self.checked_identity(id, IdentityKind::Container)?;
+                let container = identity.container_id().map_err(read_error)?;
+                let name = engine
+                    .production_container_name(&container)
+                    .ok_or_else(|| read_error("unknown container"))?;
+                if engine.container_kind(name) != Some(*kind) {
+                    return Err(read_error("container kind mismatch"));
+                }
+                Ok((name, id.key.clone()))
+            }
+        }
+    }
+
+    fn resolve_kind<'engine>(
+        &self,
+        engine: &'engine Engine,
+        address: &CrdtReadContainer,
+        expected: ContainerKind,
+    ) -> Result<(&'engine str, String), StorageError> {
+        let (container, selector) = self.resolve(engine, address)?;
+        if engine.container_kind(container) != Some(expected) {
+            return Err(read_error("container kind mismatch"));
+        }
+        Ok((container, selector))
+    }
+
+    fn checked_identity(
+        &self,
+        token: &CrdtToken,
+        kind: IdentityKind,
+    ) -> Result<merge::token::IdentityTokenValue, StorageError> {
+        if identity_token_key(&token.bytes) != token.key {
+            return Err(read_error("forged identity token"));
+        }
+        let value = decode_identity_token(&token.bytes).map_err(read_error)?;
+        if value.field_lineage_key != self.scope.lineage_key {
+            return Err(read_error("scopeMismatch"));
+        }
+        if value.epoch != self.scope.epoch {
+            return Err(read_error("staleEpoch"));
+        }
+        if value.kind != kind {
+            return Err(read_error("wrongIdentityKind"));
+        }
+        Ok(value)
+    }
+
+    fn checked_scalar_id(&self, scalar: &CrdtReadScalarId) -> Result<ScalarId, StorageError> {
+        let result = self.checked_scalar_selector(&CrdtScalarSelector {
+            operation_id: scalar.operation_id.clone(),
+            scalar_offset: scalar.scalar_offset,
+        })?;
+        let expected_bytes =
+            scalar_identity_bytes(&scalar.operation_id.bytes, scalar.scalar_offset)
+                .map_err(read_error)?;
+        let expected_key = scalar_identity_key(&scalar.operation_id.bytes, scalar.scalar_offset)
+            .map_err(read_error)?;
+        if scalar.bytes != expected_bytes || scalar.key != expected_key {
+            return Err(read_error("forged scalar identity"));
+        }
+        Ok(result)
+    }
+
+    fn checked_scalar_selector(
+        &self,
+        scalar: &CrdtScalarSelector,
+    ) -> Result<ScalarId, StorageError> {
+        let operation = self.checked_identity(&scalar.operation_id, IdentityKind::Operation)?;
+        Ok(ScalarId {
+            operation_id: operation.operation_id().map_err(read_error)?,
+            scalar_offset: scalar.scalar_offset,
+        })
+    }
+
+    fn value(&self, engine: &Engine, value: CanonicalValue) -> Result<CrdtReadValue, StorageError> {
+        let value = match value {
+            CanonicalValue::Null => CrdtReadValue::Null,
+            CanonicalValue::Boolean { value } => CrdtReadValue::Boolean { value },
+            CanonicalValue::String { value } => CrdtReadValue::String { value },
+            CanonicalValue::Integer { value } => CrdtReadValue::Integer { value },
+            CanonicalValue::Float { bits } => CrdtReadValue::Float { bits },
+            CanonicalValue::Bytes { base64 } => CrdtReadValue::Bytes { base64 },
+            CanonicalValue::Container { container_id, kind } => {
+                let id = engine
+                    .production_container_id(&container_id)
+                    .map_err(engine_error)?;
+                CrdtReadValue::Container {
+                    id: self.container_token(&id)?,
+                    kind,
+                }
+            }
+            CanonicalValue::Array { items } => CrdtReadValue::Array {
+                items: items
+                    .into_iter()
+                    .map(|item| self.value(engine, item))
+                    .collect::<Result<_, _>>()?,
+            },
+            CanonicalValue::Object { entries } => CrdtReadValue::Object {
+                entries: entries
+                    .into_iter()
+                    .map(|entry| {
+                        Ok(CrdtReadObjectEntry {
+                            key: entry.key,
+                            value: self.value(engine, entry.value)?,
+                        })
+                    })
+                    .collect::<Result<_, StorageError>>()?,
+            },
+        };
+        if value.binding_bytes()?.len() > MAX_VALUE_BYTES {
+            return Err(read_error("one materialized value exceeds its byte bound"));
+        }
+        Ok(value)
+    }
+
+    fn input_value(
+        &self,
+        engine: &Engine,
+        value: CrdtReadValue,
+        depth: usize,
+    ) -> Result<CanonicalValue, StorageError> {
+        if depth > 16 {
+            return Err(read_error("value nesting exceeds limit"));
+        }
+        Ok(match value {
+            CrdtReadValue::Null => CanonicalValue::Null,
+            CrdtReadValue::Boolean { value } => CanonicalValue::Boolean { value },
+            CrdtReadValue::String { value } => CanonicalValue::String { value },
+            CrdtReadValue::Integer { value } if canonical_integer(&value) => {
+                CanonicalValue::Integer { value }
+            }
+            CrdtReadValue::Integer { .. } => return Err(read_error("integer is not canonical")),
+            CrdtReadValue::Float { bits } => {
+                let raw = canonical_float(&bits)?;
+                let nan = raw & 0x7ff0_0000_0000_0000 == 0x7ff0_0000_0000_0000
+                    && raw & 0x000f_ffff_ffff_ffff != 0;
+                if nan && raw != 0x7ff8_0000_0000_0000 {
+                    return Err(read_error("float does not use canonical NaN"));
+                }
+                CanonicalValue::Float { bits }
+            }
+            CrdtReadValue::Bytes { base64 } => {
+                let decoded = base64::decode(&base64).map_err(read_error)?;
+                if base64::encode(decoded) != base64 {
+                    return Err(read_error("bytes are not canonical base64"));
+                }
+                CanonicalValue::Bytes { base64 }
+            }
+            CrdtReadValue::Container { id, kind } => {
+                let identity = self.checked_identity(&id, IdentityKind::Container)?;
+                let container = identity.container_id().map_err(read_error)?;
+                let container_id = engine
+                    .production_container_name(&container)
+                    .ok_or_else(|| read_error("unknown container"))?;
+                if engine.container_kind(container_id) != Some(kind) {
+                    return Err(read_error("container kind mismatch"));
+                }
+                CanonicalValue::Container {
+                    container_id: container_id.to_owned(),
+                    kind,
+                }
+            }
+            CrdtReadValue::Array { items } => CanonicalValue::Array {
+                items: items
+                    .into_iter()
+                    .map(|item| self.input_value(engine, item, depth + 1))
+                    .collect::<Result<_, _>>()?,
+            },
+            CrdtReadValue::Object { entries } => {
+                for pair in entries.windows(2) {
+                    if pair[0].key.as_bytes() >= pair[1].key.as_bytes() {
+                        return Err(read_error("object keys are not in canonical order"));
+                    }
+                }
+                CanonicalValue::Object {
+                    entries: entries
+                        .into_iter()
+                        .map(|entry| {
+                            Ok(merge::protocol::ObjectEntry {
+                                key: entry.key,
+                                value: self.input_value(engine, entry.value, depth + 1)?,
+                            })
+                        })
+                        .collect::<Result<_, StorageError>>()?,
+                }
+            }
+        })
+    }
+
+    fn map_entry(
+        &self,
+        engine: &Engine,
+        entry: merge::engine::MaterializedMapEntry,
+    ) -> Result<CrdtReadMapEntry, StorageError> {
+        Ok(CrdtReadMapEntry {
+            key: entry.key,
+            operation_id: self.operation_token(&required(
+                entry.production_operation_id,
+                &entry.operation_id,
+            )?)?,
+            value: self.value(engine, entry.value)?,
+        })
+    }
+
+    fn sequence_entry(
+        &self,
+        engine: &Engine,
+        entry: merge::engine::MaterializedSequenceEntry,
+    ) -> Result<CrdtReadSequenceEntry, StorageError> {
+        Ok(CrdtReadSequenceEntry {
+            id: self.element_token(&required(entry.production_element_id, &entry.element_id)?)?,
+            position_id: self
+                .position_token(&required(entry.production_position_id, &entry.position_id)?)?,
+            value: self.value(engine, entry.value)?,
+        })
+    }
+
+    fn tree_entry(
+        &self,
+        engine: &Engine,
+        entry: merge::engine::MaterializedTreeEntry,
+    ) -> Result<CrdtReadTreeEntry, StorageError> {
+        let parent_node_id = match (entry.parent_node_id, entry.production_parent_node_id) {
+            (None, None) => None,
+            (Some(_), Some(parent)) => Some(self.node_token(&parent)?),
+            (raw, _) => return Err(read_error(format!("missing production identity {raw:?}"))),
+        };
+        Ok(CrdtReadTreeEntry {
+            id: self.node_token(&required(entry.production_node_id, &entry.node_id)?)?,
+            parent_node_id,
+            position_id: self
+                .position_token(&required(entry.production_position_id, &entry.position_id)?)?,
+            value: self.value(engine, entry.value)?,
+        })
+    }
+
+    fn text_scalar(
+        &self,
+        scalar: merge::engine::MaterializedTextScalar,
+    ) -> Result<CrdtReadTextScalar, StorageError> {
+        Ok(CrdtReadTextScalar {
+            id: self.scalar_id(required(scalar.production_scalar_id, &scalar.scalar_id)?)?,
+            value: scalar.value.to_string(),
+        })
+    }
+
+    fn page<T: BindingResult>(
+        &self,
+        selector: &str,
+        values: Vec<T>,
+        pagination: CrdtReadPagination,
+    ) -> Result<CrdtReadPage<T>, StorageError> {
+        if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
+            return Err(read_error("page item bound is invalid"));
+        }
+        let length = values.len();
+        let offset = self.page_offset(selector, pagination.cursor, length)?;
+        let mut page = Vec::new();
+        let mut encoded_bytes = 0_usize;
+        let mut next = offset;
+        for value in values.into_iter().skip(offset).take(pagination.num_items) {
+            let item_bytes = value.binding_bytes()?.len();
+            if encoded_bytes.saturating_add(item_bytes) > MAX_PAGE_BYTES {
+                break;
+            }
+            encoded_bytes += item_bytes;
+            page.push(value);
+            next += 1;
+        }
+        let is_done = next == length;
+        if !is_done && page.is_empty() {
+            return Err(read_error(
+                "one materialized item exceeds the page byte bound",
+            ));
+        }
+        Ok(CrdtReadPage {
+            page,
+            is_done,
+            continue_cursor: if is_done {
+                String::new()
+            } else {
+                self.encode_cursor(selector, next)?
+            },
+        })
+    }
+
+    fn page_offset(
+        &self,
+        selector: &str,
+        cursor: Option<String>,
+        length: usize,
+    ) -> Result<usize, StorageError> {
+        let offset = match cursor {
+            None => 0,
+            Some(cursor) => self.decode_cursor(selector, &cursor)?,
+        };
+        if offset > length {
+            return Err(read_error("cursor offset is invalid"));
+        }
+        Ok(offset)
+    }
+
+    fn encode_cursor(&self, selector: &str, offset: usize) -> Result<String, StorageError> {
+        self.cursor_codec()
+            .encode(
+                selector.as_bytes(),
+                u64::try_from(offset).map_err(read_error)?,
+            )
+            .map_err(read_error)
+    }
+
+    fn decode_cursor(&self, selector: &str, encoded: &str) -> Result<usize, StorageError> {
+        usize::try_from(
+            self.cursor_codec()
+                .decode(selector.as_bytes(), encoded)
+                .map_err(read_error)?,
+        )
+        .map_err(read_error)
+    }
+
+    fn cursor_codec(&self) -> ScopedCursor<'_> {
+        ScopedCursor {
+            domain: CURSOR_DOMAIN,
+            key: self.cursor_key,
+            scope: &self.scope,
+            version: self.version,
+            max_encoded_bytes: MAX_CURSOR_BYTES,
+        }
+    }
+
+    fn operation_token(&self, id: &OperationId) -> Result<CrdtToken, StorageError> {
+        Self::token(encode_operation_id_token(
+            self.scope.lineage_key,
+            self.scope.epoch,
+            IdentityKind::Operation,
+            id,
+        ))
+    }
+
+    fn container_token(&self, id: &ContainerId) -> Result<CrdtToken, StorageError> {
+        Self::token(encode_container_id_token(
+            self.scope.lineage_key,
+            self.scope.epoch,
+            id,
+        ))
+    }
+
+    fn element_token(&self, id: &ElementId) -> Result<CrdtToken, StorageError> {
+        Self::token(encode_element_id_token(
+            self.scope.lineage_key,
+            self.scope.epoch,
+            id,
+        ))
+    }
+
+    fn node_token(&self, id: &NodeId) -> Result<CrdtToken, StorageError> {
+        Self::token(encode_node_id_token(
+            self.scope.lineage_key,
+            self.scope.epoch,
+            id,
+        ))
+    }
+
+    fn position_token(&self, id: &PositionId) -> Result<CrdtToken, StorageError> {
+        Self::token(encode_position_id_token(
+            self.scope.lineage_key,
+            self.scope.epoch,
+            id,
+        ))
+    }
+
+    fn scalar_id(&self, id: ScalarId) -> Result<CrdtReadScalarId, StorageError> {
+        let ScalarId {
+            operation_id,
+            scalar_offset,
+        } = id;
+        let operation_id = self.operation_token(&operation_id)?;
+        Ok(CrdtReadScalarId {
+            bytes: scalar_identity_bytes(&operation_id.bytes, scalar_offset).map_err(read_error)?,
+            key: scalar_identity_key(&operation_id.bytes, scalar_offset).map_err(read_error)?,
+            operation_id,
+            scalar_offset,
+        })
+    }
+
+    fn token(bytes: Result<[u8; 66], String>) -> Result<CrdtToken, StorageError> {
+        let bytes = bytes.map_err(read_error)?.to_vec();
+        Ok(CrdtToken {
+            key: identity_token_key(&bytes),
+            bytes,
+        })
+    }
+}
+
+trait BindingResult {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError>;
+
+    fn binding_bytes(&self) -> Result<Vec<u8>, StorageError> {
+        let mut output = Vec::new();
+        self.encode_binding(&mut output)?;
+        Ok(output)
+    }
+}
+
+impl BindingResult for CrdtReadValue {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
+        match self {
+            Self::Null => output.push(0),
+            Self::Boolean { value } => output.push(if *value { 2 } else { 1 }),
+            Self::String { value } => {
+                output.push(3);
+                push_string(output, value)?;
+            }
+            Self::Integer { value } => {
+                output.push(4);
+                push_integer(output, value)?;
+            }
+            Self::Float { bits } => {
+                output.push(5);
+                let value = u64::from_str_radix(bits, 16).map_err(read_error)?;
+                output.extend_from_slice(&value.to_be_bytes());
+            }
+            Self::Bytes { base64 } => {
+                output.push(6);
+                let bytes = base64::decode(base64).map_err(read_error)?;
+                push_framed(output, &bytes)?;
+            }
+            Self::Container { id, .. } => {
+                output.push(7);
+                push_identity(output, id, 25)?;
+            }
+            Self::Array { items } => {
+                output.push(8);
+                push_vu32(output, items.len())?;
+                for item in items {
+                    item.encode_binding(output)?;
+                }
+            }
+            Self::Object { entries } => {
+                output.push(9);
+                push_vu32(output, entries.len())?;
+                for entry in entries {
+                    push_string(output, &entry.key)?;
+                    entry.value.encode_binding(output)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl BindingResult for CrdtReadMapEntry {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
+        push_string(output, &self.key)?;
+        push_identity(output, &self.operation_id, 25)?;
+        self.value.encode_binding(output)
+    }
+}
+
+impl BindingResult for CrdtReadSequenceEntry {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
+        push_identity(output, &self.id, 25)?;
+        push_identity(output, &self.position_id, 25)?;
+        self.value.encode_binding(output)
+    }
+}
+
+impl BindingResult for CrdtReadTreeEntry {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
+        push_identity(output, &self.id, 25)?;
+        match &self.parent_node_id {
+            None => output.push(0),
+            Some(parent) => {
+                output.push(1);
+                push_identity(output, parent, 25)?;
+            }
+        }
+        push_identity(output, &self.position_id, 25)?;
+        self.value.encode_binding(output)
+    }
+}
+
+impl BindingResult for CrdtReadTextScalar {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
+        push_scalar_identity(output, &self.id)?;
+        push_string(output, &self.value)
+    }
+}
+
+impl BindingResult for CrdtReadTextRun {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
+        push_string(output, &self.text)?;
+        push_vu32(output, self.scalar_ids.len())?;
+        for scalar in &self.scalar_ids {
+            push_scalar_identity(output, scalar)?;
+        }
+        Ok(())
+    }
+}
+
+impl BindingResult for CrdtReadTextMark {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
+        push_string(output, &self.key)?;
+        push_identity(output, &self.operation_id, 25)?;
+        self.value.encode_binding(output)
+    }
+}
+
+fn checked_result<T: BindingResult>(value: T) -> Result<T, StorageError> {
+    if value.binding_bytes()?.len() > MAX_PAGE_BYTES {
+        return Err(read_error("materialized result exceeds its byte bound"));
+    }
+    Ok(value)
+}
+
+fn push_vu32(output: &mut Vec<u8>, value: usize) -> Result<(), StorageError> {
+    let mut value = u32::try_from(value).map_err(read_error)?;
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        output.push(byte | if value == 0 { 0 } else { 0x80 });
+        if value == 0 {
+            return Ok(());
+        }
+    }
+}
+
+fn push_framed(output: &mut Vec<u8>, bytes: &[u8]) -> Result<(), StorageError> {
+    push_vu32(output, bytes.len())?;
+    output.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn push_string(output: &mut Vec<u8>, value: &str) -> Result<(), StorageError> {
+    push_framed(output, value.as_bytes())
+}
+
+fn push_identity(
+    output: &mut Vec<u8>,
+    value: &CrdtToken,
+    width: usize,
+) -> Result<(), StorageError> {
+    let bytes = value
+        .bytes
+        .get(value.bytes.len().saturating_sub(width)..)
+        .filter(|bytes| bytes.len() == width)
+        .ok_or_else(|| read_error("identity has an invalid width"))?;
+    output.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn push_scalar_identity(
+    output: &mut Vec<u8>,
+    scalar: &CrdtReadScalarId,
+) -> Result<(), StorageError> {
+    if scalar.bytes.len() < 27 {
+        return Err(read_error("scalar identity has an invalid width"));
+    }
+    output.extend_from_slice(&scalar.bytes[scalar.bytes.len() - 27..]);
+    Ok(())
+}
+
+fn push_integer(output: &mut Vec<u8>, value: &str) -> Result<(), StorageError> {
+    let (negative, digits) = value
+        .strip_prefix('-')
+        .map_or((false, value), |digits| (true, digits));
+    if digits == "0" {
+        output.push(0);
+        return Ok(());
+    }
+    let magnitude = integer_magnitude(digits)?;
+    if magnitude.len() > 0x7f {
+        return Err(read_error("integer exceeds the binding value bound"));
+    }
+    output.push((if negative { 0x80 } else { 0 }) | magnitude.len() as u8);
+    output.extend_from_slice(&magnitude);
+    Ok(())
+}
+
+fn integer_magnitude(digits: &str) -> Result<Vec<u8>, StorageError> {
+    let mut magnitude = Vec::<u8>::new();
+    for digit in digits.bytes() {
+        let digit = digit
+            .checked_sub(b'0')
+            .filter(|digit| *digit <= 9)
+            .ok_or_else(|| read_error("integer is not canonical decimal"))?;
+        let mut carry = u16::from(digit);
+        for byte in magnitude.iter_mut().rev() {
+            let next = u16::from(*byte) * 10 + carry;
+            *byte = next as u8;
+            carry = next >> 8;
+        }
+        if carry != 0 {
+            magnitude.insert(0, carry as u8);
+        }
+    }
+    Ok(magnitude)
+}
+
+fn checked_count(value: String) -> Result<String, StorageError> {
+    let digits = value.strip_prefix('-').unwrap_or(&value);
+    if digits.len() > MAX_PAGE_BYTES.saturating_mul(3) {
+        return Err(read_error("count result exceeds its byte bound"));
+    }
+    let magnitude = integer_magnitude(digits)?;
+    let mut length = Vec::new();
+    push_vu32(&mut length, magnitude.len())?;
+    if 1 + length.len() + magnitude.len() > MAX_PAGE_BYTES {
+        return Err(read_error("count result exceeds its byte bound"));
+    }
+    Ok(value)
+}
+
+fn canonical_integer(value: &str) -> bool {
+    value == "0"
+        || value
+            .strip_prefix('-')
+            .unwrap_or(value)
+            .as_bytes()
+            .first()
+            .is_some_and(|first| *first >= b'1' && *first <= b'9')
+            && value
+                .strip_prefix('-')
+                .unwrap_or(value)
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+}
+
+fn canonical_float(bits: &str) -> Result<u64, StorageError> {
+    if bits.len() != 16
+        || bits
+            .bytes()
+            .any(|byte| !byte.is_ascii_digit() && !(b'a'..=b'f').contains(&byte))
+    {
+        return Err(read_error("float bits are not canonical"));
+    }
+    u64::from_str_radix(bits, 16).map_err(read_error)
+}
+
+fn decode_args<T: for<'de> Deserialize<'de>>(value: serde_json::Value) -> Result<T, StorageError> {
+    serde_json::from_value(value)
+        .map_err(|error| read_error(format!("invalid read arguments: {error}")))
+}
+
+fn decode_list_args(value: serde_json::Value) -> Result<ListArgs, StorageError> {
+    decode_args::<ListArgs>(value)
+}
+
+fn required<T>(value: Option<T>, raw: &str) -> Result<T, StorageError> {
+    value.ok_or_else(|| read_error(format!("missing production identity {raw}")))
+}
+
+fn capture_index(value: &str) -> Result<u64, StorageError> {
+    if value.is_empty()
+        || (value.len() > 1 && value.starts_with('0'))
+        || value.bytes().any(|byte| !byte.is_ascii_digit())
+    {
+        return Err(read_error(
+            "position capture index is not canonical unsigned decimal",
+        ));
+    }
+    value
+        .parse::<u64>()
+        .map_err(|_| read_error("position capture index is invalid"))
+}
+
+fn capture_affinity(value: &str) -> Result<PositionAffinity, StorageError> {
+    match value {
+        "left" => Ok(PositionAffinity::Left),
+        "right" => Ok(PositionAffinity::Right),
+        _ => Err(read_error("position capture affinity is invalid")),
+    }
+}
+
+fn capture_anchor<T>(
+    entries: &[T],
+    index: u64,
+    affinity: PositionAffinity,
+    anchor: impl FnOnce(&T) -> Result<PositionAnchor, StorageError>,
+) -> Result<PositionAnchor, StorageError> {
+    let index =
+        usize::try_from(index).map_err(|_| read_error("position capture index is invalid"))?;
+    if index > entries.len() {
+        return Err(read_error("position capture index is invalid"));
+    }
+    match affinity {
+        PositionAffinity::Left if index == 0 => Ok(PositionAnchor::Start),
+        PositionAffinity::Left => anchor(&entries[index - 1]),
+        PositionAffinity::Right if index == entries.len() => Ok(PositionAnchor::End),
+        PositionAffinity::Right => anchor(&entries[index]),
+    }
+}
+
+fn read_error(error: impl std::fmt::Display) -> StorageError {
+    StorageError::Unsatisfiable(format!("CRDT materialized read refused: {error}"))
+}
+
+fn engine_error(error: merge::EngineError) -> StorageError {
+    read_error(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merge::{
+        protocol::{CanonicalValue, ObjectEntry, TextMarkAffinity},
+        token::{encode_position_token, PositionAffinity, PositionAnchor, PositionTokenValue},
+        AuthoredOperation,
+    };
+    use serde_json::Value;
+
+    fn scope() -> CausalScope {
+        CausalScope {
+            lineage_key: [0xed; 32],
+            epoch: 7,
+        }
+    }
+
+    fn operation(actor: [u8; 16], counter: u64, ordinal: u8) -> [u8; 25] {
+        let mut bytes = [0; 25];
+        bytes[..16].copy_from_slice(&actor);
+        bytes[16..24].copy_from_slice(&counter.to_be_bytes());
+        bytes[24] = ordinal;
+        bytes
+    }
+
+    fn operation_name(actor: [u8; 16], counter: u64, ordinal: u8) -> String {
+        format!("{}:{counter}:{ordinal}", merge::bytes::hex(&actor))
+    }
+
+    fn bytes_value(encoded_length: usize) -> CrdtReadValue {
+        let payload_length = (0..encoded_length)
+            .find(|payload| {
+                let mut prefix = Vec::new();
+                push_vu32(&mut prefix, *payload).unwrap();
+                1 + prefix.len() + payload == encoded_length
+            })
+            .expect("fixture length has a bytes-value spelling");
+        CrdtReadValue::Bytes {
+            base64: base64::encode(vec![0x61; payload_length]),
+        }
+    }
+
+    fn scoped_position(value: &PositionTokenValue) -> CrdtToken {
+        let bytes = encode_position_token(value).expect("position token encodes");
+        CrdtToken {
+            key: position_token_key(&bytes),
+            bytes,
+        }
+    }
+
+    #[test]
+    fn page_accounting_uses_the_registered_binding_result_codec() {
+        let behavior: Value = serde_json::from_str(include_str!(
+            "../../../../protocol/merge/binding/behavior.json"
+        ))
+        .expect("binding behavior fixture");
+        let cases = behavior["pageEncoding"]["cases"]
+            .as_array()
+            .expect("page encoding cases");
+        let field = CrdtField::default();
+        let reader =
+            CrdtMaterializedReader::new(&field, CrdtFieldKind::Doc, scope(), 9, [0x55; 32]);
+        for case in cases {
+            let item_count = case["itemCount"].as_u64().unwrap() as usize;
+            let item_bytes = case["itemBytes"].as_u64().unwrap() as usize;
+            let last_item_bytes = case["lastItemBytes"]
+                .as_u64()
+                .map_or(item_bytes, |value| value as usize);
+            let values = (0..item_count)
+                .map(|index| {
+                    bytes_value(if index + 1 == item_count {
+                        last_item_bytes
+                    } else {
+                        item_bytes
+                    })
+                })
+                .collect();
+            let page = reader
+                .page(
+                    case["name"].as_str().unwrap(),
+                    values,
+                    CrdtReadPagination {
+                        num_items: MAX_PAGE_ITEMS,
+                        cursor: None,
+                    },
+                )
+                .expect("registered page is admitted");
+            assert_eq!(
+                page.page.len(),
+                case["expectedItems"].as_u64().unwrap() as usize
+            );
+            assert_eq!(
+                page.page
+                    .iter()
+                    .map(|item| item.binding_bytes().unwrap().len())
+                    .sum::<usize>(),
+                case["expectedBytes"].as_u64().unwrap() as usize
+            );
+            assert_eq!(
+                !page.continue_cursor.is_empty(),
+                case["continuation"].as_bool().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn count_result_is_checked_before_crossing_the_storage_boundary() {
+        assert_eq!(checked_count("-1".to_owned()).unwrap(), "-1");
+        assert!(checked_count("9".repeat(MAX_PAGE_BYTES * 3 + 1)).is_err());
+    }
+
+    #[test]
+    fn materialized_position_capture_uses_canonical_u64_indexes_and_round_trips() {
+        let mut field = CrdtField::default();
+        field
+            .author(
+                CrdtFieldKind::Text,
+                [1; 16],
+                7,
+                &[AuthoredOperation::TextInsert {
+                    container: None,
+                    after: None,
+                    text: "ab".to_owned(),
+                }],
+            )
+            .expect("author root text");
+        let reader =
+            CrdtMaterializedReader::new(&field, CrdtFieldKind::Text, scope(), 9, [0x55; 32]);
+        let capture = |index: &str, affinity: &str| {
+            CrdtMaterializedReadRequest::from_json(
+                &serde_json::json!({
+                    "address": { "kind": "text", "ref": null },
+                    "method": "position.capture",
+                    "args": { "index": index, "affinity": affinity },
+                })
+                .to_string(),
+            )
+            .expect("capture request")
+        };
+        for (index, affinity) in [("0", "left"), ("1", "right"), ("2", "right")] {
+            let token: CrdtToken = serde_json::from_str(
+                &reader
+                    .execute(capture(index, affinity))
+                    .expect("capture position")
+                    .into_json(),
+            )
+            .expect("captured token");
+            let locate = CrdtMaterializedReadRequest::from_json(
+                &serde_json::json!({
+                    "address": { "kind": "text", "ref": null },
+                    "method": "position.locate",
+                    "args": { "position": token },
+                })
+                .to_string(),
+            )
+            .expect("locate request");
+            assert_eq!(
+                reader.execute(locate).expect("locate position").into_json(),
+                format!("\"{index}\"")
+            );
+        }
+        for index in ["-1", "01", "18446744073709551616"] {
+            assert!(reader.execute(capture(index, "left")).is_err(), "{index}");
+        }
+        assert!(reader.execute(capture("9007199254740993", "left")).is_err());
+        assert!(reader.execute(capture("0", "middle")).is_err());
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the mark, hidden-anchor, pagination, and locate assertions share one materialized field"
+    )]
+    fn plain_text_reads_ignore_marks_and_keep_hidden_anchor_pagination() {
+        let actor = [3; 16];
+        let mut insertion = [0; 27];
+        insertion[..25].copy_from_slice(&operation(actor, 0, 0));
+        let mut retracted = insertion;
+        retracted[25..].copy_from_slice(&1_u16.to_be_bytes());
+        let mut field = CrdtField::default();
+        field
+            .author(
+                CrdtFieldKind::Text,
+                actor,
+                7,
+                &[
+                    AuthoredOperation::TextInsert {
+                        container: None,
+                        after: None,
+                        text: "a😀c".to_owned(),
+                    },
+                    AuthoredOperation::TextMarkAssign {
+                        container: None,
+                        scalars: vec![
+                            insertion,
+                            {
+                                let mut value = insertion;
+                                value[25..].copy_from_slice(&1_u16.to_be_bytes());
+                                value
+                            },
+                            {
+                                let mut value = insertion;
+                                value[25..].copy_from_slice(&2_u16.to_be_bytes());
+                                value
+                            },
+                        ],
+                        key: "bold".to_owned(),
+                        value: CanonicalValue::Boolean { value: true },
+                        affinity: TextMarkAffinity {
+                            start: merge::protocol::MarkBoundaryAffinity::Fixed,
+                            end: merge::protocol::MarkBoundaryAffinity::Fixed,
+                        },
+                    },
+                ],
+            )
+            .expect("author marked text");
+        let address = CrdtReadContainer::Root {
+            kind: ContainerKind::Text,
+        };
+        let captured_hidden_position: CrdtToken = serde_json::from_str(
+            &CrdtMaterializedReader::new(&field, CrdtFieldKind::Text, scope(), 9, [0x55; 32])
+                .execute(
+                    CrdtMaterializedReadRequest::from_json(
+                        &serde_json::json!({
+                            "address": { "kind": "text", "ref": null },
+                            "method": "position.capture",
+                            "args": { "index": "2", "affinity": "left" },
+                        })
+                        .to_string(),
+                    )
+                    .expect("capture request"),
+                )
+                .expect("capture visible scalar")
+                .into_json(),
+        )
+        .expect("captured token");
+        field
+            .author(
+                CrdtFieldKind::Text,
+                actor,
+                7,
+                &[AuthoredOperation::TextRetract {
+                    container: None,
+                    scalars: vec![retracted],
+                }],
+            )
+            .expect("author text retraction");
+        let reader =
+            CrdtMaterializedReader::new(&field, CrdtFieldKind::Text, scope(), 9, [0x55; 32]);
+        let first = reader
+            .text_list(
+                &address,
+                None,
+                CrdtReadPagination {
+                    num_items: 1,
+                    cursor: None,
+                },
+            )
+            .expect("first plain text page");
+        assert_eq!(first.page[0].text, "a");
+        assert!(!first.is_done);
+        let second = reader
+            .text_list(
+                &address,
+                None,
+                CrdtReadPagination {
+                    num_items: 1,
+                    cursor: Some(first.continue_cursor.clone()),
+                },
+            )
+            .expect("second plain text page");
+        assert_eq!(second.page[0].text, "c");
+        assert!(second.is_done);
+
+        let mut hidden = first.page[0].scalar_ids[0].clone();
+        hidden.scalar_offset = 1;
+        hidden.bytes = scalar_identity_bytes(&hidden.operation_id.bytes, 1).expect("hidden bytes");
+        hidden.key = scalar_identity_key(&hidden.operation_id.bytes, 1).expect("hidden key");
+        assert!(reader
+            .text_get(&address, &hidden)
+            .expect("read hidden scalar")
+            .is_none());
+        let hidden_selector = CrdtScalarSelector {
+            operation_id: hidden.operation_id.clone(),
+            scalar_offset: 1,
+        };
+        assert!(reader
+            .text_mark_get(&address, &hidden_selector, "bold")
+            .expect("read hidden mark")
+            .is_none());
+        let visible_selector = CrdtScalarSelector {
+            operation_id: second.page[0].scalar_ids[0].operation_id.clone(),
+            scalar_offset: 2,
+        };
+        assert_eq!(
+            reader
+                .text_mark_get(&address, &visible_selector, "bold")
+                .expect("read visible mark")
+                .expect("visible mark")
+                .key,
+            "bold"
+        );
+
+        assert_eq!(
+            reader
+                .position_locate(&address, &captured_hidden_position, PositionKind::Text)
+                .expect("locate hidden scalar anchor"),
+            (None, 1)
+        );
+        let after_hidden = reader
+            .text_list(
+                &address,
+                Some(&captured_hidden_position),
+                CrdtReadPagination {
+                    num_items: 1,
+                    cursor: None,
+                },
+            )
+            .expect("list after hidden scalar anchor");
+        assert_eq!(after_hidden.page[0].text, "c");
+    }
+
+    #[test]
+    fn text_list_preserves_scalar_id_pages_and_continuations() {
+        let mut field = CrdtField::default();
+        field
+            .author(
+                CrdtFieldKind::Text,
+                [4; 16],
+                7,
+                &[AuthoredOperation::TextInsert {
+                    container: None,
+                    after: None,
+                    text: "a".repeat(130),
+                }],
+            )
+            .expect("author text");
+        let reader =
+            CrdtMaterializedReader::new(&field, CrdtFieldKind::Text, scope(), 9, [0x55; 32]);
+        let address = CrdtReadContainer::Root {
+            kind: ContainerKind::Text,
+        };
+        let first = reader
+            .text_list(
+                &address,
+                None,
+                CrdtReadPagination {
+                    num_items: 64,
+                    cursor: None,
+                },
+            )
+            .expect("first text page");
+        let second = reader
+            .text_list(
+                &address,
+                None,
+                CrdtReadPagination {
+                    num_items: 64,
+                    cursor: Some(first.continue_cursor.clone()),
+                },
+            )
+            .expect("second text page");
+        let third = reader
+            .text_list(
+                &address,
+                None,
+                CrdtReadPagination {
+                    num_items: 64,
+                    cursor: Some(second.continue_cursor.clone()),
+                },
+            )
+            .expect("third text page");
+
+        assert_eq!(first.page[0].text.len(), 64);
+        assert_eq!(second.page[0].text.len(), 64);
+        assert_eq!(third.page[0].text, "aa");
+        assert!(!first.is_done);
+        assert!(!second.is_done);
+        assert!(third.is_done);
+        assert!(third.continue_cursor.is_empty());
+        let offsets = first
+            .page
+            .into_iter()
+            .chain(second.page)
+            .chain(third.page)
+            .flat_map(|run| run.scalar_ids)
+            .map(|id| id.scalar_offset)
+            .collect::<Vec<_>>();
+        assert_eq!(offsets, (0..130).collect::<Vec<_>>());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the complete document reader exercise keeps every cross-container identity in one fixture"
+    )]
+    fn doc_reader_wraps_map_tree_text_identities_and_splits_unicode_runs() {
+        let actor = [1; 16];
+        let tree = operation(actor, 0, 0);
+        let text = operation(actor, 0, 2);
+        let text_name = operation_name(actor, 0, 2);
+        let mut field = CrdtField::default();
+        field
+            .author(
+                CrdtFieldKind::Doc,
+                actor,
+                7,
+                &[
+                    AuthoredOperation::ContainerCreate { kind: 6 },
+                    AuthoredOperation::MapAssign {
+                        container: None,
+                        key: "outline".to_owned(),
+                        value: CanonicalValue::Container {
+                            container_id: operation_name(actor, 0, 0),
+                            kind: ContainerKind::Tree,
+                        },
+                    },
+                    AuthoredOperation::ContainerCreate { kind: 5 },
+                    AuthoredOperation::TreeInsert {
+                        container: Some(tree),
+                        parent: None,
+                        after: None,
+                        value: CanonicalValue::Object {
+                            entries: vec![ObjectEntry {
+                                key: "title".to_owned(),
+                                value: CanonicalValue::Container {
+                                    container_id: text_name,
+                                    kind: ContainerKind::Text,
+                                },
+                            }],
+                        },
+                    },
+                    AuthoredOperation::TextInsert {
+                        container: Some(text),
+                        after: None,
+                        text: "A😀é".to_owned(),
+                    },
+                    AuthoredOperation::TextMarkAssign {
+                        container: Some(text),
+                        scalars: vec![{
+                            let mut scalar = [0; 27];
+                            scalar[..25].copy_from_slice(&operation(actor, 0, 4));
+                            scalar
+                        }],
+                        key: "bold".to_owned(),
+                        value: CanonicalValue::Boolean { value: true },
+                        affinity: TextMarkAffinity {
+                            start: merge::protocol::MarkBoundaryAffinity::Fixed,
+                            end: merge::protocol::MarkBoundaryAffinity::Fixed,
+                        },
+                    },
+                ],
+            )
+            .expect("producer authors editor group");
+        field
+            .author(
+                CrdtFieldKind::Doc,
+                actor,
+                7,
+                &[
+                    AuthoredOperation::ContainerCreate { kind: 5 },
+                    AuthoredOperation::MapAssign {
+                        container: None,
+                        key: "discarded".to_owned(),
+                        value: CanonicalValue::Container {
+                            container_id: operation_name(actor, 1, 0),
+                            kind: ContainerKind::Text,
+                        },
+                    },
+                    AuthoredOperation::MapRetract {
+                        container: None,
+                        key: "discarded".to_owned(),
+                    },
+                ],
+            )
+            .expect("producer authors dormant container group");
+        let reader =
+            CrdtMaterializedReader::new(&field, CrdtFieldKind::Doc, scope(), 11, [0x55; 32]);
+        let map = reader
+            .map_get(
+                &CrdtReadContainer::Root {
+                    kind: ContainerKind::Map,
+                },
+                "outline",
+            )
+            .expect("root map read")
+            .expect("outline entry");
+        let CrdtReadValue::Container {
+            id: tree_id,
+            kind: ContainerKind::Tree,
+        } = map.value
+        else {
+            panic!("outline is a tree reference")
+        };
+        let tree_address = CrdtReadContainer::Dynamic {
+            id: tree_id,
+            kind: ContainerKind::Tree,
+        };
+        assert_eq!(
+            reader.activity(&tree_address).expect("tree activity"),
+            Some(ContainerActivity::Active)
+        );
+        let dormant_address = CrdtReadContainer::Dynamic {
+            id: reader
+                .container_token(
+                    &reader
+                        .with_engine(|engine| {
+                            engine
+                                .production_container_id(&operation_name(actor, 1, 0))
+                                .map_err(engine_error)
+                        })
+                        .expect("dormant container identity"),
+                )
+                .expect("dormant container token"),
+            kind: ContainerKind::Text,
+        };
+        assert_eq!(
+            reader.activity(&dormant_address).expect("dormant activity"),
+            Some(ContainerActivity::Dormant)
+        );
+        let mut unknown_id = match &dormant_address {
+            CrdtReadContainer::Dynamic { id, .. } => id.clone(),
+            CrdtReadContainer::Root { .. } => unreachable!(),
+        };
+        *unknown_id.bytes.last_mut().expect("identity ordinal") ^= 0x40;
+        unknown_id.key = identity_token_key(&unknown_id.bytes);
+        let unknown_address = CrdtReadContainer::Dynamic {
+            id: unknown_id,
+            kind: ContainerKind::Text,
+        };
+        assert_eq!(reader.activity(&unknown_address).unwrap(), None);
+        let tree_page = reader
+            .tree_list(
+                &tree_address,
+                None,
+                None,
+                CrdtReadPagination {
+                    num_items: 64,
+                    cursor: None,
+                },
+            )
+            .expect("tree list");
+        assert!(tree_page.is_done);
+        let CrdtReadValue::Object { entries } = &tree_page.page[0].value else {
+            panic!("tree value is an object")
+        };
+        let CrdtReadValue::Container {
+            id: text_id,
+            kind: ContainerKind::Text,
+        } = &entries[0].value
+        else {
+            panic!("title is a text reference")
+        };
+        let text_address = CrdtReadContainer::Dynamic {
+            id: text_id.clone(),
+            kind: ContainerKind::Text,
+        };
+        let first = reader
+            .text_list(
+                &text_address,
+                None,
+                CrdtReadPagination {
+                    num_items: 2,
+                    cursor: None,
+                },
+            )
+            .expect("first text page");
+        assert_eq!(first.page[0].text, "A😀");
+        assert_eq!(first.page[0].scalar_ids.len(), 2);
+        assert!(!first.is_done);
+
+        let mut scalar_anchor = [0; 27];
+        scalar_anchor[..25].copy_from_slice(&operation(actor, 0, 4));
+        scalar_anchor[25..].copy_from_slice(&1_u16.to_be_bytes());
+        let position_value = PositionTokenValue {
+            field_lineage_key: scope().lineage_key,
+            epoch: scope().epoch,
+            container: PositionContainer::Dynamic(text),
+            kind: PositionKind::Text,
+            parent: None,
+            affinity: PositionAffinity::Right,
+            anchor: PositionAnchor::Scalar(scalar_anchor),
+        };
+        let position = scoped_position(&position_value);
+        let positioned = reader
+            .text_list(
+                &text_address,
+                Some(&position),
+                CrdtReadPagination {
+                    num_items: 2,
+                    cursor: None,
+                },
+            )
+            .expect("positioned text page");
+        assert_eq!(positioned.page[0].text, "😀é");
+        assert_eq!(
+            reader
+                .position_locate(&text_address, &position, PositionKind::Text)
+                .expect("visible text position locates"),
+            (None, 1)
+        );
+        let scalar_selector = CrdtScalarSelector {
+            operation_id: first.page[0].scalar_ids[0].operation_id.clone(),
+            scalar_offset: 0,
+        };
+        assert_eq!(
+            reader
+                .text_mark_get(&text_address, &scalar_selector, "bold")
+                .expect("structural scalar selector is accepted")
+                .expect("bold mark")
+                .key,
+            "bold"
+        );
+
+        let tree_position_value = PositionTokenValue {
+            field_lineage_key: scope().lineage_key,
+            epoch: scope().epoch,
+            container: PositionContainer::Dynamic(tree),
+            kind: PositionKind::Tree,
+            parent: None,
+            affinity: PositionAffinity::Left,
+            anchor: PositionAnchor::Position(operation(actor, 0, 3)),
+        };
+        assert_eq!(
+            reader
+                .position_locate(
+                    &tree_address,
+                    &scoped_position(&tree_position_value),
+                    PositionKind::Tree,
+                )
+                .expect("visible tree position locates")
+                .1,
+            1
+        );
+
+        let mut field_lineage_mismatch = position_value.clone();
+        field_lineage_mismatch.field_lineage_key[0] ^= 1;
+        let mut stale_epoch = position_value.clone();
+        stale_epoch.epoch += 1;
+        let mut container_mismatch = position_value.clone();
+        container_mismatch.container = PositionContainer::Root;
+        let kind_mismatch = PositionTokenValue {
+            kind: PositionKind::Sequence,
+            affinity: PositionAffinity::Left,
+            anchor: PositionAnchor::Position(operation(actor, 0, 3)),
+            ..position_value.clone()
+        };
+        let tree_parent_mismatch = PositionTokenValue {
+            parent: Some(operation(actor, 0, 3)),
+            ..tree_position_value
+        };
+        let mut unknown_scalar = [0; 27];
+        unknown_scalar[..25].copy_from_slice(&operation(actor, 9, 1));
+        let unknown_anchor = PositionTokenValue {
+            anchor: PositionAnchor::Scalar(unknown_scalar),
+            ..position_value
+        };
+        let refusals = [
+            (
+                "field-lineage-mismatch",
+                &text_address,
+                PositionKind::Text,
+                field_lineage_mismatch,
+            ),
+            (
+                "stale-epoch",
+                &text_address,
+                PositionKind::Text,
+                stale_epoch,
+            ),
+            (
+                "container-mismatch",
+                &text_address,
+                PositionKind::Text,
+                container_mismatch,
+            ),
+            (
+                "kind-mismatch",
+                &text_address,
+                PositionKind::Text,
+                kind_mismatch,
+            ),
+            (
+                "tree-parent-mismatch",
+                &tree_address,
+                PositionKind::Tree,
+                tree_parent_mismatch,
+            ),
+            (
+                "unknown-anchor",
+                &text_address,
+                PositionKind::Text,
+                unknown_anchor,
+            ),
+        ];
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../protocol/merge/binding/materialized-read.json"
+        ))
+        .expect("materialized read fixture");
+        let expected = fixture["positionRefusals"]
+            .as_array()
+            .expect("position refusals")
+            .iter()
+            .map(|value| value.as_str().expect("refusal name"))
+            .collect::<std::collections::BTreeSet<_>>();
+        let actual = refusals
+            .iter()
+            .map(|(name, _, _, _)| *name)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(actual, expected);
+        for (name, address, kind, value) in refusals {
+            reader
+                .position_locate(address, &scoped_position(&value), kind)
+                .expect_err(name);
+        }
+        let mut wrong_scope_position = position.clone();
+        wrong_scope_position.bytes[24] ^= 1;
+        wrong_scope_position.key = position_token_key(&wrong_scope_position.bytes);
+        assert!(reader
+            .text_list(
+                &text_address,
+                Some(&wrong_scope_position),
+                CrdtReadPagination {
+                    num_items: 2,
+                    cursor: None,
+                },
+            )
+            .is_err());
+        let sealed_cursor = first.continue_cursor.clone();
+        let second = reader
+            .text_list(
+                &text_address,
+                None,
+                CrdtReadPagination {
+                    num_items: 2,
+                    cursor: Some(sealed_cursor.clone()),
+                },
+            )
+            .expect("second text page");
+        assert_eq!(second.page[0].text, "é");
+        assert_eq!(second.page[0].scalar_ids.len(), 1);
+        assert!(second.is_done);
+        let scalar = second.page[0].scalar_ids[0].clone();
+        assert_eq!(
+            reader
+                .text_get(&text_address, &scalar)
+                .expect("scoped scalar get")
+                .expect("visible scalar")
+                .value,
+            "é"
+        );
+        let mut forged = scalar;
+        forged.key.push('x');
+        assert!(reader.text_get(&text_address, &forged).is_err());
+        let mut forged_cursor = sealed_cursor.clone().into_bytes();
+        forged_cursor[8] ^= 1;
+        let forged_cursor = String::from_utf8(forged_cursor).unwrap();
+        assert!(reader
+            .text_list(
+                &text_address,
+                None,
+                CrdtReadPagination {
+                    num_items: 2,
+                    cursor: Some(forged_cursor),
+                },
+            )
+            .is_err());
+        let public_lineage_reader =
+            CrdtMaterializedReader::new(&field, CrdtFieldKind::Doc, scope(), 11, [0xed; 32]);
+        assert!(public_lineage_reader
+            .text_list(
+                &text_address,
+                None,
+                CrdtReadPagination {
+                    num_items: 2,
+                    cursor: Some(sealed_cursor),
+                },
+            )
+            .is_err());
+    }
+}

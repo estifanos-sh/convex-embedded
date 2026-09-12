@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,20 +20,25 @@ use crate::sql::{
     read_count_params, read_page_key, read_page_params, read_page_shape, Projection, ReadPlan,
     DEFAULT_READ_PAGE, READ_CAP,
 };
-#[cfg(any(test, feature = "testkit"))]
-use crate::types::RevFrontier;
 use crate::types::{
-    origin_current_codec, origin_decode, origin_encode_current, AuthoritativeApplyResult,
-    AuthoritativeRow, ColValue, CommitMutation, CommitOptions, CommitResult, CommitSource,
-    CountSpec, CrdtOp, CrdtOperation, DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite,
-    FileMetadata, FileStore, IdMapping, IdMappingContent, MembershipRange, MigrationCandidate,
-    MigrationStep, MutationCall, MutationRecord, MutationStatus, OriginCursor, OriginKind,
-    OriginPage, OriginRecord, Page, PendingUpload, ReadSpec, RemoteMember, RemotePageWrite,
-    RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, ResultEntry, RevKey, RevState, RowChange, RowChangeOp, RowHead,
-    RowKey, ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
-    UploadLease, UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    origin_decode, origin_encode, AuthoritativeApplyResult, AuthoritativeRow, ColValue,
+    CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, CrdtOp, CrdtOperation,
+    DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite, FileMetadata, FileStore, IdMapping,
+    IdMappingContent, MembershipRange, MigrationCandidate, MigrationStep, MutationCall,
+    MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page,
+    PendingUpload, ReadSpec, RemoteMember, RemotePageWrite, RemotePageWriteResult, RemotePending,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
+    RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite,
+    WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
+
+mod change;
+mod refusal;
+mod result;
+
+use change::CrdtChangeField;
+use result::{result_disclosed_rows, result_disclosed_rows_from_paths, result_paths_encode};
 
 static PATH_LOCKS: LazyLock<Mutex<FxHashMap<String, Weak<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(FxHashMap::default()));
@@ -41,20 +47,20 @@ static PATH_OWNERS: LazyLock<Mutex<FxHashMap<String, Weak<OwnerLease>>>> =
     LazyLock::new(|| Mutex::new(FxHashMap::default()));
 static COMMIT_SEQ_CACHE: LazyLock<Mutex<FxHashMap<String, i64>>> =
     LazyLock::new(|| Mutex::new(FxHashMap::default()));
+static NEXT_STORE_INSTANCE: AtomicU64 = AtomicU64::new(1);
 const SCHEMA_SIGNATURE_KEY: &str = "schema_signature";
 const SCHEMA_MANIFEST_KEY: &str = "schema_manifest";
 const STORE_META_IDENTITY: &str = "";
 const REMOTE_PUSH_ENVELOPE_PREFIX: &str = "push_envelope:";
 const REMOTE_PUSH_ENVELOPE_PREFIX_END: &str = "push_envelope;";
 const IDENTITY_STATE_META: &str = "identity_state";
-const REMOTE_RECEIPT_PREFIX: &str = "settlement_ack:";
-const REMOTE_RECEIPT_PREFIX_END: &str = "settlement_ack;";
+const CRDT_WRITER_KEY_PREFIX: &str = "crdt_writer:";
+const CRDT_WRITER_RECORD_BYTES: usize = 25;
+const CRDT_WRITER_STORED_BYTES: usize = CRDT_WRITER_RECORD_BYTES + 4;
+const CRDT_ACTOR_DRAW_LIMIT: usize = 16;
+const CRDT_MATERIALIZED_CURSOR_KEY: &str = "crdt_materialized_cursor_key";
 const REMOTE_CURSOR_PREFIX: &str = "pull:";
 const ORIGIN_FLAGS_NONE: i64 = 0;
-/// Codec for quarantine/discard metadata. It is deliberately not any semantic record codec: a
-/// future semantic codec may be binary and must never be asked to decode this JSON envelope.
-const ORIGIN_DISPOSITION_CODEC: i64 = 1;
-const DURABLE_STORE_EPOCH: i64 = sql::DURABLE_STORE_EPOCH;
 const REMOTE_SEED_MIN_BATCH: usize = 64;
 const REMOTE_SEED_PARAMETER_BUDGET: usize = 900;
 /// Bounds a field's whole causal base — its checkpoint plus the effects after it. It tracks the
@@ -62,12 +68,510 @@ const REMOTE_SEED_PARAMETER_BUDGET: usize = 900;
 /// would let a checkpoint land durably that no later read of the field could hydrate.
 const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
 
+struct CrdtWriterState {
+    actor: [u8; 16],
+    next_counter: Option<u64>,
+}
+
+struct CrdtWriterReservation {
+    actor_id: String,
+    counter: u64,
+    epoch: i64,
+}
+
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) struct CrdtGroupRequest {
+    pub effect_id: String,
+    pub actor_id: String,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: crate::types::CrdtFieldKind,
+    pub created_time: i64,
+}
+
+struct CrdtAuthorField {
+    table: String,
+    row_id: String,
+    field: String,
+    kind: crate::types::CrdtFieldKind,
+}
+
+#[cfg(any(test, feature = "testkit"))]
+struct CrdtGroupPublication {
+    effect_id: String,
+    actor_id: String,
+    created_time: i64,
+}
+
+pub(crate) struct CrdtGroupDraft {
+    authority: Option<CrdtDraftAuthority>,
+    author: merge::GroupAuthor,
+}
+
+struct CrdtDraftAuthority {
+    field: CrdtAuthorField,
+    #[cfg(any(test, feature = "testkit"))]
+    publication: Option<CrdtGroupPublication>,
+    epoch: i64,
+    store_instance: u64,
+    generation: i64,
+}
+
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) struct CrdtPublishedGroup {
+    pub group_id: merge::GroupId,
+    #[cfg(any(test, feature = "testkit"))]
+    pub operation_ids: Vec<merge::OperationId>,
+}
+
+impl CrdtGroupDraft {
+    pub(crate) fn capsule(&self) -> Result<Vec<u8>, StorageError> {
+        self.author.capsule().map_err(StorageError::from)
+    }
+
+    pub(crate) fn from_capsule(bytes: &[u8]) -> Result<Self, StorageError> {
+        Ok(Self {
+            authority: None,
+            author: merge::GroupAuthor::from_capsule(bytes).map_err(StorageError::from)?,
+        })
+    }
+
+    pub(crate) fn encode_capsule(self) -> Result<merge::AuthoredGroup, StorageError> {
+        if self.authority.is_some() {
+            return Err(StorageError::Unsatisfiable(
+                "durable CRDT draft cannot encode outside its store".to_owned(),
+            ));
+        }
+        self.author.finish().map_err(StorageError::from)
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) const fn group_id(&self) -> &merge::GroupId {
+        self.author.group_id()
+    }
+
+    pub(crate) fn container_create(
+        &mut self,
+        kind: merge::protocol::ContainerKind,
+    ) -> Result<merge::ContainerId, StorageError> {
+        self.author
+            .container_create(kind)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn container_value(
+        &self,
+        container: &merge::ContainerId,
+    ) -> Result<merge::protocol::CanonicalValue, StorageError> {
+        self.author
+            .container_value(container)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn map_assign(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        key: impl Into<String>,
+        value: merge::protocol::CanonicalValue,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .map_assign(container, key, value)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn register_assign(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        value: merge::protocol::CanonicalValue,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .register_assign(container, value)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn count_add(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        delta: impl Into<String>,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .count_add(container, delta)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn set_add(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        value: merge::protocol::CanonicalValue,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .set_add(container, value)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn set_retract(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        value: merge::protocol::CanonicalValue,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .set_retract(container, value)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn map_retract(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        key: impl Into<String>,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .map_retract(container, key)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn tree_insert(
+        &mut self,
+        container: &merge::ContainerId,
+        parent: Option<&merge::NodeId>,
+        after: Option<&merge::NodeId>,
+        value: merge::protocol::CanonicalValue,
+    ) -> Result<merge::NodeId, StorageError> {
+        self.author
+            .tree_insert(container, parent, after, value)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn text_insert(
+        &mut self,
+        container: &merge::ContainerId,
+        after: Option<&merge::ScalarId>,
+        text: impl Into<String>,
+    ) -> Result<merge::TextInsertion, StorageError> {
+        self.author
+            .text_insert(container, after, text)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn position_capture(
+        &self,
+        container: Option<&merge::ContainerId>,
+        parent: Option<&merge::NodeId>,
+        index: u64,
+        affinity: merge::token::PositionAffinity,
+    ) -> Result<merge::GroupPosition, StorageError> {
+        self.author
+            .position_capture(container, parent, index, affinity)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn position_end(
+        &self,
+        container: Option<&merge::ContainerId>,
+        parent: Option<&merge::NodeId>,
+        kind: merge::token::PositionKind,
+    ) -> Result<merge::GroupPosition, StorageError> {
+        self.author
+            .position_end(container, parent, kind)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn position_relative_id(
+        &self,
+        container: Option<&merge::ContainerId>,
+        parent: Option<&merge::NodeId>,
+        kind: merge::token::PositionKind,
+        position: &merge::PositionId,
+        affinity: merge::token::PositionAffinity,
+    ) -> Result<merge::GroupPosition, StorageError> {
+        self.author
+            .position_relative_id(container, parent, kind, position, affinity)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn position_relative_scalar(
+        &self,
+        container: Option<&merge::ContainerId>,
+        scalar: &merge::ScalarId,
+        affinity: merge::token::PositionAffinity,
+    ) -> Result<merge::GroupPosition, StorageError> {
+        self.author
+            .position_relative_scalar(container, scalar, affinity)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn text_insert_at(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        position: &merge::GroupPosition,
+        text: impl Into<String>,
+    ) -> Result<merge::TextInsertion, StorageError> {
+        self.author
+            .text_insert_at(container, position, text)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn sequence_insert_at(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        position: &merge::GroupPosition,
+        value: merge::protocol::CanonicalValue,
+    ) -> Result<merge::ElementId, StorageError> {
+        self.author
+            .sequence_insert_at(container, position, value)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn sequence_move_at(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        element: &merge::ElementId,
+        position: &merge::GroupPosition,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .sequence_move_at(container, element, position)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn sequence_retract(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        element: &merge::ElementId,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .sequence_retract(container, element)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn tree_insert_at(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        position: &merge::GroupPosition,
+        value: merge::protocol::CanonicalValue,
+    ) -> Result<merge::NodeId, StorageError> {
+        self.author
+            .tree_insert_at(container, position, value)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn text_mark_assign(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        scalars: &[merge::ScalarId],
+        key: impl Into<String>,
+        value: merge::protocol::CanonicalValue,
+        affinity: merge::protocol::TextMarkAffinity,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .text_mark_assign(container, scalars, key, value, affinity)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn tree_move_at(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        node: &merge::NodeId,
+        position: &merge::GroupPosition,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .tree_move_at(container, node, position)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn tree_retract(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        node: &merge::NodeId,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .tree_retract(container, node)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn text_mark_retract(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        scalars: &[merge::ScalarId],
+        key: impl Into<String>,
+        affinity: merge::protocol::TextMarkAffinity,
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .text_mark_retract(container, scalars, key, affinity)
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn text_retract(
+        &mut self,
+        container: Option<&merge::ContainerId>,
+        scalars: &[merge::ScalarId],
+    ) -> Result<merge::OperationId, StorageError> {
+        self.author
+            .text_retract(container, scalars)
+            .map_err(StorageError::from)
+    }
+}
+
+fn crdt_root_kind(kind: crate::types::CrdtFieldKind) -> merge::protocol::ContainerKind {
+    match kind {
+        crate::types::CrdtFieldKind::Count => merge::protocol::ContainerKind::Count,
+        crate::types::CrdtFieldKind::Set => merge::protocol::ContainerKind::Set,
+        crate::types::CrdtFieldKind::Doc => merge::protocol::ContainerKind::Map,
+        crate::types::CrdtFieldKind::Text => merge::protocol::ContainerKind::Text,
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+std::thread_local! {
+    static FAIL_NEXT_CRDT_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CRDT_ACTOR_DRAWS: std::cell::RefCell<Option<std::collections::VecDeque<[u8; 16]>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) fn fail_next_crdt_publish() {
+    FAIL_NEXT_CRDT_PUBLISH.set(true);
+}
+
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) fn set_crdt_actor_draws(draws: Vec<[u8; 16]>) {
+    CRDT_ACTOR_DRAWS.with(|slot| *slot.borrow_mut() = Some(draws.into()));
+}
+
 fn remote_cursor_key_encode(subscription: &str) -> String {
     format!("{REMOTE_CURSOR_PREFIX}{subscription}")
 }
 
-fn contract_matches_store_epoch(contract: &StoreContract, stored_epoch: i64) -> bool {
-    stored_epoch == DURABLE_STORE_EPOCH && contract.has_exact_current_layout()
+fn crdt_writer_key(
+    identity_key: &str,
+    table: &str,
+    row_id: &str,
+    field: &str,
+    epoch: i64,
+) -> String {
+    let mut hasher = Sha256::new();
+    for part in [
+        identity_key.as_bytes(),
+        table.as_bytes(),
+        row_id.as_bytes(),
+        field.as_bytes(),
+    ] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    hasher.update(epoch.to_be_bytes());
+    format!("{CRDT_WRITER_KEY_PREFIX}{}", hex(&hasher.finalize()))
+}
+
+fn crdt_actor_draw() -> [u8; 16] {
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(actor) = CRDT_ACTOR_DRAWS.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .map(|draws| draws.pop_front().unwrap_or([0; 16]))
+    }) {
+        return actor;
+    }
+    *uuid::Uuid::new_v4().as_bytes()
+}
+
+fn create_crdt_actor() -> Result<[u8; 16], StorageError> {
+    for _ in 0..CRDT_ACTOR_DRAW_LIMIT {
+        let actor = crdt_actor_draw();
+        if actor != [0u8; 16] && actor != crate::crdt::SEED_ACTOR {
+            return Ok(actor);
+        }
+    }
+    Err(StorageError::Unsatisfiable(
+        "CRDT actor entropy exhausted".to_owned(),
+    ))
+}
+
+fn crdt_writer_crc32(bytes: &[u8]) -> u32 {
+    let mut checksum = u32::MAX;
+    for byte in bytes {
+        checksum ^= u32::from(*byte);
+        for _ in 0..8 {
+            checksum = (checksum >> 1) ^ if checksum & 1 == 1 { 0xedb8_8320 } else { 0 };
+        }
+    }
+    checksum ^ u32::MAX
+}
+
+fn encode_crdt_writer_record(state: &CrdtWriterState) -> [u8; CRDT_WRITER_STORED_BYTES] {
+    let mut encoded = [0; CRDT_WRITER_STORED_BYTES];
+    encoded[..16].copy_from_slice(&state.actor);
+    let counter = if let Some(counter) = state.next_counter {
+        counter
+    } else {
+        encoded[16] = 1;
+        u64::MAX
+    };
+    encoded[17..25].copy_from_slice(&counter.to_be_bytes());
+    let checksum = crdt_writer_crc32(&encoded[..CRDT_WRITER_RECORD_BYTES]);
+    encoded[CRDT_WRITER_RECORD_BYTES..].copy_from_slice(&checksum.to_be_bytes());
+    encoded
+}
+
+fn decode_crdt_writer_record(encoded: &[u8]) -> Result<CrdtWriterState, StorageError> {
+    let corrupt = || StorageError::Unsatisfiable("CRDT writer state is corrupt".to_owned());
+    if encoded.len() != CRDT_WRITER_STORED_BYTES {
+        return Err(corrupt());
+    }
+    let actor: [u8; 16] = encoded[..16].try_into().map_err(|_| corrupt())?;
+    if actor == [0; 16] || actor == crate::crdt::SEED_ACTOR {
+        return Err(corrupt());
+    }
+    let checksum = u32::from_be_bytes(
+        encoded[CRDT_WRITER_RECORD_BYTES..]
+            .try_into()
+            .map_err(|_| corrupt())?,
+    );
+    if checksum != crdt_writer_crc32(&encoded[..CRDT_WRITER_RECORD_BYTES]) {
+        return Err(corrupt());
+    }
+    let counter = u64::from_be_bytes(encoded[17..25].try_into().map_err(|_| corrupt())?);
+    let next_counter = match (encoded[16], counter) {
+        (0, counter) => Some(counter),
+        (1, u64::MAX) => None,
+        _ => return Err(corrupt()),
+    };
+    Ok(CrdtWriterState {
+        actor,
+        next_counter,
+    })
+}
+
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) fn crdt_writer_record_encode(
+    actor: [u8; 16],
+    next_counter: Option<u64>,
+) -> (Vec<u8>, String) {
+    let encoded = encode_crdt_writer_record(&CrdtWriterState {
+        actor,
+        next_counter,
+    });
+    let checksum = u32::from_be_bytes(
+        encoded[CRDT_WRITER_RECORD_BYTES..]
+            .try_into()
+            .expect("writer checksum has four bytes"),
+    );
+    (
+        encoded[..CRDT_WRITER_RECORD_BYTES].to_vec(),
+        format!("{checksum:08x}"),
+    )
+}
+
+fn crdt_intent_needs_writer(intent: &crate::types::CrdtRepositoryIntentKind) -> bool {
+    !matches!(
+        intent,
+        crate::types::CrdtRepositoryIntentKind::Initializer { .. }
+            | crate::types::CrdtRepositoryIntentKind::Operation(
+                crate::types::CrdtOperation::MergeApply { .. }
+            )
+    )
+}
+
+fn contract_matches_current_layout(contract: &StoreContract) -> bool {
+    contract.has_exact_current_layout()
 }
 
 /// How long a claimed scheduled job holds its lease before another worker may reclaim it. A worker
@@ -89,106 +593,6 @@ struct InitialCrdtValue {
     kind: crate::types::CrdtFieldKind,
     value: serde_json::Value,
 }
-
-#[derive(Default)]
-struct QueuePolicyCursor {
-    origin: OriginCursor,
-    /// Next derived association within `origin` to write. `None` means the origin itself is fully
-    /// processed and the following page starts after it.
-    association_offset: Option<usize>,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CandidateCrdtCursor {
-    table: String,
-    row_id: String,
-    field: String,
-    epoch: i64,
-    effect_id: String,
-}
-
-fn candidate_crdt_checkpoint_cursor(
-    checkpoint: &crate::types::CrdtCheckpoint,
-) -> CandidateCrdtCursor {
-    CandidateCrdtCursor {
-        table: checkpoint.table.clone(),
-        row_id: checkpoint.row_id.clone(),
-        field: checkpoint.field.clone(),
-        epoch: checkpoint.epoch,
-        effect_id: String::new(),
-    }
-}
-
-fn candidate_crdt_manifest_cursor(
-    manifest: &crate::types::CrdtFieldManifest,
-) -> CandidateCrdtCursor {
-    CandidateCrdtCursor {
-        table: manifest.table.clone(),
-        row_id: manifest.row_id.clone(),
-        field: manifest.field.clone(),
-        epoch: -1,
-        effect_id: String::new(),
-    }
-}
-
-/// Refuse to carry one field's causal state into a generation whose schema declares a different
-/// kind for it. Kind is part of a CRDT field's durable identity: a `text` history is a text container
-/// at the reserved value container, a `doc` history is whatever containers the application
-/// authored, and neither can be read as the other. Copying the state forward would hand the target
-/// generation a manifest its own schema contradicts, so the store refuses here — before anything is
-/// published or discarded — instead of at the first read, where the failure is unrecoverable.
-///
-/// A field the target no longer declares as a CRDT field is left alone: its state stays dormant in
-/// the generation, exactly as an incompatible `OriginKind::LocalField` does, so a later release can
-/// declare it again and reclaim it.
-fn candidate_crdt_kind_assert(
-    target: &StoreSchema,
-    manifest: &crate::types::CrdtFieldManifest,
-    generation: i64,
-) -> Result<(), StorageError> {
-    let Some(declared) = target
-        .tables
-        .iter()
-        .find(|table| table.name == manifest.table)
-        .and_then(|table| {
-            table
-                .crdt_fields
-                .iter()
-                .find(|field| field.field == manifest.field)
-        })
-    else {
-        return Ok(());
-    };
-    if declared.kind == manifest.kind {
-        return Ok(());
-    }
-    Err(StorageError::IncompatibleStore(format!(
-        "{}.{} on row {} holds {} CRDT state and generation {generation} declares it {}; a CRDT \
-         field's kind cannot change while the field holds causal history. Declare the new kind \
-         under a new field name and carry the value across in an ordinary replicated mutation \
-         once the store is open, or remove this field's CRDT state first. The active store was \
-         preserved.",
-        manifest.table,
-        manifest.field,
-        manifest.row_id,
-        manifest.kind.as_wire(),
-        declared.kind.as_wire(),
-    )))
-}
-
-fn candidate_crdt_effect_cursor(effect: &crate::types::CrdtEffectRecord) -> CandidateCrdtCursor {
-    CandidateCrdtCursor {
-        table: effect.table.clone(),
-        row_id: effect.row_id.clone(),
-        field: effect.field.clone(),
-        epoch: effect.epoch,
-        effect_id: effect.effect_id.clone(),
-    }
-}
-
-const QUEUE_POLICY_PAGE_SIZE: usize = 256;
-const QUEUE_POLICY_MAX_REQUEST_BYTES: usize = 256 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct OwnerLease {
@@ -239,7 +643,7 @@ impl SubscriptionStateDigest {
 
     fn finish(self) -> Vec<u8> {
         let mut hash = Sha256::new();
-        hash.update(b"convex-embedded-remote-subscription-state-v1");
+        hash.update(b"convex-embedded-remote-subscription-state");
         hash.update(self.count.to_be_bytes());
         hash.update(self.xor);
         hash.finalize().to_vec()
@@ -260,20 +664,6 @@ struct RemoteSeedRecord {
     doc: DocWrite,
     mapping: IdMapping,
     head: RowHead,
-}
-
-struct OriginPayloadReference {
-    row_id: i64,
-    kind: i64,
-    codec: i64,
-    flags: i64,
-    payload: Vec<u8>,
-}
-
-struct OriginPayloadMarkPage {
-    hashes: Vec<Vec<u8>>,
-    cursor: (i64, usize),
-    touched: usize,
 }
 
 struct TableRuntime {
@@ -309,6 +699,7 @@ impl TableRuntime {
 }
 
 pub struct EmbeddedStore {
+    instance: u64,
     driver: TursoDriver,
     identity_key: MutableKey,
     selector_key: String,
@@ -330,7 +721,7 @@ pub struct EmbeddedStore {
     /// every value it will ever hand out — the same reason authoritative results are observed
     /// after commit rather than during.
     commit_seq_pending: Mutex<i64>,
-    peer_id: Mutex<Option<u64>>,
+    replica_id: Mutex<Option<[u8; 16]>>,
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
     hydrated_field_cache: Mutex<crate::crdt::HydratedFieldCache<CrdtField>>,
@@ -362,7 +753,7 @@ impl EmbeddedStore {
 
     #[allow(
         clippy::too_many_lines,
-        reason = "opening validates one ordered durable-baseline handshake before exposing the store"
+        reason = "opening validates the physical layout before exposing the store"
     )]
     pub fn open_with_identity_key(path: &str, identity_key: &str) -> Result<Self, StorageError> {
         let path_key = lock_key(path);
@@ -382,37 +773,12 @@ impl EmbeddedStore {
             }
             Ok(())
         })?;
-        let stored_epoch = if has_tables {
-            let stored_epoch = driver
-                .run_row(sql::READ_USER_VERSION, Vec::new(), |row| int_at(row, 0))?
-                .unwrap_or(0);
-            if stored_epoch < DURABLE_STORE_EPOCH {
-                return Err(StorageError::PreBaselineStore {
-                    found: stored_epoch,
-                    minimum: DURABLE_STORE_EPOCH,
-                });
-            }
-            if stored_epoch > DURABLE_STORE_EPOCH {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "store epoch {stored_epoch} is newer than the supported durable baseline {DURABLE_STORE_EPOCH}; the store was preserved"
-                )));
-            }
-            stored_epoch
-        } else {
-            0
-        };
+        if has_tables && !has_bootstrap {
+            return Err(StorageError::IncompatibleStore(
+                "the store has no current bootstrap layout; the store was preserved".to_owned(),
+            ));
+        }
         if has_bootstrap {
-            let bootstrap_version = bootstrap_i64_read(&driver, sql::BOOTSTRAP_VERSION_KEY)?
-                .ok_or_else(|| {
-                    StorageError::IncompatibleStore(
-                        "bootstrap has no format version; the store was preserved".to_owned(),
-                    )
-                })?;
-            if bootstrap_version != sql::BOOTSTRAP_VERSION {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "unsupported bootstrap version {bootstrap_version}; the store was preserved"
-                )));
-            }
             let active_contract = driver
                 .run_row(
                     sql::READ_BOOTSTRAP,
@@ -431,13 +797,11 @@ impl EmbeddedStore {
                         "bootstrap has no active contract; the store was preserved".to_owned(),
                     )
                 })?;
-            if !contract_matches_store_epoch(&active_contract, stored_epoch)
-                || active_contract.bootstrap_version != bootstrap_version
-            {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "active contract epoch/bootstrap ({}/{}) does not match SQLite/bootstrap ({stored_epoch}/{bootstrap_version}); the store was preserved",
-                    active_contract.package_epoch, active_contract.bootstrap_version
-                )));
+            if !contract_matches_current_layout(&active_contract) {
+                return Err(StorageError::IncompatibleStore(
+                    "the active contract does not match the current exact physical layout; the store was preserved"
+                        .to_owned(),
+                ));
             }
             let generation =
                 bootstrap_i64_read(&driver, sql::ACTIVE_GENERATION_KEY)?.ok_or_else(|| {
@@ -448,6 +812,7 @@ impl EmbeddedStore {
             driver.generation_write(generation);
         }
         Ok(Self {
+            instance: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             driver,
             identity_key: MutableKey::new(identity_key.to_owned()),
             selector_key: identity_key.to_owned(),
@@ -461,7 +826,7 @@ impl EmbeddedStore {
             clock: Mutex::new(Clock::new()),
             creation_time_pending: Mutex::new(0.0),
             commit_seq_pending: Mutex::new(0),
-            peer_id: Mutex::new(None),
+            replica_id: Mutex::new(None),
             absent_mutations: Mutex::new(FxHashMap::default()),
             remote_state_cache: Mutex::new(FxHashMap::default()),
             hydrated_field_cache: Mutex::new(crate::crdt::HydratedFieldCache::new(
@@ -537,7 +902,7 @@ impl EmbeddedStore {
         let state = serde_json::to_string(&(identity_key, identity_json))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let has_origin = self.read_tables()?.iter().any(|table| table == sql::ORIGIN);
-        self.transaction_unlocked(|| {
+        let replica_id = self.transaction_unlocked(|| {
             self.write_meta_for_identity_unlocked(&self.selector_key, IDENTITY_STATE_META, &state)?;
             if has_origin {
                 self.origin_write_for_identity_unlocked(
@@ -546,16 +911,22 @@ impl EmbeddedStore {
                     self.selector_key.as_bytes(),
                     state.as_bytes(),
                 )?;
+                return self
+                    .ensure_replica_for_identity_unlocked(identity_key)
+                    .map(Some);
             }
-            Ok(())
+            Ok(None)
         })?;
         if self.identity_key.clone() == identity_key {
+            if let Some(replica_id) = replica_id {
+                *lock(&self.replica_id) = Some(replica_id);
+            }
             return Ok(());
         }
         self.identity_key.write(identity_key.to_owned());
         self.commit_seq_key
             .write(commit_seq_key(&self.path_key, identity_key));
-        *lock(&self.peer_id) = None;
+        *lock(&self.replica_id) = replica_id;
         lock(&self.absent_mutations).clear();
         *lock(&self.clock) = Clock::new();
         self.reset_commit_seq_cache(self.commit_seq_high_unlocked()?);
@@ -577,7 +948,6 @@ impl EmbeddedStore {
         let schema_manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let _guard = lock(&self.operation_lock);
-        let stored_version = self.read_user_version()?;
         let existing_tables = self.read_tables()?;
         let has_bootstrap = existing_tables.iter().any(|table| table == sql::BOOTSTRAP);
         if has_bootstrap {
@@ -614,22 +984,13 @@ impl EmbeddedStore {
                 &schema_manifest,
                 &existing_tables,
             )?;
-            return self.activate_schema_unlocked(schema);
-        }
-        if stored_version < DURABLE_STORE_EPOCH {
-            return Err(StorageError::PreBaselineStore {
-                found: stored_version,
-                minimum: DURABLE_STORE_EPOCH,
-            });
-        }
-        if stored_version > DURABLE_STORE_EPOCH {
-            return Err(StorageError::IncompatibleStore(format!(
-                "unsupported store epoch {stored_version}; the existing store was preserved"
-            )));
+            self.activate_schema_unlocked(schema)?;
+            self.ensure_replica_id_unlocked()?;
+            return Ok(());
         }
         if !has_bootstrap {
             return Err(StorageError::IncompatibleStore(
-                "the store has no current durable-baseline bootstrap plane; the existing store was preserved"
+                "the store has no current bootstrap layout; the existing store was preserved"
                     .to_owned(),
             ));
         }
@@ -640,11 +1001,9 @@ impl EmbeddedStore {
                     "bootstrap has no active contract; the existing store was preserved".to_owned(),
                 )
             })?;
-        if !contract_matches_store_epoch(&active, stored_version)
-            || active.bootstrap_version != sql::BOOTSTRAP_VERSION
-        {
+        if !contract_matches_current_layout(&active) {
             return Err(StorageError::IncompatibleStore(
-                "the active contract does not match the SQLite/bootstrap versions; the existing store was preserved"
+                "the active contract does not match the current exact physical layout; the existing store was preserved"
                     .to_owned(),
             ));
         }
@@ -652,21 +1011,16 @@ impl EmbeddedStore {
         self.leader_fence_validate_for_contract_unlocked(&active)?;
         let active_setup = self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)?;
         let requested_setup = Self::target_setup_hash(&active_setup, schema);
-        if !active.has_current_format()
-            || !active.has_same_candidate_identity(&requested)
-            || requested_setup != active_setup
-        {
+        if !active.has_same_candidate_identity(&requested) || requested_setup != active_setup {
             return Err(StorageError::IncompatibleStore(
                 "the store contract changed; use the device migration runner instead of direct setup"
                     .to_owned(),
             ));
         }
         self.validate_physical_schema_unlocked(schema)?;
-        // Backfills the scheduler state index into stores created before it existed. It is absent
-        // from the hashed generation manifest on purpose, so no contract check can install it.
-        self.driver
-            .execute(sql::create_schedules_state_index(), Vec::new())?;
-        self.activate_schema_unlocked(schema)
+        self.activate_schema_unlocked(schema)?;
+        self.ensure_replica_id_unlocked()?;
+        Ok(())
     }
 
     fn stored_schema_manifest_unlocked(&self) -> Result<Option<StoreSchema>, StorageError> {
@@ -698,10 +1052,6 @@ impl EmbeddedStore {
             self.driver.execute(sql::CREATE_ORIGIN, Vec::new())?;
             self.driver
                 .execute(sql::CREATE_ORIGIN_PAYLOAD, Vec::new())?;
-            self.write_bootstrap_unlocked(
-                sql::BOOTSTRAP_VERSION_KEY,
-                sql::BOOTSTRAP_VERSION.to_string().as_bytes(),
-            )?;
             self.write_bootstrap_unlocked(sql::NEXT_GENERATION_KEY, b"2")?;
             self.driver.generation_write(1);
             self.create_system_schema_unlocked()?;
@@ -717,8 +1067,6 @@ impl EmbeddedStore {
             let contract = serde_json::to_vec(&StoreContract::for_schema(schema))
                 .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
             self.write_bootstrap_unlocked(sql::ACTIVE_CONTRACT_KEY, &contract)?;
-            self.driver
-                .execute(&sql::write_user_version(DURABLE_STORE_EPOCH), Vec::new())?;
             Ok(())
         })();
         match written {
@@ -729,7 +1077,7 @@ impl EmbeddedStore {
                 return Err(combine_rollback(error, rolled));
             }
         }
-        *lock(&self.peer_id) = None;
+        *lock(&self.replica_id) = None;
         self.reset_commit_seq_cache(0);
         self.driver.clear_statements();
         Ok(())
@@ -780,7 +1128,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         if !contract.has_exact_current_layout() {
             return Err(StorageError::IncompatibleStore(
-                "active contract is outside the supported public store baseline; the store was preserved"
+                "active contract does not match the current exact physical layout; the store was preserved"
                     .to_owned(),
             ));
         }
@@ -826,16 +1174,8 @@ impl EmbeddedStore {
         record_key: &[u8],
         payload: &[u8],
     ) -> Result<(), StorageError> {
-        let codec = origin_current_codec(kind);
         let kind = kind as i64;
-        let payload_hash = origin_hash(
-            identity_key,
-            kind,
-            record_key,
-            codec,
-            ORIGIN_FLAGS_NONE,
-            payload,
-        );
+        let payload_hash = origin_hash(identity_key, kind, record_key, ORIGIN_FLAGS_NONE, payload);
         self.driver.execute(
             sql::WRITE_ORIGIN,
             vec![
@@ -843,7 +1183,6 @@ impl EmbeddedStore {
                 text_value(identity_key.to_owned()),
                 Value::from_i64(kind),
                 Value::Blob(record_key.to_vec()),
-                Value::from_i64(codec),
                 Value::from_i64(ORIGIN_FLAGS_NONE),
                 Value::Blob(payload.to_vec()),
                 Value::Blob(payload_hash),
@@ -897,10 +1236,9 @@ impl EmbeddedStore {
                 identity_key: text_at(row, 0)?,
                 kind: int_at(row, 1)?,
                 record_key: blob_at(row, 2)?,
-                codec: int_at(row, 3)?,
-                flags: int_at(row, 4)?,
-                payload: blob_at(row, 5)?,
-                payload_hash: blob_at(row, 6)?,
+                flags: int_at(row, 3)?,
+                payload: blob_at(row, 4)?,
+                payload_hash: blob_at(row, 5)?,
             });
             Ok(())
         })?;
@@ -909,7 +1247,6 @@ impl EmbeddedStore {
                 &record.identity_key,
                 record.kind,
                 &record.record_key,
-                record.codec,
                 record.flags,
                 &record.payload,
             );
@@ -933,7 +1270,7 @@ impl EmbeddedStore {
         record_key: &[u8],
         value: &serde_json::Value,
     ) -> Result<(), StorageError> {
-        let (_, payload) = origin_encode_current(kind, value)?;
+        let payload = origin_encode(kind, value)?;
         self.origin_write_unlocked(kind, record_key, &payload)
     }
 
@@ -945,15 +1282,13 @@ impl EmbeddedStore {
         let generation = self.driver.generation();
         let identity_key = self.identity_key.clone();
         for chunk in records.chunks(CHUNK_SIZE) {
-            let mut params = Vec::with_capacity(chunk.len() * 8);
+            let mut params = Vec::with_capacity(chunk.len() * 7);
             for (kind, record_key, value) in chunk {
-                let codec = origin_current_codec(*kind);
-                let (_, payload) = origin_encode_current(*kind, value)?;
+                let payload = origin_encode(*kind, value)?;
                 let payload_hash = origin_hash(
                     &identity_key,
                     *kind as i64,
                     record_key,
-                    codec,
                     ORIGIN_FLAGS_NONE,
                     &payload,
                 );
@@ -962,7 +1297,6 @@ impl EmbeddedStore {
                     text_value(identity_key.clone()),
                     Value::from_i64(*kind as i64),
                     Value::Blob(record_key.clone()),
-                    Value::from_i64(codec),
                     Value::from_i64(ORIGIN_FLAGS_NONE),
                     Value::Blob(payload),
                     Value::Blob(payload_hash),
@@ -1003,9 +1337,8 @@ impl EmbeddedStore {
         let generation = self.driver.generation();
         let identity_key = self.identity_key.clone();
         let kind = OriginKind::RemoteMembership;
-        let codec = origin_current_codec(kind);
         for chunk in members.chunks(CHUNK_SIZE) {
-            let mut params = Vec::with_capacity(chunk.len() * 8);
+            let mut params = Vec::with_capacity(chunk.len() * 7);
             for member in chunk {
                 let record_key = origin_key(&[
                     subscription.as_bytes(),
@@ -1020,12 +1353,11 @@ impl EmbeddedStore {
                     "rangeUpper": null,
                     "rangeOrder": null,
                 });
-                let (_, payload) = origin_encode_current(kind, &value)?;
+                let payload = origin_encode(kind, &value)?;
                 let payload_hash = origin_hash(
                     &identity_key,
                     kind as i64,
                     &record_key,
-                    codec,
                     ORIGIN_FLAGS_NONE,
                     &payload,
                 );
@@ -1034,7 +1366,6 @@ impl EmbeddedStore {
                     text_value(identity_key.clone()),
                     Value::from_i64(kind as i64),
                     Value::Blob(record_key),
-                    Value::from_i64(codec),
                     Value::from_i64(ORIGIN_FLAGS_NONE),
                     Value::Blob(payload),
                     Value::Blob(payload_hash),
@@ -1201,11 +1532,6 @@ impl EmbeddedStore {
 
     fn origin_revision_write_unlocked(&self, state: &RevState) -> Result<(), StorageError> {
         let snapshot_hash = self.origin_payload_write_unlocked(&state.snapshot)?;
-        let log_hashes = state
-            .log
-            .iter()
-            .map(|delta| self.origin_payload_write_unlocked(delta))
-            .collect::<Result<Vec<_>, _>>()?;
         let archived = state.lifecycle.archived();
         self.origin_json_write_unlocked(
             OriginKind::Revision,
@@ -1220,7 +1546,6 @@ impl EmbeddedStore {
                 "revId": state.key.rev_id,
                 "frontier": base64::encode(&state.frontier),
                 "snapshotHash": base64::encode(snapshot_hash),
-                "logHashes": log_hashes.into_iter().map(base64::encode).collect::<Vec<_>>(),
                 "lifecycle": state.lifecycle.as_str(),
                 "parent": archived.map(|value| value.parent.as_str()),
                 "serverRevId": archived.and_then(|value| value.server_rev_id.as_deref()),
@@ -1303,11 +1628,6 @@ impl EmbeddedStore {
         Ok(hash)
     }
 
-    pub fn origin_payload_read(&self, hash: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.origin_payload_read_unlocked(hash)
-    }
-
     fn bootstrap_read_unlocked(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         self.driver.run_row(
             sql::READ_BOOTSTRAP,
@@ -1372,3042 +1692,6 @@ impl EmbeddedStore {
         }
     }
 
-    /// Create or resume an isolated generation carrying the active originated ledger.
-    #[allow(clippy::too_many_lines)]
-    pub fn migration_prepare(
-        &self,
-        schema: &StoreSchema,
-    ) -> Result<MigrationCandidate, StorageError> {
-        validate_store_schema(schema)?;
-        let target = StoreContract::for_schema(schema);
-        let mut target_contract_hash = target
-            .hash()
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let guard = lock(&self.operation_lock);
-        let existing_tables = self.read_tables()?;
-        if existing_tables.is_empty() {
-            // A first-install setup action still needs an unpublished generation: seed an empty
-            // active base contract, then re-enter normal candidate creation below. The action can
-            // therefore fail or be interrupted without ever publishing partial seed data.
-            let mut base_schema = schema.clone();
-            let has_setup = !base_schema.setup_hash.is_empty();
-            if has_setup {
-                base_schema.setup_hash.clear();
-            }
-            let signature = base_schema.hash.clone();
-            let manifest = serde_json::to_string(&base_schema)
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-            self.replace_store_unlocked(&base_schema, &signature, &manifest, &existing_tables)?;
-            self.validate_physical_schema_unlocked(&base_schema)?;
-            self.activate_schema_unlocked(&base_schema)?;
-            if has_setup {
-                drop(guard);
-                return self.migration_prepare(schema);
-            }
-            return Ok(MigrationCandidate {
-                active_generation: self.driver.generation(),
-                candidate_generation: self.driver.generation(),
-                cleanup_generation: None,
-                source_schema: base_schema,
-                setup_complete: true,
-                source_contract_hash: target_contract_hash.clone(),
-                target_contract_hash,
-                retired_generations: Vec::new(),
-                required: false,
-                resumed: false,
-            });
-        }
-        let stored_version = self.read_user_version()?;
-        if stored_version < DURABLE_STORE_EPOCH {
-            return Err(StorageError::PreBaselineStore {
-                found: stored_version,
-                minimum: DURABLE_STORE_EPOCH,
-            });
-        }
-        if stored_version > DURABLE_STORE_EPOCH {
-            return Err(StorageError::IncompatibleStore(format!(
-                "store epoch {stored_version} is newer than the supported durable baseline {DURABLE_STORE_EPOCH}; the store was preserved"
-            )));
-        }
-        if !existing_tables.iter().any(|table| table == sql::BOOTSTRAP) {
-            return Err(StorageError::IncompatibleStore(
-                "the store has no current durable-baseline bootstrap plane; the store was preserved"
-                    .to_owned(),
-            ));
-        }
-        let resolved_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "bootstrap has no active generation; the store was preserved".to_owned(),
-                )
-            })?;
-        self.driver.generation_write(resolved_generation);
-        let active_generation = self.driver.generation();
-        let source_schema = self.stored_schema_manifest_unlocked()?.ok_or_else(|| {
-            StorageError::IncompatibleStore(
-                "active generation has no stored schema manifest; the store was preserved"
-                    .to_owned(),
-            )
-        })?;
-        let retired_generations = self.retired_generations_read_unlocked()?;
-        let active = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "bootstrap has no active contract; the store was preserved".to_owned(),
-                )
-            })?;
-        if !contract_matches_store_epoch(&active, stored_version)
-            || active.bootstrap_version != sql::BOOTSTRAP_VERSION
-            || active.app_schema_hash != source_schema.hash
-        {
-            return Err(StorageError::IncompatibleStore(
-                "the active contract does not match the supported SQLite/bootstrap/schema contract; the store was preserved"
-                .to_owned(),
-            ));
-        }
-        self.leader_fence_validate_for_contract_unlocked(&active)?;
-        let active_setup_hash = self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)?;
-        let target_setup_hash = Self::target_setup_hash(&active_setup_hash, schema);
-        target_contract_hash = target
-            .hash()
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let source_contract_hash = active
-            .hash()
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        if active.kernel_layout_hash != target.kernel_layout_hash {
-            return Err(StorageError::IncompatibleStore(
-                "the kernel layout fingerprint changed without a supported store-contract upgrade; the store was preserved"
-                    .to_owned(),
-            ));
-        }
-        if active.has_current_format()
-            && active.has_same_candidate_identity(&target)
-            && target_setup_hash == active_setup_hash
-        {
-            self.validate_physical_schema_unlocked(schema)?;
-            self.activate_schema_unlocked(schema)?;
-            return Ok(MigrationCandidate {
-                active_generation,
-                candidate_generation: active_generation,
-                cleanup_generation: None,
-                source_schema,
-                setup_complete: true,
-                source_contract_hash,
-                target_contract_hash,
-                retired_generations,
-                required: false,
-                resumed: false,
-            });
-        }
-        if target.package_epoch < active.package_epoch {
-            return Err(StorageError::IncompatibleStore(format!(
-                "store contract epoch {} is newer than runtime epoch {}; the store was preserved",
-                active.package_epoch, target.package_epoch
-            )));
-        }
-        if (target.generation_layout_hash != active.generation_layout_hash
-            || target.origin_writer_hash != active.origin_writer_hash)
-            && target.package_epoch <= active.package_epoch
-        {
-            return Err(StorageError::IncompatibleStore(
-                "the generation layout or origin writer changed without advancing the package epoch; the store was preserved"
-                    .to_owned(),
-            ));
-        }
-        let target_json = serde_json::to_vec(&target)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let resume = self
-            .bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)?
-            .zip(self.bootstrap_i64_read_unlocked(sql::CANDIDATE_SOURCE_KEY)?)
-            .filter(|(_, source)| *source == active_generation)
-            .filter(|_| {
-                self.bootstrap_read_unlocked(sql::CANDIDATE_CONTRACT_KEY)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(target_json.as_slice())
-            })
-            .filter(|_| {
-                self.bootstrap_read_unlocked(sql::CANDIDATE_SETUP_HASH_KEY)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(target_setup_hash.as_bytes())
-            })
-            .filter(|_| {
-                self.bootstrap_read_unlocked(sql::CANDIDATE_RETIRE_STATE_KEY)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    != Some(b"authorized")
-            });
-        if let Some((candidate_generation, _)) = resume {
-            // A process can die while finalization is rebuilding the candidate projection. Origins
-            // remain authoritative for everything they can rebuild, so discard those unpublished
-            // generation tables and recreate an empty target projection before the next bind.
-            // Resetting only the cursor would replay non-idempotent system records (notably
-            // mutations) over their partial prior copies.
-            if self
-                .bootstrap_read_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY)?
-                .as_deref()
-                == Some(b"running")
-            {
-                let previous_generation = self.driver.generation();
-                self.driver.generation_write(candidate_generation);
-                let rebuilt =
-                    self.reset_candidate_projection_unlocked(schema, candidate_generation);
-                self.driver.generation_write(previous_generation);
-                rebuilt?;
-                self.write_bootstrap_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY, b"pending")?;
-            }
-            return Ok(MigrationCandidate {
-                active_generation,
-                candidate_generation,
-                cleanup_generation: None,
-                source_schema,
-                setup_complete: matches!(
-                    self.bootstrap_read_unlocked(sql::CANDIDATE_SETUP_STATE_KEY)?
-                        .as_deref(),
-                    Some(b"complete" | b"skipped")
-                ),
-                source_contract_hash,
-                target_contract_hash,
-                retired_generations,
-                required: true,
-                resumed: true,
-            });
-        }
-
-        let stale_candidate = self.bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)?;
-        if let Some(stale) = stale_candidate {
-            if stale <= active_generation {
-                return Err(StorageError::IncompatibleStore(
-                    "candidate generation metadata is not ahead of the active generation; the store was preserved"
-                        .to_owned(),
-                ));
-            }
-            if self
-                .bootstrap_read_unlocked(sql::CANDIDATE_RETIRE_STATE_KEY)?
-                .as_deref()
-                != Some(b"authorized")
-            {
-                self.transaction_unlocked(|| {
-                    self.write_bootstrap_unlocked(sql::CANDIDATE_RETIRE_STATE_KEY, b"authorized")
-                })?;
-            }
-            return Ok(MigrationCandidate {
-                active_generation,
-                candidate_generation: stale,
-                cleanup_generation: Some(stale),
-                source_schema,
-                setup_complete: true,
-                source_contract_hash,
-                target_contract_hash,
-                retired_generations,
-                required: false,
-                resumed: false,
-            });
-        }
-        let candidate_generation = self
-            .bootstrap_i64_read_unlocked(sql::NEXT_GENERATION_KEY)?
-            .unwrap_or_else(|| active_generation.saturating_add(1));
-        if candidate_generation <= active_generation {
-            return Err(StorageError::IncompatibleStore(
-                "candidate generation metadata is not ahead of the active generation; the store was preserved"
-                    .to_owned(),
-            ));
-        }
-        let schema_manifest = serde_json::to_string(schema)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let previous_generation = self.driver.generation();
-        self.transaction_begin_unlocked()?;
-        let written = (|| {
-            self.driver.generation_write(candidate_generation);
-            self.create_system_schema_unlocked()?;
-            self.create_doc_schema_unlocked(schema)?;
-            self.write_meta_unlocked(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
-            self.write_meta_unlocked(SCHEMA_MANIFEST_KEY, &schema_manifest)?;
-            self.write_bootstrap_unlocked(
-                sql::CANDIDATE_GENERATION_KEY,
-                candidate_generation.to_string().as_bytes(),
-            )?;
-            self.write_bootstrap_unlocked(
-                sql::CANDIDATE_SOURCE_KEY,
-                active_generation.to_string().as_bytes(),
-            )?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_CONTRACT_KEY, &target_json)?;
-            self.write_bootstrap_unlocked(
-                sql::CANDIDATE_SETUP_HASH_KEY,
-                target_setup_hash.as_bytes(),
-            )?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, b"pending")?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
-            self.write_bootstrap_unlocked(
-                sql::CANDIDATE_SETUP_STATE_KEY,
-                if target_setup_hash.is_empty() {
-                    b"skipped"
-                } else {
-                    b"pending"
-                },
-            )?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY, b"pending")?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY, b"collecting")?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::CANDIDATE_RETIRE_STATE_KEY.to_owned())],
-            )?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::CANDIDATE_COPY_CURSOR_KEY.to_owned())],
-            )?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned())],
-            )?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(
-                    sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY.to_owned(),
-                )],
-            )?;
-            self.write_bootstrap_unlocked(
-                sql::NEXT_GENERATION_KEY,
-                candidate_generation
-                    .saturating_add(1)
-                    .to_string()
-                    .as_bytes(),
-            )?;
-            Ok(())
-        })();
-        self.driver.generation_write(previous_generation);
-        match written {
-            Ok(()) => self.commit_transaction_unlocked()?,
-            Err(error) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
-                return Err(combine_rollback(error, rolled));
-            }
-        }
-        Ok(MigrationCandidate {
-            active_generation,
-            candidate_generation,
-            cleanup_generation: None,
-            source_schema,
-            setup_complete: target_setup_hash.is_empty(),
-            source_contract_hash,
-            target_contract_hash,
-            retired_generations,
-            required: true,
-            resumed: false,
-        })
-    }
-
-    /// Compatibility wrapper for direct Rust callers. Production bindings use
-    /// [`Self::migration_prepare`] and advance each bounded copy step explicitly.
-    pub fn migration_begin(
-        &self,
-        schema: &StoreSchema,
-    ) -> Result<MigrationCandidate, StorageError> {
-        let mut candidate = self.migration_prepare(schema)?;
-        while let Some(generation) = candidate.cleanup_generation {
-            while !self.migration_retire_step(generation)?.done {}
-            candidate = self.migration_prepare(schema)?;
-        }
-        if candidate.required {
-            while !self
-                .migration_copy_step(candidate.candidate_generation)?
-                .done
-            {}
-        }
-        Ok(candidate)
-    }
-
-    /// Bind ordinary store reads and commits to a prepared candidate generation.
-    ///
-    /// The caller must unbind before committing or abandoning the candidate. This is deliberately
-    /// a store phase, rather than a second raw-record API: a setup runner sees the usual document
-    /// store and every one of its transactions is written into the unpublished generation.
-    pub fn migration_bind_prepare(
-        &self,
-        schema: &StoreSchema,
-        generation: i64,
-    ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        let active_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "bootstrap has no active generation; the store was preserved".to_owned(),
-                )
-            })?;
-        if self.driver.generation() != active_generation {
-            return Err(StorageError::Unsatisfiable(
-                "cannot bind a candidate while another store generation is active".to_owned(),
-            ));
-        }
-        let active_tables = lock(&self.tables).clone();
-        self.driver.generation_write(generation);
-        if let Err(error) = self.create_doc_schema_unlocked(schema) {
-            self.driver.generation_write(active_generation);
-            return Err(error);
-        }
-        if let Err(error) = self.activate_schema_unlocked(schema) {
-            self.driver.generation_write(active_generation);
-            *lock(&self.tables) = active_tables;
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    /// Compatibility wrapper for Rust callers. Production bindings call
-    /// [`Self::migration_bind_prepare`] and yield after every durable materialization page.
-    pub fn migration_bind(
-        &self,
-        schema: &StoreSchema,
-        generation: i64,
-    ) -> Result<(), StorageError> {
-        self.migration_bind_prepare(schema, generation)?;
-        let materialized = (|| {
-            while !self.migration_materialize_step(generation)?.done {}
-            Ok::<_, StorageError>(())
-        })();
-        if let Err(error) = materialized {
-            drop(self.migration_unbind());
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    /// Restore ordinary store reads and commits to the published generation after setup work.
-    pub fn migration_unbind(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let bound_generation = self.driver.generation();
-        let bound_tables = lock(&self.tables).clone();
-        let active_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "bootstrap has no active generation; the store was preserved".to_owned(),
-                )
-            })?;
-        self.driver.generation_write(active_generation);
-        let active_schema = self.stored_schema_manifest_unlocked()?.ok_or_else(|| {
-            StorageError::IncompatibleStore(
-                "active generation has no stored schema manifest; the store was preserved"
-                    .to_owned(),
-            )
-        })?;
-        if let Err(error) = self.activate_schema_unlocked(&active_schema) {
-            self.driver.generation_write(bound_generation);
-            *lock(&self.tables) = bound_tables;
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    /// Durably records that the app setup action returned successfully for this candidate.
-    /// A crash before this transition reruns the idempotent action; a crash after it resumes at
-    /// target finalization without repeating already-completed application work.
-    pub fn migration_setup_complete(&self, generation: i64) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        if self.driver.generation() != generation {
-            return Err(StorageError::Unsatisfiable(
-                "candidate setup can complete only while that generation is bound".to_owned(),
-            ));
-        }
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::CANDIDATE_SETUP_STATE_KEY, b"complete")
-        })
-    }
-
-    /// Copy at most one ledger page into an unpublished candidate.
-    pub fn migration_copy_step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        let source_generation = self
-            .bootstrap_i64_read_unlocked(sql::CANDIDATE_SOURCE_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "candidate source generation is missing; the active store was preserved"
-                        .to_owned(),
-                )
-            })?;
-        if self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
-            .is_none()
-        {
-            return Err(StorageError::IncompatibleStore(
-                "active contract is missing; the active store was preserved".to_owned(),
-            ));
-        }
-        if self
-            .bootstrap_contract_read_unlocked(sql::CANDIDATE_CONTRACT_KEY)?
-            .is_none()
-        {
-            return Err(StorageError::IncompatibleStore(
-                "candidate contract is missing; the active store was preserved".to_owned(),
-            ));
-        }
-        self.candidate_origin_copy_step_unlocked(source_generation, generation)
-    }
-
-    fn candidate_origin_copy_step_unlocked(
-        &self,
-        source_generation: i64,
-        candidate_generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        if self
-            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
-            .as_deref()
-            != Some(b"origins")
-            && self
-                .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
-                .as_deref()
-                != Some(b"complete")
-        {
-            return self.candidate_crdt_copy_step_unlocked(source_generation, candidate_generation);
-        }
-        if self.candidate_origin_copy_complete_unlocked()? {
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
-        }
-        let cursor = self.candidate_origin_copy_cursor_read_unlocked()?;
-        let mut page = self.candidate_origin_copy_page_read_unlocked(source_generation, cursor)?;
-        if page.is_empty() {
-            self.transaction_unlocked(|| {
-                self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, b"complete")?;
-                self.driver.execute(
-                    sql::DELETE_BOOTSTRAP,
-                    vec![text_value(sql::CANDIDATE_COPY_CURSOR_KEY.to_owned())],
-                )
-            })?;
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
-        }
-        for record in &mut page {
-            *record = origin_record_encode_current(record)?;
-        }
-        let next = page
-            .last()
-            .map(|record| OriginCursor {
-                identity_key: record.identity_key.clone(),
-                kind: record.kind,
-                record_key: record.record_key.clone(),
-            })
-            .expect("non-empty candidate copy page");
-        let encoded = serde_json::to_vec(&origin_cursor_json(&next))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.transaction_unlocked(|| {
-            for record in &page {
-                self.driver.execute(
-                    sql::WRITE_ORIGIN,
-                    vec![
-                        Value::from_i64(candidate_generation),
-                        text_value(record.identity_key.clone()),
-                        Value::from_i64(record.kind),
-                        Value::Blob(record.record_key.clone()),
-                        Value::from_i64(record.codec),
-                        Value::from_i64(record.flags),
-                        Value::Blob(record.payload.clone()),
-                        Value::Blob(record.payload_hash.clone()),
-                    ],
-                )?;
-            }
-            self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY, &encoded)
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records: page.len(),
-        })
-    }
-
-    fn candidate_crdt_copy_step_unlocked(
-        &self,
-        source_generation: i64,
-        candidate_generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        let phase = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
-            .unwrap_or_else(|| b"pending".to_vec());
-        let phase = std::str::from_utf8(&phase).map_err(|error| {
-            StorageError::IncompatibleStore(format!(
-                "candidate CRDT copy state is invalid: {error}"
-            ))
-        })?;
-        let phase = match phase {
-            "pending" => "checkpoints",
-            "checkpoints" | "manifests" | "effects" => phase,
-            other => {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "candidate CRDT copy state is invalid: {other}"
-                )));
-            }
-        };
-        let cursor = self.candidate_crdt_copy_cursor_read_unlocked()?;
-        let source = self.driver.generation();
-        if source != source_generation {
-            return Err(StorageError::Unsatisfiable(
-                "candidate CRDT copy must read the active source generation".to_owned(),
-            ));
-        }
-        match phase {
-            "checkpoints" => {
-                let page = self.candidate_crdt_checkpoints_read_unlocked(&cursor)?;
-                if page.is_empty() {
-                    return self.candidate_crdt_copy_phase_advance_unlocked("manifests");
-                }
-                let next = candidate_crdt_checkpoint_cursor(page.last().expect("non-empty page"));
-                self.driver.generation_write(candidate_generation);
-                let written = self.transaction_unlocked(|| {
-                    for checkpoint in &page {
-                        self.crdt_checkpoint_write_unlocked(checkpoint)?;
-                    }
-                    self.candidate_crdt_copy_cursor_write_unlocked(&next, "checkpoints")
-                });
-                self.driver.generation_write(source_generation);
-                written?;
-                Ok(MigrationStep {
-                    done: false,
-                    records: page.len(),
-                })
-            }
-            "manifests" => {
-                let page = self.candidate_crdt_manifests_read_unlocked(&cursor)?;
-                if page.is_empty() {
-                    return self.candidate_crdt_copy_phase_advance_unlocked("effects");
-                }
-                let next = candidate_crdt_manifest_cursor(page.last().expect("non-empty page"));
-                self.driver.generation_write(candidate_generation);
-                let written = (|| {
-                    let target = self.stored_schema_manifest_unlocked()?.ok_or_else(|| {
-                        StorageError::IncompatibleStore(
-                            "the candidate generation has no stored schema manifest; the active store was preserved"
-                                .to_owned(),
-                        )
-                    })?;
-                    self.transaction_unlocked(|| {
-                        for manifest in &page {
-                            candidate_crdt_kind_assert(&target, manifest, candidate_generation)?;
-                            self.crdt_manifest_write_unlocked(manifest)?;
-                        }
-                        self.candidate_crdt_copy_cursor_write_unlocked(&next, "manifests")
-                    })
-                })();
-                self.driver.generation_write(source_generation);
-                written?;
-                Ok(MigrationStep {
-                    done: false,
-                    records: page.len(),
-                })
-            }
-            "effects" => {
-                let page = self.candidate_crdt_effects_read_unlocked(&cursor)?;
-                if page.is_empty() {
-                    return self.candidate_crdt_copy_phase_advance_unlocked("origins");
-                }
-                let next = candidate_crdt_effect_cursor(page.last().expect("non-empty page"));
-                self.driver.generation_write(candidate_generation);
-                let written = self.transaction_unlocked(|| {
-                    for effect in &page {
-                        self.crdt_effect_copy_unlocked(effect)?;
-                    }
-                    self.candidate_crdt_copy_cursor_write_unlocked(&next, "effects")
-                });
-                self.driver.generation_write(source_generation);
-                written?;
-                Ok(MigrationStep {
-                    done: false,
-                    records: page.len(),
-                })
-            }
-            _ => unreachable!("candidate CRDT copy phase was validated"),
-        }
-    }
-
-    fn candidate_crdt_copy_phase_advance_unlocked(
-        &self,
-        phase: &str,
-    ) -> Result<MigrationStep, StorageError> {
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::CANDIDATE_COPY_CURSOR_KEY.to_owned())],
-            )
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records: 0,
-        })
-    }
-
-    fn candidate_crdt_copy_cursor_read_unlocked(
-        &self,
-    ) -> Result<CandidateCrdtCursor, StorageError> {
-        self.bootstrap_read_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY)?
-            .map(|bytes| {
-                serde_json::from_slice(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "candidate CRDT copy cursor is invalid: {error}"
-                    ))
-                })
-            })
-            .transpose()
-            .map(Option::unwrap_or_default)
-    }
-
-    fn candidate_crdt_copy_cursor_write_unlocked(
-        &self,
-        cursor: &CandidateCrdtCursor,
-        phase: &str,
-    ) -> Result<(), StorageError> {
-        let bytes = serde_json::to_vec(cursor)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
-        self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY, &bytes)
-    }
-
-    fn candidate_crdt_checkpoints_read_unlocked(
-        &self,
-        cursor: &CandidateCrdtCursor,
-    ) -> Result<Vec<crate::types::CrdtCheckpoint>, StorageError> {
-        let mut page = Vec::with_capacity(256);
-        self.driver.run_rows(
-            sql::read_crdt_checkpoints_after(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.field.clone()),
-                text_value(cursor.field.clone()),
-                Value::from_i64(cursor.epoch),
-                Value::from_i64(256),
-            ],
-            |row| {
-                page.push(crate::types::CrdtCheckpoint {
-                    table: text_at(row, 0)?,
-                    row_id: text_at(row, 1)?,
-                    field: text_at(row, 2)?,
-                    epoch: int_at(row, 3)?,
-                    kind: crate::types::CrdtFieldKind::parse_wire(&text_at(row, 4)?)
-                        .ok_or_else(|| json_decode("CRDT checkpoint kind"))?,
-                    hash: text_at(row, 5)?,
-                    through_cursor: optional_text_at(row, 6)?,
-                    bytes: blob_at(row, 7)?,
-                    created_time: int_at(row, 8)?,
-                });
-                Ok(())
-            },
-        )?;
-        page.iter().try_for_each(validate_crdt_checkpoint)?;
-        Ok(page)
-    }
-
-    fn candidate_crdt_manifests_read_unlocked(
-        &self,
-        cursor: &CandidateCrdtCursor,
-    ) -> Result<Vec<crate::types::CrdtFieldManifest>, StorageError> {
-        let mut page = Vec::with_capacity(256);
-        self.driver.run_rows(
-            sql::read_crdt_manifests_after(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.field.clone()),
-                Value::from_i64(256),
-            ],
-            |row| {
-                let hash = optional_text_at(row, 9)?;
-                let through_cursor = optional_text_at(row, 10)?;
-                let checkpoint = match (hash, through_cursor) {
-                    (Some(hash), through_cursor) => Some(crate::types::CrdtCheckpointRef {
-                        hash,
-                        through_cursor,
-                    }),
-                    (None, None) => None,
-                    (None, Some(_)) => return Err(json_decode("CRDT manifest checkpoint hash")),
-                };
-                page.push(crate::types::CrdtFieldManifest {
-                    table: text_at(row, 0)?,
-                    row_id: text_at(row, 1)?,
-                    field: text_at(row, 2)?,
-                    kind: crate::types::CrdtFieldKind::parse_wire(&text_at(row, 3)?)
-                        .ok_or_else(|| json_decode("CRDT manifest kind"))?,
-                    epoch: int_at(row, 4)?,
-                    version: int_at(row, 5)?,
-                    frontier: blob_at(row, 6)?,
-                    accepted_frontier: blob_at(row, 7)?,
-                    accepted_cursor: optional_text_at(row, 8)?,
-                    checkpoint,
-                });
-                Ok(())
-            },
-        )?;
-        page.iter().try_for_each(validate_crdt_manifest)?;
-        Ok(page)
-    }
-
-    fn candidate_crdt_effects_read_unlocked(
-        &self,
-        cursor: &CandidateCrdtCursor,
-    ) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
-        let mut page = Vec::with_capacity(256);
-        self.driver.run_rows(
-            sql::read_crdt_effects_after_global(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.field.clone()),
-                text_value(cursor.field.clone()),
-                Value::from_i64(cursor.epoch),
-                Value::from_i64(cursor.epoch),
-                text_value(cursor.effect_id.clone()),
-                Value::from_i64(256),
-            ],
-            |row| {
-                page.push(crate::types::CrdtEffectRecord {
-                    table: text_at(row, 0)?,
-                    row_id: text_at(row, 1)?,
-                    field: text_at(row, 2)?,
-                    epoch: int_at(row, 3)?,
-                    effect_id: text_at(row, 4)?,
-                    peer_id: optional_text_at(row, 5)?,
-                    kind: crate::types::CrdtFieldKind::parse_wire(&text_at(row, 6)?)
-                        .ok_or_else(|| json_decode("CRDT effect kind"))?,
-                    hash: text_at(row, 7)?,
-                    intent: optional_text_at(row, 8)?
-                        .map(|intent| {
-                            serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
-                                expected: "CRDT effect intent JSON",
-                                index: 8,
-                                got: error.to_string(),
-                            })
-                        })
-                        .transpose()?,
-                    status: crate::types::CrdtEffectStatus::parse_wire(&text_at(row, 9)?)
-                        .ok_or_else(|| json_decode("CRDT effect status"))?,
-                    append_cursor: optional_text_at(row, 10)?,
-                    payload: blob_at(row, 11)?,
-                    created_time: int_at(row, 12)?,
-                });
-                Ok(())
-            },
-        )?;
-        page.iter().try_for_each(validate_crdt_effect)?;
-        Ok(page)
-    }
-
-    fn candidate_origin_copy_complete_unlocked(&self) -> Result<bool, StorageError> {
-        Ok(self
-            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
-            .as_deref()
-            == Some(b"complete"))
-    }
-
-    fn candidate_origin_copy_cursor_read_unlocked(&self) -> Result<OriginCursor, StorageError> {
-        Ok(self
-            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY)?
-            .map(|bytes| -> Result<OriginCursor, StorageError> {
-                let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "candidate copy cursor is corrupt: {error}"
-                    ))
-                })?;
-                Ok(OriginCursor {
-                    identity_key: json_str(&value, "identityKey")?.to_owned(),
-                    kind: json_i64(&value, "kind")?,
-                    record_key: decode_base64_field(&value, "recordKey")?,
-                })
-            })
-            .transpose()?
-            .unwrap_or_default())
-    }
-
-    fn candidate_origin_copy_page_read_unlocked(
-        &self,
-        source_generation: i64,
-        cursor: OriginCursor,
-    ) -> Result<Vec<OriginRecord>, StorageError> {
-        let mut page = Vec::with_capacity(512);
-        self.driver.run_rows(
-            sql::READ_ORIGIN,
-            vec![
-                Value::from_i64(source_generation),
-                text_value(cursor.identity_key.clone()),
-                text_value(cursor.identity_key.clone()),
-                Value::from_i64(cursor.kind),
-                text_value(cursor.identity_key.clone()),
-                Value::from_i64(cursor.kind),
-                Value::Blob(cursor.record_key),
-                Value::from_i64(512),
-            ],
-            |row| {
-                page.push(OriginRecord {
-                    identity_key: text_at(row, 0)?,
-                    kind: int_at(row, 1)?,
-                    record_key: blob_at(row, 2)?,
-                    codec: int_at(row, 3)?,
-                    flags: int_at(row, 4)?,
-                    payload: blob_at(row, 5)?,
-                    payload_hash: blob_at(row, 6)?,
-                });
-                Ok(())
-            },
-        )?;
-        Ok(page)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn migration_record_disposition_write(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: i64,
-        record_key: &[u8],
-        migration_id: &str,
-        reason: &str,
-        discard: bool,
-    ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        self.transaction_unlocked(|| {
-            self.migration_record_disposition_write_unlocked(
-                generation,
-                identity_key,
-                kind,
-                record_key,
-                migration_id,
-                reason,
-                discard,
-            )
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn migration_record_disposition_write_unlocked(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: i64,
-        record_key: &[u8],
-        migration_id: &str,
-        reason: &str,
-        discard: bool,
-    ) -> Result<(), StorageError> {
-        let record = self
-            .origin_record_read_unlocked(generation, identity_key, kind, record_key)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("originated record is missing".to_owned())
-            })?;
-        if record.flags != ORIGIN_FLAGS_NONE {
-            return Err(StorageError::Unsatisfiable(
-                "originated record already has a disposition".to_owned(),
-            ));
-        }
-        let flags = if discard {
-            ORIGIN_FLAG_DISCARDED
-        } else {
-            ORIGIN_FLAG_QUARANTINED
-        };
-        OriginKind::try_from(kind).map_err(|unknown| {
-            StorageError::IncompatibleStore(format!("unknown originated record kind {unknown}"))
-        })?;
-        let codec = ORIGIN_DISPOSITION_CODEC;
-        let payload = serde_json::to_vec(&serde_json::json!({
-            "migrationId": migration_id,
-            "reason": reason,
-            "priorCodec": record.codec,
-            "priorFlags": record.flags,
-            "priorPayload": if discard {
-                serde_json::Value::Null
-            } else {
-                serde_json::Value::String(base64::encode(&record.payload))
-            },
-            "priorPayloadHash": base64::encode(&record.payload_hash),
-        }))
-        .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let payload_hash = origin_hash(identity_key, kind, record_key, codec, flags, &payload);
-        self.driver.execute(
-            sql::WRITE_ORIGIN,
-            vec![
-                Value::from_i64(generation),
-                text_value(identity_key.to_owned()),
-                Value::from_i64(kind),
-                Value::Blob(record_key.to_vec()),
-                Value::from_i64(codec),
-                Value::from_i64(flags),
-                Value::Blob(payload),
-                Value::Blob(payload_hash),
-            ],
-        )
-    }
-
-    /// Advances one bounded page of the durable queued-mutation policy.
-    ///
-    /// JavaScript first contributes validator-derived causal thresholds in bounded pages, then
-    /// marks collection complete. Storage persists those thresholds as temporary candidate origin
-    /// records and advances association, disposition, and cleanup phases with a durable cursor.
-    /// Every transaction writes at most 256 threshold or association records. Association fanout
-    /// within one envelope has its own durable offset, so even an unusually large mutation cannot
-    /// create an unbounded write transaction.
-    pub fn migration_queue_policy_write(
-        &self,
-        generation: i64,
-        policy_json: &str,
-    ) -> Result<bool, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        if policy_json.len() > QUEUE_POLICY_MAX_REQUEST_BYTES {
-            return Err(StorageError::Unsatisfiable(
-                "candidate queue policy request exceeds the bounded input size".to_owned(),
-            ));
-        }
-        let policy: serde_json::Value =
-            serde_json::from_str(policy_json).map_err(|error| StorageError::Decode {
-                expected: "candidate queue policy JSON",
-                index: 0,
-                got: error.to_string(),
-            })?;
-        let threshold_values = policy
-            .get("thresholds")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| json_decode("candidate queue policy thresholds"))?;
-        if threshold_values.len() > QUEUE_POLICY_PAGE_SIZE {
-            return Err(StorageError::Unsatisfiable(format!(
-                "candidate queue policy accepts at most {QUEUE_POLICY_PAGE_SIZE} thresholds per call"
-            )));
-        }
-        let thresholds = threshold_values
-            .iter()
-            .map(|entry| {
-                Ok((
-                    json_str(entry, "identityKey")?.to_owned(),
-                    json_i64(entry, "commitSeq")?,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>, StorageError>>()?;
-        let collect_complete = policy
-            .get("collectComplete")
-            .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| json_decode("candidate queue policy collection state"))?;
-        let collection_cursor = policy
-            .get("cursor")
-            .filter(|cursor| !cursor.is_null())
-            .map(|cursor| -> Result<OriginCursor, StorageError> {
-                Ok(OriginCursor {
-                    identity_key: json_str(cursor, "identityKey")?.to_owned(),
-                    kind: json_i64(cursor, "kind")?,
-                    record_key: decode_base64_field(cursor, "recordKey")?,
-                })
-            })
-            .transpose()?;
-        let state = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
-            .and_then(|value| String::from_utf8(value).ok())
-            .unwrap_or_else(|| "collecting".to_owned());
-        if state == "complete" {
-            return Ok(true);
-        }
-        if state == "collecting" {
-            return self.transaction_unlocked(|| {
-                for (identity, commit_seq) in &thresholds {
-                    self.queue_policy_threshold_write_unlocked(generation, identity, *commit_seq)?;
-                }
-                if let Some(cursor) = &collection_cursor {
-                    self.queue_policy_cursor_write_unlocked(cursor, None)?;
-                }
-                if !collect_complete {
-                    return Ok(false);
-                }
-                let has_threshold = self.driver.run_row(
-                    sql::HAS_ORIGIN_KIND,
-                    vec![
-                        Value::from_i64(generation),
-                        Value::from_i64(OriginKind::CandidatePolicy as i64),
-                    ],
-                    |_| Ok(()),
-                )?;
-                let complete = has_threshold.is_none();
-                self.write_bootstrap_unlocked(
-                    sql::CANDIDATE_QUEUE_POLICY_STATE_KEY,
-                    if complete { b"complete" } else { b"associate" },
-                )?;
-                Ok(complete)
-            });
-        }
-        if !thresholds.is_empty() || collection_cursor.is_some() {
-            return Err(StorageError::IncompatibleStore(
-                "candidate queue policy received collection data after collection completed"
-                    .to_owned(),
-            ));
-        }
-
-        match state.as_str() {
-            "associate" => self.queue_policy_association_page_unlocked(generation),
-            "apply" => self.queue_policy_apply_page_unlocked(generation),
-            "cleanup" => self.queue_policy_cleanup_page_unlocked(generation),
-            other => Err(StorageError::IncompatibleStore(format!(
-                "candidate queue policy phase is invalid: {other}"
-            ))),
-        }
-    }
-
-    /// Read the durable queue-policy phase and validator-collection cursor.
-    pub fn migration_queue_policy_state_read(
-        &self,
-        generation: i64,
-    ) -> Result<String, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        let state = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
-            .and_then(|value| String::from_utf8(value).ok())
-            .unwrap_or_else(|| "collecting".to_owned());
-        let cursor = self.queue_policy_cursor_read_unlocked()?;
-        serde_json::to_string(&serde_json::json!({
-            "done": state == "complete",
-            "state": state,
-            "cursor": (cursor.origin != OriginCursor::default())
-                .then(|| origin_cursor_json(&cursor.origin)),
-        }))
-        .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-    }
-
-    fn queue_policy_threshold_write_unlocked(
-        &self,
-        generation: i64,
-        identity: &str,
-        commit_seq: i64,
-    ) -> Result<(), StorageError> {
-        let key = origin_key(&[b"threshold"]);
-        let previous = self
-            .origin_record_read_unlocked(
-                generation,
-                identity,
-                OriginKind::CandidatePolicy as i64,
-                &key,
-            )?
-            .map(|record| -> Result<i64, StorageError> {
-                let value: serde_json::Value = serde_json::from_slice(&record.payload)
-                    .map_err(|error| json_decode(&error.to_string()))?;
-                json_i64(&value, "commitSeq")
-            })
-            .transpose()?;
-        let commit_seq = previous.map_or(commit_seq, |previous| previous.min(commit_seq));
-        let payload = serde_json::to_vec(&serde_json::json!({ "commitSeq": commit_seq }))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.origin_write_for_generation_identity_unlocked(
-            generation,
-            identity,
-            OriginKind::CandidatePolicy,
-            &key,
-            &payload,
-        )
-    }
-
-    fn queue_policy_threshold_read_unlocked(
-        &self,
-        generation: i64,
-        identity: &str,
-    ) -> Result<Option<i64>, StorageError> {
-        self.origin_record_read_unlocked(
-            generation,
-            identity,
-            OriginKind::CandidatePolicy as i64,
-            &origin_key(&[b"threshold"]),
-        )?
-        .map(|record| {
-            let value: serde_json::Value = serde_json::from_slice(&record.payload)
-                .map_err(|error| json_decode(&error.to_string()))?;
-            json_i64(&value, "commitSeq")
-        })
-        .transpose()
-    }
-
-    fn queue_policy_marker_write_unlocked(
-        &self,
-        generation: i64,
-        identity: &str,
-        parts: &[&[u8]],
-    ) -> Result<(), StorageError> {
-        self.origin_write_for_generation_identity_unlocked(
-            generation,
-            identity,
-            OriginKind::CandidatePolicy,
-            &origin_key(parts),
-            b"{}",
-        )
-    }
-
-    fn queue_policy_marker_has_unlocked(
-        &self,
-        generation: i64,
-        identity: &str,
-        parts: &[&[u8]],
-    ) -> Result<bool, StorageError> {
-        Ok(self
-            .origin_record_read_unlocked(
-                generation,
-                identity,
-                OriginKind::CandidatePolicy as i64,
-                &origin_key(parts),
-            )?
-            .is_some())
-    }
-
-    fn queue_policy_cursor_read_unlocked(&self) -> Result<QueuePolicyCursor, StorageError> {
-        self.bootstrap_read_unlocked(sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?
-            .map(|bytes| {
-                let value: serde_json::Value = serde_json::from_slice(&bytes)
-                    .map_err(|error| json_decode(&error.to_string()))?;
-                let association_offset = value
-                    .get("associationOffset")
-                    .map(|offset| {
-                        offset
-                            .as_u64()
-                            .and_then(|offset| usize::try_from(offset).ok())
-                            .ok_or_else(|| json_decode("associationOffset"))
-                    })
-                    .transpose()?;
-                Ok(QueuePolicyCursor {
-                    origin: OriginCursor {
-                        identity_key: json_str(&value, "identityKey")?.to_owned(),
-                        kind: json_i64(&value, "kind")?,
-                        record_key: decode_base64_field(&value, "recordKey")?,
-                    },
-                    association_offset,
-                })
-            })
-            .transpose()
-            .map(Option::unwrap_or_default)
-    }
-
-    fn queue_policy_cursor_write_unlocked(
-        &self,
-        cursor: &OriginCursor,
-        association_offset: Option<usize>,
-    ) -> Result<(), StorageError> {
-        let mut value = origin_cursor_json(cursor);
-        if let Some(offset) = association_offset {
-            value
-                .as_object_mut()
-                .expect("origin cursor JSON is an object")
-                .insert("associationOffset".to_owned(), serde_json::json!(offset));
-        }
-        let encoded = serde_json::to_vec(&value)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap_unlocked(sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY, &encoded)
-    }
-
-    fn queue_policy_phase_write_unlocked(&self, phase: &str) -> Result<(), StorageError> {
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY, phase.as_bytes())?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(
-                    sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY.to_owned(),
-                )],
-            )
-        })
-    }
-
-    fn queue_policy_association_page_unlocked(
-        &self,
-        generation: i64,
-    ) -> Result<bool, StorageError> {
-        let cursor = self.queue_policy_cursor_read_unlocked()?;
-        if let Some(offset) = cursor.association_offset {
-            let record = self
-                .origin_record_read_unlocked(
-                    generation,
-                    &cursor.origin.identity_key,
-                    cursor.origin.kind,
-                    &cursor.origin.record_key,
-                )?
-                .ok_or_else(|| {
-                    StorageError::IncompatibleStore(
-                        "candidate queue association record disappeared".to_owned(),
-                    )
-                })?;
-            return self
-                .queue_policy_association_record_write_unlocked(generation, &record, offset);
-        }
-        let page =
-            self.origin_page_read_unlocked(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
-        let Some(next) = page.last().map(|record| OriginCursor {
-            identity_key: record.identity_key.clone(),
-            kind: record.kind,
-            record_key: record.record_key.clone(),
-        }) else {
-            self.queue_policy_phase_write_unlocked("apply")?;
-            return Ok(false);
-        };
-        for record in page.iter().filter(|record| {
-            record.flags == ORIGIN_FLAGS_NONE && record.kind == OriginKind::PushEnvelope as i64
-        }) {
-            let Some(threshold) =
-                self.queue_policy_threshold_read_unlocked(generation, &record.identity_key)?
-            else {
-                continue;
-            };
-            let value: serde_json::Value = serde_json::from_slice(&record.payload)
-                .map_err(|error| json_decode(&error.to_string()))?;
-            if json_i64(&value, "commitSeq")? >= threshold {
-                return self.queue_policy_association_record_write_unlocked(generation, record, 0);
-            }
-        }
-        self.transaction_unlocked(|| self.queue_policy_cursor_write_unlocked(&next, None))?;
-        Ok(false)
-    }
-
-    fn queue_policy_association_record_write_unlocked(
-        &self,
-        generation: i64,
-        record: &OriginRecord,
-        offset: usize,
-    ) -> Result<bool, StorageError> {
-        let value: serde_json::Value = serde_json::from_slice(&record.payload)
-            .map_err(|error| json_decode(&error.to_string()))?;
-        let origin = OriginCursor {
-            identity_key: record.identity_key.clone(),
-            kind: record.kind,
-            record_key: record.record_key.clone(),
-        };
-        self.transaction_unlocked(|| {
-            let mut ordinal = 0_usize;
-            let mut written = 0_usize;
-            let mut write = |parts: &[&[u8]]| -> Result<(), StorageError> {
-                if ordinal >= offset && written < QUEUE_POLICY_PAGE_SIZE {
-                    self.queue_policy_marker_write_unlocked(
-                        generation,
-                        &record.identity_key,
-                        parts,
-                    )?;
-                    written += 1;
-                }
-                ordinal = ordinal.saturating_add(1);
-                Ok(())
-            };
-            for entry in json_array_values(&value, "localSchedules")? {
-                let id = entry
-                    .as_str()
-                    .ok_or_else(|| json_decode("localSchedules"))?;
-                write(&[b"schedule", id.as_bytes()])?;
-            }
-            for entry in json_array_values(&value, "localInserts")? {
-                let id = entry.as_str().ok_or_else(|| json_decode("localInserts"))?;
-                write(&[b"local", id.as_bytes()])?;
-            }
-            for field in ["afterImages", "crdt", "revisionCheckpoints"] {
-                for item in json_array_values(&value, field)? {
-                    if let (Some(table), Some(id)) = (
-                        item.get("table").and_then(serde_json::Value::as_str),
-                        item.get("rowId").and_then(serde_json::Value::as_str),
-                    ) {
-                        write(&[b"row", table.as_bytes(), id.as_bytes()])?;
-                        if id.starts_with("local:") {
-                            write(&[b"local", id.as_bytes()])?;
-                        }
-                    }
-                }
-            }
-            if offset > ordinal {
-                return Err(StorageError::IncompatibleStore(
-                    "candidate queue association offset exceeds its envelope".to_owned(),
-                ));
-            }
-            let next = offset.saturating_add(written);
-            self.queue_policy_cursor_write_unlocked(&origin, (next < ordinal).then_some(next))
-        })?;
-        Ok(false)
-    }
-
-    fn queue_policy_apply_page_unlocked(&self, generation: i64) -> Result<bool, StorageError> {
-        let cursor = self.queue_policy_cursor_read_unlocked()?;
-        let page =
-            self.origin_page_read_unlocked(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
-        let Some(next) = page.last().map(|record| OriginCursor {
-            identity_key: record.identity_key.clone(),
-            kind: record.kind,
-            record_key: record.record_key.clone(),
-        }) else {
-            self.queue_policy_phase_write_unlocked("cleanup")?;
-            return Ok(false);
-        };
-        self.transaction_unlocked(|| {
-            for record in page
-                .iter()
-                .filter(|record| record.flags == ORIGIN_FLAGS_NONE)
-            {
-                let Some(threshold) =
-                    self.queue_policy_threshold_read_unlocked(generation, &record.identity_key)?
-                else {
-                    continue;
-                };
-                let kind = OriginKind::try_from(record.kind).map_err(|unknown| {
-                    StorageError::IncompatibleStore(format!(
-                        "unknown originated record kind {unknown}"
-                    ))
-                })?;
-                let value = || -> Result<serde_json::Value, StorageError> {
-                    serde_json::from_slice(&record.payload)
-                        .map_err(|error| json_decode(&error.to_string()))
-                };
-                let selected = match kind {
-                    OriginKind::PushEnvelope | OriginKind::CrdtEffect => {
-                        json_i64(&value()?, "commitSeq")? >= threshold
-                    }
-                    OriginKind::Schedule => {
-                        let value = value()?;
-                        self.queue_policy_marker_has_unlocked(
-                            generation,
-                            &record.identity_key,
-                            &[b"schedule", json_str(&value, "jobId")?.as_bytes()],
-                        )?
-                    }
-                    OriginKind::IdMapping | OriginKind::LocalField => {
-                        let value = value()?;
-                        let field = if kind == OriginKind::IdMapping {
-                            "localId"
-                        } else {
-                            "id"
-                        };
-                        self.queue_policy_marker_has_unlocked(
-                            generation,
-                            &record.identity_key,
-                            &[b"local", json_str(&value, field)?.as_bytes()],
-                        )?
-                    }
-                    OriginKind::Revision => {
-                        let value = value()?;
-                        self.queue_policy_marker_has_unlocked(
-                            generation,
-                            &record.identity_key,
-                            &[
-                                b"row",
-                                json_str(&value, "table")?.as_bytes(),
-                                json_str(&value, "id")?.as_bytes(),
-                            ],
-                        )?
-                    }
-                    _ => false,
-                };
-                if selected {
-                    self.migration_record_disposition_write_unlocked(
-                        generation,
-                        &record.identity_key,
-                        record.kind,
-                        &record.record_key,
-                        "__embedded_queue_contract__",
-                        "queued mutation depends on state rejected by the target contract",
-                        false,
-                    )?;
-                }
-            }
-            self.queue_policy_cursor_write_unlocked(&next, None)
-        })?;
-        Ok(false)
-    }
-
-    fn queue_policy_cleanup_page_unlocked(&self, generation: i64) -> Result<bool, StorageError> {
-        let deleted = self.transaction_unlocked(|| {
-            self.driver.execute(
-                sql::DELETE_ORIGIN_KIND_PAGE,
-                vec![
-                    Value::from_i64(generation),
-                    Value::from_i64(OriginKind::CandidatePolicy as i64),
-                ],
-            )?;
-            Ok(self.driver.changes())
-        })?;
-        if deleted != 0 {
-            return Ok(false);
-        }
-        self.queue_policy_phase_write_unlocked("complete")?;
-        Ok(true)
-    }
-
-    fn ensure_candidate_unlocked(&self, generation: i64) -> Result<(), StorageError> {
-        let active_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "bootstrap has no active generation; the store was preserved".to_owned(),
-                )
-            })?;
-        if self
-            .bootstrap_read_unlocked(sql::CANDIDATE_RETIRE_STATE_KEY)?
-            .as_deref()
-            == Some(b"authorized")
-        {
-            return Err(StorageError::Unsatisfiable(
-                "candidate generation is authorized only for retirement".to_owned(),
-            ));
-        }
-        if self.bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)? == Some(generation)
-            && self.bootstrap_i64_read_unlocked(sql::CANDIDATE_SOURCE_KEY)?
-                == Some(active_generation)
-        {
-            return Ok(());
-        }
-        Err(StorageError::Unsatisfiable(
-            "candidate generation is not owned by the active generation".to_owned(),
-        ))
-    }
-
-    fn origin_record_read_unlocked(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: i64,
-        record_key: &[u8],
-    ) -> Result<Option<OriginRecord>, StorageError> {
-        self.driver.run_row(
-            sql::READ_ORIGIN_ONE,
-            vec![
-                Value::from_i64(generation),
-                text_value(identity_key.to_owned()),
-                Value::from_i64(kind),
-                Value::Blob(record_key.to_vec()),
-            ],
-            |row| {
-                Ok(OriginRecord {
-                    identity_key: text_at(row, 0)?,
-                    kind: int_at(row, 1)?,
-                    record_key: blob_at(row, 2)?,
-                    codec: int_at(row, 3)?,
-                    flags: int_at(row, 4)?,
-                    payload: blob_at(row, 5)?,
-                    payload_hash: blob_at(row, 6)?,
-                })
-            },
-        )
-    }
-
-    /// Reset the unpublished projection to the exact target schema in one durable transaction.
-    /// Production callers then bind the target and advance bounded materialization steps.
-    pub fn migration_finalize_prepare(
-        &self,
-        schema: &StoreSchema,
-        generation: i64,
-    ) -> Result<(), StorageError> {
-        validate_store_schema(schema)?;
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        if self.bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
-            != Some(self.driver.generation())
-        {
-            return Err(StorageError::Unsatisfiable(
-                "candidate setup must be unbound before cutover".to_owned(),
-            ));
-        }
-        let candidate_target = self
-            .bootstrap_contract_read_unlocked(sql::CANDIDATE_CONTRACT_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "candidate target contract is missing; the active store was preserved"
-                        .to_owned(),
-                )
-            })?;
-        let target = StoreContract::for_schema(schema);
-        let active = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "active contract is missing; the active store was preserved".to_owned(),
-                )
-            })?;
-        self.leader_fence_validate_for_contract_unlocked(&active)?;
-        let active_setup = self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)?;
-        let target_setup = Self::target_setup_hash(&active_setup, schema);
-        let candidate_setup = self.setup_hash_read_unlocked(sql::CANDIDATE_SETUP_HASH_KEY)?;
-        if candidate_target != target {
-            return Err(StorageError::IncompatibleStore(
-                "candidate contract no longer matches the target".to_owned(),
-            ));
-        }
-        if candidate_setup != target_setup {
-            return Err(StorageError::IncompatibleStore(
-                "candidate setup plan no longer matches the target; the active store was preserved"
-                    .to_owned(),
-            ));
-        }
-        if !matches!(
-            self.bootstrap_read_unlocked(sql::CANDIDATE_SETUP_STATE_KEY)?
-                .as_deref(),
-            Some(b"complete" | b"skipped")
-        ) {
-            return Err(StorageError::Unsatisfiable(
-                "candidate app setup has not completed".to_owned(),
-            ));
-        }
-        if self
-            .bootstrap_read_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
-            .as_deref()
-            != Some(b"complete")
-        {
-            return Err(StorageError::Unsatisfiable(
-                "candidate queued-mutation policy has not completed".to_owned(),
-            ));
-        }
-        let finalize_state = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY)?
-            .unwrap_or_else(|| b"pending".to_vec());
-        if finalize_state.as_slice() == b"running" {
-            return Ok(());
-        }
-        if finalize_state.as_slice() != b"pending" {
-            return Err(StorageError::IncompatibleStore(
-                "candidate finalization state is invalid; the active store was preserved"
-                    .to_owned(),
-            ));
-        }
-        let previous_generation = self.driver.generation();
-        let previous_tables = lock(&self.tables).clone();
-        *lock(&self.tables) = schema
-            .tables
-            .iter()
-            .map(|table| {
-                (
-                    table.name.clone(),
-                    Arc::new(TableRuntime::new(table.clone())),
-                )
-            })
-            .collect();
-        self.driver.generation_write(generation);
-        // Setup may have used source-only tables. Resetting, the materialization cursor, and the
-        // running marker commit together, so a killed process observes either the workspace or a
-        // clean target projection and never a half-reset generation.
-        let reset = self.transaction_unlocked(|| {
-            self.reset_candidate_projection_unlocked(schema, generation)?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY, b"running")
-        });
-        self.driver.generation_write(previous_generation);
-        *lock(&self.tables) = previous_tables;
-        reset
-    }
-
-    /// Atomically publish a fully materialized and validated target generation.
-    #[allow(clippy::too_many_lines)]
-    pub fn migration_cutover(
-        &self,
-        schema: &StoreSchema,
-        generation: i64,
-    ) -> Result<(), StorageError> {
-        validate_store_schema(schema)?;
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        let active_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "bootstrap has no active generation; the active store was preserved".to_owned(),
-                )
-            })?;
-        if self.driver.generation() != active_generation {
-            return Err(StorageError::Unsatisfiable(
-                "candidate must be unbound before cutover".to_owned(),
-            ));
-        }
-        if self
-            .bootstrap_read_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY)?
-            .as_deref()
-            != Some(b"running")
-            || self
-                .bootstrap_read_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY)?
-                .as_deref()
-                != Some(b"complete")
-        {
-            return Err(StorageError::Unsatisfiable(
-                "candidate target materialization has not completed".to_owned(),
-            ));
-        }
-        let candidate_target = self
-            .bootstrap_contract_read_unlocked(sql::CANDIDATE_CONTRACT_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "candidate target contract is missing; the active store was preserved"
-                        .to_owned(),
-                )
-            })?;
-        let target = StoreContract::for_schema(schema);
-        let active = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "active contract is missing; the active store was preserved".to_owned(),
-                )
-            })?;
-        self.leader_fence_validate_for_contract_unlocked(&active)?;
-        let active_setup = self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)?;
-        let target_setup = Self::target_setup_hash(&active_setup, schema);
-        let candidate_setup = self.setup_hash_read_unlocked(sql::CANDIDATE_SETUP_HASH_KEY)?;
-        if candidate_target != target {
-            return Err(StorageError::IncompatibleStore(
-                "candidate contract no longer matches the target".to_owned(),
-            ));
-        }
-        if candidate_setup != target_setup {
-            return Err(StorageError::IncompatibleStore(
-                "candidate setup plan no longer matches the target; the active store was preserved"
-                    .to_owned(),
-            ));
-        }
-        let previous_generation = self.driver.generation();
-        let previous_tables = lock(&self.tables).clone();
-        *lock(&self.tables) = schema
-            .tables
-            .iter()
-            .map(|table| {
-                (
-                    table.name.clone(),
-                    Arc::new(TableRuntime::new(table.clone())),
-                )
-            })
-            .collect();
-        self.driver.generation_write(generation);
-        if let Err(error) = self.validate_physical_schema_unlocked(schema) {
-            self.driver.generation_write(previous_generation);
-            *lock(&self.tables) = previous_tables;
-            return Err(error);
-        }
-        // Capture every fallible activation read while the candidate is still unpublished. Once
-        // the pointer transaction commits, this function must return published semantics rather
-        // than an ordinary error that could be mistaken for "the old generation is still active".
-        let candidate_activation = (|| {
-            Ok::<_, StorageError>((
-                self.commit_seq_high_unlocked()?,
-                self.creation_time_high_unlocked()?,
-            ))
-        })();
-        let (candidate_max_commit_seq, candidate_high) = match candidate_activation {
-            Ok(state) => state,
-            Err(error) => {
-                self.driver.generation_write(previous_generation);
-                *lock(&self.tables) = previous_tables;
-                return Err(error);
-            }
-        };
-        let candidate_tables = lock(&self.tables).clone();
-        self.driver.generation_write(previous_generation);
-
-        if let Err(error) = self.driver.execute("PRAGMA synchronous = FULL", Vec::new()) {
-            *lock(&self.tables) = previous_tables;
-            return Err(error);
-        }
-        let contract = match serde_json::to_vec(&target) {
-            Ok(contract) => contract,
-            Err(error) => {
-                drop(
-                    self.driver
-                        .execute("PRAGMA synchronous = NORMAL", Vec::new()),
-                );
-                *lock(&self.tables) = previous_tables;
-                return Err(StorageError::Unsatisfiable(error.to_string()));
-            }
-        };
-        let cutover = self.transaction_unlocked(|| {
-            if self.bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
-                != Some(active_generation)
-            {
-                return Err(StorageError::IncompatibleStore(
-                    "active generation changed during migration".to_owned(),
-                ));
-            }
-            self.write_bootstrap_unlocked(
-                sql::ACTIVE_GENERATION_KEY,
-                generation.to_string().as_bytes(),
-            )?;
-            self.write_bootstrap_unlocked(sql::ACTIVE_CONTRACT_KEY, &contract)?;
-            self.write_bootstrap_unlocked(sql::ACTIVE_SETUP_HASH_KEY, target_setup.as_bytes())?;
-            // The semantic contract and SQLite epoch describe one published store version. Keep
-            // them in the same cutover transaction so a process restart can never observe the new
-            // generation through the old runtime epoch (or vice versa).
-            self.driver
-                .execute(&sql::write_user_version(DURABLE_STORE_EPOCH), Vec::new())?;
-            let mut retired = self.retired_generations_read_unlocked()?;
-            if !retired.contains(&active_generation) {
-                retired.push(active_generation);
-            }
-            self.retired_generations_write_unlocked(&retired)?;
-            for key in [
-                sql::CANDIDATE_GENERATION_KEY,
-                sql::CANDIDATE_SOURCE_KEY,
-                sql::CANDIDATE_CONTRACT_KEY,
-                sql::CANDIDATE_SETUP_HASH_KEY,
-                sql::CANDIDATE_COPY_STATE_KEY,
-                sql::CANDIDATE_MATERIALIZE_STATE_KEY,
-                sql::CANDIDATE_SETUP_STATE_KEY,
-                sql::CANDIDATE_FINALIZE_STATE_KEY,
-                sql::CANDIDATE_COPY_CURSOR_KEY,
-                sql::CANDIDATE_MATERIALIZE_CURSOR_KEY,
-                sql::CANDIDATE_QUEUE_POLICY_STATE_KEY,
-                sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
-                sql::CANDIDATE_RETIRE_STATE_KEY,
-            ] {
-                self.driver
-                    .execute(sql::DELETE_BOOTSTRAP, vec![text_value(key.to_owned())])?;
-            }
-            Ok(())
-        });
-        let normal = self
-            .driver
-            .execute("PRAGMA synchronous = NORMAL", Vec::new());
-        if let Err(error) = cutover {
-            *lock(&self.tables) = previous_tables;
-            return Err(error);
-        }
-        // Durability was already provided by the FULL cutover transaction. Restoring the
-        // connection's performance mode is best-effort and cannot roll publication back.
-        drop(normal);
-        self.driver.generation_write(generation);
-        *lock(&self.tables) = candidate_tables;
-        lock(&self.plans).clear();
-        self.reset_commit_seq_cache(candidate_max_commit_seq);
-        lock(&self.clock).observe(candidate_high);
-        *lock(&self.peer_id) = None;
-        self.driver.clear_statements();
-        Ok(())
-    }
-
-    /// Compatibility wrapper for direct Rust callers. Production bindings use finalize-prepare,
-    /// bounded materialization steps, and cutover as separate event-loop turns.
-    pub fn migration_commit(
-        &self,
-        schema: &StoreSchema,
-        generation: i64,
-    ) -> Result<(), StorageError> {
-        self.migration_finalize_prepare(schema, generation)?;
-        self.migration_bind_prepare(schema, generation)?;
-        let materialized = (|| {
-            while !self.migration_materialize_step(generation)?.done {}
-            Ok::<_, StorageError>(())
-        })();
-        let unbound = self.migration_unbind();
-        materialized?;
-        unbound?;
-        self.migration_cutover(schema, generation)
-    }
-
-    /// Materialize at most one originated-record page into the bound candidate generation.
-    pub fn migration_materialize_step(
-        &self,
-        generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        if self.driver.generation() != generation {
-            return Err(StorageError::Unsatisfiable(
-                "candidate materialization requires that generation to be bound".to_owned(),
-            ));
-        }
-        self.materialize_candidate_step_unlocked(generation)
-    }
-
-    fn materialize_candidate_step_unlocked(
-        &self,
-        generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        let materialized = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY)?
-            .as_deref()
-            == Some(b"complete");
-        if materialized {
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
-        }
-        let cursor = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
-            .map(|bytes| -> Result<OriginCursor, StorageError> {
-                let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "candidate materialization cursor is corrupt: {error}"
-                    ))
-                })?;
-                Ok(OriginCursor {
-                    identity_key: json_str(&value, "identityKey")?.to_owned(),
-                    kind: json_i64(&value, "kind")?,
-                    record_key: decode_base64_field(&value, "recordKey")?,
-                })
-            })
-            .transpose()?
-            .unwrap_or_default();
-        let page = self.origin_page_read_unlocked(generation, &cursor, 512)?;
-        if page.is_empty() {
-            self.transaction_unlocked(|| {
-                self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY, b"complete")?;
-                self.driver.execute(
-                    sql::DELETE_BOOTSTRAP,
-                    vec![text_value(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned())],
-                )
-            })?;
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
-        }
-        let next = page
-            .last()
-            .map(|record| OriginCursor {
-                identity_key: record.identity_key.clone(),
-                kind: record.kind,
-                record_key: record.record_key.clone(),
-            })
-            .expect("non-empty materialization page");
-        let encoded = serde_json::to_vec(&origin_cursor_json(&next))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        *lock(&self.candidate_seed_source) = self.candidate_source_schema_unlocked(generation)?;
-        let written = self.transaction_unlocked(|| {
-            for record in &page {
-                self.materialize_checked_origin_record_unlocked(record)?;
-            }
-            self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY, b"running")?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY, &encoded)
-        });
-        *lock(&self.candidate_seed_source) = None;
-        written?;
-        Ok(MigrationStep {
-            done: false,
-            records: page.len(),
-        })
-    }
-
-    /// The schema the generation this candidate was created from publishes, read while the
-    /// candidate generation is bound.
-    fn candidate_source_schema_unlocked(
-        &self,
-        generation: i64,
-    ) -> Result<Option<Arc<StoreSchema>>, StorageError> {
-        let Some(source) = self.bootstrap_i64_read_unlocked(sql::CANDIDATE_SOURCE_KEY)? else {
-            return Ok(None);
-        };
-        if source == generation {
-            return Ok(None);
-        }
-        self.driver.generation_write(source);
-        let schema = self.stored_schema_manifest_unlocked();
-        self.driver.generation_write(generation);
-        Ok(schema?.map(Arc::new))
-    }
-
-    /// The CRDT field paths this materialization must leave in the durable row instead of stripping.
-    ///
-    /// A field the target declares CRDT, the source generation declared plain, and the candidate
-    /// repository holds no causal state for is a seeded conversion in progress: the envelope's
-    /// after-image carries the plain value and nothing else does. Leaving it lands the row in the
-    /// state a row predating the change already occupies, which `crdt_forked_field_unlocked` reads
-    /// as the seed for the first local edit. Stripping it instead loses the value outright.
-    fn candidate_seed_keep_unlocked(
-        &self,
-        table: &TableDef,
-        row_id: &str,
-    ) -> Result<Vec<String>, StorageError> {
-        if table.placement != TablePlacement::Replicated || table.crdt_fields.is_empty() {
-            return Ok(Vec::new());
-        }
-        let Some(source) = lock(&self.candidate_seed_source).clone() else {
-            return Ok(Vec::new());
-        };
-        let Some(source_table) = source.tables.iter().find(|def| def.name == table.name) else {
-            return Ok(Vec::new());
-        };
-        let mut keep = Vec::new();
-        for field in &table.crdt_fields {
-            let declared_plain = !source_table
-                .crdt_fields
-                .iter()
-                .any(|def| def.field == field.field)
-                && !source_table
-                    .local_fields
-                    .iter()
-                    .any(|def| def.field == field.field);
-            if declared_plain
-                && self
-                    .crdt_manifest_read_unlocked(&table.name, row_id, &field.field)?
-                    .is_none()
-            {
-                keep.push(field.field.clone());
-            }
-        }
-        Ok(keep)
-    }
-
-    fn origin_page_read_unlocked(
-        &self,
-        generation: i64,
-        after: &OriginCursor,
-        page_size: usize,
-    ) -> Result<Vec<OriginRecord>, StorageError> {
-        let mut records = Vec::with_capacity(page_size);
-        self.driver.run_rows(
-            sql::READ_ORIGIN,
-            vec![
-                Value::from_i64(generation),
-                text_value(after.identity_key.clone()),
-                text_value(after.identity_key.clone()),
-                Value::from_i64(after.kind),
-                text_value(after.identity_key.clone()),
-                Value::from_i64(after.kind),
-                Value::Blob(after.record_key.clone()),
-                Value::from_i64(page_size as i64),
-            ],
-            |row| {
-                records.push(OriginRecord {
-                    identity_key: text_at(row, 0)?,
-                    kind: int_at(row, 1)?,
-                    record_key: blob_at(row, 2)?,
-                    codec: int_at(row, 3)?,
-                    flags: int_at(row, 4)?,
-                    payload: blob_at(row, 5)?,
-                    payload_hash: blob_at(row, 6)?,
-                });
-                Ok(())
-            },
-        )?;
-        Ok(records)
-    }
-
-    fn materialize_checked_origin_record_unlocked(
-        &self,
-        record: &OriginRecord,
-    ) -> Result<(), StorageError> {
-        let expected = origin_hash(
-            &record.identity_key,
-            record.kind,
-            &record.record_key,
-            record.codec,
-            record.flags,
-            &record.payload,
-        );
-        if expected != record.payload_hash {
-            return Err(StorageError::IncompatibleStore(
-                "originated record checksum mismatch; candidate was not activated".to_owned(),
-            ));
-        }
-        if record.flags & (ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED) != 0 {
-            origin_disposition_decode(record)?;
-            return Ok(());
-        }
-        let (kind, value) = origin_decode(record.kind, record.codec, &record.payload)?;
-        let previous_identity = self.identity_key.clone();
-        self.identity_key.write(record.identity_key.clone());
-        let materialized = self.materialize_origin_record_unlocked(kind, record, &value);
-        self.identity_key.write(previous_identity);
-        materialized
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn materialize_origin_record_unlocked(
-        &self,
-        kind: OriginKind,
-        record: &OriginRecord,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
-        match kind {
-            OriginKind::Identity => {
-                let selector = std::str::from_utf8(&record.record_key).map_err(|error| {
-                    StorageError::Decode {
-                        expected: "identity selector key",
-                        index: 0,
-                        got: error.to_string(),
-                    }
-                })?;
-                self.write_meta_for_identity_unlocked(
-                    selector,
-                    IDENTITY_STATE_META,
-                    std::str::from_utf8(&record.payload).map_err(|error| StorageError::Decode {
-                        expected: "identity state JSON",
-                        index: 0,
-                        got: error.to_string(),
-                    })?,
-                )
-            }
-            OriginKind::DeviceDocument => {
-                let table_name = json_str(value, "table")?;
-                let table = self.runtime(table_name)?;
-                if table.def.placement != TablePlacement::Device {
-                    return Err(StorageError::Unsatisfiable(format!(
-                        "originated device document targets non-device table {table_name}"
-                    )));
-                }
-                let data = json_str(value, "data")?;
-                let object =
-                    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
-                        .map_err(|error| json_decode(&error.to_string()))?;
-                let columns = crate::crdt::extract_cols(&table.def, &object)?;
-                self.doc_write_unlocked(
-                    &DocWrite {
-                        table: table_name.to_owned(),
-                        id: json_str(value, "id")?.to_owned(),
-                        data: data.to_owned(),
-                        cols: columns,
-                        creation_time: json_f64(value, "creationTime")?,
-                    },
-                    &table,
-                    false,
-                )
-            }
-            OriginKind::LocalField => {
-                let table_name = json_str(value, "table")?;
-                let field = json_str(value, "field")?;
-                let table = lock(&self.tables).get(table_name).cloned();
-                // A local overlay is authoritative device state, but it is only a projection when
-                // the target still declares that exact replicated field. Keep incompatible
-                // origins dormant in the generation instead of making a removed table or field
-                // impossible to open. A later release can declare the field again and reclaim it.
-                let Some(table) = table else {
-                    return Ok(());
-                };
-                if table.def.placement != TablePlacement::Replicated
-                    || !table
-                        .def
-                        .local_fields
-                        .iter()
-                        .any(|candidate| candidate.field == field)
-                {
-                    return Ok(());
-                }
-                self.driver.execute(
-                    sql::write_local_field(),
-                    vec![
-                        text_value(record.identity_key.clone()),
-                        text_value(table_name.to_owned()),
-                        text_value(json_str(value, "id")?.to_owned()),
-                        text_value(field.to_owned()),
-                        text_value(
-                            serde_json::to_string(json_value(value, "value")?)
-                                .map_err(|error| json_decode(&error.to_string()))?,
-                        ),
-                        Value::from_f64(0.0),
-                    ],
-                )
-            }
-            OriginKind::Mutation => self.materialize_mutation_unlocked(record, value),
-            OriginKind::PushEnvelope => {
-                let commit_seq = json_i64(value, "commitSeq")?;
-                self.commit_seq_note_unlocked(commit_seq);
-                let mutation_id = json_str(value, "mutationId")?;
-                let mutation_time = value
-                    .get("mutationTime")
-                    .and_then(serde_json::Value::as_f64)
-                    .unwrap_or(0.0);
-                let local_inserts = value
-                    .get("localInserts")
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(serde_json::Value::as_str)
-                    .collect::<FxHashSet<_>>();
-                for after_image in value
-                    .get("afterImages")
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let table_name = json_str(after_image, "table")?;
-                    let document_id = json_str(after_image, "rowId")?;
-                    let Some(table) = lock(&self.tables).get(table_name).cloned() else {
-                        continue;
-                    };
-                    if table.def.placement != TablePlacement::Replicated {
-                        continue;
-                    }
-                    let content = json_str(after_image, "content")?;
-                    let op = match content {
-                        "value" => {
-                            let data = json_value(after_image, "value")?;
-                            let object = data
-                                .as_object()
-                                .ok_or_else(|| json_decode("push after-image value"))?;
-                            let Ok(cols) = crate::crdt::extract_cols(&table.def, object) else {
-                                // The queue envelope is the durable work item. Its optimistic
-                                // projection is derived and may no longer fit a narrowed target
-                                // schema, so omit only that projection and let normal push
-                                // settlement retire the preserved envelope.
-                                continue;
-                            };
-                            let doc_write = DocWrite {
-                                table: table_name.to_owned(),
-                                id: document_id.to_owned(),
-                                data: serde_json::to_string(data)
-                                    .map_err(|error| json_decode(&error.to_string()))?,
-                                cols,
-                                creation_time: after_image
-                                    .get("creationTime")
-                                    .and_then(serde_json::Value::as_f64)
-                                    .unwrap_or(0.0),
-                            };
-                            self.doc_write_unlocked(&doc_write, &table, false)?;
-                            RowChangeOp::Write
-                        }
-                        "deleted" => RowChangeOp::Delete,
-                        other => {
-                            return Err(StorageError::Decode {
-                                expected: "push after-image content",
-                                index: 0,
-                                got: other.to_owned(),
-                            });
-                        }
-                    };
-                    self.write_dirty_head_unlocked(
-                        &RowKey {
-                            table: table_name.to_owned(),
-                            document_id: document_id.to_owned(),
-                        },
-                        op,
-                        commit_seq,
-                        mutation_time as i64,
-                        mutation_time,
-                        local_inserts.contains(document_id),
-                    )?;
-                }
-                self.driver.execute(
-                    sql::write_remote_cursor(),
-                    vec![
-                        text_value(record.identity_key.clone()),
-                        text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
-                        Value::from_i64(commit_seq),
-                        text_value(
-                            std::str::from_utf8(&record.payload)
-                                .map_err(|error| json_decode(&error.to_string()))?
-                                .to_owned(),
-                        ),
-                        Value::from_i64(json_optional_i64(value, "nowMs")?.unwrap_or(0)),
-                    ],
-                )
-            }
-            OriginKind::SettlementReceipt => {
-                let replay_id = json_str(value, "replayId")?;
-                self.driver.execute(
-                    sql::write_remote_cursor(),
-                    vec![
-                        text_value(record.identity_key.clone()),
-                        text_value(format!("{REMOTE_RECEIPT_PREFIX}{replay_id}")),
-                        Value::from_i64(json_i64(value, "commitSeq")?),
-                        text_value(replay_id.to_owned()),
-                        Value::from_i64(0),
-                    ],
-                )
-            }
-            OriginKind::Schedule => {
-                let job = ScheduledJob {
-                    job_id: json_str(value, "jobId")?.to_owned(),
-                    kind: crate::types::ScheduledFunctionKind::parse(json_str(value, "kind")?)
-                        .ok_or_else(|| json_decode("scheduled function kind"))?,
-                    name: json_str(value, "name")?.to_owned(),
-                    args: json_str(value, "args")?.to_owned(),
-                    due_time: json_i64(value, "dueTime")?,
-                    state: ScheduledState::decode(
-                        json_str(value, "state")?,
-                        json_optional_i64(value, "leaseUntil")?,
-                    )
-                    .ok_or_else(|| json_decode("scheduled state"))?,
-                    created_time: json_i64(value, "createdTime")?,
-                    updated_time: json_i64(value, "updatedTime")?,
-                };
-                self.schedule_write_unlocked(&job)
-            }
-            OriginKind::Upload => {
-                let lease = UploadLease::decode(
-                    json_str(value, "lease")?,
-                    json_optional_str(value, "owner")?.map(str::to_owned),
-                    json_optional_i64(value, "leaseUntil")?,
-                )
-                .ok_or_else(|| json_decode("upload lease"))?;
-                self.upload_write_unlocked(&PendingUpload {
-                    local_storage_id: json_str(value, "localStorageId")?.to_owned(),
-                    sha256: json_str(value, "sha256")?.to_owned(),
-                    size: json_i64(value, "size")?,
-                    content_type: json_optional_str(value, "contentType")?.map(str::to_owned),
-                    lease,
-                    created_time: json_i64(value, "createdTime")?,
-                    updated_time: json_i64(value, "updatedTime")?,
-                })
-            }
-            OriginKind::Blob => self.materialize_blob_unlocked(record, value),
-            OriginKind::Revision => self.materialize_revision_unlocked(record, value),
-            OriginKind::CrdtEffect => {
-                if value.get("payload").is_some() {
-                    return Err(StorageError::IncompatibleStore(
-                        "legacy CRDT snapshot-origin payload requires one-way repository migration"
-                            .to_owned(),
-                    ));
-                }
-                Ok(())
-            }
-            OriginKind::IdMapping => {
-                let convex_id = json_optional_str(value, "convexId")?.map(str::to_owned);
-                let mapping = IdMappingContent::decode(json_str(value, "state")?, convex_id)
-                    .ok_or_else(|| json_decode("id mapping state"))?;
-                self.id_write_unlocked(&IdMapping {
-                    table: json_str(value, "table")?.to_owned(),
-                    local_id: json_str(value, "localId")?.to_owned(),
-                    mapping,
-                    created_time: json_i64(value, "createdTime")?,
-                    updated_time: json_i64(value, "updatedTime")?,
-                })
-            }
-            OriginKind::RemoteProjection => {
-                let table_name = json_str(value, "table")?;
-                let local_id = json_str(value, "localDocumentId")?;
-                let server_id = json_str(value, "serverDocumentId")?;
-                let definition = self.replicated_def(table_name)?;
-                let table = self.runtime(table_name)?;
-                let head = RowHead {
-                    table: table_name.to_owned(),
-                    local_document_id: local_id.to_owned(),
-                    current_rev_id: json_str(value, "currentRevId")?.to_owned(),
-                    server_document_id: server_id.to_owned(),
-                    projection_hash: json_str(value, "projectionHash")?.to_owned(),
-                    current_root_id: json_optional_str(value, "currentRootId")?.map(str::to_owned),
-                    current_node_id: json_optional_str(value, "currentNodeId")?.map(str::to_owned),
-                    server_base: json_optional_str(value, "serverBase")?.map(str::to_owned),
-                    server_row: json_optional_str(value, "serverRow")?.map(str::to_owned),
-                    logical_clock: json_f64(value, "logicalClock")?,
-                    updated_time: json_i64(value, "updatedTime")?,
-                };
-                if self
-                    .read_dirty_head_unlocked(table_name, local_id)?
-                    .is_none()
-                {
-                    if let Some(row) = head.server_row.as_deref() {
-                        let write =
-                            remote_doc_encode(&definition, local_id, row, head.updated_time)?;
-                        self.doc_write_unlocked(&write, &table, false)?;
-                    }
-                }
-                self.remote_doc_write_unlocked(&head)
-            }
-            OriginKind::RemoteMembership => {
-                let table_name = json_str(value, "table")?;
-                let server_id = json_str(value, "serverDocumentId")?;
-                self.replicated_def(table_name)?;
-                if self
-                    .remote_doc_id_read_unlocked(table_name, server_id)?
-                    .is_none()
-                {
-                    return Err(StorageError::IncompatibleStore(format!(
-                        "remote membership {table_name}:{server_id} has no carried projection"
-                    )));
-                }
-                self.driver.execute(
-                    sql::write_membership(),
-                    vec![
-                        text_value(record.identity_key.clone()),
-                        text_value(json_str(value, "subscription")?.to_owned()),
-                        text_value(table_name.to_owned()),
-                        text_value(server_id.to_owned()),
-                        json_optional_str(value, "rangeLower")?
-                            .map_or(Value::Null, |item| text_value(item.to_owned())),
-                        json_optional_str(value, "rangeUpper")?
-                            .map_or(Value::Null, |item| text_value(item.to_owned())),
-                        json_optional_str(value, "rangeOrder")?
-                            .map_or(Value::Null, |item| text_value(item.to_owned())),
-                    ],
-                )?;
-                self.remote_subscription_state_cache_invalidate_unlocked(json_str(
-                    value,
-                    "subscription",
-                )?);
-                Ok(())
-            }
-            OriginKind::RemoteResult => self
-                .result_write_unlocked(&ResultEntry {
-                    key: json_str(value, "key")?.to_owned(),
-                    function: json_str(value, "function")?.to_owned(),
-                    args: json_str(value, "args")?.to_owned(),
-                    schema_hash: json_str(value, "schemaHash")?.to_owned(),
-                    module_hash: json_str(value, "moduleHash")?.to_owned(),
-                    skeleton: decode_base64_field(value, "skeleton")?,
-                    paths: decode_base64_field(value, "paths")?,
-                    skeleton_hash: json_str(value, "skeletonHash")?.to_owned(),
-                    clock: json_f64(value, "clock")?,
-                })
-                .map(|_| ()),
-            OriginKind::RemoteCursor => {
-                let subscription = json_str(value, "subscription")?;
-                let expected = decode_base64_field(value, "stateHash")?;
-                let actual = self.remote_subscription_state_hash_unlocked(subscription)?;
-                if expected != actual {
-                    return Err(StorageError::IncompatibleStore(format!(
-                        "carried pull cursor for {subscription} does not match its projections and membership"
-                    )));
-                }
-                let result_key = json_optional_str(value, "resultKey")?;
-                let result_hash = json_optional_str(value, "resultHash")?;
-                let result_projection_hash = json_optional_str(value, "resultProjectionHash")?;
-                if result_key.is_some() != result_hash.is_some()
-                    || result_key.is_some() != result_projection_hash.is_some()
-                {
-                    return Err(StorageError::IncompatibleStore(format!(
-                        "carried pull cursor for {subscription} has an incomplete retained-result dependency"
-                    )));
-                }
-                if let (Some(result_key), Some(expected), Some(expected_projection)) =
-                    (result_key, result_hash, result_projection_hash)
-                {
-                    let result = self.result_read_unlocked(result_key)?.ok_or_else(|| {
-                        StorageError::IncompatibleStore(format!(
-                            "carried pull cursor for {subscription} is missing retained result {result_key}"
-                        ))
-                    })?;
-                    let expected = base64::decode(expected).map_err(|error| {
-                        StorageError::IncompatibleStore(format!(
-                            "carried pull cursor for {subscription} has an invalid retained-result hash: {error}"
-                        ))
-                    })?;
-                    if expected != remote_result_content_hash(&result) {
-                        return Err(StorageError::IncompatibleStore(format!(
-                            "carried pull cursor for {subscription} does not match retained result {result_key}"
-                        )));
-                    }
-                    let expected_projection = base64::decode(expected_projection)
-                        .map_err(|error| {
-                            StorageError::IncompatibleStore(format!(
-                                "carried pull cursor for {subscription} has an invalid result projection hash: {error}"
-                            ))
-                        })?;
-                    if expected_projection
-                        != self.remote_result_projection_hash_unlocked(&result)?
-                    {
-                        return Err(StorageError::IncompatibleStore(format!(
-                            "carried pull cursor for {subscription} does not match the retained result projections"
-                        )));
-                    }
-                }
-                self.driver.execute(
-                    sql::write_remote_cursor(),
-                    vec![
-                        text_value(record.identity_key.clone()),
-                        text_value(remote_cursor_key_encode(subscription)),
-                        Value::from_i64(0),
-                        json_optional_str(value, "cursor")?
-                            .map_or(Value::Null, |cursor| text_value(cursor.to_owned())),
-                        Value::from_i64(json_i64(value, "updatedTime")?),
-                    ],
-                )
-            }
-            OriginKind::CandidatePolicy => Err(StorageError::IncompatibleStore(
-                "candidate queue policy metadata reached materialization".to_owned(),
-            )),
-        }
-    }
-
-    fn origin_payload_read_unlocked(&self, hash: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
-        let bytes = self.driver.run_row(
-            sql::READ_ORIGIN_PAYLOAD,
-            vec![Value::Blob(hash.to_vec())],
-            |row| blob_at(row, 0),
-        )?;
-        if bytes
-            .as_ref()
-            .is_some_and(|bytes| Sha256::digest(bytes).as_slice() != hash)
-        {
-            return Err(StorageError::IncompatibleStore(
-                "originated payload checksum mismatch; the store was preserved".to_owned(),
-            ));
-        }
-        Ok(bytes)
-    }
-
-    fn materialize_mutation_unlocked(
-        &self,
-        record: &OriginRecord,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
-        let mutation_id = json_str(value, "mutationId")?;
-        let name = json_str(value, "name")?;
-        let args = json_str(value, "args")?;
-        let status = json_str(value, "status")?;
-        match status {
-            "accepted" => self.driver.execute(
-                sql::write_mutation(),
-                vec![
-                    text_value(record.identity_key.clone()),
-                    text_value(mutation_id.to_owned()),
-                    text_value(name.to_owned()),
-                    text_value(args.to_owned()),
-                    text_value(status.to_owned()),
-                ],
-            ),
-            "committed" => {
-                let commit_seq = json_i64(value, "commitSeq")?;
-                self.commit_seq_note_unlocked(commit_seq);
-                self.driver.execute(
-                    sql::write_committed_mutation_ok(),
-                    vec![
-                        text_value(record.identity_key.clone()),
-                        text_value(mutation_id.to_owned()),
-                        text_value(name.to_owned()),
-                        text_value(args.to_owned()),
-                        text_value(status.to_owned()),
-                        json_optional_str(value, "result")?
-                            .map_or(Value::Null, |result| text_value(result.to_owned())),
-                        Value::from_i64(commit_seq),
-                    ],
-                )
-            }
-            "failed" => self.driver.execute(
-                sql::write_failed_mutation(),
-                vec![
-                    text_value(record.identity_key.clone()),
-                    text_value(mutation_id.to_owned()),
-                    text_value(name.to_owned()),
-                    text_value(args.to_owned()),
-                    text_value(status.to_owned()),
-                    Value::Null,
-                    json_optional_str(value, "error")?
-                        .map_or(Value::Null, |error| text_value(error.to_owned())),
-                    Value::Null,
-                ],
-            ),
-            _ => Err(json_decode("mutation status")),
-        }
-    }
-
-    fn materialize_blob_unlocked(
-        &self,
-        record: &OriginRecord,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
-        let storage_id = json_str(value, "storageId")?;
-        let bytes_hash = decode_base64_field(value, "bytesHash")?;
-        let bytes = self
-            .origin_payload_read_unlocked(&bytes_hash)?
-            .ok_or_else(|| json_decode("blob payload"))?;
-        self.driver.execute(
-            sql::write_blob(),
-            vec![
-                text_value(record.identity_key.clone()),
-                text_value(storage_id.to_owned()),
-                Value::Blob(bytes),
-            ],
-        )?;
-        self.file_meta_write_unlocked(&FileMetadata {
-            storage_id: storage_id.to_owned(),
-            sha256: json_str(value, "sha256")?.to_owned(),
-            size: json_i64(value, "size")?,
-            content_type: json_optional_str(value, "contentType")?.map(str::to_owned),
-            source: json_optional_str(value, "source")?.map(str::to_owned),
-            created_time: json_i64(value, "createdTime")?,
-            updated_time: json_i64(value, "updatedTime")?,
-        })
-    }
-
-    fn materialize_revision_unlocked(
-        &self,
-        _record: &OriginRecord,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
-        let snapshot_hash = decode_base64_field(value, "snapshotHash")?;
-        let snapshot = self
-            .origin_payload_read_unlocked(&snapshot_hash)?
-            .ok_or_else(|| json_decode("revision snapshot payload"))?;
-        let log = json_array(value, "logHashes")?
-            .iter()
-            .map(|hash| {
-                let hash = hash
-                    .as_str()
-                    .ok_or_else(|| json_decode("revision log hash"))?;
-                let hash = base64::decode(hash).map_err(|error| json_decode(&error.to_string()))?;
-                self.origin_payload_read_unlocked(&hash)?
-                    .ok_or_else(|| json_decode("revision log payload"))
-            })
-            .collect::<Result<Vec<_>, StorageError>>()?;
-        let lifecycle = crate::types::RevLifecycle::decode(
-            json_str(value, "lifecycle")?,
-            json_optional_str(value, "parent")?.map(str::to_owned),
-            json_optional_str(value, "serverRevId")?.map(str::to_owned),
-            json_optional_str(value, "serverRootId")?.map(str::to_owned),
-            json_optional_str(value, "serverNodeId")?.map(str::to_owned),
-            json_optional_str(value, "baseRootId")?.map(str::to_owned),
-            json_optional_str(value, "baseNodeId")?.map(str::to_owned),
-        )
-        .ok_or_else(|| json_decode("revision lifecycle"))?;
-        self.rev_write_unlocked(
-            &RevState {
-                key: RevKey {
-                    row: RowKey {
-                        table: json_str(value, "table")?.to_owned(),
-                        document_id: json_str(value, "id")?.to_owned(),
-                    },
-                    rev_id: json_str(value, "revId")?.to_owned(),
-                },
-                frontier: decode_base64_field(value, "frontier")?,
-                snapshot,
-                log,
-                lifecycle,
-                updated_time: json_i64(value, "updatedTime")?,
-            },
-            json_i64(value, "updatedTime")?,
-        )
-    }
-
-    /// Remove a retired generation after a later active generation has opened successfully.
-    pub fn migration_retire_step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        if self.bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)? == Some(generation) {
-            return Err(StorageError::Unsatisfiable(
-                "published active generation cannot be retired".to_owned(),
-            ));
-        }
-        if generation == self.driver.generation() {
-            return Err(StorageError::Unsatisfiable(
-                "currently bound generation cannot be retired".to_owned(),
-            ));
-        }
-        let stale_candidate =
-            self.bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)? == Some(generation);
-        let retired_generation = self
-            .retired_generations_read_unlocked()?
-            .contains(&generation);
-        if !stale_candidate && !retired_generation {
-            return Err(StorageError::Unsatisfiable(
-                "generation is neither retired nor an authorized stale candidate".to_owned(),
-            ));
-        }
-        if stale_candidate
-            && self
-                .bootstrap_read_unlocked(sql::CANDIDATE_RETIRE_STATE_KEY)?
-                .as_deref()
-                != Some(b"authorized")
-        {
-            return Err(StorageError::Unsatisfiable(
-                "live candidate generation cannot be retired".to_owned(),
-            ));
-        }
-        let has_origins = self
-            .driver
-            .run_row(
-                sql::HAS_ORIGIN_GENERATION,
-                vec![Value::from_i64(generation)],
-                |_| Ok(()),
-            )?
-            .is_some();
-        if has_origins {
-            let deleted = self.transaction_unlocked(|| {
-                self.driver.execute(
-                    sql::DELETE_ORIGIN_GENERATION_PAGE,
-                    vec![Value::from_i64(generation)],
-                )?;
-                Ok(self.driver.changes())
-            })?;
-            return Ok(MigrationStep {
-                done: false,
-                records: usize::try_from(deleted).unwrap_or(usize::MAX),
-            });
-        }
-        let prefix = format!("g{generation}__");
-        if let Some(table) = self
-            .read_tables()?
-            .into_iter()
-            .find(|table| table.starts_with(&prefix))
-        {
-            self.transaction_unlocked(|| {
-                self.driver.execute(&sql::drop_table(&table), Vec::new())
-            })?;
-            return Ok(MigrationStep {
-                done: false,
-                records: 1,
-            });
-        }
-        let payload = self.origin_payload_cleanup_step_unlocked(generation)?;
-        if !payload.done {
-            return Ok(payload);
-        }
-        self.transaction_unlocked(|| {
-            if stale_candidate {
-                if self.bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)?
-                    != Some(generation)
-                {
-                    return Err(StorageError::IncompatibleStore(
-                        "stale candidate changed during cleanup".to_owned(),
-                    ));
-                }
-                self.candidate_metadata_clear_unlocked()
-            } else {
-                let mut retired = self.retired_generations_read_unlocked()?;
-                retired.retain(|candidate| *candidate != generation);
-                self.retired_generations_write_unlocked(&retired)
-            }?;
-            for key in [
-                sql::PAYLOAD_CLEANUP_GENERATION_KEY,
-                sql::PAYLOAD_CLEANUP_STATE_KEY,
-                sql::PAYLOAD_CLEANUP_CURSOR_KEY,
-            ] {
-                self.driver
-                    .execute(sql::DELETE_BOOTSTRAP, vec![text_value(key.to_owned())])?;
-            }
-            self.driver
-                .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
-        })?;
-        Ok(MigrationStep {
-            done: true,
-            records: 0,
-        })
-    }
-
-    pub fn migration_retire(&self, generation: i64) -> Result<(), StorageError> {
-        while !self.migration_retire_step(generation)?.done {}
-        Ok(())
-    }
-
-    fn candidate_metadata_clear_unlocked(&self) -> Result<(), StorageError> {
-        for key in [
-            sql::CANDIDATE_GENERATION_KEY,
-            sql::CANDIDATE_SOURCE_KEY,
-            sql::CANDIDATE_CONTRACT_KEY,
-            sql::CANDIDATE_SETUP_HASH_KEY,
-            sql::CANDIDATE_COPY_STATE_KEY,
-            sql::CANDIDATE_MATERIALIZE_STATE_KEY,
-            sql::CANDIDATE_SETUP_STATE_KEY,
-            sql::CANDIDATE_FINALIZE_STATE_KEY,
-            sql::CANDIDATE_COPY_CURSOR_KEY,
-            sql::CANDIDATE_MATERIALIZE_CURSOR_KEY,
-            sql::CANDIDATE_QUEUE_POLICY_STATE_KEY,
-            sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
-            sql::CANDIDATE_RETIRE_STATE_KEY,
-        ] {
-            self.driver
-                .execute(sql::DELETE_BOOTSTRAP, vec![text_value(key.to_owned())])?;
-        }
-        Ok(())
-    }
-
-    /// Mark or delete one bounded unit of immutable-payload cleanup. Reachability lives in a temp
-    /// table for speed; a sentinel proves it belongs to this connection. After a process restart
-    /// the missing sentinel durably rewinds marking before any delete can run.
-    fn origin_payload_cleanup_step_unlocked(
-        &self,
-        generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        let Some(state) = self.origin_payload_cleanup_state_prepare_unlocked(generation)? else {
-            return Ok(MigrationStep {
-                done: false,
-                records: 0,
-            });
-        };
-        match state.as_slice() {
-            b"complete" => Ok(MigrationStep {
-                done: true,
-                records: 0,
-            }),
-            b"mark" => self.origin_payload_cleanup_mark_step_unlocked(),
-            b"delete" => self.origin_payload_cleanup_delete_step_unlocked(),
-            _ => Err(StorageError::IncompatibleStore(
-                "payload cleanup state is invalid".to_owned(),
-            )),
-        }
-    }
-
-    fn origin_payload_cleanup_state_prepare_unlocked(
-        &self,
-        generation: i64,
-    ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.driver
-            .execute(sql::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
-        let cleanup_generation =
-            self.bootstrap_i64_read_unlocked(sql::PAYLOAD_CLEANUP_GENERATION_KEY)?;
-        if let Some(active) = cleanup_generation {
-            if active != generation {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "payload cleanup for generation {active} must finish before generation {generation}"
-                )));
-            }
-        }
-        let state = self.bootstrap_read_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY)?;
-        let has_sentinel = self
-            .driver
-            .run_row(
-                sql::HAS_ORIGIN_PAYLOAD_REACHABLE_SENTINEL,
-                Vec::new(),
-                |_| Ok(()),
-            )?
-            .is_some();
-        if cleanup_generation.is_none() {
-            self.transaction_unlocked(|| {
-                self.driver
-                    .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
-                self.driver
-                    .execute(sql::WRITE_ORIGIN_PAYLOAD_REACHABLE_SENTINEL, Vec::new())?;
-                self.write_bootstrap_unlocked(
-                    sql::PAYLOAD_CLEANUP_GENERATION_KEY,
-                    generation.to_string().as_bytes(),
-                )?;
-                self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
-                self.write_bootstrap_unlocked(
-                    sql::PAYLOAD_CLEANUP_CURSOR_KEY,
-                    br#"{"rowId":0,"offset":0}"#,
-                )
-            })?;
-            return Ok(None);
-        }
-
-        let state = state.ok_or_else(|| {
-            StorageError::IncompatibleStore(
-                "payload cleanup generation has no state; the store was preserved".to_owned(),
-            )
-        })?;
-        if state.as_slice() == b"complete" {
-            return Ok(Some(state));
-        }
-        if !has_sentinel {
-            self.transaction_unlocked(|| {
-                self.driver
-                    .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
-                self.driver
-                    .execute(sql::WRITE_ORIGIN_PAYLOAD_REACHABLE_SENTINEL, Vec::new())?;
-                self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
-                self.write_bootstrap_unlocked(
-                    sql::PAYLOAD_CLEANUP_CURSOR_KEY,
-                    br#"{"rowId":0,"offset":0}"#,
-                )
-            })?;
-            return Ok(None);
-        }
-        Ok(Some(state))
-    }
-
-    fn origin_payload_cleanup_mark_step_unlocked(&self) -> Result<MigrationStep, StorageError> {
-        let cursor = self.origin_payload_cleanup_cursor_read_unlocked()?;
-        let records = self.origin_payload_reference_page_read_unlocked(cursor)?;
-        if records.is_empty() {
-            self.transaction_unlocked(|| {
-                self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY, b"delete")?;
-                self.driver.execute(
-                    sql::DELETE_BOOTSTRAP,
-                    vec![text_value(sql::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned())],
-                )
-            })?;
-            return Ok(MigrationStep {
-                done: false,
-                records: 0,
-            });
-        }
-        let page = Self::origin_payload_mark_page_collect(records, cursor)?;
-        let encoded = serde_json::to_vec(&serde_json::json!({
-            "rowId": page.cursor.0,
-            "offset": page.cursor.1,
-        }))
-        .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.transaction_unlocked(|| {
-            for hash in &page.hashes {
-                self.driver.execute(
-                    sql::WRITE_ORIGIN_PAYLOAD_REACHABLE,
-                    vec![Value::Blob(hash.clone())],
-                )?;
-            }
-            self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_CURSOR_KEY, &encoded)
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records: page.touched,
-        })
-    }
-
-    fn origin_payload_cleanup_cursor_read_unlocked(&self) -> Result<(i64, usize), StorageError> {
-        Ok(self
-            .bootstrap_read_unlocked(sql::PAYLOAD_CLEANUP_CURSOR_KEY)?
-            .map(|bytes| {
-                let value: serde_json::Value = serde_json::from_slice(&bytes)
-                    .map_err(|error| json_decode(&error.to_string()))?;
-                let row_id = json_i64(&value, "rowId")?;
-                let offset = value
-                    .get("offset")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|offset| usize::try_from(offset).ok())
-                    .ok_or_else(|| json_decode("offset"))?;
-                Ok::<_, StorageError>((row_id, offset))
-            })
-            .transpose()?
-            .unwrap_or((0, 0)))
-    }
-
-    fn origin_payload_reference_page_read_unlocked(
-        &self,
-        cursor: (i64, usize),
-    ) -> Result<Vec<OriginPayloadReference>, StorageError> {
-        let mut records = Vec::with_capacity(if cursor.1 == 0 { 512 } else { 1 });
-        if cursor.1 == 0 {
-            self.driver.run_rows(
-                sql::READ_ORIGIN_PAYLOAD_REFERENCE_PAGE,
-                vec![Value::from_i64(cursor.0)],
-                |row| {
-                    records.push(OriginPayloadReference {
-                        row_id: int_at(row, 0)?,
-                        kind: int_at(row, 1)?,
-                        codec: int_at(row, 2)?,
-                        flags: int_at(row, 3)?,
-                        payload: blob_at(row, 4)?,
-                    });
-                    Ok(())
-                },
-            )?;
-        } else if let Some(record) = self.driver.run_row(
-            sql::READ_ORIGIN_PAYLOAD_REFERENCE_ONE_AT,
-            vec![Value::from_i64(cursor.0)],
-            |row| {
-                Ok(OriginPayloadReference {
-                    row_id: int_at(row, 0)?,
-                    kind: int_at(row, 1)?,
-                    codec: int_at(row, 2)?,
-                    flags: int_at(row, 3)?,
-                    payload: blob_at(row, 4)?,
-                })
-            },
-        )? {
-            records.push(record);
-        }
-        Ok(records)
-    }
-
-    fn origin_payload_mark_page_collect(
-        records: Vec<OriginPayloadReference>,
-        cursor: (i64, usize),
-    ) -> Result<OriginPayloadMarkPage, StorageError> {
-        let mut hashes = Vec::with_capacity(512);
-        let mut next = cursor;
-        let mut touched = 0;
-        for record in records {
-            let references = origin_payload_references(
-                record.kind,
-                record.codec,
-                record.flags,
-                &record.payload,
-            )?;
-            let start = if record.row_id == cursor.0 {
-                cursor.1
-            } else {
-                0
-            };
-            if start > references.len() {
-                return Err(StorageError::IncompatibleStore(
-                    "payload cleanup reference offset exceeds its origin record".to_owned(),
-                ));
-            }
-            let take = (512 - hashes.len()).min(references.len() - start);
-            hashes.extend_from_slice(&references[start..start + take]);
-            touched += 1;
-            next = if start + take == references.len() {
-                (record.row_id, 0)
-            } else {
-                (record.row_id, start + take)
-            };
-            if hashes.len() == 512 || next.1 != 0 {
-                break;
-            }
-        }
-        Ok(OriginPayloadMarkPage {
-            hashes,
-            cursor: next,
-            touched,
-        })
-    }
-
-    /// Reclaim the content-addressed payloads a `clear` left with no origin record referencing
-    /// them. Reachability is not expressible in SQL — a reference lives encoded inside a record —
-    /// so the surviving records are decoded into the same temp table the retired-generation sweep
-    /// marks into, unbounded rather than resumable because it runs inside the clear transaction.
-    /// The sentinel is deliberately left unwritten: a retire sweep interrupted by this reads its
-    /// absence as the connection restart it already rewinds marking for.
-    fn origin_payload_orphan_delete_unlocked(&self) -> Result<(), StorageError> {
-        self.driver
-            .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
-        let mut cursor = (0_i64, 0_usize);
-        loop {
-            let records = self.origin_payload_reference_page_read_unlocked(cursor)?;
-            if records.is_empty() {
-                break;
-            }
-            let page = Self::origin_payload_mark_page_collect(records, cursor)?;
-            for hash in &page.hashes {
-                self.driver.execute(
-                    sql::WRITE_ORIGIN_PAYLOAD_REACHABLE,
-                    vec![Value::Blob(hash.clone())],
-                )?;
-            }
-            cursor = page.cursor;
-        }
-        loop {
-            self.driver
-                .execute(sql::DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE, Vec::new())?;
-            if self.driver.changes() == 0 {
-                break;
-            }
-        }
-        self.driver
-            .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
-    }
-
-    fn origin_payload_cleanup_delete_step_unlocked(&self) -> Result<MigrationStep, StorageError> {
-        let has_unreachable = self
-            .driver
-            .run_row(sql::HAS_UNREACHABLE_ORIGIN_PAYLOAD, Vec::new(), |_| Ok(()))?
-            .is_some();
-        if has_unreachable {
-            let deleted = self.transaction_unlocked(|| {
-                self.driver
-                    .execute(sql::DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE, Vec::new())?;
-                Ok(self.driver.changes())
-            })?;
-            return Ok(MigrationStep {
-                done: false,
-                records: usize::try_from(deleted).unwrap_or(usize::MAX),
-            });
-        }
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY, b"complete")?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned())],
-            )
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records: 0,
-        })
-    }
-
-    fn retired_generations_read_unlocked(&self) -> Result<Vec<i64>, StorageError> {
-        let Some(bytes) = self.bootstrap_read_unlocked(sql::RETIRED_GENERATIONS_KEY)? else {
-            return Ok(Vec::new());
-        };
-        let generations: Vec<i64> = serde_json::from_slice(&bytes).map_err(|error| {
-            StorageError::IncompatibleStore(format!(
-                "retired generation metadata is corrupt: {error}"
-            ))
-        })?;
-        if generations.iter().any(|generation| *generation < 0) {
-            return Err(StorageError::IncompatibleStore(
-                "retired generation metadata contains a negative generation".to_owned(),
-            ));
-        }
-        Ok(generations)
-    }
-
-    fn retired_generations_write_unlocked(&self, generations: &[i64]) -> Result<(), StorageError> {
-        let encoded = serde_json::to_vec(generations)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap_unlocked(sql::RETIRED_GENERATIONS_KEY, &encoded)
-    }
-
     fn commit_transaction_unlocked(&self) -> Result<(), StorageError> {
         match self.transaction_commit_unlocked() {
             Ok(()) => Ok(()),
@@ -4445,8 +1729,6 @@ impl EmbeddedStore {
         for statement in sql::generation_layout_manifest() {
             self.driver.execute(statement, Vec::new())?;
         }
-        self.driver
-            .execute(sql::create_schedules_state_index(), Vec::new())?;
         Ok(())
     }
 
@@ -4466,8 +1748,9 @@ impl EmbeddedStore {
         // The CRDT repository is copied from the source generation, not rebuilt from origins, so
         // the reset must leave it standing or the target projection loses every CRDT field value.
         let repository = sql::crdt_repository_tables(generation);
+        let replicas = sql::replica_table(generation);
         for table in self.read_tables()? {
-            if table.starts_with(&prefix) && !repository.contains(&table) {
+            if table.starts_with(&prefix) && !repository.contains(&table) && table != replicas {
                 self.driver.execute(&sql::drop_table(&table), Vec::new())?;
             }
         }
@@ -4551,7 +1834,6 @@ impl EmbeddedStore {
     /// values above `Number.MAX_SAFE_INTEGER`.
     pub fn leader_fence_write(&self) -> Result<String, StorageError> {
         let _guard = lock(&self.operation_lock);
-        let stored_epoch = self.read_user_version()?;
         let active = self
             .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
@@ -4559,7 +1841,7 @@ impl EmbeddedStore {
                     "active contract is missing; the store was preserved".to_owned(),
                 )
             })?;
-        if !contract_matches_store_epoch(&active, stored_epoch) || !active.has_current_format() {
+        if !contract_matches_current_layout(&active) {
             return Err(StorageError::IncompatibleStore(
                 "leader fence requires the public store contract; the store was preserved"
                     .to_owned(),
@@ -4697,14 +1979,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Reads the database's stored format version, defaulting to 0 for a brand-new database.
-    fn read_user_version(&self) -> Result<i64, StorageError> {
-        Ok(self
-            .driver
-            .run_row(sql::READ_USER_VERSION, Vec::new(), |row| int_at(row, 0))?
-            .unwrap_or(0))
-    }
-
     /// Lists every table name so setup can distinguish a new store from an incompatible one.
     fn read_tables(&self) -> Result<Vec<String>, StorageError> {
         let mut names = Vec::new();
@@ -4818,16 +2092,6 @@ impl EmbeddedStore {
                 text_value(value.to_owned()),
             ],
         )
-    }
-
-    /// Forces the database's stored format version, to simulate a database written by another
-    /// build in tests.
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn force_user_version_for_test(&self, version: i64) {
-        self.driver
-            .execute(&format!("PRAGMA user_version = {version}"), Vec::new())
-            .unwrap();
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -5076,6 +2340,7 @@ impl EmbeddedStore {
 
     pub fn clear(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
+        let identity_key = self.identity_key.clone();
         // Every surface below the origin ledger is generation-scoped and so is cleared only in the
         // bound generation, while the ledger is store-global. Under a bound candidate the two
         // disagree: the published generation would keep its rows and lose the origins they are
@@ -5088,6 +2353,7 @@ impl EmbeddedStore {
                 "cannot clear while a candidate generation is bound".to_owned(),
             ));
         }
+        let replica_id = create_replica_id()?;
         self.driver
             .execute(sql::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
         self.transaction_begin_unlocked()?;
@@ -5106,16 +2372,17 @@ impl EmbeddedStore {
                 sql::clear_mutations(),
                 sql::clear_blobs(),
                 sql::clear_revs(),
-                sql::clear_rev_log(),
                 sql::clear_dirty_heads(),
                 sql::clear_crdt_manifest(),
+                sql::clear_crdt_change_versions(),
+                sql::clear_crdt_refusals(),
                 sql::clear_crdt_effects(),
                 sql::clear_crdt_checkpoint(),
                 sql::clear_local_fields(),
                 sql::clear_projections(),
                 sql::clear_memberships(),
                 sql::clear_results(),
-                sql::clear_peers(),
+                sql::clear_replicas(),
                 sql::clear_files(),
                 sql::clear_id_mappings(),
                 sql::clear_uploads(),
@@ -5133,12 +2400,13 @@ impl EmbeddedStore {
                 sql::DELETE_BOOTSTRAP,
                 vec![text_value(self.commit_seq_high_key())],
             )?;
+            self.write_replica_for_identity_unlocked(&identity_key, replica_id)?;
             Ok(())
         })();
         match cleared {
             Ok(()) => match self.transaction_commit_unlocked() {
                 Ok(()) => {
-                    *lock(&self.peer_id) = None;
+                    *lock(&self.replica_id) = Some(replica_id);
                     self.reset_commit_seq_cache(0);
                     Ok(())
                 }
@@ -5198,9 +2466,8 @@ impl EmbeddedStore {
 
     /// The adoption version of one row (the point-read counterpart of the page
     /// `versions` sidecar): the projection's `logical_clock`, i.e. the pull `seq`
-    /// the local replica last adopted the row at. `None` when the row has no
-    /// projection or its clock is not finite; the push read-set treats that as
-    /// version 0 (unversioned → the server re-reads authoritatively, §11-D1).
+    /// the local replica last adopted the row at. `None` makes the push read-set
+    /// re-read the row authoritatively.
     pub fn doc_version_read(&self, table: &str, id: &str) -> Result<Option<i64>, StorageError> {
         validate_ident(table)?;
         let _guard = lock(&self.operation_lock);
@@ -5423,8 +2690,8 @@ impl EmbeddedStore {
         Ok(fields)
     }
 
-    /// The per-row adoption version sidecar (§11 D1): `localId -> pull seq`, read from the
-    /// projection row's `logical_clock` (the pull `seq` a `PullPage` change was adopted at).
+    /// The per-row adoption version sidecar maps each local ID to the pull sequence recorded in
+    /// its projection row's `logical_clock`.
     fn page_versions(
         &self,
         table: &str,
@@ -5480,68 +2747,6 @@ impl EmbeddedStore {
                 self.commit_unlocked(&batch, options)
             }
         })();
-
-        match written {
-            Ok(result) => match self.transaction_commit_unlocked() {
-                Ok(()) => Ok(result),
-                Err(e) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
-                    if self.commit_has_unlocked(result.commit_seq)? {
-                        Ok(result)
-                    } else {
-                        Err(combine_rollback(e, rolled))
-                    }
-                }
-            },
-            Err(e) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
-                Err(combine_rollback(e, rolled))
-            }
-        }
-    }
-
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "FFI callers transfer the decoded write into this transaction boundary"
-    )]
-    pub fn commit_one_doc_write(
-        &self,
-        doc_write: DocWrite,
-        options: &CommitOptions,
-        fresh: bool,
-        data_only: bool,
-    ) -> Result<CommitResult, StorageError> {
-        let pending_doc = doc_write.data.contains("\"$commitTs\"")
-            || doc_write
-                .cols
-                .iter()
-                .any(|(_, value)| matches!(value, ColValue::PendingCommitTs));
-        if pending_doc
-            || options.commit_ts
-            || options.mutation_result_commit_ts
-            || options
-                .push
-                .as_ref()
-                .is_some_and(|push| push.after_images_commit_ts)
-        {
-            let row = RowKey {
-                table: doc_write.table.clone(),
-                document_id: doc_write.id.clone(),
-            };
-            return self.commit(
-                WriteBatch {
-                    doc_writes: vec![doc_write],
-                    fresh_ids: fresh.then(|| row.clone()).into_iter().collect(),
-                    data_only_ids: data_only.then_some(row).into_iter().collect(),
-                    commit_ts_doc_writes: pending_doc.then_some(0).into_iter().collect(),
-                    ..WriteBatch::default()
-                },
-                options,
-            );
-        }
-        let _guard = lock(&self.operation_lock);
-        self.transaction_begin_unlocked()?;
-        let written = self.commit_one_doc_write_unlocked(&doc_write, options, fresh, data_only);
 
         match written {
             Ok(result) => match self.transaction_commit_unlocked() {
@@ -5622,50 +2827,6 @@ impl EmbeddedStore {
         }
     }
 
-    fn commit_one_doc_write_unlocked(
-        &self,
-        doc_write: &DocWrite,
-        options: &CommitOptions,
-        fresh: bool,
-        data_only: bool,
-    ) -> Result<CommitResult, StorageError> {
-        let table = self.runtime(&doc_write.table)?;
-        validate_table_commit_source(&table.def, options)?;
-        self.doc_write_unlocked(doc_write, &table, data_only)?;
-        let changes = if options.includes_changes() {
-            vec![RowChange {
-                op: RowChangeOp::Write,
-                table: doc_write.table.clone(),
-                id: doc_write.id.clone(),
-                row: Some(doc_write_row(doc_write)?),
-            }]
-        } else {
-            Vec::new()
-        };
-        let changed_tables = vec![doc_write.table.clone()];
-        let result = self.write_commit_unlocked(changed_tables, changes, options)?;
-        if options.is_local() {
-            let logical_clock = lock(&self.clock).now(wall_ms()?);
-            self.write_dirty_head_unlocked(
-                &RowKey {
-                    document_id: doc_write.id.clone(),
-                    table: doc_write.table.clone(),
-                },
-                RowChangeOp::Write,
-                result.commit_seq,
-                logical_clock as i64,
-                logical_clock,
-                fresh,
-            )?;
-        }
-        if table.def.placement == TablePlacement::Device {
-            self.origin_device_document_write_unlocked(doc_write)?;
-        }
-        self.origin_committed_mutation_write_unlocked(options, &result)?;
-        self.write_push_envelope_unlocked(options, &result)?;
-        Ok(result)
-    }
-
     /// Allocate a monotonic signed-i64 device timestamp in the already-open `SQLite` transaction.
     /// `synchronous=NORMAL` retains its normal `SQLite` durability envelope: a committed return is
     /// atomic in the database, while a power loss may still lose the most recent WAL frames.
@@ -5695,6 +2856,18 @@ impl EmbeddedStore {
     ) -> Result<CommitResult, StorageError> {
         let table = self.runtime(table_name)?;
         validate_table_commit_source(&table.def, options)?;
+        if fresh {
+            self.crdt_capture_insert_provenance_unlocked(
+                &WriteBatch {
+                    fresh_ids: vec![RowKey {
+                        document_id: id.to_owned(),
+                        table: table_name.to_owned(),
+                    }],
+                    ..WriteBatch::default()
+                },
+                options,
+            )?;
+        }
         self.doc_write_encoded_unlocked(
             table_name,
             id,
@@ -5757,6 +2930,7 @@ impl EmbeddedStore {
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
         self.validate_batch_placement(batch, options)?;
+        self.crdt_capture_insert_provenance_unlocked(batch, options)?;
         let changed_tables = changed_tables(batch);
         let changes = if options.includes_changes() {
             row_changes(batch)?
@@ -5891,6 +3065,65 @@ impl EmbeddedStore {
                 )));
             }
             if restore.clear {
+                let existing = self.crdt_manifest_read_unlocked(
+                    &restore.row.table,
+                    &restore.row.document_id,
+                    &restore.field,
+                )?;
+                let before = existing
+                    .as_ref()
+                    .map(|manifest| {
+                        self.crdt_repository_hydrate_unlocked(manifest)
+                            .map(|(field, _)| field)
+                    })
+                    .transpose()?;
+                let lineage = self.crdt_lineage_advance_unlocked(
+                    &restore.row.table,
+                    &restore.row.document_id,
+                    &restore.field,
+                    true,
+                )?;
+                if let (Some(existing), Some(before)) = (existing, before) {
+                    let epoch = lineage.map_or_else(
+                        || {
+                            existing.epoch.checked_add(1).ok_or_else(|| {
+                                StorageError::Unsatisfiable(
+                                    "CRDT restore epoch overflow".to_owned(),
+                                )
+                            })
+                        },
+                        |scope| {
+                            i64::try_from(scope.epoch).map_err(|_| {
+                                StorageError::Unsatisfiable(
+                                    "CRDT lineage epoch exceeds storage range".to_owned(),
+                                )
+                            })
+                        },
+                    )?;
+                    let version = existing.version.checked_add(1).ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "CRDT restore manifest version overflow".to_owned(),
+                        )
+                    })?;
+                    let change = crate::crdt::CrdtChangeVersion::tombstone(
+                        &before,
+                        restore.kind,
+                        epoch,
+                        version,
+                        merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
+                            tag: merge::change::RestoreTag::Restore,
+                            previous_epoch: existing.epoch.to_string(),
+                            epoch: epoch.to_string(),
+                        }),
+                    )?;
+                    self.crdt_change_version_write_unlocked(
+                        &restore.row.table,
+                        &restore.row.document_id,
+                        &restore.field,
+                        restore.kind,
+                        &change,
+                    )?;
+                }
                 self.crdt_manifest_delete_unlocked(
                     &restore.row.table,
                     &restore.row.document_id,
@@ -5919,14 +3152,34 @@ impl EmbeddedStore {
                 &restore.row.document_id,
                 &restore.field,
             )?;
-            let epoch = existing.as_ref().map_or_else(
-                || Ok(0),
-                |manifest| {
-                    manifest.epoch.checked_add(1).ok_or_else(|| {
-                        StorageError::Unsatisfiable("CRDT restore epoch overflow".to_owned())
-                    })
-                },
+            let before = existing
+                .as_ref()
+                .map(|manifest| {
+                    self.crdt_repository_hydrate_unlocked(manifest)
+                        .map(|(field, _)| field)
+                })
+                .transpose()?
+                .unwrap_or_default();
+            let lineage = self.crdt_lineage_advance_unlocked(
+                &restore.row.table,
+                &restore.row.document_id,
+                &restore.field,
+                false,
             )?;
+            let epoch = if let Some(scope) = lineage {
+                i64::try_from(scope.epoch).map_err(|_| {
+                    StorageError::Unsatisfiable("CRDT lineage epoch exceeds storage range".into())
+                })?
+            } else {
+                existing.as_ref().map_or_else(
+                    || Ok(0),
+                    |manifest| {
+                        manifest.epoch.checked_add(1).ok_or_else(|| {
+                            StorageError::Unsatisfiable("CRDT restore epoch overflow".to_owned())
+                        })
+                    },
+                )?
+            };
             let version = existing.as_ref().map_or_else(
                 || Ok(1),
                 |manifest| {
@@ -5966,12 +3219,37 @@ impl EmbeddedStore {
                 }),
             };
             self.crdt_manifest_write_unlocked(&manifest)?;
+            let change = crate::crdt::CrdtChangeVersion::derive(
+                &before,
+                &doc,
+                restore.kind,
+                epoch,
+                version,
+                merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
+                    tag: merge::change::RestoreTag::Restore,
+                    previous_epoch: existing.as_ref().map_or(0, |value| value.epoch).to_string(),
+                    epoch: epoch.to_string(),
+                }),
+            )?;
+            self.crdt_change_version_write_unlocked(
+                &restore.row.table,
+                &restore.row.document_id,
+                &restore.field,
+                restore.kind,
+                &change,
+            )?;
+            self.crdt_writer_rotate_unlocked(
+                &restore.row.table,
+                &restore.row.document_id,
+                &restore.field,
+                epoch,
+            )?;
             lock(&self.hydrated_field_cache).clear();
         }
         if options.is_local() {
             self.write_dirty_heads_for_batch_unlocked(result.commit_seq, batch)?;
             if !batch.crdt_ops.is_empty() {
-                let peer_id = self.ensure_peer_id_unlocked(result.commit_seq)?;
+                let replica_id = self.ensure_replica_id_unlocked()?;
                 result.crdt_ops =
                     self.capture_initial_crdt_wire_ops_unlocked(&initial_crdt, result.commit_seq)?;
                 // The ordinal an effect id is derived from is the initializer's position in
@@ -5980,7 +3258,7 @@ impl EmbeddedStore {
                 let offset = initial_crdt.len();
                 result.crdt_ops.extend(self.capture_crdt_wire_ops_unlocked(
                     batch,
-                    peer_id,
+                    replica_id,
                     result.commit_seq,
                     &crdt_seeds,
                     offset,
@@ -6021,7 +3299,7 @@ impl EmbeddedStore {
                         "rowId": op.row_id,
                         "field": op.field,
                         "kind": op.kind.as_wire(),
-                        "peerId": op.peer_id,
+                        "actorId": op.actor_id,
                         "hash": op.hash,
                         "intent": op.intent,
                     }),
@@ -6354,7 +3632,6 @@ impl EmbeddedStore {
                             row: row.clone(),
                         },
                         snapshot: blob_at(data, 1)?,
-                        log: Vec::new(),
                         frontier: blob_at(data, 2)?,
                         lifecycle: rev_lifecycle_at(data, 3)?,
                         updated_time: int_at(data, 10)?,
@@ -6517,7 +3794,7 @@ impl EmbeddedStore {
         })
     }
 
-    /// Pending push envelope JSON in local commit order, bounded by `num_items` (§11 D2).
+    /// Pending push envelope JSON in local commit order, bounded by `num_items`.
     pub fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
         if num_items == 0 {
             return Ok(Vec::new());
@@ -6541,6 +3818,35 @@ impl EmbeddedStore {
             },
         )?;
         Ok(envelopes)
+    }
+
+    #[doc(hidden)]
+    pub fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        let first = self.driver.run_row(
+            sql::read_remote_push_envelopes(),
+            vec![
+                text_value(self.identity_key.clone()),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX.to_owned()),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END.to_owned()),
+            ],
+            |row| self.hydrate_push_envelope_unlocked(&text_at(row, 1)?),
+        )?;
+        match first {
+            Some(envelope) => {
+                let commit_seq = serde_json::from_str::<serde_json::Value>(&envelope)
+                    .ok()
+                    .and_then(|value| value.get("commitSeq")?.as_i64())
+                    .filter(|commit_seq| *commit_seq > 0)
+                    .ok_or_else(|| {
+                        StorageError::IncompatibleStore(
+                            "queued push envelope has no positive commit sequence".to_owned(),
+                        )
+                    })?;
+                Ok(commit_seq - 1)
+            }
+            None => self.commit_seq_high_unlocked(),
+        }
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -6632,7 +3938,7 @@ impl EmbeddedStore {
         let field = json_map_str(effect, "field", "field")?;
         let effect_id = json_map_str(effect, "effectId", "effectId")?;
         let hash = json_map_str(effect, "hash", "hash")?;
-        let peer_id = json_map_str(effect, "peerId", "peerId")?;
+        let actor_id = json_map_str(effect, "actorId", "actorId")?;
         let kind = crate::types::CrdtFieldKind::parse_wire(json_map_str(effect, "kind", "kind")?)
             .ok_or_else(|| json_decode("kind"))?;
         let intent = effect.get("intent").ok_or_else(|| json_decode("intent"))?;
@@ -6651,7 +3957,7 @@ impl EmbeddedStore {
             || record.field != field
             || record.kind != kind
             || record.hash != hash
-            || record.peer_id.as_deref() != Some(peer_id)
+            || record.actor_id.as_deref() != Some(actor_id)
             || record.intent.as_ref() != Some(intent)
         {
             return Err(StorageError::Unsatisfiable(format!(
@@ -6821,7 +4127,6 @@ impl EmbeddedStore {
                 .map(|value| value.unwrap_or(0).max(0) as usize)
         };
         let mutations = range(REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END)?;
-        let settlements = range(REMOTE_RECEIPT_PREFIX, REMOTE_RECEIPT_PREFIX_END)?;
         let uploads = self
             .driver
             .run_row(
@@ -6833,7 +4138,7 @@ impl EmbeddedStore {
             .max(0) as usize;
         Ok(RemotePending {
             mutations,
-            settlements,
+            settlements: 0,
             uploads,
         })
     }
@@ -6896,12 +4201,14 @@ impl EmbeddedStore {
                 schedules,
                 targets,
                 projections,
+                crdt,
             } => self.remote_push_reject_unlocked(
                 settlement,
                 commit_seq,
                 schedules,
                 targets,
                 projections,
+                crdt.as_ref(),
             )?,
         };
         Ok(RemoteSettlementWriteResult { projection })
@@ -6997,6 +4304,7 @@ impl EmbeddedStore {
         schedules: &[String],
         targets: &[crate::types::RemoteRowTarget],
         projections: &[AuthoritativeRow],
+        crdt: Option<&crate::crdt::CrdtRejection>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         for job_id in schedules {
             self.schedule_fail_unlocked(job_id, settlement.now_ms)?;
@@ -7015,19 +4323,9 @@ impl EmbeddedStore {
             reroots.extend(reroot);
             committed.extend(commit);
         }
-        self.crdt_reject_envelope_unlocked(&settlement.mutation_id, settlement.now_ms)?;
+        self.crdt_reject_envelope_unlocked(&settlement.mutation_id, settlement.now_ms, crdt)?;
         let authoritative =
             self.remote_settle_applied_unlocked(projections, settlement.expected_commit_seq)?;
-        for reroot in &mut reroots {
-            if let Some(winner) = projections.iter().find(|projection| {
-                projection.table == reroot.table
-                    && projection.local_document_id.as_deref()
-                        == Some(reroot.local_document_id.as_str())
-            }) {
-                reroot.server_document_id = Some(winner.server_document_id.clone());
-                reroot.current_root_id.clone_from(&winner.current_root_id);
-            }
-        }
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
         self.remote_push_complete_unlocked(
@@ -7110,44 +4408,6 @@ impl EmbeddedStore {
                 bytes,
             );
         }
-        let replay_id = self
-            .driver
-            .run_row(
-                sql::read_remote_cursor(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(push_watermark.clone()),
-                ],
-                |row| optional_text_at(row, 0),
-            )?
-            .flatten()
-            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
-            .and_then(|value| {
-                value
-                    .get("replayId")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| op_id.to_owned());
-        self.driver.execute(
-            sql::write_remote_cursor(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(format!("{REMOTE_RECEIPT_PREFIX}{replay_id}")),
-                Value::from_i64(commit_seq),
-                text_value(replay_id.clone()),
-                Value::from_i64(0),
-            ],
-        )?;
-        self.origin_json_write_unlocked(
-            OriginKind::SettlementReceipt,
-            replay_id.as_bytes(),
-            &serde_json::json!({
-                "replayId": replay_id,
-                "mutationId": op_id,
-                "commitSeq": commit_seq,
-            }),
-        )?;
         self.driver.execute(
             sql::delete_remote_cursor(),
             vec![
@@ -7176,48 +4436,6 @@ impl EmbeddedStore {
             )?;
         }
         Ok(())
-    }
-
-    pub fn remote_receipt_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        if num_items == 0 {
-            return Ok(Vec::new());
-        }
-        let _guard = lock(&self.operation_lock);
-        let mut mutation_ids = Vec::with_capacity(num_items);
-        self.driver.run_rows_until(
-            sql::read_remote_push_envelopes(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(REMOTE_RECEIPT_PREFIX.to_owned()),
-                text_value(REMOTE_RECEIPT_PREFIX_END.to_owned()),
-            ],
-            |row| {
-                mutation_ids.push(text_at(row, 1)?);
-                Ok(if mutation_ids.len() == num_items {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                })
-            },
-        )?;
-        Ok(mutation_ids)
-    }
-
-    pub fn remote_receipt_delete(&self, mutation_ids: &[String]) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            for mutation_id in mutation_ids {
-                self.driver.execute(
-                    sql::delete_remote_cursor(),
-                    vec![
-                        text_value(self.identity_key.clone()),
-                        text_value(format!("{REMOTE_RECEIPT_PREFIX}{mutation_id}")),
-                    ],
-                )?;
-                self.origin_delete_unlocked(OriginKind::SettlementReceipt, mutation_id.as_bytes())?;
-            }
-            Ok(())
-        })
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -7285,8 +4503,8 @@ impl EmbeddedStore {
         )
     }
 
-    /// Point-read one retained authored-result entry by its `ResultKey` hash (§4 pull apply /
-    /// cache-serve). The key is a global hash, so no partition filter is required.
+    /// Point-read one retained authored-result entry by its `ResultKey` hash. The key is global,
+    /// so no partition filter is required.
     pub fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.result_read_unlocked(key)
@@ -7313,7 +4531,7 @@ impl EmbeddedStore {
     }
 
     /// Write (`doc_write`) one retained authored-result entry, returning `true` iff a durable write
-    /// occurred (§3/§5): the zero-write fast path skips when the stored `skeleton_hash` already
+    /// occurred: the zero-write fast path skips when the stored `skeleton_hash` already
     /// equals the incoming one. The unlocked variant lets S3 call it inside the pull-page transaction.
     pub fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -7363,7 +4581,7 @@ impl EmbeddedStore {
         Ok(true)
     }
 
-    /// Delete one retained authored-result entry by key (watch stop / runtime-driven orphan, §6).
+    /// Delete one retained authored-result entry by key.
     pub fn result_delete(&self, key: &str) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| self.result_delete_unlocked(key))
@@ -7375,7 +4593,7 @@ impl EmbeddedStore {
         self.origin_delete_unlocked(OriginKind::RemoteResult, key.as_bytes())
     }
 
-    /// Delete the identity's retained-result entries (§6), returning the count deleted: an entry goes
+    /// Delete the identity's retained-result entries, returning the count deleted: an entry goes
     /// if its key is absent from the live-watch `keep` set (edge-orphan) OR its runtime identity no
     /// longer matches the current `schema_hash`/`module_hash` (release rotation).
     pub fn result_stale_delete(
@@ -7411,7 +4629,7 @@ impl EmbeddedStore {
         Ok(stale.len())
     }
 
-    /// Read a subscription's stored index-range descriptor (§4.5) for S4's range-coverage check. All
+    /// Read a subscription's stored index-range descriptor for range-coverage checks. All
     /// of a subscription's edges carry the same descriptor, so the first row answers.
     pub fn membership_range_read(
         &self,
@@ -7437,7 +4655,7 @@ impl EmbeddedStore {
     pub fn rev_write(&self, state: &RevState) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
-            self.rev_write_unlocked(state, state.updated_time)?;
+            self.rev_checkpoint_write_unlocked(state, state.updated_time)?;
             self.origin_revision_write_unlocked(state)
         })
     }
@@ -7453,7 +4671,7 @@ impl EmbeddedStore {
         now_ms: i64,
     ) -> Result<Vec<u8>, StorageError> {
         let _guard = lock(&self.operation_lock);
-        let peer_id = self.ensure_peer_id_unlocked(now_ms)?;
+        let replica_id = self.ensure_replica_id_unlocked()?;
         let seed = if self
             .crdt_manifest_read_unlocked(table, id, field)?
             .is_none()
@@ -7468,7 +4686,7 @@ impl EmbeddedStore {
             field,
             kind,
             op,
-            peer_id,
+            replica_id,
             now_ms,
             seed.as_ref(),
         )
@@ -7485,7 +4703,7 @@ impl EmbeddedStore {
         field: &str,
         kind: crate::types::CrdtFieldKind,
         op: &CrdtOperation,
-        peer_id: u64,
+        replica_id: [u8; 16],
         now_ms: i64,
         seed: Option<&serde_json::Value>,
     ) -> Result<Vec<u8>, StorageError> {
@@ -7501,7 +4719,7 @@ impl EmbeddedStore {
             );
         let request = crate::types::CrdtRepositoryIntent {
             effect_id: direct_crdt_effect_id(now_ms, table, id, field, &intent)?,
-            peer_id: peer_id.to_string(),
+            actor_id: hex(&replica_id),
             table: table.to_owned(),
             row_id: id.to_owned(),
             field: field.to_owned(),
@@ -7509,8 +4727,13 @@ impl EmbeddedStore {
             intent,
             created_time: now_ms,
         };
-        let (effect, manifest, doc, bytes) =
-            self.transaction_unlocked(|| self.crdt_repository_intent_apply_unlocked(&request))?;
+        let reservation = crdt_intent_needs_writer(&request.intent)
+            .then(|| self.crdt_writer_reserve_unlocked(&request))
+            .transpose()?;
+        Self::crdt_publish_fault_inject_unlocked();
+        let (effect, manifest, doc, bytes) = self.transaction_unlocked(|| {
+            self.crdt_repository_intent_apply_unlocked(&request, reservation.as_ref())
+        })?;
         lock(&self.hydrated_field_cache).insert(crdt_hydrated_field_key(&manifest), doc, bytes);
         // This path carries an operation, and an operation the caller asked for that contributes
         // nothing — an empty splice — is the caller's own no-op rather than a write to report.
@@ -7522,9 +4745,8 @@ impl EmbeddedStore {
         Ok(effect.payload)
     }
 
-    /// Snapshot each first-touch CRDT field's PRE-batch plain value so a seed reflects the value
-    /// before this commit's own `doc_write` materialized the edit into the row (§8-A). A field that
-    /// already has Doc state is not first-touch and needs no seed; the seed for it stays absent.
+    /// The runtime supplies the pre-operation value for each authored operation. The durable read
+    /// is retained for direct storage callers that do not carry a seed.
     fn pre_capture_crdt_seeds_unlocked(
         &self,
         batch: &WriteBatch,
@@ -7543,6 +4765,10 @@ impl EmbeddedStore {
                 .crdt_manifest_read_unlocked(&op.row.table, &op.row.document_id, &op.field)?
                 .is_some()
             {
+                continue;
+            }
+            if let Some(seed) = &op.seed {
+                seeds.insert(key, seed.clone());
                 continue;
             }
             if let Some(value) =
@@ -7624,23 +4850,26 @@ impl EmbeddedStore {
                 value: value.value.clone(),
             };
             let effect = self
-                .crdt_repository_intent_apply_unlocked(&crate::types::CrdtRepositoryIntent {
-                    effect_id: crdt_effect_id_for_intent(
-                        commit_seq,
-                        ordinal,
-                        &value.table,
-                        &value.row_id,
-                        &value.field,
-                        &intent,
-                    )?,
-                    peer_id: crate::crdt::SEED_PEER_TEXT.to_owned(),
-                    table: value.table.clone(),
-                    row_id: value.row_id.clone(),
-                    field: value.field.clone(),
-                    kind: value.kind,
-                    intent,
-                    created_time: commit_seq,
-                })?
+                .crdt_repository_intent_apply_unlocked(
+                    &crate::types::CrdtRepositoryIntent {
+                        effect_id: crdt_effect_id_for_intent(
+                            commit_seq,
+                            ordinal,
+                            &value.table,
+                            &value.row_id,
+                            &value.field,
+                            &intent,
+                        )?,
+                        actor_id: crate::crdt::SEED_ACTOR_ID.to_owned(),
+                        table: value.table.clone(),
+                        row_id: value.row_id.clone(),
+                        field: value.field.clone(),
+                        kind: value.kind,
+                        intent,
+                        created_time: commit_seq,
+                    },
+                    None,
+                )?
                 .0;
             // A seed that is already the kind's empty value authors nothing, so the field's
             // manifest is the whole of this initializer and the push carries no wire op for it.
@@ -7682,17 +4911,18 @@ impl EmbeddedStore {
     }
 
     /// Apply this batch's CRDT intents to their per-field docs and collect the update deltas the
-    /// push carries (§1/§8-A). Runs inside the commit transaction so a field's Doc state and its
+    /// push carries. Runs inside the commit transaction so a field's Doc state and its
     /// wire delta commit atomically with the row.
     fn capture_crdt_wire_ops_unlocked(
         &self,
         batch: &WriteBatch,
-        peer_id: u64,
+        replica_id: [u8; 16],
         commit_seq: i64,
         seeds: &FxHashMap<(String, String, String), serde_json::Value>,
         ordinal_offset: usize,
     ) -> Result<Vec<crate::types::CrdtWireOp>, StorageError> {
         let mut out = Vec::with_capacity(batch.crdt_ops.len());
+        let mut consumed_seeds = FxHashSet::default();
         for (ordinal, op) in batch.crdt_ops.iter().enumerate() {
             let table = &op.row.table;
             let id = &op.row.document_id;
@@ -7702,7 +4932,8 @@ impl EmbeddedStore {
                     op.field
                 )));
             };
-            let seed = (kind != crate::types::CrdtFieldKind::Doc)
+            let key = (table.clone(), id.clone(), op.field.clone());
+            let seed = (kind != crate::types::CrdtFieldKind::Doc && consumed_seeds.insert(key))
                 .then(|| seeds.get(&(table.clone(), id.clone(), op.field.clone())))
                 .flatten();
             let intent = seed.map_or_else(
@@ -7713,23 +4944,26 @@ impl EmbeddedStore {
                 },
             );
             let effect = self
-                .crdt_repository_intent_apply_unlocked(&crate::types::CrdtRepositoryIntent {
-                    effect_id: crdt_effect_id_for_intent(
-                        commit_seq,
-                        ordinal_offset + ordinal,
-                        table,
-                        id,
-                        &op.field,
-                        &intent,
-                    )?,
-                    peer_id: peer_id.to_string(),
-                    table: table.clone(),
-                    row_id: id.clone(),
-                    field: op.field.clone(),
-                    kind,
-                    intent,
-                    created_time: commit_seq,
-                })?
+                .crdt_repository_intent_apply_unlocked(
+                    &crate::types::CrdtRepositoryIntent {
+                        effect_id: crdt_effect_id_for_intent(
+                            commit_seq,
+                            ordinal_offset + ordinal,
+                            table,
+                            id,
+                            &op.field,
+                            &intent,
+                        )?,
+                        actor_id: hex(&replica_id),
+                        table: table.clone(),
+                        row_id: id.clone(),
+                        field: op.field.clone(),
+                        kind,
+                        intent,
+                        created_time: commit_seq,
+                    },
+                    None,
+                )?
                 .0
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(
@@ -7748,9 +4982,10 @@ impl EmbeddedStore {
         id: &str,
         field: &str,
         kind: crate::types::CrdtFieldKind,
-    ) -> Result<Option<serde_json::Value>, StorageError> {
+    ) -> Result<Option<crate::types::CrdtProjectedValue>, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.crdt_repository_value_unlocked(table, id, field, kind)
+            .map(|value| value.map(crate::types::CrdtProjectedValue::from_json))
     }
 
     /// Persist byte-free metadata for one causal field repository.
@@ -7759,19 +4994,26 @@ impl EmbeddedStore {
         manifest: &crate::types::CrdtFieldManifest,
     ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.crdt_manifest_write_unlocked(manifest))
+        if self.transaction_unlocked(|| self.crdt_manifest_write_unlocked(manifest))? {
+            lock(&self.hydrated_field_cache).remove_field(
+                &manifest.table,
+                &manifest.row_id,
+                &manifest.field,
+            );
+        }
+        Ok(())
     }
 
     fn crdt_manifest_write_unlocked(
         &self,
         manifest: &crate::types::CrdtFieldManifest,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         validate_crdt_manifest(manifest)?;
         if let Some(existing) =
             self.crdt_manifest_read_unlocked(&manifest.table, &manifest.row_id, &manifest.field)?
         {
             if existing == *manifest {
-                return Ok(());
+                return Ok(false);
             }
             if manifest.version <= existing.version {
                 return Err(StorageError::Unsatisfiable(
@@ -7833,7 +5075,8 @@ impl EmbeddedStore {
                     }),
                 Value::from_i64(wall_ms()? as i64),
             ],
-        )
+        )?;
+        Ok(true)
     }
 
     /// Read one causal field manifest without loading its payload bytes.
@@ -7900,17 +5143,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Delete one manifest. Its immutable repositories are retained for explicit callers.
-    pub fn crdt_manifest_delete(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.crdt_manifest_delete_unlocked(table, row_id, field))
-    }
-
     fn crdt_manifest_delete_unlocked(
         &self,
         table: &str,
@@ -7939,13 +5171,20 @@ impl EmbeddedStore {
         checkpoint: &crate::types::CrdtCheckpoint,
     ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.crdt_checkpoint_write_unlocked(checkpoint))
+        if self.transaction_unlocked(|| self.crdt_checkpoint_write_unlocked(checkpoint))? {
+            lock(&self.hydrated_field_cache).remove_field(
+                &checkpoint.table,
+                &checkpoint.row_id,
+                &checkpoint.field,
+            );
+        }
+        Ok(())
     }
 
     fn crdt_checkpoint_write_unlocked(
         &self,
         checkpoint: &crate::types::CrdtCheckpoint,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         validate_crdt_checkpoint(checkpoint)?;
         if let Some(existing) = self.crdt_checkpoint_read_unlocked(
             &checkpoint.table,
@@ -7956,7 +5195,7 @@ impl EmbeddedStore {
             // Install time is not part of a checkpoint's identity: two pulls that resolve the same
             // fold carry different `created_time`, and re-installing that fold is a no-op.
             if crdt_checkpoint_content_matches(&existing, checkpoint) {
-                return Ok(());
+                return Ok(false);
             }
             if existing.kind != checkpoint.kind {
                 return Err(StorageError::Unsatisfiable(
@@ -8017,7 +5256,8 @@ impl EmbeddedStore {
                 Value::Blob(checkpoint.bytes.clone()),
                 Value::from_i64(checkpoint.created_time),
             ],
-        )
+        )?;
+        Ok(true)
     }
 
     /// Read one checkpoint payload by its manifest epoch.
@@ -8072,44 +5312,15 @@ impl EmbeddedStore {
         )
     }
 
-    /// Delete a checkpoint only when no current manifest references that epoch.
-    pub fn crdt_checkpoint_delete(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        epoch: i64,
-    ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            if self
-                .crdt_manifest_read_unlocked(table, row_id, field)?
-                .is_some_and(|manifest| manifest.epoch == epoch && manifest.checkpoint.is_some())
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "CRDT checkpoint is still referenced by its manifest".to_owned(),
-                ));
-            }
-            self.driver.execute(
-                sql::delete_crdt_checkpoint(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(row_id.to_owned()),
-                    text_value(field.to_owned()),
-                    Value::from_i64(epoch),
-                ],
-            )
-        })
-    }
-
     /// Append one immutable causal entry to the effect repository.
     pub fn crdt_effect_append(
         &self,
         effect: &crate::types::CrdtEffectRecord,
     ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.crdt_effect_append_unlocked(effect))
+        self.transaction_unlocked(|| self.crdt_effect_append_unlocked(effect))?;
+        lock(&self.hydrated_field_cache).remove_field(&effect.table, &effect.row_id, &effect.field);
+        Ok(())
     }
 
     fn crdt_effect_append_unlocked(
@@ -8143,9 +5354,9 @@ impl EmbeddedStore {
                 Value::from_i64(effect.epoch),
                 text_value(effect.effect_id.clone()),
                 effect
-                    .peer_id
+                    .actor_id
                     .as_ref()
-                    .map_or(Value::Null, |peer_id| text_value(peer_id.clone())),
+                    .map_or(Value::Null, |actor_id| text_value(actor_id.clone())),
                 text_value(effect.kind.as_wire().to_owned()),
                 text_value(effect.hash.clone()),
                 intent.map_or(Value::Null, text_value),
@@ -8238,7 +5449,7 @@ impl EmbeddedStore {
                     .ok_or_else(|| json_decode("CRDT effect status"))?;
                 let effect = crate::types::CrdtEffectRecord {
                     effect_id: text_at(row, 0)?,
-                    peer_id: optional_text_at(row, 1)?,
+                    actor_id: optional_text_at(row, 1)?,
                     table: table.to_owned(),
                     row_id: row_id.to_owned(),
                     field: field.to_owned(),
@@ -8351,7 +5562,7 @@ impl EmbeddedStore {
                     .transpose()?;
                 let effect = crate::types::CrdtEffectRecord {
                     effect_id: text_at(row, 0)?,
-                    peer_id: optional_text_at(row, 1)?,
+                    actor_id: optional_text_at(row, 1)?,
                     table: table.to_owned(),
                     row_id: row_id.to_owned(),
                     field: field.to_owned(),
@@ -8406,10 +5617,11 @@ impl EmbeddedStore {
     ) -> Result<Vec<crate::types::CrdtMaterialization>, StorageError> {
         let _guard = lock(&self.operation_lock);
         let definition = self.def(table)?;
-        let peer_id = self.crdt_fork_peer_unlocked()?;
+        let replica_id = self.crdt_fork_replica_unlocked()?;
         let mut values = Vec::with_capacity(definition.crdt_fields.len());
         for field in &definition.crdt_fields {
-            let Some(doc) = self.crdt_forked_field_unlocked(table, row_id, field, ops, peer_id)?
+            let Some(doc) =
+                self.crdt_forked_field_unlocked(table, row_id, field, ops, &replica_id)?
             else {
                 continue;
             };
@@ -8434,7 +5646,7 @@ impl EmbeddedStore {
         row_id: &str,
         field: &str,
         ops: &[CrdtOp],
-    ) -> Result<Option<serde_json::Value>, StorageError> {
+    ) -> Result<Option<crate::types::CrdtProjectedValue>, StorageError> {
         let _guard = lock(&self.operation_lock);
         let definition = self.def(table)?;
         let Some(definition) = definition
@@ -8446,21 +5658,171 @@ impl EmbeddedStore {
                 "{table}.{field} is not a CRDT field"
             )));
         };
-        let peer_id = self.crdt_fork_peer_unlocked()?;
-        self.crdt_forked_field_unlocked(table, row_id, definition, ops, peer_id)?
-            .map(|doc| crate::crdt::crdt_doc_value(&doc, definition.kind))
+        let replica_id = self.crdt_fork_replica_unlocked()?;
+        self.crdt_forked_field_unlocked(table, row_id, definition, ops, &replica_id)?
+            .map(|doc| {
+                crate::crdt::crdt_doc_value(&doc, definition.kind)
+                    .map(crate::types::CrdtProjectedValue::from_json)
+            })
             .transpose()
     }
 
-    /// The peer a speculative fork authors under. A fork never becomes durable, so a device that
-    /// has not yet allocated its peer must not allocate one here.
-    fn crdt_fork_peer_unlocked(&self) -> Result<u64, StorageError> {
-        Ok((*lock(&self.peer_id))
-            .or(self
-                .read_peer_unlocked()?
-                .map(|bytes| peer_id_from_bytes(&bytes))
-                .transpose()?)
-            .unwrap_or(1))
+    pub fn crdt_observation_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<Option<crate::types::CrdtObservation>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        let definition = self.def(table)?;
+        let Some(definition) = definition
+            .crdt_fields
+            .iter()
+            .find(|candidate| candidate.field == field)
+        else {
+            return Err(StorageError::Unsatisfiable(format!(
+                "{table}.{field} is not a CRDT field"
+            )));
+        };
+        let manifest = self.crdt_manifest_read_unlocked(table, row_id, field)?;
+        let replica_id = self.crdt_fork_replica_unlocked()?;
+        self.crdt_forked_field_unlocked(table, row_id, definition, &[], &replica_id)?
+            .map(|doc| {
+                Ok(crate::types::CrdtObservation {
+                    kind: definition.kind,
+                    epoch: manifest.as_ref().map_or(0, |value| value.epoch),
+                    version: manifest.as_ref().map_or(0, |value| value.version),
+                    observation: doc.observation(definition.kind)?,
+                })
+            })
+            .transpose()
+    }
+
+    pub fn crdt_change_page_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<crate::CrdtChangePage, StorageError> {
+        validate_crdt_repository_key(table, row_id, field)?;
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| {
+            self.crdt_change_page_read_unlocked(table, row_id, field, limit, cursor)
+        })
+    }
+
+    pub fn crdt_tokenized_change_page_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<crate::CrdtTokenizedChangePage, StorageError> {
+        validate_crdt_repository_key(table, row_id, field)?;
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| {
+            self.crdt_tokenized_change_page_read_unlocked(table, row_id, field, limit, cursor)
+        })
+    }
+
+    pub fn crdt_materialized_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        request: crate::CrdtMaterializedReadRequest,
+    ) -> Result<Option<crate::CrdtMaterializedReadResult>, StorageError> {
+        validate_crdt_repository_key(table, row_id, field)?;
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| {
+            let definition = self.def(table)?;
+            let definition = definition
+                .crdt_fields
+                .iter()
+                .find(|candidate| candidate.field == field)
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable(format!("{table}.{field} is not a CRDT field"))
+                })?;
+            let Some(manifest) = self.crdt_manifest_read_unlocked(table, row_id, field)? else {
+                return Ok(None);
+            };
+            if manifest.kind != definition.kind {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT field kind does not match its manifest".to_owned(),
+                ));
+            }
+            let scope = self
+                .crdt_lineage_scope_unlocked(table, row_id, field)?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable(
+                        "CRDT materialized read has no durable lineage".to_owned(),
+                    )
+                })?;
+            if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT lineage epoch does not match its manifest".to_owned(),
+                ));
+            }
+            let cursor_key = self.crdt_materialized_cursor_key_unlocked()?;
+            let cache_key = crdt_hydrated_field_key(&manifest);
+            if let Some(result) =
+                lock(&self.hydrated_field_cache)
+                    .get_mut(&cache_key)
+                    .map(|cached| {
+                        crate::crdt::CrdtMaterializedReader::new(
+                            cached,
+                            definition.kind,
+                            scope,
+                            manifest.version,
+                            cursor_key,
+                        )
+                        .execute(request.clone())
+                    })
+            {
+                return result.map(Some);
+            }
+            let (doc, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+            lock(&self.hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
+            crate::crdt::CrdtMaterializedReader::new(
+                &doc,
+                definition.kind,
+                scope,
+                manifest.version,
+                cursor_key,
+            )
+            .execute(request)
+            .map(Some)
+        })
+    }
+
+    fn crdt_materialized_cursor_key_unlocked(&self) -> Result<[u8; 32], StorageError> {
+        if let Some(bytes) = self.bootstrap_read_unlocked(CRDT_MATERIALIZED_CURSOR_KEY)? {
+            return bytes.try_into().map_err(|_| {
+                StorageError::IncompatibleStore(
+                    "materialized CRDT cursor key has invalid width".to_owned(),
+                )
+            });
+        }
+        let mut key = [0; 32];
+        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        self.write_bootstrap_unlocked(CRDT_MATERIALIZED_CURSOR_KEY, &key)?;
+        Ok(key)
+    }
+
+    fn crdt_fork_replica_unlocked(&self) -> Result<String, StorageError> {
+        if let Some(replica_id) = *lock(&self.replica_id) {
+            return Ok(hex(&replica_id));
+        }
+        let bytes = self.read_replica_unlocked()?.ok_or_else(|| {
+            StorageError::IncompatibleStore(
+                "durable replica identity is missing; the store was preserved".to_owned(),
+            )
+        })?;
+        Ok(hex(&replica_id_from_bytes(&bytes)?))
     }
 
     /// Fork one CRDT field's repository doc and apply this row's pending operations to the fork.
@@ -8470,7 +5832,7 @@ impl EmbeddedStore {
         row_id: &str,
         field: &crate::types::CrdtFieldDef,
         ops: &[CrdtOp],
-        peer_id: u64,
+        replica_id: &str,
     ) -> Result<Option<CrdtField>, StorageError> {
         let field_ops = ops.iter().filter(|op| {
             op.row.table == table && op.row.document_id == row_id && op.field == field.field
@@ -8503,14 +5865,17 @@ impl EmbeddedStore {
         let mut wrote = manifest.is_some();
         for op in field_ops {
             let intent = if !wrote && field.kind != crate::types::CrdtFieldKind::Doc {
-                self.read_plain_field_value_unlocked(table, row_id, &field.field)?
-                    .map_or_else(
-                        || crate::types::CrdtRepositoryIntentKind::Operation(op.operation.clone()),
-                        |seed| crate::types::CrdtRepositoryIntentKind::SeededOperation {
-                            operation: op.operation.clone(),
-                            seed,
-                        },
-                    )
+                let seed = match &op.seed {
+                    Some(seed) => Some(seed.clone()),
+                    None => self.read_plain_field_value_unlocked(table, row_id, &field.field)?,
+                };
+                seed.map_or_else(
+                    || crate::types::CrdtRepositoryIntentKind::Operation(op.operation.clone()),
+                    |seed| crate::types::CrdtRepositoryIntentKind::SeededOperation {
+                        operation: op.operation.clone(),
+                        seed,
+                    },
+                )
             } else {
                 crate::types::CrdtRepositoryIntentKind::Operation(op.operation.clone())
             };
@@ -8519,7 +5884,9 @@ impl EmbeddedStore {
             let _ = crate::crdt::apply_repository_intent(
                 &mut doc,
                 field.kind,
-                &peer_id.to_string(),
+                replica_id,
+                manifest.as_ref().map_or(0, |value| value.epoch) as u64,
+                None,
                 &intent,
             )?;
             wrote = true;
@@ -8527,7 +5894,94 @@ impl EmbeddedStore {
         Ok(wrote.then_some(doc))
     }
 
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_hydrated_cache_clear_for_testkit(&self) {
+        lock(&self.hydrated_field_cache).clear();
+    }
+
+    #[doc(hidden)]
+    pub fn replica_id(&self) -> Result<[u8; 16], StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.ensure_replica_id_unlocked()
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn replica_raw_read_for_testkit(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.read_replica_unlocked()
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn replica_raw_write_for_testkit(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        let identity_key = self.identity_key.clone();
+        self.transaction_unlocked(|| {
+            self.driver.execute(
+                sql::write_replica(),
+                vec![text_value(identity_key), Value::Blob(bytes.to_vec())],
+            )
+        })?;
+        *lock(&self.replica_id) = None;
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn replica_raw_delete_for_testkit(&self) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        let identity_key = self.identity_key.clone();
+        self.transaction_unlocked(|| {
+            self.driver
+                .execute(sql::clear_replicas(), vec![text_value(identity_key)])
+        })?;
+        *lock(&self.replica_id) = None;
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_hydrated_cache_len_for_testkit(&self) -> usize {
+        lock(&self.hydrated_field_cache).len()
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_read_transaction_for_testkit(&self) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| Ok(()))
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_read_metadata_for_testkit(&self) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| {
+            self.crdt_fork_replica_unlocked()?;
+            self.crdt_materialized_cursor_key_unlocked()?;
+            Ok(())
+        })
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_forked_field_for_testkit(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<Option<CrdtField>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| {
+            let definition = self.def(table)?;
+            let definition = definition
+                .crdt_fields
+                .iter()
+                .find(|candidate| candidate.field == field)
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable(format!("{table}.{field} is not a CRDT field"))
+                })?;
+            let replica_id = self.crdt_fork_replica_unlocked()?;
+            self.crdt_forked_field_unlocked(table, row_id, definition, &[], &replica_id)
+        })
+    }
+
     /// Hydrate one field from its repository-owned checkpoint and effect bytes.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn crdt_field_hydrate(
         &self,
         table: &str,
@@ -8605,6 +6059,740 @@ impl EmbeddedStore {
         Ok(Some(doc))
     }
 
+    fn crdt_writer_state_read_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+    ) -> Result<Option<CrdtWriterState>, StorageError> {
+        self.bootstrap_read_unlocked(&crdt_writer_key(
+            &self.identity_key.clone(),
+            table,
+            row_id,
+            field,
+            epoch,
+        ))?
+        .map(|encoded| decode_crdt_writer_record(&encoded))
+        .transpose()
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_writer_record_read_for_testkit(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+    ) -> Result<Option<(Vec<u8>, String)>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.bootstrap_read_unlocked(&crdt_writer_key(
+            &self.identity_key.clone(),
+            table,
+            row_id,
+            field,
+            epoch,
+        ))?
+        .map(|encoded| {
+            decode_crdt_writer_record(&encoded)?;
+            let checksum =
+                u32::from_be_bytes(encoded[CRDT_WRITER_RECORD_BYTES..].try_into().map_err(
+                    |_| StorageError::Unsatisfiable("CRDT writer state is corrupt".to_owned()),
+                )?);
+            Ok((
+                encoded[..CRDT_WRITER_RECORD_BYTES].to_vec(),
+                format!("{checksum:08x}"),
+            ))
+        })
+        .transpose()
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_writer_record_write_for_testkit(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+        actor: [u8; 16],
+        next_counter: Option<u64>,
+    ) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| {
+            self.crdt_writer_state_write_unlocked(
+                table,
+                row_id,
+                field,
+                epoch,
+                &CrdtWriterState {
+                    actor,
+                    next_counter,
+                },
+            )
+        })
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_writer_record_raw_read_for_testkit(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.bootstrap_read_unlocked(&crdt_writer_key(
+            &self.identity_key.clone(),
+            table,
+            row_id,
+            field,
+            epoch,
+        ))
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_writer_record_raw_write_for_testkit(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+        encoded: &[u8],
+    ) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| {
+            self.write_bootstrap_unlocked(
+                &crdt_writer_key(&self.identity_key.clone(), table, row_id, field, epoch),
+                encoded,
+            )
+        })
+    }
+
+    fn crdt_writer_state_write_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+        state: &CrdtWriterState,
+    ) -> Result<(), StorageError> {
+        let encoded = encode_crdt_writer_record(state);
+        self.write_bootstrap_unlocked(
+            &crdt_writer_key(&self.identity_key.clone(), table, row_id, field, epoch),
+            &encoded,
+        )
+    }
+
+    fn crdt_writer_rotate_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+    ) -> Result<(), StorageError> {
+        self.crdt_writer_state_write_unlocked(
+            table,
+            row_id,
+            field,
+            epoch,
+            &CrdtWriterState {
+                actor: create_crdt_actor()?,
+                next_counter: Some(0),
+            },
+        )
+    }
+
+    fn crdt_writer_reserve_unlocked(
+        &self,
+        request: &crate::types::CrdtRepositoryIntent,
+    ) -> Result<CrdtWriterReservation, StorageError> {
+        self.crdt_writer_reserve_field_unlocked(
+            &request.table,
+            &request.row_id,
+            &request.field,
+            request.kind,
+        )
+    }
+
+    fn crdt_writer_reserve_field_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        kind: crate::types::CrdtFieldKind,
+    ) -> Result<CrdtWriterReservation, StorageError> {
+        self.transaction_unlocked(|| {
+            self.crdt_writer_reserve_field_in_transaction_unlocked(table, row_id, field, kind)
+        })
+    }
+
+    fn crdt_writer_reserve_field_in_transaction_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        kind: crate::types::CrdtFieldKind,
+    ) -> Result<CrdtWriterReservation, StorageError> {
+        let manifest = self.ensure_crdt_manifest_for_unlocked(table, row_id, field, kind)?;
+        let mut state =
+            match self.crdt_writer_state_read_unlocked(table, row_id, field, manifest.epoch)? {
+                Some(state) => state,
+                None => CrdtWriterState {
+                    actor: create_crdt_actor()?,
+                    next_counter: Some(0),
+                },
+            };
+        let counter = state.next_counter.ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT actor counter exhausted".to_owned())
+        })?;
+        state.next_counter = counter.checked_add(1);
+        self.crdt_writer_state_write_unlocked(table, row_id, field, manifest.epoch, &state)?;
+        Ok(CrdtWriterReservation {
+            actor_id: hex(&state.actor),
+            counter,
+            epoch: manifest.epoch,
+        })
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    fn crdt_publish_fault_inject_unlocked() {
+        if FAIL_NEXT_CRDT_PUBLISH.replace(false) {
+            crate::driver::fail_next_commit();
+        }
+    }
+
+    #[cfg(not(any(test, feature = "testkit")))]
+    fn crdt_publish_fault_inject_unlocked() {}
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_group_begin(
+        &self,
+        request: CrdtGroupRequest,
+    ) -> Result<CrdtGroupDraft, StorageError> {
+        self.validate_crdt_group_request(&request)?;
+        let _guard = lock(&self.operation_lock);
+        self.crdt_group_begin_unlocked(request)
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    fn validate_crdt_group_request(&self, request: &CrdtGroupRequest) -> Result<(), StorageError> {
+        validate_crdt_repository_key(&request.table, &request.row_id, &request.field)?;
+        if request.effect_id.is_empty()
+            || crate::crdt::actor_id_bytes(&request.actor_id).is_none()
+            || request.actor_id == crate::crdt::SEED_ACTOR_ID
+            || request.created_time < 0
+        {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT group request metadata is invalid".to_owned(),
+            ));
+        }
+        let definition = self.def(&request.table)?;
+        if definition
+            .crdt_fields
+            .iter()
+            .find(|field| field.field == request.field)
+            .is_none_or(|field| field.kind != request.kind)
+        {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT group request does not match the field schema".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    fn crdt_group_begin_unlocked(
+        &self,
+        request: CrdtGroupRequest,
+    ) -> Result<CrdtGroupDraft, StorageError> {
+        let field = CrdtAuthorField {
+            table: request.table,
+            row_id: request.row_id,
+            field: request.field,
+            kind: request.kind,
+        };
+        let publication = CrdtGroupPublication {
+            effect_id: request.effect_id,
+            actor_id: request.actor_id,
+            created_time: request.created_time,
+        };
+        let mut draft = self.crdt_field_author_open_unlocked(field)?;
+        draft
+            .authority
+            .as_mut()
+            .expect("field author open retains store authority")
+            .publication = Some(publication);
+        Ok(draft)
+    }
+
+    fn crdt_field_author_open_unlocked(
+        &self,
+        field: CrdtAuthorField,
+    ) -> Result<CrdtGroupDraft, StorageError> {
+        let reservation = self.crdt_writer_reserve_field_unlocked(
+            &field.table,
+            &field.row_id,
+            &field.field,
+            field.kind,
+        )?;
+        self.crdt_field_author_open_reserved_unlocked(field, &reservation, true)
+    }
+
+    fn crdt_field_author_open_reserved_unlocked(
+        &self,
+        field: CrdtAuthorField,
+        reservation: &CrdtWriterReservation,
+        retain_capsule: bool,
+    ) -> Result<CrdtGroupDraft, StorageError> {
+        let manifest = self
+            .crdt_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT group reservation has no manifest".to_owned())
+            })?;
+        if manifest.epoch != reservation.epoch {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT writer reservation epoch changed before authoring".to_owned(),
+            ));
+        }
+        let (doc, _) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+        let observation = doc.author_observation(field.kind)?;
+        let view = if retain_capsule {
+            merge::GroupAuthorView::from_observation(crdt_root_kind(field.kind), &observation)
+        } else {
+            merge::GroupAuthorView::from_execution_observation(
+                crdt_root_kind(field.kind),
+                &observation,
+            )
+        }
+        .map_err(StorageError::from)?;
+        let actor = crate::crdt::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
+        })?;
+        let author = merge::GroupAuthor::new(
+            merge::GroupHeader {
+                actor,
+                counter: reservation.counter,
+                epoch: doc.authoring_epoch(u64::try_from(reservation.epoch).map_err(|_| {
+                    StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
+                })?)?,
+                context_root: doc.author_context_root(field.kind),
+            },
+            view,
+        )
+        .map_err(StorageError::from)?;
+        Ok(CrdtGroupDraft {
+            authority: Some(CrdtDraftAuthority {
+                field,
+                #[cfg(any(test, feature = "testkit"))]
+                publication: None,
+                epoch: reservation.epoch,
+                store_instance: self.instance,
+                generation: self.driver.generation(),
+            }),
+            author,
+        })
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_group_publish(
+        &self,
+        draft: CrdtGroupDraft,
+    ) -> Result<CrdtPublishedGroup, StorageError> {
+        let CrdtGroupDraft { authority, author } = draft;
+        let CrdtDraftAuthority {
+            field,
+            publication,
+            epoch,
+            store_instance,
+            generation,
+        } = authority.ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT draft capsule has no store authority".to_owned())
+        })?;
+        let publication = publication.ok_or_else(|| {
+            StorageError::Unsatisfiable(
+                "encoded CRDT author drafts cannot publish outside a mutation".to_owned(),
+            )
+        })?;
+        let authored = author.finish().map_err(StorageError::from)?;
+        let frame = authored.frame().to_vec();
+        let group_id = authored.group_id;
+        #[cfg(any(test, feature = "testkit"))]
+        let operation_ids = authored.operation_ids;
+        let _guard = lock(&self.operation_lock);
+        Self::crdt_publish_fault_inject_unlocked();
+        let (manifest, doc, bytes) = self.transaction_unlocked(|| {
+            if store_instance != self.instance || generation != self.driver.generation() {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT group draft belongs to another store generation".to_owned(),
+                ));
+            }
+            let manifest = self
+                .crdt_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable("CRDT group publication has no manifest".to_owned())
+                })?;
+            if manifest.kind != field.kind || manifest.epoch != epoch {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT group publication no longer matches its field epoch".to_owned(),
+                ));
+            }
+            let cache_key = crdt_hydrated_field_key(&manifest);
+            let (mut doc, prior_bytes) = lock(&self.hydrated_field_cache)
+                .get_mut_with_bytes(&cache_key)
+                .map_or_else(
+                    || self.crdt_repository_hydrate_unlocked(&manifest),
+                    |(cached, bytes)| Ok((cached.fork(), bytes)),
+                )?;
+            let before = doc.fork();
+            doc.admit(&frame)?;
+            let effect = crate::types::CrdtEffectRecord {
+                effect_id: publication.effect_id.clone(),
+                actor_id: Some(publication.actor_id.clone()),
+                table: field.table.clone(),
+                row_id: field.row_id.clone(),
+                field: field.field.clone(),
+                kind: field.kind,
+                epoch,
+                payload: frame.clone(),
+                hash: hex(&Sha256::digest(&frame)),
+                intent: Some(serde_json::json!({ "op": "group" })),
+                status: crate::types::CrdtEffectStatus::Pending,
+                append_cursor: None,
+                created_time: publication.created_time,
+            };
+            self.crdt_effect_append_unlocked(&effect)?;
+            let mut next_manifest = manifest;
+            next_manifest.version = next_manifest.version.checked_add(1).ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+            })?;
+            next_manifest.frontier = doc.frontier();
+            self.crdt_manifest_write_unlocked(&next_manifest)?;
+            let change = crate::crdt::CrdtChangeVersion::derive(
+                &before,
+                &doc,
+                field.kind,
+                next_manifest.epoch,
+                next_manifest.version,
+                crate::crdt::update_change_origin(&frame, merge::change::OriginSource::Authoring)?,
+            )?;
+            self.crdt_change_version_write_unlocked(
+                &field.table,
+                &field.row_id,
+                &field.field,
+                field.kind,
+                &change,
+            )?;
+            Ok((next_manifest, doc, prior_bytes.saturating_add(frame.len())))
+        })?;
+        lock(&self.hydrated_field_cache).insert(crdt_hydrated_field_key(&manifest), doc, bytes);
+        Ok(CrdtPublishedGroup {
+            group_id,
+            #[cfg(any(test, feature = "testkit"))]
+            operation_ids,
+        })
+    }
+
+    pub fn crdt_field_author_open(
+        &self,
+        request: crate::crdt::CrdtFieldAuthorRequest,
+    ) -> Result<crate::crdt::CrdtFieldDraft, StorageError> {
+        let field = self.crdt_author_field(request)?;
+        let _guard = lock(&self.operation_lock);
+        let scope = self.transaction_unlocked(|| {
+            self.crdt_lineage_ensure_unlocked(&field.table, &field.row_id, &field.field)
+        })?;
+        let inner = self.crdt_field_author_open_unlocked(field)?;
+        if i64::try_from(scope.epoch).ok()
+            != inner.authority.as_ref().map(|authority| authority.epoch)
+        {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT field lineage epoch changed during reservation".to_owned(),
+            ));
+        }
+        crate::crdt::CrdtFieldDraft::new(scope, inner)
+    }
+
+    pub fn crdt_field_has_pending(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<bool, StorageError> {
+        let Some(manifest) = self.crdt_manifest_read(table, row_id, field)? else {
+            return Ok(false);
+        };
+        self.crdt_repository_has_pending_unlocked(&manifest)
+    }
+
+    pub fn crdt_field_author_execute(
+        &self,
+        request: crate::crdt::CrdtFieldAuthorRequest,
+        plan: crate::crdt::CrdtAuthorPlan,
+    ) -> Result<crate::crdt::CrdtAuthorExecution, StorageError> {
+        let field = self.crdt_author_field(request)?;
+        let _guard = lock(&self.operation_lock);
+        let (result, encoded) = self.transaction_unlocked(|| {
+            let scope =
+                self.crdt_lineage_ensure_unlocked(&field.table, &field.row_id, &field.field)?;
+            let reservation = self.crdt_writer_reserve_field_in_transaction_unlocked(
+                &field.table,
+                &field.row_id,
+                &field.field,
+                field.kind,
+            )?;
+            let inner =
+                self.crdt_field_author_open_reserved_unlocked(field, &reservation, false)?;
+            if i64::try_from(scope.epoch).ok()
+                != inner.authority.as_ref().map(|authority| authority.epoch)
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT field lineage epoch changed during reservation".to_owned(),
+                ));
+            }
+            let mut draft = crate::crdt::CrdtFieldDraft::for_execution(scope, inner);
+            let result = draft.execute_plan(plan)?;
+            let (scope, inner) = draft.into_parts();
+            let CrdtGroupDraft {
+                authority, author, ..
+            } = inner;
+            let CrdtDraftAuthority {
+                field,
+                epoch,
+                store_instance,
+                generation,
+                ..
+            } = authority.ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT draft capsule has no store authority".to_owned())
+            })?;
+            if store_instance != self.instance || generation != self.driver.generation() {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT group draft belongs to another store generation".to_owned(),
+                ));
+            }
+            let manifest = self
+                .crdt_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable("CRDT group encoding has no manifest".to_owned())
+                })?;
+            if manifest.kind != field.kind || manifest.epoch != epoch {
+                return Err(StorageError::Unsatisfiable(
+                    "CRDT group encoding no longer matches its field epoch".to_owned(),
+                ));
+            }
+            let authored = author.finish().map_err(StorageError::from)?;
+            let encoded = crate::crdt::CrdtEncodedGroup::new(
+                crate::crdt::group_token(scope, &authored.group_id)?,
+                authored.frame().to_vec(),
+            );
+            Ok((result, encoded))
+        })?;
+        let group_id = encoded.group_id.clone();
+        let update = encoded.into_update();
+        Ok(crate::crdt::CrdtAuthorExecution {
+            group_id,
+            result,
+            update,
+        })
+    }
+
+    fn crdt_author_field(
+        &self,
+        request: crate::crdt::CrdtFieldAuthorRequest,
+    ) -> Result<CrdtAuthorField, StorageError> {
+        let field = CrdtAuthorField {
+            table: request.table,
+            row_id: request.row_id,
+            field: request.field,
+            kind: request.kind,
+        };
+        validate_crdt_repository_key(&field.table, &field.row_id, &field.field)?;
+        let definition = self.def(&field.table)?;
+        if definition
+            .crdt_fields
+            .iter()
+            .find(|candidate| candidate.field == field.field)
+            .is_none_or(|candidate| candidate.kind != field.kind)
+        {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT field author does not match the field schema".to_owned(),
+            ));
+        }
+        Ok(field)
+    }
+
+    pub fn crdt_field_visibility_encode(
+        &self,
+        request: crate::crdt::CrdtFieldAuthorRequest,
+        target_group: &crate::crdt::CrdtToken,
+        visible: bool,
+    ) -> Result<crate::crdt::CrdtVisibilityGroup, StorageError> {
+        let field = self.crdt_author_field(request)?;
+        let _guard = lock(&self.operation_lock);
+        let scope = self.transaction_unlocked(|| {
+            self.crdt_lineage_ensure_unlocked(&field.table, &field.row_id, &field.field)
+        })?;
+        let reservation = self.crdt_writer_reserve_field_unlocked(
+            &field.table,
+            &field.row_id,
+            &field.field,
+            field.kind,
+        )?;
+        let manifest = self
+            .crdt_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable(
+                    "CRDT visibility reservation has no manifest".to_owned(),
+                )
+            })?;
+        if manifest.epoch != reservation.epoch
+            || i64::try_from(scope.epoch).ok() != Some(manifest.epoch)
+        {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT visibility reservation no longer matches its field epoch".to_owned(),
+            ));
+        }
+        if merge::token::group_token_key(&target_group.bytes) != target_group.key {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT visibility target token is forged".to_owned(),
+            ));
+        }
+        let decoded = merge::token::decode_group_token(&target_group.bytes)
+            .map_err(StorageError::Unsatisfiable)?;
+        if decoded.field_lineage_key != scope.lineage_key || decoded.epoch != scope.epoch {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT visibility target belongs to another field scope".to_owned(),
+            ));
+        }
+        let target = decoded.group_id().map_err(StorageError::Unsatisfiable)?;
+        let (doc, _) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+        doc.with_materialized_engine(field.kind, |engine| {
+            if engine.contains_ordinary_group(&target) {
+                Ok(())
+            } else {
+                Err(StorageError::Unsatisfiable(
+                    "CRDT visibility target is not a prior ordinary group".to_owned(),
+                ))
+            }
+        })?;
+        let actor = crate::crdt::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
+        })?;
+        let authored = merge::author_visibility_group(
+            merge::GroupHeader {
+                actor,
+                counter: reservation.counter,
+                epoch: doc.authoring_epoch(scope.epoch)?,
+                context_root: doc.author_context_root(field.kind),
+            },
+            &target,
+            visible,
+        )
+        .map_err(StorageError::from)?;
+        doc.validate_group(field.kind, authored.frame())?;
+        let operation_id = authored.operation_ids.first().ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT visibility group is empty".to_owned())
+        })?;
+        Ok(crate::crdt::CrdtVisibilityGroup::new(
+            crate::crdt::group_token(scope, &authored.group_id)?,
+            crate::crdt::operation_token(scope, operation_id)?,
+            authored.frame().to_vec(),
+        ))
+    }
+
+    pub fn crdt_field_author_encode(
+        &self,
+        draft: crate::crdt::CrdtFieldDraft,
+    ) -> Result<crate::crdt::CrdtEncodedGroup, StorageError> {
+        let (scope, inner) = draft.into_parts();
+        let CrdtGroupDraft { authority, author } = inner;
+        let CrdtDraftAuthority {
+            field,
+            epoch,
+            store_instance,
+            generation,
+            ..
+        } = authority.ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT draft capsule has no store authority".to_owned())
+        })?;
+        let authored = author.finish().map_err(StorageError::from)?;
+        let _guard = lock(&self.operation_lock);
+        if store_instance != self.instance || generation != self.driver.generation() {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT group draft belongs to another store generation".to_owned(),
+            ));
+        }
+        let manifest = self
+            .crdt_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT group encoding has no manifest".to_owned())
+            })?;
+        if manifest.kind != field.kind || manifest.epoch != epoch {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT group encoding no longer matches its field epoch".to_owned(),
+            ));
+        }
+        Ok(crate::crdt::CrdtEncodedGroup::new(
+            crate::crdt::group_token(scope, &authored.group_id)?,
+            authored.frame().to_vec(),
+        ))
+    }
+
+    pub fn crdt_field_author_validate(
+        &self,
+        draft: crate::crdt::CrdtFieldDraft,
+        encoded: crate::crdt::CrdtEncodedGroup,
+    ) -> Result<crate::crdt::CrdtEncodedGroup, StorageError> {
+        let (scope, inner) = draft.into_parts();
+        let CrdtGroupDraft { authority, author } = inner;
+        let CrdtDraftAuthority {
+            field,
+            epoch,
+            store_instance,
+            generation,
+            ..
+        } = authority.ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT draft capsule has no store authority".to_owned())
+        })?;
+        let (group_token, frame) = encoded.into_parts();
+        if merge::token::group_token_key(&group_token.bytes) != group_token.key {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT encoded group token is forged".to_owned(),
+            ));
+        }
+        let token = merge::token::decode_group_token(&group_token.bytes)
+            .map_err(|error| StorageError::Unsatisfiable(error.clone()))?;
+        let expected_group_token = crate::crdt::group_token(scope, author.group_id())?;
+        if group_token != expected_group_token
+            || token.field_lineage_key != scope.lineage_key
+            || token.epoch != scope.epoch
+        {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT encoded group does not match its reserved scope".to_owned(),
+            ));
+        }
+        let authored = author.validate_frame(&frame).map_err(StorageError::from)?;
+        let _guard = lock(&self.operation_lock);
+        if store_instance != self.instance || generation != self.driver.generation() {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT group draft belongs to another store generation".to_owned(),
+            ));
+        }
+        let manifest = self
+            .crdt_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT group validation has no manifest".to_owned())
+            })?;
+        if manifest.kind != field.kind || manifest.epoch != epoch {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT group validation no longer matches its field epoch".to_owned(),
+            ));
+        }
+        Ok(crate::crdt::CrdtEncodedGroup::new(
+            crate::crdt::group_token(scope, &authored.group_id)?,
+            authored.frame().to_vec(),
+        ))
+    }
+
     /// Apply exactly one canonical intent through the immutable repository.
     ///
     /// The effect is `None` when the intent authored no operations. The manifest is still written,
@@ -8615,8 +6803,13 @@ impl EmbeddedStore {
     ) -> Result<Option<crate::types::CrdtEffectRecord>, StorageError> {
         validate_crdt_repository_intent(request)?;
         let _guard = lock(&self.operation_lock);
-        let (effect, manifest, doc, bytes) =
-            self.transaction_unlocked(|| self.crdt_repository_intent_apply_unlocked(request))?;
+        let reservation = crdt_intent_needs_writer(&request.intent)
+            .then(|| self.crdt_writer_reserve_unlocked(request))
+            .transpose()?;
+        Self::crdt_publish_fault_inject_unlocked();
+        let (effect, manifest, doc, bytes) = self.transaction_unlocked(|| {
+            self.crdt_repository_intent_apply_unlocked(request, reservation.as_ref())
+        })?;
         lock(&self.hydrated_field_cache).insert(crdt_hydrated_field_key(&manifest), doc, bytes);
         Ok(effect)
     }
@@ -8624,6 +6817,7 @@ impl EmbeddedStore {
     fn crdt_repository_intent_apply_unlocked(
         &self,
         request: &crate::types::CrdtRepositoryIntent,
+        reservation: Option<&CrdtWriterReservation>,
     ) -> Result<
         (
             Option<crate::types::CrdtEffectRecord>,
@@ -8635,29 +6829,38 @@ impl EmbeddedStore {
     > {
         validate_crdt_repository_intent(request)?;
         let manifest = self.ensure_crdt_manifest_unlocked(request)?;
+        if reservation.is_some_and(|reservation| reservation.epoch != manifest.epoch) {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT writer reservation epoch changed before publication".to_owned(),
+            ));
+        }
+        let change_baseline_active = self.crdt_change_baseline_active_unlocked(
+            &request.table,
+            &request.row_id,
+            &request.field,
+        )?;
         let cache_key = crdt_hydrated_field_key(&manifest);
         let (doc, prior_bytes) = lock(&self.hydrated_field_cache)
-            .get_mut_with_bytes(&cache_key)
-            .map_or_else(
-                || self.crdt_repository_hydrate_unlocked(&manifest),
-                |(cached, bytes)| Ok((cached.fork(), bytes)),
-            )?;
-        // A peer is a durable spelling rather than a number: it names an actor, and hashing a
-        // numbering into one is what lets an existing store keep its identities.
-        let device_peer = request.peer_id.as_str();
-        // A structural update is authored by an application-owned document, not by this store, so
-        // the effect is attributed to the actor its own bytes name. See `update_actor`.
-        let peer_id = match &request.intent {
+            .remove(&cache_key)
+            .map_or_else(|| self.crdt_repository_hydrate_unlocked(&manifest), Ok)?;
+        let before = change_baseline_active.then(|| doc.fork());
+        let author_actor_id =
+            reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
+        let effect_actor_id = match &request.intent {
             crate::types::CrdtRepositoryIntentKind::Operation(
-                crate::types::CrdtOperation::DocApply { update },
+                crate::types::CrdtOperation::MergeApply { update },
             ) => crate::crdt::update_actor(update)?,
-            _ => device_peer.to_owned(),
+            _ => request.actor_id.clone(),
         };
         let mut doc = doc;
         let payload = crate::crdt::apply_repository_intent(
             &mut doc,
             request.kind,
-            &peer_id,
+            author_actor_id,
+            u64::try_from(manifest.epoch).map_err(|_| {
+                StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
+            })?,
+            reservation.map(|value| value.counter),
             &request.intent,
         )?;
         // Nothing was authored, so there is no effect and the manifest describes the same state it
@@ -8673,7 +6876,7 @@ impl EmbeddedStore {
         }
         let effect = crate::types::CrdtEffectRecord {
             effect_id: request.effect_id.clone(),
-            peer_id: Some(peer_id.to_string()),
+            actor_id: Some(effect_actor_id),
             table: request.table.clone(),
             row_id: request.row_id.clone(),
             field: request.field.clone(),
@@ -8693,6 +6896,29 @@ impl EmbeddedStore {
         })?;
         next_manifest.frontier = doc.frontier();
         self.crdt_manifest_write_unlocked(&next_manifest)?;
+        let change = before.map_or_else(
+            || crate::crdt::CrdtChangeVersion::deferred(next_manifest.epoch, next_manifest.version),
+            |before| {
+                crate::crdt::CrdtChangeVersion::derive(
+                    &before,
+                    &doc,
+                    request.kind,
+                    next_manifest.epoch,
+                    next_manifest.version,
+                    crate::crdt::update_change_origin(
+                        &effect.payload,
+                        merge::change::OriginSource::Authoring,
+                    )?,
+                )
+            },
+        )?;
+        self.crdt_change_version_write_unlocked(
+            &request.table,
+            &request.row_id,
+            &request.field,
+            request.kind,
+            &change,
+        )?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((Some(effect), next_manifest, doc, bytes))
     }
@@ -8701,10 +6927,23 @@ impl EmbeddedStore {
         &self,
         request: &crate::types::CrdtRepositoryIntent,
     ) -> Result<crate::types::CrdtFieldManifest, StorageError> {
-        if let Some(manifest) =
-            self.crdt_manifest_read_unlocked(&request.table, &request.row_id, &request.field)?
-        {
-            if manifest.kind != request.kind {
+        self.ensure_crdt_manifest_for_unlocked(
+            &request.table,
+            &request.row_id,
+            &request.field,
+            request.kind,
+        )
+    }
+
+    fn ensure_crdt_manifest_for_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        kind: crate::types::CrdtFieldKind,
+    ) -> Result<crate::types::CrdtFieldManifest, StorageError> {
+        if let Some(manifest) = self.crdt_manifest_read_unlocked(table, row_id, field)? {
+            if manifest.kind != kind {
                 return Err(StorageError::Unsatisfiable(
                     "CRDT repository request kind does not match its manifest".to_owned(),
                 ));
@@ -8712,11 +6951,13 @@ impl EmbeddedStore {
             Ok(manifest)
         } else {
             let manifest = crate::types::CrdtFieldManifest {
-                table: request.table.clone(),
-                row_id: request.row_id.clone(),
-                field: request.field.clone(),
-                kind: request.kind,
-                epoch: 0,
+                table: table.to_owned(),
+                row_id: row_id.to_owned(),
+                field: field.to_owned(),
+                kind,
+                epoch: self
+                    .crdt_lineage_epoch_unlocked(table, row_id, field)?
+                    .unwrap_or(0),
                 version: 1,
                 frontier: Vec::new(),
                 accepted_frontier: Vec::new(),
@@ -8794,7 +7035,7 @@ impl EmbeddedStore {
                     .ok_or_else(|| json_decode("CRDT effect status"))?;
                 let effect = crate::types::CrdtEffectRecord {
                     effect_id: text_at(row, 0)?,
-                    peer_id: optional_text_at(row, 1)?,
+                    actor_id: optional_text_at(row, 1)?,
                     table: manifest.table.clone(),
                     row_id: manifest.row_id.clone(),
                     field: manifest.field.clone(),
@@ -8893,9 +7134,6 @@ impl EmbeddedStore {
         let current_root_id = projection
             .as_ref()
             .and_then(|state| state.current_root_id.clone());
-        let server_document_id = projection
-            .as_ref()
-            .map(|state| state.server_document_id.clone());
         let base_root_id = dirty.base_root_id.or_else(|| current_root_id.clone());
         let base_node_id = dirty.base_node_id;
         let reroot = if retain {
@@ -8917,11 +7155,6 @@ impl EmbeddedStore {
                 local_document_id: local_id.to_owned(),
                 archived_rev_id,
                 server_rev_id: server_rev_id.map(str::to_owned),
-                server_document_id,
-                base_root_id,
-                base_node_id,
-                attached_node_id: None,
-                current_root_id,
             })
         } else {
             None
@@ -8968,6 +7201,7 @@ impl EmbeddedStore {
         &self,
         mutation_id: &str,
         now_ms: i64,
+        rejection: Option<&crate::crdt::CrdtRejection>,
     ) -> Result<(), StorageError> {
         let payload = self
             .driver
@@ -9011,6 +7245,10 @@ impl EmbeddedStore {
                 return Err(StorageError::Unsatisfiable(
                     "rejected CRDT effect hash does not match its queued reference".to_owned(),
                 ));
+            }
+            if let Some(rejection) = rejection {
+                self.crdt_refusal_retain_unlocked(table, row_id, field, effect_id, rejection)?;
+                changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
             }
             match effect.status {
                 crate::types::CrdtEffectStatus::Pending => {
@@ -9242,11 +7480,6 @@ impl EmbeddedStore {
                         local_document_id: local_id.clone(),
                         archived_rev_id,
                         server_rev_id: None,
-                        server_document_id: Some(record.server_document_id.clone()),
-                        base_root_id,
-                        base_node_id,
-                        attached_node_id: None,
-                        current_root_id: record.current_root_id.clone(),
                     });
                 }
                 self.clear_pending_row_unlocked(&record.table, &local_id)?;
@@ -10002,11 +8235,6 @@ impl EmbeddedStore {
                     local_document_id: local_id.clone(),
                     archived_rev_id,
                     server_rev_id: None,
-                    server_document_id: Some(member.server_document_id.clone()),
-                    base_root_id: dirty.base_root_id,
-                    base_node_id: dirty.base_node_id,
-                    attached_node_id: None,
-                    current_root_id: None,
                 });
             }
             self.clear_pending_row_unlocked(&member.table, &local_id)?;
@@ -10173,6 +8401,7 @@ impl EmbeddedStore {
                 schedules,
                 targets,
                 projections,
+                ..
             } => self.validate_remote_push_rejected(schedules, targets, projections)?,
         }
         Ok(())
@@ -10632,7 +8861,7 @@ impl EmbeddedStore {
         // A page's CRDT disclosure is computed from the deployment's schema, and the pull scope is
         // bounded by table rather than by field, so a device whose bundle dropped a field — or has
         // not yet added one the deployment gained — is handed state it has nowhere to put. That
-        // state stays dormant per `law:dropped-field-dormant`, exactly as the candidate copy leaves
+        // state stays dormant per the rule, exactly as the candidate copy leaves
         // it and as the hosted query already answers `stale` for it. Skipping the change keeps the
         // page: refusing it would roll back every other row's projection, membership, and cursor,
         // and `record_pull_failure` would then hold the subscription until the manifest moved.
@@ -10690,7 +8919,26 @@ impl EmbeddedStore {
             }
         }
         let is_new_manifest = existing.is_none();
-        let mut manifest = existing.unwrap_or(crate::types::CrdtFieldManifest {
+        let previous_epoch = existing.as_ref().map_or(change.epoch, |value| value.epoch);
+        let mut materialized = existing
+            .as_ref()
+            .filter(|value| value.epoch == change.epoch)
+            .map(|value| {
+                self.crdt_repository_hydrate_unlocked(value)
+                    .map(|(field, _)| field)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let mut accepted = existing
+            .as_ref()
+            .filter(|value| value.epoch == change.epoch)
+            .map(|value| {
+                self.crdt_repository_hydrate_accepted_unlocked(value)
+                    .map(|(field, _)| field)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let mut manifest = existing.clone().unwrap_or(crate::types::CrdtFieldManifest {
             table: change.table.clone(),
             row_id: local_id.clone(),
             field: change.field.clone(),
@@ -10710,9 +8958,7 @@ impl EmbeddedStore {
             manifest.accepted_cursor = None;
             manifest.checkpoint = None;
         }
-        if is_new_manifest || replaces_epoch {
-            self.crdt_manifest_write_unlocked(&manifest)?;
-        }
+        let mut checkpoint_wrote_manifest = false;
         if let Some(checkpoint) = &change.checkpoint {
             let checkpoint = crate::types::CrdtCheckpoint {
                 table: change.table.clone(),
@@ -10726,15 +8972,70 @@ impl EmbeddedStore {
                 created_time: now_ms,
             };
             self.crdt_checkpoint_write_unlocked(&checkpoint)?;
-            manifest.checkpoint = Some(crate::types::CrdtCheckpointRef {
+            let reference = crate::types::CrdtCheckpointRef {
                 hash: checkpoint.hash.clone(),
                 through_cursor: checkpoint.through_cursor.clone(),
-            });
+            };
+            if manifest.checkpoint.as_ref() != Some(&reference) {
+                let before = materialized.fork();
+                materialized.admit_checkpoint(&checkpoint.bytes)?;
+                accepted.admit_checkpoint(&checkpoint.bytes)?;
+                manifest.checkpoint = Some(reference);
+                if !is_new_manifest {
+                    manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
+                        StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+                    })?;
+                }
+                manifest.frontier = materialized.frontier();
+                manifest.accepted_frontier = accepted.frontier();
+                self.crdt_manifest_write_unlocked(&manifest)?;
+                let origin = if is_new_manifest {
+                    merge::change::ChangeOrigin::Baseline(merge::change::BaselineOrigin {
+                        tag: merge::change::BaselineTag::Baseline,
+                    })
+                } else {
+                    merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
+                        tag: merge::change::RestoreTag::Restore,
+                        previous_epoch: previous_epoch.to_string(),
+                        epoch: change.epoch.to_string(),
+                    })
+                };
+                let journal = crate::crdt::CrdtChangeVersion::derive(
+                    &before,
+                    &materialized,
+                    change.kind,
+                    change.epoch,
+                    manifest.version,
+                    origin,
+                )?;
+                if !journal.items.is_empty() {
+                    self.crdt_change_version_write_unlocked(
+                        &change.table,
+                        &local_id,
+                        &change.field,
+                        change.kind,
+                        &journal,
+                    )?;
+                }
+                checkpoint_wrote_manifest = true;
+            }
         }
         let mut previous_cursor = manifest
             .checkpoint
             .as_ref()
             .and_then(|checkpoint| checkpoint.through_cursor.as_deref());
+        if !checkpoint_wrote_manifest
+            && !change.effects.is_empty()
+            && (is_new_manifest || replaces_epoch)
+        {
+            if replaces_epoch && !is_new_manifest {
+                manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
+                    StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+                })?;
+            }
+            self.crdt_manifest_write_unlocked(&manifest)?;
+        }
+        let mut admit_effect = Vec::with_capacity(change.effects.len());
         for effect in &change.effects {
             if effect.cursor.is_empty()
                 || previous_cursor.is_some_and(|previous| effect.cursor.as_str() <= previous)
@@ -10743,6 +9044,14 @@ impl EmbeddedStore {
                     "remote CRDT effects are not strictly ordered by append cursor".to_owned(),
                 ));
             }
+            let already_applied = self
+                .crdt_effect_read_unlocked(
+                    &change.table,
+                    &local_id,
+                    &change.field,
+                    &effect.effect_id,
+                )?
+                .is_some_and(|value| value.status == crate::types::CrdtEffectStatus::Applied);
             self.crdt_remote_effect_write_unlocked(
                 &change.table,
                 &local_id,
@@ -10752,8 +9061,10 @@ impl EmbeddedStore {
                 effect,
                 now_ms,
             )?;
+            admit_effect.push(!already_applied);
             previous_cursor = Some(effect.cursor.as_str());
         }
+        let prior_accepted_cursor = manifest.accepted_cursor.clone();
         if let Some(cursor) = &change.accepted_cursor {
             if cursor.is_empty()
                 || previous_cursor.is_some_and(|previous| previous > cursor.as_str())
@@ -10772,14 +9083,65 @@ impl EmbeddedStore {
             }
             manifest.accepted_cursor = Some(cursor.clone());
         }
-        manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
-            StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
-        })?;
-        let (accepted, _) = self.crdt_repository_hydrate_accepted_unlocked(&manifest)?;
+        let accepted_cursor_changed = manifest.accepted_cursor != prior_accepted_cursor;
+        let mut wrote_import_group = false;
+        for (effect, admit) in change.effects.iter().zip(admit_effect) {
+            if !admit {
+                continue;
+            }
+            wrote_import_group |= self.crdt_import_update_changes_unlocked(
+                CrdtChangeField {
+                    table: &change.table,
+                    row_id: &local_id,
+                    field: &change.field,
+                    kind: change.kind,
+                    epoch: change.epoch,
+                },
+                &mut manifest,
+                &mut materialized,
+                &mut accepted,
+                &effect.payload,
+            )?;
+        }
+        if !wrote_import_group
+            && ((!checkpoint_wrote_manifest && (is_new_manifest || replaces_epoch))
+                || accepted_cursor_changed)
+        {
+            if !is_new_manifest || checkpoint_wrote_manifest {
+                manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
+                    StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+                })?;
+            }
+            manifest.accepted_frontier = accepted.frontier();
+            manifest.frontier = materialized.frontier();
+            self.crdt_manifest_write_unlocked(&manifest)?;
+        }
+        if is_new_manifest
+            && change.checkpoint.is_none()
+            && change.effects.is_empty()
+            && change.accepted_cursor.is_none()
+        {
+            self.crdt_manifest_write_unlocked(&manifest)?;
+        }
+        if is_new_manifest || replaces_epoch {
+            let scope = if is_new_manifest {
+                self.crdt_lineage_ensure_unlocked(&change.table, &local_id, &change.field)?
+            } else {
+                self.crdt_lineage_transition_unlocked(
+                    &change.table,
+                    &local_id,
+                    &change.field,
+                    previous_epoch,
+                    manifest.epoch,
+                )?
+            };
+            if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
+                return Err(StorageError::Unsatisfiable(
+                    "remote CRDT lineage epoch does not match its manifest".to_owned(),
+                ));
+            }
+        }
         let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
-        manifest.accepted_frontier = accepted.frontier();
-        manifest.frontier = hydrated.frontier();
-        self.crdt_manifest_write_unlocked(&manifest)?;
         lock(&self.hydrated_field_cache).insert(
             crdt_hydrated_field_key(&manifest),
             hydrated,
@@ -10831,7 +9193,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let record = crate::types::CrdtEffectRecord {
             effect_id: incoming.effect_id.clone(),
-            peer_id: None,
+            actor_id: None,
             table: table.to_owned(),
             row_id: row_id.to_owned(),
             field: field.to_owned(),
@@ -10888,22 +9250,6 @@ impl EmbeddedStore {
         }
     }
 
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn rev_frontiers_read(&self) -> Result<Vec<RevFrontier>, StorageError> {
-        let mut out = Vec::new();
-        let _guard = lock(&self.operation_lock);
-        self.materialize_dirty_heads_unlocked()?;
-        self.driver.run_rows(
-            sql::read_rev_frontiers(),
-            vec![text_value(self.identity_key.clone())],
-            |row| {
-                out.push(row_to_rev_frontier(row)?);
-                Ok(())
-            },
-        )?;
-        Ok(out)
-    }
-
     /// All revs (histories) of a single application document, including archives and forks.
     pub fn rev_read(&self, row: &RowKey) -> Result<Vec<RevState>, StorageError> {
         let mut out = Vec::new();
@@ -10928,7 +9274,6 @@ impl EmbeddedStore {
                         },
                     },
                     snapshot: blob_at(data, 1)?,
-                    log: Vec::new(),
                     frontier: blob_at(data, 2)?,
                     lifecycle: rev_lifecycle_at(data, 3)?,
                     updated_time: int_at(data, 10)?,
@@ -10945,14 +9290,6 @@ impl EmbeddedStore {
             }
         }
         Ok(out)
-    }
-
-    /// The per-rev log deltas as `read_rev_unlocked` reads them. `rev_read` reports the rev records
-    /// alone, so this is the only way a test can see whether a rev's log outlived its record.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn rev_log_debug_read(&self, key: &RevKey) -> Result<Vec<Vec<u8>>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.read_rev_log_unlocked(key)
     }
 
     /// Fold the WAL into the main database file and truncate it, so the next open replays nothing.
@@ -11001,12 +9338,7 @@ impl EmbeddedStore {
                 break;
             }
             for record in &page {
-                for hash in origin_payload_references(
-                    record.kind,
-                    record.codec,
-                    record.flags,
-                    &record.payload,
-                )? {
+                for hash in origin_payload_references(record.kind, record.flags, &record.payload)? {
                     self.origin_payload_read_unlocked(&hash)?.ok_or_else(|| {
                         StorageError::IncompatibleStore(
                             "originated payload reference is missing".to_owned(),
@@ -11044,13 +9376,6 @@ impl EmbeddedStore {
         self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)
     }
 
-    /// Test-only view of the `SQLite` header epoch used to prove cutover is one transaction.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn store_epoch_debug_read(&self) -> Result<i64, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.read_user_version()
-    }
-
     /// Corrupts one immutable payload row without changing its content address.
     #[cfg(any(test, feature = "testkit"))]
     pub fn origin_payload_corrupt_debug_write(&self) -> Result<(), StorageError> {
@@ -11059,44 +9384,6 @@ impl EmbeddedStore {
             "UPDATE __embedded_origin_payload SET bytes = X'00' \
              WHERE rowid = (SELECT rowid FROM __embedded_origin_payload LIMIT 1)",
             Vec::new(),
-        )
-    }
-
-    /// Writes a checksum-consistent unsupported codec for copy/coverage tests.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn origin_codec_debug_write(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: i64,
-        record_key: &[u8],
-        codec: i64,
-    ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let record = self
-            .origin_record_read_unlocked(generation, identity_key, kind, record_key)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("originated record is missing".to_owned())
-            })?;
-        let payload_hash = origin_hash(
-            identity_key,
-            kind,
-            record_key,
-            codec,
-            record.flags,
-            &record.payload,
-        );
-        self.driver.execute(
-            "UPDATE __embedded_origin SET codec = ?, payload_hash = ? \
-             WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?",
-            vec![
-                Value::from_i64(codec),
-                Value::Blob(payload_hash),
-                Value::from_i64(generation),
-                text_value(identity_key.to_owned()),
-                Value::from_i64(kind),
-                Value::Blob(record_key.to_vec()),
-            ],
         )
     }
 
@@ -11118,14 +9405,7 @@ impl EmbeddedStore {
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("originated record is missing".to_owned())
             })?;
-        let payload_hash = origin_hash(
-            identity_key,
-            kind,
-            record_key,
-            record.codec,
-            record.flags,
-            payload,
-        );
+        let payload_hash = origin_hash(identity_key, kind, record_key, record.flags, payload);
         self.driver.execute(
             "UPDATE __embedded_origin SET payload = ?, payload_hash = ? \
              WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?",
@@ -11140,72 +9420,18 @@ impl EmbeddedStore {
         )
     }
 
-    /// Overrides the frozen-plane format marker so downgrade tests can prove open fails closed.
     #[cfg(any(test, feature = "testkit"))]
-    pub fn bootstrap_version_debug_write(&self, version: i64) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(
-                sql::BOOTSTRAP_VERSION_KEY,
-                version.to_string().as_bytes(),
-            )
-        })
-    }
-
-    /// Overrides the active semantic contract epoch for downgrade tests.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn contract_epoch_debug_write(&self, epoch: i64) -> Result<(), StorageError> {
+    pub fn contract_layout_hash_debug_write(&self, hash: &str) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         let mut contract = self
             .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| StorageError::Unsatisfiable("active contract is missing".to_owned()))?;
-        contract.package_epoch = epoch;
+        hash.clone_into(&mut contract.bootstrap_layout_hash);
         let encoded = serde_json::to_vec(&contract)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.transaction_unlocked(|| {
             self.write_bootstrap_unlocked(sql::ACTIVE_CONTRACT_KEY, &encoded)
         })
-    }
-
-    /// Overrides only retained reader coverage so tests can prove it is a runtime capability and
-    /// not a persisted migration trigger.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn contract_reader_hash_debug_write(&self, hash: &str) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let mut contract = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| StorageError::Unsatisfiable("active contract is missing".to_owned()))?;
-        hash.clone_into(&mut contract.origin_reader_hash);
-        let encoded = serde_json::to_vec(&contract)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::ACTIVE_CONTRACT_KEY, &encoded)
-        })
-    }
-
-    /// Replaces the active kernel fingerprint to exercise fail-closed historical-contract admission.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn contract_kernel_hash_debug_write(&self, hash: &str) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let mut contract = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore("active contract is missing".to_owned())
-            })?;
-        hash.clone_into(&mut contract.kernel_layout_hash);
-        let encoded = serde_json::to_vec(&contract)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::ACTIVE_CONTRACT_KEY, &encoded)
-        })
-    }
-
-    /// Checkpoint and truncate WAL bytes before a release fixture is captured.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn fixture_checkpoint(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.driver
-            .execute("PRAGMA wal_checkpoint(TRUNCATE)", Vec::new())
     }
 
     /// Removes the active contract so tests can prove it is never fabricated from the target.
@@ -11280,22 +9506,6 @@ impl EmbeddedStore {
     /// extends an existing `main` rev is appended O(change) — the checkpoint snapshot on disk is left
     /// untouched, only the advanced frontier and the new tail deltas are written. Everything else
     /// (forks, archives, imports, log resets) rewrites the full snapshot via the checkpoint path.
-    fn rev_write_unlocked(&self, state: &RevState, now_ms: i64) -> Result<(), StorageError> {
-        if state.log.is_empty() {
-            return self.rev_checkpoint_write_unlocked(state, now_ms);
-        }
-        let stored = self.rev_log_count_read_unlocked(&state.key)?;
-        if state.log.len() > stored && self.rev_has_unlocked(&state.key)? {
-            self.update_rev_meta_unlocked(&state.key, &state.frontier, now_ms)?;
-            for (seq, delta) in state.log.iter().enumerate().skip(stored) {
-                self.rev_log_write_unlocked(&state.key, seq, delta, now_ms)?;
-            }
-            Ok(())
-        } else {
-            self.rev_checkpoint_write_unlocked(state, now_ms)
-        }
-    }
-
     fn rev_checkpoint_write_unlocked(
         &self,
         state: &RevState,
@@ -11332,122 +9542,7 @@ impl EmbeddedStore {
                 Value::from_i64(now_ms),
             ],
         )?;
-        self.rev_log_replace_unlocked(&state.key, &state.log, now_ms)
-    }
-
-    fn rev_has_unlocked(&self, key: &RevKey) -> Result<bool, StorageError> {
-        Ok(self
-            .driver
-            .run_row(
-                sql::exists_rev(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(key.row.table.clone()),
-                    text_value(key.row.document_id.clone()),
-                    text_value(key.rev_id.clone()),
-                ],
-                |row| int_at(row, 0),
-            )?
-            .is_some())
-    }
-
-    fn rev_log_count_read_unlocked(&self, key: &RevKey) -> Result<usize, StorageError> {
-        let count = self
-            .driver
-            .run_row(
-                sql::rev_log_count_read(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(key.row.table.clone()),
-                    text_value(key.row.document_id.clone()),
-                    text_value(key.rev_id.clone()),
-                ],
-                |row| int_at(row, 0),
-            )?
-            .unwrap_or(0);
-        Ok(usize::try_from(count).unwrap_or(0))
-    }
-
-    fn update_rev_meta_unlocked(
-        &self,
-        key: &RevKey,
-        frontier: &[u8],
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::update_rev_meta(),
-            vec![
-                Value::Blob(frontier.to_vec()),
-                Value::from_i64(now_ms),
-                text_value(self.identity_key.clone()),
-                text_value(key.row.table.clone()),
-                text_value(key.row.document_id.clone()),
-                text_value(key.rev_id.clone()),
-            ],
-        )
-    }
-
-    /// Replace a rev's durable update-log with `log` (the checkpoint-path write). The append-path
-    /// write (`rev_log_write_unlocked`) leaves the checkpoint snapshot untouched and only inserts the
-    /// new tail rows, so a high-churn commit stays O(change) instead of rewriting the whole snapshot.
-    fn rev_log_replace_unlocked(
-        &self,
-        key: &RevKey,
-        log: &[Vec<u8>],
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::delete_rev_log(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(key.row.table.clone()),
-                text_value(key.row.document_id.clone()),
-                text_value(key.rev_id.clone()),
-            ],
-        )?;
-        for (seq, delta) in log.iter().enumerate() {
-            self.rev_log_write_unlocked(key, seq, delta, now_ms)?;
-        }
         Ok(())
-    }
-
-    fn rev_log_write_unlocked(
-        &self,
-        key: &RevKey,
-        seq: usize,
-        delta: &[u8],
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::write_rev_log(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(key.row.table.clone()),
-                text_value(key.row.document_id.clone()),
-                text_value(key.rev_id.clone()),
-                Value::from_i64(seq as i64),
-                Value::Blob(delta.to_vec()),
-                Value::from_i64(now_ms),
-            ],
-        )
-    }
-
-    fn read_rev_log_unlocked(&self, key: &RevKey) -> Result<Vec<Vec<u8>>, StorageError> {
-        let mut log = Vec::new();
-        self.driver.run_rows(
-            sql::read_rev_log(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(key.row.table.clone()),
-                text_value(key.row.document_id.clone()),
-                text_value(key.rev_id.clone()),
-            ],
-            |row| {
-                log.push(blob_at(row, 0)?);
-                Ok(())
-            },
-        )?;
-        Ok(log)
     }
 
     /// Copy the current rev to a new content-addressed archived rev (status=Archived,
@@ -11473,14 +9568,13 @@ impl EmbeddedStore {
             return Ok(None);
         };
         let archive_id = crate::crdt::archive_rev_id(&current.frontier);
-        self.rev_write_unlocked(
+        self.rev_checkpoint_write_unlocked(
             &RevState {
                 key: RevKey {
                     rev_id: archive_id.clone(),
                     row: current.key.row,
                 },
                 snapshot: current.snapshot,
-                log: current.log,
                 frontier: current.frontier,
                 lifecycle: crate::types::RevLifecycle::Archived(crate::types::ArchivedRev {
                     parent: current.key.rev_id,
@@ -11565,7 +9659,10 @@ impl EmbeddedStore {
         stale_id: &str,
         reroots: &mut Vec<crate::types::RetainedRevision>,
     ) -> Result<(), StorageError> {
-        if let Some(dirty) = self.read_pending_local_edit_unlocked(&record.table, stale_id)? {
+        if self
+            .read_pending_local_edit_unlocked(&record.table, stale_id)?
+            .is_some()
+        {
             self.materialize_dirty_head_for_row_unlocked(&record.table, stale_id)?;
             if let Some(archived_rev_id) = self.archive_current_rev_unlocked(
                 &record.table,
@@ -11578,11 +9675,6 @@ impl EmbeddedStore {
                     local_document_id: stale_id.to_owned(),
                     archived_rev_id,
                     server_rev_id: None,
-                    server_document_id: Some(record.server_document_id.clone()),
-                    base_root_id: dirty.base_root_id,
-                    base_node_id: dirty.base_node_id,
-                    attached_node_id: None,
-                    current_root_id: record.current_root_id.clone(),
                 });
             }
         }
@@ -11751,8 +9843,7 @@ impl EmbeddedStore {
                 text_value("main".to_owned()),
             ]
         };
-        self.driver.execute(sql::delete_rev(), params())?;
-        self.driver.execute(sql::delete_rev_log(), params())
+        self.driver.execute(sql::delete_rev(), params())
     }
 
     fn read_rev_unlocked(&self, key: &RevKey) -> Result<Option<RevState>, StorageError> {
@@ -11766,8 +9857,7 @@ impl EmbeddedStore {
             ],
             row_to_rev_state,
         )?;
-        if let Some(mut state) = stored {
-            state.log = self.read_rev_log_unlocked(key)?;
+        if let Some(state) = stored {
             return Ok(Some(state));
         }
         if key.rev_id != "main" {
@@ -11923,6 +10013,7 @@ impl EmbeddedStore {
             }
         }
         for stale_document_id in &stale_document_ids {
+            self.crdt_lineage_rekey_unlocked(table, stale_document_id, &local_id)?;
             self.rekey_local_fields_unlocked(table, stale_document_id, &local_id)?;
             self.driver.execute(
                 sql::delete_id_mapping(),
@@ -12009,41 +10100,55 @@ impl EmbeddedStore {
         Ok(local_id)
     }
 
-    fn read_peer_unlocked(&self) -> Result<Option<Vec<u8>>, StorageError> {
+    fn read_replica_for_identity_unlocked(
+        &self,
+        identity_key: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
         self.driver.run_row(
-            sql::read_peer(),
-            vec![text_value(self.identity_key.clone())],
+            sql::read_replica(),
+            vec![text_value(identity_key.to_owned())],
             |row| blob_at(row, 0),
         )
     }
 
-    fn write_peer_unlocked(&self, peer_id: Vec<u8>, now_ms: i64) -> Result<(), StorageError> {
-        let cached = peer_id_from_bytes(&peer_id).ok();
-        self.driver.execute(
-            sql::write_peer(),
-            vec![
-                text_value(self.identity_key.clone()),
-                Value::Blob(peer_id),
-                Value::from_i64(now_ms),
-                Value::from_i64(now_ms),
-            ],
-        )?;
-        *lock(&self.peer_id) = cached;
-        Ok(())
+    fn read_replica_unlocked(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        self.read_replica_for_identity_unlocked(&self.identity_key.clone())
     }
 
-    fn ensure_peer_id_unlocked(&self, now_ms: i64) -> Result<u64, StorageError> {
-        if let Some(peer_id) = *lock(&self.peer_id) {
-            return Ok(peer_id);
+    fn write_replica_for_identity_unlocked(
+        &self,
+        identity_key: &str,
+        replica_id: [u8; 16],
+    ) -> Result<(), StorageError> {
+        self.driver.execute(
+            sql::write_replica(),
+            vec![
+                text_value(identity_key.to_owned()),
+                Value::Blob(replica_id.to_vec()),
+            ],
+        )
+    }
+
+    fn ensure_replica_for_identity_unlocked(
+        &self,
+        identity_key: &str,
+    ) -> Result<[u8; 16], StorageError> {
+        if let Some(bytes) = self.read_replica_for_identity_unlocked(identity_key)? {
+            let replica_id = replica_id_from_bytes(&bytes)?;
+            return Ok(replica_id);
         }
-        if let Some(bytes) = self.read_peer_unlocked()? {
-            let peer_id = peer_id_from_bytes(&bytes)?;
-            *lock(&self.peer_id) = Some(peer_id);
-            return Ok(peer_id);
+        let replica_id = create_replica_id()?;
+        self.write_replica_for_identity_unlocked(identity_key, replica_id)?;
+        Ok(replica_id)
+    }
+
+    fn ensure_replica_id_unlocked(&self) -> Result<[u8; 16], StorageError> {
+        if let Some(replica_id) = *lock(&self.replica_id) {
+            return Ok(replica_id);
         }
-        let peer_id = create_peer_id();
-        self.write_peer_unlocked(peer_id.to_be_bytes().to_vec(), now_ms)?;
-        Ok(peer_id)
+        let replica_id = self.ensure_replica_for_identity_unlocked(&self.identity_key.clone())?;
+        *lock(&self.replica_id) = Some(replica_id);
+        Ok(replica_id)
     }
 
     fn write_dirty_heads_for_batch_unlocked(
@@ -12254,7 +10359,7 @@ impl EmbeddedStore {
             projection.as_deref(),
             head.updated_time,
         )?;
-        self.rev_write_unlocked(&state, head.updated_time)?;
+        self.rev_checkpoint_write_unlocked(&state, head.updated_time)?;
         Ok(())
     }
 
@@ -12272,35 +10377,34 @@ impl EmbeddedStore {
         if table.crdt_fields.is_empty() {
             return Ok(stored.to_owned());
         }
-        let serde_json::Value::Object(mut row) = parse_json_row(stored)? else {
+        let row = parse_json_row(stored)?;
+        if !row.is_object() {
             return Err(StorageError::Decode {
                 expected: "stored document JSON object",
                 index: 0,
                 got: stored.chars().take(16).collect(),
             });
-        };
+        }
+        let mut row = crate::types::CrdtProjectedValue::from_json(row);
         for field in &table.crdt_fields {
             let Some(value) =
                 self.crdt_repository_value_unlocked(&table.name, id, &field.field, field.kind)?
             else {
                 // A required field with no causal state reads as its kind's empty value. A value
-                // already at the path is the retained plain seed `law:seeded-conversion` leaves
+                // already at the path is the retained plain seed the rule leaves
                 // behind, and overwriting it would lose the value the first local edit seeds from.
-                if !field.optional && map_json_path(&row, &field.field).is_none() {
+                let object = row.as_json().as_object().expect("row was checked");
+                if !field.optional && map_json_path(object, &field.field).is_none() {
                     let empty = crate::crdt::crdt_doc_value(&CrdtField::default(), field.kind)?;
-                    set_json_path(&mut row, &field.field, empty);
+                    let object = row.as_json_mut().as_object_mut().expect("row was checked");
+                    set_json_path(object, &field.field, empty);
                 }
                 continue;
             };
-            set_json_path(&mut row, &field.field, value);
+            let object = row.as_json_mut().as_object_mut().expect("row was checked");
+            set_json_path(object, &field.field, value);
         }
-        serde_json::to_string(&serde_json::Value::Object(row)).map_err(|error| {
-            StorageError::Decode {
-                expected: "materialized document JSON",
-                index: 0,
-                got: error.to_string(),
-            }
-        })
+        Ok(row.into_json())
     }
 
     fn crdt_repository_value_unlocked(
@@ -12425,118 +10529,6 @@ fn set_json_path(
 fn parse_json_row(row: &str) -> Result<serde_json::Value, StorageError> {
     serde_json::from_str(row).map_err(|error| StorageError::Decode {
         expected: "json row",
-        index: 0,
-        got: error.to_string(),
-    })
-}
-
-fn result_disclosed_rows(
-    result: Option<&ResultEntry>,
-) -> Result<FxHashSet<RemoteMember>, StorageError> {
-    let Some(entry) = result else {
-        return Ok(FxHashSet::default());
-    };
-    result_disclosed_rows_from_paths(&entry.paths)
-}
-
-/// Every row a retained entry owns: the rows its skeleton splices back by address, plus the page
-/// membership its skeleton may reference without addressing.
-///
-/// A row the server matched whole is spliced by address and so appears in `rows`. A row the handler
-/// reshaped is inlined into the skeleton instead — its hosted `_id` is carried there and nothing
-/// addresses it — so `rows` alone leaves it unowned and a later membership snapshot reclaims the
-/// projection the entry still names. Membership is the shipped set, so owning it discloses nothing
-/// the page did not already disclose.
-fn result_disclosed_rows_from_paths(paths: &[u8]) -> Result<FxHashSet<RemoteMember>, StorageError> {
-    let decoded = result_paths_decode(paths)?;
-    let mut owned = FxHashSet::default();
-    for value in decoded.rows.iter().chain(decoded.members.iter()) {
-        if let (Some(table), Some(server_document_id)) = (
-            value.get("table").and_then(serde_json::Value::as_str),
-            value.get("rowId").and_then(serde_json::Value::as_str),
-        ) {
-            owned.insert(RemoteMember {
-                table: table.to_owned(),
-                server_document_id: server_document_id.to_owned(),
-            });
-        }
-    }
-    Ok(owned)
-}
-
-/// The two encodings of a retained entry's `paths` blob.
-struct ResultPaths {
-    rows: Vec<serde_json::Value>,
-    members: Vec<serde_json::Value>,
-}
-
-/// Field order is declared rather than left to `serde_json`, whose object ordering follows a cargo
-/// feature that the durable bytes — compared against the stored blob and hashed into a carried
-/// cursor — must not depend on.
-#[derive(serde::Serialize)]
-struct ResultPathsWrite<'a> {
-    rows: &'a [serde_json::Value],
-    members: Vec<ResultPathsMember<'a>>,
-}
-
-#[derive(serde::Serialize)]
-struct ResultPathsMember<'a> {
-    table: &'a str,
-    #[serde(rename = "rowId")]
-    server_document_id: &'a str,
-}
-
-/// A bare array is an entry written before ownership covered projected rows: it recorded only the
-/// rows the server matched whole, and that stays its complete owned set until the next pull page
-/// rewrites it. [`EmbeddedStore::result_write_unlocked`] compares the stored blob as well as the
-/// skeleton hash, so that rewrite happens on the next page even when the skeleton is unchanged.
-fn result_paths_decode(paths: &[u8]) -> Result<ResultPaths, StorageError> {
-    let decode = |got: String| StorageError::Decode {
-        expected: "retained result paths",
-        index: 0,
-        got,
-    };
-    let value = serde_json::from_slice::<serde_json::Value>(paths)
-        .map_err(|error| decode(error.to_string()))?;
-    match value {
-        serde_json::Value::Array(rows) => Ok(ResultPaths {
-            rows,
-            members: Vec::new(),
-        }),
-        serde_json::Value::Object(mut fields) => {
-            let mut array = |name: &str| match fields.remove(name) {
-                Some(serde_json::Value::Array(values)) => Ok(values),
-                None => Ok(Vec::new()),
-                Some(_) => Err(decode(format!("non-array {name}"))),
-            };
-            let rows = array("rows")?;
-            let members = array("members")?;
-            Ok(ResultPaths { rows, members })
-        }
-        _ => Err(decode("non-array".to_owned())),
-    }
-}
-
-/// Re-encode a retained entry's `paths` blob so it owns `members` alongside the rows it addresses.
-fn result_paths_encode(paths: &[u8], members: &[RemoteMember]) -> Result<Vec<u8>, StorageError> {
-    let rows = result_paths_decode(paths)?.rows;
-    let mut members = members.to_vec();
-    members.sort_by(|left, right| {
-        (&left.table, &left.server_document_id).cmp(&(&right.table, &right.server_document_id))
-    });
-    let members = members
-        .iter()
-        .map(|member| ResultPathsMember {
-            table: &member.table,
-            server_document_id: &member.server_document_id,
-        })
-        .collect::<Vec<_>>();
-    serde_json::to_vec(&ResultPathsWrite {
-        rows: &rows,
-        members,
-    })
-    .map_err(|error| StorageError::Decode {
-        expected: "retained result paths",
         index: 0,
         got: error.to_string(),
     })
@@ -12857,7 +10849,6 @@ impl EmbeddedStore {
             .is_some())
     }
 
-    /// Write one exact upload-lease lifecycle target state.
     #[allow(clippy::too_many_lines)]
     pub fn upload_lease_write(
         &self,
@@ -13760,1152 +11751,41 @@ impl EmbeddedStore {
     }
 }
 
-fn validate_table_commit_source(
-    table: &TableDef,
-    options: &CommitOptions,
-) -> Result<(), StorageError> {
-    let valid = match table.placement {
-        TablePlacement::Replicated => !options.is_device(),
-        TablePlacement::Device => options.is_device(),
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err(StorageError::Unsatisfiable(format!(
-            "{:?} commit cannot write {:?} table {}",
-            options.source, table.placement, table.name
-        )))
-    }
-}
-
-fn require_doc_base_columns(table: &str, columns: &FxHashSet<String>) -> Result<(), StorageError> {
-    for expected in ["id", "identity_key", "creation_time_ms", "data"] {
-        if !columns.contains(expected) {
-            return Err(StorageError::IncompatibleStore(format!(
-                "the physical table for {table} is missing column {expected}; the store was preserved"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn expected_doc_indexes(table: &TableDef) -> FxHashMap<String, Vec<String>> {
-    let mut indexes = FxHashMap::default();
-    indexes.insert(
-        "by_id".to_owned(),
-        vec!["identity_key".to_owned(), "id".to_owned()],
-    );
-    for index in &table.indexes {
-        let columns = index.columns.as_ref().unwrap_or(&index.fields);
-        if is_built_in_index(&index.name, columns) {
-            continue;
-        }
-        let mut physical = vec!["identity_key".to_owned()];
-        physical.extend(physical_index_columns(columns));
-        indexes.insert(index.name.to_ascii_lowercase(), physical);
-    }
-    indexes
-}
-
-fn validate_replicated_doc_data(table: &TableDef, data: &str) -> Result<(), StorageError> {
-    if table.placement != TablePlacement::Replicated || table.local_fields.is_empty() {
-        return Ok(());
-    }
-    let data = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data).map_err(
-        |error| StorageError::Decode {
-            expected: "replicated document JSON object",
-            index: 0,
-            got: error.to_string(),
-        },
-    )?;
-    if let Some(field) = table
-        .local_fields
-        .iter()
-        .find(|field| data.contains_key(&field.field))
-    {
-        return Err(StorageError::Unsatisfiable(format!(
-            "replicated document write contains device-only field {}.{}",
-            table.name, field.field
-        )));
-    }
-    Ok(())
-}
-
-/// Replace the public Convex JSON representation of `db.vars.commitTs` with the ordinary int64
-/// representation before any durable document, extracted column, or mutation result is written.
-/// This runs only after the typed `CommitOptions::commit_ts` fast-path bit was set by the JS
-/// normalizer; ordinary commits do no JSON parse or recursive walk here.
-fn resolve_pending_commit_ts(
-    batch: &mut WriteBatch,
-    options: &mut CommitOptions,
-    timestamp: i64,
-) -> Result<(), StorageError> {
-    for index in std::mem::take(&mut batch.commit_ts_doc_writes) {
-        let write = batch.doc_writes.get_mut(index).ok_or_else(|| {
-            StorageError::Unsatisfiable(format!(
-                "commit timestamp document payload index {index} is out of range"
-            ))
-        })?;
-        write.data = resolve_pending_commit_ts_json(&write.data, timestamp)?;
-        for (_, column) in &mut write.cols {
-            if matches!(column, ColValue::PendingCommitTs) {
-                *column = ColValue::Integer(timestamp);
-            }
-        }
-    }
-    for index in std::mem::take(&mut batch.commit_ts_local_field_writes) {
-        let write = batch.local_field_writes.get_mut(index).ok_or_else(|| {
-            StorageError::Unsatisfiable(format!(
-                "commit timestamp local-field payload index {index} is out of range"
-            ))
-        })?;
-        resolve_pending_commit_ts_value(&mut write.value, timestamp)?;
-    }
-    if options.mutation_result_commit_ts {
-        match &mut options.mutation {
-            CommitMutation::Existing {
-                result: Some(result),
-                ..
-            } => *result = resolve_pending_commit_ts_json(result, timestamp)?,
-            CommitMutation::Terminal { result, .. } => {
-                *result = resolve_pending_commit_ts_json(result, timestamp)?;
-            }
-            CommitMutation::None | CommitMutation::Existing { result: None, .. } => {
-                return Err(StorageError::Unsatisfiable(
-                    "commit timestamp result flag requires an encoded mutation result".to_owned(),
-                ));
-            }
-        }
-        options.mutation_result_commit_ts = false;
-    }
-    if let Some(push) = &mut options.push {
-        if push.after_images_commit_ts {
-            push.json = resolve_push_after_images_commit_ts(&push.json, timestamp)?;
-            push.after_images_commit_ts = false;
-        }
-    }
-    options.commit_ts = false;
-    Ok(())
-}
-
-fn resolve_push_after_images_commit_ts(data: &str, timestamp: i64) -> Result<String, StorageError> {
-    let mut envelope =
-        serde_json::from_str::<serde_json::Value>(data).map_err(|error| StorageError::Decode {
-            expected: "push envelope JSON",
-            index: 0,
-            got: error.to_string(),
-        })?;
-    let after_images = envelope
-        .as_object_mut()
-        .and_then(|fields| fields.get_mut("afterImages"))
-        .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| {
-            StorageError::Unsatisfiable(
-                "commit timestamp push flag requires an afterImages array".to_owned(),
-            )
-        })?;
-    for image in after_images {
-        let Some(fields) = image.as_object_mut() else {
-            return Err(StorageError::Unsatisfiable(
-                "push after-image must be an object".to_owned(),
-            ));
-        };
-        if fields.get("content").and_then(serde_json::Value::as_str) == Some("value") {
-            let value = fields.get_mut("value").ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "value push after-image is missing its value".to_owned(),
-                )
-            })?;
-            resolve_pending_commit_ts_value(value, timestamp)?;
-        }
-    }
-    serde_json::to_string(&envelope).map_err(|error| StorageError::Decode {
-        expected: "encoded push envelope",
-        index: 0,
-        got: error.to_string(),
-    })
-}
-
-fn resolve_pending_commit_ts_json(data: &str, timestamp: i64) -> Result<String, StorageError> {
-    let mut value =
-        serde_json::from_str::<serde_json::Value>(data).map_err(|error| StorageError::Decode {
-            expected: "commit timestamp JSON",
-            index: 0,
-            got: error.to_string(),
-        })?;
-    resolve_pending_commit_ts_value(&mut value, timestamp)?;
-    serde_json::to_string(&value).map_err(|error| StorageError::Decode {
-        expected: "encoded commit timestamp JSON",
-        index: 0,
-        got: error.to_string(),
-    })
-}
-
-fn resolve_pending_commit_ts_value(
-    value: &mut serde_json::Value,
-    timestamp: i64,
-) -> Result<(), StorageError> {
-    match value {
-        serde_json::Value::Array(items) => {
-            for item in items {
-                resolve_pending_commit_ts_value(item, timestamp)?;
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            if fields.len() == 1 && fields.contains_key("$commitTs") {
-                if fields.get("$commitTs") != Some(&serde_json::Value::Null) {
-                    return Err(StorageError::Unsatisfiable(
-                        "malformed $commitTs marker in commit timestamp write".to_owned(),
-                    ));
-                }
-                *value = serde_json::json!({
-                    "$integer": base64::encode(timestamp.to_le_bytes()),
-                });
-                return Ok(());
-            }
-            for item in fields.values_mut() {
-                resolve_pending_commit_ts_value(item, timestamp)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageError> {
-    if schema.hash.len() != 64 || !schema.hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(StorageError::Unsatisfiable(
-            "store schema hash must be a 64-character hexadecimal SHA-256 digest".to_owned(),
-        ));
-    }
-    let mut tables = FxHashSet::default();
-    for table in &schema.tables {
-        validate_ident(&table.name)?;
-        if !tables.insert(table.name.as_str()) {
-            return Err(StorageError::Unsatisfiable(format!(
-                "duplicate table definition {}",
-                table.name
-            )));
-        }
-        let mut columns = FxHashSet::default();
-        for column in &table.columns {
-            validate_ident(&column.name)?;
-            if sql::RESERVED.contains(&column.name.as_str()) {
-                return Err(StorageError::ReservedColumn(column.name.clone()));
-            }
-            if !columns.insert(column.name.as_str()) {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "duplicate column definition {}.{}",
-                    table.name, column.name
-                )));
-            }
-        }
-        let mut crdt_fields = FxHashSet::default();
-        for field in &table.crdt_fields {
-            if field.field.is_empty() || !crdt_fields.insert(field.field.as_str()) {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "invalid or duplicate CRDT field definition {}.{}",
-                    table.name, field.field
-                )));
-            }
-        }
-        let mut local_fields = FxHashSet::default();
-        for field in &table.local_fields {
-            if table.placement != TablePlacement::Replicated
-                || field.field.is_empty()
-                || !local_fields.insert(field.field.as_str())
-                || crdt_fields.contains(field.field.as_str())
-            {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "invalid, duplicate, or conflicting device field definition {}.{}",
-                    table.name, field.field
-                )));
-            }
-        }
-        if table.placement == TablePlacement::Device
-            && (!table.crdt_fields.is_empty() || !table.local_fields.is_empty())
-        {
-            return Err(StorageError::Unsatisfiable(format!(
-                "device table {} cannot declare replicated CRDT or overlay fields",
-                table.name
-            )));
-        }
-        let mut indexes = FxHashSet::default();
-        for index in &table.indexes {
-            validate_ident(&index.name)?;
-            if !indexes.insert(index.name.as_str()) {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "duplicate index definition {}.{}",
-                    table.name, index.name
-                )));
-            }
-            let index_columns = index.columns.as_ref().unwrap_or(&index.fields);
-            if index_columns.is_empty() {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "index {}.{} has no columns",
-                    table.name, index.name
-                )));
-            }
-            if index.name == "by_id" && !is_built_in_index(&index.name, index_columns) {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "index {}.by_id must target only id",
-                    table.name
-                )));
-            }
-            for column in index_columns {
-                validate_ident(column)?;
-                if !matches!(column.as_str(), "id" | "creation_time_ms")
-                    && !columns.contains(column.as_str())
-                {
-                    return Err(StorageError::Unsatisfiable(format!(
-                        "index {}.{} references unknown column {column}",
-                        table.name, index.name
-                    )));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-type OriginDisposition = (serde_json::Value, Option<(i64, i64, Vec<u8>)>);
-
-fn origin_disposition_decode(record: &OriginRecord) -> Result<OriginDisposition, StorageError> {
-    if record.codec != ORIGIN_DISPOSITION_CODEC
-        || !matches!(
-            record.flags,
-            ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED
-        )
-    {
-        return Err(StorageError::IncompatibleStore(
-            "originated disposition has an unsupported codec or flags".to_owned(),
-        ));
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(&record.payload).map_err(|error| json_decode(&error.to_string()))?;
-    let prior_codec = json_i64(&value, "priorCodec")?;
-    let prior_flags = json_i64(&value, "priorFlags")?;
-    if prior_flags != ORIGIN_FLAGS_NONE {
-        return Err(StorageError::IncompatibleStore(
-            "nested originated disposition is unsupported".to_owned(),
-        ));
-    }
-    let prior = if record.flags == ORIGIN_FLAG_QUARANTINED {
-        let payload = decode_base64_field(&value, "priorPayload")?;
-        let stored_hash = decode_base64_field(&value, "priorPayloadHash")?;
-        let actual_hash = origin_hash(
-            &record.identity_key,
-            record.kind,
-            &record.record_key,
-            prior_codec,
-            prior_flags,
-            &payload,
-        );
-        if stored_hash != actual_hash {
-            return Err(StorageError::IncompatibleStore(
-                "quarantined originated record prior-payload checksum mismatch".to_owned(),
-            ));
-        }
-        Some((prior_codec, prior_flags, payload))
-    } else {
-        if value
-            .get("priorPayload")
-            .is_some_and(|payload| !payload.is_null())
-        {
-            return Err(StorageError::IncompatibleStore(
-                "discarded originated record unexpectedly retained its payload".to_owned(),
-            ));
-        }
-        None
-    };
-    Ok((value, prior))
-}
-
-fn origin_payload_references(
-    kind: i64,
-    codec: i64,
-    flags: i64,
-    payload: &[u8],
-) -> Result<Vec<Vec<u8>>, StorageError> {
-    if flags == ORIGIN_FLAG_DISCARDED {
-        return Ok(Vec::new());
-    }
-    let (codec, payload) = if flags == ORIGIN_FLAG_QUARANTINED {
-        let record = OriginRecord {
-            identity_key: String::new(),
-            kind,
-            record_key: Vec::new(),
-            codec,
-            flags,
-            payload: payload.to_vec(),
-            payload_hash: Vec::new(),
-        };
-        // Payload reachability lacks the identity/key columns needed to verify the prior semantic
-        // hash. Decode the independent envelope here; full verification occurs during copy/read.
-        if record.codec != ORIGIN_DISPOSITION_CODEC {
-            return Err(StorageError::IncompatibleStore(
-                "originated disposition has an unsupported codec".to_owned(),
-            ));
-        }
-        let disposition: serde_json::Value = serde_json::from_slice(&record.payload)
-            .map_err(|error| json_decode(&error.to_string()))?;
-        (
-            json_i64(&disposition, "priorCodec")?,
-            decode_base64_field(&disposition, "priorPayload")?,
-        )
-    } else if flags == ORIGIN_FLAGS_NONE {
-        (codec, payload.to_vec())
-    } else {
-        return Err(StorageError::IncompatibleStore(format!(
-            "unknown originated record flags {flags}; payload cleanup was skipped"
-        )));
-    };
-    let (kind, value) = origin_decode(kind, codec, &payload)?;
-    let mut references = match kind {
-        OriginKind::Blob => vec![decode_base64_field(&value, "bytesHash")?],
-        OriginKind::Revision => {
-            let mut hashes = vec![decode_base64_field(&value, "snapshotHash")?];
-            for hash in json_array(&value, "logHashes")? {
-                let hash = hash
-                    .as_str()
-                    .ok_or_else(|| json_decode("revision log payload hash"))?;
-                hashes.push(base64::decode(hash).map_err(|error| json_decode(&error.to_string()))?);
-            }
-            hashes
-        }
-        OriginKind::CrdtEffect
-        | OriginKind::Identity
-        | OriginKind::DeviceDocument
-        | OriginKind::LocalField
-        | OriginKind::Mutation
-        | OriginKind::PushEnvelope
-        | OriginKind::SettlementReceipt
-        | OriginKind::Schedule
-        | OriginKind::Upload
-        | OriginKind::IdMapping
-        | OriginKind::RemoteProjection
-        | OriginKind::RemoteMembership
-        | OriginKind::RemoteResult
-        | OriginKind::RemoteCursor
-        | OriginKind::CandidatePolicy => Vec::new(),
-    };
-    if references.iter().any(|hash| hash.len() != 32) {
-        return Err(StorageError::IncompatibleStore(
-            "originated payload reference is not a SHA-256 digest; payload cleanup was skipped"
-                .to_owned(),
-        ));
-    }
-    references.sort();
-    references.dedup();
-    Ok(references)
-}
-
-fn origin_hash(
-    identity_key: &str,
-    kind: i64,
-    record_key: &[u8],
-    codec: i64,
-    flags: i64,
-    payload: &[u8],
-) -> Vec<u8> {
-    let mut hash = Sha256::new();
-    for bytes in [
-        identity_key.as_bytes(),
-        &kind.to_be_bytes(),
-        record_key,
-        &codec.to_be_bytes(),
-        &flags.to_be_bytes(),
-        payload,
-    ] {
-        hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(bytes);
-    }
-    hash.finalize().to_vec()
-}
-
-/// Canonical identity of every retained-result field a cursor can depend on. Length-prefixing
-/// prevents ambiguity between adjacent textual and binary fields, and hashes the floating clock by
-/// its exact IEEE representation so migration checks preserve the stored value byte-for-byte.
-fn remote_result_content_hash(entry: &ResultEntry) -> Vec<u8> {
-    let mut hash = Sha256::new();
-    for bytes in [
-        entry.key.as_bytes(),
-        entry.function.as_bytes(),
-        entry.args.as_bytes(),
-        entry.schema_hash.as_bytes(),
-        entry.module_hash.as_bytes(),
-        entry.skeleton.as_slice(),
-        entry.paths.as_slice(),
-        entry.skeleton_hash.as_bytes(),
-    ] {
-        hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(bytes);
-    }
-    let clock = entry.clock.to_bits().to_be_bytes();
-    hash.update((clock.len() as u64).to_be_bytes());
-    hash.update(clock);
-    hash.finalize().to_vec()
-}
-
-fn remote_member_projection_hash(projection: &RowHead) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    for bytes in [
-        projection.table.as_bytes(),
-        projection.server_document_id.as_bytes(),
-        projection.local_document_id.as_bytes(),
-        projection.current_rev_id.as_bytes(),
-        projection.projection_hash.as_bytes(),
-        projection
-            .current_root_id
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-        projection
-            .current_node_id
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-        projection
-            .server_base
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-        projection
-            .server_row
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-    ] {
-        hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(bytes);
-    }
-    hash.update(projection.logical_clock.to_bits().to_be_bytes());
-    hash.update(projection.updated_time.to_be_bytes());
-    hash.finalize().into()
-}
-
-/// Decode through the retained reader for the source codec, then write the current codec into the
-/// unpublished candidate. The source ledger is never modified.
-fn origin_record_encode_current(record: &OriginRecord) -> Result<OriginRecord, StorageError> {
-    let expected = origin_hash(
-        &record.identity_key,
-        record.kind,
-        &record.record_key,
-        record.codec,
-        record.flags,
-        &record.payload,
-    );
-    if expected != record.payload_hash {
-        return Err(StorageError::IncompatibleStore(
-            "originated record checksum mismatch; candidate copy stopped".to_owned(),
-        ));
-    }
-    OriginKind::try_from(record.kind).map_err(|unknown| {
-        StorageError::IncompatibleStore(format!("unknown originated record kind {unknown}"))
-    })?;
-    let (codec, payload) = match record.flags {
-        ORIGIN_FLAGS_NONE => {
-            let (kind, value) = origin_decode(record.kind, record.codec, &record.payload)?;
-            origin_encode_current(kind, &value)?
-        }
-        ORIGIN_FLAG_QUARANTINED => {
-            let (mut disposition, prior) = origin_disposition_decode(record)?;
-            let (prior_codec, prior_flags, prior_payload) = prior.ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "quarantine disposition has no retained payload; candidate copy stopped"
-                        .to_owned(),
-                )
-            })?;
-            let (kind, value) = origin_decode(record.kind, prior_codec, &prior_payload)?;
-            let (prior_codec, prior_payload) = origin_encode_current(kind, &value)?;
-            let prior_hash = origin_hash(
-                &record.identity_key,
-                record.kind,
-                &record.record_key,
-                prior_codec,
-                prior_flags,
-                &prior_payload,
-            );
-            let object = disposition.as_object_mut().ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "originated disposition is not an object; candidate copy stopped".to_owned(),
-                )
-            })?;
-            object.insert("priorCodec".to_owned(), prior_codec.into());
-            object.insert(
-                "priorPayload".to_owned(),
-                base64::encode(&prior_payload).into(),
-            );
-            object.insert(
-                "priorPayloadHash".to_owned(),
-                base64::encode(prior_hash).into(),
-            );
-            let payload = serde_json::to_vec(&disposition)
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-            (ORIGIN_DISPOSITION_CODEC, payload)
-        }
-        ORIGIN_FLAG_DISCARDED => {
-            let (disposition, prior) = origin_disposition_decode(record)?;
-            if prior.is_some() {
-                return Err(StorageError::IncompatibleStore(
-                    "discard disposition retained a payload; candidate copy stopped".to_owned(),
-                ));
-            }
-            let payload = serde_json::to_vec(&disposition)
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-            (ORIGIN_DISPOSITION_CODEC, payload)
-        }
-        flags => {
-            return Err(StorageError::IncompatibleStore(format!(
-                "unknown originated record flags {flags}; candidate copy stopped"
-            )));
-        }
-    };
-    let payload_hash = origin_hash(
-        &record.identity_key,
-        record.kind,
-        &record.record_key,
-        codec,
-        record.flags,
-        &payload,
-    );
-    Ok(OriginRecord {
-        identity_key: record.identity_key.clone(),
-        kind: record.kind,
-        record_key: record.record_key.clone(),
-        codec,
-        flags: record.flags,
-        payload,
-        payload_hash,
-    })
-}
-
-fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
-    let capacity = parts
-        .iter()
-        .map(|part| std::mem::size_of::<u64>() + part.len())
-        .sum();
-    let mut key = Vec::with_capacity(capacity);
-    for part in parts {
-        key.extend_from_slice(&(part.len() as u64).to_be_bytes());
-        key.extend_from_slice(part);
-    }
-    key
-}
-
-fn crdt_effect_id(
-    commit_seq: i64,
-    ordinal: usize,
-    table: &str,
-    row_id: &str,
-    field: &str,
-    payload_hash: &str,
-) -> String {
-    let mut digest = Sha256::new();
-    digest.update(b"convex-embedded-crdt-effect-v1\0");
-    digest.update(commit_seq.to_be_bytes());
-    digest.update((ordinal as u64).to_be_bytes());
-    for value in [table, row_id, field, payload_hash] {
-        digest.update((value.len() as u64).to_be_bytes());
-        digest.update(value.as_bytes());
-    }
-    hex(&digest.finalize())
-}
-
-fn crdt_wire_op(
-    effect: crate::types::CrdtEffectRecord,
-) -> Result<crate::types::CrdtWireOp, StorageError> {
-    let peer_id = effect.peer_id.ok_or_else(|| {
-        StorageError::Unsatisfiable("local pending CRDT effect is missing its peer id".to_owned())
-    })?;
-    let intent = effect.intent.ok_or_else(|| {
-        StorageError::Unsatisfiable("local pending CRDT effect is missing its intent".to_owned())
-    })?;
-    Ok(crate::types::CrdtWireOp {
-        effect_id: effect.effect_id,
-        peer_id,
-        table: effect.table,
-        row_id: effect.row_id,
-        field: effect.field,
-        kind: effect.kind,
-        payload: effect.payload,
-        hash: effect.hash,
-        intent,
-    })
-}
-
-fn crdt_effect_id_for_intent(
-    commit_seq: i64,
-    ordinal: usize,
-    table: &str,
-    row_id: &str,
-    field: &str,
-    intent: &crate::types::CrdtRepositoryIntentKind,
-) -> Result<String, StorageError> {
-    let encoded = serde_json::to_vec(&crdt_repository_intent_json(intent)?).map_err(|error| {
-        StorageError::Unsatisfiable(format!("CRDT effect intent JSON encode failed: {error}"))
-    })?;
-    Ok(crdt_effect_id(
-        commit_seq,
-        ordinal,
-        table,
-        row_id,
-        field,
-        &hex(&Sha256::digest(encoded)),
-    ))
-}
-
-fn direct_crdt_effect_id(
-    created_time: i64,
-    table: &str,
-    row_id: &str,
-    field: &str,
-    intent: &crate::types::CrdtRepositoryIntentKind,
-) -> Result<String, StorageError> {
-    crdt_effect_id_for_intent(created_time, 0, table, row_id, field, intent)
-}
-
-fn validate_crdt_manifest(manifest: &crate::types::CrdtFieldManifest) -> Result<(), StorageError> {
-    validate_crdt_repository_key(&manifest.table, &manifest.row_id, &manifest.field)?;
-    if manifest.epoch < 0 || manifest.version < 1 {
-        return Err(StorageError::Unsatisfiable(
-            "CRDT manifest epoch must be nonnegative and version must be positive".to_owned(),
-        ));
-    }
-    if manifest
-        .accepted_cursor
-        .as_deref()
-        .is_some_and(str::is_empty)
-        || manifest.checkpoint.as_ref().is_some_and(|reference| {
-            !is_sha256_hex(&reference.hash)
-                || reference
-                    .through_cursor
-                    .as_deref()
-                    .is_some_and(str::is_empty)
-        })
-    {
-        return Err(StorageError::Unsatisfiable(
-            "CRDT manifest has an invalid checkpoint or accepted cursor".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_crdt_repository_intent(
-    request: &crate::types::CrdtRepositoryIntent,
-) -> Result<(), StorageError> {
-    validate_crdt_repository_key(&request.table, &request.row_id, &request.field)?;
-    if request.effect_id.is_empty() || request.created_time < 0 {
-        return Err(StorageError::Unsatisfiable(
-            "CRDT repository effect id and creation time are invalid".to_owned(),
-        ));
-    }
-    let peer_id = request.peer_id.as_str();
-    match &request.intent {
-        crate::types::CrdtRepositoryIntentKind::Initializer { .. }
-            if peer_id != crate::crdt::SEED_PEER_TEXT =>
-        {
-            Err(StorageError::Unsatisfiable(
-                "CRDT initializer must use the reserved seed peer".to_owned(),
-            ))
-        }
-        crate::types::CrdtRepositoryIntentKind::Operation(_)
-        | crate::types::CrdtRepositoryIntentKind::SeededOperation { .. }
-            if peer_id == crate::crdt::SEED_PEER_TEXT =>
-        {
-            Err(StorageError::Unsatisfiable(
-                "CRDT operation cannot use the reserved seed peer".to_owned(),
-            ))
-        }
-        _ => Ok(()),
-    }
-}
-
-fn validate_crdt_checkpoint(checkpoint: &crate::types::CrdtCheckpoint) -> Result<(), StorageError> {
-    validate_crdt_repository_key(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?;
-    // Empty bytes are a checkpoint of a field that held nothing, which a revision taken right
-    // after an empty seed legitimately is. The hash below is what checks integrity; emptiness on
-    // its own says only that there were no groups to fold.
-    if checkpoint.epoch < 0
-        || checkpoint.created_time < 0
-        || !is_sha256_hex(&checkpoint.hash)
-        || checkpoint
-            .through_cursor
-            .as_deref()
-            .is_some_and(str::is_empty)
-        || hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash
-    {
-        return Err(StorageError::Unsatisfiable(
-            "CRDT checkpoint identity, hash, or cursor is invalid".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_crdt_effect(effect: &crate::types::CrdtEffectRecord) -> Result<(), StorageError> {
-    validate_crdt_repository_key(&effect.table, &effect.row_id, &effect.field)?;
-    if effect.epoch < 0
-        || effect.effect_id.is_empty()
-        || effect.created_time < 0
-        || effect.payload.is_empty()
-        || !is_sha256_hex(&effect.hash)
-        || effect.append_cursor.as_deref().is_some_and(str::is_empty)
-        || hex(&Sha256::digest(&effect.payload)) != effect.hash
-        || matches!(effect.status, crate::types::CrdtEffectStatus::Applied)
-            != effect.append_cursor.is_some()
-    {
-        return Err(StorageError::Unsatisfiable(
-            "CRDT effect identity or causal payload hash is invalid".to_owned(),
-        ));
-    }
-    let local_metadata = effect
-        .peer_id
-        .as_deref()
-        .is_some_and(|peer_id| !peer_id.is_empty())
-        && effect.intent.is_some();
-    let missing_metadata = effect.peer_id.is_none() && effect.intent.is_none();
-    let valid_metadata = match effect.status {
-        crate::types::CrdtEffectStatus::Pending | crate::types::CrdtEffectStatus::Rejected => {
-            local_metadata
-        }
-        crate::types::CrdtEffectStatus::Applied => local_metadata || missing_metadata,
-    };
-    if !valid_metadata {
-        return Err(StorageError::Unsatisfiable(
-            "CRDT effect metadata does not match its status".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-/// Two checkpoints name the same fold when their kind, cursor, and bytes agree. Install time is
-/// deliberately excluded so a repeated install is idempotent rather than a rewrite.
-fn crdt_checkpoint_content_matches(
-    existing: &crate::types::CrdtCheckpoint,
-    incoming: &crate::types::CrdtCheckpoint,
-) -> bool {
-    existing.kind == incoming.kind
-        && existing.through_cursor == incoming.through_cursor
-        && existing.hash == incoming.hash
-        && existing.bytes == incoming.bytes
-}
-
-/// A fold advances when it covers strictly more of the append log than the checkpoint it replaces.
-/// A checkpoint with no cursor covers nothing, so any cursor advances it; nothing advances past a
-/// cursor to no cursor.
-fn crdt_checkpoint_fold_advances(existing: Option<&str>, incoming: Option<&str>) -> bool {
-    match (existing, incoming) {
-        (None, Some(_)) => true,
-        (Some(existing), Some(incoming)) => incoming > existing,
-        (_, None) => false,
-    }
-}
-
-fn crdt_hydration_effects(
-    checkpoint: Option<&crate::types::CrdtCheckpoint>,
-    effects: Vec<crate::types::CrdtEffectRecord>,
-) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
-    let checkpoint_cursor = checkpoint.and_then(|value| value.through_cursor.as_deref());
-    let mut applied = Vec::new();
-    let mut pending = Vec::new();
-    for effect in effects {
-        match effect.status {
-            crate::types::CrdtEffectStatus::Applied => {
-                let cursor = effect.append_cursor.as_deref().ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "applied CRDT effect has no append cursor".to_owned(),
-                    )
-                })?;
-                if checkpoint_cursor.is_none_or(|checkpoint| cursor > checkpoint) {
-                    applied.push(effect);
-                }
-            }
-            crate::types::CrdtEffectStatus::Pending => {
-                if effect.append_cursor.is_some() {
-                    return Err(StorageError::Unsatisfiable(
-                        "pending CRDT effect has an append cursor".to_owned(),
-                    ));
-                }
-                pending.push(effect);
-            }
-            crate::types::CrdtEffectStatus::Rejected => {
-                if effect.append_cursor.is_some() {
-                    return Err(StorageError::Unsatisfiable(
-                        "rejected CRDT effect has an append cursor".to_owned(),
-                    ));
-                }
-            }
-        }
-    }
-    applied.sort_by(|left, right| left.append_cursor.cmp(&right.append_cursor));
-    pending.sort_by(|left, right| {
-        (left.created_time, &left.effect_id).cmp(&(right.created_time, &right.effect_id))
-    });
-    applied.extend(pending);
-    Ok(applied)
-}
-
-fn crdt_hydrated_field_key(
-    manifest: &crate::types::CrdtFieldManifest,
-) -> crate::crdt::HydratedFieldKey {
-    crate::crdt::HydratedFieldKey {
-        table: manifest.table.clone(),
-        row_id: manifest.row_id.clone(),
-        field: manifest.field.clone(),
-        version: manifest.version,
-    }
-}
-
-fn crdt_repository_intent_json(
-    intent: &crate::types::CrdtRepositoryIntentKind,
-) -> Result<serde_json::Value, StorageError> {
-    match intent {
-        crate::types::CrdtRepositoryIntentKind::Initializer { value } => {
-            Ok(serde_json::json!({ "op": "initialize", "value": value }))
-        }
-        crate::types::CrdtRepositoryIntentKind::Operation(operation) => {
-            crdt_intent_json(operation, None)
-        }
-        crate::types::CrdtRepositoryIntentKind::SeededOperation { operation, seed } => {
-            crdt_intent_json(operation, Some(seed))
-        }
-    }
-}
-
-fn validate_crdt_repository_key(
-    table: &str,
-    row_id: &str,
-    field: &str,
-) -> Result<(), StorageError> {
-    if table.is_empty() || row_id.is_empty() || field.is_empty() {
-        return Err(StorageError::Unsatisfiable(
-            "CRDT repository key cannot contain an empty component".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-}
-
-fn crdt_intent_json(
-    operation: &CrdtOperation,
-    seed: Option<&serde_json::Value>,
-) -> Result<serde_json::Value, StorageError> {
-    let mut intent = match operation {
-        CrdtOperation::TextSplice {
-            index,
-            delete,
-            insert,
-        } => {
-            serde_json::json!({ "op": "splice", "index": index, "delete": delete, "insert": insert })
-        }
-        CrdtOperation::CountAdd { delta } => serde_json::json!({ "op": "add", "delta": delta }),
-        CrdtOperation::SetAdd { value_json } => serde_json::json!({
-            "op": "add",
-            "value": serde_json::from_str::<serde_json::Value>(value_json).map_err(|error| StorageError::Decode {
-                expected: "set intent JSON",
-                index: 0,
-                got: error.to_string(),
-            })?,
-        }),
-        CrdtOperation::SetDelete { value_json } => serde_json::json!({
-            "op": "delete",
-            "value": serde_json::from_str::<serde_json::Value>(value_json).map_err(|error| StorageError::Decode {
-                expected: "set intent JSON",
-                index: 0,
-                got: error.to_string(),
-            })?,
-        }),
-        CrdtOperation::DocApply { update } => serde_json::json!({
-            "op": "apply",
-            "updateHash": hex(&Sha256::digest(update)),
-        }),
-    };
-    if let Some(seed) = seed {
-        intent
-            .as_object_mut()
-            .ok_or_else(|| StorageError::Unsatisfiable("CRDT intent must be an object".to_owned()))?
-            .insert("seed".to_owned(), seed.clone());
-    }
-    Ok(intent)
-}
-
-/// `got` names the JSON field that was absent or ill-typed. This helper is shared by every JSON
-/// accessor below, so the label must stay generic rather than naming one record shape.
-fn json_decode(got: &str) -> StorageError {
-    StorageError::Decode {
-        expected: "decodable JSON field",
-        index: 0,
-        got: got.to_owned(),
-    }
-}
-
-fn json_value<'a>(
-    value: &'a serde_json::Value,
-    field: &str,
-) -> Result<&'a serde_json::Value, StorageError> {
-    value.get(field).ok_or_else(|| json_decode(field))
-}
-
-fn json_array_values<'a>(
-    value: &'a serde_json::Value,
-    field: &str,
-) -> Result<&'a [serde_json::Value], StorageError> {
-    match value.get(field) {
-        None => Ok(&[]),
-        Some(value) => value
-            .as_array()
-            .map(Vec::as_slice)
-            .ok_or_else(|| json_decode(field)),
-    }
-}
-
-/// Mutable counterpart of [`json_array_values`]: an absent field is an empty array, but a field
-/// that is present and not an array is still a decode failure.
-fn json_array_values_mut<'a>(
-    value: &'a mut serde_json::Value,
-    field: &str,
-) -> Result<&'a mut [serde_json::Value], StorageError> {
-    match value.get_mut(field) {
-        None => Ok(&mut []),
-        Some(value) => value
-            .as_array_mut()
-            .map(Vec::as_mut_slice)
-            .ok_or_else(|| json_decode(field)),
-    }
-}
-
-fn json_map_str<'a>(
-    fields: &'a serde_json::Map<String, serde_json::Value>,
-    field: &str,
-    expected: &str,
-) -> Result<&'a str, StorageError> {
-    fields
-        .get(field)
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| json_decode(expected))
-}
-
-fn json_str<'a>(value: &'a serde_json::Value, field: &str) -> Result<&'a str, StorageError> {
-    json_value(value, field)?
-        .as_str()
-        .ok_or_else(|| json_decode(field))
-}
-
-fn json_optional_str<'a>(
-    value: &'a serde_json::Value,
-    field: &str,
-) -> Result<Option<&'a str>, StorageError> {
-    match value.get(field) {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => value.as_str().map(Some).ok_or_else(|| json_decode(field)),
-    }
-}
-
-fn json_i64(value: &serde_json::Value, field: &str) -> Result<i64, StorageError> {
-    json_value(value, field)?
-        .as_i64()
-        .ok_or_else(|| json_decode(field))
-}
-
-fn json_optional_i64(value: &serde_json::Value, field: &str) -> Result<Option<i64>, StorageError> {
-    match value.get(field) {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => value.as_i64().map(Some).ok_or_else(|| json_decode(field)),
-    }
-}
-
-fn json_f64(value: &serde_json::Value, field: &str) -> Result<f64, StorageError> {
-    json_value(value, field)?
-        .as_f64()
-        .ok_or_else(|| json_decode(field))
-}
-
-fn json_array<'a>(
-    value: &'a serde_json::Value,
-    field: &str,
-) -> Result<&'a Vec<serde_json::Value>, StorageError> {
-    json_value(value, field)?
-        .as_array()
-        .ok_or_else(|| json_decode(field))
-}
-
-fn json_bytes(value: Option<&serde_json::Value>, field: &str) -> Result<Vec<u8>, StorageError> {
-    let encoded = value
-        .and_then(serde_json::Value::as_object)
-        .and_then(|value| value.get("$bytes"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| json_decode(field))?;
-    base64::decode(encoded).map_err(|error| json_decode(&error.to_string()))
-}
-
-/// Encode committed CRDT effects as envelope references. The causal bytes stay owned by the effect
-/// repository and are resolved again only while a push request is being prepared.
-fn crdt_effect_reference_encode(ops: &[crate::types::CrdtWireOp]) -> serde_json::Value {
-    serde_json::Value::Array(
-        ops.iter()
-            .map(|op| {
-                serde_json::json!({
-                    "effectId": op.effect_id,
-                    "peerId": op.peer_id,
-                    "table": op.table,
-                    "rowId": op.row_id,
-                    "field": op.field,
-                    "kind": op.kind.as_wire(),
-                    "hash": op.hash,
-                    "intent": op.intent,
-                })
-            })
-            .collect(),
-    )
-}
-
-fn revision_checkpoint_blob_keys(envelope_json: &str) -> Result<Vec<String>, StorageError> {
-    let envelope: serde_json::Value =
-        serde_json::from_str(envelope_json).map_err(|error| json_decode(&error.to_string()))?;
-    let mut keys = Vec::new();
-    for checkpoint in json_array_values(&envelope, "revisionCheckpoints")? {
-        for snapshot in json_array_values(checkpoint, "snapshots")? {
-            if let Some(key) = snapshot.get("blobKey").and_then(serde_json::Value::as_str) {
-                keys.push(key.to_owned());
-            }
-        }
-    }
-    Ok(keys)
-}
-
-fn decode_base64_field(value: &serde_json::Value, field: &str) -> Result<Vec<u8>, StorageError> {
-    base64::decode(json_str(value, field)?).map_err(|error| json_decode(&error.to_string()))
-}
-
-fn origin_cursor_json(cursor: &OriginCursor) -> serde_json::Value {
-    serde_json::json!({
-        "identityKey": cursor.identity_key,
-        "kind": cursor.kind,
-        "recordKey": base64::encode(&cursor.record_key),
-    })
-}
-
+mod codec;
 mod helpers;
+mod lineage;
+mod migration;
+mod validate;
+
+use codec::{
+    crdt_effect_id_for_intent, crdt_effect_reference_encode, crdt_hydrated_field_key,
+    crdt_hydration_effects, crdt_repository_intent_json, crdt_wire_op, decode_base64_field,
+    direct_crdt_effect_id, json_array_values, json_array_values_mut, json_bytes, json_decode,
+    json_f64, json_i64, json_map_str, json_optional_i64, json_optional_str, json_str, json_value,
+    origin_cursor_json, origin_disposition_decode, origin_hash, origin_key,
+    origin_payload_references, origin_record_reencode, remote_member_projection_hash,
+    remote_result_content_hash, resolve_pending_commit_ts, revision_checkpoint_blob_keys,
+};
+use validate::{
+    crdt_checkpoint_content_matches, crdt_checkpoint_fold_advances, expected_doc_indexes,
+    is_sha256_hex, require_doc_base_columns, validate_crdt_checkpoint, validate_crdt_effect,
+    validate_crdt_manifest, validate_crdt_repository_intent, validate_crdt_repository_key,
+    validate_replicated_doc_data, validate_store_schema, validate_table_commit_source,
+};
 
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
 use helpers::row_to_rev_frontier;
 use helpers::{
     append_doc, append_f64, append_json_string, blob_at, changed_tables, cols_are_in_table_order,
-    combine_rollback, commit_seq_key, create_peer_id, doc_write_row, hex, int_at,
-    is_built_in_index, is_data_only_id, is_fresh_id, is_local_document_id_for_table,
-    is_valid_ident, key_positions, lock, lock_key, materialized_row, max_commit_seq_params,
-    optional_int_at, optional_text_at, order_col_value_at, path_lock, peer_id_from_bytes,
-    physical_index_columns, projection_logical_clock, real_at, record_order, remote_doc_encode,
-    remote_doc_id_encode, require_terminal_mutation_call, rev_lifecycle_at, row_changes,
-    row_to_dirty_head, row_to_file_metadata, row_to_id_mapping, row_to_mutation_record,
-    row_to_pending_upload, row_to_rev_state, row_to_scheduled_job, schedule_lease_params, text_at,
-    text_ref_at, text_value, validate_ident, RecordOrder,
+    combine_rollback, commit_seq_key, create_replica_id, hex, int_at, is_built_in_index,
+    is_data_only_id, is_fresh_id, is_local_document_id_for_table, is_valid_ident, key_positions,
+    lock, lock_key, materialized_row, max_commit_seq_params, optional_int_at, optional_text_at,
+    order_col_value_at, path_lock, physical_index_columns, projection_logical_clock, real_at,
+    record_order, remote_doc_encode, remote_doc_id_encode, replica_id_from_bytes,
+    require_terminal_mutation_call, rev_lifecycle_at, row_changes, row_to_dirty_head,
+    row_to_file_metadata, row_to_id_mapping, row_to_mutation_record, row_to_pending_upload,
+    row_to_rev_state, row_to_scheduled_job, schedule_lease_params, text_at, text_ref_at,
+    text_value, validate_ident, RecordOrder,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

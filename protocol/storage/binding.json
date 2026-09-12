@@ -1,0 +1,152 @@
+{
+  "bindingContractId": "sha256:71d8bf36f47887e7b4f9c80b008f044af1db1bf753801811d89a9ac8c06e0d36",
+  "wireContractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546",
+  "schema": {
+    "hash": "storage-parity",
+    "tables": [
+      {
+        "name": "documents",
+        "placement": "replicated",
+        "columns": [{ "name": "rank" }],
+        "crdtFields": [{ "field": "body", "kind": "text" }],
+        "localFields": [],
+        "indexes": [{ "name": "by_rank", "fields": ["rank"] }]
+      }
+    ]
+  },
+  "scalars": [
+    { "name": "text", "value": { "text": "ada" } },
+    { "name": "i64", "value": { "int": "9007199254740993" } },
+    { "name": "negative-zero", "value": { "real": { "$float": "8000000000000000" } } },
+    { "name": "nan", "value": { "real": { "$float": "7ff8000000000000" } } },
+    { "name": "infinity", "value": { "real": { "$float": "7ff0000000000000" } } },
+    { "name": "undefined", "value": { "undef": true } },
+    { "name": "null", "value": {} }
+  ],
+  "commit": {
+    "encodedData": {
+      "negativeZero": { "$float": "AAAAAAAAAIA=" },
+      "nan": { "$float": "AAAAAAAA+H8=" }
+    },
+    "batch": {
+      "docWrites": [
+        {
+          "table": "documents",
+          "id": "documents:1",
+          "data": "{\"title\":\"hello\",\"negativeZero\":{\"$float\":\"AAAAAAAAAIA=\"},\"nan\":{\"$float\":\"AAAAAAAA+H8=\"}}",
+          "cols": [
+            { "name": "rank", "int": "9007199254740993" },
+            { "name": "negativeZero", "real": { "$float": "8000000000000000" } },
+            { "name": "missing", "undef": true },
+            { "name": "null" }
+          ],
+          "creationTime": 1
+        }
+      ],
+      "deletes": [],
+      "crdtOps": [
+        {
+          "table": "documents",
+          "id": "documents:1",
+          "field": "body",
+          "seedJson": "\"before\"",
+          "kind": "merge.apply",
+          "update": { "$bytes": "AQID" }
+        }
+      ],
+      "crdtRestores": [
+        {
+          "table": "documents",
+          "id": "documents:1",
+          "field": "body",
+          "kind": "text",
+          "bytes": { "$bytes": "BAU=" },
+          "hash": "checkpoint:1"
+        }
+      ]
+    },
+    "result": {
+      "changedTables": ["documents"],
+      "commitSeq": { "$bigint": "2" },
+      "commitTs": "2",
+      "crdtOps": [
+        {
+          "effectId": "effect:1",
+          "actorId": "00000000000000000000000000000001",
+          "table": "documents",
+          "rowId": "documents:1",
+          "field": "body",
+          "kind": "text",
+          "payload": "AQID",
+          "hash": "hash:1",
+          "intentJson": "{\"op\":\"splice\",\"index\":0,\"delete\":0,\"insert\":\"hello\"}"
+        }
+      ]
+    }
+  },
+  "crdt": {
+    "manifest": {
+      "table": "documents",
+      "rowId": "documents:1",
+      "field": "body",
+      "kind": "text",
+      "epoch": { "$bigint": "2" },
+      "version": 2,
+      "frontier": { "$bytes": "AQI=" },
+      "acceptedFrontier": { "$bytes": "Aw==" },
+      "acceptedCursor": null,
+      "checkpoint": { "hash": "checkpoint:1", "throughCursor": null }
+    },
+    "effect": {
+      "effectId": "effect:1",
+      "actorId": null,
+      "table": "documents",
+      "rowId": "documents:1",
+      "field": "body",
+      "kind": "text",
+      "epoch": 2,
+      "hash": "hash:1",
+      "intentJson": "{\"op\":\"splice\",\"index\":0,\"delete\":0,\"insert\":\"hello\"}",
+      "status": "applied",
+      "cursor": null,
+      "createdTime": { "$bigint": "3" },
+      "bytes": { "$bytes": "AQID" }
+    },
+    "refusal": {
+      "id": { "bytes": { "$bytes": "BAU=" }, "key": "group:1" },
+      "code": "staleEpoch",
+      "cause": { "message": "stale epoch" }
+    },
+    "changePage": {
+      "page": [{ "kind": "effect", "effectId": "effect:1" }],
+      "isDone": true,
+      "continueCursor": "cursor:1"
+    },
+    "materialization": [
+      { "field": "body", "kind": "text", "bytes": { "$bytes": "AQI=" }, "hash": "materialized:1" }
+    ],
+    "author": { "table": "documents", "rowId": "documents:1", "field": "body", "kind": "text" }
+  },
+  "encodedColumns": {
+    "valid": "010000000100000003",
+    "trailing": "01000000010000000300",
+    "truncated": "010000000200000003"
+  },
+  "operations": [
+    ["setup", 1],
+    ["commit", 2],
+    ["docRead", 2],
+    ["docPageRead", 1],
+    ["crdtManifestRead", 1],
+    ["crdtEffectRead", 1],
+    ["crdtEffectPageRead", 1],
+    ["crdtRefusalGet", 1],
+    ["crdtRefusalList", 1],
+    ["crdtChangeList", 1],
+    ["blobRead", 1],
+    ["blobWrite", 2]
+  ],
+  "platformSpecificOperations": {
+    "close": { "nodeArity": 0, "wasmArity": 0 }
+  }
+}

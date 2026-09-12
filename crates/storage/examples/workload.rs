@@ -316,9 +316,6 @@ fn main() {
             },
         })
         .unwrap();
-    let receipts = store.remote_receipt_read(10).unwrap();
-    assert_eq!(receipts.len(), 2);
-    store.remote_receipt_delete(&receipts).unwrap();
     store.ledger_delete(seed.commit_seq).unwrap();
 
     // Replication tick, pull side: authoritative pages, membership, cursor progress.

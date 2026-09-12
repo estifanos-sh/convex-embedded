@@ -306,9 +306,8 @@ pub struct StoreSchema {
 pub struct Page {
     pub text: String,
     pub cursor: Option<String>,
-    /// Sidecar per-row adoption version (`localId -> pull seq`) for a document page (§11 D1). Kept
-    /// beside the compact app-row JSON so rows stay clean; the runtime read-set capture reads it,
-    /// absent id => version `0`. Empty for key pages.
+    /// Sidecar per-row adoption versions (`localId -> pull seq`) for a document page. It stays
+    /// outside compact app-row JSON and is empty for key pages.
     pub versions: std::collections::BTreeMap<String, i64>,
     /// Device-only field overlays keyed by local row id. They never enter `text`, hashes, or wire
     /// witnesses; a device-facing runtime may merge this sidecar after the replicated read.
@@ -584,6 +583,7 @@ impl<'de> Deserialize<'de> for CrdtRestore {
 pub struct CrdtOp {
     pub row: RowKey,
     pub field: String,
+    pub seed: Option<serde_json::Value>,
     pub operation: CrdtOperation,
 }
 
@@ -598,6 +598,7 @@ impl<'de> Deserialize<'de> for CrdtOp {
             #[serde(flatten)]
             row: RowKey,
             field: String,
+            seed_json: Option<String>,
             kind: String,
             delta: Option<f64>,
             update: Option<Vec<u8>>,
@@ -616,8 +617,8 @@ impl<'de> Deserialize<'de> for CrdtOp {
             "count.add" => CrdtOperation::CountAdd {
                 delta: required(wire.delta, "count.add missing delta")?,
             },
-            "doc.apply" => CrdtOperation::DocApply {
-                update: required(wire.update, "doc.apply missing update")?,
+            "merge.apply" => CrdtOperation::MergeApply {
+                update: required(wire.update, "merge.apply missing update")?,
             },
             "set.add" => CrdtOperation::SetAdd {
                 value_json: required(wire.value_json, "set.add missing valueJson")?,
@@ -637,6 +638,11 @@ impl<'de> Deserialize<'de> for CrdtOp {
         Ok(CrdtOp {
             row: wire.row,
             field: wire.field,
+            seed: wire
+                .seed_json
+                .map(|seed| serde_json::from_str(&seed))
+                .transpose()
+                .map_err(de::Error::custom)?,
             operation,
         })
     }
@@ -647,7 +653,7 @@ pub enum CrdtOperation {
     CountAdd {
         delta: f64,
     },
-    DocApply {
+    MergeApply {
         update: Vec<u8>,
     },
     SetAdd {
@@ -790,7 +796,7 @@ pub struct RowKey {
     pub document_id: String,
 }
 
-/// Internal dirty-head diagnostic row exposed to devtools and metal benchmarks.
+/// Internal dirty-head diagnostic row exposed to devtools and benchmarks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DirtyHeadDebug {
     pub row: RowKey,

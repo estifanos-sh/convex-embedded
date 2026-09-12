@@ -12,7 +12,6 @@ pub enum OriginKind {
     LocalField = 3,
     Mutation = 4,
     PushEnvelope = 5,
-    SettlementReceipt = 6,
     Schedule = 7,
     Upload = 8,
     Blob = 9,
@@ -44,7 +43,6 @@ impl TryFrom<i64> for OriginKind {
             3 => Ok(Self::LocalField),
             4 => Ok(Self::Mutation),
             5 => Ok(Self::PushEnvelope),
-            6 => Ok(Self::SettlementReceipt),
             7 => Ok(Self::Schedule),
             8 => Ok(Self::Upload),
             9 => Ok(Self::Blob),
@@ -69,7 +67,6 @@ pub struct OriginRecord {
     pub identity_key: String,
     pub kind: i64,
     pub record_key: Vec<u8>,
-    pub codec: i64,
     pub flags: i64,
     pub payload: Vec<u8>,
     pub payload_hash: Vec<u8>,
@@ -89,19 +86,13 @@ pub struct OriginPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreContract {
-    /// Encoding discriminator for the public store contract.
-    pub format: i64,
-    pub bootstrap_version: i64,
-    pub package_epoch: i64,
     pub app_schema_hash: String,
-    pub kernel_layout_hash: String,
+    pub bootstrap_layout_hash: String,
     pub generation_layout_hash: String,
     pub origin_writer_hash: String,
-    /// Reader coverage is a runtime capability, never a durable migration trigger.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub origin_reader_hash: String,
     /// Setup identity is stored independently in the bootstrap setup-plan record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_hash: Option<String>,
@@ -111,14 +102,10 @@ impl StoreContract {
     #[must_use]
     pub fn for_schema(schema: &super::StoreSchema) -> Self {
         Self {
-            format: crate::sql::DURABLE_STORE_FORMAT,
-            bootstrap_version: crate::sql::BOOTSTRAP_VERSION,
-            package_epoch: crate::sql::DURABLE_STORE_EPOCH,
             app_schema_hash: schema.hash.clone(),
-            kernel_layout_hash: manifest_hash(&crate::sql::kernel_layout_manifest()),
+            bootstrap_layout_hash: manifest_hash(&crate::sql::bootstrap_layout_manifest()),
             generation_layout_hash: manifest_hash(&crate::sql::generation_contract_manifest()),
             origin_writer_hash: manifest_hash(&origin_writer_manifest()),
-            origin_reader_hash: String::new(),
             setup_hash: None,
         }
     }
@@ -128,20 +115,11 @@ impl StoreContract {
     }
 
     #[must_use]
-    pub(crate) fn has_current_format(&self) -> bool {
-        self.format == crate::sql::DURABLE_STORE_FORMAT
-    }
-
-    #[must_use]
     pub(crate) fn has_exact_current_layout(&self) -> bool {
-        self.has_current_format()
-            && self.bootstrap_version == crate::sql::BOOTSTRAP_VERSION
-            && self.package_epoch == crate::sql::DURABLE_STORE_EPOCH
-            && self.kernel_layout_hash == manifest_hash(&crate::sql::kernel_layout_manifest())
+        self.bootstrap_layout_hash == manifest_hash(&crate::sql::bootstrap_layout_manifest())
             && self.generation_layout_hash
                 == manifest_hash(&crate::sql::generation_contract_manifest())
             && self.origin_writer_hash == manifest_hash(&origin_writer_manifest())
-            && self.origin_reader_hash.is_empty()
             && self.setup_hash.is_none()
     }
 
@@ -149,11 +127,8 @@ impl StoreContract {
     /// is persisted candidate identity.
     #[must_use]
     pub(crate) fn has_same_candidate_identity(&self, other: &Self) -> bool {
-        self.bootstrap_version == other.bootstrap_version
-            && self.format == other.format
-            && self.package_epoch == other.package_epoch
-            && self.app_schema_hash == other.app_schema_hash
-            && self.kernel_layout_hash == other.kernel_layout_hash
+        self.app_schema_hash == other.app_schema_hash
+            && self.bootstrap_layout_hash == other.bootstrap_layout_hash
             && self.generation_layout_hash == other.generation_layout_hash
             && self.origin_writer_hash == other.origin_writer_hash
     }
@@ -164,12 +139,12 @@ pub struct MigrationCandidate {
     pub active_generation: i64,
     pub source_schema: super::StoreSchema,
     pub candidate_generation: i64,
-    /// A stale unpublished generation must be retired before preparation can be retried.
+    /// A stale unpublished generation must be deleted before preparation can be retried.
     pub cleanup_generation: Option<i64>,
     pub setup_complete: bool,
     pub source_contract_hash: String,
     pub target_contract_hash: String,
-    pub retired_generations: Vec<i64>,
+    pub deleted_generations: Vec<i64>,
     pub required: bool,
     pub resumed: bool,
 }
@@ -183,17 +158,7 @@ pub struct MigrationStep {
     pub records: usize,
 }
 
-#[derive(Clone, Copy)]
-struct OriginCodec {
-    kind: OriginKind,
-    codec: i64,
-    name: &'static str,
-    current: bool,
-    decode: fn(&[u8]) -> Result<serde_json::Value, StorageError>,
-    encode: fn(&serde_json::Value) -> Result<Vec<u8>, StorageError>,
-}
-
-fn json_v1_decode(payload: &[u8]) -> Result<serde_json::Value, StorageError> {
+fn json_decode(payload: &[u8]) -> Result<serde_json::Value, StorageError> {
     serde_json::from_slice(payload).map_err(|error| StorageError::Decode {
         expected: "originated record JSON",
         index: 0,
@@ -201,143 +166,105 @@ fn json_v1_decode(payload: &[u8]) -> Result<serde_json::Value, StorageError> {
     })
 }
 
-fn json_v1_encode(value: &serde_json::Value) -> Result<Vec<u8>, StorageError> {
+fn json_encode(value: &serde_json::Value) -> Result<Vec<u8>, StorageError> {
     serde_json::to_vec(value).map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-}
-
-macro_rules! json_codec {
-    ($kind:ident, $name:literal) => {
-        OriginCodec {
-            kind: OriginKind::$kind,
-            codec: 1,
-            name: $name,
-            current: true,
-            decode: json_v1_decode,
-            encode: json_v1_encode,
-        }
-    };
-}
-
-const ORIGIN_CODECS: [OriginCodec; 17] = [
-    json_codec!(Identity, "identity-json"),
-    json_codec!(DeviceDocument, "device-document-json"),
-    json_codec!(LocalField, "local-field-json"),
-    json_codec!(Mutation, "mutation-json"),
-    json_codec!(PushEnvelope, "push-envelope-json"),
-    json_codec!(SettlementReceipt, "settlement-receipt-json"),
-    json_codec!(Schedule, "schedule-json"),
-    json_codec!(Upload, "upload-json"),
-    json_codec!(Blob, "blob-json+payload-sha256"),
-    json_codec!(Revision, "revision-json+payload-sha256"),
-    json_codec!(CrdtEffect, "crdt-effect-json"),
-    json_codec!(IdMapping, "id-mapping-json"),
-    json_codec!(CandidatePolicy, "candidate-policy-json"),
-    json_codec!(RemoteProjection, "remote-projection-json"),
-    json_codec!(RemoteMembership, "remote-membership-json"),
-    json_codec!(RemoteResult, "remote-result-json"),
-    json_codec!(RemoteCursor, "remote-cursor-json"),
-];
-
-/// Testkit-only retained readers exercise real dispatch and disposition behavior without claiming
-/// a released production codec. They are deliberately excluded from both contract manifests.
-#[cfg(any(test, feature = "testkit"))]
-const TEST_ORIGIN_CODECS: [OriginCodec; 2] = [
-    OriginCodec {
-        kind: OriginKind::Blob,
-        codec: 2,
-        name: "blob-json+payload-sha256-testkit-reader",
-        current: false,
-        decode: json_v1_decode,
-        encode: json_v1_encode,
-    },
-    OriginCodec {
-        kind: OriginKind::Revision,
-        codec: 2,
-        name: "revision-json+payload-sha256-testkit-reader",
-        current: false,
-        decode: json_v1_decode,
-        encode: json_v1_encode,
-    },
-];
-
-fn origin_codec_read(kind: OriginKind, codec: i64) -> Option<&'static OriginCodec> {
-    let production = ORIGIN_CODECS
-        .iter()
-        .find(|entry| entry.kind == kind && entry.codec == codec);
-    #[cfg(any(test, feature = "testkit"))]
-    {
-        production.or_else(|| {
-            TEST_ORIGIN_CODECS
-                .iter()
-                .find(|entry| entry.kind == kind && entry.codec == codec)
-        })
-    }
-    #[cfg(not(any(test, feature = "testkit")))]
-    {
-        production
-    }
-}
-
-fn origin_writer_manifest() -> Vec<(i64, i64, &'static str, &'static str)> {
-    ORIGIN_CODECS
-        .iter()
-        .filter(|entry| entry.current)
-        .map(|entry| (entry.kind as i64, entry.codec, entry.name, "current-writer"))
-        .collect()
-}
-
-#[cfg(any(test, feature = "testkit"))]
-fn origin_reader_manifest() -> Vec<(i64, i64, &'static str)> {
-    ORIGIN_CODECS
-        .iter()
-        .map(|entry| (entry.kind as i64, entry.codec, entry.name))
-        .collect()
-}
-
-pub(crate) fn origin_current_codec(kind: OriginKind) -> i64 {
-    ORIGIN_CODECS
-        .iter()
-        .find(|entry| entry.kind == kind && entry.current)
-        .expect("every permanent origin kind has exactly one current writer")
-        .codec
 }
 
 pub(crate) fn origin_decode(
     kind: i64,
-    codec: i64,
     payload: &[u8],
 ) -> Result<(OriginKind, serde_json::Value), StorageError> {
     let kind = OriginKind::try_from(kind).map_err(|unknown| {
         StorageError::IncompatibleStore(format!("unknown originated record kind {unknown}"))
     })?;
-    let entry = origin_codec_read(kind, codec).ok_or_else(|| {
-        StorageError::IncompatibleStore(format!(
-            "unsupported originated codec {codec} for kind {}",
-            kind as i64
-        ))
-    })?;
-    let value = (entry.decode)(payload)?;
+    let value = match kind {
+        OriginKind::Identity
+        | OriginKind::DeviceDocument
+        | OriginKind::LocalField
+        | OriginKind::Mutation
+        | OriginKind::PushEnvelope
+        | OriginKind::Schedule
+        | OriginKind::Upload
+        | OriginKind::Blob
+        | OriginKind::Revision
+        | OriginKind::CrdtEffect
+        | OriginKind::IdMapping
+        | OriginKind::CandidatePolicy
+        | OriginKind::RemoteProjection
+        | OriginKind::RemoteMembership
+        | OriginKind::RemoteResult
+        | OriginKind::RemoteCursor => json_decode(payload)?,
+    };
     Ok((kind, value))
 }
 
-pub(crate) fn origin_encode_current(
+pub(crate) fn origin_encode(
     kind: OriginKind,
     value: &serde_json::Value,
-) -> Result<(i64, Vec<u8>), StorageError> {
-    let entry = ORIGIN_CODECS
-        .iter()
-        .find(|entry| entry.kind == kind && entry.current)
-        .expect("every permanent origin kind has exactly one current writer");
-    Ok((entry.codec, (entry.encode)(value)?))
+) -> Result<Vec<u8>, StorageError> {
+    match kind {
+        OriginKind::Identity
+        | OriginKind::DeviceDocument
+        | OriginKind::LocalField
+        | OriginKind::Mutation
+        | OriginKind::PushEnvelope
+        | OriginKind::Schedule
+        | OriginKind::Upload
+        | OriginKind::Blob
+        | OriginKind::Revision
+        | OriginKind::CrdtEffect
+        | OriginKind::IdMapping
+        | OriginKind::CandidatePolicy
+        | OriginKind::RemoteProjection
+        | OriginKind::RemoteMembership
+        | OriginKind::RemoteResult
+        | OriginKind::RemoteCursor => json_encode(value),
+    }
 }
 
-#[cfg(any(test, feature = "testkit"))]
-#[must_use]
-pub fn origin_codec_manifest_debug() -> (String, String) {
-    (
-        manifest_hash(&origin_writer_manifest()),
-        manifest_hash(&origin_reader_manifest()),
-    )
+fn origin_structural_encoding(kind: OriginKind) -> &'static str {
+    match kind {
+        OriginKind::Identity => "identity-json",
+        OriginKind::DeviceDocument => "device-document-json",
+        OriginKind::LocalField => "local-field-json",
+        OriginKind::Mutation => "mutation-json",
+        OriginKind::PushEnvelope => "push-envelope-json",
+        OriginKind::Schedule => "schedule-json",
+        OriginKind::Upload => "upload-json",
+        OriginKind::Blob => "blob-json+payload-sha256",
+        OriginKind::Revision => "revision-json+payload-sha256",
+        OriginKind::CrdtEffect => "crdt-effect-json",
+        OriginKind::IdMapping => "id-mapping-json",
+        OriginKind::CandidatePolicy => "candidate-policy-json",
+        OriginKind::RemoteProjection => "remote-projection-json",
+        OriginKind::RemoteMembership => "remote-membership-json",
+        OriginKind::RemoteResult => "remote-result-json",
+        OriginKind::RemoteCursor => "remote-cursor-json",
+    }
+}
+
+fn origin_writer_manifest() -> Vec<(i64, &'static str)> {
+    [
+        OriginKind::Identity,
+        OriginKind::DeviceDocument,
+        OriginKind::LocalField,
+        OriginKind::Mutation,
+        OriginKind::PushEnvelope,
+        OriginKind::Schedule,
+        OriginKind::Upload,
+        OriginKind::Blob,
+        OriginKind::Revision,
+        OriginKind::CrdtEffect,
+        OriginKind::IdMapping,
+        OriginKind::CandidatePolicy,
+        OriginKind::RemoteProjection,
+        OriginKind::RemoteMembership,
+        OriginKind::RemoteResult,
+        OriginKind::RemoteCursor,
+    ]
+    .into_iter()
+    .map(|kind| (kind as i64, origin_structural_encoding(kind)))
+    .collect()
 }
 
 fn manifest_hash<T: Serialize>(value: &T) -> String {
@@ -352,4 +279,18 @@ fn sha256_hex(bytes: &[u8]) -> String {
             write!(output, "{byte:02x}").expect("writing to a string cannot fail");
             output
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{manifest_hash, origin_writer_manifest};
+
+    #[test]
+    fn origin_contract_hash_binds_each_kind_structural_encoding() {
+        let manifest = origin_writer_manifest();
+        let current = manifest_hash(&manifest);
+        let mut changed = manifest;
+        changed[0].1 = "identity-other";
+        assert_ne!(current, manifest_hash(&changed));
+    }
 }

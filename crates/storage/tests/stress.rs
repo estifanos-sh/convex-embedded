@@ -197,6 +197,7 @@ fn result_path_paths(rows: usize) -> Vec<u8> {
 #[test]
 #[ignore = "release-only 1k/10k candidate throughput gate"]
 fn candidate_cold_and_warm_stress_preserves_every_row() {
+    const CRDT_COPY_PHASE_TRANSITIONS: usize = 3;
     let mut measurements = Vec::new();
     for rows in [1_000_usize, 10_000] {
         let store = seed_candidate_stress_store(rows);
@@ -220,7 +221,7 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
         }
 
         let warm_started = Instant::now();
-        let warm = store.migration_begin(&target).unwrap();
+        let warm = storage::testkit::prepare_migration(&store, &target).unwrap();
         assert!(!warm.required);
         store.setup(&target).unwrap();
         let warm_ms = warm_started.elapsed().as_secs_f64() * 1_000.0;
@@ -242,7 +243,10 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
             timing.materialized_records >= rows,
             "candidate materialization omitted originated documents"
         );
-        assert_eq!(timing.copy_steps, timing.copied_records.div_ceil(512) + 1);
+        assert_eq!(
+            timing.copy_steps,
+            timing.copied_records.div_ceil(512) + 1 + CRDT_COPY_PHASE_TRANSITIONS
+        );
         assert_eq!(
             timing.materialize_steps,
             timing.materialized_records.div_ceil(512) + 1
