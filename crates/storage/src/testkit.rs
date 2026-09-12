@@ -683,7 +683,7 @@ pub fn write_doc(def: &TableDef) -> String {
 }
 
 pub fn read_deleted_id_mappings_sql() -> &'static str {
-    crate::sql::read_deleted_id_mappings_by_convex_id()
+    crate::sql::replication::read_deleted_id_mappings_by_convex_id()
 }
 
 pub fn read_doc_sql(table: &str) -> String {

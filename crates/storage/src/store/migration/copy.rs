@@ -505,7 +505,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<CandidateReplica>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            sql::read_replicas_after(),
+            sql::replication::read_replicas_after(),
             vec![text_value(identity_key.to_owned()), Value::from_i64(256)],
             |row| {
                 let replica_id = replica_id_from_bytes(&blob_at(row, 1)?)?;

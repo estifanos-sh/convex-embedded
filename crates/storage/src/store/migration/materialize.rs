@@ -358,7 +358,7 @@ impl EmbeddedStore {
                     )?;
                 }
                 self.driver.execute(
-                    sql::write_remote_cursor(),
+                    sql::replication::write_remote_cursor(),
                     vec![
                         text_value(record.identity_key.clone()),
                         text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
@@ -551,7 +551,7 @@ impl EmbeddedStore {
                     }
                 }
                 self.driver.execute(
-                    sql::write_remote_cursor(),
+                    sql::replication::write_remote_cursor(),
                     vec![
                         text_value(record.identity_key.clone()),
                         text_value(remote_cursor_key_encode(subscription)),

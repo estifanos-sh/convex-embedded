@@ -2395,11 +2395,11 @@ impl EmbeddedStore {
                 sql::projections::clear_projections(),
                 sql::projections::clear_memberships(),
                 sql::projections::clear_results(),
-                sql::clear_replicas(),
+                sql::replication::clear_replicas(),
                 sql::assets::clear_files(),
-                sql::clear_id_mappings(),
+                sql::replication::clear_id_mappings(),
                 sql::assets::clear_uploads(),
-                sql::clear_remote(),
+                sql::replication::clear_remote(),
                 sql::schedules::clear_schedules(),
             ] {
                 self.driver
@@ -3442,7 +3442,7 @@ impl EmbeddedStore {
                 got: error.to_string(),
             })?;
         self.driver.execute(
-            sql::write_remote_cursor(),
+            sql::replication::write_remote_cursor(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
@@ -3701,7 +3701,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.driver
             .run_row(
-                sql::read_remote_cursor(),
+                sql::replication::read_remote_cursor(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(remote_cursor_key_encode(subscription)),
@@ -3716,7 +3716,7 @@ impl EmbeddedStore {
         Ok(self
             .driver
             .run_row(
-                sql::remote_progress_has(),
+                sql::replication::remote_progress_has(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(format!("{REMOTE_CURSOR_PREFIX}%")),
@@ -3790,7 +3790,7 @@ impl EmbeddedStore {
         self.transaction_unlocked(|| {
             self.commit_seq_note_unlocked(ordinal);
             self.driver.execute(
-                sql::write_remote_cursor(),
+                sql::replication::write_remote_cursor(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}")),
@@ -3815,7 +3815,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         let mut envelopes = Vec::with_capacity(num_items);
         self.driver.run_rows_until(
-            sql::read_remote_push_envelopes(),
+            sql::replication::read_remote_push_envelopes(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(REMOTE_PUSH_ENVELOPE_PREFIX.to_owned()),
@@ -3837,7 +3837,7 @@ impl EmbeddedStore {
     pub fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
         let _guard = lock(&self.operation_lock);
         let first = self.driver.run_row(
-            sql::read_remote_push_envelopes(),
+            sql::replication::read_remote_push_envelopes(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(REMOTE_PUSH_ENVELOPE_PREFIX.to_owned()),
@@ -3874,7 +3874,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         let mut envelopes = Vec::with_capacity(num_items);
         self.driver.run_rows_until(
-            sql::read_remote_push_envelopes(),
+            sql::replication::read_remote_push_envelopes(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(REMOTE_PUSH_ENVELOPE_PREFIX.to_owned()),
@@ -4037,7 +4037,7 @@ impl EmbeddedStore {
         let commit_seq = self
             .driver
             .run_row(
-                sql::read_remote_commit_seq(),
+                sql::replication::read_remote_commit_seq(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(watermark.clone()),
@@ -4057,7 +4057,7 @@ impl EmbeddedStore {
         let envelope_json = self
             .driver
             .run_row(
-                sql::read_remote_cursor(),
+                sql::replication::read_remote_cursor(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(watermark.clone()),
@@ -4107,7 +4107,7 @@ impl EmbeddedStore {
             got: error.to_string(),
         })?;
         self.driver.execute(
-            sql::write_remote_cursor(),
+            sql::replication::write_remote_cursor(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(watermark),
@@ -4129,7 +4129,7 @@ impl EmbeddedStore {
         let range = |start: &str, end: &str| {
             self.driver
                 .run_row(
-                    sql::read_remote_pending(),
+                    sql::replication::read_remote_pending(),
                     vec![
                         text_value(self.identity_key.clone()),
                         text_value(start.to_owned()),
@@ -4235,7 +4235,7 @@ impl EmbeddedStore {
         let commit_seq = self
             .driver
             .run_row(
-                sql::read_remote_commit_seq(),
+                sql::replication::read_remote_commit_seq(),
                 vec![text_value(self.identity_key.clone()), text_value(watermark)],
                 |row| int_at(row, 0),
             )?
@@ -4362,7 +4362,7 @@ impl EmbeddedStore {
         let revision_blob_keys = self
             .driver
             .run_row(
-                sql::read_remote_cursor(),
+                sql::replication::read_remote_cursor(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(push_watermark.clone()),
@@ -4422,7 +4422,7 @@ impl EmbeddedStore {
             );
         }
         self.driver.execute(
-            sql::delete_remote_cursor(),
+            sql::replication::delete_remote_cursor(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(push_watermark),
@@ -4465,7 +4465,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
             self.driver.execute(
-                sql::write_remote_cursor(),
+                sql::replication::write_remote_cursor(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(remote_cursor_key_encode(subscription)),
@@ -5932,7 +5932,7 @@ impl EmbeddedStore {
         let identity_key = self.identity_key.clone();
         self.transaction_unlocked(|| {
             self.driver.execute(
-                sql::write_replica(),
+                sql::replication::write_replica(),
                 vec![text_value(identity_key), Value::Blob(bytes.to_vec())],
             )
         })?;
@@ -5945,8 +5945,10 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         let identity_key = self.identity_key.clone();
         self.transaction_unlocked(|| {
-            self.driver
-                .execute(sql::clear_replicas(), vec![text_value(identity_key)])
+            self.driver.execute(
+                sql::replication::clear_replicas(),
+                vec![text_value(identity_key)],
+            )
         })?;
         *lock(&self.replica_id) = None;
         Ok(())
@@ -7221,7 +7223,7 @@ impl EmbeddedStore {
         let payload = self
             .driver
             .run_row(
-                sql::read_remote_cursor(),
+                sql::replication::read_remote_cursor(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
@@ -7600,7 +7602,7 @@ impl EmbeddedStore {
         let has_state = self
             .driver
             .run_row(
-                sql::remote_seed_has_state(),
+                sql::replication::remote_seed_has_state(),
                 vec![
                     text_value(identity_key.clone()),
                     text_value(identity_key.clone()),
@@ -7732,7 +7734,7 @@ impl EmbeddedStore {
                 ]);
             }
             self.driver
-                .execute(&sql::write_id_mappings(chunk.len()), params)?;
+                .execute(&sql::replication::write_id_mappings(chunk.len()), params)?;
         }
         Ok(())
     }
@@ -8662,7 +8664,7 @@ impl EmbeddedStore {
         };
 
         self.driver.execute(
-            sql::write_remote_cursor(),
+            sql::replication::write_remote_cursor(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(remote_cursor_key_encode(&pull.subscription)),
@@ -8758,7 +8760,7 @@ impl EmbeddedStore {
                 &mut projection,
             )?;
             self.driver.execute(
-                sql::delete_remote_cursor(),
+                sql::replication::delete_remote_cursor(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(remote_cursor_key_encode(subscription)),
@@ -9967,7 +9969,7 @@ impl EmbeddedStore {
         Ok(self
             .driver
             .run_row(
-                sql::read_id_mapping_by_convex_id(),
+                sql::replication::read_id_mapping_by_convex_id(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -10034,7 +10036,7 @@ impl EmbeddedStore {
             self.crdt_lineage_rekey_unlocked(table, stale_document_id, &local_id)?;
             self.rekey_local_fields_unlocked(table, stale_document_id, &local_id)?;
             self.driver.execute(
-                sql::delete_id_mapping(),
+                sql::replication::delete_id_mapping(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -10098,7 +10100,7 @@ impl EmbeddedStore {
     ) -> Result<Option<String>, StorageError> {
         let mut local_id = None;
         self.driver.run_rows(
-            sql::read_deleted_id_mappings_by_convex_id(),
+            sql::replication::read_deleted_id_mappings_by_convex_id(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -10123,7 +10125,7 @@ impl EmbeddedStore {
         identity_key: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
         self.driver.run_row(
-            sql::read_replica(),
+            sql::replication::read_replica(),
             vec![text_value(identity_key.to_owned())],
             |row| blob_at(row, 0),
         )
@@ -10139,7 +10141,7 @@ impl EmbeddedStore {
         replica_id: [u8; 16],
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::write_replica(),
+            sql::replication::write_replica(),
             vec![
                 text_value(identity_key.to_owned()),
                 Value::Blob(replica_id.to_vec()),
@@ -10565,7 +10567,7 @@ impl EmbeddedStore {
 
     fn id_write_unlocked(&self, mapping: &IdMapping) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::write_id_mapping(),
+            sql::replication::write_id_mapping(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(mapping.table.clone()),
@@ -10604,7 +10606,7 @@ impl EmbeddedStore {
         local_id: &str,
     ) -> Result<Option<IdMapping>, StorageError> {
         self.driver.run_row(
-            sql::read_id_mapping(),
+            sql::replication::read_id_mapping(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -10620,7 +10622,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.validate_id_mapping_table(table)?;
         self.driver.run_rows(
-            sql::read_id_mappings(),
+            sql::replication::read_id_mappings(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -10639,7 +10641,7 @@ impl EmbeddedStore {
         self.validate_id_mapping_table(table)?;
         self.transaction_unlocked(|| {
             self.driver.execute(
-                sql::delete_id_mapping(),
+                sql::replication::delete_id_mapping(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -10693,7 +10695,7 @@ impl EmbeddedStore {
         let now = wall_ms()? as i64;
         let _guard = lock(&self.operation_lock);
         let existing = self.driver.run_row(
-            sql::read_id_mapping(),
+            sql::replication::read_id_mapping(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value("_storage".to_owned()),
@@ -11016,7 +11018,7 @@ impl EmbeddedStore {
         self.transaction_begin_unlocked()?;
         let written: Result<bool, StorageError> = (|| {
             let existing = self.driver.run_row(
-                sql::read_id_mapping(),
+                sql::replication::read_id_mapping(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value("_storage".to_owned()),
