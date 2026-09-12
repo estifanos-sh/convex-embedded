@@ -367,7 +367,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<crate::types::CrdtCheckpoint>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            sql::read_crdt_checkpoints_after(),
+            sql::crdt_state::read_crdt_checkpoints_after(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(cursor.table.clone()),
@@ -405,7 +405,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<crate::types::CrdtFieldManifest>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            sql::read_crdt_manifests_after(),
+            sql::crdt_state::read_crdt_manifests_after(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(cursor.table.clone()),
@@ -452,7 +452,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            sql::read_crdt_effects_after_global(),
+            sql::crdt_state::read_crdt_effects_after_global(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(cursor.table.clone()),

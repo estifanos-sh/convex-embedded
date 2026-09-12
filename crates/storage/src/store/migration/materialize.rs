@@ -268,7 +268,7 @@ impl EmbeddedStore {
                     return Ok(());
                 }
                 self.driver.execute(
-                    sql::write_local_field(),
+                    sql::crdt_state::write_local_field(),
                     vec![
                         text_value(record.identity_key.clone()),
                         text_value(table_name.to_owned()),

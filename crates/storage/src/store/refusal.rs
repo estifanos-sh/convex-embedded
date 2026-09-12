@@ -30,7 +30,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
         let mut effects = Vec::new();
         self.driver.run_rows(
-            crate::sql::read_crdt_effects(),
+            crate::sql::crdt_state::read_crdt_effects(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(manifest.table.clone()),
@@ -140,7 +140,7 @@ impl EmbeddedStore {
                 CrdtGroupRejectionCode::DependencyRejected
             };
             self.driver.execute(
-                crate::sql::write_crdt_refusal(),
+                crate::sql::crdt_state::write_crdt_refusal(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -158,7 +158,7 @@ impl EmbeddedStore {
                 ],
             )?;
             self.driver.execute(
-                crate::sql::reject_crdt_effect(),
+                crate::sql::crdt_state::reject_crdt_effect(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -184,7 +184,7 @@ impl EmbeddedStore {
         };
         self.driver
             .run_row(
-                crate::sql::count_crdt_refusals(),
+                crate::sql::crdt_state::count_crdt_refusals(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -311,7 +311,7 @@ impl EmbeddedStore {
             }
             let refusal = &ordered[index];
             self.driver.execute(
-                crate::sql::delete_crdt_effect(),
+                crate::sql::crdt_state::delete_crdt_effect(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -322,7 +322,7 @@ impl EmbeddedStore {
                 ],
             )?;
             self.driver.execute(
-                crate::sql::delete_crdt_refusal(),
+                crate::sql::crdt_state::delete_crdt_refusal(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -366,7 +366,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<StoredCrdtRefusal>, StorageError> {
         let mut refusals = Vec::new();
         self.driver.run_rows(
-            crate::sql::read_crdt_refusals(),
+            crate::sql::crdt_state::read_crdt_refusals(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),

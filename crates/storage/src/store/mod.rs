@@ -2386,12 +2386,12 @@ impl EmbeddedStore {
                 sql::clear_blobs(),
                 sql::clear_revs(),
                 sql::clear_dirty_heads(),
-                sql::clear_crdt_manifest(),
-                sql::clear_crdt_change_versions(),
-                sql::clear_crdt_refusals(),
-                sql::clear_crdt_effects(),
-                sql::clear_crdt_checkpoint(),
-                sql::clear_local_fields(),
+                sql::crdt_state::clear_crdt_manifest(),
+                sql::crdt_state::clear_crdt_change_versions(),
+                sql::crdt_state::clear_crdt_refusals(),
+                sql::crdt_state::clear_crdt_effects(),
+                sql::crdt_state::clear_crdt_checkpoint(),
+                sql::crdt_state::clear_local_fields(),
                 sql::clear_projections(),
                 sql::clear_memberships(),
                 sql::clear_results(),
@@ -2681,7 +2681,7 @@ impl EmbeddedStore {
         }
         let mut fields = serde_json::Map::new();
         self.driver.run_rows(
-            sql::read_local_fields(),
+            sql::crdt_state::read_local_fields(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -3018,7 +3018,7 @@ impl EmbeddedStore {
                     got: error.to_string(),
                 })?;
             self.driver.execute(
-                sql::write_local_field(),
+                sql::crdt_state::write_local_field(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(write.table.clone()),
@@ -3037,7 +3037,7 @@ impl EmbeddedStore {
         }
         for delete in &batch.local_field_deletes {
             self.driver.execute(
-                sql::delete_local_field(),
+                sql::crdt_state::delete_local_field(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(delete.table.clone()),
@@ -4290,7 +4290,7 @@ impl EmbeddedStore {
                 });
             if confirmed_own_delete {
                 self.driver.execute(
-                    sql::delete_local_fields_row(),
+                    sql::crdt_state::delete_local_fields_row(),
                     vec![
                         text_value(self.identity_key.clone()),
                         text_value(projection.table.clone()),
@@ -5058,7 +5058,7 @@ impl EmbeddedStore {
             }
         }
         self.driver.execute(
-            sql::write_crdt_manifest(),
+            sql::crdt_state::write_crdt_manifest(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(manifest.table.clone()),
@@ -5110,7 +5110,7 @@ impl EmbeddedStore {
         field: &str,
     ) -> Result<Option<crate::types::CrdtFieldManifest>, StorageError> {
         self.driver.run_row(
-            sql::read_crdt_manifest(),
+            sql::crdt_state::read_crdt_manifest(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -5163,7 +5163,7 @@ impl EmbeddedStore {
         field: &str,
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::delete_crdt_manifest(),
+            sql::crdt_state::delete_crdt_manifest(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -5253,7 +5253,7 @@ impl EmbeddedStore {
             }
         }
         self.driver.execute(
-            sql::write_crdt_checkpoint(),
+            sql::crdt_state::write_crdt_checkpoint(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(checkpoint.table.clone()),
@@ -5298,7 +5298,7 @@ impl EmbeddedStore {
             ));
         }
         self.driver.run_row(
-            sql::read_crdt_checkpoint(),
+            sql::crdt_state::read_crdt_checkpoint(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -5358,7 +5358,7 @@ impl EmbeddedStore {
             .transpose()
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.driver.execute(
-            sql::write_crdt_effect(),
+            sql::crdt_state::write_crdt_effect(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(effect.table.clone()),
@@ -5446,7 +5446,7 @@ impl EmbeddedStore {
         effect_id: &str,
     ) -> Result<Option<crate::types::CrdtEffectRecord>, StorageError> {
         self.driver.run_row(
-            sql::read_crdt_effect_by_id(),
+            sql::crdt_state::read_crdt_effect_by_id(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -5547,7 +5547,7 @@ impl EmbeddedStore {
         }
         let mut effects = Vec::with_capacity(limit.saturating_add(1));
         self.driver.run_rows(
-            sql::read_crdt_effects(),
+            sql::crdt_state::read_crdt_effects(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -7029,7 +7029,7 @@ impl EmbeddedStore {
         };
         let mut effects = Vec::new();
         self.driver.run_rows(
-            sql::read_crdt_effects(),
+            sql::crdt_state::read_crdt_effects(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(manifest.table.clone()),
@@ -7266,7 +7266,7 @@ impl EmbeddedStore {
             match effect.status {
                 crate::types::CrdtEffectStatus::Pending => {
                     self.driver.execute(
-                        sql::reject_crdt_effect(),
+                        sql::crdt_state::reject_crdt_effect(),
                         vec![
                             text_value(self.identity_key.clone()),
                             text_value(table.to_owned()),
@@ -9180,7 +9180,7 @@ impl EmbeddedStore {
     ) -> Result<bool, StorageError> {
         self.driver
             .run_row(
-                sql::has_crdt_pending(),
+                sql::crdt_state::has_crdt_pending(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(manifest.table.clone()),
@@ -9244,7 +9244,7 @@ impl EmbeddedStore {
             }
             Some(existing) if existing.status == crate::types::CrdtEffectStatus::Pending => {
                 self.driver.execute(
-                    sql::settle_crdt_effect(),
+                    sql::crdt_state::settle_crdt_effect(),
                     vec![
                         text_value(crate::types::CrdtEffectStatus::Applied.as_wire().to_owned()),
                         text_value(incoming.cursor.clone()),
@@ -10068,7 +10068,7 @@ impl EmbeddedStore {
             return Ok(());
         }
         self.driver.execute(
-            sql::rekey_local_fields(),
+            sql::crdt_state::rekey_local_fields(),
             vec![
                 text_value(to_id.to_owned()),
                 text_value(self.identity_key.clone()),
@@ -10077,7 +10077,7 @@ impl EmbeddedStore {
             ],
         )?;
         self.driver.execute(
-            sql::delete_local_fields_row(),
+            sql::crdt_state::delete_local_fields_row(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),

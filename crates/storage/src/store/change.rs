@@ -365,7 +365,7 @@ impl EmbeddedStore {
             }
             let (after, _) = self.crdt_repository_hydrate_unlocked(manifest)?;
             self.driver.execute(
-                sql::write_crdt_change_after_image(),
+                sql::crdt_state::write_crdt_change_after_image(),
                 vec![
                     Value::Blob(after.checkpoint_bytes()),
                     text_value(self.identity_key.clone()),
@@ -461,7 +461,7 @@ impl EmbeddedStore {
         change: &CrdtChangeVersion,
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::write_crdt_change_version(),
+            sql::crdt_state::write_crdt_change_version(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -492,7 +492,7 @@ impl EmbeddedStore {
     ) -> Result<bool, StorageError> {
         let mut active = false;
         self.driver.run_rows(
-            sql::read_crdt_change_baseline(),
+            sql::crdt_state::read_crdt_change_baseline(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -517,7 +517,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<StoredCrdtChangeVersion>, StorageError> {
         let mut versions = Vec::with_capacity(limit);
         self.driver.run_rows(
-            sql::read_crdt_change_versions(),
+            sql::crdt_state::read_crdt_change_versions(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -597,7 +597,7 @@ impl EmbeddedStore {
         }
         let floor = retained_floor(newest_version, &rows);
         self.driver.execute(
-            sql::delete_crdt_change_versions_before(),
+            sql::crdt_state::delete_crdt_change_versions_before(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
