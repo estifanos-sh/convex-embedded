@@ -643,13 +643,13 @@ pub fn rev_doc_read(state: &RevState, document_id: &str) -> Result<Option<String
 
 /// Decode a keyset cursor against an expected scan shape (sql internals).
 pub fn decode_cursor(cursor: &str, expected_shape: &str) -> Result<Vec<ColValue>, StorageError> {
-    crate::sql::decode_cursor(cursor, expected_shape)
+    crate::sql::documents::decode_cursor(cursor, expected_shape)
 }
 
 /// Encode a keyset cursor for the given scan shape (sql internals) — paired with [`decode_cursor`]
 /// for round-trip property tests.
 pub fn encode_cursor(shape: &str, values: &[ColValue]) -> String {
-    crate::sql::encode_cursor(shape, values)
+    crate::sql::documents::encode_cursor(shape, values)
 }
 
 /// A read-only view of a compiled plan: the SQL text and whether its bounds are exact.
@@ -667,7 +667,7 @@ pub fn create_commits_mutation_index() -> &'static str {
 }
 
 pub fn create_doc_table(def: &TableDef) -> String {
-    crate::sql::create_doc_table(def)
+    crate::sql::documents::create_doc_table(def)
 }
 
 pub fn create_doc_index(
@@ -675,11 +675,11 @@ pub fn create_doc_index(
     name: &str,
     columns: &[String],
 ) -> Result<String, StorageError> {
-    crate::sql::create_doc_index(table, name, columns)
+    crate::sql::documents::create_doc_index(table, name, columns)
 }
 
 pub fn write_doc(def: &TableDef) -> String {
-    crate::sql::write_doc(def)
+    crate::sql::documents::write_doc(def)
 }
 
 pub fn read_deleted_id_mappings_sql() -> &'static str {
@@ -687,7 +687,7 @@ pub fn read_deleted_id_mappings_sql() -> &'static str {
 }
 
 pub fn read_doc_sql(table: &str) -> String {
-    crate::sql::read_doc(table)
+    crate::sql::documents::read_doc(table)
 }
 
 pub fn generation_sql(sql: &str) -> String {
@@ -729,7 +729,12 @@ pub fn page_plan(
     table: &TableDef,
     resume: bool,
 ) -> Result<ReadPlanView, StorageError> {
-    let plan = crate::sql::compile_page_read(spec, table, crate::sql::Projection::Docs, resume)?;
+    let plan = crate::sql::documents::compile_page_read(
+        spec,
+        table,
+        crate::sql::documents::Projection::Docs,
+        resume,
+    )?;
     Ok(ReadPlanView {
         sql: plan.sql,
         exact: plan.exact,
@@ -738,7 +743,7 @@ pub fn page_plan(
 
 /// Compile a count read and return its SQL view.
 pub fn count_plan(spec: &CountSpec, table: &TableDef) -> Result<ReadPlanView, StorageError> {
-    let plan = crate::sql::compile_count(spec, table)?;
+    let plan = crate::sql::documents::compile_count(spec, table)?;
     Ok(ReadPlanView {
         sql: plan.sql,
         exact: plan.exact,
@@ -748,7 +753,7 @@ pub fn count_plan(spec: &CountSpec, table: &TableDef) -> Result<ReadPlanView, St
 /// Open-path watermark SQL, exposed so the `explain` regression test can assert these reads never
 /// degrade back into an `identity_key`-partition scan.
 pub fn doc_watermark_sql(table: &str) -> String {
-    crate::sql::doc_watermark(table)
+    crate::sql::documents::doc_watermark(table)
 }
 
 pub fn max_commit_seq_sql() -> &'static str {

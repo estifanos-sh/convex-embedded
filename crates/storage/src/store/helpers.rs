@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use turso_core::{types::Text, Numeric, Row, Value};
 
 use crate::error::StorageError;
-use crate::sql::Projection;
+use crate::sql::documents::Projection;
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
 use crate::types::RevFrontier;
 use crate::types::{

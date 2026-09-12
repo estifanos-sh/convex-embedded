@@ -102,7 +102,7 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
         let mut columns = FxHashSet::default();
         for column in &table.columns {
             validate_ident(&column.name)?;
-            if sql::RESERVED.contains(&column.name.as_str()) {
+            if sql::documents::RESERVED.contains(&column.name.as_str()) {
                 return Err(StorageError::ReservedColumn(column.name.clone()));
             }
             if !columns.insert(column.name.as_str()) {

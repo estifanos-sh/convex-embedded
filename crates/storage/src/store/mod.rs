@@ -16,11 +16,11 @@ use crate::clock::{wall_ms, wall_ns, Clock};
 use crate::driver::TursoDriver;
 use crate::error::StorageError;
 use crate::sql;
-use crate::sql::{
+use crate::sql::documents::{
     compile_count, compile_page_read, decode_cursor, encode_cursor, read_count_key,
     read_count_params, read_page_key, read_page_params, read_page_shape, Projection, ReadPlan,
-    DEFAULT_READ_PAGE, READ_CAP,
 };
+use crate::sql::{DEFAULT_READ_PAGE, READ_CAP};
 use crate::types::{
     origin_decode, origin_encode, AuthoritativeApplyResult, AuthoritativeRow, ColValue,
     CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, CrdtOp, CrdtOperation,
@@ -684,10 +684,10 @@ impl TableRuntime {
             .enumerate()
             .map(|(index, column)| (column.name.clone(), index))
             .collect();
-        let read_sql = sql::read_doc(&def.name);
-        let update_data_sql = sql::update_doc_data(&def.name);
-        let doc_write_sql = sql::write_doc(&def);
-        let delete_sql = sql::delete_doc(&def.name);
+        let read_sql = sql::documents::read_doc(&def.name);
+        let update_data_sql = sql::documents::update_doc_data(&def.name);
+        let doc_write_sql = sql::documents::write_doc(&def);
+        let delete_sql = sql::documents::delete_doc(&def.name);
         Self {
             column_positions,
             def: Arc::new(def),
@@ -1783,13 +1783,13 @@ impl EmbeddedStore {
 
     fn create_doc_table_unlocked(&self, table: &TableDef) -> Result<(), StorageError> {
         self.driver
-            .execute(&sql::create_doc_table(table), Vec::new())?;
+            .execute(&sql::documents::create_doc_table(table), Vec::new())?;
         self.write_doc_indexes_unlocked(table)
     }
 
     fn write_doc_indexes_unlocked(&self, table: &TableDef) -> Result<(), StorageError> {
         self.driver.execute(
-            &sql::create_doc_index(&table.name, "by_id", &["id".to_owned()])?,
+            &sql::documents::create_doc_index(&table.name, "by_id", &["id".to_owned()])?,
             Vec::new(),
         )?;
         for index in &table.indexes {
@@ -1798,7 +1798,11 @@ impl EmbeddedStore {
                 continue;
             }
             self.driver.execute(
-                &sql::create_doc_index(&table.name, &index.name, &physical_index_columns(columns))?,
+                &sql::documents::create_doc_index(
+                    &table.name,
+                    &index.name,
+                    &physical_index_columns(columns),
+                )?,
                 Vec::new(),
             )?;
         }
@@ -2018,11 +2022,14 @@ impl EmbeddedStore {
 
     fn read_doc_columns_unlocked(&self, table: &str) -> Result<FxHashSet<String>, StorageError> {
         let mut columns = FxHashSet::default();
-        self.driver
-            .run_rows(&sql::read_doc_columns(table)?, Vec::new(), |row| {
+        self.driver.run_rows(
+            &sql::documents::read_doc_columns(table)?,
+            Vec::new(),
+            |row| {
                 columns.insert(text_at(row, 1)?);
                 Ok(())
-            })?;
+            },
+        )?;
         Ok(columns)
     }
 
@@ -2034,19 +2041,22 @@ impl EmbeddedStore {
             sql::generation_identifier(&format!("ix__{}__", table.name), self.driver.generation())
                 .to_ascii_lowercase();
         let mut names = Vec::new();
-        self.driver
-            .run_rows(&sql::read_doc_indexes(&table.name)?, Vec::new(), |row| {
+        self.driver.run_rows(
+            &sql::documents::read_doc_indexes(&table.name)?,
+            Vec::new(),
+            |row| {
                 let name = text_at(row, 1)?.to_ascii_lowercase();
                 if let Some(index) = name.strip_prefix(&prefix) {
                     names.push(index.to_owned());
                 }
                 Ok(())
-            })?;
+            },
+        )?;
         let mut indexes = FxHashMap::default();
         for name in names {
             let mut columns = Vec::new();
             self.driver.run_rows(
-                &sql::read_doc_index_columns(&table.name, &name)?,
+                &sql::documents::read_doc_index_columns(&table.name, &name)?,
                 Vec::new(),
                 |row| {
                     columns.push(text_at(row, 2)?);
@@ -2324,7 +2334,7 @@ impl EmbeddedStore {
         let mut max = 0.0_f64;
         for name in names {
             debug_assert!(is_valid_ident(&name));
-            let sql = sql::doc_watermark(&name);
+            let sql = sql::documents::doc_watermark(&name);
             let params = vec![text_value(self.identity_key.clone())];
             let m = self
                 .driver
@@ -2365,7 +2375,7 @@ impl EmbeddedStore {
             for name in names {
                 debug_assert!(is_valid_ident(&name));
                 self.driver.execute(
-                    &sql::clear_docs(&name),
+                    &sql::documents::clear_docs(&name),
                     vec![text_value(self.identity_key.clone())],
                 )?;
             }
@@ -7692,7 +7702,7 @@ impl EmbeddedStore {
                     }
                 }
                 self.driver
-                    .execute(&sql::write_docs(&table.def, chunk.len()), params)?;
+                    .execute(&sql::documents::write_docs(&table.def, chunk.len()), params)?;
             }
         }
         Ok(())
