@@ -19,8 +19,6 @@
     "@tailwindcss/forms": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "convex": "catalog:",
-    "loro-crdt": "catalog:",
-    "loro-prosemirror": "catalog:",
     "lucide-react": "^0.577.0",
     "prosemirror-model": "catalog:",
     "prosemirror-state": "catalog:",

@@ -1,28 +1,17 @@
 import {
   Fragment,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type { ReactElement } from "react";
-import type { Block, PartialBlock } from "@blocknote/core";
-import { filterSuggestionItems } from "@blocknote/core/extensions";
-import { BlockNoteView } from "@blocknote/ariakit";
-import {
-  getDefaultReactSlashMenuItems,
-  useCreateBlockNote,
-  useEditorChange,
-} from "@blocknote/react";
-import type { FunctionReference } from "convex/server";
-import type { VersionVector } from "loro-crdt";
-import { updateLoroToPmState, type LoroDocType } from "loro-prosemirror";
 import {
   ArrowLeft,
-  ChevronDown,
-  ChevronRight,
   CircleCheck,
   Clock3,
   Cloud,
@@ -43,6 +32,7 @@ import {
 
 import {
   createConvexEmbeddedUploadFetch,
+  type DocStatus,
   type EmbeddedConnectionState,
 } from "@estifanos-sh/convex-embedded/browser";
 import { createTextField } from "@estifanos-sh/convex-embedded/text";
@@ -51,22 +41,9 @@ import type { TextFieldWriter } from "@estifanos-sh/convex-embedded/text";
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~local/pins";
-import {
-  expanded as expandedDocumentsQuery,
-  toggleExpanded as toggleExpandedMutation,
-} from "~local/view";
-import {
-  carryPendingEdits,
-  debounceEditorCommits,
-  loroBodyExtension,
-  openBodyDocument,
-  replayEditStash,
-  type BodyHandle,
-  type CommitWindow,
-} from "./lib/body";
+import type { EditorPaneHandle } from "./editor-pane";
+import { DocumentRow } from "./document-row";
 import { client } from "./lib/client";
-import { readQuery, type QueryState } from "./lib/query";
-import { writeEditStash } from "./lib/stash";
 
 const createDocumentMutation = api.documents.write;
 const getDocument = api.documents.read;
@@ -83,6 +60,12 @@ const fileHostedUrlQuery = api.remote.hostedUrl;
 const fileUrlQuery = api.files.resolve;
 const embeddedFilePath = "/__convex_embedded/file/";
 const uploadFetch = createConvexEmbeddedUploadFetch(client);
+const timeFormatter = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  month: "short",
+});
 
 type StoredDoc = Record<string, unknown>;
 
@@ -114,20 +97,14 @@ type EmbeddedRev = {
 type DocumentSummary = {
   _creationTime: number;
   _id: Id<"documents">;
-  slug: string;
   title: string;
   updatedAt: number;
 };
 
-/**
- * A revision keeps CRDT fields as restorable bytes addressed by digest, never as a value a query
- * can return, so a snapshot is described by its fields rather than previewed as a document.
- */
 type HistoryPreview = {
   createdAt: number;
   crdt: CrdtFieldWire[];
   rev: EmbeddedRev;
-  slug: string;
   updatedAt: number;
 };
 
@@ -145,38 +122,8 @@ type UploadNotice = {
   token?: string;
 };
 
-type SlashPaletteState = { blockId: string; query: string; x: number; y: number };
-type SlashPaletteItem = ReturnType<typeof getDefaultReactSlashMenuItems>[number];
-type MediaBlockType = "audio" | "file" | "image" | "video";
-type PendingUploadBlock = {
-  blockId: string;
-  documentId: Id<"documents">;
-  type: MediaBlockType;
-};
-
-/**
- * One live structural body document.
- *
- * `epoch` counts documents this handle has produced, so `0` is the one the handle opened with.
- * `generation` counts them across handles and never repeats, so it alone identifies a binding.
- */
-type BodyBinding = {
-  doc: LoroDocType;
-  documentId: Id<"documents">;
-  epoch: number;
-  generation: number;
-};
-
-const uploadAccept = "image/*,audio/*,video/*,application/pdf,text/plain";
-const mediaUploadAccept: Record<MediaBlockType, string> = {
-  audio: "audio/*",
-  file: "*/*",
-  image: "image/*",
-  video: "video/*",
-};
-
-const emptyBlocks: PartialBlock[] = [{ type: "paragraph", content: "" }];
 const reselectGraceMs = 1_500;
+const EditorPane = lazy(async () => await import("./editor-pane"));
 
 export function App(): ReactElement {
   const [selectedDocumentId, setSelectedDocumentId] = useState<Id<"documents"> | null>(null);
@@ -187,10 +134,7 @@ export function App(): ReactElement {
   const [uploadNotice, setUploadNotice] = useState<UploadNotice | null>(null);
   const uploadNoticeRef = useRef<UploadNotice | null>(null);
   const uploadVerifyRef = useRef<string | null>(null);
-  const uploadInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingUploadBlockRef = useRef<PendingUploadBlock | null>(null);
   const documentPanelRef = useRef<HTMLElement | null>(null);
-  const slashFrameRef = useRef<number | undefined>(undefined);
   const writeUploadNotice = useCallback((notice: UploadNotice | null) => {
     uploadNoticeRef.current = notice;
     setUploadNotice(notice);
@@ -242,48 +186,22 @@ export function App(): ReactElement {
     return hosted.href;
   }, []);
 
+  const editorPaneRef = useRef<EditorPaneHandle | null>(null);
   const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
-  const body = useBodyDocument(selectedDocumentId, bodyReopenNonce, reportError);
-  const binding = body.binding;
-  const bodyPending = body.pending;
-  const editorFocusedRef = useRef(false);
-  // The undo manager and the sync plugin both capture a document and its peer, so a rewound
-  // identity has to reach them as a new editor rather than as a swapped field. `generation` counts
-  // every document this component has been handed: a per-handle epoch restarts at zero when the
-  // handle is reopened, which would leave a replaced document sharing the retired one's key and the
-  // editor bound to a session nothing reads any more.
-  const bodyKey = binding ? `${binding.documentId}:${binding.epoch}` : "unbound";
-  const editor = useCreateBlockNote(
-    {
-      disableExtensions: binding ? ["history"] : undefined,
-      extensions: binding ? [loroBodyExtension(binding.doc)] : undefined,
-      initialContent: emptyBlocks,
-      resolveFileUrl,
-      uploadFile,
-    },
-    [bodyKey, resolveFileUrl, uploadFile],
-  );
-  (globalThis as unknown as { __demoEditor?: unknown }).__demoEditor = editor;
-  const [slashPalette, setSlashPalette] = useState<SlashPaletteState | null>(null);
-  const [slashIndex, setSlashIndex] = useState(0);
-  const slashItems = useMemo(
+  const [bodyStatus, setBodyStatus] = useState<DocStatus | null>(null);
+  const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
+  const documentsWatch = useMemo(() => client.watchQuery(listDocuments, {}), []);
+  const documentsQuery = useEmbeddedWatch<DocumentSummary[]>(documentsWatch);
+  const selectedDocumentWatch = useMemo(
     () =>
-      slashPalette
-        ? filterSuggestionItems(getDefaultReactSlashMenuItems(editor), slashPalette.query)
-        : [],
-    [editor, slashPalette],
+      selectedDocumentId === null
+        ? null
+        : client.watchQuery(getDocument, { id: selectedDocumentId }),
+    [selectedDocumentId],
   );
-  const [mobilePane, setMobilePane] = useState<"documents" | "editor">("documents");
-  const documentsQuery = useEmbeddedQuery<DocumentSummary[]>(
-    listDocuments,
-    useMemo(() => ({}), []),
-  );
-  const selectedDocumentQuery = useEmbeddedQuery<DocumentSummary[]>(
-    getDocument,
-    useMemo(() => (selectedDocumentId ? { id: selectedDocumentId } : {}), [selectedDocumentId]),
-    selectedDocumentId !== null,
-  );
-  const pinnedQuery = usePinnedDocumentIds();
+  const selectedDocumentQuery = useEmbeddedWatch<DocumentSummary[]>(selectedDocumentWatch);
+  const pinnedWatch = useMemo(() => client.watchQuery(pinnedDocumentsQuery, {}), []);
+  const pinnedQuery = useEmbeddedWatch<Id<"documents">[]>(pinnedWatch);
   const pinnedIds = useMemo(
     () => new Set(pinnedQuery.query === "ready" ? pinnedQuery.value : []),
     [pinnedQuery],
@@ -295,17 +213,10 @@ export function App(): ReactElement {
       setAppError(errorMessage(error));
     }
   }, []);
-  const expandedQuery = useExpandedDocumentIds();
-  const expandedIds = useMemo(
-    () => new Set(expandedQuery.query === "ready" ? expandedQuery.value : []),
-    [expandedQuery],
-  );
-  const toggleExpanded = useCallback(async (documentId: Id<"documents">) => {
-    try {
-      await client.mutation(toggleExpandedMutation, { documentId });
-    } catch (error) {
-      setAppError(errorMessage(error));
-    }
+  const selectDocument = useCallback((documentId: Id<"documents">) => {
+    if (uploadNoticeRef.current?.phase === "saving") return;
+    setSelectedDocumentId(documentId);
+    setMobilePane("document");
   }, []);
   const connection = useConnectionState();
   const bootError =
@@ -419,45 +330,6 @@ export function App(): ReactElement {
     return () => window.clearTimeout(reselect);
   }, [createdFallback, documents, orderedDocuments, selectedDocumentId]);
 
-  // `LoroSyncPlugin` initializes an untouched field by deleting the whole ProseMirror document,
-  // which leaves BlockNote's required block structure mangled and its node mapping empty; the
-  // first keystroke then rewrites the whole tree and the editor accepts nothing after it. Seeding
-  // the field from the editor's own valid initial document keeps the plugin on its non-empty
-  // path. This must be a layout effect: the plugin schedules that initialization on a macrotask
-  // from the view it creates during commit, and a passive effect can run after it.
-  useLayoutEffect(() => {
-    if (binding === null || binding.doc.getMap("doc").size > 0) return;
-    updateLoroToPmState(binding.doc, new Map(), editor.prosemirrorState);
-  }, [binding, editor]);
-
-  // Toggling `isEditable` while a rebind is in flight would clear `contenteditable` and drop every
-  // keystroke of that window on the floor, so editability tracks the binding alone.
-  useEffect(() => {
-    editor.isEditable = binding !== null;
-  }, [binding, editor]);
-
-  useEffect(() => {
-    const onFocusIn = (event: FocusEvent): void => {
-      editorFocusedRef.current =
-        event.target instanceof Element && event.target.closest(".bn-editor") !== null;
-    };
-    document.addEventListener("focusin", onFocusIn);
-    return () => document.removeEventListener("focusin", onFocusIn);
-  }, []);
-
-  // A replicated insert keeps its provisional row id only until the push is acknowledged, so the
-  // document the user just created is rebound once under its durable id. Carry the caret across
-  // that rebind: a rebuilt editor that silently drops focus reads exactly like lost keystrokes.
-  useEffect(() => {
-    if (binding === null || bodyPending || !editorFocusedRef.current) return;
-    const restore = window.setTimeout(() => {
-      const last = editor.document.at(-1);
-      if (last) editor.setTextCursorPosition(last, "end");
-      editor.focus();
-    }, 0);
-    return () => window.clearTimeout(restore);
-  }, [binding, bodyPending, editor]);
-
   useEffect(() => {
     if (selectedDocumentId === null) {
       titleFieldRef.current = null;
@@ -471,9 +343,6 @@ export function App(): ReactElement {
           id: docId,
           splices: [{ base, delete: splice.delete, index: splice.index, insert: splice.insert }],
         })) as DocumentSummary;
-        // The watched query trails its own local write, so `read` must be advanced here: the next
-        // diff is computed against it, and a stale base splices against a value that no longer
-        // exists.
         queryTitlesRef.current.set(docId, result.title);
         return result;
       },
@@ -493,8 +362,6 @@ export function App(): ReactElement {
     const field = titleFieldRef.current;
     const switching = titleDocIdRef.current !== selectedDocument._id;
     titleDocIdRef.current = selectedDocument._id;
-    // An in-flight local edit is the newer value; overwriting the input with the arriving one is
-    // exactly how a keystroke disappears.
     if (switching || field === null || !field.isDirty) setTitleDraft(selectedDocument.title);
     field?.adopt(selectedDocument.title);
   }, [selectedDocument]);
@@ -558,120 +425,11 @@ export function App(): ReactElement {
       });
   }, []);
 
-  const updateSlashPalette = useCallback(
-    (currentEditor: typeof editor) => {
-      const query = slashQueryFromEditor(currentEditor);
-      if (slashFrameRef.current !== undefined) window.cancelAnimationFrame(slashFrameRef.current);
-      if (query === null) {
-        setSlashPalette(null);
-        return;
-      }
-      const blockId = currentEditor.getTextCursorPosition().block.id;
-      slashFrameRef.current = window.requestAnimationFrame(() => {
-        const panel = documentPanelRef.current?.getBoundingClientRect();
-        const selection = window.getSelection();
-        const cursor =
-          selection && selection.rangeCount > 0
-            ? selection.getRangeAt(0).getBoundingClientRect()
-            : undefined;
-        const panelWidth = panel?.width ?? window.innerWidth;
-        const panelHeight = panel?.height ?? window.innerHeight;
-        const x = Math.max(
-          12,
-          Math.min(
-            (cursor?.left ?? (panel?.left ?? 0) + 48) - (panel?.left ?? 0),
-            panelWidth - 372,
-          ),
-        );
-        const y = Math.max(
-          70,
-          Math.min(
-            (cursor?.bottom ?? (panel?.top ?? 0) + 120) - (panel?.top ?? 0) + 8,
-            panelHeight - 340,
-          ),
-        );
-        setSlashPalette((current) => {
-          if (current?.query !== query || current.blockId !== blockId) setSlashIndex(0);
-          return { blockId, query, x, y };
-        });
-      });
-    },
-    [editor],
-  );
-
-  const runSlashItem = useCallback(
-    (item: SlashPaletteItem) => {
-      const block =
-        (slashPalette ? editor.getBlock(slashPalette.blockId) : undefined) ??
-        editor.getTextCursorPosition().block;
-      editor.setTextCursorPosition(block);
-      setSlashPalette(null);
-      const menu = editor.dictionary.slash_menu;
-      const mediaType: MediaBlockType | null =
-        item.title === menu.image.title
-          ? "image"
-          : item.title === menu.video.title
-            ? "video"
-            : item.title === menu.audio.title
-              ? "audio"
-              : item.title === menu.file.title
-                ? "file"
-                : null;
-      if (mediaType !== null) {
-        const documentId = selectedDocumentIdRef.current;
-        if (documentId === null) return;
-        editor.updateBlock(block, { content: "" });
-        pendingUploadBlockRef.current = { blockId: block.id, documentId, type: mediaType };
-        const input = uploadInputRef.current;
-        if (input !== null) {
-          input.accept = mediaUploadAccept[mediaType];
-          input.click();
-        }
-        return;
-      }
-      if (slashPalette?.query) editor.updateBlock(block, { content: "/" });
-      item.onItemClick();
-    },
-    [editor, slashPalette],
-  );
-
-  useEffect(() => {
-    if (slashPalette === null) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setSlashPalette(null);
-      } else if (event.key === "ArrowDown" && slashItems.length > 0) {
-        event.preventDefault();
-        setSlashIndex((current) => (current + 1) % slashItems.length);
-      } else if (event.key === "ArrowUp" && slashItems.length > 0) {
-        event.preventDefault();
-        setSlashIndex((current) => (current - 1 + slashItems.length) % slashItems.length);
-      } else if (event.key === "Enter" && slashItems[slashIndex]) {
-        event.preventDefault();
-        runSlashItem(slashItems[slashIndex]);
-      }
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [runSlashItem, slashIndex, slashItems, slashPalette]);
-
-  useEditorChange((currentEditor) => {
-    if (binding === null) return;
-    updateSlashPalette(currentEditor);
-  }, editor);
-
-  useEffect(() => {
-    return () => {
-      if (slashFrameRef.current !== undefined) window.cancelAnimationFrame(slashFrameRef.current);
-    };
-  }, []);
-
-  const flushBodyCommits = body.flushCommits;
+  const flushBodyCommits = useCallback(async () => await editorPaneRef.current?.flushCommits(), []);
   useEffect(() => {
     const flush = (): void => {
       titleFieldRef.current?.flush();
-      flushBodyCommits();
+      void flushBodyCommits();
     };
     const onVisibility = (): void => {
       if (document.visibilityState === "hidden") flush();
@@ -693,63 +451,19 @@ export function App(): ReactElement {
       const created = (await client.mutation(createDocumentMutation, {})) as DocumentSummary;
       setCreatedFallback(created);
       setSelectedDocumentId(created._id);
-      setMobilePane("editor");
+      setMobilePane("document");
       setSearchQuery("");
     } catch (error) {
       setAppError(errorMessage(error));
     }
   }, [documentsQuery.query]);
-
-  const insertUploadedFile = useCallback(
-    async (file: File) => {
-      if (!selectedDocument) return;
-      const pendingBlock = pendingUploadBlockRef.current;
-      const documentId = pendingBlock?.documentId ?? selectedDocument._id;
-      const anchor = pendingBlock === null ? editor.getTextCursorPosition().block : null;
-      setAppError(null);
-      try {
-        const url = await uploadFile(file);
-        if (selectedDocumentIdRef.current !== documentId) {
-          throw new Error("The active document changed before the file was inserted.");
-        }
-        if (pendingBlock !== null) {
-          editor.updateBlock(pendingBlock.blockId, {
-            type: pendingBlock.type,
-            props: { name: file.name, url },
-          } as PartialBlock);
-          return;
-        }
-        const type = file.type.startsWith("image/")
-          ? "image"
-          : file.type.startsWith("audio/")
-            ? "audio"
-            : file.type.startsWith("video/")
-              ? "video"
-              : "file";
-        editor.insertBlocks(
-          [
-            {
-              type,
-              props: { name: file.name, url },
-            } as PartialBlock,
-          ],
-          anchor!,
-          "after",
-        );
-      } catch (error) {
-        setAppError(errorMessage(error));
-      } finally {
-        pendingUploadBlockRef.current = null;
-        if (uploadInputRef.current) {
-          uploadInputRef.current.accept = uploadAccept;
-          uploadInputRef.current.value = "";
-        }
-      }
-    },
-    [editor, selectedDocument, uploadFile],
+  const createDocumentFromEmpty = useCallback(() => void createDocument(), [createDocument]);
+  const loadingDocumentEmpty = useMemo(
+    () => <EmptyDocumentState query="loading" onCreate={createDocumentFromEmpty} />,
+    [createDocumentFromEmpty],
   );
 
-  const closeBody = body.close;
+  const closeBody = useCallback(async () => await editorPaneRef.current?.close(), []);
   const deleteDocument = useCallback(async () => {
     if (!selectedDocument) return;
     setDeleteBusy(true);
@@ -758,12 +472,10 @@ export function App(): ReactElement {
     const nextDocument = documents[selectedIndex + 1] ?? documents[selectedIndex - 1] ?? null;
     try {
       await settleTitle();
-      // Close before the row disappears: an open handle whose capability query starts throwing
-      // reports a write failure for a document the user deliberately removed.
       await closeBody();
       await client.mutation(removeDocumentMutation, { id: selectedDocument._id });
       setSelectedDocumentId(nextDocument?._id ?? null);
-      setMobilePane(nextDocument ? "editor" : "documents");
+      setMobilePane(nextDocument ? "document" : "documents");
       if (createdFallback?._id === selectedDocument._id) setCreatedFallback(null);
       setHistoryOpen(false);
       setDeleteOpen(false);
@@ -774,7 +486,7 @@ export function App(): ReactElement {
     }
   }, [closeBody, createdFallback, documents, selectedDocument, settleTitle]);
 
-  const flushBody = body.flush;
+  const flushBody = useCallback(async () => await editorPaneRef.current?.flush(), []);
   const createSnapshot = useCallback(async () => {
     if (!selectedDocument || snapshotPendingRef.current) return;
     snapshotPendingRef.current = true;
@@ -847,9 +559,6 @@ export function App(): ReactElement {
         id: selectedDocument._id,
         revId: preview.rev.revId,
       });
-      // Restoring installs a new CRDT epoch for every field of the revision, so the open handle
-      // and the editor bound to it are addressing a superseded generation. Reopen rather than
-      // import: importing older bytes into a live document merges, it does not roll back.
       setBodyReopenNonce((nonce) => nonce + 1);
       previewCacheRef.current.clear();
       await refreshHistory();
@@ -931,15 +640,9 @@ export function App(): ReactElement {
                     key={document._id}
                     active={document._id === selectedDocumentId}
                     document={document}
-                    expanded={expandedIds.has(document._id)}
                     pinned={pinnedIds.has(document._id)}
-                    onSelect={() => {
-                      if (uploadBusy) return;
-                      setSelectedDocumentId(document._id);
-                      setMobilePane("editor");
-                    }}
-                    onToggleExpanded={() => void toggleExpanded(document._id)}
-                    onTogglePin={() => void togglePin(document._id)}
+                    onSelect={selectDocument}
+                    onTogglePin={togglePin}
                   />
                 ))
               )}
@@ -951,7 +654,9 @@ export function App(): ReactElement {
             </div>
 
             {appError || documentsError ? (
-              <div className="sidebarError">{appError ?? errorMessage(documentsError)}</div>
+              <div className="sidebarError" role="alert">
+                {appError ?? errorMessage(documentsError)}
+              </div>
             ) : null}
           </aside>
 
@@ -992,36 +697,19 @@ export function App(): ReactElement {
                       }
                       if (event.key !== "Enter") return;
                       event.preventDefault();
-                      editor.focus();
+                      editorPaneRef.current?.focus();
                     }}
                   />
                 </div>
               </div>
               <div className="flex items-center gap-1">
-                <RemoteStatus connection={connection} />
-                <input
-                  ref={uploadInputRef}
-                  className="sr-only"
-                  type="file"
-                  accept={uploadAccept}
-                  onChange={(event) => {
-                    const file = event.currentTarget.files?.[0];
-                    if (file) void insertUploadedFile(file);
-                  }}
-                />
+                <RemoteStatus body={bodyStatus} connection={connection} />
                 <button
                   className="iconButton"
                   type="button"
                   aria-label="Attach a file"
                   disabled={!selectedDocument || uploadBusy}
-                  onClick={() => {
-                    pendingUploadBlockRef.current = null;
-                    const input = uploadInputRef.current;
-                    if (input !== null) {
-                      input.accept = uploadAccept;
-                      input.click();
-                    }
-                  }}
+                  onClick={() => editorPaneRef.current?.selectFile()}
                   title="Attach a file offline"
                 >
                   {uploadNotice?.phase === "saving" ? (
@@ -1058,75 +746,29 @@ export function App(): ReactElement {
               </div>
             </header>
 
-            {slashPalette ? (
-              <div
-                className="commandPalette"
-                role="listbox"
-                aria-label="Block commands"
-                style={{ left: slashPalette.x, top: slashPalette.y }}
-              >
-                {slashItems.length > 0 ? (
-                  slashItems.map((item, index) => (
-                    <div className="commandPaletteEntry" key={`${item.group}:${item.title}`}>
-                      {index === 0 || slashItems[index - 1]?.group !== item.group ? (
-                        <div className="commandPaletteGroup">{item.group}</div>
-                      ) : null}
-                      <button
-                        className="commandPaletteItem"
-                        type="button"
-                        role="option"
-                        aria-selected={index === slashIndex}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => runSlashItem(item)}
-                      >
-                        <span className="commandPaletteIcon">{item.icon}</span>
-                        <span className="commandPaletteCopy">
-                          <strong>{item.title}</strong>
-                          {item.subtext ? <small>{item.subtext}</small> : null}
-                        </span>
-                        {item.badge ? <kbd>{item.badge}</kbd> : null}
-                      </button>
-                    </div>
-                  ))
-                ) : (
-                  <div className="commandPaletteEmpty">No matching commands</div>
-                )}
-              </div>
-            ) : null}
-
             {uploadNotice ? <UploadStatus notice={uploadNotice} connection={connection} /> : null}
 
             <div className="documentViewport">
-              {binding ? (
-                <div
-                  aria-busy={bodyPending}
-                  className="editor-shell documentEnter"
-                  key={bodyKey}
-                  onBlur={() => {
-                    editorFocusedRef.current = false;
-                  }}
-                  onFocus={() => {
-                    editorFocusedRef.current = true;
-                  }}
-                >
-                  <BlockNoteView
-                    editor={editor}
-                    data-theming-css-demo
-                    emojiPicker={false}
-                    filePanel={false}
-                    formattingToolbar={false}
-                    linkToolbar={false}
-                    sideMenu={false}
-                    slashMenu={false}
-                    tableHandles={false}
-                    theme="dark"
-                  />
-                </div>
-              ) : (
+              {selectedDocumentId === null ? (
                 <EmptyDocumentState
-                  query={selectedDocumentId === null ? documentsQuery.query : "loading"}
-                  onCreate={() => void createDocument()}
+                  query={documentsQuery.query}
+                  onCreate={createDocumentFromEmpty}
                 />
+              ) : (
+                <Suspense fallback={loadingDocumentEmpty}>
+                  <EditorPane
+                    ref={editorPaneRef}
+                    key={selectedDocumentId}
+                    documentId={selectedDocumentId}
+                    empty={loadingDocumentEmpty}
+                    onStatusChange={setBodyStatus}
+                    panelRef={documentPanelRef}
+                    reopenNonce={bodyReopenNonce}
+                    reportError={reportError}
+                    resolveFileUrl={resolveFileUrl}
+                    uploadFile={uploadFile}
+                  />
+                </Suspense>
               )}
             </div>
           </section>
@@ -1172,208 +814,66 @@ export function App(): ReactElement {
   );
 }
 
-/**
- * Open one document's structural `body` field and keep the editor bound to the live document.
- *
- * @remarks
- * `onDocument` fires immediately with the current document and again whenever an authoritative
- * refusal rewinds local state onto a fresh Loro session. The replacement carries a new peer, so
- * every binding that captured the old one has to be rebuilt against the new `epoch`.
- */
-function useBodyDocument(
-  documentId: Id<"documents"> | null,
-  reopenNonce: number,
-  onError: (message: string) => void,
-): {
-  binding: BodyBinding | null;
-  pending: boolean;
-  close: () => Promise<void>;
-  flush: () => Promise<void>;
-  flushCommits: () => void;
-} {
-  const [binding, setBinding] = useState<BodyBinding | null>(null);
-  const [pending, setPending] = useState(false);
-  const handleRef = useRef<BodyHandle | null>(null);
-  const commitsRef = useRef<CommitWindow | null>(null);
-  const previousDocRef = useRef<LoroDocType | null>(null);
-  const liveDocRef = useRef<LoroDocType | null>(null);
-  const durableVersionRef = useRef<VersionVector | null>(null);
-  const generationRef = useRef(0);
+type QueryState<T> =
+  | { query: "loading" }
+  | { query: "ready"; value: T }
+  | { query: "failed"; error: unknown };
 
-  useEffect(() => {
-    if (documentId === null) {
-      setBinding(null);
-      setPending(false);
-      return;
+type QueryWatch<T> = {
+  localQueryResult(): T | undefined;
+  onUpdate(callback: () => void): () => void;
+};
+
+const loadingQuery: QueryState<never> = { query: "loading" };
+const noSubscription = () => {};
+
+export function useEmbeddedWatch<T>(watch: QueryWatch<T> | null): QueryState<T> {
+  const snapshot = useRef<{ state: QueryState<T>; watch: QueryWatch<T> | null }>({
+    state: loadingQuery,
+    watch,
+  });
+  const getSnapshot = useCallback((): QueryState<T> => {
+    if (snapshot.current.watch !== watch) {
+      snapshot.current = { state: loadingQuery, watch };
     }
-    // The outgoing binding stays rendered until the incoming one is ready, so reopening never
-    // unmounts the editor for a frame and drops whatever was typed into that frame.
-    setPending(true);
-    let cancelled = false;
-    let opened: BodyHandle | null = null;
-    let stopDocument = (): void => undefined;
-    let stopStatus = (): void => undefined;
-    void openBodyDocument(documentId)
-      .then((handle) => {
-        if (cancelled) {
-          void handle.close().catch(() => undefined);
-          return;
-        }
-        opened = handle;
-        handleRef.current = handle;
-        let epoch = -1;
-        stopDocument = handle.onDocument((doc) => {
-          commitsRef.current?.release();
-          commitsRef.current = debounceEditorCommits(doc);
-          epoch += 1;
-          liveDocRef.current = doc;
-          // Everything this session goes on to author is what a closing tab has to stash, so the
-          // mark is taken before it authors anything — from the document durable state just gave
-          // it, or from the replacement a rewind just installed.
-          durableVersionRef.current = doc.oplogVersion();
-          // Only a reopen carries edits forward. A rewind replaces the document precisely because
-          // the operations it held were refused, and replaying them would undo that decision.
-          const previous = previousDocRef.current;
-          if (epoch === 0 && previous !== null && previous !== doc) {
-            void carryPendingEdits(previous, doc, documentId).catch((error: unknown) =>
-              onError(errorMessage(error)),
-            );
-          }
-          if (epoch === 0) {
-            void replayEditStash(doc, documentId).catch((error: unknown) =>
-              onError(errorMessage(error)),
-            );
-          }
-          previousDocRef.current = doc;
-          generationRef.current += 1;
-          (globalThis as unknown as { __demoBody?: unknown }).__demoBody = doc;
-          setBinding({ doc, documentId, epoch, generation: generationRef.current });
-          setPending(false);
-        });
-        stopStatus = handle.onStatus((status) => {
-          if (status.state !== "error") return;
-          const message = status.error.message;
-          // A row that has just traded its provisional id for a durable one fails this handle's
-          // authorization query before the reopen it triggers can retire the handle. Give the
-          // reopen a moment to cancel the report rather than pinning a stale failure on screen.
-          window.setTimeout(() => {
-            if (!cancelled) onError(message);
-          }, 400);
-        });
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setPending(false);
-        onError(errorMessage(error));
-      });
-    return () => {
-      cancelled = true;
-      stopDocument();
-      stopStatus();
-      commitsRef.current?.release();
-      commitsRef.current = null;
-      liveDocRef.current = null;
-      durableVersionRef.current = null;
-      handleRef.current = null;
-      void opened?.close().catch(() => undefined);
-    };
-  }, [documentId, onError, reopenNonce]);
-
-  // The last synchronous moment this document has. A flush here would only start the chain that
-  // makes an edit durable — a commit, the handle's write, a postMessage, a store transaction — and
-  // the tab is destroyed before the first of those returns, so what is still being held is written
-  // somewhere a synchronous turn can reach instead, to be offered again on the next load.
-  useEffect(() => {
-    if (documentId === null) return;
-    const stash = (): void => {
-      const doc = liveDocRef.current;
-      const durable = durableVersionRef.current;
-      if (doc === null || durable === null) return;
-      writeEditStash(documentId, doc, durable);
-    };
-    const onVisibility = (): void => {
-      if (document.visibilityState === "hidden") stash();
-    };
-    window.addEventListener("pagehide", stash);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("pagehide", stash);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [documentId]);
-
-  const flushCommits = useCallback(() => commitsRef.current?.flush(), []);
-  const flush = useCallback(async () => {
-    commitsRef.current?.flush();
-    await handleRef.current?.flush();
-  }, []);
-  const close = useCallback(async () => {
-    const handle = handleRef.current;
-    commitsRef.current?.release();
-    commitsRef.current = null;
-    handleRef.current = null;
-    await handle?.close();
-  }, []);
-
-  return { binding, close, flush, flushCommits, pending };
-}
-
-function useEmbeddedQuery<T>(
-  query: FunctionReference<"query">,
-  args: Record<string, unknown>,
-  active = true,
-): QueryState<T> {
-  const [state, setState] = useState<QueryState<T>>({ query: "loading" });
-  const argsKey = JSON.stringify(args);
-
-  useEffect(() => {
-    if (!active) {
-      setState({ query: "loading" });
-      return;
+    if (watch === null) return snapshot.current.state;
+    try {
+      const value = watch.localQueryResult();
+      if (value === undefined) return snapshot.current.state;
+      if (
+        snapshot.current.state.query === "ready" &&
+        Object.is(snapshot.current.state.value, value)
+      ) {
+        return snapshot.current.state;
+      }
+      return (snapshot.current.state = { query: "ready", value });
+    } catch (error) {
+      if (
+        snapshot.current.state.query === "failed" &&
+        Object.is(snapshot.current.state.error, error)
+      ) {
+        return snapshot.current.state;
+      }
+      return (snapshot.current.state = { query: "failed", error });
     }
-    setState({ query: "loading" });
-    const watch = client.watchQuery(query, args);
-    const read = () => setState(readQuery(() => watch.localQueryResult() as T | undefined));
-    const unsubscribe = watch.onUpdate(read);
-    read();
-    return unsubscribe;
-  }, [active, argsKey, query]);
-
-  return state;
-}
-
-function usePinnedDocumentIds(): QueryState<Id<"documents">[]> {
-  const [state, setState] = useState<QueryState<Id<"documents">[]>>({ query: "loading" });
-
-  useEffect(() => {
-    const watch = client.watchQuery(pinnedDocumentsQuery, {});
-    const read = () => setState(readQuery(() => watch.localQueryResult()));
-    const unsubscribe = watch.onUpdate(read);
-    read();
-    return unsubscribe;
-  }, []);
-
-  return state;
-}
-
-function useExpandedDocumentIds(): QueryState<Id<"documents">[]> {
-  const [state, setState] = useState<QueryState<Id<"documents">[]>>({ query: "loading" });
-
-  useEffect(() => {
-    const watch = client.watchQuery(expandedDocumentsQuery, {});
-    const read = () => setState(readQuery(() => watch.localQueryResult()));
-    const unsubscribe = watch.onUpdate(read);
-    read();
-    return unsubscribe;
-  }, []);
-
-  return state;
+  }, [watch]);
+  const subscribe = useCallback(
+    (notify: () => void) => watch?.onUpdate(notify) ?? noSubscription,
+    [watch],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 function useConnectionState(): EmbeddedConnectionState {
-  const [state, setState] = useState<EmbeddedConnectionState>(() => client.connectionState());
-  useEffect(() => client.subscribeToConnectionState(setState), []);
-  return state;
+  return useSyncExternalStore(subscribeToConnectionState, readConnectionState, readConnectionState);
+}
+
+function subscribeToConnectionState(listener: () => void): () => void {
+  return client.subscribeToConnectionState(listener);
+}
+
+function readConnectionState(): EmbeddedConnectionState {
+  return client.connectionState();
 }
 
 function UploadStatus(props: {
@@ -1412,32 +912,39 @@ function UploadStatus(props: {
   );
 }
 
-function RemoteStatus(props: { connection: EmbeddedConnectionState }): ReactElement | null {
-  const { connection } = props;
+function RemoteStatus(props: {
+  body: DocStatus | null;
+  connection: EmbeddedConnectionState;
+}): ReactElement | null {
+  const { body, connection } = props;
   const replication = connection.replication;
   if (replication.status === "disabled") return null;
-  // `blocked` means the local store never opened, so this is not a sync fault at all. Labelling it
-  // "Sync error" sends the reader hunting for a replication bug that is really a local one.
   const failure =
-    replication.status === "error" || replication.status === "blocked"
+    body?.error?.message ??
+    (replication.status === "error" || replication.status === "blocked"
       ? replication.error.message
-      : undefined;
-  const label =
-    replication.status === "online"
-      ? replication.sync === "idle"
-        ? "Synced"
-        : "Online"
-      : replication.status === "offline"
-        ? "Offline"
-        : replication.status === "starting"
-          ? "Connecting"
-          : replication.status === "closed"
-            ? "Offline"
-            : replication.status === "blocked"
-              ? "Local store failed"
-              : "Sync error";
+      : undefined);
+  const label = failure
+    ? "Save failed"
+    : body?.dirty
+      ? "Saving"
+      : replication.status === "online"
+        ? replication.sync === "idle"
+          ? "Synced"
+          : "Online"
+        : replication.status === "offline"
+          ? "Offline"
+          : replication.status === "starting"
+            ? "Connecting"
+            : replication.status === "closed"
+              ? "Offline"
+              : replication.status === "blocked"
+                ? "Local store failed"
+                : "Sync error";
   const icon =
-    replication.status === "online" ? (
+    failure || body?.dirty ? (
+      <Loader2 className="animate-spin" size={15} />
+    ) : replication.status === "online" ? (
       <Cloud size={15} strokeWidth={2} />
     ) : replication.status === "starting" ? (
       <Loader2 className="animate-spin" size={15} />
@@ -1458,60 +965,6 @@ function RemoteStatus(props: { connection: EmbeddedConnectionState }): ReactElem
       </span>
       <span className="syncStatusLabel">{label}</span>
     </span>
-  );
-}
-
-function DocumentRow(props: {
-  active: boolean;
-  document: DocumentSummary;
-  expanded: boolean;
-  pinned: boolean;
-  onSelect: () => void;
-  onToggleExpanded: () => void;
-  onTogglePin: () => void;
-}): ReactElement {
-  return (
-    <div className={["documentRow", props.active ? "active" : ""].join(" ")}>
-      <button
-        className="documentRowSelect"
-        type="button"
-        onClick={props.onSelect}
-        title={props.document.title}
-      >
-        <FileText className="shrink-0 text-content-tertiary" size={15} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate">{props.document.title}</span>
-          <span className="block truncate text-xs text-content-tertiary">
-            {formatTime(props.document.updatedAt)}
-          </span>
-          {props.expanded ? (
-            <span className="block truncate text-xs text-content-tertiary">
-              /{props.document.slug}
-            </span>
-          ) : null}
-        </span>
-      </button>
-      <button
-        className={["documentRowExpand", props.expanded ? "active" : ""].join(" ")}
-        type="button"
-        aria-label={props.expanded ? "Collapse document details" : "Expand document details"}
-        aria-expanded={props.expanded}
-        title={props.expanded ? "Hide details on this device" : "Show details on this device"}
-        onClick={props.onToggleExpanded}
-      >
-        {props.expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      </button>
-      <button
-        className={["documentRowPin", props.pinned ? "active" : ""].join(" ")}
-        type="button"
-        aria-label={props.pinned ? "Unpin document" : "Pin document"}
-        aria-pressed={props.pinned}
-        title={props.pinned ? "Unpin from this device" : "Pin to this device"}
-        onClick={props.onTogglePin}
-      >
-        <Pin size={14} />
-      </button>
-    </div>
   );
 }
 
@@ -1814,25 +1267,16 @@ function HistoryModal(props: {
   );
 }
 
-/**
- * What a revision actually holds. `title` and `body` are CRDT fields, so a revision keeps their
- * restorable bytes under a digest instead of a value any query could hand back — there is no
- * document to render here, only the fields a restore would reinstate.
- */
 function SnapshotFields(props: {
   document: DocumentSummary | null;
   preview: HistoryPreview | null;
 }): ReactElement {
   const { document, preview } = props;
   const rows: Array<{ label: string; value: string }> = preview
-    ? [
-        { label: "slug", value: preview.slug || "—" },
-        { label: "updatedAt", value: formatTime(preview.updatedAt) },
-      ]
+    ? [{ label: "updatedAt", value: formatTime(preview.updatedAt) }]
     : document
       ? [
           { label: "title", value: document.title || "—" },
-          { label: "slug", value: document.slug || "—" },
           { label: "updatedAt", value: formatTime(document.updatedAt) },
         ]
       : [];
@@ -1977,46 +1421,12 @@ function previewFromRevision(revision: RevisionWire, fallback?: EmbeddedRev): Hi
     createdAt: fallback?.updatedTime ?? rev.updatedTime,
     crdt: revision.crdt ?? [],
     rev,
-    slug: typeof value.slug === "string" ? value.slug : "",
     updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : rev.updatedTime,
   };
 }
 
-function blockText(block: PartialBlock | Block): string {
-  const content = "content" in block ? block.content : undefined;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((item) => {
-      if (typeof item === "string") return item;
-      if (item && typeof item === "object" && "text" in item) {
-        const text = (item as { text?: unknown }).text;
-        return typeof text === "string" ? text : "";
-      }
-      return "";
-    })
-    .join("");
-}
-
-function slashQueryFromEditor(editor: {
-  getTextCursorPosition(): { block: Block };
-}): string | null {
-  try {
-    const text = blockText(editor.getTextCursorPosition().block);
-    const match = /^\/([^\n]*)$/.exec(text);
-    return match?.[1] ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function formatTime(value: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    month: "short",
-  }).format(value);
+  return timeFormatter.format(value);
 }
 
 function embeddedFileToken(url: string): string | null {

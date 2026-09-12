@@ -7,15 +7,12 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { embeddedDevtools } from "@estifanos-sh/convex-embedded/devtools/vite";
 import schema from "../../../convex/schema";
-import {
-  embeddedGeneratedPath,
-  embeddedLocalPath,
-  requireDeploymentUrl,
-} from "../../../config/index";
+import { requireDeploymentUrl } from "../../../config/deployment";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const convexDir = fileURLToPath(new URL("../../../convex", import.meta.url));
-const localDir = join(repoRoot, embeddedLocalPath);
+const generatedPath = "embedded.generated.ts";
+const localDir = join(repoRoot, "local");
 const embeddedViteEntry = fileURLToPath(
   new URL("../../../packages/embedded/dist/vite.mjs", import.meta.url),
 );
@@ -153,18 +150,13 @@ export default defineConfig(async () => {
       alias: [
         { find: "~convex", replacement: convexDir },
         { find: "~local", replacement: localDir },
-        // `loro-crdt` resolves its `development` export condition to the `bundler` build, whose
-        // bare `.wasm` import only a bundler can satisfy — the dev server answers it with a 500.
-        // Pinning the browser entry makes `vite dev` and `vite build` load one Loro runtime the
-        // same way, which is also what keeps the editor binding and the handle on one instance.
-        { find: /^loro-crdt$/, replacement: "loro-crdt/browser" },
       ],
     },
     server: {
       watch: {
         // This file is an output of the Embedded plugin. Schema and function
         // sources already invalidate the virtual modules that consume it.
-        ignored: [resolve(convexDir, embeddedGeneratedPath)],
+        ignored: [resolve(convexDir, generatedPath)],
       },
     },
     plugins: [
@@ -173,7 +165,7 @@ export default defineConfig(async () => {
       tailwindcss(),
       convexEmbedded({
         convexDir,
-        generatedPath: embeddedGeneratedPath,
+        generatedPath,
         local: localDir,
         schema,
       }),

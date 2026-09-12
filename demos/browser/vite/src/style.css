@@ -6,26 +6,6 @@
   strategy: "class";
 }
 
-/* GT America — Convex's display font, hosted on their docs CDN. */
-@font-face {
-  font-family: "GT America";
-  font-weight: 400;
-  font-display: swap;
-  src: url(https://docs.convex.dev/fonts/GT-America-Standard-Regular.woff2);
-}
-@font-face {
-  font-family: "GT America";
-  font-weight: 500;
-  font-display: swap;
-  src: url(https://docs.convex.dev/fonts/GT-America-Standard-Medium.woff2);
-}
-@font-face {
-  font-family: "GT America";
-  font-weight: 700;
-  font-display: swap;
-  src: url(https://docs.convex.dev/fonts/GT-America-Standard-Bold.woff2);
-}
-
 @theme inline {
   --color-background-primary: rgb(30, 28, 26);
   --color-background-secondary: rgb(42, 40, 37);
@@ -47,8 +27,8 @@
     "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-display:
-    "GT America", "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "SFMono-Regular", "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
 }
 
@@ -393,7 +373,6 @@
     text-align: left;
   }
 
-  .documentRowExpand,
   .documentRowPin {
     display: inline-flex;
     width: 24px;
@@ -408,13 +387,11 @@
     padding: 0;
   }
 
-  .documentRowExpand:hover,
   .documentRowPin:hover {
     background: var(--color-background-secondary);
     color: var(--color-content-primary);
   }
 
-  .documentRowExpand.active,
   .documentRowPin.active {
     color: var(--color-content-accent);
   }
@@ -503,6 +480,34 @@
     padding: 10px 12px;
     font-size: 12px;
     line-height: 1.4;
+  }
+
+  .fatalStartupError {
+    display: grid;
+    width: min(480px, calc(100% - 32px));
+    gap: 10px;
+    margin: auto;
+    border: 1px solid rgb(255 202 193 / 28%);
+    border-radius: 10px;
+    background: var(--color-background-secondary);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 34%);
+    padding: 20px;
+  }
+
+  .fatalStartupError h1 {
+    margin: 0;
+    color: var(--color-content-error);
+    font-family: var(--font-display);
+    font-size: 18px;
+    font-weight: 650;
+  }
+
+  .fatalStartupError p {
+    margin: 0;
+    color: var(--color-content-secondary);
+    font-size: 14px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
   }
 
   .uploadStatus {
@@ -1295,12 +1300,12 @@
     }
 
     .documentsLayout[data-mobile-pane="documents"] .documentPanel,
-    .documentsLayout[data-mobile-pane="editor"] .documentsSidebar {
+    .documentsLayout[data-mobile-pane="document"] .documentsSidebar {
       display: none;
     }
 
     .documentsLayout[data-mobile-pane="documents"] .documentsSidebar,
-    .documentsLayout[data-mobile-pane="editor"] .documentPanel {
+    .documentsLayout[data-mobile-pane="document"] .documentPanel {
       display: grid;
     }
 
@@ -1372,6 +1377,14 @@
     }
 
     .documentPanelTitle {
+      flex: 1;
+    }
+
+    .documentPanelTitle > div {
+      width: 100%;
+    }
+
+    .documentPanelTitle > svg {
       display: none;
     }
 

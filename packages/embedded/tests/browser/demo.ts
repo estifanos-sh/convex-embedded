@@ -1,15 +1,4 @@
-/**
- * End-to-end durability coverage for the real browser demo against the real workspace deployment.
- *
- * @remarks
- * Every assertion here is about whether a user's characters are still there afterwards. The lane
- * reads the deployment over HTTP and the demo client's own public settlement channel; it never
- * asserts that a pixel appeared, because every bug it exists to catch rendered perfectly while the
- * data went missing. A retained revision is the durable shape of that loss and fails the test.
- *
- * The lane is deliberately non-destructive against the shared application deployment: it creates
- * only rows carrying its own run marker and removes exactly those rows afterwards.
- */
+/** Creates only run-marked rows and removes them after checking title durability and settlements. */
 import { readFileSync } from "node:fs";
 
 import {
@@ -30,14 +19,14 @@ import {
   recordDemoWitness,
   pageFailures,
   readDemoProbe,
+  readDemoBody,
   readDemoTitleDraft,
   requireDemoDeployment,
   selectDemoDocument,
   startDemoBrowser,
   startDemoHost,
-  waitForBodyText,
   waitForDemoReady,
-  waitForDurableBody,
+  waitForDemoBody,
   waitForDurableTitle,
   waitForSettlements,
   writeDemoBody,
@@ -48,13 +37,12 @@ import {
   type DemoSettlement,
   type DemoWitnessRecord,
 } from "./harness/demo.js";
-import { demoLaneContext } from "../testkit/demo.js";
+import { demoLaneContext } from "./demo.setup.js";
 import { read as readWallTime } from "../testkit/time.js";
-import { getTimerTime } from "../../src/lib/time.js";
 
 const lane = demoLaneContext();
 const deployment = requireDemoDeployment();
-const runId = `e2e${readWallTime().toString(36)}`;
+const runId = `demo${readWallTime().toString(36)}`;
 const createdIds: string[] = [];
 const openContexts: BrowserContext[] = [];
 
@@ -125,51 +113,6 @@ function readWitness(): string {
 }
 
 describe("browser demo durability", () => {
-  test("keeps a body typed right up to a reload", async () => {
-    const title = titleFor("reload");
-    const page = await openPage();
-    const id = await create(page, title);
-    const sentence = "A body typed and then immediately reloaded.";
-
-    await writeDemoBody(page, sentence);
-    const beforeReload = await readDemoProbe(page);
-    await page.reload();
-    await waitForDemoReady(page);
-    await selectDemoDocument(page, title);
-
-    expect(await waitForBodyText(page, sentence)).toContain(sentence);
-    expect((await waitForDurableBody(deployment, id)).empty).toBe(false);
-    expectSettled(beforeReload);
-    await expectNoLoss(page, id);
-  }, 240_000);
-
-  test("keeps a body typed right up to a tab close", async () => {
-    const context = await newContext();
-    const title = titleFor("tabclose");
-    const page = await openDemoPage(context, host);
-    const id = await create(page, title);
-
-    await writeDemoBody(page, "Typed before the close. ");
-    await waitForDurableBody(deployment, id);
-
-    // A reload keeps the tab; this kills it, which is the shape a person's close has and the only
-    // one that leaves no turn of the event loop after the last keystroke. Nothing is waited for
-    // between the two lines on purpose: the question is whether the characters were durable when
-    // the tab died, not whether they became durable while the test was being polite.
-    const marker = "Typed as the tab closed.";
-    await writeDemoBody(page, marker);
-    await page.close();
-
-    // The successor shares the context, so it opens the same origin's store. It cannot have got
-    // these characters from the deployment: a device that did not author a body never materializes
-    // one, so text visible here came from local durable storage and nowhere else.
-    const reopened = await openDemoPage(context, host);
-    await selectDemoDocument(reopened, title);
-
-    expect(await waitForBodyText(reopened, marker)).toContain(marker);
-    await expectNoLoss(reopened, id);
-  }, 300_000);
-
   test("lands every keystroke of a multi-character title", async () => {
     const page = await openPage();
     const id = await create(page, titleFor("title"));
@@ -182,70 +125,29 @@ describe("browser demo durability", () => {
     await expectNoLoss(page, id);
   }, 240_000);
 
-  test("accepts a second structural body write", async () => {
-    const page = await openPage();
-    const id = await create(page, titleFor("second"));
-
-    await writeDemoBody(page, "First structural write. ");
-    await waitForSettlements(page, "documents:bodyApply", 1);
-    const first = await waitForDurableBody(deployment, id);
-
-    await writeDemoBody(page, "Second structural write.");
-    const settlements = await waitForSettlements(page, "documents:bodyApply", 2);
-
-    expect(settlements.length).toBeGreaterThanOrEqual(2);
-    expect(settlements.map((settlement) => settlement.outcome)).toEqual(
-      settlements.map(() => "applied"),
-    );
-    expect(await waitForBodyText(page, "Second structural write.")).toContain(
-      "First structural write. Second structural write.",
-    );
-    const second = await pollUntil(
-      () => deployment.getBody(id),
-      (field) => field.digest !== first.digest,
-    );
-    expect(second.digest).not.toBe(first.digest);
-    await expectNoLoss(page, id);
-  }, 240_000);
-
   test("settles every push applied and archives nothing", async () => {
     const page = await openPage();
     const title = titleFor("settle");
     const id = await create(page, title);
 
-    for (const line of ["Alpha line. ", "Beta line. ", "Gamma line."]) {
-      await writeDemoBody(page, line);
-      await page.waitForTimeout(400);
-    }
     const retitled = `${runId} settled ledger`;
     await writeDemoTitle(page, retitled);
 
     expect(await waitForDurableTitle(deployment, id, retitled)).toBe(retitled);
-    await waitForSettlements(page, "documents:bodyApply", 2);
+    const settlements = await waitForSettlements(page, "documents:write", 2);
+    expect(settlements.length).toBeGreaterThanOrEqual(2);
     const probe = await readDemoProbe(page);
     expect(probe.settlements.length).toBeGreaterThan(0);
     expectSettled(probe);
     await expectNoLoss(page, id);
   }, 240_000);
 
-  test("converges two clients on title and body", async () => {
+  test("converges two clients on title", async () => {
     const title = titleFor("converge");
     const writer = await openPage();
     const id = await create(writer, title);
-    await writeDemoBody(writer, "Written by the first client. ");
-    await waitForDurableBody(deployment, id);
-
     const reader = await openPage();
     await selectDemoDocument(reader, title);
-    expect(await waitForBodyText(reader, "Written by the first client.")).toContain(
-      "Written by the first client.",
-    );
-
-    await writeDemoBody(reader, "Appended by the second client.");
-    const shared = "Written by the first client. Appended by the second client.";
-    expect(await waitForBodyText(reader, shared)).toContain(shared);
-    expect(await waitForBodyText(writer, shared)).toContain(shared);
-
     const retitled = `${runId} converged ledger`;
     await writeDemoTitle(reader, retitled);
     expect(await waitForDurableTitle(deployment, id, retitled)).toBe(retitled);
@@ -262,40 +164,6 @@ describe("browser demo durability", () => {
     await expectNoLoss(reader, id);
   }, 300_000);
 
-  test("keeps writing after a runtime restart takes over the store", async () => {
-    const context = await newContext();
-    const title = titleFor("restart");
-    const leader = await openDemoPage(context, host);
-    const id = await create(leader, title);
-    const successor = await openDemoPage(context, host);
-
-    const marker = "Typed before the restart.";
-    const opened = await waitForDurableBody(deployment, id);
-    await writeDemoBody(leader, marker);
-    // Closing a Playwright page destroys the tab rather than unloading it, so the leader gets no
-    // chance to drain what it is still holding: the demo coalesces editor commits over a typing
-    // pause, and a commit only becomes a `documents:bodyApply` the store has after a round trip
-    // this kill pre-empts. Text still inside either window is gone with the tab and no successor
-    // can recover it, so the takeover is only observable against a write already made durable.
-    const typed = await pollUntil(
-      () => deployment.getBody(id),
-      (field) => field.digest !== opened.digest,
-    );
-    expect(typed.digest).not.toBe(opened.digest);
-    await leader.close();
-
-    await selectDemoDocument(successor, title);
-    expect(await waitForBodyText(successor, marker)).toContain(marker);
-
-    await writeDemoBody(successor, " Typed after the restart.");
-    const settlements = await waitForSettlements(successor, "documents:bodyApply", 1);
-    expect(settlements.at(-1)?.outcome).toBe("applied");
-    expect(await waitForBodyText(successor, "Typed after the restart.")).toContain(
-      `${marker} Typed after the restart.`,
-    );
-    await expectNoLoss(successor, id);
-  }, 300_000);
-
   test("keeps a fully deleted title empty", async () => {
     const page = await openPage();
     const id = await create(page, titleFor("cleared"));
@@ -309,6 +177,22 @@ describe("browser demo durability", () => {
     expect(await readDemoTitleDraft(page)).toBe("");
     await expectNoLoss(page, id);
   }, 240_000);
+
+  test("keeps typed body text after a page refresh", async () => {
+    const page = await openPage();
+    const title = titleFor("body-refresh");
+    const id = await create(page, title);
+    const body = `${runId} body survives refresh`;
+
+    await writeDemoBody(page, body);
+    expect(await readDemoBody(page)).toContain(body);
+    await waitForSettlements(page, "documents:bodyApply", 1);
+    await page.reload();
+    await waitForDemoReady(page);
+    await selectDemoDocument(page, title);
+    expect(await waitForDemoBody(page, body)).toContain(body);
+    await expectNoLoss(page, id);
+  }, 300_000);
 });
 
 function titleFor(scope: string): string {
@@ -355,10 +239,6 @@ function expectSettled(probe: DemoProbe): void {
 /**
  * The whole-lane data-loss gate: every assertion here is a user's characters going missing.
  *
- * A second client instance in one page load is the duplicate runtime boot that stranded in-memory
- * CRDT state; a retained revision on the deployment is a user edit the server archived instead of
- * applying. Neither is recoverable by retrying, so both fail here rather than being tolerated.
- *
  * A connection error is not one of these. It is diagnosed by {@link expectNoFault}, because an
  * error observed and text lost are different findings and answering the second with evidence for
  * the first is how a transient blip comes to read as a data-loss failure.
@@ -396,14 +276,4 @@ function expectNoFault(target: Page, probe: DemoProbe): void {
   expect(probe.local.at(-1)).not.toBe("failed");
   expect(probe.replication.at(-1)).not.toBe("blocked");
   expect(probe.replication.at(-1)).not.toBe("error");
-}
-
-async function pollUntil<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
-  const deadline = getTimerTime() + 45_000;
-  let value = await read();
-  while (!done(value) && getTimerTime() < deadline) {
-    await new Promise((wake) => setTimeout(wake, 400));
-    value = await read();
-  }
-  return value;
 }

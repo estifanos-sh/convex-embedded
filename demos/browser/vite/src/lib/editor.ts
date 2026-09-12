@@ -1,0 +1,774 @@
+import { defaultBlockSpecs, defaultStyleSpecs, docToBlocks, type Block } from "@blocknote/core";
+import type { Transaction } from "prosemirror-state";
+import type {
+  DocHandle,
+  DocStatus,
+  PlanGroup,
+  PlanScalar,
+  PlanTarget,
+  PlanToken,
+} from "@estifanos-sh/convex-embedded/browser";
+
+export type EditorProjection = Record<string, import("convex/values").Value>;
+export type EditorField = DocHandle<EditorProjection>;
+export type EditorStatus = DocStatus;
+
+type Token = PlanToken;
+type Ref<K extends "map" | "text" | "tree"> = { id: Token; kind: K };
+type Scalar = { operationId: Token; scalarOffset: number };
+type Inline = Exclude<Block["content"], undefined | { type: "tableContent" }>;
+type TableContent = Extract<NonNullable<Block["content"]>, { type: "tableContent" }>;
+type Cell = TableContent["rows"][number]["cells"][number];
+type Target<K extends "map" | "text" | "tree"> = PlanTarget<K>;
+type NodeTarget = Token | ReturnType<PlanGroup["tree"]["insert"]>["id"];
+type Placement = Token | ReturnType<PlanGroup["tree"]["insert"]>["positionId"];
+type MapPlanGroup<RootSetMember> = PlanGroup<"map", RootSetMember>;
+
+type TextBinding = { ref: Token; scalars: Scalar[] };
+type BlockBinding = {
+  id: Token;
+  positionId: Token;
+  map: Token;
+  parent: string | null;
+  props: string[];
+  type: Block["type"];
+};
+type CellBinding = { id: Token; positionId: Token; map: Token; text: TextBinding };
+type RowBinding = { id: Token; positionId: Token; map: Token; tree: Token; cells: CellBinding[] };
+type TableBinding = { ref: Token; rows: RowBinding[] };
+export type EditorState = {
+  tree: Token;
+  blocks: Map<string, BlockBinding>;
+  texts: Map<string, TextBinding>;
+  tables: Map<string, TableBinding>;
+  orders: Map<string | null, string[]>;
+};
+
+const affinity = { start: "fixed", end: "fixed" } as const;
+const marks = new Set([...Object.keys(defaultStyleSpecs), "link"]);
+
+function checkedMark(key: string, value: unknown): string | boolean {
+  if (!marks.has(key) || (key === "link" && typeof value !== "string"))
+    throw new Error("Invalid ProseMirror mark value");
+  if (typeof value !== "string" && typeof value !== "boolean")
+    throw new Error("Invalid ProseMirror mark value");
+  return value;
+}
+
+function required<T>(entries: Map<string, T>, key: string): T {
+  const value = entries.get(key);
+  if (!value) throw new Error(`Unknown editor target ${key}`);
+  return value;
+}
+
+function dynamic(
+  value: unknown,
+  kind: Ref<"map" | "text" | "tree">["kind"],
+): Ref<"map" | "text" | "tree"> {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("id" in value) ||
+    !("kind" in value) ||
+    (value as { kind: unknown }).kind !== kind
+  )
+    throw new Error(`Missing editor ${kind} container`);
+  return value as Ref<"map" | "text" | "tree">;
+}
+
+async function handle(
+  field: EditorField,
+  value: unknown,
+  kind: Ref<"map" | "text" | "tree">["kind"],
+): Promise<any> {
+  const ref = dynamic(value, kind);
+  const found = await field.container.get({ ref: ref as any });
+  if (found?.state !== "active") throw new Error(`Editor ${kind} container is not active`);
+  return found.handle;
+}
+
+async function pages<T>(
+  read: (paginationOpts: { numItems: number; cursor: string | null }) => Promise<{
+    page: readonly T[];
+    isDone: boolean;
+    continueCursor: string;
+  }>,
+): Promise<T[]> {
+  const result: T[] = [];
+  let cursor: string | null = null;
+  for (;;) {
+    const page = await read({ numItems: 64, cursor });
+    result.push(...page.page);
+    if (page.isDone) return result;
+    if (cursor === page.continueCursor) throw new Error("Editor read did not advance");
+    cursor = page.continueCursor;
+  }
+}
+
+function scalar(write: { id: PlanScalar["operationId"] }, offset: number): PlanScalar {
+  return { operationId: write.id, scalarOffset: offset };
+}
+
+function writeInline<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  target: Target<"text">,
+  content: Inline,
+) {
+  for (const inline of content) {
+    const runs = inline.type === "link" ? inline.content : [inline];
+    for (const run of runs) {
+      if (!run.text) continue;
+      const write = group.text.insert({ target, at: { type: "end" }, text: run.text });
+      const scalarIds = Array.from(run.text, (_, offset) => scalar(write, offset));
+      const styles = { ...run.styles, ...(inline.type === "link" ? { link: inline.href } : {}) };
+      for (const [key, value] of Object.entries(styles)) {
+        const mark = checkedMark(key, value);
+        if (value !== false)
+          group.text.mark.assign({ target, scalarIds, key, value: mark, affinity });
+      }
+    }
+  }
+}
+
+function writeCell<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  cells: Target<"tree">,
+  at: { type: "start" | "end" } | { type: "before" | "after"; anchor: Placement },
+  cell: Cell,
+) {
+  const map = group.container.create("map");
+  const node = group.tree.insert({ target: cells, parent: null, at, value: map });
+  group.map.assign({ target: map, key: "styledCell", value: !Array.isArray(cell) });
+  if (!Array.isArray(cell))
+    for (const [key, value] of Object.entries(cell.props))
+      if (value !== undefined) group.map.assign({ target: map, key: `prop:${key}`, value });
+  const text = group.container.create("text");
+  group.map.assign({ target: map, key: "content", value: text });
+  writeInline(group, text, Array.isArray(cell) ? cell : cell.content);
+  return node;
+}
+
+function writeTable<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  map: Target<"map">,
+  content: TableContent,
+) {
+  group.map.assign({
+    target: map,
+    key: "columnWidths",
+    value: content.columnWidths.map((width) => width ?? null),
+  });
+  if (content.headerRows !== undefined)
+    group.map.assign({ target: map, key: "headerRows", value: content.headerRows });
+  if (content.headerCols !== undefined)
+    group.map.assign({ target: map, key: "headerCols", value: content.headerCols });
+  const rows = group.container.create("tree");
+  group.map.assign({ target: map, key: "content", value: rows });
+  for (const row of content.rows) {
+    const rowMap = group.container.create("map");
+    group.tree.insert({ target: rows, parent: null, at: { type: "end" }, value: rowMap });
+    const cells = group.container.create("tree");
+    group.map.assign({ target: rowMap, key: "cells", value: cells });
+    for (const cell of row.cells) writeCell(group, cells, { type: "end" }, cell);
+  }
+}
+
+function writeBlock<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  tree: Target<"tree">,
+  parent: NodeTarget | null,
+  at: { type: "start" | "end" } | { type: "after"; anchor: Placement },
+  block: Block,
+  planned?: Map<string, { id: NodeTarget; positionId: Placement }>,
+) {
+  if (!block.id || !(block.type in defaultBlockSpecs))
+    throw new Error("Unsupported BlockNote block");
+  const map = group.container.create("map");
+  const node = group.tree.insert({ target: tree, parent, at, value: map });
+  planned?.set(block.id, node);
+  group.map.assign({ target: map, key: "id", value: block.id });
+  group.map.assign({ target: map, key: "type", value: block.type });
+  for (const [key, value] of Object.entries(block.props ?? {}))
+    if (value !== undefined) group.map.assign({ target: map, key: `prop:${key}`, value });
+  if (Array.isArray(block.content)) {
+    const text = group.container.create("text");
+    group.map.assign({ target: map, key: "content", value: text });
+    writeInline(group, text, block.content);
+  } else if (block.content?.type === "tableContent") writeTable(group, map, block.content);
+  for (const child of block.children ?? [])
+    writeBlock(group, tree, node.id, { type: "end" }, child, planned);
+  return node;
+}
+
+export function initializeEditor<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  blocks: readonly Block[],
+) {
+  const tree = group.container.create("tree");
+  group.map.assign({ target: group.root, key: "blocks", value: tree });
+  for (const block of blocks) writeBlock(group, tree, null, { type: "end" }, block);
+}
+
+function properties(data: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(data)
+      .filter(([key]) => key.startsWith("prop:"))
+      .map(([key, value]) => [key.slice(5), value]),
+  );
+}
+
+async function readInline(field: EditorField, value: unknown, key: string, state: EditorState) {
+  const ref = dynamic(value, "text");
+  const text = await handle(field, ref, "text");
+  const runs = await pages<any>((paginationOpts) => text.list({ paginationOpts }));
+  const scalars = runs.flatMap((run) => [...run.scalarIds]) as Scalar[];
+  state.texts.set(key, { ref: ref.id, scalars });
+  const content: Inline = [];
+  for (const run of runs) {
+    for (const [offset, character] of Array.from(run.text).entries()) {
+      const entries = await pages<any>((paginationOpts) =>
+        text.mark.list({ scalarId: run.scalarIds[offset], paginationOpts }),
+      );
+      const styles = Object.fromEntries(
+        entries.filter((entry) => entry.key !== "link").map((entry) => [entry.key, entry.value]),
+      );
+      const link = entries.find((entry) => entry.key === "link");
+      const item = { type: "text" as const, text: character as string, styles };
+      const previous = content.at(-1);
+      const same = (other: Record<string, unknown>) =>
+        Object.keys(other).length === Object.keys(styles).length &&
+        Object.entries(styles).every(([name, style]) => other[name] === style);
+      if (link) {
+        if (typeof link.value !== "string") throw new Error("Invalid native link mark");
+        if (
+          previous?.type === "link" &&
+          previous.href === link.value &&
+          same(previous.content.at(-1)!.styles)
+        )
+          previous.content.at(-1)!.text += character;
+        else content.push({ type: "link", href: link.value, content: [item] });
+      } else if (previous?.type === "text" && same(previous.styles)) previous.text += character;
+      else content.push(item);
+    }
+  }
+  return content;
+}
+
+export async function readEditor(
+  field: EditorField,
+): Promise<{ document: Block[]; state: EditorState }> {
+  const root = await field.root.get({ key: "blocks" });
+  const treeRef = dynamic(root?.value, "tree");
+  const tree = await handle(field, treeRef, "tree");
+  const state: EditorState = {
+    tree: treeRef.id,
+    blocks: new Map(),
+    texts: new Map(),
+    tables: new Map(),
+    orders: new Map(),
+  };
+  const readMap = async (map: any) =>
+    Object.fromEntries(
+      (await pages<any>((paginationOpts) => map.list({ paginationOpts }))).map((entry) => [
+        entry.key,
+        entry.value,
+      ]),
+    );
+  const readBlocks = async (
+    parentNodeId: Token | null,
+    parent: string | null,
+  ): Promise<Block[]> => {
+    const nodes = await pages<any>((paginationOpts) => tree.list({ parentNodeId, paginationOpts }));
+    const result: Block[] = [];
+    const order: string[] = [];
+    for (const node of nodes) {
+      const mapRef = dynamic(node.value, "map");
+      const map = await handle(field, mapRef, "map");
+      const data = await readMap(map);
+      if (
+        typeof data.id !== "string" ||
+        typeof data.type !== "string" ||
+        !(data.type in defaultBlockSpecs)
+      )
+        throw new Error("Invalid editor block metadata");
+      const id = data.id;
+      if (state.blocks.has(id)) throw new Error("Duplicate editor block ID");
+      order.push(id);
+      state.blocks.set(id, {
+        id: node.id,
+        positionId: node.positionId,
+        map: mapRef.id,
+        parent,
+        props: Object.keys(properties(data)),
+        type: data.type,
+      });
+      let content: Block["content"];
+      if (data.content) {
+        if ((data.content as { kind?: string }).kind === "text")
+          content = await readInline(field, data.content, id, state);
+        else {
+          const rowsRef = dynamic(data.content, "tree");
+          const rows = await handle(field, rowsRef, "tree");
+          const table: TableBinding = { ref: rowsRef.id, rows: [] };
+          state.tables.set(id, table);
+          const renderedRows = [];
+          for (const [rowIndex, row] of (
+            await pages<any>((paginationOpts) => rows.list({ parentNodeId: null, paginationOpts }))
+          ).entries()) {
+            const rowRef = dynamic(row.value, "map");
+            const rowMap = await handle(field, rowRef, "map");
+            const rowData = await readMap(rowMap);
+            const cellsRef = dynamic(rowData.cells, "tree");
+            const cells = await handle(field, cellsRef, "tree");
+            const binding: RowBinding = {
+              id: row.id,
+              positionId: row.positionId,
+              map: rowRef.id,
+              tree: cellsRef.id,
+              cells: [],
+            };
+            table.rows.push(binding);
+            const renderedCells = [];
+            for (const [cellIndex, cell] of (
+              await pages<any>((paginationOpts) =>
+                cells.list({ parentNodeId: null, paginationOpts }),
+              )
+            ).entries()) {
+              const cellRef = dynamic(cell.value, "map");
+              const cellMap = await handle(field, cellRef, "map");
+              const cellData = await readMap(cellMap);
+              const textKey = `${id}/row/${rowIndex}/cell/${cellIndex}`;
+              const inline = await readInline(field, cellData.content, textKey, state);
+              binding.cells.push({
+                id: cell.id,
+                positionId: cell.positionId,
+                map: cellRef.id,
+                text: required(state.texts, textKey),
+              });
+              renderedCells.push(
+                cellData.styledCell
+                  ? { type: "tableCell", props: properties(cellData), content: inline }
+                  : inline,
+              );
+            }
+            renderedRows.push({ cells: renderedCells });
+          }
+          content = {
+            type: "tableContent",
+            columnWidths: (data.columnWidths as (number | null)[]).map(
+              (width) => width ?? undefined,
+            ),
+            ...(data.headerRows === undefined ? {} : { headerRows: data.headerRows }),
+            ...(data.headerCols === undefined ? {} : { headerCols: data.headerCols }),
+            rows: renderedRows,
+          } as Block["content"];
+        }
+      }
+      result.push({
+        id,
+        type: data.type,
+        props: properties(data),
+        ...(content === undefined ? {} : { content }),
+        children: await readBlocks(node.id, id),
+      } as Block);
+    }
+    state.orders.set(parent, order);
+    return result;
+  };
+  return { document: await readBlocks(null, null), state };
+}
+
+type Flat = { block: Block; parent: string | null; index: number };
+function flatten(
+  blocks: readonly Block[],
+  parent: string | null = null,
+  output = new Map<string, Flat>(),
+) {
+  blocks.forEach((block, index) => {
+    if (!block.id || output.has(block.id))
+      throw new Error("Transactions require normalized unique BlockNote IDs");
+    output.set(block.id, { block, parent, index });
+    flatten(block.children, block.id, output);
+  });
+  return output;
+}
+
+function inlineScalars(content: Inline | undefined) {
+  const result: { value: string; styles: Record<string, string | boolean> }[] = [];
+  for (const inline of content ?? []) {
+    const runs = inline.type === "link" ? inline.content : [inline];
+    for (const run of runs)
+      for (const value of Array.from(run.text))
+        result.push({
+          value,
+          styles: { ...run.styles, ...(inline.type === "link" ? { link: inline.href } : {}) },
+        });
+  }
+  return result;
+}
+
+function updateText<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  target: TextBinding,
+  before: Inline | undefined,
+  after: Inline | undefined,
+) {
+  const old = inlineScalars(before);
+  const next = inlineScalars(after);
+  let prefix = 0;
+  while (prefix < old.length && prefix < next.length && old[prefix]!.value === next[prefix]!.value)
+    prefix++;
+  let suffix = 0;
+  while (
+    suffix + prefix < old.length &&
+    suffix + prefix < next.length &&
+    old[old.length - suffix - 1]!.value === next[next.length - suffix - 1]!.value
+  )
+    suffix++;
+  const removed = target.scalars.slice(prefix, old.length - suffix);
+  if (removed.length) group.text.retract({ target: target.ref, scalarIds: removed });
+  const inserted = next.slice(prefix, next.length - suffix);
+  if (inserted.length) {
+    const at =
+      prefix < target.scalars.length
+        ? { type: "before" as const, anchor: target.scalars[prefix]! }
+        : prefix > 0
+          ? { type: "after" as const, anchor: target.scalars[prefix - 1]! }
+          : { type: "start" as const };
+    const write = group.text.insert({
+      target: target.ref,
+      at,
+      text: inserted.map((entry) => entry.value).join(""),
+    });
+    for (const key of marks) {
+      for (let cursor = 0; cursor < inserted.length;) {
+        const value = inserted[cursor]!.styles[key];
+        if (value === undefined || value === false) {
+          cursor++;
+          continue;
+        }
+        const start = cursor++;
+        while (cursor < inserted.length && inserted[cursor]!.styles[key] === value) cursor++;
+        group.text.mark.assign({
+          target: target.ref,
+          scalarIds: Array.from({ length: cursor - start }, (_, offset) =>
+            scalar(write, start + offset),
+          ),
+          key,
+          value: checkedMark(key, value),
+          affinity,
+        });
+      }
+    }
+  }
+  for (const key of marks) {
+    const scalarIds = target.scalars
+      .slice(0, prefix)
+      .concat(target.scalars.slice(old.length - suffix));
+    for (const item of scalarIds) {
+      const oldIndex = target.scalars.indexOf(item);
+      const nextIndex =
+        oldIndex < prefix ? oldIndex : next.length - suffix + (oldIndex - (old.length - suffix));
+      if (old[oldIndex]!.styles[key] === next[nextIndex]!.styles[key]) continue;
+      if (next[nextIndex]!.styles[key] === undefined)
+        group.text.mark.retract({ target: target.ref, scalarIds: [item], key, affinity });
+      else
+        group.text.mark.assign({
+          target: target.ref,
+          scalarIds: [item],
+          key,
+          value: checkedMark(key, next[nextIndex]!.styles[key]),
+          affinity,
+        });
+    }
+  }
+}
+
+function placement(
+  order: readonly string[],
+  state: EditorState,
+  planned: ReadonlyMap<string, { id: NodeTarget; positionId: Placement }>,
+  index: number,
+) {
+  const previous = order[index - 1];
+  return previous === undefined
+    ? { type: "start" as const }
+    : {
+        type: "after" as const,
+        anchor: planned.get(previous)?.positionId ?? required(state.blocks, previous).positionId,
+      };
+}
+
+function replaceContent<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  map: Token,
+  block: Block,
+) {
+  if (Array.isArray(block.content)) {
+    const text = group.container.create("text");
+    group.map.assign({ target: map, key: "content", value: text });
+    writeInline(group, text, block.content);
+  } else if (block.content?.type === "tableContent") writeTable(group, map, block.content);
+  else group.map.retract({ target: map, key: "content" });
+}
+
+function inlineCell(cell: Cell) {
+  return Array.isArray(cell) ? cell : cell.content;
+}
+
+function appendRow<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  target: Token,
+  at: { type: "start" | "end" } | { type: "before" | "after"; anchor: Placement },
+  row: TableContent["rows"][number],
+) {
+  const map = group.container.create("map");
+  const node = group.tree.insert({ target, parent: null, at, value: map });
+  const cells = group.container.create("tree");
+  group.map.assign({ target: map, key: "cells", value: cells });
+  for (const cell of row.cells) writeCell(group, cells, { type: "end" }, cell);
+  return node;
+}
+
+function tableOrigins<T>(before: readonly T[], after: readonly T[], name: string) {
+  const consumed = new Set<number>();
+  const origins = after.map((value) => {
+    const candidates = before
+      .map((item, index) => ({ item, index }))
+      .filter(
+        ({ item, index }) => !consumed.has(index) && JSON.stringify(item) === JSON.stringify(value),
+      );
+    if (candidates.length !== 1) return null;
+    consumed.add(candidates[0]!.index);
+    return candidates[0]!.index;
+  });
+  if (before.length !== after.length) {
+    const retained = origins.filter((origin) => origin !== null).length;
+    if (retained !== Math.min(before.length, after.length))
+      throw new Error(`Unsupported table ${name} insertion or removal`);
+    const retainedOrigins = origins.filter((origin): origin is number => origin !== null);
+    if (retainedOrigins.some((origin, index) => index > 0 && origin < retainedOrigins[index - 1]!))
+      throw new Error(`Ambiguous table ${name} reorder`);
+    return origins;
+  }
+  if (origins.every((origin) => origin !== null)) return origins;
+  const displaced = origins.some((origin, index) => origin !== null && origin !== index);
+  if (displaced) throw new Error(`Ambiguous table ${name} reorder`);
+  return after.map((_, index) => index);
+}
+
+function moveTableEntries<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  target: Token,
+  entries: readonly { id: Token; positionId: Token }[],
+  origins: readonly (number | null)[],
+) {
+  if (
+    origins.some((origin) => origin === null) ||
+    origins.every((origin, index) => origin === index)
+  )
+    return;
+  const order: { id: NodeTarget; positionId: Placement }[] = [...entries];
+  for (const [index, origin] of origins.entries()) {
+    const entry = entries[origin!]!;
+    const current = order.indexOf(entry);
+    if (current === index) continue;
+    const moved = group.tree.move({
+      target,
+      node: entry.id,
+      parent: null,
+      at: index === 0 ? { type: "start" } : { type: "after", anchor: order[index - 1]!.positionId },
+    });
+    order.splice(current, 1);
+    order.splice(index, 0, moved);
+  }
+}
+
+function updateTable<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  state: EditorState,
+  id: string,
+  before: TableContent,
+  after: TableContent,
+) {
+  const block = required(state.blocks, id);
+  const table = required(state.tables, id);
+  if (JSON.stringify(before.columnWidths) !== JSON.stringify(after.columnWidths))
+    group.map.assign({
+      target: block.map,
+      key: "columnWidths",
+      value: after.columnWidths.map((width) => width ?? null),
+    });
+  for (const key of ["headerRows", "headerCols"] as const) {
+    if (before[key] === after[key]) continue;
+    if (after[key] === undefined) group.map.retract({ target: block.map, key });
+    else group.map.assign({ target: block.map, key, value: after[key] });
+  }
+  const rowOrigins = tableOrigins(before.rows, after.rows, "row");
+  moveTableEntries(group, table.ref, table.rows, rowOrigins);
+  const rowPositions = new Map<number, Placement>(
+    table.rows.map((row, index) => [index, row.positionId]),
+  );
+  for (const [rowIndex, oldIndex] of rowOrigins.entries()) {
+    if (oldIndex === null) {
+      const row = appendRow(
+        group,
+        table.ref,
+        rowIndex === 0
+          ? { type: "start" }
+          : { type: "after", anchor: rowPositions.get(rowIndex - 1)! },
+        after.rows[rowIndex]!,
+      );
+      rowPositions.set(rowIndex, row.positionId);
+      continue;
+    }
+    const oldRow = before.rows[oldIndex]!;
+    const nextRow = after.rows[rowIndex]!;
+    const row = table.rows[oldIndex]!;
+    const cellOrigins = tableOrigins<Cell>(oldRow.cells as Cell[], nextRow.cells as Cell[], "cell");
+    moveTableEntries(group, row.tree, row.cells, cellOrigins);
+    const cellPositions = new Map<number, Placement>(
+      row.cells.map((cell, index) => [index, cell.positionId]),
+    );
+    for (const [cellIndex, oldCellIndex] of cellOrigins.entries()) {
+      if (oldCellIndex === null) {
+        const cell = writeCell(
+          group,
+          row.tree,
+          cellIndex === 0
+            ? { type: "start" }
+            : { type: "after", anchor: cellPositions.get(cellIndex - 1)! },
+          nextRow.cells[cellIndex]!,
+        );
+        cellPositions.set(cellIndex, cell.positionId);
+        continue;
+      }
+      const oldCell = oldRow.cells[oldCellIndex]!;
+      const nextCell = nextRow.cells[cellIndex]!;
+      const cell = row.cells[oldCellIndex]!;
+      updateText(group, cell.text, inlineCell(oldCell), inlineCell(nextCell));
+      const oldStyled = !Array.isArray(oldCell);
+      const nextStyled = !Array.isArray(nextCell);
+      const oldProps = (oldStyled ? oldCell.props : {}) as Record<
+        string,
+        string | number | boolean | undefined
+      >;
+      const nextProps = (nextStyled ? nextCell.props : {}) as Record<
+        string,
+        string | number | boolean | undefined
+      >;
+      let propsChanged = false;
+      for (const key of new Set([...Object.keys(oldProps), ...Object.keys(nextProps)])) {
+        if (oldProps[key] === nextProps[key]) continue;
+        propsChanged = true;
+        if (nextProps[key] === undefined)
+          group.map.retract({ target: cell.map, key: "prop:" + key });
+        else group.map.assign({ target: cell.map, key: "prop:" + key, value: nextProps[key]! });
+      }
+      if (oldStyled !== nextStyled || (nextStyled && propsChanged))
+        group.map.assign({ target: cell.map, key: "styledCell", value: nextStyled });
+    }
+    const retainedCells = new Set(
+      cellOrigins.filter((origin): origin is number => origin !== null),
+    );
+    for (let cellIndex = row.cells.length - 1; cellIndex >= 0; cellIndex--)
+      if (!retainedCells.has(cellIndex))
+        group.tree.retract({ target: row.tree, node: row.cells[cellIndex]!.id });
+  }
+  const retainedRows = new Set(rowOrigins.filter((origin): origin is number => origin !== null));
+  for (let rowIndex = table.rows.length - 1; rowIndex >= 0; rowIndex--)
+    if (!retainedRows.has(rowIndex))
+      group.tree.retract({ target: table.ref, node: table.rows[rowIndex]!.id });
+}
+
+export function authorEditorTransaction<RootSetMember>(
+  group: MapPlanGroup<RootSetMember>,
+  state: EditorState,
+  transaction: Transaction,
+) {
+  if (!transaction.docChanged) return;
+  const before = flatten(docToBlocks(transaction.before) as Block[]);
+  const after = flatten(docToBlocks(transaction.doc) as Block[]);
+  const current = new Map([...state.orders].map(([parent, order]) => [parent, [...order]]));
+  const planned = new Map<string, { id: NodeTarget; positionId: Placement }>();
+  for (const [id, entry] of after) {
+    const existing = state.blocks.get(id);
+    if (!existing) continue;
+    const order = current.get(existing.parent) ?? [];
+    const at = order.indexOf(id);
+    if (existing.parent !== entry.parent || at !== entry.index) {
+      if (at >= 0) order.splice(at, 1);
+      const next = current.get(entry.parent) ?? [];
+      const moved = group.tree.move({
+        target: state.tree,
+        node: existing.id,
+        parent:
+          entry.parent === null
+            ? null
+            : (planned.get(entry.parent)?.id ?? required(state.blocks, entry.parent).id),
+        at: placement(next, state, planned, entry.index),
+      });
+      planned.set(id, moved);
+      next.splice(entry.index, 0, id);
+      current.set(entry.parent, next);
+      existing.parent = entry.parent;
+    }
+  }
+  for (const [id, entry] of after) {
+    if (state.blocks.has(id) || planned.has(id)) continue;
+    const parent =
+      entry.parent === null
+        ? null
+        : (planned.get(entry.parent)?.id ?? required(state.blocks, entry.parent).id);
+    const order = current.get(entry.parent) ?? [];
+    writeBlock(
+      group,
+      state.tree,
+      parent,
+      placement(order, state, planned, entry.index),
+      entry.block,
+      planned,
+    );
+    order.splice(entry.index, 0, id);
+    current.set(entry.parent, order);
+  }
+  for (const [id, entry] of before) {
+    if (after.has(id) || (entry.parent !== null && !after.has(entry.parent))) continue;
+    group.tree.retract({ target: state.tree, node: required(state.blocks, id).id });
+  }
+  for (const [id, entry] of after) {
+    const old = before.get(id);
+    const binding = state.blocks.get(id);
+    if (!old || !binding) continue;
+    if (old.block.type !== entry.block.type)
+      group.map.assign({ target: binding.map, key: "type", value: entry.block.type });
+    const oldProps = old.block.props as Record<string, unknown>;
+    const newProps = entry.block.props as Record<string, unknown>;
+    for (const key of new Set([...Object.keys(oldProps), ...Object.keys(newProps)])) {
+      if (oldProps[key] === newProps[key]) continue;
+      if (newProps[key] === undefined)
+        group.map.retract({ target: binding.map, key: `prop:${key}` });
+      else if (newProps[key] !== undefined)
+        group.map.assign({
+          target: binding.map,
+          key: `prop:${key}`,
+          value: newProps[key] as string | number | boolean,
+        });
+    }
+    if (Array.isArray(old.block.content) && Array.isArray(entry.block.content))
+      updateText(group, required(state.texts, id), old.block.content, entry.block.content);
+    else if (
+      (old.block.content as { type?: string } | undefined)?.type === "tableContent" &&
+      (entry.block.content as { type?: string } | undefined)?.type === "tableContent"
+    )
+      updateTable(
+        group,
+        state,
+        id,
+        old.block.content as TableContent,
+        entry.block.content as TableContent,
+      );
+    else if (JSON.stringify(old.block.content) !== JSON.stringify(entry.block.content))
+      replaceContent(group, binding.map, entry.block);
+  }
+}

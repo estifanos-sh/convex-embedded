@@ -1,0 +1,98 @@
+import type { Block } from "@blocknote/core";
+import type { Node } from "prosemirror-model";
+import type { Transaction } from "prosemirror-state";
+
+import { openEditorBinding } from "./editor-binding";
+import type { EditorField, EditorStatus } from "./editor";
+
+type EditorBinding = Pick<
+  Awaited<ReturnType<typeof openEditorBinding>>,
+  "apply" | "close" | "flush" | "flushCommits" | "status" | "subscribe"
+>;
+
+export interface BodyController {
+  apply(transaction: Transaction): Promise<void>;
+  close(): Promise<void>;
+  flush(): Promise<void>;
+  flushCommits(): Promise<void>;
+  open(): Promise<void>;
+  status(): EditorStatus | null;
+  subscribe(listener: (status: EditorStatus | null) => void): () => void;
+}
+
+export function openBodyController(options: {
+  bind?: (
+    field: EditorField,
+    port: {
+      current?(): Node;
+      matches?(document: Block[]): boolean;
+      replace(document: Block[]): Node;
+    },
+    initial: Block[],
+  ) => Promise<EditorBinding>;
+  current?: () => Node;
+  initial: Block[];
+  matches?: (document: Block[]) => boolean;
+  open: () => Promise<EditorField>;
+  replace: (document: Block[]) => Node;
+}): BodyController {
+  let binding: EditorBinding | undefined;
+  let closed = false;
+  let opening: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
+  let stopStatus: (() => void) | undefined;
+  let snapshot: EditorStatus | null = null;
+  const listeners = new Set<(status: EditorStatus | null) => void>();
+  const notify = () => {
+    snapshot = binding?.status() ?? null;
+    for (const listener of listeners) listener(snapshot);
+  };
+  const open = (): Promise<void> => {
+    if (closed) return Promise.reject(new Error("Body editor controller is closed."));
+    if (opening) return opening;
+    opening = (async () => {
+      const field = await options.open();
+      binding = await (options.bind ?? openEditorBinding)(
+        field,
+        { current: options.current, matches: options.matches, replace: options.replace },
+        options.initial,
+      );
+      stopStatus = binding.subscribe(notify);
+    })();
+    return opening;
+  };
+  const current = async () => {
+    if (closed) throw new Error("Body editor controller is closed.");
+    await open();
+    if (!binding) throw new Error("Body editor binding did not open.");
+    return binding;
+  };
+  return {
+    apply: async (transaction) => (await current()).apply(transaction),
+    close: async () => {
+      if (closing) return closing;
+      closed = true;
+      closing = (async () => {
+        try {
+          await opening;
+          await binding?.close();
+        } finally {
+          stopStatus?.();
+          stopStatus = undefined;
+          binding = undefined;
+          notify();
+        }
+      })();
+      return closing;
+    },
+    flush: async () => (await current()).flush(),
+    flushCommits: async () => (await current()).flushCommits(),
+    open,
+    status: () => snapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      listener(snapshot);
+      return () => listeners.delete(listener);
+    },
+  };
+}
