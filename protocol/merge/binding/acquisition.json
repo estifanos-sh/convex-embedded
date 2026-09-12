@@ -1,0 +1,37 @@
+{
+  "authorization": {
+    "first": "public-capability-query",
+    "failure": "no-local-field-open",
+    "addressAuthority": "query-result",
+    "callerAddress": "forbidden"
+  },
+  "roots": {
+    "doc": { "storageKind": "doc", "rootKind": "map", "rootCount": 1 },
+    "text": { "storageKind": "text", "rootKind": "text", "rootCount": 1 },
+    "count": { "storageKind": "count", "rootKind": "count", "rootCount": 1 },
+    "set": { "storageKind": "set", "rootKind": "set", "rootCount": 1 }
+  },
+  "publication": {
+    "authority": "public-declared-kind-merge-apply-mutation",
+    "writer": "ctx.db.merge.apply",
+    "kindAuthority": "query-capability-and-schema-declaration",
+    "callerKind": "forbidden",
+    "arguments": "original-query-arguments-plus-update",
+    "updateOwnership": "copied",
+    "resolution": "after-local-mutation-commit"
+  },
+  "packageSurface": {
+    "capabilities": ["docField", "textField", "countField", "setField"],
+    "handles": ["client.doc", "client.text", "client.count", "client.set"],
+    "compatibilityAlias": "forbidden"
+  },
+  "productionGates": [
+    "bounded-materialized-reads",
+    "stable-position-capture-and-locate",
+    "change-and-status-notification",
+    "visibility-and-refusal-recovery",
+    "flush-and-close-durability",
+    "browser-synchronous-rust-authoring",
+    "mobile-synchronous-rust-authoring"
+  ]
+}

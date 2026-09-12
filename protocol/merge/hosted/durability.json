@@ -1,0 +1,1630 @@
+{
+  "batchCase": {
+    "expectedRemaining": ["intent-b"],
+    "intents": ["intent-a", "intent-b"],
+    "name": "reordered results are joined by complete intent identity",
+    "responses": [
+      {
+        "intent": "intent-b",
+        "outcome": "fingerprintConflict"
+      },
+      {
+        "intent": "intent-a",
+        "outcome": "deleted"
+      }
+    ]
+  },
+  "clockPatriciaCase": {
+    "actorCount": 4096,
+    "actorSeedHex": "5151515151515151515151515151515151515151515151515151515151515151",
+    "changedActorsPerReceipt": 64,
+    "expected": {
+      "actorCount": 4096,
+      "changedActors": 64,
+      "maximumPhysicalPath": 17,
+      "oneActorPhysicalNodes": 1,
+      "physicalNodes": 8191,
+      "receiptPhysicalReads": 135,
+      "receiptPhysicalWrites": 135,
+      "receiptSemanticHashWorkUpperBound": 8256,
+      "reorderedSemanticRootHash": "f145b0afa7c654c0af7f5c6ddfc92cae4a6cf19d17ec74cc371e54841391464e",
+      "semanticRootHash": "f145b0afa7c654c0af7f5c6ddfc92cae4a6cf19d17ec74cc371e54841391464e"
+    },
+    "mutants": ["fakeSummary", "corruptNode", "corruptDeepNode", "full129Rows"],
+    "name": "compressed clock nodes reproduce the full sparse root with bounded physical paths"
+  },
+  "decisions": {
+    "hostedGroupBodyTable": false,
+    "hostedPendingGroups": false,
+    "missingContext": "private-abort-no-writes"
+  },
+  "feedFoldCases": [
+    {
+      "attempts": [
+        {
+          "checkpoint": {
+            "aheadMembers": 0,
+            "entryCount": "2",
+            "id": "checkpoint-2",
+            "rootHashes": [
+              "1111111111111111111111111111111111111111111111111111111111111111",
+              "1212121212121212121212121212121212121212121212121212121212121212",
+              "1313131313131313131313131313131313131313131313131313131313131313",
+              "1414141414141414141414141414141414141414141414141414141414141414",
+              "1515151515151515151515151515151515151515151515151515151515151515",
+              "1616161616161616161616161616161616161616161616161616161616161616",
+              "1717171717171717171717171717171717171717171717171717171717171717",
+              "1818181818181818181818181818181818181818181818181818181818181818"
+            ],
+            "throughCommitTs": "2"
+          },
+          "expected": {
+            "documentsDeleted": 0,
+            "documentsWritten": 0,
+            "outcome": "crashedBeforePublication",
+            "readFeedIds": ["feed-1"],
+            "removedRecordKinds": []
+          },
+          "fault": "beforePublication",
+          "kind": "ordinary",
+          "removalChoice": "feedEntry",
+          "removeFeedId": "feed-1"
+        },
+        {
+          "checkpoint": {
+            "aheadMembers": 0,
+            "entryCount": "2",
+            "id": "checkpoint-2",
+            "rootHashes": [
+              "1111111111111111111111111111111111111111111111111111111111111111",
+              "1212121212121212121212121212121212121212121212121212121212121212",
+              "1313131313131313131313131313131313131313131313131313131313131313",
+              "1414141414141414141414141414141414141414141414141414141414141414",
+              "1515151515151515151515151515151515151515151515151515151515151515",
+              "1616161616161616161616161616161616161616161616161616161616161616",
+              "1717171717171717171717171717171717171717171717171717171717171717",
+              "1818181818181818181818181818181818181818181818181818181818181818"
+            ],
+            "throughCommitTs": "2"
+          },
+          "expected": {
+            "documentsDeleted": 1,
+            "documentsWritten": 1,
+            "outcome": "lostResponse",
+            "readFeedIds": ["feed-1"],
+            "removedRecordKinds": ["feedEntry"]
+          },
+          "fault": "afterPublicationResponseLost",
+          "kind": "ordinary",
+          "removalChoice": "feedEntry",
+          "removeFeedId": "feed-1"
+        },
+        {
+          "checkpoint": {
+            "aheadMembers": 0,
+            "entryCount": "2",
+            "id": "checkpoint-2",
+            "rootHashes": [
+              "1111111111111111111111111111111111111111111111111111111111111111",
+              "1212121212121212121212121212121212121212121212121212121212121212",
+              "1313131313131313131313131313131313131313131313131313131313131313",
+              "1414141414141414141414141414141414141414141414141414141414141414",
+              "1515151515151515151515151515151515151515151515151515151515151515",
+              "1616161616161616161616161616161616161616161616161616161616161616",
+              "1717171717171717171717171717171717171717171717171717171717171717",
+              "1818181818181818181818181818181818181818181818181818181818181818"
+            ],
+            "throughCommitTs": "2"
+          },
+          "expected": {
+            "documentsDeleted": 0,
+            "documentsWritten": 0,
+            "outcome": "exactRetry",
+            "readFeedIds": [],
+            "removedRecordKinds": []
+          },
+          "fault": "none",
+          "kind": "exactRetry",
+          "removalChoice": "feedEntry",
+          "removeFeedId": "feed-1"
+        }
+      ],
+      "expectedFinal": {
+        "checkpointIds": ["checkpoint-1", "checkpoint-2"],
+        "feedIds": ["feed-2"],
+        "laggingInstallBaseId": "checkpoint-2",
+        "revisionRestoreBaseIds": ["checkpoint-1"],
+        "settlementIds": ["group-1", "group-2"]
+      },
+      "initial": {
+        "availableRootHashes": [
+          "0101010101010101010101010101010101010101010101010101010101010101",
+          "0202020202020202020202020202020202020202020202020202020202020202",
+          "0303030303030303030303030303030303030303030303030303030303030303",
+          "0404040404040404040404040404040404040404040404040404040404040404",
+          "0505050505050505050505050505050505050505050505050505050505050505",
+          "0606060606060606060606060606060606060606060606060606060606060606",
+          "0707070707070707070707070707070707070707070707070707070707070707",
+          "0808080808080808080808080808080808080808080808080808080808080808",
+          "1111111111111111111111111111111111111111111111111111111111111111",
+          "1212121212121212121212121212121212121212121212121212121212121212",
+          "1313131313131313131313131313131313131313131313131313131313131313",
+          "1414141414141414141414141414141414141414141414141414141414141414",
+          "1515151515151515151515151515151515151515151515151515151515151515",
+          "1616161616161616161616161616161616161616161616161616161616161616",
+          "1717171717171717171717171717171717171717171717171717171717171717",
+          "1818181818181818181818181818181818181818181818181818181818181818"
+        ],
+        "checkpoints": [
+          {
+            "aheadMembers": 0,
+            "entryCount": "1",
+            "id": "checkpoint-1",
+            "rootHashes": [
+              "0101010101010101010101010101010101010101010101010101010101010101",
+              "0202020202020202020202020202020202020202020202020202020202020202",
+              "0303030303030303030303030303030303030303030303030303030303030303",
+              "0404040404040404040404040404040404040404040404040404040404040404",
+              "0505050505050505050505050505050505050505050505050505050505050505",
+              "0606060606060606060606060606060606060606060606060606060606060606",
+              "0707070707070707070707070707070707070707070707070707070707070707",
+              "0808080808080808080808080808080808080808080808080808080808080808"
+            ],
+            "throughCommitTs": "1"
+          }
+        ],
+        "feed": [
+          {
+            "committedAt": "1",
+            "id": "feed-1",
+            "settlementIds": ["group-1"]
+          },
+          {
+            "committedAt": "2",
+            "id": "feed-2",
+            "settlementIds": ["group-2"]
+          }
+        ],
+        "retainedRevisionBaseIds": ["checkpoint-1"],
+        "settlementIds": ["group-1", "group-2"]
+      },
+      "name": "one dominated feed entry is removed atomically with a self-contained base"
+    }
+  ],
+  "fixtureLimits": {
+    "bodyBytesPerBundle": 400,
+    "distinctContainersPerBundle": 4,
+    "membersPerBundle": 6
+  },
+  "lineages": [
+    {
+      "field": "body",
+      "hostedRowId": "row-1",
+      "kind": "final",
+      "label": "body",
+      "table": "notes"
+    },
+    {
+      "digestHex": "0b033b22888e4f9e70ce46ec02c8e38e91bc5bd4fda2f73e8296f569c76151e3",
+      "kind": "provisional",
+      "label": "draft"
+    }
+  ],
+  "localTransitionCases": [
+    {
+      "crashAfter": "none",
+      "expected": {
+        "envelope": false,
+        "intent": true,
+        "outcome": true
+      },
+      "name": "applied terminal transition commits all three writes",
+      "terminal": "applied"
+    },
+    {
+      "crashAfter": "none",
+      "expected": {
+        "envelope": false,
+        "intent": true,
+        "outcome": true
+      },
+      "name": "refused terminal transition commits all three writes",
+      "terminal": "refused"
+    },
+    {
+      "crashAfter": "outcome",
+      "expected": {
+        "envelope": true,
+        "intent": false,
+        "outcome": false
+      },
+      "name": "crash after outcome rolls the transaction back",
+      "terminal": "applied"
+    },
+    {
+      "crashAfter": "intent",
+      "expected": {
+        "envelope": true,
+        "intent": false,
+        "outcome": false
+      },
+      "name": "crash after intent rolls the transaction back",
+      "terminal": "applied"
+    },
+    {
+      "crashAfter": "envelopeRemoval",
+      "expected": {
+        "envelope": true,
+        "intent": false,
+        "outcome": false
+      },
+      "name": "crash after envelope removal rolls the transaction back",
+      "terminal": "refused"
+    }
+  ],
+  "orderingCases": [
+    {
+      "envelopes": [
+        {
+          "fullHex": "000000490000000000000000000000000000000100000000000000050000000000000001218b03c2587979dd0e0a2966ac682a2f1dc957f11ef9fc9f95e7370fbcda21dd0001010000",
+          "id": "alice-five",
+          "lineage": "body"
+        },
+        {
+          "fullHex": "000000490000000000000000000000000000000100000000000000060000000000000001f9312d9cb203b7a3bfc63751a613678b210079c81a94135c1a30656aa23fcb7a0001010000",
+          "id": "alice-six",
+          "lineage": "body"
+        },
+        {
+          "fullHex": "000000490000000000000000000000000000000200000000000000030000000000000001218b03c2587979dd0e0a2966ac682a2f1dc957f11ef9fc9f95e7370fbcda21dd0001010000",
+          "id": "bob-three",
+          "lineage": "body"
+        }
+      ],
+      "initialActors": [
+        {
+          "actor": "00000000000000000000000000000001",
+          "counter": 4,
+          "epoch": 1,
+          "height": 4,
+          "lineage": "body"
+        },
+        {
+          "actor": "00000000000000000000000000000002",
+          "counter": 2,
+          "epoch": 1,
+          "height": 2,
+          "lineage": "body"
+        }
+      ],
+      "initialReceipts": [],
+      "name": "opaque roots gate same-actor descendants while independent actors progress",
+      "steps": [
+        {
+          "expected": ["alice-five", "bob-three"],
+          "type": "eligible"
+        },
+        {
+          "envelope": "alice-six",
+          "expected": "privateAbortMissingContext",
+          "type": "offer"
+        },
+        {
+          "expected": {
+            "bodyRows": 0,
+            "settlements": 0
+          },
+          "type": "hostState"
+        },
+        {
+          "envelope": "alice-five",
+          "expected": "applied",
+          "loseResponse": true,
+          "type": "offer"
+        },
+        {
+          "expected": ["alice-five", "bob-three"],
+          "type": "eligible"
+        },
+        {
+          "envelope": "alice-five",
+          "expected": "exactRetry",
+          "type": "offer"
+        },
+        {
+          "envelope": "alice-five",
+          "expected": "installed",
+          "type": "installReceipt"
+        },
+        {
+          "expected": ["alice-six", "bob-three"],
+          "type": "eligible"
+        },
+        {
+          "type": "reopen"
+        },
+        {
+          "expected": ["alice-six", "bob-three"],
+          "type": "eligible"
+        },
+        {
+          "envelope": "bob-three",
+          "expected": "applied",
+          "type": "offer"
+        },
+        {
+          "envelope": "bob-three",
+          "expected": "installed",
+          "type": "installReceipt"
+        },
+        {
+          "expected": ["alice-six"],
+          "type": "eligible"
+        },
+        {
+          "envelope": "alice-six",
+          "expected": "applied",
+          "type": "offer"
+        },
+        {
+          "envelope": "alice-six",
+          "expected": "installed",
+          "type": "installReceipt"
+        },
+        {
+          "expected": [],
+          "type": "eligible"
+        },
+        {
+          "expected": {
+            "bodyRows": 0,
+            "settlements": 3
+          },
+          "type": "hostState"
+        }
+      ]
+    },
+    {
+      "envelopes": [
+        {
+          "fullHex": "0000004900000000000000000000000000000001000000000000000a00000000000000011f77fe8be4e3f24a2695305968da7fbb8ac8645fec357284e6c46deb979549080001010000",
+          "id": "alice-ten",
+          "lineage": "body"
+        },
+        {
+          "fullHex": "0000004900000000000000000000000000000001000000000000000b0000000000000001cfc63ffb73510a6bed315f7d503e8a47596eeabcd9e4558ee3e0425ba7b9501e0001010000",
+          "id": "alice-eleven-stale",
+          "lineage": "body"
+        }
+      ],
+      "initialActors": [
+        {
+          "actor": "00000000000000000000000000000001",
+          "counter": 6,
+          "epoch": 1,
+          "height": 6,
+          "lineage": "body"
+        }
+      ],
+      "initialReceipts": [
+        {
+          "actors": [
+            {
+              "actor": "00000000000000000000000000000001",
+              "counter": 4,
+              "height": 4
+            }
+          ],
+          "epoch": 1,
+          "lineage": "body",
+          "provenance": "canonicalTail"
+        }
+      ],
+      "name": "counter gaps follow the stored root edge and known-behind roots reject",
+      "steps": [
+        {
+          "expected": ["alice-ten"],
+          "type": "eligible"
+        },
+        {
+          "envelope": "alice-ten",
+          "expected": "applied",
+          "type": "offer"
+        },
+        {
+          "envelope": "alice-ten",
+          "expected": "installed",
+          "type": "installReceipt"
+        },
+        {
+          "envelope": "alice-eleven-stale",
+          "expected": "rejectedActorChainFork",
+          "type": "offer"
+        },
+        {
+          "expected": {
+            "bodyRows": 0,
+            "settlements": 2
+          },
+          "type": "hostState"
+        }
+      ]
+    },
+    {
+      "envelopes": [
+        {
+          "fullHex": "0000004900000000000000000000000000000001000000000000000100000000000000018c896fc3bebf559dd155a0788ccedf549eaf05fccdcca64818eefe98d831e5720001010000",
+          "id": "tail-child",
+          "lineage": "body"
+        },
+        {
+          "fullHex": "000000490000000000000000000000000000000200000000000000010000000000000001ba325d9a4f874ecee19755dcdfeba1165c8cd1bec6d573e2cfb09e02274e00f00001010000",
+          "id": "facts-child",
+          "lineage": "body"
+        },
+        {
+          "fullHex": "000000490000000000000000000000000000000100000000000000010000000000000001a8baa75bac23db892db62f12729515336e11d61ed79f4581433e1bb9d57594fc0001010000",
+          "id": "missing-child",
+          "lineage": "body"
+        },
+        {
+          "fullHex": "000000490000000000000000000000000000000100000000000000010000000000000001a8baa75bac23db892db62f12729515336e11d61ed79f4581433e1bb9d57594fc0001010000",
+          "id": "settlement-child",
+          "lineage": "body"
+        }
+      ],
+      "initialActors": [
+        {
+          "actor": "00000000000000000000000000000001",
+          "counter": 0,
+          "epoch": 1,
+          "height": 0,
+          "lineage": "body"
+        },
+        {
+          "actor": "00000000000000000000000000000002",
+          "counter": 0,
+          "epoch": 1,
+          "height": 0,
+          "lineage": "body"
+        }
+      ],
+      "initialReceipts": [
+        {
+          "actors": [
+            {
+              "actor": "00000000000000000000000000000001",
+              "counter": 0,
+              "height": 0
+            },
+            {
+              "actor": "00000000000000000000000000000002",
+              "counter": 0,
+              "height": 0
+            },
+            {
+              "actor": "00000000000000000000000000000009",
+              "counter": 1,
+              "height": 1
+            }
+          ],
+          "epoch": 1,
+          "lineage": "body",
+          "provenance": "canonicalTail"
+        },
+        {
+          "actors": [
+            {
+              "actor": "00000000000000000000000000000001",
+              "counter": 0,
+              "height": 0
+            },
+            {
+              "actor": "00000000000000000000000000000002",
+              "counter": 0,
+              "height": 0
+            },
+            {
+              "actor": "00000000000000000000000000000009",
+              "counter": 2,
+              "height": 2
+            }
+          ],
+          "epoch": 1,
+          "lineage": "body",
+          "provenance": "normalizedFacts"
+        },
+        {
+          "actors": [
+            {
+              "actor": "00000000000000000000000000000001",
+              "counter": 0,
+              "height": 0
+            },
+            {
+              "actor": "00000000000000000000000000000002",
+              "counter": 0,
+              "height": 0
+            },
+            {
+              "actor": "00000000000000000000000000000009",
+              "counter": 3,
+              "height": 3
+            }
+          ],
+          "epoch": 1,
+          "lineage": "body",
+          "provenance": "settlementOnly"
+        }
+      ],
+      "name": "external provenance accepts canonical tail and normalized facts only",
+      "steps": [
+        {
+          "envelope": "missing-child",
+          "expected": "privateAbortMissingContext",
+          "type": "offer"
+        },
+        {
+          "envelope": "settlement-child",
+          "expected": "privateAbortMissingContext",
+          "type": "offer"
+        },
+        {
+          "expected": {
+            "bodyRows": 0,
+            "settlements": 0
+          },
+          "type": "hostState"
+        },
+        {
+          "envelope": "tail-child",
+          "expected": "applied",
+          "type": "offer"
+        },
+        {
+          "envelope": "facts-child",
+          "expected": "applied",
+          "type": "offer"
+        },
+        {
+          "expected": {
+            "bodyRows": 0,
+            "settlements": 2
+          },
+          "type": "hostState"
+        }
+      ]
+    },
+    {
+      "envelopes": [
+        {
+          "fullHex": "000000490000000000000000000000000000000100000000000000050000000000000001218b03c2587979dd0e0a2966ac682a2f1dc957f11ef9fc9f95e7370fbcda21dd0001010000",
+          "id": "pipeline-parent",
+          "lineage": "body"
+        },
+        {
+          "fullHex": "000000490000000000000000000000000000000200000000000000030000000000000001f9312d9cb203b7a3bfc63751a613678b210079c81a94135c1a30656aa23fcb7a0001010000",
+          "id": "pipeline-child",
+          "lineage": "body"
+        }
+      ],
+      "initialActors": [
+        {
+          "actor": "00000000000000000000000000000001",
+          "counter": 4,
+          "epoch": 1,
+          "height": 4,
+          "lineage": "body"
+        },
+        {
+          "actor": "00000000000000000000000000000002",
+          "counter": 2,
+          "epoch": 1,
+          "height": 2,
+          "lineage": "body"
+        }
+      ],
+      "initialReceipts": [],
+      "name": "submitted causal predecessors pipeline without a hosted waiting row",
+      "steps": [
+        {
+          "expected": ["pipeline-parent"],
+          "type": "eligible"
+        },
+        {
+          "envelope": "pipeline-parent",
+          "expected": "submitted",
+          "type": "submit"
+        },
+        {
+          "expected": ["pipeline-child"],
+          "type": "eligible"
+        },
+        {
+          "envelope": "pipeline-child",
+          "expected": "submitted",
+          "type": "submit"
+        },
+        {
+          "expected": {
+            "blocked": [],
+            "installed": [],
+            "parked": [],
+            "submitted": ["pipeline-child", "pipeline-parent"]
+          },
+          "type": "schedulerState"
+        },
+        {
+          "envelope": "pipeline-child",
+          "expected": "privateAbortMissingContext",
+          "type": "offer"
+        },
+        {
+          "expected": {
+            "bodyRows": 0,
+            "settlements": 0
+          },
+          "type": "hostState"
+        },
+        {
+          "envelope": "pipeline-parent",
+          "expected": "applied",
+          "loseResponse": true,
+          "type": "offer"
+        },
+        {
+          "expected": [],
+          "type": "eligible"
+        },
+        {
+          "type": "reopen"
+        },
+        {
+          "expected": {
+            "blocked": [],
+            "installed": [],
+            "parked": ["pipeline-child"],
+            "submitted": ["pipeline-parent"]
+          },
+          "type": "schedulerState"
+        },
+        {
+          "envelope": "pipeline-parent",
+          "expected": "installed",
+          "type": "installReceipt"
+        },
+        {
+          "expected": ["pipeline-child"],
+          "type": "eligible"
+        },
+        {
+          "envelope": "pipeline-child",
+          "expected": "submitted",
+          "type": "submit"
+        },
+        {
+          "envelope": "pipeline-child",
+          "expected": "applied",
+          "type": "offer"
+        },
+        {
+          "envelope": "pipeline-child",
+          "expected": "installed",
+          "type": "installReceipt"
+        },
+        {
+          "expected": {
+            "blocked": [],
+            "installed": ["pipeline-child", "pipeline-parent"],
+            "parked": [],
+            "submitted": []
+          },
+          "type": "schedulerState"
+        },
+        {
+          "expected": {
+            "bodyRows": 0,
+            "settlements": 2
+          },
+          "type": "hostState"
+        }
+      ]
+    },
+    {
+      "envelopes": [
+        {
+          "fullHex": "000000490000000000000000000000000000000100000000000000050000000000000001218b03c2587979dd0e0a2966ac682a2f1dc957f11ef9fc9f95e7370fbcda21dd0001010000",
+          "id": "refused-parent",
+          "lineage": "body"
+        },
+        {
+          "fullHex": "000000490000000000000000000000000000000200000000000000030000000000000001f9312d9cb203b7a3bfc63751a613678b210079c81a94135c1a30656aa23fcb7a0001010000",
+          "id": "blocked-child",
+          "lineage": "body"
+        }
+      ],
+      "initialActors": [
+        {
+          "actor": "00000000000000000000000000000001",
+          "counter": 4,
+          "epoch": 1,
+          "height": 4,
+          "lineage": "body"
+        },
+        {
+          "actor": "00000000000000000000000000000002",
+          "counter": 2,
+          "epoch": 1,
+          "height": 2,
+          "lineage": "body"
+        }
+      ],
+      "initialReceipts": [],
+      "name": "terminal prerequisite refusal blocks its submitted descendant",
+      "steps": [
+        {
+          "envelope": "refused-parent",
+          "expected": "submitted",
+          "type": "submit"
+        },
+        {
+          "envelope": "blocked-child",
+          "expected": "submitted",
+          "type": "submit"
+        },
+        {
+          "envelope": "refused-parent",
+          "expected": "installed",
+          "type": "installRefusal"
+        },
+        {
+          "expected": {
+            "blocked": ["blocked-child"],
+            "installed": ["refused-parent"],
+            "parked": [],
+            "submitted": []
+          },
+          "type": "schedulerState"
+        },
+        {
+          "expected": [],
+          "type": "eligible"
+        },
+        {
+          "expected": {
+            "bodyRows": 0,
+            "settlements": 1
+          },
+          "type": "hostState"
+        }
+      ]
+    }
+  ],
+  "outerRetryCases": [
+    {
+      "attempt": {
+        "authenticatedAs": "https://issuer.example|user:alpha",
+        "members": [
+          "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:outer"
+      },
+      "expected": {
+        "effectExecutions": 0,
+        "outcome": "exactRetry"
+      },
+      "name": "exact outer retry reproduces the terminal result without effects",
+      "stored": {
+        "authenticatedAs": "https://issuer.example|user:alpha",
+        "members": [
+          "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:outer"
+      }
+    },
+    {
+      "attempt": {
+        "authenticatedAs": "https://issuer.example|user:alpha",
+        "members": [
+          "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+        ],
+        "ordinaryWrites": 2,
+        "replayId": "replay:outer"
+      },
+      "expected": {
+        "effectExecutions": 0,
+        "outcome": "fingerprintConflict"
+      },
+      "name": "changed complete bundle conflicts before handler execution",
+      "stored": {
+        "authenticatedAs": "https://issuer.example|user:alpha",
+        "members": [
+          "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:outer"
+      }
+    },
+    {
+      "attempt": {
+        "authenticatedAs": "https://issuer.example|user:bob",
+        "members": [
+          "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:outer"
+      },
+      "expected": {
+        "effectExecutions": 0,
+        "outcome": "ownerConflict"
+      },
+      "name": "changed authenticated owner cannot read another outer settlement",
+      "stored": {
+        "authenticatedAs": "https://issuer.example|user:alpha",
+        "members": [
+          "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:outer"
+      }
+    }
+  ],
+  "proof": "independent-models-not-real-convex",
+  "representationGcCase": {
+    "crashBeforeTraversalBatch": 2,
+    "existingLogicalKeys": 4096,
+    "expected": {
+      "activeOriginVersionSurvives": true,
+      "checkpointVersionSurvivesSingleOwnerRemoval": true,
+      "coalescedMembers": 48,
+      "committedPushes": 16,
+      "currentVersions": 4096,
+      "deepRemovalCursorAccepted": true,
+      "deletedVersions": 4096,
+      "duplicateNodeRefLogicalKeySafe": true,
+      "intermediateMemberVersions": 0,
+      "maximumAffectedKeyDeletesPerPush": 256,
+      "maximumAffectedKeyReadsPerPush": 512,
+      "maximumCommittedVersions": 4352,
+      "maximumNodeWritesPerPush": 512,
+      "maximumRemovalCheckpointPinReads": 0,
+      "maximumRemovalCurrentVersionReads": 64,
+      "maximumRemovalCursorFrames": 528,
+      "maximumRemovalCursorReads": 1,
+      "maximumRemovalDeletes": 33,
+      "maximumRemovalDocumentsRead": 193,
+      "maximumRemovalDocumentsWritten": 34,
+      "maximumRemovalNodeVersionReads": 64,
+      "maximumRemovalRootPinReads": 64,
+      "pinRaceProtected": true,
+      "pinRaceRetries": 1,
+      "removalOwnerPresentAfterCompletion": false,
+      "removalPostorder": true,
+      "removalReopens": 1,
+      "removalRootPreservedUntilCompletion": true,
+      "removalTraversalBatches": 64,
+      "retainedHistoricalVersions": 1,
+      "revisionReadableAfterRemoval": false,
+      "rolledBackAttempts": 1,
+      "sameLogicalKeyHistoricalVersions": 2,
+      "sameLogicalKeyVersionReads": 3,
+      "sameTransactionPostStatePinUsesReplacement": true,
+      "sharedHeadWrites": 0,
+      "singleOwnerRemovalSafe": true,
+      "sourceBodyReads": 0,
+      "totalVersions": 4097,
+      "unresolvedCommitTsReads": 0,
+      "wideRemovalNodeChildren": 128
+    },
+    "firstPushCommitTs": "10",
+    "lineageKeyHex": "13f75a2a414a8afc23b287e411309bba30eb08c6b29822b66b65469de9ed7070",
+    "logicalKeysPerPush": 256,
+    "membersPerPush": 3,
+    "mutants": [
+      "ignorePins",
+      "noReclamation",
+      "sharedRefcount",
+      "sourceLookup",
+      "partialCrash",
+      "compareUnresolvedCommitTs",
+      "unboundedPinScan",
+      "intermediateMemberVersions",
+      "missConcurrentPin",
+      "retainOldForPostStatePin",
+      "malformedRemovalCursor",
+      "preorderDeletesParent",
+      "cursorDepthOverflow",
+      "byRefRemoval",
+      "collapseHistoricalByLogicalKey"
+    ],
+    "name": "affected-key replacement and removal-owned traversal reclaim physical versions",
+    "ownerEpoch": "7",
+    "pins": [
+      {
+        "cutCommitTs": "24",
+        "id": "revision:one",
+        "kind": "revision"
+      },
+      {
+        "cutCommitTs": "25",
+        "id": "active-origin:epoch-eight",
+        "kind": "activeOrigin"
+      }
+    ],
+    "pushes": 16,
+    "removalTraversalLimit": 64,
+    "sameLogicalKeyProbe": {
+      "logicalKeyIndex": 0,
+      "removeCutCommitTs": "4",
+      "retainedCuts": ["4", "9"],
+      "retainedKinds": ["revision", "checkpoint"],
+      "versions": [
+        {
+          "fromCommitTs": "1",
+          "throughCommitTs": "5"
+        },
+        {
+          "fromCommitTs": "5",
+          "throughCommitTs": "10"
+        },
+        {
+          "fromCommitTs": "10",
+          "throughCommitTs": null
+        }
+      ]
+    }
+  },
+  "status": "normative-reference-contract",
+  "transactionCases": [
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "success",
+          "reached": [0, 1]
+        },
+        "id": "mixed",
+        "insertAlias": {
+          "alias": "draft",
+          "finalLineage": "notes/row-1/body"
+        },
+        "lineage": "draft",
+        "members": [
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000001000000000000000140e0d252e5dd1f0a51fef07a5cfbe46ca0de609fc5c48e55d9302b799547353600010001"
+          },
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000002000000000000000140e0d252e5dd1f0a51fef07a5cfbe46ca0de609fc5c48e55d9302b799547353600010001"
+          }
+        ],
+        "ordinaryWrites": 2,
+        "replayId": "replay:mixed",
+        "schedules": 1,
+        "uploads": 1
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 144,
+          "distinctContainers": 2,
+          "members": 2
+        },
+        "outcome": "applied",
+        "state": {
+          "actors": 1,
+          "aliases": 1,
+          "bodyRows": 0,
+          "groups": 2,
+          "insertAllocations": 1,
+          "ordinaryWrites": 2,
+          "outerSettlements": 1,
+          "resultPublications": 1,
+          "schedules": 1,
+          "tombstones": 0,
+          "uploads": 1
+        }
+      },
+      "initial": {
+        "actors": [],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "success publishes the complete bundle and derives aggregate meters"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "applicationFailure",
+          "reached": [0]
+        },
+        "id": "application-refused",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:application",
+        "schedules": 1,
+        "uploads": 1
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 73,
+          "distinctContainers": 1,
+          "members": 1
+        },
+        "outcome": "applicationRefused",
+        "state": {
+          "actors": 0,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 0,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 1,
+          "resultPublications": 0,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "application refusal is outer-only after child rollback"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "bareError",
+          "reached": [0]
+        },
+        "id": "bare-error",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:bare",
+        "schedules": 1,
+        "uploads": 1
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 73,
+          "distinctContainers": 1,
+          "members": 1
+        },
+        "outcome": "nonterminalBareError",
+        "state": {
+          "actors": 0,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 0,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 0,
+          "resultPublications": 0,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "bare error rolls back every phase and remains nonterminal"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "privateAbortCaught",
+          "reached": [0]
+        },
+        "id": "private-abort",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:private",
+        "schedules": 1,
+        "uploads": 1
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 73,
+          "distinctContainers": 1,
+          "members": 1
+        },
+        "outcome": "nonterminalPrivateAbort",
+        "state": {
+          "actors": 0,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 0,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 0,
+          "resultPublications": 0,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "caught authenticated private abort poisons capture and rolls back"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "failing": 1,
+          "kind": "semanticFailure",
+          "reached": [0, 1]
+        },
+        "id": "semantic",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          },
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000002000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:semantic",
+        "schedules": 1,
+        "uploads": 1
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 144,
+          "distinctContainers": 2,
+          "members": 2
+        },
+        "outcome": "rejectedInvalidGroup",
+        "state": {
+          "actors": 1,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 2,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 1,
+          "resultPublications": 0,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "semantic failure settles reached identities after child rollback"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "success",
+          "reached": [0, 1, 2, 3]
+        },
+        "id": "container-boundary",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          },
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000002000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          },
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000003000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          },
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000004000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          }
+        ],
+        "ordinaryWrites": 0,
+        "replayId": "replay:container-boundary",
+        "schedules": 0,
+        "uploads": 0
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 288,
+          "distinctContainers": 4,
+          "members": 4
+        },
+        "outcome": "applied",
+        "state": {
+          "actors": 1,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 4,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 1,
+          "resultPublications": 1,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "distinct-container aggregate at fixture boundary publishes"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "success",
+          "reached": [0, 1, 2, 3, 4]
+        },
+        "id": "too-large",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          },
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000002000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          },
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000003000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          },
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000004000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          },
+          {
+            "fullHex": "00000048000000000000000000000000000000010000000000000005000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d00010001"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:limit",
+        "schedules": 0,
+        "uploads": 0
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 360,
+          "distinctContainers": 5,
+          "members": 5
+        },
+        "outcome": "rejectedLimitExceeded",
+        "state": {
+          "actors": 0,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 0,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 1,
+          "resultPublications": 0,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "distinct-container aggregate limit derives from bytes before publication"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:bob",
+      "bundle": {
+        "handler": {
+          "kind": "success",
+          "reached": [0]
+        },
+        "id": "actor-conflict",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000049000000000000000000000000000000010000000000000002000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:actor-conflict",
+        "schedules": 0,
+        "uploads": 0
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 73,
+          "distinctContainers": 1,
+          "members": 1
+        },
+        "outcome": "rejectedIdentityConflict",
+        "state": {
+          "actors": 1,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 0,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 1,
+          "resultPublications": 0,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [
+          {
+            "actor": "00000000000000000000000000000001",
+            "authenticatedAs": "https://issuer.example|user:alpha",
+            "lineage": "body"
+          }
+        ],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "authenticated actor conflict is outer-only"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "success",
+          "reached": [0]
+        },
+        "id": "outer-conflict",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:different",
+        "schedules": 0,
+        "uploads": 0
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 73,
+          "distinctContainers": 1,
+          "members": 1
+        },
+        "outcome": "rejectedIdentityConflict",
+        "state": {
+          "actors": 1,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 1,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 1,
+          "resultPublications": 0,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [
+          {
+            "actor": "00000000000000000000000000000001",
+            "authenticatedAs": "https://issuer.example|user:alpha",
+            "lineage": "body"
+          }
+        ],
+        "aliases": [],
+        "groups": [
+          {
+            "fullHex": "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000",
+            "lineage": "body",
+            "outcome": "applied",
+            "ownerAuthenticatedAs": "https://issuer.example|user:alpha",
+            "ownerReplayId": "replay:original"
+          }
+        ],
+        "tombstones": []
+      },
+      "name": "different outer cannot transplant an existing group"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "success",
+          "reached": [0]
+        },
+        "id": "exact-group-retry",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:same",
+        "schedules": 0,
+        "uploads": 0
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 73,
+          "distinctContainers": 1,
+          "members": 1
+        },
+        "outcome": "applied",
+        "state": {
+          "actors": 1,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 1,
+          "insertAllocations": 0,
+          "ordinaryWrites": 1,
+          "outerSettlements": 1,
+          "resultPublications": 1,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [
+          {
+            "actor": "00000000000000000000000000000001",
+            "authenticatedAs": "https://issuer.example|user:alpha",
+            "lineage": "body"
+          }
+        ],
+        "aliases": [],
+        "groups": [
+          {
+            "fullHex": "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000",
+            "lineage": "body",
+            "outcome": "applied",
+            "ownerAuthenticatedAs": "https://issuer.example|user:alpha",
+            "ownerReplayId": "replay:same"
+          }
+        ],
+        "tombstones": []
+      },
+      "name": "same outer exact group retry is a no-op while ordinary replay executes"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "success",
+          "raceAtCommit": "tombstone",
+          "reached": [0]
+        },
+        "id": "tombstoned",
+        "lineage": "body",
+        "members": [
+          {
+            "fullHex": "00000049000000000000000000000000000000010000000000000001000000000000000143b12cc6f683e0d0bffb1439ab8e779dcbc2aad408e95e557c9c0eda3cd79a4d0001010000"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:tombstoned",
+        "schedules": 0,
+        "uploads": 0
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 73,
+          "distinctContainers": 1,
+          "members": 1
+        },
+        "outcome": "rejectedStaleEpochNonpersisted",
+        "state": {
+          "actors": 0,
+          "aliases": 0,
+          "bodyRows": 0,
+          "groups": 0,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 0,
+          "resultPublications": 0,
+          "schedules": 0,
+          "tombstones": 1,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "tombstone wins an uncached admission race without ledger growth"
+    },
+    {
+      "authenticatedAs": "https://issuer.example|user:alpha",
+      "bundle": {
+        "handler": {
+          "kind": "success",
+          "raceAtCommit": "aliasToOther",
+          "reached": [0]
+        },
+        "id": "alias-race",
+        "insertAlias": {
+          "alias": "draft",
+          "finalLineage": "notes/row-1/body"
+        },
+        "lineage": "draft",
+        "members": [
+          {
+            "fullHex": "000000490000000000000000000000000000000100000000000000010000000000000000d1b64b0661adefe8a29da413a9a01040b843a9578a90ccb486d3dbdcc668e4110001010000"
+          }
+        ],
+        "ordinaryWrites": 1,
+        "replayId": "replay:alias-race",
+        "schedules": 0,
+        "uploads": 0
+      },
+      "expected": {
+        "metrics": {
+          "bodyBytes": 73,
+          "distinctContainers": 1,
+          "members": 1
+        },
+        "outcome": "rejectedIdentityConflict",
+        "state": {
+          "actors": 0,
+          "aliases": 1,
+          "bodyRows": 0,
+          "groups": 0,
+          "insertAllocations": 0,
+          "ordinaryWrites": 0,
+          "outerSettlements": 1,
+          "resultPublications": 0,
+          "schedules": 0,
+          "tombstones": 0,
+          "uploads": 0
+        }
+      },
+      "initial": {
+        "actors": [],
+        "aliases": [],
+        "groups": [],
+        "tombstones": []
+      },
+      "name": "alias mapping race rolls back speculative group and actor rows"
+    }
+  ]
+}

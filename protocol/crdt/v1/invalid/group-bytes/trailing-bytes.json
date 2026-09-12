@@ -1,7 +1,0 @@
-{
-  "format": "convex-crdt-invalid/v1",
-  "name": "trailing group bytes",
-  "entrypoint": "groupBytes",
-  "inputHex": "434352440102c3a9103930303731393932353437343039393301300001010576616c75650307686920f09f8c8d00",
-  "expected": { "code": "trailingBytes" }
-}

@@ -1,0 +1,43 @@
+{
+  "tokenIdentifier": "https://issuer.example|user:alpha",
+  "mutationId": "mutation:alpha",
+  "insertOrdinal": 0,
+  "table": "notes",
+  "rowId": "row-1",
+  "conflictingRowId": "row-2",
+  "field": "body",
+  "restoredEpoch": 7,
+  "invalidSettlements": [
+    {
+      "name": "duplicate inserted row",
+      "inserts": [
+        {
+          "ordinal": 0,
+          "table": "notes",
+          "id": "row-1"
+        },
+        {
+          "ordinal": 1,
+          "table": "notes",
+          "id": "row-1"
+        }
+      ],
+      "error": "CRDT settlement inserts must identify unique rows."
+    },
+    {
+      "name": "noncanonical insert ordinal",
+      "inserts": [
+        {
+          "ordinal": 1,
+          "table": "notes",
+          "id": "row-1"
+        }
+      ],
+      "error": "CRDT settlement insert ordinals must match their array positions."
+    }
+  ],
+  "expected": {
+    "finalKey": "796cc5239802bb16c818bc0cbe77526fc377d7369a0108ebb55f83bd4324436c",
+    "provisionalKey": "360b36af329c9ca61ca214de236b2475ffbacbc331b4f94ad5ee863971c1edbc"
+  }
+}

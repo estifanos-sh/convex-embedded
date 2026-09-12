@@ -1,0 +1,85 @@
+{
+  "law": "map.observed-retraction",
+  "name": "map retraction preserves an unseen concurrent assignment",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "properties",
+      "kind": "map"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "mapAssign",
+          "id": "alice:1:0",
+          "containerId": "properties",
+          "key": "color",
+          "value": {
+            "type": "string",
+            "value": "red"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "mapRetract",
+          "id": "alice:2:0",
+          "containerId": "properties",
+          "key": "color"
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "mapAssign",
+          "id": "bob:1:0",
+          "containerId": "properties",
+          "key": "color",
+          "value": {
+            "type": "string",
+            "value": "blue"
+          }
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "alice:2", "bob:1"],
+    ["alice:2", "bob:1", "alice:1"],
+    ["bob:1", "alice:1", "alice:2"]
+  ],
+  "expected": {
+    "properties": {
+      "kind": "map",
+      "entries": [
+        {
+          "key": "color",
+          "value": {
+            "type": "string",
+            "value": "blue"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,160 @@
+{
+  "law": "register.canonical-domain",
+  "name": "every scalar and structural canonical value has one exact spelling",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "value",
+      "kind": "register"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "registerAssign",
+          "id": "alice:1:0",
+          "containerId": "value",
+          "value": {
+            "type": "object",
+            "entries": [
+              {
+                "key": "array",
+                "value": {
+                  "type": "array",
+                  "items": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "boolean",
+                      "value": true
+                    }
+                  ]
+                }
+              },
+              {
+                "key": "bytes",
+                "value": {
+                  "type": "bytes",
+                  "base64": "Zg=="
+                }
+              },
+              {
+                "key": "float",
+                "value": {
+                  "type": "float",
+                  "bits": "7ff8000000000000"
+                }
+              },
+              {
+                "key": "integer",
+                "value": {
+                  "type": "integer",
+                  "value": "340282366920938463463374607431768211455"
+                }
+              },
+              {
+                "key": "object",
+                "value": {
+                  "type": "object",
+                  "entries": [
+                    {
+                      "key": "a",
+                      "value": {
+                        "type": "boolean",
+                        "value": false
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "key": "string",
+                "value": {
+                  "type": "string",
+                  "value": "🙂"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "deliveries": [["alice:1"]],
+  "expected": {
+    "value": {
+      "kind": "register",
+      "assigned": true,
+      "value": {
+        "type": "object",
+        "entries": [
+          {
+            "key": "array",
+            "value": {
+              "type": "array",
+              "items": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "boolean",
+                  "value": true
+                }
+              ]
+            }
+          },
+          {
+            "key": "bytes",
+            "value": {
+              "type": "bytes",
+              "base64": "Zg=="
+            }
+          },
+          {
+            "key": "float",
+            "value": {
+              "type": "float",
+              "bits": "7ff8000000000000"
+            }
+          },
+          {
+            "key": "integer",
+            "value": {
+              "type": "integer",
+              "value": "340282366920938463463374607431768211455"
+            }
+          },
+          {
+            "key": "object",
+            "value": {
+              "type": "object",
+              "entries": [
+                {
+                  "key": "a",
+                  "value": {
+                    "type": "boolean",
+                    "value": false
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "key": "string",
+            "value": {
+              "type": "string",
+              "value": "🙂"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

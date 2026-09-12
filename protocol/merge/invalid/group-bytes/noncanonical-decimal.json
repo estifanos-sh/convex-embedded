@@ -1,0 +1,8 @@
+{
+  "name": "counter with a leading zero",
+  "entrypoint": "groupBytes",
+  "inputHex": "016102303101300000",
+  "expected": {
+    "code": "nonCanonical"
+  }
+}

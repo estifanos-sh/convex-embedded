@@ -1,0 +1,1032 @@
+{
+  "status": "reference-contract",
+  "proof": "test-only-not-real-convex",
+  "identityVectors": [
+    {
+      "tokenIdentifier": "https://issuer.example|user:alpha",
+      "replayId": "replay:alpha",
+      "identityKey": "6d9bbf3764973bfa30337b09731d2ec7e00cc5c480ac1d8319a7b94a57461025",
+      "outerOwner": "901f8f5aeaaa9c6b4a28871cffbe21b8a1ac4d89554e9f52a4a35478e85c417d"
+    }
+  ],
+  "cases": [
+    {
+      "name": "authenticated identity lazily binds one lineage actor",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "table": "notes",
+            "rowId": "row-1",
+            "field": "body",
+            "epoch": 0,
+            "state": "active",
+            "originalFieldId": "notes/row-1/body",
+            "detached": false
+          }
+        ],
+        "groups": [],
+        "actors": [],
+        "settlements": [],
+        "mappings": [],
+        "ordinaryEffects": 0,
+        "bundles": [
+          {
+            "id": "first",
+            "mutationId": "mutation:lazy-1",
+            "replayId": "replay:lazy-1",
+            "fingerprint": {
+              "length": 32,
+              "digest": "02d449a31fbb267c8f352e9968a79e3e5fc95c1bbeaa502fd6454ebde5a4bedc",
+              "bytesHex": "1111111111111111111111111111111111111111111111111111111111111111"
+            },
+            "ordinaryEffects": 0,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000001_0000000000000001",
+                "actorId": "a_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e",
+                  "bytesHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "kind": "success",
+              "reached": [
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000001_0000000000000001"
+                }
+              ]
+            }
+          },
+          {
+            "id": "second",
+            "mutationId": "mutation:lazy-2",
+            "replayId": "replay:lazy-2",
+            "fingerprint": {
+              "length": 32,
+              "digest": "9f72ea0cf49536e3c66c787f705186df9a4378083753ae9536d65b3ad7fcddc4",
+              "bytesHex": "2222222222222222222222222222222222222222222222222222222222222222"
+            },
+            "ordinaryEffects": 0,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000001_0000000000000002",
+                "actorId": "a_00000000000000000000000000000001",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6",
+                  "bytesHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "kind": "success",
+              "reached": [
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000001_0000000000000002"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "first",
+          "expected": {
+            "status": "applied",
+            "order": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000001_0000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "second",
+          "expected": {
+            "status": "applied",
+            "order": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000001_0000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 2,
+            "groups": 2,
+            "actors": 1,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "mixed post horizon replay reexecutes ordinary effects around exact applied no op",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "table": "notes",
+            "rowId": "row-1",
+            "field": "body",
+            "epoch": 0,
+            "state": "active",
+            "originalFieldId": "notes/row-1/body",
+            "detached": false
+          }
+        ],
+        "groups": [
+          {
+            "lineage": "body",
+            "groupId": "g_00000000000000000000000000000002_0000000000000001",
+            "actorId": "a_00000000000000000000000000000002",
+            "epoch": 0,
+            "fingerprint": {
+              "length": 32,
+              "digest": "c2f480d4dda9f4522b9f6d590011636d904accfe59f12f9d66a0221c2558e3a2",
+              "bytesHex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "outerOwner": "b179cd92366fa6959caf06283fed60ada207b6622c3df4b377debb19b3bca931",
+            "identityKey": "6d9bbf3764973bfa30337b09731d2ec7e00cc5c480ac1d8319a7b94a57461025",
+            "outcome": "applied",
+            "contexts": ["current", "restoreOrigin"]
+          }
+        ],
+        "actors": [
+          {
+            "lineage": "body",
+            "actorId": "a_00000000000000000000000000000002",
+            "identityKey": "6d9bbf3764973bfa30337b09731d2ec7e00cc5c480ac1d8319a7b94a57461025"
+          }
+        ],
+        "settlements": [],
+        "mappings": [],
+        "ordinaryEffects": 1,
+        "bundles": [
+          {
+            "id": "manual",
+            "mutationId": "mutation:post",
+            "replayId": "replay:post",
+            "fingerprint": {
+              "length": 32,
+              "digest": "bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9",
+              "bytesHex": "4444444444444444444444444444444444444444444444444444444444444444"
+            },
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000002_0000000000000001",
+                "actorId": "a_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "c2f480d4dda9f4522b9f6d590011636d904accfe59f12f9d66a0221c2558e3a2",
+                  "bytesHex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                },
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000002_0000000000000002",
+                "actorId": "a_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "2b26816b927877095c29b14358af3c137109084ba54aa6aa6e19734940d7ae98",
+                  "bytesHex": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                },
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "kind": "success",
+              "reached": [
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000002_0000000000000001"
+                },
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000002_0000000000000002"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "manual",
+          "expected": {
+            "status": "applied",
+            "order": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000002_0000000000000001"
+              },
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000002_0000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groups": 2,
+            "actors": 1,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "caught private missing dependency abort rolls back ordinary and hosted state",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "table": "notes",
+            "rowId": "row-1",
+            "field": "body",
+            "epoch": 0,
+            "state": "active",
+            "originalFieldId": "notes/row-1/body",
+            "detached": false
+          }
+        ],
+        "groups": [],
+        "actors": [],
+        "settlements": [],
+        "mappings": [],
+        "ordinaryEffects": 0,
+        "bundles": [
+          {
+            "id": "missing",
+            "mutationId": "mutation:missing",
+            "replayId": "replay:missing",
+            "fingerprint": {
+              "length": 32,
+              "digest": "84126d0dd850199be29021aadbaee68cb9199047b1cb7ec9894ddb1e3562783c",
+              "bytesHex": "5555555555555555555555555555555555555555555555555555555555555555"
+            },
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000003_0000000000000002",
+                "actorId": "a_00000000000000000000000000000003",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "4d12332c7f14cdaafa2b617b50feec749250000a8d75662c72c8931374176fca",
+                  "bytesHex": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                },
+                "dependencies": [
+                  {
+                    "lineage": "body",
+                    "groupId": "g_00000000000000000000000000000003_0000000000000001",
+                    "kind": "external",
+                    "context": "current",
+                    "provenance": "hosted"
+                  }
+                ]
+              }
+            ],
+            "handler": {
+              "kind": "missingDependencyCaught",
+              "reached": [
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000003_0000000000000002"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "missing",
+          "expected": {
+            "status": "nonterminal",
+            "cause": "missingDependency"
+          }
+        },
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "missing",
+          "expected": {
+            "status": "nonterminal",
+            "cause": "missingDependency"
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 0,
+            "groups": 0,
+            "actors": 0,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "terminal member phases preserve existing rows and classify new prefix",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "table": "notes",
+            "rowId": "row-1",
+            "field": "body",
+            "epoch": 0,
+            "state": "active",
+            "originalFieldId": "notes/row-1/body",
+            "detached": false
+          }
+        ],
+        "groups": [],
+        "actors": [],
+        "settlements": [],
+        "mappings": [],
+        "ordinaryEffects": 0,
+        "bundles": [
+          {
+            "id": "phases",
+            "mutationId": "mutation:phases",
+            "replayId": "replay:phases",
+            "fingerprint": {
+              "length": 32,
+              "digest": "352302489bc2fcf025cf00cda8308033f97ac87712ce90b4d7cd72c58e4c3af9",
+              "bytesHex": "6666666666666666666666666666666666666666666666666666666666666666"
+            },
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000004_0000000000000001",
+                "actorId": "a_00000000000000000000000000000004",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "02d449a31fbb267c8f352e9968a79e3e5fc95c1bbeaa502fd6454ebde5a4bedc",
+                  "bytesHex": "1111111111111111111111111111111111111111111111111111111111111111"
+                },
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000004_0000000000000002",
+                "actorId": "a_00000000000000000000000000000004",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "9f72ea0cf49536e3c66c787f705186df9a4378083753ae9536d65b3ad7fcddc4",
+                  "bytesHex": "2222222222222222222222222222222222222222222222222222222222222222"
+                },
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000004_0000000000000003",
+                "actorId": "a_00000000000000000000000000000004",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a",
+                  "bytesHex": "3333333333333333333333333333333333333333333333333333333333333333"
+                },
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "kind": "semanticFailure",
+              "reached": [
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000004_0000000000000001"
+                },
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000004_0000000000000002"
+                }
+              ],
+              "failing": {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000004_0000000000000002"
+              },
+              "code": "invalidGroup"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "phases",
+          "expected": {
+            "status": "rejected",
+            "scope": "bundle",
+            "code": "invalidGroup",
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000004_0000000000000001",
+                "outcome": "rejected",
+                "code": "bundleRejected",
+                "source": "createdGroup"
+              },
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000004_0000000000000002",
+                "outcome": "rejected",
+                "code": "invalidGroup",
+                "source": "createdGroup"
+              },
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000004_0000000000000003",
+                "outcome": "rejected",
+                "code": "bundleRejected",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groups": 2,
+            "actors": 1,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "provisional alias maps once and conflicting final mapping rolls back",
+      "initial": {
+        "lineages": [
+          {
+            "id": "draft",
+            "kind": "alias",
+            "key": "pf_c20ee93758e5bc559295f304a2f292e298e516fde51e57e15856fe2a89486542",
+            "epoch": 0,
+            "state": "unresolved",
+            "originalFieldId": "provisional/pf_c20ee93758e5bc559295f304a2f292e298e516fde51e57e15856fe2a89486542",
+            "detached": false
+          }
+        ],
+        "groups": [],
+        "actors": [],
+        "settlements": [],
+        "mappings": [],
+        "ordinaryEffects": 0,
+        "bundles": [
+          {
+            "id": "winner",
+            "mutationId": "mutation:alias",
+            "replayId": "replay:alias-a",
+            "fingerprint": {
+              "length": 32,
+              "digest": "e29442e61ad354e5cb0831e2e8359e8fb50cf024ad5a8f407c8f9de63bdf7371",
+              "bytesHex": "7777777777777777777777777777777777777777777777777777777777777777"
+            },
+            "ordinaryEffects": 1,
+            "inserts": [
+              {
+                "lineage": "draft",
+                "insertOrdinal": 0,
+                "table": "notes",
+                "field": "body",
+                "finalKey": "notes/row-a/body"
+              }
+            ],
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "g_00000000000000000000000000000005_0000000000000001",
+                "actorId": "a_00000000000000000000000000000005",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9",
+                  "bytesHex": "4444444444444444444444444444444444444444444444444444444444444444"
+                },
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "kind": "success",
+              "reached": [
+                {
+                  "lineage": "draft",
+                  "groupId": "g_00000000000000000000000000000005_0000000000000001"
+                }
+              ]
+            }
+          },
+          {
+            "id": "loser",
+            "mutationId": "mutation:alias",
+            "replayId": "replay:alias-b",
+            "fingerprint": {
+              "length": 32,
+              "digest": "e8b72e0b71c772f8398f58104fb04c243c67ec46014cb06c22329c49b03d4c86",
+              "bytesHex": "8888888888888888888888888888888888888888888888888888888888888888"
+            },
+            "ordinaryEffects": 1,
+            "inserts": [
+              {
+                "lineage": "draft",
+                "insertOrdinal": 0,
+                "table": "notes",
+                "field": "body",
+                "finalKey": "notes/row-b/body"
+              }
+            ],
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "g_00000000000000000000000000000005_0000000000000002",
+                "actorId": "a_00000000000000000000000000000005",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "84126d0dd850199be29021aadbaee68cb9199047b1cb7ec9894ddb1e3562783c",
+                  "bytesHex": "5555555555555555555555555555555555555555555555555555555555555555"
+                },
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "kind": "success",
+              "reached": [
+                {
+                  "lineage": "draft",
+                  "groupId": "g_00000000000000000000000000000005_0000000000000002"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "winner",
+          "expected": {
+            "status": "applied",
+            "order": [
+              {
+                "lineage": "draft",
+                "groupId": "g_00000000000000000000000000000005_0000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "loser",
+          "expected": {
+            "status": "rejected",
+            "scope": "outer",
+            "code": "identityConflict",
+            "members": [
+              {
+                "lineage": "draft",
+                "groupId": "g_00000000000000000000000000000005_0000000000000002",
+                "outcome": "rejected",
+                "code": "identityConflict",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 2,
+            "groups": 1,
+            "actors": 1,
+            "mappings": 1,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "handler reach ignores an unreached tombstoned sibling",
+      "initial": {
+        "lineages": [
+          {
+            "id": "early",
+            "kind": "final",
+            "table": "notes",
+            "rowId": "row-early",
+            "field": "body",
+            "epoch": 0,
+            "state": "active",
+            "originalFieldId": "notes/row-early/body",
+            "detached": false
+          },
+          {
+            "id": "late",
+            "kind": "final",
+            "table": "notes",
+            "rowId": "row-late",
+            "field": "body",
+            "epoch": 0,
+            "state": "active",
+            "originalFieldId": "notes/row-late/body",
+            "detached": true
+          }
+        ],
+        "groups": [],
+        "actors": [],
+        "settlements": [],
+        "mappings": [],
+        "ordinaryEffects": 0,
+        "bundles": [
+          {
+            "id": "partial-bare",
+            "mutationId": "mutation:partial-bare",
+            "replayId": "replay:partial-bare",
+            "fingerprint": {
+              "length": 32,
+              "digest": "bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9",
+              "bytesHex": "4444444444444444444444444444444444444444444444444444444444444444"
+            },
+            "ordinaryEffects": 1,
+            "scheduledEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "early",
+                "groupId": "g_00000000000000000000000000000007_0000000000000001",
+                "actorId": "a_00000000000000000000000000000007",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e",
+                  "bytesHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "dependencies": []
+              },
+              {
+                "lineage": "late",
+                "groupId": "g_00000000000000000000000000000008_0000000000000001",
+                "actorId": "a_00000000000000000000000000000008",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "4ca14526b2751b640d549ce7caf8ac39438592211a0ec370064d57666a682ad6",
+                  "bytesHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "kind": "bareError",
+              "reached": [
+                {
+                  "lineage": "early",
+                  "groupId": "g_00000000000000000000000000000007_0000000000000001"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "startRemoval",
+          "lineage": "late",
+          "expectedEpoch": 0,
+          "originalFieldId": "notes/row-late/body",
+          "expected": {
+            "status": "started"
+          }
+        },
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "partial-bare",
+          "expected": {
+            "status": "nonterminal",
+            "cause": "bareError"
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 0,
+            "groups": 0,
+            "actors": 0,
+            "mappings": 0,
+            "tombstones": 1,
+            "activeLineages": 1,
+            "removingLineages": 1,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "unseen stale epoch persists the admitted group rejection",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "table": "notes",
+            "rowId": "row-stale",
+            "field": "body",
+            "epoch": 1,
+            "state": "active",
+            "originalFieldId": "notes/row-stale/body",
+            "detached": false
+          }
+        ],
+        "groups": [],
+        "actors": [],
+        "settlements": [],
+        "mappings": [],
+        "ordinaryEffects": 0,
+        "bundles": [
+          {
+            "id": "stale",
+            "mutationId": "mutation:stale",
+            "replayId": "replay:stale",
+            "fingerprint": {
+              "length": 32,
+              "digest": "84126d0dd850199be29021aadbaee68cb9199047b1cb7ec9894ddb1e3562783c",
+              "bytesHex": "5555555555555555555555555555555555555555555555555555555555555555"
+            },
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000007_0000000000000002",
+                "actorId": "a_00000000000000000000000000000007",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "e0e77a507412b120f6ede61f62295b1a7b2ff19d3dcc8f7253e51663470c888e",
+                  "bytesHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "kind": "success",
+              "reached": [
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000007_0000000000000002"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "stale",
+          "expected": {
+            "status": "rejected",
+            "scope": "bundle",
+            "code": "staleEpoch",
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000007_0000000000000002",
+                "outcome": "rejected",
+                "code": "staleEpoch",
+                "source": "createdGroup"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groups": 1,
+            "actors": 1,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "exact existing group rechecks immutable actor binding",
+      "initial": {
+        "lineages": [
+          {
+            "id": "body",
+            "kind": "final",
+            "table": "notes",
+            "rowId": "row-1",
+            "field": "body",
+            "epoch": 0,
+            "state": "active",
+            "originalFieldId": "notes/row-1/body",
+            "detached": false
+          }
+        ],
+        "groups": [
+          {
+            "lineage": "body",
+            "groupId": "g_00000000000000000000000000000002_0000000000000001",
+            "actorId": "a_00000000000000000000000000000002",
+            "epoch": 0,
+            "fingerprint": {
+              "length": 32,
+              "digest": "c2f480d4dda9f4522b9f6d590011636d904accfe59f12f9d66a0221c2558e3a2",
+              "bytesHex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "outerOwner": "b179cd92366fa6959caf06283fed60ada207b6622c3df4b377debb19b3bca931",
+            "identityKey": "60d8a6dea0520615571a9e1ab0d3e0202581ac3ee8b745962ab22946bb7db184",
+            "outcome": "applied",
+            "contexts": ["current", "restoreOrigin"]
+          }
+        ],
+        "actors": [
+          {
+            "lineage": "body",
+            "actorId": "a_00000000000000000000000000000002",
+            "identityKey": "60d8a6dea0520615571a9e1ab0d3e0202581ac3ee8b745962ab22946bb7db184"
+          }
+        ],
+        "settlements": [],
+        "mappings": [],
+        "ordinaryEffects": 1,
+        "bundles": [
+          {
+            "id": "manual",
+            "mutationId": "mutation:post",
+            "replayId": "replay:post",
+            "fingerprint": {
+              "length": 32,
+              "digest": "bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9",
+              "bytesHex": "4444444444444444444444444444444444444444444444444444444444444444"
+            },
+            "ordinaryEffects": 1,
+            "inserts": [],
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000002_0000000000000001",
+                "actorId": "a_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "c2f480d4dda9f4522b9f6d590011636d904accfe59f12f9d66a0221c2558e3a2",
+                  "bytesHex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                },
+                "dependencies": []
+              },
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000002_0000000000000002",
+                "actorId": "a_00000000000000000000000000000002",
+                "epoch": 0,
+                "fingerprint": {
+                  "length": 32,
+                  "digest": "2b26816b927877095c29b14358af3c137109084ba54aa6aa6e19734940d7ae98",
+                  "bytesHex": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                },
+                "dependencies": []
+              }
+            ],
+            "handler": {
+              "kind": "success",
+              "reached": [
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000002_0000000000000001"
+                },
+                {
+                  "lineage": "body",
+                  "groupId": "g_00000000000000000000000000000002_0000000000000002"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "type": "attempt",
+          "authenticatedAs": "https://issuer.example|user:alpha",
+          "bundle": "manual",
+          "expected": {
+            "status": "rejected",
+            "scope": "outer",
+            "code": "identityConflict",
+            "members": [
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000002_0000000000000001",
+                "outcome": "rejected",
+                "code": "identityConflict",
+                "source": "outerClaim"
+              },
+              {
+                "lineage": "body",
+                "groupId": "g_00000000000000000000000000000002_0000000000000002",
+                "outcome": "rejected",
+                "code": "bundleRejected",
+                "source": "outerClaim"
+              }
+            ]
+          }
+        },
+        {
+          "type": "state",
+          "expected": {
+            "settlements": 1,
+            "groups": 1,
+            "actors": 1,
+            "mappings": 0,
+            "tombstones": 0,
+            "activeLineages": 1,
+            "removingLineages": 0,
+            "ordinaryEffects": 1
+          }
+        }
+      ]
+    }
+  ]
+}

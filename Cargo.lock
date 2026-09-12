@@ -466,18 +466,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "convex-crdt"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "num-bigint",
- "proptest",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
 name = "convex_sync_types"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1445,6 +1433,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "merge"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "criterion",
+ "num-bigint",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -2436,11 +2437,11 @@ name = "storage"
 version = "0.0.0"
 dependencies = [
  "base64 0.13.1",
- "convex-crdt",
  "criterion",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
+ "merge",
  "proptest",
  "rustc-hash",
  "sea-query",
@@ -2448,7 +2449,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.18",
- "tokio",
  "turso_core",
  "uuid",
 ]

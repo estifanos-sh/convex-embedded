@@ -1,0 +1,369 @@
+{
+  "cases": [
+    {
+      "name": "null",
+      "inputHex": "00",
+      "expected": {
+        "status": "valid",
+        "key": "null"
+      }
+    },
+    {
+      "name": "false",
+      "inputHex": "01",
+      "expected": {
+        "status": "valid",
+        "key": "boolean:false"
+      }
+    },
+    {
+      "name": "true",
+      "inputHex": "02",
+      "expected": {
+        "status": "valid",
+        "key": "boolean:true"
+      }
+    },
+    {
+      "name": "empty string",
+      "inputHex": "0300",
+      "expected": {
+        "status": "valid",
+        "key": "string:"
+      }
+    },
+    {
+      "name": "astral string",
+      "inputHex": "030541f09f9880",
+      "expected": {
+        "status": "valid",
+        "key": "string:A😀"
+      }
+    },
+    {
+      "name": "bigint zero",
+      "inputHex": "0400",
+      "expected": {
+        "status": "valid",
+        "key": "bigint:0"
+      }
+    },
+    {
+      "name": "bigint positive one",
+      "inputHex": "040101",
+      "expected": {
+        "status": "valid",
+        "key": "bigint:1"
+      }
+    },
+    {
+      "name": "bigint negative one",
+      "inputHex": "048101",
+      "expected": {
+        "status": "valid",
+        "key": "bigint:-1"
+      }
+    },
+    {
+      "name": "bigint 256 crosses a magnitude byte",
+      "inputHex": "04020100",
+      "expected": {
+        "status": "valid",
+        "key": "bigint:256"
+      }
+    },
+    {
+      "name": "bigint exact positive 256-bit magnitude",
+      "inputHex": "0420ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expected": {
+        "status": "valid",
+        "key": "bigint:115792089237316195423570985008687907853269984665640564039457584007913129639935"
+      }
+    },
+    {
+      "name": "bigint exact negative 256-bit magnitude",
+      "inputHex": "04a0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expected": {
+        "status": "valid",
+        "key": "bigint:-115792089237316195423570985008687907853269984665640564039457584007913129639935"
+      }
+    },
+    {
+      "name": "number positive zero",
+      "inputHex": "050000000000000000",
+      "expected": {
+        "status": "valid",
+        "key": "number:0000000000000000"
+      }
+    },
+    {
+      "name": "number negative zero",
+      "inputHex": "058000000000000000",
+      "expected": {
+        "status": "valid",
+        "key": "number:8000000000000000"
+      }
+    },
+    {
+      "name": "number positive infinity",
+      "inputHex": "057ff0000000000000",
+      "expected": {
+        "status": "valid",
+        "key": "number:7ff0000000000000"
+      }
+    },
+    {
+      "name": "number negative infinity",
+      "inputHex": "05fff0000000000000",
+      "expected": {
+        "status": "valid",
+        "key": "number:fff0000000000000"
+      }
+    },
+    {
+      "name": "number smallest positive subnormal",
+      "inputHex": "050000000000000001",
+      "expected": {
+        "status": "valid",
+        "key": "number:0000000000000001"
+      }
+    },
+    {
+      "name": "number canonical NaN",
+      "inputHex": "057ff8000000000000",
+      "expected": {
+        "status": "valid",
+        "key": "number:7ff8000000000000"
+      }
+    },
+    {
+      "name": "empty bytes",
+      "inputHex": "0600",
+      "expected": {
+        "status": "valid",
+        "key": "bytes:"
+      }
+    },
+    {
+      "name": "binary bytes",
+      "inputHex": "06030001ff",
+      "expected": {
+        "status": "valid",
+        "key": "bytes:0001ff"
+      }
+    },
+    {
+      "name": "dynamic container ref omits kind",
+      "inputHex": "0700000000000000000000000000000001000000000000000000",
+      "expected": {
+        "status": "valid",
+        "key": "container:00000000000000000000000000000001000000000000000000"
+      }
+    },
+    {
+      "name": "array",
+      "inputHex": "08020002",
+      "expected": {
+        "status": "valid",
+        "key": "array:[null,boolean:true]"
+      }
+    },
+    {
+      "name": "multilingual and prototype-sensitive object keys",
+      "inputHex": "09030000095f5f70726f746f5f5f03047361666502c3a9040101",
+      "expected": {
+        "status": "valid",
+        "key": "object:{=null,__proto__=string:safe,é=bigint:1}"
+      }
+    },
+    {
+      "name": "exact sixteen-level value nesting",
+      "inputHex": "080108010801080108010801080108010801080108010801080108010801080100",
+      "expected": {
+        "status": "valid",
+        "key": "array:[array:[array:[array:[array:[array:[array:[array:[array:[array:[array:[array:[array:[array:[array:[array:[null]]]]]]]]]]]]]]]]"
+      }
+    },
+    {
+      "name": "seventeen-level value nesting is one over",
+      "inputHex": "0801080108010801080108010801080108010801080108010801080108010801080100",
+      "expected": {
+        "status": "rejected",
+        "code": "limitExceeded",
+        "meter": "valueNesting"
+      }
+    },
+    {
+      "name": "unknown value tag",
+      "inputHex": "ff",
+      "expected": {
+        "status": "rejected",
+        "code": "unknownTag"
+      }
+    },
+    {
+      "name": "nonminimal vu32 precedes missing string",
+      "inputHex": "038000",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "invalid UTF-8",
+      "inputHex": "0301ff",
+      "expected": {
+        "status": "rejected",
+        "code": "invalidUtf8"
+      }
+    },
+    {
+      "name": "truncated string",
+      "inputHex": "030261",
+      "expected": {
+        "status": "rejected",
+        "code": "truncated"
+      }
+    },
+    {
+      "name": "bigint negative zero",
+      "inputHex": "0480",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "bigint reserved descriptor",
+      "inputHex": "0421",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "bigint redundant leading zero",
+      "inputHex": "04020001",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "bigint truncated magnitude",
+      "inputHex": "040201",
+      "expected": {
+        "status": "rejected",
+        "code": "truncated"
+      }
+    },
+    {
+      "name": "noncanonical NaN",
+      "inputHex": "057ff0000000000001",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "container ref zero actor",
+      "inputHex": "0700000000000000000000000000000000000000000000000000",
+      "expected": {
+        "status": "rejected",
+        "code": "zeroActor"
+      }
+    },
+    {
+      "name": "array count one over precedes truncation",
+      "inputHex": "088140",
+      "expected": {
+        "status": "rejected",
+        "code": "limitExceeded",
+        "meter": "arrayItems"
+      }
+    },
+    {
+      "name": "object count one over precedes truncation",
+      "inputHex": "098108",
+      "expected": {
+        "status": "rejected",
+        "code": "limitExceeded",
+        "meter": "objectEntries"
+      }
+    },
+    {
+      "name": "object keys out of order",
+      "inputHex": "0902016200016100",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    },
+    {
+      "name": "duplicate object key",
+      "inputHex": "0902016100016102",
+      "expected": {
+        "status": "rejected",
+        "code": "nonCanonical"
+      }
+    }
+  ],
+  "authorStrings": [
+    {
+      "name": "well-formed surrogate pair",
+      "utf16Hex": "0041d83dde00",
+      "expected": {
+        "status": "valid",
+        "utf8Hex": "41f09f9880"
+      }
+    },
+    {
+      "name": "unpaired high surrogate",
+      "utf16Hex": "d800",
+      "expected": {
+        "status": "rejected",
+        "code": "invalidUnicode"
+      }
+    },
+    {
+      "name": "unpaired low surrogate",
+      "utf16Hex": "dc00",
+      "expected": {
+        "status": "rejected",
+        "code": "invalidUnicode"
+      }
+    }
+  ],
+  "equality": [
+    {
+      "name": "positive and negative zero differ",
+      "leftHex": "050000000000000000",
+      "rightHex": "058000000000000000",
+      "equal": false
+    },
+    {
+      "name": "canonical NaNs are equal",
+      "leftHex": "057ff8000000000000",
+      "rightHex": "057ff8000000000000",
+      "equal": true
+    },
+    {
+      "name": "NFC and NFD strings remain distinct",
+      "leftHex": "0302c3a9",
+      "rightHex": "030365cc81",
+      "equal": false
+    },
+    {
+      "name": "bigint and number one differ",
+      "leftHex": "040101",
+      "rightHex": "053ff0000000000000",
+      "equal": false
+    },
+    {
+      "name": "diagnostic rendering cannot collapse array structure",
+      "leftHex": "0801030a612c737472696e673a62",
+      "rightHex": "0802030161030162",
+      "equal": false
+    }
+  ]
+}

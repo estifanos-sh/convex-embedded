@@ -1,0 +1,99 @@
+{
+  "laws": ["anchor.stable-token-kinds"],
+  "name": "durable text anchors accept only stable scalar identities",
+  "initialEpoch": "1",
+  "containers": [
+    {
+      "id": "text",
+      "kind": "text"
+    }
+  ],
+  "attempts": [
+    {
+      "id": "tokens",
+      "group": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "textInsert",
+            "id": "alice:1:0",
+            "containerId": "text",
+            "afterScalarId": null,
+            "text": "éx"
+          }
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "type": "deliver",
+      "attempt": "tokens",
+      "expected": {
+        "status": "applied",
+        "activated": []
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorCreate",
+        "anchor": "text-scalar",
+        "containerId": "text",
+        "token": "alice:1:0/1",
+        "side": "before"
+      },
+      "expected": {
+        "status": "applied"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorCreate",
+        "anchor": "text-operation",
+        "containerId": "text",
+        "token": "alice:1:0",
+        "side": "after"
+      },
+      "expected": {
+        "status": "rejected",
+        "code": "anchorUnavailable"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorCreate",
+        "anchor": "past-text-end",
+        "containerId": "text",
+        "token": "alice:1:0/2",
+        "side": "after"
+      },
+      "expected": {
+        "status": "rejected",
+        "code": "anchorUnavailable"
+      }
+    },
+    {
+      "type": "reopen"
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorCreate",
+        "anchor": "text-scalar",
+        "containerId": "text",
+        "token": "alice:1:0/1",
+        "side": "before"
+      },
+      "expected": {
+        "status": "duplicate"
+      }
+    }
+  ]
+}

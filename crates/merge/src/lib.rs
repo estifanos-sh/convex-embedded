@@ -1,0 +1,43 @@
+//! Convex-native CRDT primitives, fixed-width causal identities, and the merge engine.
+//!
+//! The engine is the same one the language-neutral conformance suite executes. It is exposed here
+//! rather than compiled per test binary so the product has one merge implementation instead of a
+//! production copy and a reviewed copy that could drift apart.
+
+#![forbid(unsafe_code)]
+
+mod author;
+pub mod bytes;
+pub mod change;
+pub mod checkpoint;
+mod encode;
+pub mod engine;
+pub mod hashing;
+mod identity;
+pub mod protocol;
+pub mod token;
+mod wire;
+
+pub use author::{
+    author_visibility_group, AuthoredGroup, GroupAuthor, GroupAuthorView, GroupPosition,
+    TextInsertion,
+};
+pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
+
+pub use encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader};
+pub use engine::{Engine, EngineError};
+pub use wire::{decode_group, WireError};
+
+pub fn decode_group_id(bytes: &[u8]) -> Result<GroupId, String> {
+    let group = decode_group(bytes).map_err(|error| format!("{error:?}"))?;
+    let actor: [u8; 16] = bytes::decode_hex(&group.actor_id)
+        .map_err(|error| error.to_string())?
+        .try_into()
+        .map_err(|_| "group actor must be exactly 16 bytes".to_owned())?;
+    let actor = identity::ActorId::decode(&actor).map_err(|error| error.to_string())?;
+    let counter = group
+        .counter
+        .parse::<u64>()
+        .map_err(|_| "group counter must be an exact unsigned integer".to_owned())?;
+    Ok(GroupId::from_parts(actor, counter))
+}

@@ -1,0 +1,74 @@
+{
+  "checkpoints": [
+    {
+      "byteLength": 18672,
+      "delivery": ["setup:1", "seed:1", "alice:1", "peter:1"],
+      "name": "prefix-0",
+      "sha256": "367ae49c9c3d108e9b05120731b0ceb0056589d73c195c4493f88266b2981aef"
+    },
+    {
+      "byteLength": 18672,
+      "delivery": ["setup:1", "seed:1", "peter:1", "alice:1"],
+      "name": "prefix-1",
+      "sha256": "367ae49c9c3d108e9b05120731b0ceb0056589d73c195c4493f88266b2981aef"
+    },
+    {
+      "byteLength": 21179,
+      "delivery": ["carol:1", "bob:1"],
+      "name": "suffix-structural-forward",
+      "sha256": "aabfe2674d2336dde333b22676c369d92b8a64e6d91bfee91c534d6a39edd01f"
+    },
+    {
+      "byteLength": 21179,
+      "delivery": ["bob:1", "carol:1"],
+      "name": "suffix-structural-reverse",
+      "sha256": "aabfe2674d2336dde333b22676c369d92b8a64e6d91bfee91c534d6a39edd01f"
+    },
+    {
+      "byteLength": 23695,
+      "delivery": ["carol:1", "bob:1", "remover:1", "after:1"],
+      "name": "suffix-retracted-topology-future-anchors",
+      "sha256": "21eea3092236083211ea6386bd698413d12059a99022a701f1bd00d54d158ed0"
+    },
+    {
+      "byteLength": 22150,
+      "delivery": ["carol:1", "bob:1", "alice:2"],
+      "name": "suffix-selective-visibility-hidden",
+      "sha256": "9f333072afd7e585b3781493e69f65b210315bfbe4cfefe23c384666fa10d651"
+    },
+    {
+      "byteLength": 23121,
+      "delivery": ["carol:1", "bob:1", "alice:2", "alice:3"],
+      "name": "suffix-selective-visibility-restored",
+      "sha256": "891c80b1878a625a0d5602c1023f6ff3210f9388484612ea72da1f991f5ac968"
+    },
+    {
+      "byteLength": 25658,
+      "delivery": ["carol:1", "bob:1", "remover:1", "after:1", "restore:rev:prefix", "dana:1"],
+      "name": "restore",
+      "sha256": "30a3f4b7820e940a4390c22482654473f5b4c5ef73067125aa134dd8aca0cd42"
+    }
+  ],
+  "groupFingerprint": {
+    "algorithm": "SHA-256",
+    "framing": "UTF8(convex-embedded/merge/group-fingerprint\\0) || u32be(length) || canonicalGroupJson",
+    "groups": [
+      {
+        "fingerprint": "717b646134abd177a3488dbe3c5e5eb0600f2d8782fb37ff081a2cf684beeee2",
+        "id": "setup:1"
+      },
+      {
+        "fingerprint": "6fe8c2ee7152e6125f4ae999abf8bcbf3cd5f0ab40dbbdacc9f83613e52a92f9",
+        "id": "seed:1"
+      },
+      {
+        "fingerprint": "2440863e0c353615202e5aa93f11e94e031afd09221c1bea1a405f5388e1eb9d",
+        "id": "alice:1"
+      },
+      {
+        "fingerprint": "360928236d3541b77cdc4bd31205d5938c3af6dbea8f1e38744f57e238b7714d",
+        "id": "peter:1"
+      }
+    ]
+  }
+}

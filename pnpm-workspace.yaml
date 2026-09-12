@@ -25,15 +25,13 @@ catalog:
   ws: ^8.21.0
   "@types/ws": ^8.18.1
   convex: ^1.45.0
-  oxc-resolver: ^11.24.2
   unplugin: ^2.3.10
   # Held to the 3.7 line: 3.8 requires an explicit .d.cts --dts path for WASI builds in module
   # packages and otherwise refuses to emit, which breaks the wasm artifact.
   "@napi-rs/cli": ~3.7.0
-  # Required by @napi-rs/cli for the wasm32-wasip1-threads build; it arrived transitively before
-  # and vanished on a lockfile regeneration, taking the wasm artifact with it. All three emnapi
-  # packages must be the exact same version or napi refuses the build.
-  emnapi: 1.11.3
+  # Required by @napi-rs/cli for the wasm32-wasip1-threads build; they arrived transitively before
+  # and vanished on a lockfile regeneration, taking the wasm artifact with them. Both packages
+  # must be the exact same version or napi refuses the build.
   "@emnapi/core": 1.11.3
   "@emnapi/runtime": 1.11.3
   "@napi-rs/wasm-runtime": ^1.1.4
@@ -55,17 +53,12 @@ catalog:
   fast-check: ^4.8.0
   convex-helpers: ^0.1.120
   "@convex-dev/migrations": ^0.3.5
-  pkg-pr-new: 0.0.75
   react-test-renderer: 19.1.0
   "@types/react-test-renderer": 19.1.0
   fallow: 3.14.0
-  loro-crdt: 1.13.1
-  loro-prosemirror: ^0.4.4
   prosemirror-model: 1.25.9
   prosemirror-state: ^1.4.4
 overrides:
-  # ProseMirror throws on a duplicated prosemirror-model instance, so every consumer — the
-  # BlockNote demo tree and loro-prosemirror's own `^1.18.1` range — must resolve one copy.
   prosemirror-model: 1.25.9
   vite: "catalog:"
   vitest: "catalog:"

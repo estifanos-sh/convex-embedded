@@ -1,0 +1,396 @@
+{
+  "creatorHidden": {
+    "scenario": {
+      "law": "checkpoint.normalized-hidden-creator",
+      "name": "later visible placements cannot resurrect hidden creations",
+      "epoch": "1",
+      "containers": [
+        {
+          "id": "page",
+          "kind": "map"
+        }
+      ],
+      "groups": [
+        {
+          "id": "setup:1",
+          "actorId": "setup",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": [],
+          "operations": [
+            {
+              "type": "containerCreate",
+              "id": "setup:1:0",
+              "kind": "sequence",
+              "owner": {
+                "operationId": "setup:1:1",
+                "path": []
+              }
+            },
+            {
+              "type": "mapAssign",
+              "id": "setup:1:1",
+              "containerId": "page",
+              "key": "items",
+              "value": {
+                "type": "container",
+                "containerId": "setup:1:0",
+                "kind": "sequence"
+              }
+            },
+            {
+              "type": "containerCreate",
+              "id": "setup:1:2",
+              "kind": "tree",
+              "owner": {
+                "operationId": "setup:1:3",
+                "path": []
+              }
+            },
+            {
+              "type": "mapAssign",
+              "id": "setup:1:3",
+              "containerId": "page",
+              "key": "outline",
+              "value": {
+                "type": "container",
+                "containerId": "setup:1:2",
+                "kind": "tree"
+              }
+            }
+          ]
+        },
+        {
+          "id": "ivy:1",
+          "actorId": "ivy",
+          "counter": "1",
+          "epoch": "1",
+          "dependencyGroupIds": ["setup:1"],
+          "operations": [
+            {
+              "type": "sequenceInsert",
+              "id": "ivy:1:0",
+              "containerId": "setup:1:0",
+              "elementId": "ivy:1:0",
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "created"
+              }
+            },
+            {
+              "type": "treeInsert",
+              "id": "ivy:1:1",
+              "containerId": "setup:1:2",
+              "nodeId": "ivy:1:1",
+              "parentNodeId": null,
+              "afterPositionId": null,
+              "value": {
+                "type": "string",
+                "value": "created"
+              }
+            }
+          ]
+        },
+        {
+          "id": "ivy:2",
+          "actorId": "ivy",
+          "counter": "2",
+          "epoch": "1",
+          "dependencyGroupIds": ["ivy:1"],
+          "operations": [
+            {
+              "type": "sequenceMove",
+              "id": "ivy:2:0",
+              "containerId": "setup:1:0",
+              "elementId": "ivy:1:0",
+              "afterPositionId": null
+            },
+            {
+              "type": "treeMove",
+              "id": "ivy:2:1",
+              "containerId": "setup:1:2",
+              "nodeId": "ivy:1:1",
+              "parentNodeId": null,
+              "afterPositionId": null
+            }
+          ]
+        },
+        {
+          "id": "ivy:3",
+          "actorId": "ivy",
+          "counter": "3",
+          "epoch": "1",
+          "dependencyGroupIds": ["ivy:2"],
+          "operations": [
+            {
+              "type": "groupVisibilityAssign",
+              "id": "ivy:3:0",
+              "groupId": "ivy:1",
+              "visible": false
+            }
+          ]
+        }
+      ],
+      "deliveries": [],
+      "prefixes": [],
+      "expected": {}
+    },
+    "prefixDelivery": ["setup:1", "ivy:1", "ivy:2"],
+    "suffixDelivery": ["ivy:3"],
+    "expectedBefore": {
+      "page": {
+        "kind": "map",
+        "entries": [
+          {
+            "key": "items",
+            "value": {
+              "type": "container",
+              "containerId": "setup:1:0",
+              "kind": "sequence"
+            }
+          },
+          {
+            "key": "outline",
+            "value": {
+              "type": "container",
+              "containerId": "setup:1:2",
+              "kind": "tree"
+            }
+          }
+        ]
+      },
+      "setup:1:0": {
+        "kind": "sequence",
+        "elements": [
+          {
+            "id": "ivy:1:0",
+            "value": {
+              "type": "string",
+              "value": "created"
+            }
+          }
+        ]
+      },
+      "setup:1:2": {
+        "kind": "tree",
+        "roots": [
+          {
+            "id": "ivy:1:1",
+            "value": {
+              "type": "string",
+              "value": "created"
+            },
+            "children": []
+          }
+        ]
+      }
+    },
+    "expectedAfter": {
+      "page": {
+        "kind": "map",
+        "entries": [
+          {
+            "key": "items",
+            "value": {
+              "type": "container",
+              "containerId": "setup:1:0",
+              "kind": "sequence"
+            }
+          },
+          {
+            "key": "outline",
+            "value": {
+              "type": "container",
+              "containerId": "setup:1:2",
+              "kind": "tree"
+            }
+          }
+        ]
+      },
+      "setup:1:0": {
+        "kind": "sequence",
+        "elements": []
+      },
+      "setup:1:2": {
+        "kind": "tree",
+        "roots": []
+      }
+    }
+  },
+  "visibleJsonWitness": {
+    "suffix": "alice:3",
+    "expectedBefore": {
+      "tags": {
+        "kind": "set",
+        "values": []
+      }
+    },
+    "histories": [
+      {
+        "name": "red-hidden-by-observed-retraction",
+        "scenario": {
+          "law": "checkpoint.visible-json-information-boundary",
+          "name": "red causal history",
+          "epoch": "1",
+          "containers": [
+            {
+              "id": "tags",
+              "kind": "set"
+            }
+          ],
+          "groups": [
+            {
+              "id": "alice:1",
+              "actorId": "alice",
+              "counter": "1",
+              "epoch": "1",
+              "dependencyGroupIds": [],
+              "operations": [
+                {
+                  "type": "setAdd",
+                  "id": "alice:1:0",
+                  "containerId": "tags",
+                  "value": {
+                    "type": "string",
+                    "value": "red"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "alice:2",
+              "actorId": "alice",
+              "counter": "2",
+              "epoch": "1",
+              "dependencyGroupIds": ["alice:1"],
+              "operations": [
+                {
+                  "type": "setRetract",
+                  "id": "alice:2:0",
+                  "containerId": "tags",
+                  "value": {
+                    "type": "string",
+                    "value": "red"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "alice:3",
+              "actorId": "alice",
+              "counter": "3",
+              "epoch": "1",
+              "dependencyGroupIds": ["alice:2"],
+              "operations": [
+                {
+                  "type": "groupVisibilityAssign",
+                  "id": "alice:3:0",
+                  "groupId": "alice:2",
+                  "visible": false
+                }
+              ]
+            }
+          ],
+          "deliveries": [],
+          "prefixes": [],
+          "expected": {}
+        },
+        "prefixDelivery": ["alice:1", "alice:2"],
+        "expectedAfter": {
+          "tags": {
+            "kind": "set",
+            "values": [
+              {
+                "type": "string",
+                "value": "red"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "name": "blue-hidden-by-observed-retraction",
+        "scenario": {
+          "law": "checkpoint.visible-json-information-boundary",
+          "name": "blue causal history",
+          "epoch": "1",
+          "containers": [
+            {
+              "id": "tags",
+              "kind": "set"
+            }
+          ],
+          "groups": [
+            {
+              "id": "alice:1",
+              "actorId": "alice",
+              "counter": "1",
+              "epoch": "1",
+              "dependencyGroupIds": [],
+              "operations": [
+                {
+                  "type": "setAdd",
+                  "id": "alice:1:0",
+                  "containerId": "tags",
+                  "value": {
+                    "type": "string",
+                    "value": "blue"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "alice:2",
+              "actorId": "alice",
+              "counter": "2",
+              "epoch": "1",
+              "dependencyGroupIds": ["alice:1"],
+              "operations": [
+                {
+                  "type": "setRetract",
+                  "id": "alice:2:0",
+                  "containerId": "tags",
+                  "value": {
+                    "type": "string",
+                    "value": "blue"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "alice:3",
+              "actorId": "alice",
+              "counter": "3",
+              "epoch": "1",
+              "dependencyGroupIds": ["alice:2"],
+              "operations": [
+                {
+                  "type": "groupVisibilityAssign",
+                  "id": "alice:3:0",
+                  "groupId": "alice:2",
+                  "visible": false
+                }
+              ]
+            }
+          ],
+          "deliveries": [],
+          "prefixes": [],
+          "expected": {}
+        },
+        "prefixDelivery": ["alice:1", "alice:2"],
+        "expectedAfter": {
+          "tags": {
+            "kind": "set",
+            "values": [
+              {
+                "type": "string",
+                "value": "blue"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

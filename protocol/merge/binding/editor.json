@@ -1,0 +1,276 @@
+{
+  "composition": "cases/container/editor-observation.json",
+  "contentKey": "content",
+  "replacements": [
+    {
+      "from": "paragraph",
+      "to": "heading",
+      "text": "kept",
+      "kind": "text",
+      "reuse": true
+    },
+    {
+      "from": "heading",
+      "to": "paragraph",
+      "text": "kept",
+      "kind": "text",
+      "reuse": true
+    },
+    {
+      "from": "paragraph",
+      "to": "image",
+      "kind": null,
+      "reuse": false
+    },
+    {
+      "from": "paragraph",
+      "to": "file",
+      "kind": null,
+      "reuse": false
+    },
+    {
+      "from": "image",
+      "to": "paragraph",
+      "text": "new",
+      "kind": "text",
+      "reuse": false
+    },
+    {
+      "from": "file",
+      "to": "paragraph",
+      "text": "new",
+      "kind": "text",
+      "reuse": false
+    }
+  ],
+  "tableEdits": [
+    {
+      "type": "insertRow",
+      "expected": [
+        ["a", "b"],
+        ["a", "b"],
+        ["c", "d"]
+      ]
+    },
+    {
+      "type": "moveRow",
+      "expected": [
+        ["c", "d"],
+        ["a", "b"]
+      ]
+    },
+    {
+      "type": "retractRow",
+      "expected": [["c", "d"]]
+    },
+    {
+      "type": "insertColumn",
+      "expected": [
+        ["a", "a", "b"],
+        ["c", "c", "d"]
+      ]
+    },
+    {
+      "type": "moveColumn",
+      "expected": [
+        ["b", "a"],
+        ["d", "c"]
+      ]
+    },
+    {
+      "type": "retractColumn",
+      "expected": [["b"], ["d"]]
+    }
+  ],
+  "ownership": {
+    "root": "map",
+    "blocks": "tree",
+    "block": "map",
+    "inline": "text",
+    "rows": "tree",
+    "cells": "tree"
+  },
+  "initial": [
+    {
+      "id": "title",
+      "type": "heading",
+      "props": {
+        "level": 2
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "A🧪",
+          "styles": {
+            "bold": true
+          }
+        },
+        {
+          "type": "link",
+          "href": "https://example.com",
+          "content": [
+            {
+              "type": "text",
+              "text": "link",
+              "styles": {
+                "italic": true
+              }
+            }
+          ]
+        }
+      ],
+      "children": [
+        {
+          "id": "child",
+          "type": "paragraph",
+          "props": {},
+          "content": [
+            {
+              "type": "text",
+              "text": "nested",
+              "styles": {}
+            }
+          ],
+          "children": []
+        }
+      ]
+    },
+    {
+      "id": "image",
+      "type": "image",
+      "props": {
+        "url": "attachment://photo",
+        "caption": "Photo",
+        "name": "photo.png"
+      },
+      "children": []
+    },
+    {
+      "id": "table",
+      "type": "table",
+      "props": {},
+      "content": {
+        "type": "tableContent",
+        "columnWidths": [120, null],
+        "headerRows": 1,
+        "rows": [
+          {
+            "cells": [
+              [
+                {
+                  "type": "text",
+                  "text": "cell",
+                  "styles": {
+                    "underline": true
+                  }
+                }
+              ],
+              {
+                "type": "tableCell",
+                "props": {
+                  "backgroundColor": "default",
+                  "textColor": "default",
+                  "textAlignment": "left",
+                  "colspan": 1
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "other",
+                    "styles": {}
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "children": []
+    }
+  ],
+  "edits": [
+    {
+      "type": "textInsert",
+      "target": "title",
+      "index": 1,
+      "text": "X",
+      "expected": "text.insert"
+    },
+    {
+      "type": "textDelete",
+      "target": "title",
+      "index": 1,
+      "length": 1,
+      "expected": "text.retract"
+    },
+    {
+      "type": "format",
+      "target": "title",
+      "index": 0,
+      "length": 2,
+      "key": "link",
+      "value": "https://example.org",
+      "expected": "text.mark.assign"
+    },
+    {
+      "type": "format",
+      "target": "title",
+      "index": 0,
+      "length": 2,
+      "key": "bold",
+      "value": null,
+      "expected": "text.mark.retract"
+    },
+    {
+      "type": "blockProps",
+      "target": "title",
+      "blockType": "paragraph",
+      "props": {
+        "textAlignment": "center"
+      },
+      "expected": "map.assign"
+    },
+    {
+      "type": "blockMove",
+      "target": "child",
+      "parent": null,
+      "index": 0,
+      "expected": "tree.move"
+    },
+    {
+      "type": "blockInsert",
+      "parent": "title",
+      "index": 0,
+      "block": {
+        "id": "new",
+        "type": "paragraph",
+        "props": {},
+        "content": [],
+        "children": []
+      },
+      "expected": "tree.insert"
+    },
+    {
+      "type": "blockRetract",
+      "target": "image",
+      "expected": "tree.retract"
+    },
+    {
+      "type": "textInsert",
+      "target": "table/row/0/cell/0",
+      "index": 0,
+      "text": "T",
+      "expected": "text.insert"
+    }
+  ],
+  "markKeys": [
+    "bold",
+    "italic",
+    "underline",
+    "strike",
+    "code",
+    "textColor",
+    "backgroundColor",
+    "link"
+  ]
+}

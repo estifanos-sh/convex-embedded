@@ -1,0 +1,64 @@
+{
+  "law": "register.priority",
+  "name": "concurrent assignments use total priority",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "status",
+      "kind": "register"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "registerAssign",
+          "id": "alice:1:0",
+          "containerId": "status",
+          "value": {
+            "type": "string",
+            "value": "alice"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "registerAssign",
+          "id": "bob:1:0",
+          "containerId": "status",
+          "value": {
+            "type": "string",
+            "value": "bob"
+          }
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "bob:1"],
+    ["bob:1", "alice:1"],
+    ["bob:1", "alice:1", "bob:1"]
+  ],
+  "expected": {
+    "status": {
+      "kind": "register",
+      "assigned": true,
+      "value": {
+        "type": "string",
+        "value": "bob"
+      }
+    }
+  }
+}

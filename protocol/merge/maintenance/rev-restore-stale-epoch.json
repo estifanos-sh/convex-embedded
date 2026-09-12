@@ -1,0 +1,473 @@
+{
+  "laws": [
+    "rev.restore-epoch",
+    "epoch.pending-becomes-stale",
+    "epoch.settlement-survives-restore",
+    "epoch.restored-origin-suffix"
+  ],
+  "name": "restore switches one epoch root while retries retain their exact settlements",
+  "initialEpoch": "1",
+  "containers": [
+    {
+      "id": "field",
+      "kind": "map"
+    }
+  ],
+  "attempts": [
+    {
+      "id": "setup",
+      "group": {
+        "id": "setup:1",
+        "actorId": "setup",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "containerCreate",
+            "id": "setup:1:0",
+            "kind": "sequence",
+            "owner": {
+              "operationId": "setup:1:1",
+              "path": []
+            }
+          },
+          {
+            "type": "mapAssign",
+            "id": "setup:1:1",
+            "containerId": "field",
+            "key": "items",
+            "value": {
+              "type": "container",
+              "containerId": "setup:1:0",
+              "kind": "sequence"
+            }
+          },
+          {
+            "type": "containerCreate",
+            "id": "setup:1:2",
+            "kind": "register",
+            "owner": {
+              "operationId": "setup:1:3",
+              "path": []
+            }
+          },
+          {
+            "type": "mapAssign",
+            "id": "setup:1:3",
+            "containerId": "field",
+            "key": "status",
+            "value": {
+              "type": "container",
+              "containerId": "setup:1:2",
+              "kind": "register"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "restored-register",
+      "group": {
+        "id": "zulu:1",
+        "actorId": "zulu",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["setup:1"],
+        "operations": [
+          {
+            "type": "registerAssign",
+            "id": "zulu:1:0",
+            "containerId": "setup:1:2",
+            "value": {
+              "type": "string",
+              "value": "restored"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "suffix-register",
+      "group": {
+        "id": "adam:1",
+        "actorId": "adam",
+        "counter": "1",
+        "epoch": "2",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "registerAssign",
+            "id": "adam:1:0",
+            "containerId": "setup:1:2",
+            "value": {
+              "type": "string",
+              "value": "suffix"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "a",
+      "group": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["setup:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "alice:1:0",
+            "containerId": "setup:1:0",
+            "elementId": "alice:1:0",
+            "afterPositionId": null,
+            "value": {
+              "type": "string",
+              "value": "A"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "conflicting-a",
+      "group": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["setup:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "alice:1:0",
+            "containerId": "setup:1:0",
+            "elementId": "alice:1:0",
+            "afterPositionId": null,
+            "value": {
+              "type": "string",
+              "value": "different"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "b",
+      "group": {
+        "id": "alice:2",
+        "actorId": "alice",
+        "counter": "2",
+        "epoch": "1",
+        "dependencyGroupIds": ["alice:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "alice:2:0",
+            "containerId": "setup:1:0",
+            "elementId": "alice:2:0",
+            "afterPositionId": "alice:1:0",
+            "value": {
+              "type": "string",
+              "value": "B"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "old-child",
+      "group": {
+        "id": "old:2",
+        "actorId": "old",
+        "counter": "2",
+        "epoch": "1",
+        "dependencyGroupIds": ["old:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "old:2:0",
+            "containerId": "setup:1:0",
+            "elementId": "old:2:0",
+            "afterPositionId": null,
+            "value": {
+              "type": "string",
+              "value": "old child"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "old-parent",
+      "group": {
+        "id": "old:1",
+        "actorId": "old",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": ["setup:1"],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "old:1:0",
+            "containerId": "setup:1:0",
+            "elementId": "old:1:0",
+            "afterPositionId": null,
+            "value": {
+              "type": "string",
+              "value": "old parent"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "epoch-2-suffix",
+      "group": {
+        "id": "bob:1",
+        "actorId": "bob",
+        "counter": "1",
+        "epoch": "2",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "bob:1:0",
+            "containerId": "setup:1:0",
+            "elementId": "bob:1:0",
+            "afterPositionId": "alice:1:0",
+            "value": {
+              "type": "string",
+              "value": "X"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "type": "deliver",
+      "attempt": "setup",
+      "expected": {
+        "status": "applied",
+        "activated": []
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "a",
+      "expected": {
+        "status": "applied",
+        "activated": []
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "restored-register",
+      "expected": {
+        "status": "applied",
+        "activated": []
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "revisionCreate",
+        "revision": "r:A"
+      },
+      "expected": {
+        "status": "applied"
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "b",
+      "expected": {
+        "status": "applied",
+        "activated": []
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "old-child",
+      "expected": {
+        "status": "pending"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "restore",
+        "revision": "r:A",
+        "nextEpoch": "2"
+      },
+      "expected": {
+        "status": "restored",
+        "from": "1",
+        "to": "2"
+      }
+    },
+    {
+      "type": "reopen"
+    },
+    {
+      "type": "observe",
+      "expected": {
+        "field": {
+          "kind": "map",
+          "entries": [
+            {
+              "key": "items",
+              "value": {
+                "type": "container",
+                "containerId": "setup:1:0",
+                "kind": "sequence"
+              }
+            },
+            {
+              "key": "status",
+              "value": {
+                "type": "container",
+                "containerId": "setup:1:2",
+                "kind": "register"
+              }
+            }
+          ]
+        },
+        "setup:1:0": {
+          "kind": "sequence",
+          "elements": [
+            {
+              "id": "alice:1:0",
+              "value": {
+                "type": "string",
+                "value": "A"
+              }
+            }
+          ]
+        },
+        "setup:1:2": {
+          "kind": "register",
+          "assigned": true,
+          "value": {
+            "type": "string",
+            "value": "restored"
+          }
+        }
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "a",
+      "expected": {
+        "status": "duplicate",
+        "settlement": "applied"
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "conflicting-a",
+      "expected": {
+        "status": "rejected",
+        "code": "identityConflict"
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "old-parent",
+      "expected": {
+        "status": "rejected",
+        "code": "staleEpoch"
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "old-child",
+      "expected": {
+        "status": "rejected",
+        "code": "staleEpoch"
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "old-child",
+      "expected": {
+        "status": "duplicate",
+        "settlement": "rejected",
+        "code": "staleEpoch"
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "epoch-2-suffix",
+      "expected": {
+        "status": "applied",
+        "activated": []
+      }
+    },
+    {
+      "type": "deliver",
+      "attempt": "suffix-register",
+      "expected": {
+        "status": "applied",
+        "activated": []
+      }
+    },
+    {
+      "type": "observe",
+      "expected": {
+        "field": {
+          "kind": "map",
+          "entries": [
+            {
+              "key": "items",
+              "value": {
+                "type": "container",
+                "containerId": "setup:1:0",
+                "kind": "sequence"
+              }
+            },
+            {
+              "key": "status",
+              "value": {
+                "type": "container",
+                "containerId": "setup:1:2",
+                "kind": "register"
+              }
+            }
+          ]
+        },
+        "setup:1:0": {
+          "kind": "sequence",
+          "elements": [
+            {
+              "id": "alice:1:0",
+              "value": {
+                "type": "string",
+                "value": "A"
+              }
+            },
+            {
+              "id": "bob:1:0",
+              "value": {
+                "type": "string",
+                "value": "X"
+              }
+            }
+          ]
+        },
+        "setup:1:2": {
+          "kind": "register",
+          "assigned": true,
+          "value": {
+            "type": "string",
+            "value": "suffix"
+          }
+        }
+      }
+    }
+  ]
+}

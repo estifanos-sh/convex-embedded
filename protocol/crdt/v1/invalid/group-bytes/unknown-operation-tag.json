@@ -1,7 +1,0 @@
-{
-  "format": "convex-crdt-invalid/v1",
-  "name": "unknown operation tag",
-  "entrypoint": "groupBytes",
-  "inputHex": "43435244010161013101300001ff",
-  "expected": { "code": "unknownTag" }
-}

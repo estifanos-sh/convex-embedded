@@ -1,0 +1,264 @@
+{
+  "laws": ["maintenance.closed-rejections", "maintenance.idempotent", "rev.remove-active"],
+  "name": "maintenance retries are idempotent and reject stale identities explicitly",
+  "initialEpoch": "1",
+  "containers": [
+    {
+      "id": "items",
+      "kind": "sequence"
+    }
+  ],
+  "attempts": [
+    {
+      "id": "a",
+      "group": {
+        "id": "alice:1",
+        "actorId": "alice",
+        "counter": "1",
+        "epoch": "1",
+        "dependencyGroupIds": [],
+        "operations": [
+          {
+            "type": "sequenceInsert",
+            "id": "alice:1:0",
+            "containerId": "items",
+            "elementId": "alice:1:0",
+            "afterPositionId": null,
+            "value": {
+              "type": "string",
+              "value": "A"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "type": "deliver",
+      "attempt": "a",
+      "expected": {
+        "status": "applied",
+        "activated": []
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "checkpoint",
+        "id": "cp:1",
+        "through": ["alice:1"]
+      },
+      "expected": {
+        "status": "applied"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "checkpoint",
+        "id": "cp:1",
+        "through": ["alice:1"]
+      },
+      "expected": {
+        "status": "duplicate"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "collect",
+        "checkpoint": "missing",
+        "through": ["alice:1"]
+      },
+      "expected": {
+        "status": "rejected",
+        "code": "checkpointMissing"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "replicaAdvance",
+        "replica": "phone",
+        "epoch": "1",
+        "checkpoint": "cp:1",
+        "frontier": ["alice:1"]
+      },
+      "expected": {
+        "status": "applied"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "replicaAdvance",
+        "replica": "phone",
+        "epoch": "1",
+        "checkpoint": "cp:1",
+        "frontier": ["alice:1"]
+      },
+      "expected": {
+        "status": "duplicate"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorCreate",
+        "anchor": "missing",
+        "containerId": "items",
+        "token": "bob:1:0",
+        "side": "after"
+      },
+      "expected": {
+        "status": "rejected",
+        "code": "anchorUnavailable"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorCreate",
+        "anchor": "cursor",
+        "containerId": "items",
+        "token": "alice:1:0",
+        "side": "after"
+      },
+      "expected": {
+        "status": "applied"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorCreate",
+        "anchor": "cursor",
+        "containerId": "items",
+        "token": "alice:1:0",
+        "side": "after"
+      },
+      "expected": {
+        "status": "duplicate"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorRemove",
+        "anchor": "cursor"
+      },
+      "expected": {
+        "status": "applied"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "anchorRemove",
+        "anchor": "cursor"
+      },
+      "expected": {
+        "status": "duplicate"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "revisionRemove",
+        "revision": "missing"
+      },
+      "expected": {
+        "status": "rejected",
+        "code": "revisionMissing"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "restore",
+        "revision": "missing",
+        "nextEpoch": "2"
+      },
+      "expected": {
+        "status": "rejected",
+        "code": "revisionMissing"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "revisionCreate",
+        "revision": "r:A"
+      },
+      "expected": {
+        "status": "applied"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "revisionCreate",
+        "revision": "r:A"
+      },
+      "expected": {
+        "status": "duplicate"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "restore",
+        "revision": "r:A",
+        "nextEpoch": "2"
+      },
+      "expected": {
+        "status": "restored",
+        "from": "1",
+        "to": "2"
+      }
+    },
+    {
+      "type": "reopen"
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "restore",
+        "revision": "r:A",
+        "nextEpoch": "2"
+      },
+      "expected": {
+        "status": "duplicate"
+      }
+    },
+    {
+      "type": "maintain",
+      "command": {
+        "kind": "revisionRemove",
+        "revision": "r:A"
+      },
+      "expected": {
+        "status": "rejected",
+        "code": "revisionActive"
+      }
+    },
+    {
+      "type": "observe",
+      "expected": {
+        "items": {
+          "kind": "sequence",
+          "elements": [
+            {
+              "id": "alice:1:0",
+              "value": {
+                "type": "string",
+                "value": "A"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

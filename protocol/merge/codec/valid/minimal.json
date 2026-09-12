@@ -1,0 +1,22 @@
+{
+  "name": "minimal unicode actor and counters beyond JavaScript safe integers",
+  "group": {
+    "id": "\u00e9:9007199254740993",
+    "actorId": "\u00e9",
+    "counter": "9007199254740993",
+    "epoch": "0",
+    "dependencyGroupIds": [],
+    "operations": [
+      {
+        "type": "registerAssign",
+        "id": "\u00e9:9007199254740993:0",
+        "containerId": "value",
+        "value": {
+          "type": "string",
+          "value": "hi \ud83c\udf0d"
+        }
+      }
+    ]
+  },
+  "canonicalHex": "02c3a9103930303731393932353437343039393301300001010576616c75650307686920f09f8c8d"
+}

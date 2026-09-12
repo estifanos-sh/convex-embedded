@@ -1,0 +1,108 @@
+{
+  "law": "group.actor-scoped-visibility",
+  "name": "actor-scoped visibility hides authored work and restores its dependent placement",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "blocks",
+      "kind": "sequence"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "sequenceInsert",
+          "id": "alice:1:0",
+          "containerId": "blocks",
+          "elementId": "alice:1:0",
+          "afterPositionId": null,
+          "value": {
+            "type": "string",
+            "value": "A"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "sequenceMove",
+          "id": "bob:1:0",
+          "containerId": "blocks",
+          "elementId": "alice:1:0",
+          "afterPositionId": null
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "groupVisibilityAssign",
+          "id": "alice:2:0",
+          "groupId": "alice:1",
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": "alice:3",
+      "actorId": "alice",
+      "counter": "3",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:2", "bob:1"],
+      "operations": [
+        {
+          "type": "groupVisibilityAssign",
+          "id": "alice:3:0",
+          "groupId": "alice:1",
+          "visible": true
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "bob:1", "alice:2", "alice:3"],
+    ["alice:3", "alice:2", "bob:1", "alice:1"]
+  ],
+  "prefixes": [
+    {
+      "delivery": ["alice:1", "bob:1", "alice:2"],
+      "expected": {
+        "blocks": {
+          "kind": "sequence",
+          "elements": []
+        }
+      }
+    }
+  ],
+  "expected": {
+    "blocks": {
+      "kind": "sequence",
+      "elements": [
+        {
+          "id": "alice:1:0",
+          "value": {
+            "type": "string",
+            "value": "A"
+          }
+        }
+      ]
+    }
+  }
+}

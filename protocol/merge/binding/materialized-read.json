@@ -1,0 +1,578 @@
+{
+  "sources": [
+    {
+      "name": "editor",
+      "scenario": "cases/container/editor-observation.json",
+      "delivery": ["alice:1"],
+      "fieldLineageKeyHex": "edb80e18523bb4c0c52ba13d742e3e932e2bc73b7f00e381cbc4088f767ab3a0",
+      "epoch": "7"
+    },
+    {
+      "name": "register",
+      "scenario": "cases/register/hidden-winner-falls-back.json",
+      "delivery": ["alice:1", "bob:1", "bob:2"],
+      "fieldLineageKeyHex": "7bd5419db09ca5522bbb702868e3de536da6ccfb73995ea5ad62797f70499224",
+      "epoch": "1"
+    },
+    {
+      "name": "count",
+      "scenario": "cases/count/exact.json",
+      "delivery": ["alice:1", "bob:1"],
+      "fieldLineageKeyHex": "44d2547f5d863a1f7a55b2e5ab42f16ac1f45d2cfabef47773efad7d1c1a23bb",
+      "epoch": "1"
+    },
+    {
+      "name": "set",
+      "scenario": "cases/set/add-wins.json",
+      "delivery": ["alice:1", "alice:2", "bob:1"],
+      "fieldLineageKeyHex": "16ca143652896f1a3c294a8b7465f689f5af6e3d21fb068673020b6ca4621ad1",
+      "epoch": "1"
+    },
+    {
+      "name": "sequence",
+      "scenario": "cases/sequence/concurrent-move-winner.json",
+      "delivery": ["seed:1", "alice:1", "bob:1", "carol:1"],
+      "fieldLineageKeyHex": "dd1818e693f00474b2c05abef83fca17b27ee849210e6ae28c5da718d3f4220b",
+      "epoch": "1"
+    },
+    {
+      "name": "unicode",
+      "scenario": "cases/text/unicode.json",
+      "delivery": ["alice:1"],
+      "fieldLineageKeyHex": "52c68fc00999571464b6f00e25ba5110f4ffc931ebcd4491706eb61d87c6bcc6",
+      "epoch": "1"
+    },
+    {
+      "name": "position-sequence",
+      "scenario": "cases/sequence/move-retract.json",
+      "delivery": ["alice:1", "alice:2", "alice:3", "bob:1"],
+      "fieldLineageKeyHex": "cc10b27dc53b97c802c68a32f022bdfecb42d63c4cf3a14d931599b7f0d6d633",
+      "epoch": "1"
+    },
+    {
+      "name": "unicode-retracted",
+      "scenario": "cases/text/unicode.json",
+      "delivery": ["alice:1", "alice:2"],
+      "fieldLineageKeyHex": "acf59543532d20abdc5bdbf224805967c2550dcc865754155791743143970639",
+      "epoch": "1"
+    },
+    {
+      "name": "position-tree",
+      "scenario": "cases/tree/losing-anchor.json",
+      "delivery": ["alice:1", "alice:2", "alice:3", "alice:4"],
+      "fieldLineageKeyHex": "071953992e174b830856c57e3604113b1edc3a4339d1f60c47a0086e56be2b61",
+      "epoch": "1"
+    },
+    {
+      "name": "hidden-tree",
+      "scenario": "cases/tree/retract-descendant.json",
+      "delivery": ["seed:1", "alice:1", "bob:1"],
+      "fieldLineageKeyHex": "fb2d64ce7f419b550263d4304174361dc3b4dd39d480be44629342cc7b1c2a25",
+      "epoch": "1"
+    },
+    {
+      "name": "activity",
+      "scenario": "cases/container/replacement.json",
+      "delivery": ["alice:1", "bob:1", "alice:2"],
+      "fieldLineageKeyHex": "2ee711f35cecd8243381dfc2ed2c73a00cd977d9e247fc101fd92244652ae4d2",
+      "epoch": "1"
+    }
+  ],
+  "bounds": {
+    "maximumPageItems": 64,
+    "maximumEncodedBytes": 262144,
+    "maximumValueBytes": 196608,
+    "codec": {
+      "source": "binding/behavior.json",
+      "pointer": "/pageEncoding"
+    }
+  },
+  "reads": [
+    {
+      "name": "root map get retains its winning operation and tree reference",
+      "source": "editor",
+      "containerId": "root",
+      "kind": "map",
+      "method": "get",
+      "selector": {
+        "key": "outline"
+      },
+      "expected": {
+        "key": "outline",
+        "operationId": "alice:1:1",
+        "value": {
+          "type": "container",
+          "containerId": "alice:1:0",
+          "kind": "tree"
+        }
+      }
+    },
+    {
+      "name": "root map list is bounded and deterministic",
+      "source": "editor",
+      "containerId": "root",
+      "kind": "map",
+      "method": "list",
+      "selector": {
+        "numItems": 64,
+        "cursor": null
+      },
+      "expected": {
+        "items": ["outline"],
+        "isDone": true,
+        "continueCursor": ""
+      }
+    },
+    {
+      "name": "tree get retains node and current placement identities",
+      "source": "editor",
+      "containerId": "alice:1:0",
+      "kind": "tree",
+      "method": "get",
+      "selector": {
+        "nodeId": "alice:1:3"
+      },
+      "expected": {
+        "nodeId": "alice:1:3",
+        "parentNodeId": null,
+        "positionId": "alice:1:3",
+        "value": {
+          "type": "object",
+          "entries": [
+            {
+              "key": "title",
+              "value": {
+                "type": "container",
+                "containerId": "alice:1:2",
+                "kind": "text"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "tree list is scoped to one parent and bounded",
+      "source": "editor",
+      "containerId": "alice:1:0",
+      "kind": "tree",
+      "method": "list",
+      "selector": {
+        "parentNodeId": null,
+        "numItems": 64,
+        "cursor": null
+      },
+      "expected": {
+        "nodeIds": ["alice:1:3"],
+        "isDone": true,
+        "continueCursor": ""
+      }
+    },
+    {
+      "name": "text get retains one scalar identity",
+      "source": "editor",
+      "containerId": "alice:1:2",
+      "kind": "text",
+      "method": "get",
+      "selector": {
+        "scalarId": "alice:1:4/0"
+      },
+      "expected": {
+        "scalarId": "alice:1:4/0",
+        "value": "H"
+      }
+    },
+    {
+      "name": "text list retains the scalar run",
+      "source": "editor",
+      "containerId": "alice:1:2",
+      "kind": "text",
+      "method": "list",
+      "selector": {
+        "numItems": 64,
+        "cursor": null
+      },
+      "expected": {
+        "text": "Hello",
+        "scalarIds": ["alice:1:4/0", "alice:1:4/1", "alice:1:4/2", "alice:1:4/3", "alice:1:4/4"],
+        "isDone": true,
+        "continueCursor": ""
+      }
+    },
+    {
+      "name": "text mark get retains its winning operation",
+      "source": "editor",
+      "containerId": "alice:1:2",
+      "kind": "text",
+      "method": "mark.get",
+      "selector": {
+        "scalarId": "alice:1:4/0",
+        "key": "bold"
+      },
+      "expected": {
+        "key": "bold",
+        "operationId": "alice:1:5",
+        "value": {
+          "type": "boolean",
+          "value": true
+        }
+      }
+    },
+    {
+      "name": "text mark list is scalar scoped and bounded",
+      "source": "editor",
+      "containerId": "alice:1:2",
+      "kind": "text",
+      "method": "mark.list",
+      "selector": {
+        "scalarId": "alice:1:4/0",
+        "numItems": 64,
+        "cursor": null
+      },
+      "expected": {
+        "keys": ["bold"],
+        "isDone": true,
+        "continueCursor": ""
+      }
+    },
+    {
+      "name": "register get retains the visible winning assignment",
+      "source": "register",
+      "containerId": "status",
+      "kind": "register",
+      "method": "get",
+      "selector": {},
+      "expected": {
+        "operationId": "alice:1:0",
+        "value": {
+          "type": "string",
+          "value": "alice"
+        }
+      }
+    },
+    {
+      "name": "count get remains exact beyond JavaScript safe integers",
+      "source": "count",
+      "containerId": "count",
+      "kind": "count",
+      "method": "get",
+      "selector": {},
+      "expected": {
+        "value": "1"
+      }
+    },
+    {
+      "name": "set has reads canonical value equality",
+      "source": "set",
+      "containerId": "tags",
+      "kind": "set",
+      "method": "has",
+      "selector": {
+        "value": {
+          "type": "string",
+          "value": "red"
+        }
+      },
+      "expected": {
+        "present": true
+      }
+    },
+    {
+      "name": "set list retains one representative of each canonical value",
+      "source": "set",
+      "containerId": "tags",
+      "kind": "set",
+      "method": "list",
+      "selector": {
+        "numItems": 64,
+        "cursor": null
+      },
+      "expected": {
+        "values": [
+          {
+            "type": "string",
+            "value": "red"
+          }
+        ],
+        "isDone": true,
+        "continueCursor": ""
+      }
+    },
+    {
+      "name": "sequence get separates element and winning placement identities",
+      "source": "sequence",
+      "containerId": "items",
+      "kind": "sequence",
+      "method": "get",
+      "selector": {
+        "elementId": "seed:1:2"
+      },
+      "expected": {
+        "elementId": "seed:1:2",
+        "positionId": "bob:1:0",
+        "value": {
+          "type": "string",
+          "value": "N"
+        }
+      }
+    },
+    {
+      "name": "sequence list retains order and every selected placement",
+      "source": "sequence",
+      "containerId": "items",
+      "kind": "sequence",
+      "method": "list",
+      "selector": {
+        "numItems": 64,
+        "cursor": null
+      },
+      "expected": {
+        "entries": [
+          {
+            "elementId": "seed:1:2",
+            "positionId": "bob:1:0"
+          },
+          {
+            "elementId": "seed:1:0",
+            "positionId": "seed:1:0"
+          },
+          {
+            "elementId": "carol:1:0",
+            "positionId": "carol:1:0"
+          },
+          {
+            "elementId": "seed:1:1",
+            "positionId": "seed:1:1"
+          }
+        ],
+        "isDone": true,
+        "continueCursor": ""
+      }
+    }
+  ],
+  "containerActivity": [
+    {
+      "source": "editor",
+      "containerId": "alice:1:0",
+      "kind": "tree",
+      "expected": "active"
+    },
+    {
+      "source": "editor",
+      "containerId": "alice:1:2",
+      "kind": "text",
+      "expected": "active"
+    },
+    {
+      "source": "activity",
+      "containerId": "alice:1:0",
+      "kind": "text",
+      "expected": "dormant"
+    },
+    {
+      "source": "activity",
+      "containerId": "alice:2:0",
+      "kind": "text",
+      "expected": "active"
+    },
+    {
+      "source": "activity",
+      "containerId": "ghost:1:0",
+      "kind": "text",
+      "expected": null
+    }
+  ],
+  "textPagination": [
+    {
+      "name": "runs split at Unicode scalar boundaries",
+      "source": "unicode",
+      "containerId": "body",
+      "numItems": 2,
+      "expectedPages": [
+        {
+          "text": "A😀",
+          "scalarIds": ["alice:1:0/0", "alice:1:0/1"],
+          "isDone": false
+        },
+        {
+          "text": "é",
+          "scalarIds": ["alice:1:0/2"],
+          "isDone": true
+        }
+      ]
+    }
+  ],
+  "positionedLists": [
+    {
+      "name": "sequence list starts at the first item right of a left-affinity gap",
+      "source": "sequence",
+      "containerId": "items",
+      "kind": "sequence",
+      "parentNodeId": null,
+      "position": {
+        "affinity": "left",
+        "anchor": "position",
+        "anchorId": "seed:1:0"
+      },
+      "expectedIds": ["carol:1:0", "seed:1:1"]
+    },
+    {
+      "name": "text list starts with the scalar named by a right-affinity gap",
+      "source": "unicode",
+      "containerId": "body",
+      "kind": "text",
+      "parentNodeId": null,
+      "position": {
+        "affinity": "right",
+        "anchor": "scalar",
+        "anchorId": "alice:1:0/1"
+      },
+      "expectedIds": ["alice:1:0/1", "alice:1:0/2"]
+    },
+    {
+      "name": "tree root list starts at an absolute start gap bound to the root parent",
+      "source": "editor",
+      "containerId": "alice:1:0",
+      "kind": "tree",
+      "parentNodeId": null,
+      "position": {
+        "affinity": "left",
+        "anchor": "start",
+        "anchorId": null
+      },
+      "expectedIds": ["alice:1:3"]
+    }
+  ],
+  "positionLocates": [
+    {
+      "name": "a retracted sequence placement remains locatable",
+      "source": "position-sequence",
+      "containerId": "blocks",
+      "kind": "sequence",
+      "parentNodeId": null,
+      "position": {
+        "affinity": "left",
+        "anchor": "position",
+        "anchorId": "alice:1:0"
+      },
+      "expectedIndex": "0"
+    },
+    {
+      "name": "a visible sequence placement locates after its element",
+      "source": "position-sequence",
+      "containerId": "blocks",
+      "kind": "sequence",
+      "parentNodeId": null,
+      "position": {
+        "affinity": "left",
+        "anchor": "position",
+        "anchorId": "alice:2:0"
+      },
+      "expectedIndex": "1"
+    },
+    {
+      "name": "a moved sequence placement remains locatable",
+      "source": "position-sequence",
+      "containerId": "blocks",
+      "kind": "sequence",
+      "parentNodeId": null,
+      "position": {
+        "affinity": "left",
+        "anchor": "position",
+        "anchorId": "alice:3:0"
+      },
+      "expectedIndex": "1"
+    },
+    {
+      "name": "a retracted Unicode scalar remains locatable",
+      "source": "unicode-retracted",
+      "containerId": "body",
+      "kind": "text",
+      "parentNodeId": null,
+      "position": {
+        "affinity": "left",
+        "anchor": "scalar",
+        "anchorId": "alice:1:0/1"
+      },
+      "expectedIndex": "1"
+    },
+    {
+      "name": "a losing tree placement remains locatable under its historical parent",
+      "source": "position-tree",
+      "containerId": "tree",
+      "kind": "tree",
+      "parentNodeId": "alice:1:0",
+      "position": {
+        "affinity": "left",
+        "anchor": "position",
+        "anchorId": "alice:2:0"
+      },
+      "expectedIndex": "0"
+    },
+    {
+      "name": "a visible tree placement locates after its sibling",
+      "source": "position-tree",
+      "containerId": "tree",
+      "kind": "tree",
+      "parentNodeId": "alice:1:0",
+      "position": {
+        "affinity": "left",
+        "anchor": "position",
+        "anchorId": "alice:4:0"
+      },
+      "expectedIndex": "1"
+    },
+    {
+      "name": "a placement under a retracted tree parent remains locatable",
+      "source": "hidden-tree",
+      "containerId": "outline",
+      "kind": "tree",
+      "parentNodeId": "seed:1:1",
+      "position": {
+        "affinity": "left",
+        "anchor": "position",
+        "anchorId": "seed:1:2"
+      },
+      "expectedIndex": "0"
+    }
+  ],
+  "positionRefusals": [
+    "field-lineage-mismatch",
+    "stale-epoch",
+    "container-mismatch",
+    "kind-mismatch",
+    "tree-parent-mismatch",
+    "unknown-anchor"
+  ],
+  "positionIndex": {
+    "encoding": "unsigned-decimal-u64",
+    "maximum": "18446744073709551615"
+  },
+  "selectorShapes": {
+    "textGet": "scalar-identity",
+    "textMarkGetAndList": ["operationId", "scalarOffset"]
+  },
+  "identityKinds": {
+    "registerOperation": "operation",
+    "mapOperation": "operation",
+    "containerReference": "container",
+    "sequenceElement": "element",
+    "sequencePlacement": "position:sequence",
+    "treeNode": "node",
+    "treePlacement": "position:tree",
+    "textScalar": "scalar",
+    "textMarkOperation": "operation"
+  },
+  "groupVisibility": {
+    "target": "ordinary-same-scope-group-token",
+    "cases": [
+      { "name": "uncontrolled", "expected": true },
+      { "name": "winning-hidden-control", "expected": false },
+      { "name": "winning-visible-control", "expected": true }
+    ],
+    "winner": "highest-priority-actor-scoped-control",
+    "unknown": null,
+    "crossScope": "refused"
+  },
+  "deferred": ["position.capture", "change.list", "refusal.get", "refusal.list"]
+}
