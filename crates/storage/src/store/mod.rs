@@ -15,8 +15,9 @@ use turso_core::Value;
 use crate::clock::{wall_ms, wall_ns, Clock};
 use crate::driver::TursoDriver;
 use crate::error::StorageError;
+use crate::sql;
 use crate::sql::{
-    self, compile_count, compile_page_read, decode_cursor, encode_cursor, read_count_key,
+    compile_count, compile_page_read, decode_cursor, encode_cursor, read_count_key,
     read_count_params, read_page_key, read_page_params, read_page_shape, Projection, ReadPlan,
     DEFAULT_READ_PAGE, READ_CAP,
 };
@@ -1046,7 +1047,8 @@ impl EmbeddedStore {
         self.transaction_begin_unlocked()?;
         let written = (|| {
             for table in existing_tables {
-                self.driver.execute(&sql::drop_table(table), Vec::new())?;
+                self.driver
+                    .execute(&sql::core::drop_table(table), Vec::new())?;
             }
             self.driver.execute(sql::CREATE_BOOTSTRAP, Vec::new())?;
             self.driver.execute(sql::CREATE_ORIGIN, Vec::new())?;
@@ -1751,7 +1753,8 @@ impl EmbeddedStore {
         let replicas = sql::replica_table(generation);
         for table in self.read_tables()? {
             if table.starts_with(&prefix) && !repository.contains(&table) && table != replicas {
-                self.driver.execute(&sql::drop_table(&table), Vec::new())?;
+                self.driver
+                    .execute(&sql::core::drop_table(&table), Vec::new())?;
             }
         }
         self.create_system_schema_unlocked()?;

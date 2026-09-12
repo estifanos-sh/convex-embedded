@@ -779,7 +779,8 @@ impl EmbeddedStore {
             .find(|table| table.starts_with(&prefix))
         {
             self.transaction_unlocked(|| {
-                self.driver.execute(&sql::drop_table(&table), Vec::new())
+                self.driver
+                    .execute(&sql::core::drop_table(&table), Vec::new())
             })?;
             return Ok(MigrationStep {
                 done: false,

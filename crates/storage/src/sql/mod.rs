@@ -3,24 +3,33 @@
 //! This module owns every SQL statement shape. It uses `SeaQuery` for schema/query construction,
 //! then hands final `SQLite` SQL text plus explicitly ordered Turso bind values to the driver.
 
-use std::{borrow::Cow, sync::LazyLock};
-
-use sea_query::{
-    Alias, Asterisk, ColumnDef as SqlColumnDef, Cond, ConditionalStatement, Expr, ExprTrait, Func,
-    Index, IntoCondition, Order as SqlOrder, Query, SqliteQueryBuilder, Table,
-};
-use turso_core::Value;
-
-use crate::error::StorageError;
-use crate::types::{
-    Bound, ColValue, ColumnDef, CountSpec, Order, ReadSpec, TableDef, TablePlacement,
-};
+pub(crate) mod core;
 
 /// Hard ceiling on rows in one page. Mirrors `READ_CAP` in the TS.
 pub const READ_CAP: usize = 32_768;
 
 /// Page size used when `ReadSpec::page_size` is omitted. Mirrors `DEFAULT_READ_PAGE` in the TS.
 pub const DEFAULT_READ_PAGE: usize = 1_024;
+
+use self::core::{
+    alias, all, any, blob_col, delete_where, eq, expr, gt, gte, integer_col, is_bare_ident,
+    json_col, lt, lte, merge, ne, nullable_integer_col, nullable_text_col, pin_index,
+    pin_pk_autoindex, placeholder, placeholder_limit_sql, quote_ident, real_col, select_where,
+    strict, text_col, validate_bare_ident, write, ARGS, BYTES, COMMIT_SEQ, CREATED_TIME,
+    DOCUMENT_ID, FRONTIER, IDENTITY_KEY, KEY, KIND, LEASE_UNTIL, LOGICAL_CLOCK, NAME, REV_NODE_ID,
+    REV_ROOT_ID, SERVER_BASE, SERVER_DOCUMENT_ID, SHA256, SOURCE, STATE, STATUS, TABLE_NAME,
+    UPDATED_COMMIT_SEQ, UPDATED_TIME, WATERMARK,
+};
+use crate::error::StorageError;
+use crate::types::{
+    Bound, ColValue, ColumnDef, CountSpec, Order, ReadSpec, TableDef, TablePlacement,
+};
+use sea_query::{
+    Asterisk, Cond, ConditionalStatement, Expr, ExprTrait, Func, Index, Order as SqlOrder, Query,
+    SqliteQueryBuilder, Table,
+};
+use std::{borrow::Cow, sync::LazyLock};
+use turso_core::Value;
 
 /// Applied once per connection by the driver, in order. `cache_size` is negative so turso reads it as
 /// a KiB ceiling (page-size independent, identical on native and wasm): turso defaults the page cache
@@ -327,60 +336,42 @@ pub(crate) const META_TABLE: &str = META;
 const MUTATIONS: &str = "__embedded_mutations";
 const BLOBS: &str = "__embedded_blobs";
 const REVS: &str = "__embedded_revs";
-const DIRTY_HEADS: &str = "__embedded_dirty_heads";
-const CRDT_MANIFEST: &str = "__embedded_crdt_manifest";
+pub(super) const DIRTY_HEADS: &str = "__embedded_dirty_heads";
+pub(super) const CRDT_MANIFEST: &str = "__embedded_crdt_manifest";
 const CRDT_CHANGE_VERSIONS: &str = "__embedded_crdt_change_versions";
 const CRDT_REFUSALS: &str = "__embedded_crdt_refusals";
-const CRDT_EFFECTS: &str = "__embedded_crdt_effects";
-const CRDT_CHECKPOINT: &str = "__embedded_crdt_checkpoint";
+pub(super) const CRDT_EFFECTS: &str = "__embedded_crdt_effects";
+pub(super) const CRDT_CHECKPOINT: &str = "__embedded_crdt_checkpoint";
 const LOCAL_FIELDS: &str = "__embedded_local_fields";
-const REPLICAS: &str = "__embedded_replicas";
+pub(super) const REPLICAS: &str = "__embedded_replicas";
 const FILES: &str = "__embedded_files";
 const ID_MAPPINGS: &str = "__embedded_id_mappings";
 const UPLOADS: &str = "__embedded_uploads";
 const SCHEDULES: &str = "__embedded_schedules";
-const REMOTE: &str = "__embedded_remote";
-const PROJECTIONS: &str = "__embedded_projections";
+pub(super) const REMOTE: &str = "__embedded_remote";
+pub(super) const PROJECTIONS: &str = "__embedded_projections";
 const MEMBERSHIPS: &str = "__embedded_memberships";
 const RESULTS: &str = "__embedded_results";
 const ID: &str = "id";
-const IDENTITY_KEY: &str = "identity_key";
-const TABLE_NAME: &str = "table_name";
 const CREATION_TIME: &str = "creation_time_ms";
-const CREATED_TIME: &str = "created_time_ms";
-const UPDATED_TIME: &str = "updated_time_ms";
 const DATA: &str = "data";
-const COMMIT_SEQ: &str = "commit_seq";
-const SOURCE: &str = "source";
 const MUTATION_ID: &str = "mutation_id";
 const CHANGED_TABLES: &str = "changed_tables";
-const NAME: &str = "name";
-const ARGS: &str = "args";
-const STATUS: &str = "status";
 const RESULT: &str = "result";
 const ERROR: &str = "error";
-const KEY: &str = "key";
 const VALUE: &str = "value";
-const BYTES: &str = "bytes";
 const REV_ID: &str = "rev_id";
-const FRONTIER: &str = "frontier";
 const SNAPSHOT: &str = "snapshot";
 const REPLICA_ID: &str = "replica_id";
 const ACTOR_ID: &str = "actor_id";
-const DOCUMENT_ID: &str = "document_id";
 const LOCAL_ID: &str = "local_id";
 const CONVEX_ID: &str = "convex_id";
-const STATE: &str = "state";
-const SHA256: &str = "sha256";
 const SIZE: &str = "size";
 const CONTENT_TYPE: &str = "content_type";
 const LOCAL_STORAGE_ID: &str = "local_storage_id";
 const OWNER: &str = "owner";
-const LEASE_UNTIL: &str = "lease_until_ms";
 const JOB_ID: &str = "job_id";
-const KIND: &str = "kind";
 const DUE_TIME: &str = "due_time_ms";
-const WATERMARK: &str = "watermark";
 const CURSOR: &str = "cursor";
 const EFFECT_ID: &str = "effect_id";
 const INTENT_JSON: &str = "intent_json";
@@ -400,23 +391,17 @@ const GROUP_ID: &str = "group_id";
 const REJECTION_CODE: &str = "rejection_code";
 const CAUSE_CODE: &str = "cause_code";
 const CAUSE_MESSAGE: &str = "cause_message";
-const SERVER_DOCUMENT_ID: &str = "server_document_id";
 const SUBSCRIPTION: &str = "subscription";
 const BASE_PROJECTION_HASH: &str = "base_projection_hash";
 const PROJECTION_HASH: &str = "projection_hash";
-const REV_ROOT_ID: &str = "rev_root_id";
-const REV_NODE_ID: &str = "rev_node_id";
 const SERVER_REV_ID: &str = "server_rev_id";
 const BASE_ROOT_ID: &str = "base_root_id";
 const BASE_NODE_ID: &str = "base_node_id";
 const OPERATION: &str = "operation";
 const PARENT: &str = "parent";
-const SERVER_BASE: &str = "server_base";
 const SERVER_ROW: &str = "server_row";
-const LOGICAL_CLOCK: &str = "logical_clock";
 const CURRENT_REV_ID: &str = "current_rev_id";
 const FIRST_COMMIT_SEQ: &str = "first_commit_seq";
-const UPDATED_COMMIT_SEQ: &str = "updated_commit_seq";
 const FIELD: &str = "field";
 const VALUE_JSON: &str = "value_json";
 const IDENTITY: &str = "identity";
@@ -3765,93 +3750,6 @@ fn cursor_params(values: &[ColValue], cols: &[String]) -> Vec<Value> {
     params
 }
 
-fn text_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("TEXT").not_null();
-    col
-}
-
-fn nullable_text_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("TEXT");
-    col
-}
-
-fn integer_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("INTEGER").not_null();
-    col
-}
-
-fn nullable_integer_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("INTEGER");
-    col
-}
-
-fn real_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("REAL").not_null();
-    col
-}
-
-fn blob_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("BLOB").not_null();
-    col
-}
-
-fn json_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("json").not_null();
-    col
-}
-
-fn write<I, S>(table: S, columns: I, value_count: usize, replace: bool) -> String
-where
-    I: IntoIterator,
-    I::Item: AsRef<str>,
-    S: AsRef<str>,
-{
-    let mut query = Query::insert();
-    if replace {
-        query.replace();
-    }
-    query
-        .into_table(alias(table.as_ref()))
-        .columns(columns.into_iter().map(|c| alias(c.as_ref())))
-        .values_panic(std::iter::repeat_with(placeholder).take(value_count));
-    query.build(SqliteQueryBuilder).0
-}
-
-fn select_where<S, E, C>(table: S, select: E, conditions: C) -> String
-where
-    S: AsRef<str>,
-    E: IntoIterator<Item = Expr>,
-    C: IntoIterator<Item = Expr>,
-{
-    let mut query = Query::select();
-    for expr in select {
-        query.expr(expr);
-    }
-    query
-        .from(alias(table.as_ref()))
-        .cond_where(all(conditions));
-    query.build(SqliteQueryBuilder).0
-}
-
-fn delete_where<S, C>(table: S, conditions: C) -> String
-where
-    S: AsRef<str>,
-    C: IntoIterator<Item = Expr>,
-{
-    let mut query = Query::delete();
-    query
-        .from_table(alias(table.as_ref()))
-        .cond_where(all(conditions));
-    query.build(SqliteQueryBuilder).0
-}
-
 fn upload_select(query: &mut sea_query::SelectStatement) {
     query
         .expr(Expr::col(alias(LOCAL_STORAGE_ID)))
@@ -3889,177 +3787,8 @@ fn doc_write_columns(def: &TableDef) -> Vec<String> {
     columns
 }
 
-fn strict(sql: &str) -> String {
-    format!("{sql} STRICT")
-}
-
 fn doc_table(table: &str) -> String {
     format!("doc__{table}")
-}
-
-pub(crate) fn drop_table(table: &str) -> String {
-    Table::drop()
-        .table(alias(table))
-        .if_exists()
-        .to_string(SqliteQueryBuilder)
-}
-
-fn alias(name: impl AsRef<str>) -> Alias {
-    Alias::new(name.as_ref())
-}
-
-fn quote_ident(name: &str) -> String {
-    debug_assert!(is_bare_ident(name) && !is_sql_keyword(name));
-    format!("\"{name}\"")
-}
-
-fn placeholder() -> Expr {
-    Expr::val(0)
-}
-
-/// `SeaQuery` 1.0 only exposes literal SELECT limits; scans keep page size as a Turso bind value so
-/// the same statement cache entry works across page sizes.
-fn placeholder_limit_sql(sql: &str) -> String {
-    sql.strip_suffix(" LIMIT 0")
-        .map_or_else(|| sql.to_owned(), |prefix| format!("{prefix} LIMIT ?"))
-}
-
-/// Splice `INDEXED BY <index>` after a single-table `FROM "<from_table>"` clause (SELECT or DELETE).
-/// `from_table` is the unaliased table name `SeaQuery` emits double-quoted; `index` is a bare,
-/// already-validated identifier matching turso's unquoted `INDEXED BY` grammar.
-fn pin_index(sql: &str, from_table: &str, index: &str) -> String {
-    sql.replacen(
-        &format!("FROM \"{from_table}\""),
-        &format!("FROM \"{from_table}\" INDEXED BY {index}"),
-        1,
-    )
-}
-
-/// Pin the composite-PK auto-index for a point read/delete keyed on a PK prefix of `table`.
-///
-/// turso 0.7 otherwise mis-costs that auto-index against a FULL (non-partial) secondary index that
-/// shares the PK's leading columns and seeks only the shared prefix, residual-filtering the remaining
-/// PK columns across the whole `identity_key` partition.
-///
-/// `sqlite_autoindex_<table>_1` is `SQLite`'s stable name for the implicit index backing a composite
-/// `PRIMARY KEY` (these tables carry rowids, so the PK is a separate unique index, not the rowid).
-/// Pinning it adds no storage and needs no schema change, so the physical layout is untouched —
-/// every database that ever created these tables already carries the auto-index. This differs from
-/// the doc-table `by_id` fix, which builds an *explicit* index: that one is also reused by
-/// `withIndex("by_id")` and its PK is only two columns, so duplication is cheap and earns its keep;
-/// here an explicit index would duplicate the entire (often 5-column) PK for no extra reach.
-///
-/// The cost is coupling to the auto-index name. A future turso rename would fail `prepare` loudly
-/// rather than silently regressing the plan, and `tests/explain.rs` pins the plan so the rename
-/// surfaces at CI. `read_doc` keeps its own explicit-index pin (different index, different rationale).
-fn pin_pk_autoindex(sql: &str, table: &str) -> String {
-    pin_index(sql, table, &format!("sqlite_autoindex_{table}_1"))
-}
-
-fn validate_bare_ident(name: &str) -> Result<(), StorageError> {
-    if is_bare_ident(name) && !is_sql_keyword(name) {
-        Ok(())
-    } else {
-        Err(StorageError::InvalidIdent(name.to_owned()))
-    }
-}
-
-fn is_bare_ident(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && !bytes[0].is_ascii_digit()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-}
-
-fn is_sql_keyword(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "all"
-            | "and"
-            | "as"
-            | "by"
-            | "create"
-            | "delete"
-            | "drop"
-            | "exists"
-            | "from"
-            | "group"
-            | "if"
-            | "in"
-            | "index"
-            | "insert"
-            | "into"
-            | "is"
-            | "key"
-            | "limit"
-            | "not"
-            | "null"
-            | "on"
-            | "or"
-            | "order"
-            | "primary"
-            | "select"
-            | "table"
-            | "unique"
-            | "update"
-            | "values"
-            | "where"
-    )
-}
-
-fn eq(column: &str) -> Expr {
-    Expr::col(alias(column)).eq(placeholder())
-}
-
-fn ne(column: &str) -> Expr {
-    Expr::col(alias(column)).ne(placeholder())
-}
-
-fn gt(column: &str) -> Expr {
-    Expr::col(alias(column)).gt(placeholder())
-}
-
-fn gte(column: &str) -> Expr {
-    Expr::col(alias(column)).gte(placeholder())
-}
-
-fn lt(column: &str) -> Expr {
-    Expr::col(alias(column)).lt(placeholder())
-}
-
-fn lte(column: &str) -> Expr {
-    Expr::col(alias(column)).lte(placeholder())
-}
-
-fn expr(expression: Expr) -> Cond {
-    expression.into_condition()
-}
-
-fn all<I>(conditions: I) -> Cond
-where
-    I: IntoIterator,
-    I::Item: IntoCondition,
-{
-    conditions
-        .into_iter()
-        .fold(Cond::all(), sea_query::Condition::add)
-}
-
-fn any<I>(conditions: I) -> Cond
-where
-    I: IntoIterator,
-    I::Item: IntoCondition,
-{
-    conditions
-        .into_iter()
-        .fold(Cond::any(), sea_query::Condition::add)
-}
-
-fn merge(left: Cond, right: Cond) -> Cond {
-    all([left, right])
 }
 
 #[cfg(test)]
