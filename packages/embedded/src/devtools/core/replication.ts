@@ -50,7 +50,6 @@ export type EmbeddedDevtoolsReplicationAlertKind =
   | "push-accepted-then-failed"
   | "push-rebasing"
   | "retained-revisions"
-  | "pending-pinned"
   | "pull-blocked"
   | "remote-error";
 
@@ -75,7 +74,6 @@ export interface EmbeddedDevtoolsReplication {
 
 const RETAINED_EVENTS = 200;
 const RETAINED_CONFLICTS = 100;
-const PINNED_TICKS = 3;
 
 /** @internal */
 export class ReplicationLog {
@@ -241,9 +239,6 @@ export function replicationAlerts(
     });
   }
 
-  const pinned = pinnedLane(events);
-  if (pinned) alerts.push(pinned);
-
   if (totals.pushRebases > 0) {
     const at = events.find((event) => (event.tick?.pushRebases ?? 0) > 0)?.at ?? 0;
     alerts.push({
@@ -276,30 +271,4 @@ export function replicationAlerts(
   }
 
   return alerts;
-}
-
-function pinnedLane(
-  events: readonly EmbeddedDevtoolsReplicationEvent[],
-): EmbeddedDevtoolsReplicationAlert | undefined {
-  const reports = events.flatMap((event) => {
-    const pending = event.tick?.pending;
-    return pending === undefined ? [] : [{ at: event.at, pending }];
-  });
-  if (reports.length < PINNED_TICKS) return undefined;
-  let run = 0;
-  for (const report of reports) {
-    if (report.pending.mutations <= 0) break;
-    run += 1;
-  }
-  if (run < PINNED_TICKS) return undefined;
-  const head = reports[0];
-  if (!head) return undefined;
-  return {
-    at: head.at,
-    count: head.pending.mutations,
-    detail: `${head.pending.mutations} durable mutation${head.pending.mutations === 1 ? "" : "s"} stayed queued across ${run} consecutive ticks. The lane is pinned: nothing behind it can settle.`,
-    kind: "pending-pinned",
-    severity: "alarm",
-    title: "Mutation lane pinned",
-  };
 }

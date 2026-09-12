@@ -125,6 +125,10 @@ export interface EmbeddedRemoteEvent {
     pullAttempted: number;
     pullChangesApplied?: number;
     pullSnapshots?: number;
+    /**
+     * Settlements accepted this turn. A push dispatched on an earlier turn can settle here, so a
+     * tick may accept more than it attempts.
+     */
     pushAccepted: number;
     pushAttempted: number;
     pushConflicts: number;
