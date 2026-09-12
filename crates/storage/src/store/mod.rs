@@ -2396,9 +2396,9 @@ impl EmbeddedStore {
                 sql::clear_memberships(),
                 sql::clear_results(),
                 sql::clear_replicas(),
-                sql::clear_files(),
+                sql::assets::clear_files(),
                 sql::clear_id_mappings(),
-                sql::clear_uploads(),
+                sql::assets::clear_uploads(),
                 sql::clear_remote(),
                 sql::clear_schedules(),
             ] {
@@ -4143,7 +4143,7 @@ impl EmbeddedStore {
         let uploads = self
             .driver
             .run_row(
-                sql::read_upload_pending(),
+                sql::assets::read_upload_pending(),
                 vec![text_value(self.identity_key.clone())],
                 |row| int_at(row, 0),
             )?
@@ -10655,7 +10655,7 @@ impl EmbeddedStore {
 
     fn file_meta_write_unlocked(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::write_file(),
+            sql::assets::write_file(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(metadata.storage_id.clone()),
@@ -10675,7 +10675,7 @@ impl EmbeddedStore {
     pub fn file_read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.driver.run_row(
-            sql::read_file(),
+            sql::assets::read_file(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(storage_id.to_owned()),
@@ -10719,14 +10719,14 @@ impl EmbeddedStore {
                 ],
             )?;
             self.driver.execute(
-                sql::delete_file(),
+                sql::assets::delete_file(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(storage_id.to_owned()),
                 ],
             )?;
             self.driver.execute(
-                sql::delete_upload(),
+                sql::assets::delete_upload(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(storage_id.to_owned()),
@@ -10762,7 +10762,7 @@ impl EmbeddedStore {
 
     fn upload_write_unlocked(&self, upload: &PendingUpload) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::write_upload(),
+            sql::assets::write_upload(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(upload.local_storage_id.clone()),
@@ -10840,7 +10840,7 @@ impl EmbeddedStore {
         let mut out = Vec::new();
         let _guard = lock(&self.operation_lock);
         self.driver.run_rows(
-            sql::read_uploads(),
+            sql::assets::read_uploads(),
             vec![text_value(self.identity_key.clone())],
             |row| {
                 out.push(row_to_pending_upload(row)?);
@@ -10855,7 +10855,7 @@ impl EmbeddedStore {
         Ok(self
             .driver
             .run_row(
-                sql::uploads_has(),
+                sql::assets::uploads_has(),
                 vec![text_value(self.identity_key.clone())],
                 |_row| Ok(()),
             )?
@@ -10876,7 +10876,7 @@ impl EmbeddedStore {
                 lease_until,
             } => {
                 let candidate = self.driver.run_row(
-                    sql::upload_lease_pending_read(),
+                    sql::assets::upload_lease_pending_read(),
                     vec![
                         text_value(self.identity_key.clone()),
                         text_value(UploadLease::PENDING.to_owned()),
@@ -10889,7 +10889,7 @@ impl EmbeddedStore {
                     return Ok(None);
                 };
                 self.driver.execute(
-                    sql::upload_lease_next_claimed_write(),
+                    sql::assets::upload_lease_next_claimed_write(),
                     vec![
                         text_value(UploadLease::CLAIMED.to_owned()),
                         text_value(owner.clone()),
@@ -10918,7 +10918,7 @@ impl EmbeddedStore {
                 now_ms,
             } => {
                 self.driver.execute(
-                    sql::upload_lease_pending_write(),
+                    sql::assets::upload_lease_pending_write(),
                     vec![
                         text_value(UploadLease::PENDING.to_owned()),
                         Value::from_i64(now_ms),
@@ -10928,7 +10928,7 @@ impl EmbeddedStore {
                     ],
                 )?;
                 if let Some(updated) = self.driver.run_row(
-                    sql::read_upload(),
+                    sql::assets::read_upload(),
                     vec![
                         text_value(self.identity_key.clone()),
                         text_value(local_storage_id),
@@ -10946,7 +10946,7 @@ impl EmbeddedStore {
                 lease_until,
             } => {
                 let row = self.driver.run_row(
-                    sql::read_upload(),
+                    sql::assets::read_upload(),
                     vec![
                         text_value(self.identity_key.clone()),
                         text_value(local_storage_id.clone()),
@@ -10954,7 +10954,7 @@ impl EmbeddedStore {
                     row_to_pending_upload,
                 )?;
                 self.driver.execute(
-                    sql::upload_lease_claimed_write(),
+                    sql::assets::upload_lease_claimed_write(),
                     vec![
                         Value::from_i64(lease_until),
                         Value::from_i64(now_ms),
@@ -10984,7 +10984,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
             self.driver.execute(
-                sql::delete_upload(),
+                sql::assets::delete_upload(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(local_storage_id.to_owned()),
@@ -11020,7 +11020,7 @@ impl EmbeddedStore {
                 row_to_id_mapping,
             )?;
             self.driver.execute(
-                sql::complete_upload(),
+                sql::assets::complete_upload(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(local_storage_id.to_owned()),
