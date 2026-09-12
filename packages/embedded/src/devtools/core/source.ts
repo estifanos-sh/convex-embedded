@@ -12,9 +12,8 @@ import type {
   EmbeddedDevtoolsView,
 } from "./types";
 import { emptyCrdt, emptySnapshot, mergeSnapshots } from "./types";
-import { CrdtLog } from "./crdt";
+import { crdtView } from "./crdt";
 import { ReplicationLog } from "./replication";
-import { getTimerTime } from "../../lib/time";
 
 /**
  * Creates a live devtools source for an open embedded client.
@@ -41,7 +40,6 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private readonly pendingViews = new Set<EmbeddedDevtoolsView>();
   private readonly unsubscribe: () => void;
   private readonly replicationLog = new ReplicationLog();
-  private readonly crdtLog = new CrdtLog();
   private crdt: EmbeddedDevtoolsCrdt = emptyCrdt();
 
   constructor(private readonly bridge: DevtoolsBridge) {
@@ -137,7 +135,6 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   clearActivity(): void {
     this.bridge.clearActivity();
     this.replicationLog.clear();
-    this.crdtLog.clear();
     this.crdt = emptyCrdt();
     this.rebuild();
     this.emit("activity");
@@ -180,7 +177,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       .then((snapshot) => {
         if (requestId !== this.refreshRequestId) return;
         this.runtime = snapshot as RunnerDevtoolsSnapshot;
-        this.crdt = this.crdtLog.record(this.runtime.crdt, getTimerTime());
+        this.crdt = crdtView(this.runtime.crdt);
         this.runtimeError = null;
         this.runtimeStatus = "ready";
         this.rebuild();

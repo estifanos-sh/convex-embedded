@@ -3,11 +3,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { crdtTailCell, crdtTailDepth } from "../../core/crdt";
-import type {
-  EmbeddedDevtoolsCrdtField,
-  EmbeddedDevtoolsCrdtFold,
-  EmbeddedDevtoolsSource,
-} from "../../core/types";
+import type { EmbeddedDevtoolsCrdtField, EmbeddedDevtoolsSource } from "../../core/types";
 import { copyButton } from "../components";
 import { badge, size, time } from "../dom";
 import { createViewSnapshot } from "../signal";
@@ -32,14 +28,6 @@ export function CrdtTab(props: { source: EmbeddedDevtoolsSource }) {
   const crdt = createMemo(() => snapshot().crdt);
   const fields = createMemo(() => crdt().fields);
   const field = createMemo(() => fields().find((entry) => key(entry) === selected()));
-  const folds = createMemo(() => {
-    const active = field();
-    if (!active) return [];
-    return crdt().folds.filter(
-      (fold) =>
-        fold.table === active.table && fold.rowId === active.rowId && fold.field === active.field,
-    );
-  });
 
   createEffect(() => {
     if (!fields().some((entry) => key(entry) === selected())) {
@@ -70,7 +58,7 @@ export function CrdtTab(props: { source: EmbeddedDevtoolsSource }) {
           <Show when={field()}>
             {(entry) => (
               <aside class="ce-admin-detail">
-                <CrdtDetail field={entry()} folds={folds()} />
+                <CrdtDetail field={entry()} />
               </aside>
             )}
           </Show>
@@ -121,10 +109,7 @@ function CrdtTable(props: {
   );
 }
 
-function CrdtDetail(props: {
-  field: EmbeddedDevtoolsCrdtField;
-  folds: readonly EmbeddedDevtoolsCrdtFold[];
-}) {
+function CrdtDetail(props: { field: EmbeddedDevtoolsCrdtField }) {
   return (
     <div>
       <div class="ce-detail-head">
@@ -160,41 +145,6 @@ function CrdtDetail(props: {
         <span>Rejected</span>
         <span>{countText(props.field, props.field.rejected)}</span>
       </div>
-      <FoldTimeline folds={props.folds} />
-    </div>
-  );
-}
-
-function FoldTimeline(props: { folds: readonly EmbeddedDevtoolsCrdtFold[] }) {
-  return (
-    <div class="ce-section">
-      <h3>Checkpoint folds</h3>
-      <Show
-        when={props.folds.length > 0}
-        fallback={<div class="ce-empty">No folds in this window.</div>}
-      >
-        <table class="ce-table ce-data-table">
-          <thead>
-            <tr>
-              <For each={["At", "Tail absorbed", "From cursor", "To cursor"]}>
-                {(heading) => <th>{heading}</th>}
-              </For>
-            </tr>
-          </thead>
-          <tbody>
-            <For each={props.folds}>
-              {(fold) => (
-                <tr>
-                  <td>{time(fold.at)}</td>
-                  <td>{fold.tailBefore ?? ""}</td>
-                  <td class="ce-cell-dim">{fold.fromCursor ?? "(origin)"}</td>
-                  <td>{fold.toCursor ?? ""}</td>
-                </tr>
-              )}
-            </For>
-          </tbody>
-        </table>
-      </Show>
     </div>
   );
 }

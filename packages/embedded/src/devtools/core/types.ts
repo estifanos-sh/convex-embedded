@@ -13,7 +13,7 @@ import type {
   RunnerDevtoolsStorage,
   RunnerDevtoolsTable,
 } from "../../runtime/runner";
-import { CRDT_UNAVAILABLE, type EmbeddedDevtoolsCrdt } from "./crdt";
+import { crdtView, type EmbeddedDevtoolsCrdt } from "./crdt";
 import { emptyReplication, type EmbeddedDevtoolsReplication } from "./replication";
 
 /** A devtools panel whose snapshot updates may be observed independently. */
@@ -35,11 +35,7 @@ export type EmbeddedDevtoolsQuery = DevtoolsQuery;
 /** A locally handled file-upload operation. */
 export type EmbeddedDevtoolsUpload = DevtoolsUpload;
 
-export type {
-  EmbeddedDevtoolsCrdt,
-  EmbeddedDevtoolsCrdtField,
-  EmbeddedDevtoolsCrdtFold,
-} from "./crdt";
+export type { EmbeddedDevtoolsCrdt, EmbeddedDevtoolsCrdtField } from "./crdt";
 export type {
   EmbeddedDevtoolsReplication,
   EmbeddedDevtoolsReplicationAlert,
@@ -180,7 +176,7 @@ export function mergeSnapshots(
 
 /** @internal */
 export function emptyCrdt(): EmbeddedDevtoolsCrdt {
-  return { fields: [], folds: [], unavailable: CRDT_UNAVAILABLE };
+  return crdtView([]);
 }
 
 function emptyClientSnapshot(): DevtoolsClientSnapshot {

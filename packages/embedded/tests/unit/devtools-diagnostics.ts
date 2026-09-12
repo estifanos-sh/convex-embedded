@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   crdtTailCell,
   crdtTailDepth,
+  crdtView,
   type EmbeddedDevtoolsCrdtField,
 } from "../../src/devtools/core/crdt";
 import { ReplicationLog } from "../../src/devtools/core/replication";
@@ -164,5 +165,15 @@ describe("the CRDT tail readout", () => {
 
     expect(crdtTailCell(field)).toBe("3");
     expect(crdtTailDepth(field)).toBe("3");
+  });
+});
+
+/**
+ * Fold history was inferred by diffing two sampled snapshots, which cannot represent durable fold
+ * events. The only fold source is server-side compaction, so the view carries fields alone.
+ */
+describe("the CRDT devtools view", () => {
+  test("carries field diagnostics and unavailability, with no inferred fold history", () => {
+    expect(crdtView([])).toEqual({ fields: [], unavailable: expect.any(Array) });
   });
 });
