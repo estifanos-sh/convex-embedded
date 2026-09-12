@@ -27,9 +27,16 @@ export async function hashDocument(
   } = value as Record<string, unknown>;
   const omitted = [...omittedFields];
   if (omitted.length === 0) return hashValue(rest);
-  const stable = structuredClone(rest);
-  for (const field of omitted) deletePath(stable, field.split("."));
-  return hashValue(stable);
+  return hashValue(omitFields(rest, omitted));
+}
+
+export function omitFields(
+  document: Record<string, unknown>,
+  omitted: readonly string[],
+): Record<string, unknown> {
+  const result = structuredClone(document);
+  for (const field of omitted) deletePath(result, field.split("."));
+  return result;
 }
 
 function deletePath(value: Record<string, unknown>, path: string[]): void {
@@ -67,7 +74,7 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(sortJson(convexToJson(value as never)));
 }
 
-function sortJson(value: unknown): unknown {
+export function sortJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortJson);
   if (value === null || typeof value !== "object") return value;
   return Object.fromEntries(

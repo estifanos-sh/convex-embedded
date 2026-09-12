@@ -1,7 +1,8 @@
 import type { StoreSetupCandidate } from "./migrations";
-import type { RunnerMode } from "../runtime/mode";
 import type { StorageBackend, StoreSchema } from "./types";
 import { setupWorkspaceSchema } from "./workspace";
+
+export type RunnerMode = "active" | "setup";
 
 export interface CandidateSurface {
   prepare(schema: StoreSchema): Promise<StoreSetupCandidate>;
@@ -10,7 +11,7 @@ export interface CandidateSurface {
   materialize(generation: number): Promise<CandidateStep>;
   complete(generation: number): Promise<void>;
   policy(schema: StoreSchema, generation: number): Promise<CandidateStep>;
-  retire(generation: number): Promise<CandidateStep>;
+  delete(generation: number): Promise<CandidateStep>;
   validate(schema: StoreSchema, generation: number): Promise<void>;
   unbind(): Promise<void>;
   finalizePrepare(schema: StoreSchema, generation: number): Promise<void>;
@@ -50,7 +51,7 @@ export type CandidatePhase =
   | "materialize"
   | "policy"
   | "prepare"
-  | "retire"
+  | "delete"
   | "setup"
   | "validate";
 
@@ -59,7 +60,7 @@ export interface CandidateOpenReport {
   readonly candidateGeneration?: number;
   readonly required: boolean;
   readonly resumed: boolean;
-  readonly retiredGenerations: readonly number[];
+  readonly deletedGenerations: readonly number[];
 }
 
 export interface CandidateOpenResult<R> {
@@ -83,12 +84,12 @@ export async function openCandidate<R>(
       schema: dependencies.runnerSchema,
     });
     await dependencies.localReady(runner);
-    return { report: { required: false, resumed: false, retiredGenerations: [] }, runner };
+    return { report: { required: false, resumed: false, deletedGenerations: [] }, runner };
   }
 
   let bound = false;
   let prepared: StoreSetupCandidate | undefined;
-  const retired = new Set<number>();
+  const deleted = new Set<number>();
   try {
     for (;;) {
       prepared = await candidate.prepare(dependencies.targetSchema);
@@ -97,13 +98,13 @@ export async function openCandidate<R>(
       if (prepared.cleanupGeneration === undefined) break;
       const cleanupGeneration = prepared.cleanupGeneration;
       await advance(
-        () => candidate.retire(cleanupGeneration),
-        "retire",
+        () => candidate.delete(cleanupGeneration),
+        "delete",
         dependencies.progress,
         dependencies.checkpoint,
       );
     }
-    for (const generation of prepared.retiredGenerations) retired.add(generation);
+    for (const generation of prepared.deletedGenerations) deleted.add(generation);
     if (prepared.required) {
       await advance(
         () => candidate.copy(prepared!.generation),
@@ -162,7 +163,7 @@ export async function openCandidate<R>(
       bound = false;
       await candidate.finalize(dependencies.targetSchema, prepared.generation);
       await dependencies.checkpoint?.("cutover");
-      retired.add(prepared.activeGeneration);
+      deleted.add(prepared.activeGeneration);
     } else {
       await store.setup(dependencies.targetSchema);
     }
@@ -176,10 +177,10 @@ export async function openCandidate<R>(
     schema: dependencies.runnerSchema,
   });
   await dependencies.localReady(runner);
-  for (const generation of retired) {
+  for (const generation of deleted) {
     await advance(
-      () => candidate.retire(generation),
-      "retire",
+      () => candidate.delete(generation),
+      "delete",
       dependencies.progress,
       dependencies.checkpoint,
     ).catch(() => undefined);
@@ -190,7 +191,7 @@ export async function openCandidate<R>(
       candidateGeneration: prepared?.generation,
       required: prepared?.required ?? false,
       resumed: prepared?.resumed ?? false,
-      retiredGenerations: [...retired],
+      deletedGenerations: [...deleted],
     },
     runner,
   };

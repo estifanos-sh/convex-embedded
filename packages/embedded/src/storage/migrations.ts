@@ -2,11 +2,13 @@ import type { ValidatorJSON } from "convex/values";
 
 import { validateJson } from "../runtime/validate";
 import { errorMessage, normalizeStorageError } from "../lib/error";
-import type { RuntimeStorage, StoreSchema, StoredDoc, TableDef } from "./types";
+import type { DocSurface, StoreSchema, StoredDoc, TableDef } from "./types";
+
+type SetupReader = { readonly doc: Pick<DocSurface, "page" | "read"> };
 
 interface MigrationBinding {
-  migrationBegin(schema: StoreSchema): Promise<string> | string;
-  migrationCommit(schema: StoreSchema, generation: bigint | number): Promise<void> | void;
+  migrationPrepare(schema: StoreSchema): Promise<string> | string;
+  migrationCutover(schema: StoreSchema, generation: bigint | number): Promise<void> | void;
   originPageRead(
     generation: bigint | number,
     cursorJson: string | undefined,
@@ -32,7 +34,7 @@ interface Candidate {
   activeGeneration: number;
   candidateGeneration: number;
   cleanupGeneration?: number | null;
-  retiredGenerations: number[];
+  deletedGenerations: number[];
   required: boolean;
   resumed: boolean;
   setupComplete: boolean;
@@ -47,7 +49,7 @@ export interface StoreSetupCandidate {
   readonly resumed: boolean;
   readonly setupComplete: boolean;
   readonly sourceSchema: StoreSchema;
-  readonly retiredGenerations: readonly number[];
+  readonly deletedGenerations: readonly number[];
 }
 
 export async function prepareStoreSetup(
@@ -56,7 +58,7 @@ export async function prepareStoreSetup(
 ): Promise<StoreSetupCandidate> {
   let encoded: string;
   try {
-    encoded = await binding.migrationBegin(schema);
+    encoded = await binding.migrationPrepare(schema);
   } catch (error) {
     throw normalizeStorageError(error);
   }
@@ -69,7 +71,7 @@ export async function prepareStoreSetup(
     resumed: candidate.resumed,
     setupComplete: candidate.setupComplete,
     sourceSchema: candidate.sourceSchema,
-    retiredGenerations: candidate.retiredGenerations,
+    deletedGenerations: candidate.deletedGenerations,
   };
 }
 
@@ -79,14 +81,14 @@ export async function finalizeStoreSetup(
   generation: number,
 ): Promise<void> {
   try {
-    await binding.migrationCommit(schema, generation);
+    await binding.migrationCutover(schema, generation);
   } catch (error) {
     throw normalizeStorageError(error);
   }
 }
 
 export async function validateStoreSetup(
-  store: RuntimeStorage,
+  store: SetupReader,
   schema: StoreSchema,
   binding?: MigrationBinding,
   generation?: bigint | number,
@@ -127,17 +129,6 @@ interface OriginPageJson {
 }
 
 type LocalFieldOrigin = { table: string; id: string; field: string; value: unknown };
-
-export async function applyQueuedMutationPolicy(
-  binding: MigrationBinding,
-  schema: StoreSchema,
-  generation: bigint | number,
-): Promise<void> {
-  for (;;) {
-    const step = await applyQueuedMutationPolicyStep(binding, schema, generation);
-    if (step.done) return;
-  }
-}
 
 export async function applyQueuedMutationPolicyStep(
   binding: MigrationBinding,
@@ -288,7 +279,7 @@ function arrayObjects(value: unknown): Array<Record<string, unknown>> {
 }
 
 async function validateOriginatedLocalFields(
-  store: RuntimeStorage,
+  store: SetupReader,
   schema: StoreSchema,
   binding: MigrationBinding,
   generation: bigint | number,

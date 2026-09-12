@@ -75,14 +75,22 @@ export interface DeleteIn {
 }
 
 export type CrdtOp =
-  | { table: string; id: string; field: string; kind: "count.add"; delta: number }
-  | { table: string; id: string; field: string; kind: "doc.apply"; update: ArrayBuffer }
-  | { table: string; id: string; field: string; kind: "set.add"; value: unknown }
-  | { table: string; id: string; field: string; kind: "set.delete"; value: unknown }
+  | { table: string; id: string; field: string; seed: unknown; kind: "count.add"; delta: number }
   | {
       table: string;
       id: string;
       field: string;
+      seed: unknown;
+      kind: "merge.apply";
+      update: ArrayBuffer;
+    }
+  | { table: string; id: string; field: string; seed: unknown; kind: "set.add"; value: unknown }
+  | { table: string; id: string; field: string; seed: unknown; kind: "set.delete"; value: unknown }
+  | {
+      table: string;
+      id: string;
+      field: string;
+      seed: unknown;
       kind: "text.splice";
       index: number;
       delete: number;
@@ -204,7 +212,7 @@ export interface CommitResult {
 
 export interface CommitCrdtWireOp {
   effectId: string;
-  peerId: string;
+  actorId: string;
   table: string;
   rowId: string;
   field: string;
@@ -278,20 +286,22 @@ export type IdMapping = IdMappingBase &
     | { mapping: "deleted"; convexId?: string }
   );
 
-export interface DirtyHeadDebug {
+export interface DirtyHeadDebugBase<Sequence extends number | bigint> {
   table: string;
   id: string;
   op: "write" | "delete";
-  firstCommitSeq: number;
-  updatedCommitSeq: number;
-  createdTime: number;
-  updatedTime: number;
+  firstCommitSeq: Sequence;
+  updatedCommitSeq: Sequence;
+  createdTime: Sequence;
+  updatedTime: Sequence;
   serverDocumentId?: string | null;
   baseProjectionHash?: string | null;
   baseRootId?: string | null;
   baseNodeId?: string | null;
   logicalClock: number;
 }
+
+export type DirtyHeadDebug = DirtyHeadDebugBase<number>;
 
 export interface RemoteDocDebug {
   table: string;
@@ -384,6 +394,13 @@ export interface CrdtManifest {
   checkpoint?: { hash: string; throughCursor?: string };
 }
 
+export interface CrdtObservation {
+  kind: "text" | "count" | "doc" | "set";
+  epoch: number;
+  version: number;
+  observation: Readonly<Record<string, unknown>>;
+}
+
 export interface CrdtCheckpoint {
   table: string;
   rowId: string;
@@ -398,7 +415,7 @@ export interface CrdtCheckpoint {
 
 export interface CrdtEffect {
   effectId: string;
-  peerId?: string;
+  actorId?: string;
   table: string;
   rowId: string;
   field: string;
@@ -458,6 +475,9 @@ export interface CrdtSurface {
   };
   materialize: {
     read(table: string, rowId: string, ops?: CrdtOp[]): Promise<CrdtRevisionSnapshot[]>;
+  };
+  observation: {
+    read(table: string, rowId: string, field: string): Promise<CrdtObservation | undefined>;
   };
   value: {
     read(table: string, rowId: string, field: string, ops?: CrdtOp[]): Promise<unknown>;
@@ -630,7 +650,6 @@ export interface RemoteTick {
   retainedRevisions: RemoteReroot[];
   settlements: RemoteMutationSettlement[];
   sent: number;
-  receiptsPushed: number;
   storeJobs: number;
   pullDiagnostics: number;
   pullError?: string;
@@ -683,7 +702,7 @@ export type RemoteMutationSettlement =
 
 export interface RemoteStartOptions {
   auth?: (args: { forceRefreshToken: boolean }) => Promise<string | null> | string | null;
-  clientId?: string;
+  convexClientHeader?: string;
   moduleGraphHash: string;
   notify?: (tick: RemoteTick) => void;
   operationTimeoutMs?: number;
@@ -728,7 +747,91 @@ export interface RuntimeStorageCapabilities {
   hasExactBounds?: boolean;
 }
 
+export type NativeFieldToken = { bytes: Uint8Array; key: string };
+export type NativeFieldAuthorPlan = string;
+export type NativeFieldAuthorExecution = {
+  groupId: NativeFieldToken;
+  result: unknown;
+  update: Uint8Array;
+};
+export type NativeFieldAuthorRequest = {
+  table: string;
+  rowId: string;
+  field: string;
+  kind: "count" | "doc" | "set" | "text";
+};
+
+export type NativeVisibilityGroup = {
+  groupId: NativeFieldToken;
+  operationId: NativeFieldToken;
+  update: Uint8Array;
+};
+
+export type NativeFieldRefusalCode =
+  | "identityConflict"
+  | "staleEpoch"
+  | "limitExceeded"
+  | "dependencyRejected"
+  | "dependencyExcluded"
+  | "invalidGroup"
+  | "bundleRejected";
+
+export type NativeFieldRefusal = {
+  id: NativeFieldToken;
+  code: NativeFieldRefusalCode;
+  cause: { code?: string; message: string };
+};
+
+export type NativeFieldRefusalPage = {
+  page: NativeFieldRefusal[];
+  isDone: boolean;
+  continueCursor: string;
+};
+
+export type NativeFieldChangePage = {
+  page: unknown[];
+  isDone: boolean;
+  continueCursor: string;
+};
+
+export type NativeFieldPageRequest = Omit<NativeFieldAuthorRequest, "kind"> & {
+  limit: number;
+  cursor?: string;
+};
+
+export interface NativeFieldSurface {
+  crdtFieldHasPending?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<boolean>;
+  crdtManifestRead(
+    field: Omit<NativeFieldAuthorRequest, "kind">,
+  ): Promise<{ epoch: number | bigint; version?: number | bigint } | null | undefined>;
+  crdtMaterializedRead(
+    table: string,
+    rowId: string,
+    field: string,
+    requestJson: string,
+  ): Promise<string | null | undefined>;
+  crdtChangeList?(field: NativeFieldPageRequest): Promise<NativeFieldChangePage>;
+  crdtRefusalCount?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<number | bigint>;
+  crdtRefusalGet?(
+    field: Omit<NativeFieldAuthorRequest, "kind"> & { id: NativeFieldToken },
+  ): Promise<NativeFieldRefusal | null | undefined>;
+  crdtRefusalList?(field: NativeFieldPageRequest): Promise<NativeFieldRefusalPage>;
+  crdtRefusalRemove?(
+    field: Omit<NativeFieldAuthorRequest, "kind"> & { id: NativeFieldToken },
+  ): Promise<boolean>;
+  crdtFieldAuthorExecute(
+    request: NativeFieldAuthorRequest,
+    plan: NativeFieldAuthorPlan,
+  ): NativeFieldAuthorExecution | Promise<NativeFieldAuthorExecution>;
+  crdtFieldVisibilityEncode(
+    request: NativeFieldAuthorRequest,
+    targetGroupId: NativeFieldToken,
+    visible: boolean,
+  ): Promise<NativeVisibilityGroup>;
+}
+
 export interface RuntimeStorage {
+  readonly nativeField?: NativeFieldSurface;
   readonly capabilities?: RuntimeStorageCapabilities;
   readonly identity?: {
     read(): Promise<{ identity: UserIdentity | null; identityKey: string }>;

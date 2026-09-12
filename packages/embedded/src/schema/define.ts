@@ -39,17 +39,28 @@ import {
   type EmbeddedValidator,
 } from "./meta";
 import { sha256Text } from "../lib/sha";
+import { omitFields, sortJson } from "../lib/hash";
 import type { StoreSchema } from "../storage/types";
 
 const EMBEDDED_TABLE = Symbol.for("convex-embedded:table");
 const EMBEDDED_SCHEMA = Symbol.for("convex-embedded:schema");
 
+/** Placement assigned to a table materialized by an embedded client. */
 export type EmbeddedTablePlacement = "replicated" | "local";
 
+/** Phantom marker used to preserve a table's embedded placement through type inference. */
 export interface EmbeddedTableValidator<Placement extends EmbeddedTablePlacement> {
   readonly __embeddedTablePlacement: Placement;
 }
 
+/**
+ * A replicated table definition for {@link defineEmbeddedSchema}.
+ *
+ * @typeParam DocumentType The table's object validator.
+ * @typeParam Indexes Declared Convex indexes.
+ * @typeParam SearchIndexes Declared Convex search indexes.
+ * @typeParam VectorIndexes Declared Convex vector indexes.
+ */
 export type EmbeddedTableDefinition<
   DocumentType extends Validator<any, any, any> = Validator<any, any, any>,
   Indexes extends GenericTableIndexes = {},
@@ -62,6 +73,14 @@ export type EmbeddedTableDefinition<
   VectorIndexes
 >;
 
+/**
+ * A device-local table definition excluded from hosted replication.
+ *
+ * @typeParam DocumentType The table's object validator.
+ * @typeParam Indexes Declared device-local indexes.
+ * @typeParam SearchIndexes Declared device-local search indexes.
+ * @typeParam VectorIndexes Declared device-local vector indexes.
+ */
 export type LocalTableDefinition<
   DocumentType extends Validator<any, any, any> = Validator<any, any, any>,
   Indexes extends GenericTableIndexes = {},
@@ -76,6 +95,13 @@ export type LocalTableDefinition<
 
 type EmbeddedFields = Record<string, GenericValidator>;
 
+/**
+ * Declares a table replicated between the device and hosted Convex.
+ *
+ * @typeParam DocumentSchema The table's Convex field validator map.
+ * @param documentSchema The table's Convex field validators.
+ * @returns A replicated table definition accepted by {@link defineEmbeddedSchema}.
+ */
 export function replicatedTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
 ): EmbeddedTableDefinition<VObject<ObjectType<DocumentSchema>, DocumentSchema>> {
@@ -84,6 +110,13 @@ export function replicatedTable<DocumentSchema extends EmbeddedFields>(
   >;
 }
 
+/**
+ * Declares a table stored only on the device.
+ *
+ * @typeParam DocumentSchema The table's Convex field validator map.
+ * @param documentSchema The table's Convex field validators.
+ * @returns A device-local table definition accepted by {@link defineEmbeddedSchema}.
+ */
 export function localTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
 ): LocalTableDefinition<VObject<ObjectType<DocumentSchema>, DocumentSchema>> {
@@ -222,6 +255,11 @@ type DeviceTables<Tables extends GenericSchema> = {
     : ProjectTable<Tables[Name], DeviceValidatorFields<TableFields<Tables[Name]>>, true>;
 };
 
+/**
+ * A Convex schema annotated with table and field placement metadata.
+ *
+ * @typeParam Tables The source table definitions passed to {@link defineEmbeddedSchema}.
+ */
 export type EmbeddedSchemaDefinition<Tables extends GenericSchema = any> = SchemaDefinition<
   HostedTables<Tables>,
   true
@@ -229,10 +267,25 @@ export type EmbeddedSchemaDefinition<Tables extends GenericSchema = any> = Schem
   readonly __embeddedTables: Tables;
 };
 
+/**
+ * Hosted Convex data model derived from an embedded schema.
+ *
+ * @typeParam Schema The embedded schema definition.
+ */
 export type ServerDataModel<Schema extends EmbeddedSchemaDefinition> =
   DataModelFromSchemaDefinition<SchemaDefinition<HostedTables<SourceTableTypes<Schema>>, true>>;
+/**
+ * Device-visible data model containing replicated fields and tables.
+ *
+ * @typeParam Schema The embedded schema definition.
+ */
 export type ReplicatedDataModel<Schema extends EmbeddedSchemaDefinition> =
   DataModelFromSchemaDefinition<SchemaDefinition<ReplicatedTables<SourceTableTypes<Schema>>, true>>;
+/**
+ * Device-local data model containing local and replicated tables.
+ *
+ * @typeParam Schema The embedded schema definition.
+ */
 export type DeviceDataModel<Schema extends EmbeddedSchemaDefinition> =
   DataModelFromSchemaDefinition<SchemaDefinition<DeviceTables<SourceTableTypes<Schema>>, true>>;
 type LocalFieldValues<Fields extends EmbeddedFields> = {
@@ -253,6 +306,11 @@ type DeviceDocument<
   Fields extends EmbeddedFields,
 > = DocumentSystemFields<Name> & ObjectType<ReplicatedFields<Fields>> & LocalFieldValues<Fields>;
 
+/**
+ * Hosted document shapes projected from an embedded schema.
+ *
+ * @typeParam Schema The embedded schema definition.
+ */
 export type ServerModel<Schema extends EmbeddedSchemaDefinition> = {
   [
     Name in keyof SourceTableTypes<Schema> as TablePlacementType<
@@ -263,6 +321,11 @@ export type ServerModel<Schema extends EmbeddedSchemaDefinition> = {
   ]: TableDocument<Name & string, ServerFields<TableFields<SourceTableTypes<Schema>[Name]>>>;
 };
 
+/**
+ * Replicated document shapes carried across the embedded wire.
+ *
+ * @typeParam Schema The embedded schema definition.
+ */
 export type WireModel<Schema extends EmbeddedSchemaDefinition> = {
   [
     Name in keyof SourceTableTypes<Schema> as TablePlacementType<
@@ -273,6 +336,11 @@ export type WireModel<Schema extends EmbeddedSchemaDefinition> = {
   ]: TableDocument<Name & string, WireFields<TableFields<SourceTableTypes<Schema>[Name]>>>;
 };
 
+/**
+ * Document shapes materialized by an embedded client.
+ *
+ * @typeParam Schema The embedded schema definition.
+ */
 export type DeviceModel<Schema extends EmbeddedSchemaDefinition> = {
   [
     Name in keyof SourceTableTypes<Schema> as TablePlacementType<
@@ -285,6 +353,15 @@ export type DeviceModel<Schema extends EmbeddedSchemaDefinition> = {
     : DeviceDocument<Name & string, TableFields<SourceTableTypes<Schema>[Name]>>;
 };
 
+/**
+ * Defines a Convex schema with replicated and device-local table placement.
+ *
+ * @typeParam Tables The application table definitions.
+ * @param tables Table definitions created with {@link replicatedTable}, {@link localTable}, or
+ * ordinary hosted Convex tables.
+ * @param options Standard Convex schema options.
+ * @returns The schema consumed by embedded platform clients and component configuration.
+ */
 export function defineEmbeddedSchema<Tables extends GenericSchema>(
   tables: Tables,
   options?: DefineSchemaOptions<true>,
@@ -324,6 +401,7 @@ export function defineEmbeddedSchema<Tables extends GenericSchema>(
 export type ConvexEmbeddedSchema = EmbeddedSchemaDefinition;
 type AnalyzableSchema = SchemaDefinition<GenericSchema, boolean>;
 
+/** Field names grouped by their embedded replication and CRDT behavior. */
 export interface EmbeddedFieldPlacements {
   crdt: string[];
   replicated: string[];
@@ -331,12 +409,14 @@ export interface EmbeddedFieldPlacements {
   local: string[];
 }
 
+/** Index names grouped by whether the device runtime can evaluate them. */
 export interface EmbeddedIndexPlacements {
   replicated: string[];
   remote: string[];
   local: string[];
 }
 
+/** Placement and validator metadata derived from an embedded schema. */
 export interface EmbeddedSchemaPlacements {
   replicatedTables: string[];
   remoteTables: string[];
@@ -346,7 +426,7 @@ export interface EmbeddedSchemaPlacements {
   validators: Record<string, Record<string, ValidatorJSON>>;
 }
 
-/** Complete embedded interpretation of a Convex schema. @internal */
+/** Complete placement and storage interpretation of an embedded application schema. */
 export interface EmbeddedSchemaAnalysis {
   placements: EmbeddedSchemaPlacements;
   storageIdPaths: Record<string, string[]>;
@@ -354,6 +434,7 @@ export interface EmbeddedSchemaAnalysis {
   tables: string[];
 }
 
+/** @internal */
 export function embeddedSchemaMeta(schema: AnalyzableSchema): EmbeddedSchemaPlacements {
   return analyzePlacement(
     embeddedSourceTables(schema),
@@ -361,6 +442,7 @@ export function embeddedSchemaMeta(schema: AnalyzableSchema): EmbeddedSchemaPlac
   );
 }
 
+/** @internal */
 export function fieldPlacements(
   placements: EmbeddedSchemaPlacements,
   table: string,
@@ -368,6 +450,25 @@ export function fieldPlacements(
   return placements.fields[table] ?? { crdt: [], local: [], remote: [], replicated: [] };
 }
 
+/** @internal */
+export function assertReplicatedTable(tables: readonly string[], table: string): void {
+  if (!tables.includes(table)) {
+    throw new Error(`Replicated functions cannot access non-replicated table ${table}.`);
+  }
+}
+
+/** @internal */
+export function assertReplicatedIndex(
+  placements: EmbeddedSchemaPlacements,
+  table: string,
+  index: unknown,
+): void {
+  if (typeof index === "string" && placements.indexes[table]?.remote.includes(index) === true) {
+    throw new Error(`Replicated functions cannot access remote index ${table}.${index}.`);
+  }
+}
+
+/** @internal */
 export function projectWireDoc(
   placements: EmbeddedSchemaPlacements,
   table: string,
@@ -438,7 +539,7 @@ function tablePlacement(table: TableDefinition | undefined): EmbeddedTablePlacem
   return (table as MarkedTable | undefined)?.[EMBEDDED_TABLE] ?? "remote";
 }
 
-/** Table definitions as authored, before `defineEmbeddedSchema` projects them for Convex. @internal */
+/** @internal */
 export function embeddedSourceTables(schema: AnalyzableSchema): GenericSchema {
   const meta = (schema as unknown as { [EMBEDDED_SCHEMA]?: EmbeddedSchemaRuntimeMeta })[
     EMBEDDED_SCHEMA
@@ -446,6 +547,7 @@ export function embeddedSourceTables(schema: AnalyzableSchema): GenericSchema {
   return meta?.tables ?? schema.tables;
 }
 
+/** @internal */
 export function hasEmbeddedSchemaMeta(schema: unknown): schema is ConvexEmbeddedSchema {
   if (typeof schema !== "object" || schema === null) return false;
   return (
@@ -724,62 +826,28 @@ function projectValidatorPaths(
   return { ...validator, value };
 }
 
-function omitFields(
-  document: Record<string, unknown>,
-  omitted: readonly string[],
-): Record<string, unknown> {
-  const result = structuredClone(document);
-  for (const field of omitted) deletePath(result, field.split("."));
-  return result;
-}
-
-function deletePath(value: Record<string, unknown>, [head, ...tail]: readonly string[]): void {
-  if (head === undefined) return;
-  if (tail.length === 0) {
-    delete value[head];
-    return;
-  }
-  const child = value[head];
-  if (typeof child === "object" && child !== null && !Array.isArray(child)) {
-    deletePath(child as Record<string, unknown>, tail);
-  }
-}
-
-/**
- * Converts a Convex schema definition into the embedded storage schema.
- *
- * @param schema - Convex schema definition exported by `convex/schema`.
- * @returns Storage schema used by the embedded runtime.
- * @throws If the schema uses unsupported index types, reserved index names, or
- * indexed field validators that cannot be represented by embedded storage.
- *
- * @internal
- */
+/** @internal */
 export function toStoreSchema(schema: AnalyzableSchema): StoreSchema {
   return analyzeEmbeddedSchema(schema).storeSchema;
 }
 
-/** App schema plus package-owned private component tables used by a local runtime. @internal */
+/** @internal */
 export function toRuntimeStoreSchema(schema: AnalyzableSchema): StoreSchema {
   const app = toStoreSchema(schema);
   return withEmbeddedComponentTables(app);
 }
 
-/** Adds package-owned local component tables to an already generated app schema. @internal */
+/** @internal */
 export function withEmbeddedComponentTables(app: StoreSchema): StoreSchema {
   const tables = [...app.tables, ...embeddedComponentPhysicalTables()];
   return { ...app, hash: schemaFingerprint({ tables }), tables };
 }
 
 /**
- * Derives every embedded runtime product from the app's Convex schema.
+ * Derives the placement and storage products consumed by embedded bundler adapters.
  *
- * @remarks
- * Convex's exported schema JSON carries table/index/validator structure. CRDT
- * field metadata is attached to the live validator objects, so this analyzer
- * intentionally reads both views in one place.
- *
- * @internal
+ * @param schema The Convex or embedded schema to analyze.
+ * @returns Canonical placement metadata and device storage schema.
  */
 export function analyzeEmbeddedSchema(schema: AnalyzableSchema): EmbeddedSchemaAnalysis {
   const tables = embeddedSourceTables(schema);
@@ -811,7 +879,7 @@ export function analyzeEmbeddedSchema(schema: AnalyzableSchema): EmbeddedSchemaA
   };
 }
 
-/** Logical schema used when the runner executes the installed Embedded component. @internal */
+/** @internal */
 export function embeddedComponentStoreSchema(): StoreSchema {
   const exported = exportSchema(componentSchema);
   const placements = analyzePlacement(componentSchema.tables, "replicated");
@@ -823,7 +891,7 @@ export function embeddedComponentStoreSchema(): StoreSchema {
   };
 }
 
-/** Physical private tables installed beside application tables in SQLite. @internal */
+/** @internal */
 function embeddedComponentPhysicalTables(): StoreSchema["tables"] {
   const prefix = "__e_";
   return embeddedComponentStoreSchema().tables.map((table) => {
@@ -841,21 +909,7 @@ function embeddedComponentPhysicalTables(): StoreSchema["tables"] {
 }
 
 function schemaFingerprint(schema: unknown): string {
-  return sha256Text(canonicalSchemaJson(schema));
-}
-
-function canonicalSchemaJson(value: unknown): string {
-  return JSON.stringify(sortSchemaJson(value));
-}
-
-function sortSchemaJson(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortSchemaJson);
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .map(([key, child]) => [key, sortSchemaJson(child)]),
-  );
+  return sha256Text(JSON.stringify(sortJson(schema)));
 }
 
 function storeTable(

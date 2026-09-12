@@ -40,6 +40,29 @@ export function localReferenceName(value: unknown): string | undefined {
   return typeof name === "string" ? name : undefined;
 }
 
+export async function validateLocalSetup(
+  setup: { graphHash: string; reference: string },
+  modules: Record<string, () => Promise<unknown>> | undefined,
+  environment: "browser" | "local",
+): Promise<void> {
+  const separator = setup.reference.lastIndexOf(":");
+  const moduleId = separator < 0 ? "" : setup.reference.slice(0, separator);
+  const exportName = separator < 0 ? "" : setup.reference.slice(separator + 1);
+  const load = modules?.[moduleId];
+  if (load === undefined || exportName.length === 0) {
+    throw new Error(
+      `Candidate setup ${setup.reference} is not registered in the loaded ${environment} module graph.`,
+    );
+  }
+  const loaded = (await load()) as Record<string, unknown>;
+  const value = loaded[exportName];
+  if (localReferenceName(value) !== setup.reference || localGraphHash(value) !== setup.graphHash) {
+    throw new Error(
+      `Candidate setup ${setup.reference} does not match the loaded ${environment} module graph.`,
+    );
+  }
+}
+
 export function stampLocal(moduleId: string, exports: Record<string, unknown>): void;
 export function stampLocal(
   moduleId: string,

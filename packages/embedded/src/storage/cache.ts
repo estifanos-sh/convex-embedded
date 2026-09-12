@@ -625,7 +625,7 @@ export class ReadCache {
   private dropTable<T>(store: CacheStore<T>, table: string): void {
     const cached = store.in(table);
     if (!cached) return;
-    for (const key of [...cached.keys()]) this.delete(store, key);
+    for (const key of Array.from(cached.keys())) this.delete(store, key);
   }
 
   private stale(slot: CacheSlot): boolean {

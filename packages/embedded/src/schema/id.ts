@@ -1,3 +1,4 @@
+import { readPointer } from "../lib/pointer";
 const CARRIES_IDS = ["array", "id", "object", "record", "union"] as const;
 
 const TERMINAL = [
@@ -19,7 +20,7 @@ export const validatorIdKinds: {
   readonly terminal: readonly string[];
 } = { carriesIds: CARRIES_IDS, terminal: TERMINAL };
 
-const terminalKinds = new Set<string>(TERMINAL);
+const terminalKinds = new Set<string>(validatorIdKinds.terminal);
 
 export type ValidatorIdReference = { path: string; table: string };
 export type ValidatorIdValue = ValidatorIdReference & { id: string };
@@ -150,12 +151,6 @@ export function pointerPart(value: string): string {
 }
 
 function pointerRead(value: unknown, path: string): string | undefined {
-  if (path === "") return typeof value === "string" ? value : undefined;
-  let current = value;
-  for (const raw of path.slice(1).split("/")) {
-    if (current === null || typeof current !== "object") return undefined;
-    const part = raw.replaceAll("~1", "/").replaceAll("~0", "~");
-    current = (current as Record<string, unknown>)[part];
-  }
+  const current = readPointer(value, path);
   return typeof current === "string" ? current : undefined;
 }

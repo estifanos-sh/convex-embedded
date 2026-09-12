@@ -1,3 +1,11 @@
+export function mutationReplicaId(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto?.getRandomValues(bytes);
+  if (bytes.every((byte) => byte === 0))
+    throw new Error("Mutation IDs require cryptographic entropy");
+  return `client:${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
 export function randomId(prefix: string): string {
   const crypto = (
     globalThis as {

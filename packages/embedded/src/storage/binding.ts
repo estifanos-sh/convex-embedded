@@ -1,4 +1,4 @@
-import { encode, reviveDoc } from "../runtime/codec";
+import { decode, encode, reviveDoc } from "../runtime/codec";
 import { ReadCache, type ReadCacheStats } from "./cache";
 import { EMPTY_ENCODED_COL_KEYS, encodeColKeys } from "./keys";
 import { normalizeStorageError } from "../lib/error";
@@ -18,6 +18,7 @@ import { isPendingCommitTsColumn } from "./types";
 
 export type { ReadCacheStats } from "./cache";
 import type {
+  NativeFieldSurface,
   BlobSurface,
   Bound,
   ClockSurface,
@@ -32,7 +33,9 @@ import type {
   CrdtEffectPage,
   CrdtEffectPageRead,
   CrdtManifest,
+  CrdtObservation,
   CrdtSurface,
+  DirtyHeadDebugBase,
   DirtyHeadDebug,
   DocPage,
   FileMetadata,
@@ -156,6 +159,11 @@ export interface BindingCrdtFieldRef {
   field: string;
 }
 
+export type BindingCrdtFieldPageRequest = BindingCrdtFieldRef & {
+  limit: number;
+  cursor?: string;
+};
+
 export interface BindingCrdtManifest extends BindingCrdtFieldRef {
   kind: "text" | "count" | "doc" | "set";
   epoch: number | bigint;
@@ -179,11 +187,11 @@ export interface BindingCrdtCheckpoint extends BindingCrdtFieldRef {
 
 export interface BindingCrdtEffect extends BindingCrdtFieldRef {
   effectId: string;
-  peerId: string | null;
+  actorId: string | null;
   kind: "text" | "count" | "doc" | "set";
   epoch: number | bigint;
   hash: string;
-  intent: unknown | null;
+  intent: unknown;
   intentJson?: string | null;
   status: "pending" | "applied" | "rejected";
   cursor: string | null;
@@ -209,15 +217,68 @@ export interface BindingCrdtEffectPage {
   isDone: boolean;
 }
 
+export interface BindingCrdtToken {
+  bytes: Uint8Array;
+  key: string;
+}
+
+export interface BindingCrdtRefusal {
+  id: BindingCrdtToken;
+  code:
+    | "identityConflict"
+    | "staleEpoch"
+    | "limitExceeded"
+    | "dependencyRejected"
+    | "dependencyExcluded"
+    | "invalidGroup"
+    | "bundleRejected";
+  cause: { code?: string; message: string };
+}
+
+export interface BindingCrdtRefusalPage {
+  page: BindingCrdtRefusal[];
+  isDone: boolean;
+  continueCursor: string;
+}
+
 export type BindingCrdtOp =
-  | { table: string; id: string; field: string; kind: "count.add"; delta: number }
-  | { table: string; id: string; field: string; kind: "doc.apply"; update: Uint8Array }
-  | { table: string; id: string; field: string; kind: "set.add"; valueJson: string }
-  | { table: string; id: string; field: string; kind: "set.delete"; valueJson: string }
   | {
       table: string;
       id: string;
       field: string;
+      seedJson: string;
+      kind: "count.add";
+      delta: number;
+    }
+  | {
+      table: string;
+      id: string;
+      field: string;
+      seedJson: string;
+      kind: "merge.apply";
+      update: Uint8Array;
+    }
+  | {
+      table: string;
+      id: string;
+      field: string;
+      seedJson: string;
+      kind: "set.add";
+      valueJson: string;
+    }
+  | {
+      table: string;
+      id: string;
+      field: string;
+      seedJson: string;
+      kind: "set.delete";
+      valueJson: string;
+    }
+  | {
+      table: string;
+      id: string;
+      field: string;
+      seedJson: string;
       kind: "text.splice";
       index: number;
       delete: number;
@@ -293,7 +354,7 @@ export interface BindingCommitResult {
 
 export interface BindingCrdtWireOp {
   effectId: string;
-  peerId: string;
+  actorId: string;
   table: string;
   rowId: string;
   field: string;
@@ -345,20 +406,7 @@ export interface BindingIdMapping {
   updatedTime?: bigint | number;
 }
 
-export interface BindingDirtyHeadDebug {
-  table: string;
-  id: string;
-  op: "write" | "delete";
-  firstCommitSeq: bigint | number;
-  updatedCommitSeq: bigint | number;
-  createdTime: bigint | number;
-  updatedTime: bigint | number;
-  serverDocumentId?: string | null;
-  baseProjectionHash?: string | null;
-  baseRootId?: string | null;
-  baseNodeId?: string | null;
-  logicalClock: number;
-}
+export type BindingDirtyHeadDebug = DirtyHeadDebugBase<bigint | number>;
 
 export interface BindingResultEntry {
   key: string;
@@ -441,9 +489,9 @@ export interface BindingScheduledJob {
 
 export interface StoreBinding {
   setup(schema: StoreSchema): Promise<void>;
-  migrationBegin(schema: StoreSchema): Promise<string>;
+  migrationPrepare(schema: StoreSchema): Promise<string>;
   migrationCopyStep(generation: bigint | number): Promise<string>;
-  migrationBind(schema: StoreSchema, generation: bigint | number): Promise<void>;
+  migrationBindPrepare(schema: StoreSchema, generation: bigint | number): Promise<void>;
   migrationMaterializeStep(generation: bigint | number): Promise<string>;
   migrationUnbind(): Promise<void>;
   migrationSetupComplete(generation: bigint | number): Promise<void>;
@@ -464,9 +512,8 @@ export interface StoreBinding {
   migrationQueuePolicyWrite(generation: bigint | number, policyJson: string): Promise<boolean>;
   migrationQueuePolicyStateRead(generation: bigint | number): Promise<string>;
   migrationFinalizePrepare(schema: StoreSchema, generation: bigint | number): Promise<void>;
-  migrationCommit(schema: StoreSchema, generation: bigint | number): Promise<void>;
-  migrationRetire(generation: bigint | number): Promise<void>;
-  migrationRetireStep(generation: bigint | number): Promise<string>;
+  migrationCutover(schema: StoreSchema, generation: bigint | number): Promise<void>;
+  migrationDeleteStep(generation: bigint | number): Promise<string>;
   identityRead(): Promise<string>;
   identityWrite(identityKey: string, identityJson?: string): Promise<void>;
   mutationCacheRead(call: BindingMutationCall): Promise<BindingMutationRecord>;
@@ -494,6 +541,13 @@ export interface StoreBinding {
   localFieldsRead(table: string, id: string): Promise<string>;
   docVersionRead(table: string, id: string): Promise<number | bigint | undefined | null>;
   crdtManifestRead(field: BindingCrdtFieldRef): Promise<BindingCrdtManifest | null | undefined>;
+  crdtFieldHasPending?(field: BindingCrdtFieldRef): Promise<boolean>;
+  crdtMaterializedRead?(
+    table: string,
+    rowId: string,
+    field: string,
+    requestJson: string,
+  ): Promise<string | null | undefined>;
   crdtCheckpointRead(
     field: BindingCrdtFieldRef & { epoch: number | bigint },
   ): Promise<BindingCrdtCheckpoint | null | undefined>;
@@ -501,11 +555,25 @@ export interface StoreBinding {
     field: BindingCrdtFieldRef & { effectId: string },
   ): Promise<BindingCrdtEffect | null | undefined>;
   crdtEffectPageRead(request: BindingCrdtEffectPageRead): Promise<BindingCrdtEffectPage>;
+  crdtRefusalCount?(field: BindingCrdtFieldRef): Promise<number | bigint>;
+  crdtRefusalGet?(
+    field: BindingCrdtFieldRef & { id: BindingCrdtToken },
+  ): Promise<BindingCrdtRefusal | null | undefined>;
+  crdtRefusalList?(field: BindingCrdtFieldPageRequest): Promise<BindingCrdtRefusalPage>;
+  crdtRefusalRemove?(field: BindingCrdtFieldRef & { id: BindingCrdtToken }): Promise<boolean>;
+  crdtChangeList?(
+    field: BindingCrdtFieldPageRequest,
+  ): Promise<import("./types").NativeFieldChangePage>;
   crdtMaterializeRead(
     table: string,
     rowId: string,
     ops?: BindingCrdtOp[],
   ): Promise<BindingCrdtRevisionSnapshot[]>;
+  crdtObservationRead(
+    table: string,
+    rowId: string,
+    field: string,
+  ): Promise<string | null | undefined>;
   crdtValueRead(
     table: string,
     rowId: string,
@@ -601,7 +669,7 @@ export class StoreAdapter implements StorageBackend {
     },
     bind: async (schema: StoreSchema, generation: bigint | number) => {
       try {
-        await this.inner.migrationBind(schema, generation);
+        await this.inner.migrationBindPrepare(schema, generation);
       } catch (error) {
         throw normalizeStorageError(error);
       }
@@ -645,9 +713,9 @@ export class StoreAdapter implements StorageBackend {
         throw normalizeStorageError(error);
       }
     },
-    retire: async (generation: bigint | number) => {
+    delete: async (generation: bigint | number) => {
       try {
-        return JSON.parse(await this.inner.migrationRetireStep(generation)) as {
+        return JSON.parse(await this.inner.migrationDeleteStep(generation)) as {
           done: boolean;
           records: number;
         };
@@ -681,6 +749,36 @@ export class StoreAdapter implements StorageBackend {
       },
     },
   };
+  get nativeField(): NativeFieldSurface | undefined {
+    const inner = this.inner as StoreBinding & Partial<NativeFieldSurface>;
+    if (
+      !inner.crdtMaterializedRead ||
+      !inner.crdtFieldHasPending ||
+      !inner.crdtFieldAuthorExecute ||
+      !inner.crdtFieldVisibilityEncode ||
+      !inner.crdtRefusalCount ||
+      !inner.crdtRefusalGet ||
+      !inner.crdtRefusalList ||
+      !inner.crdtRefusalRemove ||
+      !inner.crdtChangeList
+    )
+      return undefined;
+    return {
+      crdtFieldHasPending: (field) => inner.crdtFieldHasPending!(field),
+      crdtManifestRead: (field) => inner.crdtManifestRead(field),
+      crdtMaterializedRead: (table, rowId, field, requestJson) =>
+        inner.crdtMaterializedRead!(table, rowId, field, requestJson),
+      crdtRefusalCount: (field) => inner.crdtRefusalCount!(field),
+      crdtRefusalGet: (field) => inner.crdtRefusalGet!(field),
+      crdtRefusalList: (field) => inner.crdtRefusalList!(field),
+      crdtRefusalRemove: (field) => inner.crdtRefusalRemove!(field),
+      crdtChangeList: (field) => inner.crdtChangeList!(field),
+      crdtFieldAuthorExecute: (request, plan) =>
+        inner.crdtFieldAuthorExecute!(request, structuredClone(plan)),
+      crdtFieldVisibilityEncode: (request, targetGroupId, visible) =>
+        inner.crdtFieldVisibilityEncode!(request, targetGroupId, visible),
+    };
+  }
   readonly remote: RemoteSurface;
   readonly identity: StorageBackend["identity"];
 
@@ -883,10 +981,16 @@ export class StoreAdapter implements StorageBackend {
           }),
         ),
     },
+    observation: {
+      read: async (table, rowId, field) => {
+        const json = await this.inner.crdtObservationRead(table, rowId, field);
+        return json === null || json === undefined ? undefined : crdtObservation(json);
+      },
+    },
     value: {
       read: async (table, rowId, field, ops) => {
         const json = await this.inner.crdtValueRead(table, rowId, field, ops?.map(toBindingCrdtOp));
-        return json === null || json === undefined ? undefined : (JSON.parse(json) as unknown);
+        return json === null || json === undefined ? undefined : decode(json);
       },
     },
   };
@@ -1103,10 +1207,11 @@ export class StoreAdapter implements StorageBackend {
     options?: CommitOptions,
   ): Promise<CommitResult> {
     const docWrite = commit.docWrite;
+    const pendingCommitTs = docWrite.pendingCommitTs === true || hasPendingCommitTs(docWrite.data);
     if (
-      docWrite.pendingCommitTs === true ||
-      hasPendingCommitTs(docWrite.data) ||
-      options?.commitTs === true
+      pendingCommitTs ||
+      options?.commitTs === true ||
+      !hasMethod(this.inner, "commitOneDocWriteEncoded")
     ) {
       const row = { table: docWrite.table, id: docWrite.id };
       return await this.commit(
@@ -1115,21 +1220,7 @@ export class StoreAdapter implements StorageBackend {
           deletes: [],
           freshIds: commit.fresh ? [row] : [],
           dataOnlyIds: commit.dataOnly ? [row] : [],
-          ...(docWrite.pendingCommitTs === true || hasPendingCommitTs(docWrite.data)
-            ? { pendingCommitTs: true }
-            : {}),
-        },
-        options,
-      );
-    }
-    if (!hasMethod(this.inner, "commitOneDocWriteEncoded")) {
-      const row = { table: docWrite.table, id: docWrite.id };
-      return await this.commit(
-        {
-          docWrites: [docWrite],
-          deletes: [],
-          freshIds: commit.fresh ? [row] : [],
-          dataOnlyIds: commit.dataOnly ? [row] : [],
+          ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
         },
         options,
       );
@@ -1305,7 +1396,7 @@ function fromBindingCrdtWireOp(op: BindingCrdtWireOp): CommitCrdtWireOp {
   }
   return {
     effectId: op.effectId,
-    peerId: op.peerId,
+    actorId: requiredActorId(op.actorId, "CRDT wire operation actorId"),
     table: op.table,
     rowId: op.rowId,
     field: op.field,
@@ -1345,20 +1436,21 @@ function toBindingIdMapping(mapping: IdMapping): BindingIdMapping {
 function toBindingCrdtOp(op: NonNullable<WriteBatch["crdtOps"]>[number]): BindingCrdtOp {
   switch (op.kind) {
     case "count.add":
-      return op;
-    case "doc.apply":
-      return { ...op, update: new Uint8Array(op.update) };
+      return { ...op, seedJson: encode(op.seed) };
+    case "merge.apply":
+      return { ...op, seedJson: encode(op.seed), update: new Uint8Array(op.update) };
     case "set.add":
     case "set.delete":
       return {
         field: op.field,
         id: op.id,
         kind: op.kind,
+        seedJson: encode(op.seed),
         table: op.table,
         valueJson: encode(op.value),
       };
     case "text.splice":
-      return op;
+      return { ...op, seedJson: encode(op.seed) };
   }
 }
 
@@ -1451,7 +1543,9 @@ function fromBindingProjectionDebug(state: BindingRemoteDocDebug): RemoteDocDebu
 function fromBindingCrdtEffect(effect: BindingCrdtEffect): CrdtEffect {
   return {
     effectId: effect.effectId,
-    ...(effect.peerId === null ? {} : { peerId: effect.peerId }),
+    ...(effect.actorId === null
+      ? {}
+      : { actorId: requiredActorId(effect.actorId, "CRDT effect actorId") }),
     table: effect.table,
     rowId: effect.rowId,
     field: effect.field,
@@ -1579,6 +1673,13 @@ function requiredString(value: string | undefined, name: string): string {
   return value;
 }
 
+function requiredActorId(value: string, name: string): string {
+  if (!/^[0-9a-f]{32}$/.test(value) || value === "00000000000000000000000000000000") {
+    throw new Error(`storage ${name} must be a nonzero lowercase 32-hex string`);
+  }
+  return value;
+}
+
 function optionalSafeInteger(
   value: bigint | number | null | undefined,
   name: string,
@@ -1598,6 +1699,55 @@ function safeInteger(value: bigint | number | undefined, name: string): number {
     throw new Error(`storage ${name} is not a safe integer: ${String(value)}`);
   }
   return value;
+}
+
+function crdtObservation(json: string): CrdtObservation {
+  const value: unknown = JSON.parse(json);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("storage CRDT observation is not an object");
+  }
+  const envelope = value as Record<string, unknown>;
+  if (
+    envelope.kind !== "text" &&
+    envelope.kind !== "count" &&
+    envelope.kind !== "doc" &&
+    envelope.kind !== "set"
+  ) {
+    throw new Error(`storage CRDT observation kind is invalid: ${String(envelope.kind)}`);
+  }
+  if (
+    envelope.observation === null ||
+    typeof envelope.observation !== "object" ||
+    Array.isArray(envelope.observation)
+  ) {
+    throw new Error("storage CRDT observation table is not an object");
+  }
+  for (const [id, container] of Object.entries(envelope.observation)) {
+    if (container === null || typeof container !== "object" || Array.isArray(container)) {
+      throw new Error(`storage CRDT observation container ${id} is not an object`);
+    }
+    const kind = (container as Record<string, unknown>).kind;
+    if (
+      kind !== "register" &&
+      kind !== "count" &&
+      kind !== "set" &&
+      kind !== "map" &&
+      kind !== "sequence" &&
+      kind !== "text" &&
+      kind !== "tree"
+    ) {
+      throw new Error(`storage CRDT observation container ${id} has invalid kind`);
+    }
+  }
+  return {
+    kind: envelope.kind,
+    epoch: safeInteger(envelope.epoch as number | bigint | undefined, "CRDT observation epoch"),
+    version: safeInteger(
+      envelope.version as number | bigint | undefined,
+      "CRDT observation version",
+    ),
+    observation: structuredClone(envelope.observation as Record<string, unknown>),
+  };
 }
 
 function safeCommitSeq(commitSeq: bigint | number): number {
