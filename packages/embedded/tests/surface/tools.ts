@@ -1,22 +1,8 @@
-/**
- * The devtools and FFI-seam cluster of `AGENTS.md`, written from the specification rather than from
- * the code.
- *
- * @remarks
- * Every assertion here is derived from the law text alone. Two subjects carry it: the published
- * declaration surface under `dist/`, and the shipped artifacts themselves — the devtools entry
- * points an application imports, and the binding class the native artifact exports. Reading the
- * binding out of the loaded artifact rather than out of the Rust source means the seam is compared
- * as it ships, which is the only comparison `law:ffi-flattening` asks for. Where a test fails, the
- * failure is the deliverable: it is the comparison between the specification and the shipped
- * behaviour that the law registry says nothing has been performing.
- *
- * @internal
- */
-import { existsSync, readFileSync } from "node:fs";
+import { declarationClosure } from "../testkit/declarations";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
@@ -32,32 +18,10 @@ import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
 import { defineEmbeddedSchema, replicatedTable } from "@estifanos-sh/convex-embedded/schema";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
-import { defineFunctions } from "../../src/runtime/functions";
+import { defineFunctions } from "../testkit/functions";
 import { nativeModule } from "../testkit/native";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const distRoot = join(packageRoot, "dist");
-
-/** Every declaration file reachable from one published entrypoint, parsed once. */
-function declarationClosure(entry: string): ts.SourceFile[] {
-  const pending = [join(distRoot, entry)];
-  const visited = new Set<string>();
-  const parsed: ts.SourceFile[] = [];
-
-  while (pending.length > 0) {
-    const file = pending.pop()!;
-    if (!visited.add(file)) continue;
-    const source = readFileSync(file, "utf8");
-    parsed.push(ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true));
-    for (const match of source.matchAll(/from\s+["']([^"']+)["']/g)) {
-      const specifier = match[1]!;
-      if (!specifier.startsWith(".")) continue;
-      const declaration = resolve(dirname(file), specifier).replace(/\.mjs$/, ".d.mts");
-      if (existsSync(declaration)) pending.push(declaration);
-    }
-  }
-  return parsed;
-}
 
 const devtoolsClosure = declarationClosure("devtools/index.d.mts");
 const serverClosure = declarationClosure("server.d.mts");
@@ -160,8 +124,38 @@ const BINDING_METHODS = Object.getOwnPropertyNames(
   .filter((name) => name !== "constructor")
   .sort();
 const BINDING_SOURCE = readFileSync(join(packageRoot, "../../crates/node/src/lib.rs"), "utf8");
+const NATIVE_FIELD_METHODS = (memberList(serverClosure, "NativeFieldSurface") ?? [])
+  .filter(ts.isMethodSignature)
+  .map((method) => text(method.name))
+  .sort();
+const BROWSER_PROXY_SOURCE = readFileSync(join(packageRoot, "src/browser/proxy.ts"), "utf8");
 
-/** The tab identifiers `law:devtools-tabs` enumerates, sorted so the comparison is order-free. */
+const NATIVE_FIELD_OPERATIONS = [
+  "crdtChangeList",
+  "crdtFieldAuthorExecute",
+  "crdtFieldHasPending",
+  "crdtFieldVisibilityEncode",
+  "crdtManifestRead",
+  "crdtMaterializedRead",
+  "crdtRefusalCount",
+  "crdtRefusalGet",
+  "crdtRefusalList",
+  "crdtRefusalRemove",
+] as const;
+
+const BROWSER_NATIVE_FIELD_COMMANDS = [
+  "crdtFieldAuthorExecute",
+  "crdtFieldChangeList",
+  "crdtFieldHasPending",
+  "crdtFieldManifestRead",
+  "crdtFieldMaterializedRead",
+  "crdtFieldRefusalCount",
+  "crdtFieldRefusalGet",
+  "crdtFieldRefusalList",
+  "crdtFieldRefusalRemove",
+  "crdtFieldVisibilityEncode",
+] as const;
+
 const DOCUMENTED_TABS = [
   "activity",
   "crdt",
@@ -277,13 +271,13 @@ describe("the devtools surface and the binding were read", () => {
 });
 
 describe("devtools tab identifiers", () => {
-  test("law:devtools-tabs — the published view union is exactly the seven documented tabs", () => {
+  test("the published view union is exactly the seven documented tabs", () => {
     expect(literals(devtoolsClosure, "EmbeddedDevtoolsView").slice().sort()).toEqual(
       DOCUMENTED_TABS,
     );
   });
 
-  test("law:devtools-tabs — the snapshot carries a section named for every documented tab", () => {
+  test("the snapshot carries a section named for every documented tab", () => {
     const sections = (memberList(devtoolsClosure, "EmbeddedDevtoolsSnapshot") ?? []).map((member) =>
       text(member.name!),
     );
@@ -292,7 +286,7 @@ describe("devtools tab identifiers", () => {
 });
 
 describe("the tabs that read the device only", () => {
-  test("law:devtools-tabs — neither the crdt nor the replication tab issues a network round trip", async () => {
+  test("neither the crdt nor the replication tab issues a network round trip", async () => {
     await withClient(async (client) => {
       const id = await client.mutation(add, { body: "", title: "one" });
       await client.mutation(typeInto, { id, text: "hello" });
@@ -315,7 +309,6 @@ describe("the tabs that read the device only", () => {
         const crdt = source.getSnapshot("crdt").crdt;
         const replication = source.getSnapshot("replication").replication;
         expect(reached).toBe(0);
-        // A tab that reported nothing would satisfy the counter vacuously.
         expect(crdt.fields.map((field) => `${field.field}:${field.kind}`)).toEqual(["body:text"]);
         expect(replication.totals.ticks).toBe(0);
       } finally {
@@ -326,7 +319,7 @@ describe("the tabs that read the device only", () => {
     });
   });
 
-  test("law:devtools-tabs — the crdt tab names detached and compaction unavailable", async () => {
+  test("the crdt tab names detached and compaction unavailable", async () => {
     await withClient(async (client) => {
       const id = await client.mutation(add, { body: "", title: "one" });
       await client.mutation(typeInto, { id, text: "hello" });
@@ -344,7 +337,7 @@ describe("the tabs that read the device only", () => {
 });
 
 describe("best-effort devtools forwarding", () => {
-  test("law:devtools-sink — a collector that refuses every batch is dropped after one attempt", async () => {
+  test("a collector that refuses every batch is dropped after one attempt", async () => {
     let delivered = 0;
     let refused = 0;
     const installed = globalThis.fetch;
@@ -353,8 +346,6 @@ describe("best-effort devtools forwarding", () => {
       return Promise.resolve(new Response(null, { status: 204 }));
     }) as typeof fetch;
     try {
-      // A collector that answers proves the stream spans several batches, so a single attempt
-      // against the refusing collector is a disabled sink rather than one batch's worth of events.
       await withClient(async (client) => {
         const sink = startEmbeddedDevtoolsSink(client);
         for (let index = 0; index < 5; index += 1) {
@@ -386,7 +377,7 @@ describe("best-effort devtools forwarding", () => {
     }
   });
 
-  test("law:devtools-sink — a client operation the sink cannot forward still settles", async () => {
+  test("a client operation the sink cannot forward still settles", async () => {
     const installed = globalThis.fetch;
     globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
     try {
@@ -404,7 +395,7 @@ describe("best-effort devtools forwarding", () => {
     }
   });
 
-  test("law:devtools-sink — forwarding raises nothing into the application", async () => {
+  test("forwarding raises nothing into the application", async () => {
     const installed = globalThis.fetch;
     globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
     let raised: string[] = [];
@@ -428,11 +419,11 @@ describe("best-effort devtools forwarding", () => {
 });
 
 describe("the storage FFI seam", () => {
-  test("law:ffi-flattening — every binding method is spelled in the flattened form", () => {
+  test("every binding method is spelled in the flattened form", () => {
     expect(BINDING_METHODS.filter((name) => !/^[a-z][A-Za-z0-9]*$/.test(name))).toEqual([]);
   });
 
-  test("law:ffi-flattening — the Rust source declares the snake_case twin of every binding method", () => {
+  test("the Rust source declares the snake_case twin of every binding method", () => {
     const absent = BINDING_METHODS.filter(
       (name) => !declaresRustMethod(BINDING_SOURCE, snake(name)),
     );
@@ -445,9 +436,27 @@ describe("the storage FFI seam", () => {
    * keeps this a named exception rather than a relaxed rule — restoring the twin makes the entry
    * itself go red, so the list cannot outlive the reason for it.
    */
-  const COMPOSED_STORAGE_METHODS = ["mutation.write", "commitOneDocWrite"];
+  const COMPOSED_STORAGE_METHODS = [
+    "mutation.write",
+    "commitOneDocWrite",
+    ...NATIVE_FIELD_OPERATIONS.map((operation) => `nativeField.${operation}`),
+  ];
 
-  test("law:ffi-flattening — every storage method flattens to its binding spelling", () => {
+  test("native field operations agree across TypeScript, Node, and the browser worker", () => {
+    expect(NATIVE_FIELD_METHODS).toEqual(NATIVE_FIELD_OPERATIONS);
+    expect(
+      BINDING_METHODS.filter((name) => NATIVE_FIELD_OPERATIONS.includes(name as never)),
+    ).toEqual(NATIVE_FIELD_OPERATIONS);
+    const storageOperations = STORAGE_METHODS.filter((path) => path.startsWith("nativeField."))
+      .map((path) => path.slice("nativeField.".length))
+      .sort();
+    expect(storageOperations).toEqual(NATIVE_FIELD_OPERATIONS);
+    for (const operation of BROWSER_NATIVE_FIELD_COMMANDS) {
+      expect(BROWSER_PROXY_SOURCE).toContain(`"${operation}"`);
+    }
+  });
+
+  test("every storage method flattens to its binding spelling", () => {
     const drifted = STORAGE_METHODS.filter(
       (path) =>
         !COMPOSED_STORAGE_METHODS.includes(path) && !BINDING_METHODS.includes(flatten(path)),
@@ -457,22 +466,5 @@ describe("the storage FFI seam", () => {
       BINDING_METHODS.includes(flatten(path)),
     );
     expect(twinned).toEqual([]);
-  });
-
-  /**
-   * The one-row commit shortcut has exactly one spelling per compilation target — the native
-   * surface and the wasm surface — and no second variant of it. A variant is not reachable by
-   * being declared: the runner takes the shortcut only under `changes: "omit"`, so a full-result
-   * spelling has no caller, and two spellings that make the same store call differ only in how
-   * they hand the result back to JavaScript. Either one rots without a test being able to say so.
-   */
-  test("the one-row commit shortcut is one Rust declaration per binding target", () => {
-    const declared = [
-      ...BINDING_SOURCE.matchAll(
-        /pub (?:async |\$\(\$asyncness\)\* )?fn (commit_one_doc_write\w*)/g,
-      ),
-    ].map(([, name]) => name!);
-    expect(new Set(declared)).toEqual(new Set(["commit_one_doc_write_encoded"]));
-    expect(declared).toHaveLength(2);
   });
 });

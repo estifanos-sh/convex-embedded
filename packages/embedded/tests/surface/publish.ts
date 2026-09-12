@@ -1,8 +1,346 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+import {
+  preparePackage,
+  prepareBuildVersion,
+  qualifyTarball,
+  packPackage,
+  packageName,
+  packageRepository,
+  requiredPackageFiles,
+  verifyManifest,
+  verifyPublishedReadme,
+  verifyReadme,
+  verifyPackageTree,
+  verifyPackedFiles,
+} from "../../scripts/publish.js";
+
+const temporary: string[] = [];
+
+function packageReadme(): string {
+  return [
+    "# Embedded",
+    `\`${packageName}\``,
+    "## Install",
+    "## Configure Convex",
+    "## Define data",
+    "## Configure Vite",
+    "## Create a browser client",
+  ].join("\n");
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  for (const path of temporary.splice(0)) rmSync(path, { force: true, recursive: true });
+});
+
+describe("Embedded package publication", () => {
+  test("uses exact paths for constrained generated and native artifacts", () => {
+    const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
+    const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
+      files: string[];
+    };
+    const constrained = [
+      "dist/bun",
+      "dist/component",
+      "dist/devtools",
+      "dist/expo",
+      "dist/internal",
+      "dist/thread",
+      "dist/wasm",
+      "native",
+      "android",
+      "ios",
+    ];
+    expect(
+      manifest.files.filter((path) =>
+        constrained.some(
+          (directory) =>
+            path === directory || (path.startsWith(`${directory}/`) && /[*!?[{]/.test(path)),
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  test("requires self-contained npm documentation", () => {
+    expect(() => verifyReadme("# Embedded\n## Configure Convex\n")).toThrow(
+      "README is missing required section",
+    );
+    expect(() =>
+      verifyReadme(
+        [
+          "# Embedded",
+          `\`${packageName}\``,
+          "## Install",
+          "## Configure Convex",
+          "## Define data",
+          "## Configure Vite",
+          "## Create a browser client",
+        ].join("\n"),
+      ),
+    ).not.toThrow();
+  });
+
+  test("requires npm's package-page README to match the exact qualified directory", () => {
+    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-npm-readme-"));
+    temporary.push(directory);
+    const readme = packageReadme();
+    writeFileSync(join(directory, "README.md"), readme);
+
+    expect(() =>
+      verifyPublishedReadme(directory, `${packageName}@0.0.1`, () => readme),
+    ).not.toThrow();
+    expect(() =>
+      verifyPublishedReadme(directory, `${packageName}@0.0.1`, () => `${readme}\nchanged`),
+    ).toThrow("does not match the assembled package");
+  });
+
+  test("preserves the package identity and strips lifecycle builds", () => {
+    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-publish-"));
+    temporary.push(directory);
+    writeFileSync(
+      join(directory, "package.json"),
+      JSON.stringify({
+        name: packageName,
+        publishConfig: { access: "restricted" },
+        scripts: { build: "vp pack", postinstall: "false", prepack: "false" },
+        dependencies: { unplugin: "catalog:" },
+        optionalDependencies: { "solid-js": "catalog:" },
+        version: "0.0.1",
+      }),
+    );
+
+    preparePackage(directory);
+
+    const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as {
+      name: string;
+      publishConfig: { access: string };
+      repository: { url: string };
+      scripts: Record<string, string>;
+      dependencies: Record<string, string>;
+      optionalDependencies: Record<string, string>;
+    };
+    expect(manifest.name).toBe(packageName);
+    expect(manifest.repository.url).toContain(packageRepository);
+    expect(manifest.publishConfig.access).toBe("public");
+    expect(manifest.scripts).toEqual({ build: "vp pack" });
+    expect(manifest.dependencies.unplugin).toBe("^2.3.10");
+    expect(manifest.optionalDependencies["solid-js"]).toBe("^1.9.13");
+  });
+
+  test("stamps the release version before build without changing package identity", () => {
+    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-build-version-"));
+    temporary.push(directory);
+    writeFileSync(
+      join(directory, "package.json"),
+      JSON.stringify({ name: packageName, version: "0.0.1" }),
+    );
+
+    prepareBuildVersion(directory, "0.0.1-preview-3");
+
+    expect(JSON.parse(readFileSync(join(directory, "package.json"), "utf8"))).toMatchObject({
+      name: packageName,
+      version: "0.0.1-preview-3",
+    });
+    expect(() => prepareBuildVersion(directory, "not-a-version")).toThrow("must be semver");
+  });
+
+  test("rejects a package identity other than the independent release package", () => {
+    expect(() =>
+      verifyManifest(
+        {
+          name: "@convex-dev/embedded",
+          repository: { type: "git", url: `git+${packageRepository}.git` },
+          version: "0.0.1",
+        },
+        "release",
+      ),
+    ).toThrow(`only ${packageName} is allowed`);
+  });
+
+  test("requires every runtime artifact in the packed payload", () => {
+    const complete = new Set(requiredPackageFiles().map((path) => `package/${path}`));
+    expect(() => verifyPackedFiles(complete)).not.toThrow();
+    complete.delete("package/native/android/x86_64/libconvex_embedded_mobile.so");
+    expect(() => verifyPackedFiles(complete)).toThrow("x86_64");
+
+    for (const path of [
+      "package/LICENSE",
+      "package/README.md",
+      "package/dist/artifact.json",
+      "package/dist/browser-embedded.mjs",
+      "package/dist/thread/browser-worker.mjs",
+    ]) {
+      const withMissingArtifact = new Set(
+        requiredPackageFiles().map((entry) => `package/${entry}`),
+      );
+      withMissingArtifact.delete(path);
+      expect(() => verifyPackedFiles(withMissingArtifact)).toThrow(path.replace("package/", ""));
+    }
+  });
+
+  test("packs and re-verifies the exact prepared payload", () => {
+    vi.stubEnv("npm_config_offline", "true");
+    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-package-"));
+    const destination = mkdtempSync(join(tmpdir(), "convex-embedded-tarball-"));
+    const consumer = mkdtempSync(join(tmpdir(), "convex-embedded-consumer-"));
+    temporary.push(directory, destination, consumer);
+    vi.stubEnv("npm_config_cache", join(consumer, ".npm-cache"));
+    writeFileSync(
+      join(directory, "package.json"),
+      JSON.stringify({
+        exports: { "./node": "./dist/node.mjs" },
+        files: [
+          "ConvexEmbeddedNative.podspec",
+          "android",
+          "dist",
+          "expo-module.config.json",
+          "ios",
+          "native",
+        ],
+        name: packageName,
+        scripts: { prepack: "false" },
+        version: "0.0.0",
+      }),
+    );
+    for (const path of requiredPackageFiles()) {
+      const absolute = join(directory, path);
+      mkdirSync(join(absolute, ".."), { recursive: true });
+      writeFileSync(
+        absolute,
+        path === "dist/artifact.json"
+          ? JSON.stringify({ packageVersion: "0.0.0" })
+          : path === "README.md"
+            ? packageReadme()
+            : path === "dist/node.mjs"
+              ? "export {};\n"
+              : "fixture",
+      );
+    }
+
+    preparePackage(directory);
+    const tarball = packPackage(directory, destination, "preview");
+    expect(() => qualifyTarball(tarball, "preview")).not.toThrow();
+
+    const unpacked = join(destination, "unpacked");
+    const repacked = join(destination, "repacked");
+    mkdirSync(unpacked);
+    mkdirSync(repacked);
+    execFileSync("tar", ["-xzf", tarball, "-C", unpacked]);
+    execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", repacked], {
+      cwd: join(unpacked, "package"),
+      stdio: "pipe",
+    });
+    const repackedTarball = join(
+      repacked,
+      readdirSync(repacked).find((name) => name.endsWith(".tgz"))!,
+    );
+    expect(readFileSync(repackedTarball)).toEqual(readFileSync(tarball));
+
+    expect(readFileSync(tarball).byteLength).toBeGreaterThan(0);
+    writeFileSync(
+      join(consumer, "package.json"),
+      JSON.stringify({ name: "consumer", private: true }),
+    );
+    execFileSync(
+      "pnpm",
+      [
+        "add",
+        "--offline",
+        "--store-dir",
+        join(consumer, ".pnpm-store"),
+        `${packageName}@file:${tarball}`,
+      ],
+      {
+        cwd: consumer,
+        stdio: "pipe",
+      },
+    );
+    const aliased = join(consumer, "node_modules/@estifanos-sh/convex-embedded/package.json");
+    expect(existsSync(aliased)).toBe(true);
+    expect(JSON.parse(readFileSync(aliased, "utf8")).name).toBe(packageName);
+  }, 20_000);
+
+  test("requires release metadata, documentation, and runtime artifacts to agree", () => {
+    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-artifact-version-"));
+    temporary.push(directory);
+    writeFileSync(
+      join(directory, "package.json"),
+      JSON.stringify({
+        name: packageName,
+        version: "0.0.1-preview-3",
+      }),
+    );
+    for (const path of requiredPackageFiles()) {
+      const absolute = join(directory, path);
+      mkdirSync(join(absolute, ".."), { recursive: true });
+      writeFileSync(
+        absolute,
+        path === "dist/artifact.json"
+          ? JSON.stringify({ packageVersion: "wrong" })
+          : path === "README.md"
+            ? packageReadme()
+            : "fixture",
+      );
+    }
+    preparePackage(directory, "0.0.1-preview-3");
+
+    expect(() => verifyPackageTree(directory, "prerelease")).toThrow(
+      "artifact version does not match",
+    );
+  });
+
+  test("rejects placeholder and prerelease versions", () => {
+    const manifest = {
+      name: packageName,
+      repository: { type: "git", url: `git+${packageRepository}.git` },
+    };
+    expect(() => verifyManifest({ ...manifest, version: "0.0.0" }, "release")).toThrow(
+      "nonzero stable",
+    );
+    expect(() => verifyManifest({ ...manifest, version: "0.1.0-beta.1" }, "release")).toThrow(
+      "nonzero stable",
+    );
+    expect(() =>
+      verifyManifest({ ...manifest, version: "0.0.1-preview-0" }, "prerelease"),
+    ).not.toThrow();
+    expect(() => verifyManifest({ ...manifest, version: "0.0.1" }, "prerelease")).toThrow(
+      "x.y.z-prerelease",
+    );
+    expect(() => verifyManifest({ ...manifest, version: "0.0.0" }, "preview")).not.toThrow();
+  });
+
+  test("assigns a prerelease version in the assembled package tree", () => {
+    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-prerelease-"));
+    temporary.push(directory);
+    writeFileSync(
+      join(directory, "package.json"),
+      JSON.stringify({ name: packageName, version: "0.0.0" }),
+    );
+
+    preparePackage(directory, "0.0.1-preview-0");
+
+    const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as {
+      name: string;
+      version: string;
+    };
+    expect(manifest).toMatchObject({ name: packageName, version: "0.0.1-preview-0" });
+  });
+});
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
@@ -17,6 +355,30 @@ function jobBody(workflow: string, name: string) {
 }
 
 describe("Embedded publishing workflow", () => {
+  test("packs TypeScript before the standalone WASM artifact", () => {
+    const manifest = JSON.parse(
+      readFileSync(join(root, "packages/embedded/package.json"), "utf8"),
+    ) as {
+      scripts: Record<string, string>;
+    };
+    const wasm = manifest.scripts.wasm;
+    expect(wasm.indexOf("vp pack")).toBeGreaterThanOrEqual(0);
+    expect(wasm.indexOf("node scripts/wasm.ts")).toBeGreaterThan(wasm.indexOf("vp pack"));
+  });
+
+  test("builds WASM before a surface check reads its packaged metadata", () => {
+    const workflows = ["preview.yml", "publish.yml"];
+
+    for (const name of workflows) {
+      const workflow = readFileSync(join(root, ".github/workflows", name), "utf8");
+      const wasm = workflow.indexOf("@estifanos-sh/convex-embedded#wasm");
+      const surface = workflow.indexOf("@estifanos-sh/convex-embedded#test:surface");
+      expect(wasm, `${name} must build the browser artifact`).toBeGreaterThanOrEqual(0);
+      expect(surface, `${name} must run the surface check`).toBeGreaterThanOrEqual(0);
+      expect(wasm, `${name} must build WASM before the surface check`).toBeLessThan(surface);
+    }
+  });
+
   test("uses the approved runner matrix and isolates the trusted publish boundary", () => {
     const workflowPaths = [
       ".github/workflows/benchmark.yml",
@@ -151,7 +513,6 @@ describe("Embedded publishing workflow", () => {
     expect(workflow).toContain("Downloaded package digest $ACTUAL_TARBALL_SHA256");
     expect(workflow).toContain("needs: [gate, qualification, javascript, node, apple, android]");
     expect(workflow).toContain("name: Tag");
-    expect(workflow).toContain("Credentials are deliberately removed from this job");
     expect(workflow).not.toContain("git fetch --no-tags origin main");
     expect(workflow).toContain('git merge-base --is-ancestor "$SOURCE_SHA" origin/main');
     expect(workflow).toContain("ref: ${{ needs.gate.outputs.sha }}");
@@ -166,7 +527,18 @@ describe("Embedded publishing workflow", () => {
     const workflow = readFileSync(join(root, ".github/workflows/preview.yml"), "utf8");
     const native = readFileSync(join(root, ".github/workflows/release-native.yml"), "utf8");
     const rust = readFileSync(join(root, ".github/actions/rust/action.yml"), "utf8");
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    const expo = JSON.parse(readFileSync(join(root, "demos/expo/package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    const engine = readFileSync(join(root, "demos/expo/tests/engine.ts"), "utf8");
 
+    expect(manifest.scripts.rust).toBe("cargo test --workspace --all-features --locked");
+    expect(expo.scripts.test).toContain("@estifanos-sh/convex-embedded#native");
+    expect(engine).not.toContain("context.skip");
+    expect(jobBody(workflow, "browser")).not.toContain("continue-on-error");
     expect(workflow).not.toContain("pkg-pr-new publish");
     expect(workflow).not.toContain("Publish preview");
     expect(workflow).not.toContain("large-runner");

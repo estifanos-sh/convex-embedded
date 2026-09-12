@@ -1,0 +1,121 @@
+import { fileURLToPath } from "node:url";
+import type { TestProjectInlineConfiguration } from "vitest/config";
+
+const shuffledSequence = { seed: 20260829, shuffle: true } as const;
+const browserDemoRoot = fileURLToPath(new URL("../../../../demos/browser/vite", import.meta.url));
+
+const unitProject = {
+  test: {
+    environment: "node",
+    exclude: ["tests/unit/**/*.fixture.ts"],
+    include: ["tests/unit/**/*.ts"],
+    name: "unit",
+    sequence: shuffledSequence,
+    setupFiles: ["tests/testkit/matchers.ts"],
+  },
+} satisfies TestProjectInlineConfiguration;
+
+const demoUnitProject = {
+  root: browserDemoRoot,
+  test: {
+    environment: "node",
+    exclude: ["tests/**/*.fixture.ts", "tests/testkit/**"],
+    include: ["tests/**/*.ts"],
+    name: "demo-unit",
+    sequence: shuffledSequence,
+  },
+} satisfies TestProjectInlineConfiguration;
+
+const storageProject = {
+  test: {
+    environment: "node",
+    fileParallelism: false,
+    include: ["tests/storage/**/*.ts"],
+    name: "storage",
+    sequence: shuffledSequence,
+    setupFiles: ["tests/testkit/matchers.ts"],
+    testTimeout: 15_000,
+  },
+} satisfies TestProjectInlineConfiguration;
+
+const runtimeProject = {
+  test: {
+    environment: "node",
+    include: ["tests/runtime/**/*.ts"],
+    name: "runtime",
+    sequence: shuffledSequence,
+    setupFiles: ["tests/testkit/matchers.ts"],
+    testTimeout: 15_000,
+  },
+} satisfies TestProjectInlineConfiguration;
+
+const serverProject = {
+  test: {
+    environment: "node",
+    include: ["tests/server/**/*.ts"],
+    name: "server",
+    sequence: shuffledSequence,
+    setupFiles: ["tests/testkit/matchers.ts"],
+  },
+} satisfies TestProjectInlineConfiguration;
+
+const surfaceProject = {
+  test: {
+    environment: "node",
+    include: ["tests/surface/**/*.ts"],
+    name: "surface",
+    sequence: shuffledSequence,
+  },
+} satisfies TestProjectInlineConfiguration;
+
+export const remoteProject = {
+  test: {
+    environment: "node",
+    fileParallelism: false,
+    globalSetup: ["tests/testkit/remote.ts"],
+    include: ["tests/remote/**/*.ts"],
+    name: "remote",
+    testTimeout: 70_000,
+  },
+} satisfies TestProjectInlineConfiguration;
+
+export const demoProject = {
+  test: {
+    environment: "node",
+    fileParallelism: false,
+    globalSetup: ["tests/browser/demo.setup.ts"],
+    hookTimeout: 180_000,
+    include: ["tests/browser/demo.ts"],
+    name: "demo",
+    setupFiles: ["tests/testkit/matchers.ts"],
+    testTimeout: 300_000,
+  },
+} satisfies TestProjectInlineConfiguration;
+
+export const causalProject = {
+  test: {
+    environment: "node",
+    fileParallelism: false,
+    include: ["tests/bench/causal.ts"],
+    name: "causal",
+    testTimeout: 1_800_000,
+  },
+} satisfies TestProjectInlineConfiguration;
+
+export const defaultProjectNames = [
+  "unit",
+  "demo-unit",
+  "storage",
+  "runtime",
+  "server",
+  "surface",
+] as const;
+
+export const defaultProjects = [
+  unitProject,
+  demoUnitProject,
+  storageProject,
+  runtimeProject,
+  serverProject,
+  surfaceProject,
+];

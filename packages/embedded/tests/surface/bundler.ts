@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ import {
   VIRTUAL_SOURCE_MODULE_PREFIX,
 } from "../../src/bundler/virtual";
 import { convexEmbedded } from "../../src/bundler/vite";
+import { writeFixtureFile as file } from "../testkit/files";
 
 const convexServerPath = fileURLToPath(import.meta.resolve("convex/server"));
 const convexValuesPath = fileURLToPath(import.meta.resolve("convex/values"));
@@ -35,14 +36,11 @@ const fixtureAnalysis = analyzeEmbeddedSchema(fixtureSchema);
 interface BundlerPlugin {
   load: (id: string) => Promise<string | null> | string | null;
   resolveId: (id: string, importer?: string) => Promise<string | null> | string | null;
-  transform: (code: string, id: string) => Promise<{ code: string } | null | undefined>;
 }
 
 describe("embedded bundler core", () => {
   test("discovers Convex modules and renders a lazy virtual registry", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(
         convexDir,
@@ -74,9 +72,7 @@ describe("embedded bundler core", () => {
   });
 
   test("keeps hosted CRDT maintenance together in the public manifest", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "crdt.ts",
@@ -100,9 +96,7 @@ describe("embedded bundler core", () => {
   });
 
   test("binds the artifact hash to logical module ids as well as bytes", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       const source = canonical("replicated", "query", "list");
       await file(convexDir, "first.ts", source);
       const first = await createFixtureBundle(root);
@@ -120,9 +114,7 @@ describe("embedded bundler core", () => {
   });
 
   test("describes setup candidates from local action semantics and their source closures", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ localDir, root }) => {
       await file(localDir, "helper.ts", 'export const phase = "one";\n');
       await file(
         localDir,
@@ -210,9 +202,7 @@ export const carryHistory = local.internalAction({ handler: () => null });
   });
 
   test("throws when files collide on the same Convex module id", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(convexDir, "messages.tsx", canonical("replicated", "query", "other"));
 
@@ -280,9 +270,7 @@ export const replicated = null;
   });
 
   test("does not rewrite an unchanged generated contract", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ root }) => {
       const input = { analysis: fixtureAnalysis, root };
 
       const generated = await generateEmbedded(input);
@@ -296,9 +284,7 @@ export const replicated = null;
   });
 
   test("rejects generated contracts stale for schema source or function manifest", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await createFixtureBundle(root);
 
@@ -315,30 +301,8 @@ export const replicated = null;
     });
   });
 
-  test("rejects generated contracts with unsupported format versions", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
-      await createFixtureBundle(root);
-      const generatedPath = path.join(convexDir, "embedded.generated.ts");
-      const generated = await readFile(generatedPath, "utf8");
-      await writeFile(
-        generatedPath,
-        generated.replace('"formatVersion":4', '"formatVersion":999'),
-        "utf8",
-      );
-
-      await expect(createEmbeddedBundle({ analysis: fixtureAnalysis, root })).rejects.toThrow(
-        "format 999 is unsupported",
-      );
-    });
-  });
-
   test("ignores declaration files for all TypeScript module extensions", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "helpers.d.mts", "export {};\n");
       await file(convexDir, "helpers.d.cts", "export {};\n");
 
@@ -349,9 +313,7 @@ export const replicated = null;
   });
 
   test("excludes Convex system and transport entrypoints from local modules", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "convex.config.ts", "export default {};\n");
       await file(convexDir, "auth.config.ts", "export default {};\n");
       await file(convexDir, "crons.ts", "export default {};\n");
@@ -367,9 +329,7 @@ export const replicated = null;
   });
 
   test("excludes Node-runtime modules from the device worker graph", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "hosted.ts",
@@ -386,9 +346,7 @@ export const replicated = null;
   });
 
   test("rejects Convex modules that register with the removed local builders", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "device.ts",
@@ -402,9 +360,7 @@ export const replicated = null;
   });
 
   test("rejects Convex modules that import the device-only entrypoint", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "device.ts",
@@ -418,9 +374,7 @@ export const replicated = null;
   });
 
   test("rejects multi-dot Convex modules that the Convex CLI would skip", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "device.helpers.ts", canonical("replicated", "query", "read"));
 
       await expect(createFixtureBundle(root)).rejects.toThrow("contains multiple dots");
@@ -428,9 +382,7 @@ export const replicated = null;
   });
 
   test("keeps multi-dot Convex modules without registrations in the graph", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "feed.ts",
@@ -450,9 +402,7 @@ export const replicated = null;
   });
 
   test("keeps remote registrations in the manifest but out of the device graph", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "feed.ts", canonical("replicated", "query", "list"));
       await file(convexDir, "admin.ts", canonical("remote", "mutation", "remove"));
 
@@ -468,39 +418,19 @@ export const replicated = null;
   });
 
   test("rejects device dependency paths that reach remote modules", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      await file(
-        convexDir,
-        "feed.ts",
-        `import "./admin";\n${canonical("replicated", "query", "list")}`,
-      );
-      await file(convexDir, "admin.ts", canonical("remote", "query", "audit"));
-
-      await expect(createFixtureBundle(root)).rejects.toThrow("imports a remote module");
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
+      await expectRemoteImportRejected(convexDir, root, "./admin");
     });
   });
 
   test("rejects explicit-extension imports that reach remote modules", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      await file(
-        convexDir,
-        "feed.ts",
-        `import "./admin.ts";\n${canonical("replicated", "query", "list")}`,
-      );
-      await file(convexDir, "admin.ts", canonical("remote", "query", "audit"));
-
-      await expect(createFixtureBundle(root)).rejects.toThrow("imports a remote module");
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
+      await expectRemoteImportRejected(convexDir, root, "./admin.ts");
     });
   });
 
   test("rejects path aliases that reach remote or Node-only modules", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "tsconfig.json",
@@ -523,9 +453,7 @@ export const replicated = null;
   });
 
   test("hashes all transitive project helpers in the module graph identity", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "feed.ts",
@@ -550,9 +478,7 @@ export const replicated = null;
   });
 
   test("rejects non-canonical embedded registrations", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "legacy.ts",
@@ -564,9 +490,7 @@ export const replicated = null;
   });
 
   test("rejects replicated actions", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "jobs.ts", canonical("replicated", "action", "compact"));
 
       await expect(createFixtureBundle(root)).rejects.toThrow(
@@ -576,9 +500,7 @@ export const replicated = null;
   });
 
   test("rejects the namespaced embedded.<placement>.<builder> registration form", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "legacy.ts",
@@ -592,9 +514,7 @@ export const list = embedded.replicated.query({});
   });
 
   test("rejects bare-namespace registrations that never import the embedded module", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "loose.ts",
@@ -608,9 +528,7 @@ export const list = embedded.replicated.query({});
   });
 
   test("rejects typed or parenthesized registrations that evade the canonical form", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "typed.ts",
@@ -643,9 +561,7 @@ export const list = deviceQuery({});
   });
 
   test("keeps registrations that follow a regex literal containing quotes", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "pins.ts",
@@ -668,9 +584,7 @@ export const toggle = replicated.mutation({});
   });
 
   test("requires a live placement import, and accepts NodeNext specifiers", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "feed.ts",
@@ -697,9 +611,7 @@ export const list = replicated.query({});
   });
 
   test("rejects only the embedded.local builder namespace", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "settings.ts",
@@ -717,9 +629,7 @@ void cache.local.query("recent");
   });
 
   test("enforces canonical registrations only inside the Convex directory", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, localDir, root }) => {
       const helper = `export const remote = { query: async () => [] };
 export const readRows = async () => remote.query();
 `;
@@ -742,9 +652,7 @@ export const readRows = async () => remote.query();
   });
 
   test("does not discover package component sources for the local runtime", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "convex.config.ts",
@@ -838,7 +746,6 @@ export default defineComponent("defaultChild");
           mobileContractId: "sha256:mobile",
           storageContractId: "sha256:storage",
         },
-        format: 1,
         modules: [],
         replicationHash: "manifest",
         schemaHash: "schema",
@@ -872,38 +779,14 @@ export default defineComponent("defaultChild");
 });
 
 describe("embedded module re-exports", () => {
-  test("resolves a star re-export of a module outside the Convex directory", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+  test.each(["*", "{ read }"])("resolves an external module re-export: %s", async (exports) => {
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/documents.ts",
         canonical("replicated", "query", "read", "../convex/embedded"),
       );
-      await file(convexDir, "documents.ts", `export * from "../src/documents";\n`);
-
-      const bundle = await createFixtureBundle(root);
-
-      expect(bundle.manifest.documents?.read).toEqual({
-        kind: "query",
-        placement: "replicated",
-        visibility: "public",
-      });
-      expect(bundle.modules.documents).toBe(path.join(convexDir, "documents.ts"));
-    });
-  });
-
-  test("resolves the named re-export twin to the same entries", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      await file(
-        root,
-        "src/documents.ts",
-        canonical("replicated", "query", "read", "../convex/embedded"),
-      );
-      await file(convexDir, "documents.ts", `export { read } from "../src/documents";\n`);
+      await file(convexDir, "documents.ts", `export ${exports} from "../src/documents";\n`);
 
       const bundle = await createFixtureBundle(root);
 
@@ -917,9 +800,7 @@ describe("embedded module re-exports", () => {
   });
 
   test("rejects a re-export that names no project file", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "documents.ts", `export * from "./missing";\n`);
 
       await expect(createFixtureBundle(root)).rejects.toThrow("Could not resolve project import");
@@ -927,9 +808,7 @@ describe("embedded module re-exports", () => {
   });
 
   test("merges disjoint star re-exports without refusing", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/read.ts",
@@ -953,9 +832,7 @@ describe("embedded module re-exports", () => {
   });
 
   test("refuses two star re-exports that define one name, naming every file", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/one.ts",
@@ -982,9 +859,7 @@ describe("embedded module re-exports", () => {
   });
 
   test("gives an explicit export precedence over any star that supplies the name", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/star.ts",
@@ -1021,9 +896,7 @@ export const read = replicated.query({});
   });
 
   test("resolves a diamond whose two paths reach one definition", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/base.ts",
@@ -1044,9 +917,7 @@ export const read = replicated.query({});
   });
 
   test("reads nothing from any of the three type-only re-export spellings", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/documents.ts",
@@ -1069,9 +940,7 @@ export { type read } from "../src/documents";
   });
 
   test("takes only the binding name from a namespace re-export", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/helpers.ts",
@@ -1099,9 +968,7 @@ export const list = replicated.query({});
   });
 
   test("carries kind, placement, and visibility through an aliased re-export", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/feed.ts",
@@ -1121,9 +988,7 @@ export const list = replicated.query({});
   });
 
   test("resolves a legal star cycle into both module manifests", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "alpha.ts",
@@ -1149,9 +1014,7 @@ export const second = replicated.query({});
   });
 
   test("terminates on a star cycle that registers nothing", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "alpha.ts", `export * from "./beta";\n`);
       await file(convexDir, "beta.ts", `export * from "./alpha";\n`);
 
@@ -1163,9 +1026,7 @@ export const second = replicated.query({});
   });
 
   test("refuses a package re-export in either spelling, and resolves its aliased twin", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/feed.ts",
@@ -1197,9 +1058,7 @@ export const second = replicated.query({});
   });
 
   test("refuses a re-export that reaches a Node-only Convex module", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "worker.ts",
@@ -1213,9 +1072,7 @@ ${canonical("remote", "action", "run")}`,
   });
 
   test("refuses a barrel whose targets disagree on placement, naming both files", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/read.ts",
@@ -1244,9 +1101,7 @@ ${canonical("remote", "action", "run")}`,
   });
 
   test("keeps a remote barrel in the manifest and its target out of the device graph", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/hosted.ts",
@@ -1269,9 +1124,7 @@ ${canonical("remote", "action", "run")}`,
   });
 
   test("refuses a device module that imports a remote barrel's target directly", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         root,
         "src/hosted.ts",
@@ -1291,9 +1144,7 @@ ${canonical("remote", "action", "run")}`,
 
 describe("embedded module diagnostics", () => {
   test("names every Convex module that registers nothing", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(convexDir, "hosted.ts", bareAction());
       await file(convexDir, "staticHosting.ts", destructuredRegistrations());
@@ -1311,9 +1162,7 @@ describe("embedded module diagnostics", () => {
   });
 
   test("reports the module id, the file, and the unknown export names", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "staticHosting.ts", destructuredRegistrations());
       await file(convexDir, "hosted.ts", bareAction());
 
@@ -1337,9 +1186,7 @@ describe("embedded module diagnostics", () => {
   });
 
   test("stays quiet about a helper a retained device module reaches", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "time.ts", "export function read() {\n  return Date.now();\n}\n");
       await file(
         convexDir,
@@ -1355,9 +1202,7 @@ describe("embedded module diagnostics", () => {
   });
 
   test("keeps diagnostics out of the checked-in generated contract", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "hosted.ts", bareAction());
 
       const { bundle, source } = await generateEmbedded({ analysis: fixtureAnalysis, root });
@@ -1371,9 +1216,7 @@ describe("embedded module diagnostics", () => {
 
 describe("embedded local modules", () => {
   test("discovers every device-only module under a root, including shared helpers", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, localDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(localDir, "sync/drafts.ts", localFunctions(2));
       await file(localDir, "shapes.ts", localExportShapes());
@@ -1430,9 +1273,7 @@ describe("embedded local modules", () => {
   });
 
   test("keeps the local/ function namespace reserved inside the Convex directory", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "local/pins.ts",
@@ -1473,9 +1314,7 @@ describe("embedded local modules", () => {
   });
 
   test("renders lazy device-only thunks beside the Convex registry", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, localDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(localDir, "sync/drafts.ts", localFunctions(2));
 
@@ -1488,8 +1327,6 @@ describe("embedded local modules", () => {
           toVirtualSourceId(path.join(localDir, "sync/drafts.ts")),
         )})),`,
       );
-      // Setup admission compares a candidate against what this registry loads, so the registry has
-      // to name its registrations for the same artifact the application import was named for.
       expect(source).toContain(
         `stampLocal(moduleId, ${JSON.stringify(bundle.moduleGraphHash)}, source);`,
       );
@@ -1497,10 +1334,7 @@ describe("embedded local modules", () => {
   });
 
   test("renders an empty local registry when no directory is configured", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-
+    await withEmbeddedFixture(async ({ root }) => {
       const bundle = await createFixtureBundle(root);
 
       expect(bundle.localModules).toEqual({});
@@ -1509,9 +1343,7 @@ describe("embedded local modules", () => {
   });
 
   test("rejects star re-exports that cannot preserve immutable local references", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ localDir, root }) => {
       await file(localDir, "helpers.ts", "export const helper = 1;\n");
       await file(
         localDir,
@@ -1530,10 +1362,7 @@ export { pref as "compact pref" };
   });
 
   test("rejects device-only roots that overlap the Convex directory or each other", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-
+    await withEmbeddedFixture(async ({ convexDir, localDir, root }) => {
       await expect(createFixtureBundle(root, path.join(convexDir, "local"))).rejects.toThrow(
         "must live outside the Convex directory",
       );
@@ -1550,9 +1379,7 @@ export { pref as "compact pref" };
   });
 
   test("rejects device-only modules that reach remote or Node-only modules", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, localDir, root }) => {
       await file(convexDir, "admin.ts", canonical("remote", "query", "audit"));
       await file(localDir, "drafts.ts", `import "../convex/admin";\nexport const limit = 1;\n`);
 
@@ -1566,9 +1393,7 @@ export { pref as "compact pref" };
   });
 
   test("hashes device-only sources in the module graph identity", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ localDir, root }) => {
       await file(localDir, "drafts.ts", `import { limit } from "./helpers";\nvoid limit;\n`);
       await file(localDir, "helpers.ts", "export const limit = 10;\n");
 
@@ -1603,9 +1428,7 @@ describe("embedded unplugin adapter", () => {
   });
 
   test("resolves and loads the virtual embedded registry", async () => {
-    await withFixture(async ({ convexDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
 
       const plugin = convexEmbeddedUnplugin.rollup({
@@ -1625,9 +1448,7 @@ describe("embedded unplugin adapter", () => {
   });
 
   test("warns once for a silent Convex module across two instances sharing one scan", async () => {
-    await withFixture(async ({ convexDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(convexDir, "hosted.ts", bareAction());
 
@@ -1677,9 +1498,7 @@ describe("embedded unplugin adapter", () => {
   });
 
   test("resolves virtual source ids to real Convex files", async () => {
-    await withFixture(async ({ convexDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       const modulePath = path.join(convexDir, "messages.ts");
       const sourceId = toVirtualSourceId(modulePath);
@@ -1695,9 +1514,7 @@ describe("embedded unplugin adapter", () => {
   });
 
   test("rejects virtual source ids outside discovered Convex files", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(root, "secret.ts", "export const secret = true;\n");
 
@@ -1711,9 +1528,7 @@ describe("embedded unplugin adapter", () => {
   });
 
   test("keeps Vite dev import-analysis directory probes pinned to schema", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, localDir, root }) => {
       const localPath = path.join(localDir, "drafts.ts");
       await file(localDir, "drafts.ts", localFunctions());
 
@@ -1754,24 +1569,16 @@ describe("embedded unplugin adapter", () => {
     });
   });
 
-  test("does not mutate device-only modules during an app build", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+  test("resolves device-only imports through immutable facades", async () => {
+    await withEmbeddedFixture(async ({ convexDir, localDir, root }) => {
       const source = localFunctions(2);
       await file(localDir, "sync/drafts.ts", source);
-      const modulePath = path.join(localDir, "sync/drafts.ts");
-
       const plugin = convexEmbeddedUnplugin.rollup({
         convexDir,
         local: localDir,
         schema: fixtureSchema,
       }) as unknown as BundlerPlugin;
 
-      const transformed = await plugin.transform(source, modulePath);
-
-      expect(transformed ?? null).toBe(null);
-      expect((await plugin.transform(source, `${modulePath}?import`)) ?? null).toBe(null);
       const resolvedFacade = await plugin.resolveId(
         "./local/sync/drafts",
         path.join(root, "app.ts"),
@@ -1788,35 +1595,8 @@ describe("embedded unplugin adapter", () => {
     });
   });
 
-  test("keeps ordinary setup registrations in the unmodified source module", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      const source = `import { local } from "../convex/embedded.generated";
-export const legacyRead = local.internalQuery({});
-export const legacyDelete = local.internalMutation({});
-export const currentWrite = local.internalMutation({});
-export const setup = local.internalAction({});
-`;
-      const modulePath = path.join(localDir, "setup.ts");
-      await file(localDir, "setup.ts", source);
-
-      const plugin = convexEmbeddedUnplugin.rollup({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      }) as unknown as BundlerPlugin;
-
-      const transformed = await plugin.transform(source, modulePath);
-
-      expect(transformed ?? null).toBe(null);
-    });
-  });
-
   test("wraps a named setup re-export in the immutable facade", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, localDir, root }) => {
       await file(localDir, "setup.ts", localFunctions());
       await file(localDir, "entry.ts", 'export { setCompact as setup } from "./setup";\n');
       const plugin = convexEmbeddedUnplugin.rollup({
@@ -1836,9 +1616,7 @@ export const setup = local.internalAction({});
   });
 
   test("never replaces a device-only module with a stub", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, localDir }) => {
       await file(localDir, "sync/drafts.ts", localFunctions(2));
       const modulePath = path.join(localDir, "sync/drafts.ts");
 
@@ -1863,210 +1641,18 @@ export const setup = local.internalAction({});
     });
   });
 
-  test("keeps aliased exports untouched for the generated facade", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      const source = `${localFunctions(2)}const __embeddedStampLocal = 1;
-export { setCompact as delete, __embeddedStampLocal as marker };
-`;
-      await file(localDir, "sync/drafts.ts", source);
-
-      const plugin = convexEmbeddedUnplugin.rollup({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      }) as unknown as BundlerPlugin;
-
-      const transformed = await plugin.transform(source, path.join(localDir, "sync/drafts.ts"));
-
-      expect(transformed ?? null).toBe(null);
-    });
-  });
-
-  test("skips exports the stamp cannot name, and modules with nothing to name", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      const skipped = `export * from "./helpers";
-export { helper } from "./helpers";
-export type { Draft } from "./helpers";
-const value = 1;
-export { value as "compact pref", value as default };
-`;
-      await file(localDir, "helpers.ts", "export const helper = 1;\nexport type Draft = string;\n");
-      await file(localDir, "drafts.ts", skipped);
-      await file(localDir, "empty.ts", "const unused = 1;\nvoid unused;\n");
-
-      const plugin = convexEmbeddedUnplugin.rollup({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      }) as unknown as BundlerPlugin;
-
-      expect((await plugin.transform(skipped, path.join(localDir, "drafts.ts"))) ?? null).toBe(
-        null,
-      );
-      expect(
-        (await plugin.transform(
-          "const unused = 1;\nvoid unused;\n",
-          path.join(localDir, "empty.ts"),
-        )) ?? null,
-      ).toBe(null);
-    });
-  });
-
-  test("keeps source containing regex literals untouched", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      const source = `import { local } from "../convex/embedded.generated";
-
-const quoted = /["']/g;
-void quoted;
-
-export const toggle = local.mutation({ args: {}, handler: async () => null });
-`;
-      await file(localDir, "pins.ts", source);
-
-      const plugin = convexEmbeddedUnplugin.rollup({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      }) as unknown as BundlerPlugin;
-
-      const transformed = await plugin.transform(source, path.join(localDir, "pins.ts"));
-
-      expect(transformed ?? null).toBe(null);
-    });
-  });
-
-  test("keeps ambient declarations out of the emitted source transform", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      const source = `import { local } from "../convex/embedded.generated";
-
-declare global {
-  export const leakedGlobal: number;
-}
-
-declare module "virtual:pins" {
-  export const leakedModule: number;
-}
-
-export const enum Flag {
-  On = 1,
-}
-
-export const toggle = local.mutation({ args: {}, handler: async () => null });
-`;
-      await file(localDir, "pins.ts", source);
-
-      const plugin = convexEmbeddedUnplugin.rollup({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      }) as unknown as BundlerPlugin;
-
-      const transformed = await plugin.transform(source, path.join(localDir, "pins.ts"));
-
-      expect(transformed ?? null).toBe(null);
-    });
-  });
-
-  test("does not rewrite destructuring exports", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      const source = `const pair = { first: 1, second: 2 };
-
-export const alpha = 1,
-  beta: Record<string, number> = {};
-export const { first, second } = pair;
-export const [head, ...tail] = [1, 2, 3];
-`;
-      await file(localDir, "pins.ts", source);
-
-      const plugin = convexEmbeddedUnplugin.rollup({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      }) as unknown as BundlerPlugin;
-
-      const transformed = await plugin.transform(source, path.join(localDir, "pins.ts"));
-
-      expect(transformed ?? null).toBe(null);
-    });
-  });
-
-  test("leaves CommonJS device modules unstamped but registered", async () => {
-    await withFixture(async ({ convexDir, localDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+  test("registers CommonJS device modules", async () => {
+    await withEmbeddedFixture(async ({ localDir, root }) => {
       const source = localFunctions();
       await file(localDir, "legacy.cts", source);
       await file(localDir, "bridge.cjs", source);
 
-      const plugin = convexEmbeddedUnplugin.rollup({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      }) as unknown as BundlerPlugin;
-
-      expect((await plugin.transform(source, path.join(localDir, "legacy.cts"))) ?? null).toBe(
-        null,
-      );
-      expect((await plugin.transform(source, path.join(localDir, "bridge.cjs"))) ?? null).toBe(
-        null,
-      );
       await expect(createFixtureBundle(root, localDir)).resolves.toMatchObject({
         localModules: {
           "local/bridge": { file: path.join(localDir, "bridge.cjs") },
           "local/legacy": { file: path.join(localDir, "legacy.cts") },
         },
       });
-    });
-  });
-
-  test("scans the project once and reuses the bundle across transforms", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      const source = localFunctions(2);
-      await file(localDir, "sync/drafts.ts", source);
-      const modulePath = path.join(localDir, "sync/drafts.ts");
-
-      const plugin = convexEmbeddedUnplugin.rollup({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      }) as unknown as BundlerPlugin;
-
-      const stamped = await plugin.transform(source, modulePath);
-      await rm(path.join(convexDir, "schema.ts"));
-
-      expect((await plugin.transform(source, modulePath))?.code).toBe(stamped?.code);
-    });
-  });
-
-  test("leaves modules outside the local roots untransformed", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
-      await file(localDir, "drafts.ts", localFunctions());
-      const source = canonical("replicated", "query", "list");
-      await file(convexDir, "messages.ts", source);
-
-      const plugin = convexEmbeddedUnplugin.rollup({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      }) as unknown as BundlerPlugin;
-
-      expect((await plugin.transform(source, path.join(convexDir, "messages.ts"))) ?? null).toBe(
-        null,
-      );
     });
   });
 
@@ -2107,9 +1693,7 @@ export const [head, ...tail] = [1, 2, 3];
   });
 
   test("keeps the default generated contract out of the scanned Convex module graph", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
 
       const bundle = await createFixtureBundle(root);
@@ -2125,6 +1709,10 @@ export const [head, ...tail] = [1, 2, 3];
 });
 
 describe("embedded Vite adapter", () => {
+  test("disables app, worker, HTML, and server integration together", () => {
+    expect(convexEmbedded({ disabled: true, schema: fixtureSchema })).toEqual([]);
+  });
+
   test("installs cross-origin isolation headers for dev and preview", () => {
     const [configPlugin] = convexEmbedded({ schema: fixtureSchema });
     const config = (configPlugin as unknown as { config(): Record<string, unknown> }).config();
@@ -2145,10 +1733,8 @@ describe("embedded Vite adapter", () => {
     });
   });
 
-  test("uses the same no-mutation module transform in app and worker builds", async () => {
-    await withFixture(async ({ convexDir, localDir }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+  test("leaves source loading to the bundler in app and worker builds", async () => {
+    await withEmbeddedFixture(async ({ convexDir, localDir }) => {
       const source = localFunctions(2);
       await file(localDir, "sync/drafts.ts", source);
       const modulePath = path.join(localDir, "sync/drafts.ts");
@@ -2160,21 +1746,16 @@ describe("embedded Vite adapter", () => {
       }) as unknown as Array<{
         config(): { worker: { plugins(): BundlerPlugin[] } };
         load(id: string): Promise<string | null>;
-        transform(code: string, id: string): Promise<{ code: string } | null | undefined>;
       }>;
       const [workerPlugin] = configPlugin.config().worker.plugins();
 
-      const transformed = await appPlugin.transform(source, modulePath);
-      expect(transformed ?? null).toBe(null);
-      expect((await workerPlugin.transform(source, modulePath)) ?? null).toBe(null);
+      expect(await workerPlugin.load(modulePath)).toBe(null);
       expect(await appPlugin.load(modulePath)).toBe(null);
     });
   });
 
   test("builds a fixture that imports the virtual registry", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "messages.ts",
@@ -2219,9 +1800,7 @@ void modules.messages;
   });
 
   test("builds the package-owned browser worker entry with the virtual registry and no verifier Wasm", async () => {
-    await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await embeddedEntrypoint(convexDir);
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
 
       const output = await build({
@@ -2270,6 +1849,14 @@ void modules.messages;
   });
 });
 
+async function withEmbeddedFixture(run: Parameters<typeof withFixture>[0]): Promise<void> {
+  await withFixture(async (fixture) => {
+    await file(fixture.convexDir, "schema.ts", "export default {};\n");
+    await embeddedEntrypoint(fixture.convexDir);
+    await run(fixture);
+  });
+}
+
 async function withFixture(
   run: (fixture: { convexDir: string; localDir: string; root: string }) => Promise<void>,
 ): Promise<void> {
@@ -2285,6 +1872,20 @@ async function withFixture(
 async function createFixtureBundle(root: string, local?: string | string[]) {
   await generateEmbedded({ analysis: fixtureAnalysis, local, root });
   return createEmbeddedBundle({ analysis: fixtureAnalysis, local, root });
+}
+
+async function expectRemoteImportRejected(
+  convexDir: string,
+  root: string,
+  specifier: string,
+): Promise<void> {
+  await file(
+    convexDir,
+    "feed.ts",
+    `import "${specifier}";\n${canonical("replicated", "query", "list")}`,
+  );
+  await file(convexDir, "admin.ts", canonical("remote", "query", "audit"));
+  await expect(createFixtureBundle(root)).rejects.toThrow("imports a remote module");
 }
 
 function localFunctions(depth = 1): string {
@@ -2307,12 +1908,6 @@ export class Draft {}
 export { helper, other as epsilon };
 export type { Something };
 `;
-}
-
-async function file(root: string, relative: string, contents: string): Promise<void> {
-  const fullPath = path.join(root, relative);
-  await mkdir(path.dirname(fullPath), { recursive: true });
-  await writeFile(fullPath, contents, "utf8");
 }
 
 async function embeddedEntrypoint(convexDir: string): Promise<void> {

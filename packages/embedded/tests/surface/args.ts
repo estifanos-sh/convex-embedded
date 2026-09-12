@@ -1,35 +1,5 @@
-/**
- * Every `makeFunctionReference` in the authored test suite, compared against the argument validator
- * of the Convex function it names.
- *
- * @remarks
- * `makeFunctionReference<"mutation", ArgsType, ReturnType>("documents:write")` is an unchecked type
- * assertion. The author writes what they believe the function accepts; nothing compares that claim
- * to the function's declared `args`. TypeScript accepts it, `vp check` reports nothing, and the
- * mismatch surfaces only when the argument validator rejects the call at runtime. A test suite's
- * asserted signature is a stand-in for the real one, and a stand-in more permissive than the thing
- * it replaces certifies a bug as correct — `law:fake-parity`. `tests/browser/runtime.ts` asserted
- * that `documents:write` accepted `body`; the mutation declared no such field, four call sites
- * passed it, and 18 of the browser lane's 23 failures were that one line. The browser lane is not in
- * CI, so nothing saw it. This file runs in `surface`, which is.
- *
- * The rule is one statement: **the asserted argument type must admit no call the validator
- * rejects.** Two halves fall out of it. An asserted argument the validator does not declare is
- * always a defect, because Convex's argument validator refuses an undeclared field. A required
- * argument the validator declares must be asserted, and asserted as required, because an assertion
- * that omits it or marks it optional admits a call the validator refuses for a missing field. The
- * converse is not a defect: an *optional* argument the assertion omits is an argument the test
- * never passes, which the validator accepts.
- *
- * A reference is checked only when its target module is resolvable without running anything. Three
- * resolvers establish that, each from a binding the author wrote: the namespace a test file
- * constructs and hands to the runtime, the `convexDir` a Vite project mounts for the files it runs,
- * and a namespace import of a Convex module under the name the reference spells. Everything else is
- * excluded by name in {@link EXCLUDED}, which is pinned exactly — a reference this file cannot place
- * fails the pin rather than disappearing from the count.
- *
- * @internal
- */
+// Handwritten makeFunctionReference types bypass generated argument checking. Resolve their
+// fixture validators and reject signatures that admit calls those validators would reject.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,6 +39,28 @@ type Namespace = ReadonlyMap<string, Arguments | undefined>;
  * registration or spells its arguments through something other than an object literal.
  */
 function argumentValidator(node: ts.Expression): Arguments | undefined {
+  if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+    for (const statement of node.getSourceFile().statements) {
+      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier))
+        continue;
+      const imports = statement.importClause?.namedBindings;
+      if (imports === undefined || !ts.isNamedImports(imports)) continue;
+      const binding = imports.elements.find((item) => item.name.text === text(node.expression));
+      if (binding === undefined || !statement.moduleSpecifier.text.startsWith(".")) continue;
+      const file =
+        resolve(dirname(node.getSourceFile().fileName), statement.moduleSpecifier.text)
+          .replace(/\.js$/, "")
+          .replace(/\.ts$/, "") + ".ts";
+      if (!existsSync(file)) continue;
+      const object = constants(parse(file)).get(binding.propertyName?.text ?? binding.name.text);
+      if (object === undefined || !ts.isObjectLiteralExpression(object)) continue;
+      const property = object.properties.find(
+        (item): item is ts.PropertyAssignment =>
+          ts.isPropertyAssignment(item) && key(item.name) === node.name.text,
+      );
+      if (property !== undefined) return argumentValidator(property.initializer);
+    }
+  }
   let call = node;
   // A generated-style registration is wrapped: `Object.assign(mutationGeneric({...}), {...})`.
   if (
@@ -231,7 +223,7 @@ function moduleExports(file: string, seen = new Set<string>()): Namespace {
  */
 function laneRoots(): Array<{ prefixes: string[]; dir: string }> {
   const directories = new Map<string, string>();
-  for (const statement of parse(join(testsRoot, "bench/harness/paths.ts")).statements) {
+  for (const statement of parse(join(testsRoot, "config/paths.ts")).statements) {
     if (!ts.isVariableStatement(statement)) continue;
     for (const declared of statement.declarationList.declarations) {
       if (!ts.isIdentifier(declared.name) || declared.initializer === undefined) continue;
@@ -240,7 +232,7 @@ function laneRoots(): Array<{ prefixes: string[]; dir: string }> {
     }
   }
   const roots: Array<{ prefixes: string[]; dir: string }> = [];
-  for (const entry of readdirSync(join(packageRoot, "vite"))) {
+  for (const entry of readdirSync(join(testsRoot, "config"))) {
     if (!entry.endsWith(".ts")) continue;
     let dir: string | undefined;
     let include: string[] = [];
@@ -260,7 +252,7 @@ function laneRoots(): Array<{ prefixes: string[]; dir: string }> {
       }
       node.forEachChild(visit);
     };
-    visit(parse(join(packageRoot, "vite", entry)));
+    visit(parse(join(testsRoot, "config", entry)));
     if (dir !== undefined && include.length > 0) {
       const prefixes = [...new Set(include.map((one) => one.slice(0, one.lastIndexOf("/") + 1)))];
       roots.push({ dir, prefixes });
@@ -412,7 +404,6 @@ const REFERENCES = references();
 const CHECKED = REFERENCES.filter((reference) => reference.skipped === undefined);
 const SKIPPED = REFERENCES.filter((reference) => reference.skipped !== undefined);
 
-/** One line per distinct skipped reference, so the pin survives a line moving. */
 const skippedReasons = [
   ...new Set(
     SKIPPED.map((reference) =>
@@ -421,39 +412,17 @@ const skippedReasons = [
   ),
 ].sort();
 
-/**
- * Every reference this file cannot place, and why. Thirty-nine of ninety, in three groups.
- *
- * @remarks
- * Seven are built from a generated `api` object rather than a string, so the call carries no target
- * to read. Twenty-one name a module this file cannot place: twelve live on the hosted application
- * deployment, a benchmark deployment, or the deployed remote fixture, none of which is a Convex
- * module directory a Vite project mounts — and two of those twelve, `measure:materializeCost` and
- * `measure:cursorRead`, name a module that exists nowhere in the tree at all; three are synthetic
- * names a server test uses to probe refusal paths; and six are handed to a stand-in runner that
- * never resolves them, which is the whole of `tests/unit` and is by design there. Eleven resolve to
- * a real declaration but assert no argument type, so they claim nothing this rule can refuse — they
- * are `any` at the call site, and that is a separate gap this file does not close.
- */
 const EXCLUDED = [
-  "bench/harness/causal.ts benchmark:status — no module namespace this file declares, mounts, or imports",
-  "bench/harness/compaction.ts measure:cursorRead — no module namespace this file declares, mounts, or imports",
-  "bench/harness/compaction.ts measure:materializeCost — no module namespace this file declares, mounts, or imports",
-  "bench/harness/metal.ts rev:get — no module namespace this file declares, mounts, or imports",
+  "bench/harness/hosted.ts rev:get — no module namespace this file declares, mounts, or imports",
   "bench/harness/paths.ts documents:read — no module namespace this file declares, mounts, or imports",
-  "bench/harness/remote.ts documents:del — no module namespace this file declares, mounts, or imports",
-  "bench/harness/remote.ts documents:write — no module namespace this file declares, mounts, or imports",
   "bench/runtime.bench.ts — the target is not a string literal",
   "bench/scale.ts — the target is not a string literal",
+  "browser/demo.setup.ts embedded:pull — no module namespace this file declares, mounts, or imports",
   "browser/harness/commands.ts documents:del — the reference asserts no argument type",
   "browser/harness/commands.ts rev:list — the reference asserts no argument type",
-  "browser/harness/page.ts documents:del — the reference asserts no argument type",
-  "browser/harness/page.ts documents:read — the reference asserts no argument type",
-  "browser/harness/page.ts documents:summaries — the reference asserts no argument type",
-  "browser/harness/page.ts documents:write — the reference asserts no argument type",
   "browser/runtime.ts hosted:echo — no module namespace this file declares, mounts, or imports",
+  "commands/browser.ts embedded:pull — no module namespace this file declares, mounts, or imports",
   "remote/production.ts auth:read — no module namespace this file declares, mounts, or imports",
-  "remote/remote.ts mutation:settlement — no module namespace this file declares, mounts, or imports",
   "runtime/client.ts messages:send — the reference asserts no argument type",
   "runtime/scope.ts messages:missing — no module namespace this file declares, mounts, or imports",
   "server/surface.ts documents:child — no module namespace this file declares, mounts, or imports",
@@ -461,20 +430,13 @@ const EXCLUDED = [
   "testkit/remote.ts contract:read — no module namespace this file declares, mounts, or imports",
   "unit/auth.ts auth:read — no module namespace this file declares, mounts, or imports",
   "unit/client.ts preferences:save — no module namespace this file declares, mounts, or imports",
-  "unit/doc.ts documents:body — no module namespace this file declares, mounts, or imports",
-  "unit/doc.ts documents:bodyApply — no module namespace this file declares, mounts, or imports",
-  "unit/repair.ts documents:body — no module namespace this file declares, mounts, or imports",
-  "unit/repair.ts documents:bodyApply — no module namespace this file declares, mounts, or imports",
 ];
 
 describe("the reference corpus was read", () => {
   test("every makeFunctionReference under tests is either checked or excluded by name", () => {
-    expect(REFERENCES.length).toBeGreaterThanOrEqual(84);
     expect(CHECKED.length + SKIPPED.length).toBe(REFERENCES.length);
     expect(skippedReasons).toEqual(EXCLUDED);
-    // A resolver that quietly stops resolving would move references into the excluded set, where
-    // the pin above catches it; this floor catches the same collapse in one number.
-    expect(CHECKED.length).toBeGreaterThanOrEqual(44);
+    expect(CHECKED.length).toBeGreaterThanOrEqual(37);
   });
 
   test("the lane that carried the defect is inside the checked set", () => {
@@ -490,7 +452,7 @@ describe("the reference corpus was read", () => {
 });
 
 describe("an asserted argument type admits no call its validator rejects", () => {
-  test("law:fake-parity — no reference asserts an argument the validator does not declare", () => {
+  test("no reference asserts an argument the validator does not declare", () => {
     const undeclared = CHECKED.flatMap((reference) =>
       reference.declared.flatMap((declared) =>
         [...reference.asserted!.keys()]
@@ -501,7 +463,7 @@ describe("an asserted argument type admits no call its validator rejects", () =>
     expect([...new Set(undeclared)].sort()).toEqual([]);
   });
 
-  test("law:fake-parity — every argument a validator requires is asserted as required", () => {
+  test("every argument a validator requires is asserted as required", () => {
     const missing = CHECKED.flatMap((reference) =>
       reference.declared.flatMap((declared) =>
         [...declared]

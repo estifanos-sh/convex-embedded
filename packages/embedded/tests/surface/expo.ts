@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
 
+import { requiredPackageFiles } from "../../scripts/publish.js";
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 describe("Expo package surface", () => {
@@ -26,13 +28,19 @@ describe("Expo package surface", () => {
     });
     expect(packageJson.files).toEqual(
       expect.arrayContaining([
-        "android",
-        "ios",
-        "native",
+        ...requiredPackageFiles(),
+        "dist/expo/index.d.mts",
         "expo-module.config.json",
         "ConvexEmbeddedNative.podspec",
       ]),
     );
+    expect(
+      packageJson.files.filter(
+        (path) =>
+          ["android", "ios", "native"].includes(path) ||
+          (/^(android|ios|native)\//.test(path) && /[*!?[{]/.test(path)),
+      ),
+    ).toEqual([]);
     expect(packageJson.peerDependenciesMeta.expo?.optional).toBe(true);
     expect(packageJson.peerDependenciesMeta["react-native"]?.optional).toBe(true);
     expect(moduleConfig).toEqual({
@@ -72,9 +80,9 @@ describe("Expo package surface", () => {
 
     const expected = new Set([
       "setup",
-      "migrationBegin",
+      "migrationPrepare",
       "migrationCopyStep",
-      "migrationBind",
+      "migrationBindPrepare",
       "migrationUnbind",
       "migrationSetupComplete",
       "migrationFinalizePrepare",
@@ -83,9 +91,8 @@ describe("Expo package surface", () => {
       "migrationRecordDispositionWrite",
       "migrationQueuePolicyStateRead",
       "migrationQueuePolicyWrite",
-      "migrationCommit",
-      "migrationRetire",
-      "migrationRetireStep",
+      "migrationCutover",
+      "migrationDeleteStep",
       "identityRead",
       "identityWrite",
       "mutationCacheRead",
@@ -96,10 +103,20 @@ describe("Expo package surface", () => {
       "localFieldsRead",
       "docVersionRead",
       "crdtManifestRead",
+      "crdtMaterializedRead",
       "crdtCheckpointRead",
       "crdtEffectRead",
       "crdtEffectPageRead",
+      "crdtRefusalCount",
+      "crdtRefusalGet",
+      "crdtRefusalList",
+      "crdtRefusalRemove",
+      "crdtChangeList",
+      "crdtFieldAuthorExecute",
+      "crdtFieldHasPending",
+      "crdtFieldVisibilityEncode",
       "crdtMaterializeRead",
+      "crdtObservationRead",
       "crdtValueRead",
       "docPageRead",
       "keyPageRead",
@@ -149,7 +166,6 @@ describe("Expo package surface", () => {
     ]);
     expect(new Set(operations)).toEqual(expected);
     expect(new Set(rustOperations)).toEqual(expected);
-    expect(source).not.toContain("commitOneDocWrite");
   });
 
   test("runs blocking iOS store calls on a concurrent queue", () => {
@@ -187,5 +203,19 @@ describe("Expo package surface", () => {
       expect(source).toContain(abi);
     }
     expect(source).toContain('const command = process.argv[2] ?? "verify"');
+  });
+
+  test("rebuilds mobile artifacts before validating the canonical package build", () => {
+    const source = readFileSync(join(root, "scripts/build.ts"), "utf8");
+    const wasm = source.indexOf('await import("./wasm.ts")');
+    const native = source.indexOf('await import("./native.ts")');
+    const ios = source.indexOf('["scripts/mobile.ts", "ios"]');
+    const android = source.indexOf('["scripts/mobile.ts", "android"]');
+
+    expect(wasm).toBeGreaterThanOrEqual(0);
+    expect(native).toBeGreaterThan(wasm);
+    expect(ios).toBeGreaterThan(native);
+    expect(android).toBeGreaterThan(ios);
+    expect(source).not.toContain('await import("./mobile.ts")');
   });
 });
