@@ -2384,8 +2384,8 @@ impl EmbeddedStore {
                 sql::clear_commits(),
                 sql::clear_mutations(),
                 sql::clear_blobs(),
-                sql::clear_revs(),
-                sql::clear_dirty_heads(),
+                sql::revisions::clear_revs(),
+                sql::revisions::clear_dirty_heads(),
                 sql::crdt_state::clear_crdt_manifest(),
                 sql::crdt_state::clear_crdt_change_versions(),
                 sql::crdt_state::clear_crdt_refusals(),
@@ -3616,7 +3616,7 @@ impl EmbeddedStore {
         let mut rows: Vec<RowKey> = Vec::new();
         let mut seen: FxHashSet<RowKey> = FxHashSet::default();
         let collected = self.driver.run_rows(
-            sql::read_rev_frontiers(),
+            sql::revisions::read_rev_frontiers(),
             vec![text_value(self.identity_key.clone())],
             |row| {
                 let frontier = row_to_rev_frontier(row)?;
@@ -3632,7 +3632,7 @@ impl EmbeddedStore {
         for row in &rows {
             let mut revs: Vec<RevState> = Vec::new();
             let read = self.driver.run_rows(
-                sql::read_document_revs(),
+                sql::revisions::read_document_revs(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(row.table.clone()),
@@ -9276,7 +9276,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.materialize_dirty_heads_unlocked()?;
         self.driver.run_rows(
-            sql::read_document_revs(),
+            sql::revisions::read_document_revs(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.clone()),
@@ -9531,7 +9531,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let archived = state.lifecycle.archived();
         self.driver.execute(
-            sql::write_rev(),
+            sql::revisions::write_rev(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(state.key.row.table.clone()),
@@ -9759,7 +9759,7 @@ impl EmbeddedStore {
         document_id: &str,
     ) -> Result<bool, StorageError> {
         let dirty = self.driver.run_row(
-            sql::dirty_head_has(),
+            sql::revisions::dirty_head_has(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -9800,7 +9800,7 @@ impl EmbeddedStore {
         document_id: &str,
     ) -> Result<Option<DirtyHead>, StorageError> {
         self.driver.run_row(
-            sql::read_dirty_head(),
+            sql::revisions::read_dirty_head(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -9816,7 +9816,7 @@ impl EmbeddedStore {
         document_id: &str,
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::delete_dirty_head(),
+            sql::revisions::delete_dirty_head(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -9861,12 +9861,12 @@ impl EmbeddedStore {
                 text_value("main".to_owned()),
             ]
         };
-        self.driver.execute(sql::delete_rev(), params())
+        self.driver.execute(sql::revisions::delete_rev(), params())
     }
 
     fn read_rev_unlocked(&self, key: &RevKey) -> Result<Option<RevState>, StorageError> {
         let stored = self.driver.run_row(
-            sql::read_rev(),
+            sql::revisions::read_rev(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(key.row.table.clone()),
@@ -10221,7 +10221,7 @@ impl EmbeddedStore {
         self.commit_seq_note_unlocked(commit_seq);
         if fresh {
             let result = self.driver.execute(
-                sql::write_dirty_head_fresh(),
+                sql::revisions::write_dirty_head_fresh(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(row.table.clone()),
@@ -10237,7 +10237,7 @@ impl EmbeddedStore {
             return result;
         }
         self.driver.execute(
-            sql::write_dirty_head_from_projection(),
+            sql::revisions::write_dirty_head_from_projection(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(row.table.clone()),
@@ -10259,7 +10259,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         let mut heads = Vec::new();
         self.driver.run_rows(
-            sql::read_dirty_heads(),
+            sql::revisions::read_dirty_heads(),
             vec![text_value(self.identity_key.clone())],
             |row| {
                 let head = row_to_dirty_head(row)?;
@@ -10306,7 +10306,7 @@ impl EmbeddedStore {
     fn materialize_dirty_heads_in_tx_unlocked(&self) -> Result<(), StorageError> {
         let mut heads = Vec::new();
         self.driver.run_rows(
-            sql::read_dirty_heads(),
+            sql::revisions::read_dirty_heads(),
             vec![text_value(self.identity_key.clone())],
             |row| {
                 heads.push(row_to_dirty_head(row)?);
@@ -10329,7 +10329,7 @@ impl EmbeddedStore {
     fn dirty_heads_has_unlocked(&self) -> Result<bool, StorageError> {
         let mut found = false;
         self.driver.run_rows_until(
-            sql::dirty_heads_has(),
+            sql::revisions::dirty_heads_has(),
             vec![text_value(self.identity_key.clone())],
             |_| {
                 found = true;
