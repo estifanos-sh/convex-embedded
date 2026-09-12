@@ -1,20 +1,3 @@
-/**
- * The data-lifecycle cluster of `AGENTS.md`, written from the specification rather than from the
- * code.
- *
- * @remarks
- * Every assertion here is derived from the law text alone. The subject is what a device keeps and
- * what it is allowed to destroy, and none of it is observable below the client: dormancy and seeded
- * conversion happen inside the candidate migration `client.open` drives, and the no-removal laws
- * are statements about a runtime nobody asked to maintain anything. So the lane is `runtime` and
- * the vehicle is a real client over the native store, reopened afterwards as a bare store to read
- * the durable records the client never publishes.
- *
- * Where a test fails, the failure is the deliverable: it is the comparison between the
- * specification and the implementation that the law registry says nothing has been performing.
- *
- * @internal
- */
 import { rmSync } from "node:fs";
 
 import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
@@ -23,7 +6,7 @@ import { describe, expect, test } from "vitest";
 
 import { ConvexEmbeddedClient, type ConvexEmbeddedClientOptions } from "../../src/node/client";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import { defineFunctions } from "../../src/runtime/functions";
+import { defineFunctions } from "../testkit/functions";
 import type { StoreBinding } from "../../src/storage/binding";
 import { defineEmbeddedSchema, replicatedTable, toStoreSchema } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
@@ -225,7 +208,7 @@ async function effects(store: StoreBinding, rowId: string, field: string): Promi
 }
 
 describe("a CRDT field the target schema no longer declares", () => {
-  test("law:dropped-field-dormant — a schema that stops declaring the field opens the store rather than refusing", async () => {
+  test("a schema that stops declaring the field opens the store rather than refusing", async () => {
     const path = temporaryPath("keep_dropped_opens");
     try {
       await authored(path);
@@ -247,7 +230,7 @@ describe("a CRDT field the target schema no longer declares", () => {
     }
   });
 
-  test("law:dropped-field-dormant — the field's causal state stays durable through the generation that dropped it", async () => {
+  test("the field's causal state stays durable through the generation that dropped it", async () => {
     const path = temporaryPath("keep_dropped_dormant");
     try {
       const id = await authored(path);
@@ -261,7 +244,7 @@ describe("a CRDT field the target schema no longer declares", () => {
     }
   });
 
-  test("law:dropped-field-dormant — a later release that declares the same field and kind again reclaims it", async () => {
+  test("a later release that declares the same field and kind again reclaims it", async () => {
     const path = temporaryPath("keep_dropped_reclaims");
     try {
       const id = await authored(path);
@@ -275,7 +258,7 @@ describe("a CRDT field the target schema no longer declares", () => {
 
   // The law names demotion to a plain field as the same disposition as an outright drop, so it gets
   // its own pin: fixing one route must not leave the other silently red.
-  test("law:dropped-field-dormant — a field demoted to a plain field is reclaimed when it is declared again", async () => {
+  test("a field demoted to a plain field is reclaimed when it is declared again", async () => {
     const path = temporaryPath("keep_demoted_reclaims");
     try {
       const id = await authored(path);
@@ -289,7 +272,7 @@ describe("a CRDT field the target schema no longer declares", () => {
 });
 
 describe("a CRDT field a live table did not declare before", () => {
-  test("law:doc-empty-value — a new required CRDT field opens and every existing row reads the empty document", async () => {
+  test("a new required CRDT field opens and every existing row reads the empty document", async () => {
     const path = temporaryPath("keep_added_required");
     try {
       const id = await authored(path);
@@ -302,7 +285,7 @@ describe("a CRDT field a live table did not declare before", () => {
     }
   });
 
-  test("law:validation-message — declaring the same new field optional opens, keeps every row, and keeps the field collaborative", async () => {
+  test("declaring the same new field optional opens, keeps every row, and keeps the field collaborative", async () => {
     const path = temporaryPath("keep_added_optional");
     try {
       const id = await authored(path);
@@ -320,7 +303,7 @@ describe("a CRDT field a live table did not declare before", () => {
 });
 
 describe("a plain field that becomes a CRDT field", () => {
-  test("law:seeded-conversion — migration carries the row's stored plain value through the conversion", async () => {
+  test("migration carries the row's stored plain value through the conversion", async () => {
     const path = temporaryPath("keep_seed_carried");
     try {
       await opened(path, plainSchema, plainModules, (open) =>
@@ -337,7 +320,7 @@ describe("a plain field that becomes a CRDT field", () => {
   // plain value written into a declared CRDT field. Two devices author the same value and their
   // seed effects must agree byte for byte, because a seed authored under a device-specific peer
   // would merge as a second copy of the text rather than as the same one.
-  test("law:seeded-conversion — two devices seed the same value byte-identically", async () => {
+  test("two devices seed the same value byte-identically", async () => {
     const paths = [temporaryPath("keep_seed_device_a"), temporaryPath("keep_seed_device_b")];
     try {
       const seeds: Array<number[] | undefined> = [];
@@ -381,7 +364,7 @@ describe("a runtime nobody asked to maintain anything", () => {
     return id;
   }
 
-  test("law:no-removal-policy — no write count or byte threshold removes a stored causal effect", async () => {
+  test("no write count or byte threshold removes a stored causal effect", async () => {
     const path = temporaryPath("keep_no_removal");
     try {
       const id = await load(path);
@@ -393,7 +376,7 @@ describe("a runtime nobody asked to maintain anything", () => {
     }
   });
 
-  test("law:no-removal-policy — the authored text is whole after the same load", async () => {
+  test("the authored text is whole after the same load", async () => {
     const path = temporaryPath("keep_no_removal_value");
     try {
       await load(path);
@@ -409,7 +392,7 @@ describe("a runtime nobody asked to maintain anything", () => {
     }
   });
 
-  test("law:no-removal-policy — a runtime the application never scheduled against schedules nothing", async () => {
+  test("a runtime the application never scheduled against schedules nothing", async () => {
     const path = temporaryPath("keep_no_schedule");
     try {
       await load(path);
@@ -419,7 +402,7 @@ describe("a runtime nobody asked to maintain anything", () => {
     }
   });
 
-  test("law:compaction-internal — a runtime that never pushes writes no checkpoint", async () => {
+  test("a runtime that never pushes writes no checkpoint", async () => {
     const path = temporaryPath("keep_no_checkpoint");
     try {
       const id = await load(path);

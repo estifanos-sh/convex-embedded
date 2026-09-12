@@ -1,6 +1,13 @@
-import { rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { deferred } from "../../src/lib/promise";
+import { nextUpdate, temporaryPath as tmp } from "../testkit/runtime";
+import {
+  committedBatch,
+  emptyCrdtStorage,
+  idStorage,
+  mutationStorage,
+  orderedRows,
+} from "../testkit/storage";
+import { messages as messageFunctions } from "../testkit/messages";
 
 import {
   makeFunctionReference,
@@ -11,7 +18,7 @@ import {
   defineSchema,
   defineTable,
 } from "convex/server";
-import { compareValues, convexToJson, ConvexError, v } from "convex/values";
+import { convexToJson, ConvexError, v } from "convex/values";
 import type { Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
@@ -45,15 +52,14 @@ import {
   knownPendingCommitTsRead,
   pendingCommitTsRead,
 } from "../../src/runtime/pending";
-import { defineFunctions } from "../../src/runtime/functions";
+import { defineFunctions } from "../testkit/functions";
 import { seedEntropy, withEntropy } from "../../src/lib/entropy";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { toRuntimeStoreSchema, toStoreSchema } from "../../src/schema/define";
-import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
-import { base as textBase } from "../../src/crdt/diff";
-import { createTextField } from "../../src/crdt/text";
+import { base as textBase } from "../../src/lib/text";
+import { createTextField } from "../../src/text";
 import { nativeModule, openNativeStore } from "../testkit/native";
 
 const appSchema = defineSchema({
@@ -114,10 +120,7 @@ const messages = {
     returns: v.any(),
     handler: (_ctx, args) => args.value,
   }),
-  send: mutation({
-    args: { channel: v.string(), body: v.string() },
-    handler: (ctx, args) => ctx.db.insert("messages", { channel: args.channel, body: args.body }),
-  }),
+  send: messageFunctions.send,
   migrateChannel: mutation({
     visibility: "internal",
     args: { from: v.string(), to: v.string() },
@@ -130,14 +133,7 @@ const messages = {
       return rows.length;
     },
   }),
-  list: query({
-    args: { channel: v.string() },
-    handler: (ctx, args) =>
-      ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .collect(),
-  }),
+  list: messageFunctions.list,
   listTake: query({
     args: { channel: v.string(), limit: v.number() },
     handler: (ctx, args) =>
@@ -825,27 +821,70 @@ const messages = {
 
 const storeSchema: StoreSchema = toRuntimeStoreSchema(appSchema);
 
-function tmp(name: string): string {
-  const p = join(tmpdir(), name);
-  for (const f of [p, `${p}-wal`, `${p}-shm`]) rmSync(f, { force: true });
-  return p;
+async function nativeFixture(
+  name: string,
+  modules: Parameters<typeof createRunner>[0],
+  schema: StoreSchema,
+): Promise<{ store: Awaited<ReturnType<typeof openNativeStore>>; r: Runner }> {
+  const store = await openNativeStore(nativeModule().Store, tmp(name));
+  await store.setup(schema);
+  return { store, r: createRunner(modules, store, schema) };
+}
+
+async function nativeEventFixture(name: string) {
+  const { store, r } = await nativeFixture(name, { messages }, storeSchema);
+  const events: EmbeddedEvent[] = [];
+  const unsubscribe = r.subscribeEvents?.((event) => events.push(event));
+  return { store, r, events, unsubscribe };
 }
 
 async function runner(name: string): Promise<Runner> {
-  const store = await openNativeStore(nativeModule().Store, tmp(name));
-  await store.setup(storeSchema);
-  return createRunner({ messages }, store, storeSchema);
+  return (await nativeFixture(name, { messages }, storeSchema)).r;
 }
 
-async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
-  const started = getTimerTime();
-  while (updates.length <= seen) {
-    if (getTimerTime() - started > 1_000) {
-      throw new Error(`timed out waiting for update ${seen + 1}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  return updates[seen] as T;
+function subscribeToLiveMessages(r: Runner): {
+  updates: { body: string }[][];
+  off: () => void;
+} {
+  const updates: { body: string }[][] = [];
+  const off = r.onUpdate("messages:list", { channel: "live" }, (value) => {
+    updates.push(value as { body: string }[]);
+  });
+  return { updates, off };
+}
+
+async function textFieldFixture(name: string): Promise<Runner> {
+  const schema = defineSchema({ docs: defineTable({ body: e.text(), title: v.string() }) });
+  type TextDataModel = DataModelFromSchemaDefinition<typeof schema>;
+  const { mutation, query } = defineFunctions<TextDataModel>().replicated;
+  const docs = {
+    seed: mutation({
+      args: { body: v.string() },
+      handler: (ctx, args) => ctx.db.insert("docs", { body: args.body, title: "t" }),
+    }),
+    write: mutation({
+      args: {
+        id: v.id("docs"),
+        splices: v.array(
+          v.object({
+            base: v.optional(v.string()),
+            delete: v.number(),
+            index: v.number(),
+            insert: v.string(),
+          }),
+        ),
+      },
+      handler: async (ctx, args) => {
+        for (const splice of args.splices)
+          await ctx.db.text.splice("docs", args.id, "body", splice);
+        const doc = await ctx.db.get(args.id);
+        if (!doc) throw new Error("document not found");
+        return doc;
+      },
+    }),
+    get: query({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
+  };
+  return (await nativeFixture(name, { docs }, toStoreSchema(schema))).r;
 }
 
 async function waitFor(check: () => boolean | Promise<boolean>, message: string): Promise<void> {
@@ -859,7 +898,7 @@ async function waitFor(check: () => boolean | Promise<boolean>, message: string)
 
 /**
  * Every real `RemoteSurface` is one `StoreAdapter` object literal, so a fake omits no member; the
- * lanes this one drives never reach past `scope.write` (`law:fake-parity`).
+ * lanes this one drives never reach past `scope.write` (the rule).
  */
 function scopeRecordingRemote(scopes: RemoteScope[]): RemoteSurface {
   return {
@@ -906,7 +945,7 @@ class FakeStorage implements RuntimeStorage {
    * doc) and everything comes back in one page. Rows ARE returned in exact Convex order by the
    * index fields (then _creationTime, _id), mirroring the real order-key backend. `count.read`
    * answers over the same widened scope its pages do — a fake that returned `null` here would
-   * make an unguarded pushdown indistinguishable from a guarded one (`law:fake-parity`).
+   * make an unguarded pushdown indistinguishable from a guarded one (the rule).
    */
   readonly doc = {
     read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
@@ -927,16 +966,7 @@ class FakeStorage implements RuntimeStorage {
     },
   };
 
-  readonly crdt = {
-    manifest: { read: () => Promise.resolve(undefined) },
-    checkpoint: { read: () => Promise.resolve(undefined) },
-    effect: {
-      read: () => Promise.resolve(undefined),
-      page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
-    },
-    materialize: { read: () => Promise.resolve([]) },
-    value: { read: () => Promise.resolve(undefined) },
-  };
+  readonly crdt = emptyCrdtStorage();
 
   readonly key = {
     page: {
@@ -955,59 +985,16 @@ class FakeStorage implements RuntimeStorage {
     read: (): number => this.now++,
   };
 
+  private readonly mutationRecords = mutationStorage(this.mutations);
   readonly mutation = {
+    ...this.mutationRecords,
     write: (call: MutationCall): Promise<MutationRecord> => {
       this.mutationWriteCalls += 1;
-      const existing = this.mutations.get(call.mutationId);
-      if (existing) {
-        if (existing.args !== call.args || existing.name !== call.name) {
-          throw new Error(`mutation id reused with different call: ${call.mutationId}`);
-        }
-        return Promise.resolve(existing);
-      }
-      const record: MutationRecord & { args: string; name: string } = {
-        args: call.args,
-        mutationId: call.mutationId,
-        name: call.name,
-        status: "accepted",
-      };
-      this.mutations.set(call.mutationId, record);
-      return Promise.resolve(record);
-    },
-    fail: (mutationId: string, error: string): Promise<void> => {
-      const record = this.mutations.get(mutationId);
-      if (record) {
-        record.error = error;
-        record.status = "failed";
-      }
-      return Promise.resolve();
+      return this.mutationRecords.write(call);
     },
   };
 
-  readonly id = {
-    write: (mapping: IdMapping): Promise<void> => {
-      this.ids.set(`${mapping.table}\0${mapping.localId}`, { ...mapping });
-      return Promise.resolve();
-    },
-    read: (table: string, localId: string): Promise<IdMapping | undefined> => {
-      const mapping = this.ids.get(`${table}\0${localId}`);
-      return Promise.resolve(mapping ? { ...mapping } : undefined);
-    },
-    page: {
-      read: (table: string): Promise<IdMapping[]> =>
-        Promise.resolve(
-          [...this.ids.values()]
-            .filter((mapping) => mapping.table === table)
-            .map((item) => ({
-              ...item,
-            })),
-        ),
-    },
-    delete: (table: string, localId: string): Promise<void> => {
-      this.ids.delete(`${table}\0${localId}`);
-      return Promise.resolve();
-    },
-  };
+  readonly id = idStorage(this.ids);
 
   precommitMutation(call: MutationCall): void {
     this.mutations.set(call.mutationId, {
@@ -1025,25 +1012,7 @@ class FakeStorage implements RuntimeStorage {
   }
 
   private rows(spec: ReadSpec): StoredDoc[] {
-    const index = spec.index
-      ? storeSchema.tables
-          .find((t) => t.name === spec.table)
-          ?.indexes.find((i) => i.name === spec.index)
-      : undefined;
-    const fields = [...(index?.fields ?? [])];
-    for (const f of ["_creationTime", "_id"]) if (!fields.includes(f)) fields.push(f);
-    const dir = spec.order === "desc" ? -1 : 1;
-    const read = (doc: StoredDoc, field: string): unknown =>
-      field.split(".").reduce<unknown>((cur, seg) => (cur as Record<string, unknown>)?.[seg], doc);
-    return [...this.docs.values()]
-      .filter((doc) => doc._id.startsWith(`${spec.table}|`))
-      .sort((a, b) => {
-        for (const field of fields) {
-          const c = compareValues(read(a, field) as Value, read(b, field) as Value);
-          if (c !== 0) return dir * c;
-        }
-        return 0;
-      });
+    return orderedRows(storeSchema, this.docs.values(), spec);
   }
 
   commit(batch: WriteBatch, options?: CommitOptions) {
@@ -1122,23 +1091,6 @@ class FakeStorage implements RuntimeStorage {
         return Promise.reject(new Error(`mutation is not accepted: ${options.mutationId}`));
       }
     }
-    const changes = [
-      ...batch.docWrites.map((docWrite) => ({
-        id: docWrite.id,
-        op: "write" as const,
-        row: {
-          ...docWrite.data,
-          _id: docWrite.id,
-          _creationTime: docWrite.creationTime,
-        },
-        table: docWrite.table,
-      })),
-      ...batch.deletes.map((deleted) => ({
-        id: deleted.id,
-        op: "delete" as const,
-        table: deleted.table,
-      })),
-    ];
     for (const docWrite of batch.docWrites) {
       this.docs.set(docWrite.id, {
         ...docWrite.data,
@@ -1152,18 +1104,14 @@ class FakeStorage implements RuntimeStorage {
     }
     this.seq += 1;
     if (options?.source === "local" && options.mutation !== "none") {
-      const record = this.mutations.get(options.mutationId);
-      if (!record) throw new Error(`mutation disappeared during commit: ${options.mutationId}`);
-      record.commitSeq = this.seq;
-      record.result = "mutationResult" in options ? options.mutationResult : undefined;
-      record.status = "committed";
+      this.mutationRecords.commit(
+        options.mutationId,
+        this.seq,
+        "mutationResult" in options ? options.mutationResult : undefined,
+      );
     }
     return Promise.resolve({
-      changedTables: [
-        ...new Set([...batch.docWrites, ...batch.deletes].map((write) => write.table)),
-      ],
-      changes,
-      commitSeq: this.seq,
+      ...committedBatch(batch, this.seq),
       ...(commitTs === undefined ? {} : { commitTs }),
     });
   }
@@ -1181,6 +1129,36 @@ function resolveJsonCommitTs(value: unknown, timestamp: bigint): unknown {
     );
   }
   return value;
+}
+
+function textFixture() {
+  const schema = defineSchema({ docs: defineTable({ title: v.string(), body: e.text() }) });
+  const { mutation, query } =
+    defineFunctions<DataModelFromSchemaDefinition<typeof schema>>().replicated;
+  return {
+    schema,
+    mutation,
+    query,
+    docs: {
+      seed: mutation({
+        args: { body: v.string() },
+        handler: (ctx, args) => ctx.db.insert("docs", { title: "first", body: args.body }),
+      }),
+      splice: mutation({
+        args: { id: v.id("docs"), index: v.number(), delete: v.number(), insert: v.string() },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            index: args.index,
+            delete: args.delete,
+            insert: args.insert,
+          }),
+      }),
+      get: query({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.get(args.id),
+      }),
+    },
+  };
 }
 
 describe("runtime", () => {
@@ -1227,6 +1205,7 @@ describe("runtime", () => {
         ],
       },
     ]);
+    expect(store.pushEnvelopes[0]).not.toHaveProperty("argRefs");
   });
 
   test("staged index equality keeps the logical marker distinct from literal max int64", async () => {
@@ -1440,17 +1419,15 @@ describe("runtime", () => {
     const schema = defineSchema({ notes: defineTable({ body: v.string() }) });
     type Model = DataModelFromSchemaDefinition<typeof schema>;
     const { mutation, query } = defineFunctions<Model>().replicated;
-    let signalPaused!: () => void;
-    const paused = new Promise<void>((resolve) => (signalPaused = resolve));
-    let release!: () => void;
-    const barrier = new Promise<void>((resolve) => (release = resolve));
+    const paused = deferred();
+    const barrier = deferred();
     const notes = {
       seed: mutation({ args: {}, handler: (ctx) => ctx.db.insert("notes", { body: "seed" }) }),
       mix: mutation({
         args: { id: v.id("notes") },
         handler: async (ctx, args) => {
-          signalPaused();
-          await barrier;
+          paused.resolve();
+          await barrier.promise;
           await ctx.db.patch(args.id, { body: "next" });
           return null;
         },
@@ -1468,9 +1445,9 @@ describe("runtime", () => {
       { id },
       { mutationIsFresh: true, mutationId: seed, pushCall: { fn: "notes:mix", rngSeed: seed } },
     );
-    await paused;
+    await paused.promise;
     const queryRun = runner.runQuery("notes:now", {});
-    release();
+    barrier.resolve();
     await mutationRun;
     expect((await queryRun) as number).toBeGreaterThanOrEqual(realBaseline);
   });
@@ -1481,18 +1458,16 @@ describe("runtime", () => {
       type Model = DataModelFromSchemaDefinition<typeof schema>;
       const { mutation, query } = defineFunctions<Model>().replicated;
       const draws: string[] = [];
-      let signalPaused!: () => void;
-      const paused = new Promise<void>((resolve) => (signalPaused = resolve));
-      let release!: () => void;
-      const barrier = new Promise<void>((resolve) => (release = resolve));
+      const paused = deferred();
+      const barrier = deferred();
       const notes = {
         seed: mutation({ args: {}, handler: (ctx) => ctx.db.insert("notes", { body: "seed" }) }),
         mix: mutation({
           args: { id: v.id("notes") },
           handler: async (ctx, args) => {
             draws.push(crypto.randomUUID());
-            signalPaused();
-            await barrier;
+            paused.resolve();
+            await barrier.promise;
             draws.push(crypto.randomUUID());
             await ctx.db.patch(args.id, { body: "next" });
             return null;
@@ -1510,9 +1485,9 @@ describe("runtime", () => {
         { id },
         { mutationIsFresh: true, mutationId: seed, pushCall: { fn: "notes:mix", rngSeed: seed } },
       );
-      await paused;
+      await paused.promise;
       const queryRun = concurrentQuery ? runner.runQuery("notes:noise", {}) : undefined;
-      release();
+      barrier.resolve();
       await mutationRun;
       await queryRun;
       return draws;
@@ -1528,17 +1503,15 @@ describe("runtime", () => {
     const schema = defineSchema({ notes: defineTable({ body: v.string() }) });
     type Model = DataModelFromSchemaDefinition<typeof schema>;
     const { mutation, query } = defineFunctions<Model>().replicated;
-    let signalPaused!: () => void;
-    const paused = new Promise<void>((resolve) => (signalPaused = resolve));
-    let release!: () => void;
-    const barrier = new Promise<void>((resolve) => (release = resolve));
+    const paused = deferred();
+    const barrier = deferred();
     const notes = {
       seed: mutation({ args: {}, handler: (ctx) => ctx.db.insert("notes", { body: "seed" }) }),
       mix: mutation({
         args: { id: v.id("notes") },
         handler: async (ctx, args) => {
-          signalPaused();
-          await barrier;
+          paused.resolve();
+          await barrier.promise;
           await ctx.db.patch(args.id, { body: "a" });
           await ctx.db.patch(args.id, { body: "b" });
           return null;
@@ -1560,10 +1533,10 @@ describe("runtime", () => {
       { id },
       { mutationIsFresh: true, mutationId: seed, pushCall: { fn: "notes:mix", rngSeed: seed } },
     );
-    await paused;
+    await paused.promise;
     const queryRun = runner.runQuery("notes:count", {});
     const secondRun = runner.runMutation("notes:bump", { id });
-    release();
+    barrier.resolve();
     await expect(Promise.all([mutationRun, queryRun, secondRun])).resolves.toHaveLength(3);
   });
 
@@ -1686,10 +1659,7 @@ describe("runtime", () => {
         handler: (ctx, args) => ctx.db.get(args.id),
       }),
     };
-    const crdtStoreSchema = toStoreSchema(crdtSchema);
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_fields.db"));
-    await store.setup(crdtStoreSchema);
-    const r = createRunner({ docs }, store, crdtStoreSchema);
+    const { r } = await nativeFixture("rt_crdt_fields.db", { docs }, toStoreSchema(crdtSchema));
 
     const id = (await r.runMutation("docs:seed", {})) as string;
     await r.runMutation("docs:applyIntents", { id });
@@ -1739,7 +1709,7 @@ describe("runtime", () => {
     await store.setup(storeSchema);
     const r = createRunner({ docs }, store, storeSchema);
 
-    const id = (await r.runMutation("docs:seed", {})) as string;
+    const id = (await r.runMutation("docs:seed", {}, { mutationId: "revision:seed" })) as string;
     await expect(
       r.runMutation("docs:splice", { id, base: await textBase("goodbye") }),
     ).rejects.toThrow(/docs\.body changed since this edit was computed/);
@@ -1756,51 +1726,7 @@ describe("runtime", () => {
     "createTextField's clean write carries the materialized body's base and never false-rejects",
     { timeout: 30_000 },
     async () => {
-      const crdtSchema = defineSchema({
-        docs: defineTable({ body: e.text(), title: v.string() }),
-      });
-      type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-      const { mutation: crdtMutation, query: crdtQuery } =
-        defineFunctions<CrdtDataModel>().replicated;
-      const docs = {
-        seed: crdtMutation({
-          args: { body: v.string() },
-          handler: (ctx, args) => ctx.db.insert("docs", { body: args.body, title: "t" }),
-        }),
-        write: crdtMutation({
-          args: {
-            id: v.id("docs"),
-            title: v.optional(v.string()),
-            splices: v.array(
-              v.object({
-                base: v.optional(v.string()),
-                delete: v.number(),
-                index: v.number(),
-                insert: v.string(),
-              }),
-            ),
-          },
-          handler: async (ctx, args) => {
-            for (const s of args.splices) {
-              await ctx.db.text.splice("docs", args.id, "body", {
-                delete: s.delete,
-                index: s.index,
-                insert: s.insert,
-                base: s.base,
-              });
-            }
-            if (args.title !== undefined) await ctx.db.patch(args.id, { title: args.title });
-            const doc = await ctx.db.get(args.id);
-            if (!doc) throw new Error("document not found");
-            return doc;
-          },
-        }),
-        get: crdtQuery({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
-      };
-      const storeSchema = toStoreSchema(crdtSchema);
-      const store = await openNativeStore(nativeModule().Store, tmp("rt_text_field_clean.db"));
-      await store.setup(storeSchema);
-      const r = createRunner({ docs }, store, storeSchema);
+      const r = await textFieldFixture("rt_text_field_clean.db");
 
       const seeded = "hello world";
       const id = (await r.runMutation("docs:seed", { body: seeded })) as string;
@@ -1844,49 +1770,7 @@ describe("runtime", () => {
     "createTextField rebases once when the store diverges under a pending write",
     { timeout: 30_000 },
     async () => {
-      const crdtSchema = defineSchema({
-        docs: defineTable({ body: e.text(), title: v.string() }),
-      });
-      type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-      const { mutation: crdtMutation, query: crdtQuery } =
-        defineFunctions<CrdtDataModel>().replicated;
-      const docs = {
-        seed: crdtMutation({
-          args: { body: v.string() },
-          handler: (ctx, args) => ctx.db.insert("docs", { body: args.body, title: "t" }),
-        }),
-        write: crdtMutation({
-          args: {
-            id: v.id("docs"),
-            splices: v.array(
-              v.object({
-                base: v.optional(v.string()),
-                delete: v.number(),
-                index: v.number(),
-                insert: v.string(),
-              }),
-            ),
-          },
-          handler: async (ctx, args) => {
-            for (const s of args.splices) {
-              await ctx.db.text.splice("docs", args.id, "body", {
-                delete: s.delete,
-                index: s.index,
-                insert: s.insert,
-                base: s.base,
-              });
-            }
-            const doc = await ctx.db.get(args.id);
-            if (!doc) throw new Error("document not found");
-            return doc;
-          },
-        }),
-        get: crdtQuery({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
-      };
-      const storeSchema = toStoreSchema(crdtSchema);
-      const store = await openNativeStore(nativeModule().Store, tmp("rt_text_field_rebase.db"));
-      await store.setup(storeSchema);
-      const r = createRunner({ docs }, store, storeSchema);
+      const r = await textFieldFixture("rt_text_field_rebase.db");
 
       const seeded = "hello world";
       const id = (await r.runMutation("docs:seed", { body: seeded })) as string;
@@ -1960,10 +1844,11 @@ describe("runtime", () => {
           handler: (ctx, args) => ctx.db.get(args.id),
         }),
       };
-      const crdtStoreSchema = toStoreSchema(crdtSchema);
-      const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_count.db"));
-      await store.setup(crdtStoreSchema);
-      const r = createRunner({ docs }, store, crdtStoreSchema);
+      const { store, r } = await nativeFixture(
+        "rt_crdt_count.db",
+        { docs },
+        toStoreSchema(crdtSchema),
+      );
 
       const id = (await r.runMutation("docs:seed", { votes: 0 })) as string;
       await r.runMutation("docs:add", { id, delta: 5 });
@@ -2009,29 +1894,12 @@ describe("runtime", () => {
     "text.splice uses UTF-16 offsets and guards scalar boundaries",
     { timeout: 30_000 },
     async () => {
-      const crdtSchema = defineSchema({
-        docs: defineTable({ title: v.string(), body: e.text() }),
-      });
-      type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-      const { mutation: crdtMutation, query: crdtQuery } =
-        defineFunctions<CrdtDataModel>().replicated;
+      const { schema: crdtSchema, mutation: crdtMutation, docs: textDocs } = textFixture();
       const docs = {
-        seed: crdtMutation({
-          args: { body: v.string() },
-          handler: (ctx, args) => ctx.db.insert("docs", { title: "first", body: args.body }),
-        }),
+        ...textDocs,
         seedBad: crdtMutation({
           args: {},
           handler: (ctx) => ctx.db.insert("docs", { title: "bad", body: "x\uDC00" }),
-        }),
-        splice: crdtMutation({
-          args: { id: v.id("docs"), index: v.number(), delete: v.number(), insert: v.string() },
-          handler: (ctx, args) =>
-            ctx.db.text.splice("docs", args.id, "body", {
-              index: args.index,
-              delete: args.delete,
-              insert: args.insert,
-            }),
         }),
         appendAtLength: crdtMutation({
           args: { id: v.id("docs"), insert: v.string() },
@@ -2045,15 +1913,12 @@ describe("runtime", () => {
             });
           },
         }),
-        get: crdtQuery({
-          args: { id: v.id("docs") },
-          handler: (ctx, args) => ctx.db.get(args.id),
-        }),
       };
-      const crdtStoreSchema = toStoreSchema(crdtSchema);
-      const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_splice.db"));
-      await store.setup(crdtStoreSchema);
-      const r = createRunner({ docs }, store, crdtStoreSchema);
+      const { store, r } = await nativeFixture(
+        "rt_crdt_splice.db",
+        { docs },
+        toStoreSchema(crdtSchema),
+      );
 
       const astral = (await r.runMutation("docs:seed", { body: "a🙂b" })) as string;
       await r.runMutation("docs:appendAtLength", { id: astral, insert: "!" });
@@ -2089,17 +1954,9 @@ describe("runtime", () => {
   );
 
   test("applies multiple splices in one mutation using progressive indices and replays idempotently", async () => {
-    const crdtSchema = defineSchema({
-      docs: defineTable({ title: v.string(), body: e.text() }),
-    });
-    type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-    const { mutation: crdtMutation, query: crdtQuery } =
-      defineFunctions<CrdtDataModel>().replicated;
+    const { schema: crdtSchema, mutation: crdtMutation, docs: textDocs } = textFixture();
     const docs = {
-      seed: crdtMutation({
-        args: { body: v.string() },
-        handler: (ctx, args) => ctx.db.insert("docs", { title: "first", body: args.body }),
-      }),
+      ...textDocs,
       writeSplices: crdtMutation({
         args: {
           id: v.id("docs"),
@@ -2111,15 +1968,12 @@ describe("runtime", () => {
           }
         },
       }),
-      get: crdtQuery({
-        args: { id: v.id("docs") },
-        handler: (ctx, args) => ctx.db.get(args.id),
-      }),
     };
-    const crdtStoreSchema = toStoreSchema(crdtSchema);
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_multisplice.db"));
-    await store.setup(crdtStoreSchema);
-    const r = createRunner({ docs }, store, crdtStoreSchema);
+    const { store, r } = await nativeFixture(
+      "rt_crdt_multisplice.db",
+      { docs },
+      toStoreSchema(crdtSchema),
+    );
 
     const id = (await r.runMutation("docs:seed", { body: "ab" })) as string;
     await r.runMutation(
@@ -2154,31 +2008,19 @@ describe("runtime", () => {
   });
 
   test("reads a required CRDT field with no causal state as empty and takes its first edit", async () => {
-    const crdtSchema = defineSchema({
-      docs: defineTable({ title: v.string(), body: e.text() }),
-    });
-    type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-    const { mutation: crdtMutation, query: crdtQuery } =
-      defineFunctions<CrdtDataModel>().replicated;
+    const { schema: crdtSchema, query: crdtQuery, docs: textDocs } = textFixture();
     const docs = {
-      splice: crdtMutation({
-        args: { id: v.id("docs"), index: v.number(), delete: v.number(), insert: v.string() },
-        handler: (ctx, args) =>
-          ctx.db.text.splice("docs", args.id, "body", {
-            index: args.index,
-            delete: args.delete,
-            insert: args.insert,
-          }),
-      }),
+      ...textDocs,
       list: crdtQuery({
         args: {},
         handler: (ctx) => ctx.db.query("docs").collect(),
       }),
     };
-    const crdtStoreSchema = toStoreSchema(crdtSchema);
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_required.db"));
-    await store.setup(crdtStoreSchema);
-    const r = createRunner({ docs }, store, crdtStoreSchema);
+    const { store, r } = await nativeFixture(
+      "rt_crdt_required.db",
+      { docs },
+      toStoreSchema(crdtSchema),
+    );
 
     // A pull page, not an insert: a staged write is validated against the table's own document
     // validator, so only the remote path can land a row whose required CRDT field is absent.
@@ -2521,7 +2363,7 @@ describe("runtime", () => {
     await store.setup(revisionStoreSchema);
     const r = createRunner({ docs }, store, revisionStoreSchema);
 
-    const id = (await r.runMutation("docs:seed", {})) as string;
+    const id = (await r.runMutation("docs:seed", {}, { mutationId: "revision:seed" })) as string;
     const empty = (await r.runMutation("docs:savepoint", { id })) as { revId: string };
     await r.runMutation("docs:edit", { id, index: 0, insert: "hello" });
     const saved = (await r.runMutation("docs:savepoint", { id })) as { revId: string };
@@ -2715,11 +2557,7 @@ describe("runtime", () => {
   });
 
   test("local file storage stores metadata and enqueues a pending upload", async () => {
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_storage_files.db"));
-    await store.setup(storeSchema);
-    const r = createRunner({ messages }, store, storeSchema);
-    const events: EmbeddedEvent[] = [];
-    const unsubscribe = r.subscribeEvents?.((event) => events.push(event));
+    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_storage_files.db");
     const result = (await r.runAction("messages:storeFile", { text: "abc" })) as {
       id: string;
     };
@@ -2764,11 +2602,7 @@ describe("runtime", () => {
   });
 
   test("scheduler state changes emit persisted rows", async () => {
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_events.db"));
-    await store.setup(storeSchema);
-    const r = createRunner({ messages }, store, storeSchema);
-    const events: EmbeddedEvent[] = [];
-    const unsubscribe = r.subscribeEvents?.((event) => events.push(event));
+    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_scheduler_events.db");
 
     const jobId = (await r.runMutation("messages:scheduleImmediate", {
       channel: "sched-events",
@@ -2894,11 +2728,7 @@ describe("runtime", () => {
   });
 
   test("scheduling rolls back when the enclosing mutation throws", async () => {
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_schedule_rollback.db"));
-    await store.setup(storeSchema);
-    const r = createRunner({ messages }, store, storeSchema);
-    const events: EmbeddedEvent[] = [];
-    const unsubscribe = r.subscribeEvents?.((event) => events.push(event));
+    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_schedule_rollback.db");
 
     await expect(
       r.runMutation("messages:scheduleThenThrow", { channel: "rollback" }),
@@ -2913,11 +2743,7 @@ describe("runtime", () => {
   });
 
   test("scheduler cancel emits a canceled docWrite", async () => {
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_cancel.db"));
-    await store.setup(storeSchema);
-    const r = createRunner({ messages }, store, storeSchema);
-    const events: EmbeddedEvent[] = [];
-    const unsubscribe = r.subscribeEvents?.((event) => events.push(event));
+    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_scheduler_cancel.db");
 
     const jobId = (await r.runMutation("messages:scheduleChild", {
       channel: "sched-cancel",
@@ -2938,11 +2764,7 @@ describe("runtime", () => {
   });
 
   test("devtools clear emits row delete events", async () => {
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_clear_events.db"));
-    await store.setup(storeSchema);
-    const r = createRunner({ messages }, store, storeSchema);
-    const events: EmbeddedEvent[] = [];
-    const unsubscribe = r.subscribeEvents?.((event) => events.push(event));
+    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_clear_events.db");
 
     const messageId = (await r.runMutation("messages:send", {
       body: "clear",
@@ -3619,10 +3441,7 @@ describe("runtime", () => {
 
   test("onUpdate emits the initial query result and reruns after matching writes", async () => {
     const r = await runner("rt_on_update.db");
-    const updates: { body: string }[][] = [];
-    const off = r.onUpdate("messages:list", { channel: "live" }, (value) => {
-      updates.push(value as { body: string }[]);
-    });
+    const { updates, off } = subscribeToLiveMessages(r);
 
     expect(await nextUpdate(updates, 0)).toEqual([]);
 
@@ -3666,10 +3485,7 @@ describe("runtime", () => {
 
   test("onUpdate does not emit when the query result is unchanged", async () => {
     const r = await runner("rt_on_update_unchanged.db");
-    const updates: { body: string }[][] = [];
-    const off = r.onUpdate("messages:list", { channel: "live" }, (value) => {
-      updates.push(value as { body: string }[]);
-    });
+    const { updates, off } = subscribeToLiveMessages(r);
 
     expect(await nextUpdate(updates, 0)).toEqual([]);
     await r.runMutation("messages:send", { channel: "other", body: "x" });
@@ -3790,10 +3606,7 @@ describe("runtime", () => {
 
   test("onUpdate cleanup stops later callbacks", async () => {
     const r = await runner("rt_on_update_cleanup.db");
-    const updates: { body: string }[][] = [];
-    const off = r.onUpdate("messages:list", { channel: "live" }, (value) => {
-      updates.push(value as { body: string }[]);
-    });
+    const { updates, off } = subscribeToLiveMessages(r);
 
     expect(await nextUpdate(updates, 0)).toEqual([]);
     off();

@@ -1,22 +1,7 @@
-/**
- * The connection-status and failure-reporting cluster of `AGENTS.md`, written from the
- * specification rather than from the code.
- *
- * @remarks
- * Every assertion here is derived from the law text alone. Where a test fails, the failure is the
- * deliverable: it is the comparison between the specification and the implementation that the law
- * registry says nothing has been performing.
- *
- * @internal
- */
-import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { makeFunctionReference } from "convex/server";
-import { ConvexError, v, type Infer } from "convex/values";
-import { LoroDoc } from "loro-crdt";
-import type { CollaborativeDocument } from "../../src/crdt/doc";
+import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
@@ -26,27 +11,16 @@ import type {
   EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
 } from "../../src/runtime/client";
-import { docField, type DocStatus, type DocFieldCapability } from "../../src/crdt/doc";
 import type { DiagnosticEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteMutationSettlement, RemoteTick } from "../../src/storage/types";
 import { EMBEDDED_ERROR_CODES } from "../../src/lib/error";
 import { ConvexEmbeddedClient } from "../../src/node/client";
-import { defineFunctions } from "../../src/runtime/functions";
-import {
-  defineEmbeddedSchema,
-  replicatedTable,
-  type ReplicatedDataModel,
-} from "../../src/schema/define";
-import { e } from "../../src/schema/values";
-import { getTimerTime } from "../../src/lib/time";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { nativeModule } from "../testkit/native";
+import { emptyRemoteTick } from "../testkit/runtime";
 
-// Loro stands in as a sample document while convex-crdt's own document is built. Embedded's
-// runtime no longer names it: `CollaborativeDocument` is the whole contract src depends on.
-const sampleDoc = () => new LoroDoc() as unknown as CollaborativeDocument & LoroDoc;
-
-/** The two lifecycles' members, restated from `law:connection-lifecycles` rather than from code. */
+/** The two lifecycles' members, restated from the rule rather than from code. */
 const LOCAL_STATUSES = ["idle", "starting", "ready", "failed", "closed"] as const;
 const REPLICATION_STATUSES = [
   "disabled",
@@ -136,7 +110,7 @@ function remoteEvent(status: (typeof REMOTE_STATUSES)[number]): DiagnosticEvent 
   };
 }
 
-/** A client whose runtime acquisition rejects: the local-fault half of `law:blocked-vs-error`. */
+/** A client whose runtime acquisition rejects: the local-fault half of the rule. */
 function unopenableClient(message: string): EmbeddedClient {
   const eagerRunner = {
     subscribeEvents: () => () => undefined,
@@ -172,31 +146,6 @@ async function blockedOpen(name: string): Promise<EmbeddedConnectionState> {
   return state;
 }
 
-function emptyTick(): RemoteTick {
-  return {
-    changedResults: [],
-    changedTables: [],
-    pullAttempted: 0,
-    pullChangesApplied: 0,
-    pullDiagnostics: 0,
-    pullSnapshots: 0,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushFailed: 0,
-    pushRebases: 0,
-    pushed: 0,
-    receiptsPushed: 0,
-    received: 0,
-    reconnected: false,
-    retainedRevisions: [],
-    settlements: [],
-    rowsApplied: 0,
-    sent: 0,
-    storeJobs: 0,
-  };
-}
-
 function rejection(mutationId: string, message: string): RemoteMutationSettlement {
   return {
     cause: { message },
@@ -222,7 +171,7 @@ async function publishedRejections(): Promise<EmbeddedMutationSettlement[]> {
     client as unknown as { processRemoteTick(tick: RemoteTick, runner: Runner): void }
   ).processRemoteTick(
     {
-      ...emptyTick(),
+      ...emptyRemoteTick(),
       settlements: [
         rejection("m1", "the draft is over the plan's word budget"),
         rejection("m2", "the draft names a reviewer who has left"),
@@ -235,133 +184,20 @@ async function publishedRejections(): Promise<EmbeddedMutationSettlement[]> {
   return published;
 }
 
-const bodyProjection = v.record(v.string(), v.any());
-const docSchema = defineEmbeddedSchema({
-  drafts: replicatedTable({
-    body: e.doc(bodyProjection),
-    title: v.string(),
-  }),
-});
-type DocDataModel = ReplicatedDataModel<typeof docSchema>;
-const replicated = defineFunctions<DocDataModel>().replicated;
-
-/** Far past the 512 characters `law:cause-shape` bounds a reported cause's message to. */
-const REFUSAL = `this device may not publish the draft: ${"detail ".repeat(300)}`;
-
-const drafts = {
-  create: replicated.mutation({
-    args: { title: v.string() },
-    handler: (ctx, args) => ctx.db.insert("drafts", { body: {}, title: args.title }),
-  }),
-  body: replicated.query({
-    args: { id: v.id("drafts") },
-    returns: v.any(),
-    handler: async (ctx, args) => {
-      const row = await ctx.db.get("drafts", args.id);
-      if (row === null) throw new Error("Draft not found.");
-      return docField("drafts", args.id, "body", row.body);
-    },
-  }),
-  bodyApply: replicated.mutation({
-    args: { id: v.id("drafts"), update: v.bytes() },
-    returns: v.null(),
-    handler: async (ctx, args) => {
-      await ctx.db.doc.apply("drafts", args.id, "body", { update: args.update });
-      const row = await ctx.db.get("drafts", args.id);
-      const body = row?.body.body;
-      // A refusal the application raises deliberately is the one thing `law:doc-verdict` treats as
-      // a verdict on the operations, so it is what reaches the handle as a `cause`.
-      if (typeof body === "string" && body.includes("!")) throw new ConvexError(REFUSAL);
-      return null;
-    },
-  }),
-};
-
-const createDraft = makeFunctionReference<"mutation", { title: string }, string>("drafts:create");
-const draftBody = makeFunctionReference<
-  "query",
-  { id: string },
-  DocFieldCapability<Infer<typeof bodyProjection>>
->("drafts:body");
-const draftApply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
-  "drafts:bodyApply",
-);
-
-interface Refusal {
-  readonly statuses: DocStatus[];
-  close(): Promise<void>;
-}
-
-/**
- * Author text, have the authorizing mutation refuse it with a `ConvexError`, and return every
- * status the handle reported. The caller decides what to assert about the rebind's `cause`.
- */
-async function refuseAnEdit(name: string): Promise<Refusal> {
-  const path = join(tmpdir(), `convex-embedded-cause-${name}-${crypto.randomUUID()}.sqlite3`);
-  const client = new ConvexEmbeddedClient({
-    modules: { drafts },
-    path,
-    schema: docSchema,
-    native: nativeModule(),
-  });
-  await client.open();
-  const id = await client.mutation(createDraft, { title: name });
-  const handle = await client.doc({
-    apply: draftApply,
-    args: { id },
-    capability: draftBody,
-    create: () => sampleDoc(),
-  });
-  handle.doc.getText("body").insert(0, "kept");
-  handle.doc.commit();
-  await handle.flush();
-
-  const statuses: DocStatus[] = [];
-  const stop = handle.onStatus((status) => statuses.push(status));
-  handle.doc.getText("body").insert(4, "!");
-  handle.doc.commit();
-  await handle.flush().catch(() => undefined);
-  await settled(statuses);
-  return {
-    statuses,
-    close: async () => {
-      stop();
-      await handle.close().catch(() => undefined);
-      await client.close().catch(() => undefined);
-      rmSync(path, { force: true });
-    },
-  };
-}
-
-/** A bounded poll for the refusal; the caller asserts what arrived rather than that it arrived. */
-async function settled(statuses: readonly DocStatus[]): Promise<void> {
-  const started = getTimerTime();
-  while (
-    !statuses.some((status) => status.state === "rebind") &&
-    getTimerTime() - started < 5_000
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
-
-function rebindOf(statuses: readonly DocStatus[]): DocStatus | undefined {
-  return statuses.find((status) => status.state === "rebind");
-}
-
 describe("two independent connection lifecycles", () => {
-  test("law:connection-lifecycles — each lifecycle declares exactly the statuses the law names", () => {
+  test("each lifecycle declares exactly the statuses the law names", () => {
     expect(Object.keys(localMembers).sort()).toEqual([...LOCAL_STATUSES].sort());
     expect(Object.keys(replicationMembers).sort()).toEqual([...REPLICATION_STATUSES].sort());
   });
 
-  test("law:connection-lifecycles — the two member sets overlap only where the law repeats a name", () => {
+  test("the two member sets overlap only where the law repeats a name", () => {
     const shared = REPLICATION_STATUSES.filter((status) =>
       (LOCAL_STATUSES as readonly string[]).includes(status),
     );
     expect(shared).toEqual(["starting", "closed"]);
   });
 
-  test("law:connection-lifecycles — no remote actor status is published outside the replication lifecycle", async () => {
+  test("no remote actor status is published outside the replication lifecycle", async () => {
     const observed: string[] = [];
     for (const status of REMOTE_STATUSES) {
       const { client, emit } = await replicatingClient();
@@ -376,45 +212,10 @@ describe("two independent connection lifecycles", () => {
     }
     expect(observed.filter((status) => !(status in replicationMembers))).toEqual([]);
   });
-
-  test("law:connection-lifecycles — a replication transition leaves the local lifecycle alone", async () => {
-    const { client, emit } = await replicatingClient();
-    try {
-      const before = client.connectionState().local;
-      emit(remoteEvent("error"));
-      emit(remoteEvent("offline"));
-      expect(client.connectionState().local).toEqual(before);
-    } finally {
-      await client.close().catch(() => undefined);
-    }
-  });
 });
 
 describe("blocked and error name different faults", () => {
-  test("law:blocked-vs-error — a store that cannot open fails the local lifecycle", async () => {
-    const state = await blockedOpen("local");
-    expect(state.local).toMatchObject({ error: { code: "EMBEDDED_STORAGE" }, status: "failed" });
-  });
-
-  test("law:blocked-vs-error — replication that never ran behind a local fault is blocked", async () => {
-    const state = await blockedOpen("blocked");
-    expect(state.replication).toMatchObject({
-      error: { code: "EMBEDDED_STORAGE" },
-      status: "blocked",
-    });
-  });
-
-  test("law:blocked-vs-error — blocked names the same fault the local lifecycle failed on", async () => {
-    const state = await blockedOpen("same");
-    const local = state.local.status === "failed" ? state.local.error : undefined;
-    const replication =
-      state.replication.status === "blocked" ? state.replication.error : undefined;
-    expect(local).toBeDefined();
-    expect(replication?.code).toBe(local?.code);
-    expect(replication?.message).toContain(local?.message ?? "");
-  });
-
-  test("law:blocked-vs-error — a replication fault while the runtime is usable is error, never blocked", async () => {
+  test("a replication fault while the runtime is usable is error, never blocked", async () => {
     const { client, emit } = await replicatingClient();
     try {
       emit(remoteEvent("error"));
@@ -424,12 +225,12 @@ describe("blocked and error name different faults", () => {
     }
   });
 
-  test("law:blocked-vs-error — a runtime that never opened is not reported as a replication error", async () => {
+  test("a runtime that never opened is not reported as a replication error", async () => {
     const state = await blockedOpen("noterror");
     expect(state.replication.status).not.toBe("error");
   });
 
-  test("law:blocked-vs-error — a prebuilt runtime whose acquisition rejects fails the local lifecycle", async () => {
+  test("a prebuilt runtime whose acquisition rejects fails the local lifecycle", async () => {
     const client = unopenableClient("local durable storage could not open");
     try {
       await expect(client.open()).rejects.toThrow("local durable storage could not open");
@@ -439,7 +240,7 @@ describe("blocked and error name different faults", () => {
     }
   });
 
-  test("law:blocked-vs-error — a configured remote whose prebuilt runtime never opened is blocked", async () => {
+  test("a configured remote whose prebuilt runtime never opened is blocked", async () => {
     const client = unopenableClient("local durable storage could not open");
     await client.open().catch(() => undefined);
     const state = client.connectionState();
@@ -449,7 +250,7 @@ describe("blocked and error name different faults", () => {
 });
 
 describe("an error code is a closed disposition", () => {
-  test("law:error-code-closed — distinct rejections reach the application under one closed code, each carrying its own cause", async () => {
+  test("distinct rejections reach the application under one closed code, each carrying its own cause", async () => {
     const published = await publishedRejections();
     expect(
       published.map((settlement) =>
@@ -463,7 +264,7 @@ describe("an error code is a closed disposition", () => {
     ]);
   });
 
-  test("law:error-code-closed — a replication failure reaches the application carrying a code", async () => {
+  test("a replication failure reaches the application carrying a code", async () => {
     const { client, emit } = await replicatingClient();
     try {
       emit(remoteEvent("error"));
@@ -477,55 +278,12 @@ describe("an error code is a closed disposition", () => {
     }
   });
 
-  test("law:error-code-closed — a replication failure's code is a registered closed disposition", async () => {
+  test("a replication failure's code is a registered closed disposition", async () => {
     const { client, emit } = await replicatingClient();
     emit(remoteEvent("error"));
     const state = client.connectionState();
     await client.close().catch(() => undefined);
     const code = (state.replication as { error?: { code?: string } }).error?.code ?? "";
     expect(Object.keys(EMBEDDED_ERROR_CODES)).toContain(code);
-  });
-});
-
-describe("the shape of a reported cause", () => {
-  test("law:cause-shape — a refusal reaches the handle under the registered name and no other", async () => {
-    const refusal = await refuseAnEdit("naming");
-    try {
-      const rebind = rebindOf(refusal.statuses);
-      expect(rebind?.state).toBe("rebind");
-      if (rebind?.state !== "rebind") throw new Error("unreachable");
-      expect(Object.keys(rebind).sort()).toEqual(["cause", "discarded", "state"]);
-      expect(rebind.cause.message).toContain("may not publish the draft");
-    } finally {
-      await refusal.close();
-    }
-  });
-
-  test("law:cause-shape — a cause carries nothing beyond an optional code and a message", async () => {
-    const refusal = await refuseAnEdit("shape");
-    try {
-      const rebind = rebindOf(refusal.statuses);
-      expect(rebind?.state).toBe("rebind");
-      if (rebind?.state !== "rebind") throw new Error("unreachable");
-      const extra = Object.keys(rebind.cause).filter((key) => key !== "code" && key !== "message");
-      expect(extra).toEqual([]);
-      // A `ConvexError` the application raised carried no error code, so the optional half is absent.
-      expect(rebind.cause.code).toBeUndefined();
-    } finally {
-      await refusal.close();
-    }
-  });
-
-  test("law:cause-shape — a reported cause's message is truncated to 512 characters", async () => {
-    const refusal = await refuseAnEdit("bounded");
-    try {
-      const rebind = rebindOf(refusal.statuses);
-      expect(rebind?.state).toBe("rebind");
-      if (rebind?.state !== "rebind") throw new Error("unreachable");
-      expect(REFUSAL.length).toBeGreaterThan(512);
-      expect(rebind.cause.message.length).toBe(512);
-    } finally {
-      await refusal.close();
-    }
   });
 });

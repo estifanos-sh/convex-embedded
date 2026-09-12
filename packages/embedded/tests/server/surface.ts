@@ -9,11 +9,11 @@ import { v } from "convex/values";
 import { createHash } from "node:crypto";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
+import { readWitnessValidator } from "../../src/component/model";
 import { defineEmbedded } from "../../src/server/define";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
 import { pull as componentPull } from "../../src/component/protocol";
-import { retire as componentRetire } from "../../src/component/remote/client";
 import { completeQueryRows } from "../../src/server/query";
 import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { WIRE_SURFACE } from "../../src/contract/generated";
@@ -23,9 +23,13 @@ import {
   validateCountAdd,
   validateSetField,
   validateTextSplice,
-} from "../../src/crdt/intent";
+} from "../../src/schema/field";
 import { e } from "../../src/schema/values";
-import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import {
+  defineEmbeddedSchema,
+  replicatedTable,
+  type EmbeddedSchemaDefinition,
+} from "../../src/schema/define";
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
@@ -42,6 +46,16 @@ const schema = defineEmbeddedSchema({
     members: e.set(v.string()),
   }),
   receipts: defineTable({ token: v.string() }),
+});
+
+const opaqueRootSchema = defineEmbeddedSchema({
+  roots: replicatedTable({
+    owner: v.string(),
+    doc: e.doc(v.any()),
+    text: e.text(),
+    count: e.count(),
+    set: e.set(v.string()),
+  }),
 });
 
 const componentPullReference = {
@@ -72,6 +86,20 @@ const component = {
 } as unknown as ComponentApi<"embedded">;
 
 /** Stands in for the component's `protocol:materialize` query over a plain row table. */
+function documentQueryContext(document: Record<string, unknown>) {
+  return {
+    db: { get: async () => document, normalizeId: () => null },
+    meta: {
+      getFunctionMetadata: async () => ({
+        name: "documents:read",
+        componentPath: "",
+        type: "query" as const,
+        visibility: "public" as const,
+      }),
+    },
+  };
+}
+
 function materializeOverlays(
   read: (rowId: string) => Record<string, unknown> | undefined,
   args: unknown,
@@ -89,6 +117,34 @@ function materializeOverlays(
   }));
 }
 
+function causalQueryProbe(
+  rows: Array<{
+    table: string;
+    rowId: string;
+    fields: Record<string, unknown>;
+    crdtFields: string[];
+  }>,
+) {
+  let causalReads = 0;
+  return {
+    get causalReads() {
+      return causalReads;
+    },
+    ctx: {
+      runQuery: async (reference: Record<PropertyKey, unknown>) => {
+        if (reference === component.protocol.causalRead) {
+          causalReads += 1;
+          return { effects: [], continueCursor: null, isDone: true };
+        }
+        if (getFunctionName(reference as never) === "documents:read") {
+          return { embeddedResult: "eligible", installation, result: null, rows };
+        }
+        throw new Error("Unexpected query.");
+      },
+    },
+  };
+}
+
 function canonicalWireValidatorJson(value: unknown): string {
   if (value === CURRENT_WIRE_CONTRACT_ID) return JSON.stringify("$CURRENT_WIRE_CONTRACT_ID");
   if (value === null || typeof value !== "object") return JSON.stringify(value);
@@ -100,7 +156,7 @@ function canonicalWireValidatorJson(value: unknown): string {
     .join(",")}}`;
 }
 
-describe("v5 server surface", () => {
+describe("server surface", () => {
   test("requires only the component and app schema", () => {
     const embedded = defineEmbedded({ component, schema });
     expect(Object.keys(embedded).sort()).toEqual([
@@ -268,15 +324,7 @@ describe("v5 server surface", () => {
     };
     const componentQueries: string[] = [];
     const ctx = {
-      db: { get: async () => document, normalizeId: () => null },
-      meta: {
-        getFunctionMetadata: async () => ({
-          name: "documents:read",
-          componentPath: "",
-          type: "query" as const,
-          visibility: "public" as const,
-        }),
-      },
+      ...documentQueryContext(document),
       runQuery: async (reference: unknown, args: unknown): Promise<unknown> => {
         if (reference === component.protocol.materialize) {
           componentQueries.push("materialize");
@@ -321,47 +369,28 @@ describe("v5 server surface", () => {
         _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
       }
     )._handler;
-    let causalReads = 0;
+    const probe = causalQueryProbe([]);
 
     await expect(
-      handler(
-        {
-          runQuery: async (reference: Record<PropertyKey, unknown>) => {
-            if (reference === component.protocol.causalRead) {
-              causalReads += 1;
-              return { effects: [], continueCursor: null, isDone: true };
-            }
-            if (getFunctionName(reference as never) === "documents:read") {
-              return {
-                embeddedResult: "eligible",
-                installation,
-                result: null,
-                rows: [],
-              };
-            }
-            throw new Error("Unexpected query.");
+      handler(probe.ctx, {
+        request: {
+          kind: "causal",
+          functionName: "documents:read",
+          args: {},
+          runtime: {
+            schemaHash: "schema",
+            moduleGraphHash: "modules",
+            contractId: CURRENT_WIRE_CONTRACT_ID,
           },
+          table: "documents",
+          rowId: "documents:1",
+          field: "body",
+          epoch: 2,
+          cursor: null,
         },
-        {
-          request: {
-            kind: "causal",
-            functionName: "documents:read",
-            args: {},
-            runtime: {
-              schemaHash: "schema",
-              moduleGraphHash: "modules",
-              contractId: CURRENT_WIRE_CONTRACT_ID,
-            },
-            table: "documents",
-            rowId: "documents:1",
-            field: "body",
-            epoch: 2,
-            cursor: null,
-          },
-        },
-      ),
+      }),
     ).resolves.toEqual({ kind: "stale" });
-    expect(causalReads).toBe(0);
+    expect(probe.causalReads).toBe(0);
   });
 
   test("reports a causal read of an undeclared CRDT field as stale without reading effects", async () => {
@@ -369,54 +398,30 @@ describe("v5 server surface", () => {
     const handler = (
       embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
     )._handler;
-    let causalReads = 0;
+    const probe = causalQueryProbe([
+      { table: "documents", rowId: "documents:1", fields: {}, crdtFields: ["body"] },
+    ]);
 
     await expect(
-      handler(
-        {
-          runQuery: async (reference: Record<PropertyKey, unknown>) => {
-            if (reference === component.protocol.causalRead) {
-              causalReads += 1;
-              return { effects: [], continueCursor: null, isDone: true };
-            }
-            if (getFunctionName(reference as never) === "documents:read") {
-              return {
-                embeddedResult: "eligible",
-                installation,
-                result: null,
-                rows: [
-                  {
-                    table: "documents",
-                    rowId: "documents:1",
-                    fields: {},
-                    crdtFields: ["body"],
-                  },
-                ],
-              };
-            }
-            throw new Error("Unexpected query.");
+      handler(probe.ctx, {
+        request: {
+          kind: "causal",
+          functionName: "documents:read",
+          args: {},
+          runtime: {
+            schemaHash: "schema",
+            moduleGraphHash: "modules",
+            contractId: CURRENT_WIRE_CONTRACT_ID,
           },
+          table: "documents",
+          rowId: "documents:1",
+          field: "title",
+          epoch: 2,
+          cursor: null,
         },
-        {
-          request: {
-            kind: "causal",
-            functionName: "documents:read",
-            args: {},
-            runtime: {
-              schemaHash: "schema",
-              moduleGraphHash: "modules",
-              contractId: CURRENT_WIRE_CONTRACT_ID,
-            },
-            table: "documents",
-            rowId: "documents:1",
-            field: "title",
-            epoch: 2,
-            cursor: null,
-          },
-        },
-      ),
+      }),
     ).resolves.toEqual({ kind: "stale" });
-    expect(causalReads).toBe(0);
+    expect(probe.causalReads).toBe(0);
   });
 
   test("reports a checkpoint read of an undeclared CRDT field as stale without reading effects", async () => {
@@ -834,18 +839,7 @@ describe("v5 server surface", () => {
       query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
     )._handler(
       {
-        db: {
-          get: async () => document,
-          normalizeId: () => null,
-        },
-        meta: {
-          getFunctionMetadata: async () => ({
-            name: "documents:read",
-            componentPath: "",
-            type: "query" as const,
-            visibility: "public" as const,
-          }),
-        },
+        ...documentQueryContext(document),
         runQuery: async (reference: unknown, args: unknown) =>
           reference === component.protocol.materialize
             ? materializeOverlays(() => document, args)
@@ -901,18 +895,7 @@ describe("v5 server surface", () => {
       query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
     )._handler(
       {
-        db: {
-          get: async () => document,
-          normalizeId: () => null,
-        },
-        meta: {
-          getFunctionMetadata: async () => ({
-            name: "documents:read",
-            componentPath: "",
-            type: "query" as const,
-            visibility: "public" as const,
-          }),
-        },
+        ...documentQueryContext(document),
         runQuery: async (reference: unknown, args: unknown) => {
           if (reference === component.protocol.materialize) {
             return materializeOverlays(() => document, args);
@@ -954,6 +937,82 @@ describe("v5 server surface", () => {
     expect(result.changes).toMatchObject([{ op: "put", table: "documents", rowId: document._id }]);
     expect(result.result).toEqual({ id: document._id, headline: document.title });
     expect(result.resultRows).toEqual([]);
+  });
+
+  test("hydrates collaborative values that are absent from the hosted row", async () => {
+    const materializedSchema = defineEmbeddedSchema({
+      documents: replicatedTable({
+        body: e.doc(v.record(v.string(), v.any())),
+        slug: v.string(),
+        title: e.text(),
+        updatedAt: v.number(),
+      }),
+    });
+    const embedded = defineEmbedded({ component, schema: materializedSchema });
+    const hosted = {
+      _id: "documents:1",
+      _creationTime: 1,
+      slug: "untitled",
+      updatedAt: 2,
+    };
+    const query = embedded.replicated.query({
+      args: {},
+      returns: v.any(),
+      handler: async (ctx) => {
+        const document = await ctx.db.get("documents", hosted._id as never);
+        return document === null
+          ? null
+          : { body: document.body, slug: document.slug, title: document.title };
+      },
+    });
+    const materializeCalls: unknown[] = [];
+
+    const result = await (
+      query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+    )._handler(
+      {
+        ...documentQueryContext(hosted),
+        runQuery: async (reference: unknown, args: unknown) => {
+          if (reference !== component.protocol.materialize) return "components/embedded";
+          materializeCalls.push(args);
+          return [
+            {
+              table: "documents",
+              rowId: hosted._id,
+              values: { body: { blocks: [] }, title: "what" },
+            },
+          ];
+        },
+      } as never,
+      {
+        embeddedTransport: {
+          kind: "capture",
+          installation,
+          stack: [],
+          topLevel: true,
+        },
+      },
+    );
+
+    expect(hosted).not.toHaveProperty("title");
+    expect(hosted).not.toHaveProperty("body");
+    expect(materializeCalls).toEqual([
+      {
+        rows: [{ table: "documents", rowId: hosted._id, fields: ["body", "title"] }],
+      },
+    ]);
+    expect(result).toMatchObject({
+      embeddedResult: "eligible",
+      result: { body: { blocks: [] }, slug: "untitled", title: "what" },
+      rows: [
+        {
+          table: "documents",
+          rowId: hosted._id,
+          fields: { ...hosted, body: { blocks: [] }, title: "what" },
+          crdtFields: ["body", "title"],
+        },
+      ],
+    });
   });
 
   test("reads CRDT metadata through one exact field index lookup", async () => {
@@ -1048,7 +1107,7 @@ describe("v5 server surface", () => {
 
   test("keeps the plain pull hash stable across a CRDT-only edit", async () => {
     const before = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T", body: "v1" };
-    const after = { ...before, body: "v2-collaborative-edit" };
+    const after = { ...before, body: "collaborative-edit" };
     const [{ plainHash: hashBefore }] = (
       await runComponentPull([
         { table: "documents", rowId: "documents:1", fields: before, crdtFields: ["body"] },
@@ -1223,6 +1282,7 @@ describe("v5 server surface", () => {
     seedRows?: Array<Record<string, unknown>>,
     reads: unknown[] = [],
     inserts: Array<{ mutationId: string; ordinal: number; table: string }> = [],
+    schemaDefinition: EmbeddedSchemaDefinition = schema,
   ) => {
     const replayConsume = { [Symbol.for("toReferencePath")]: "components/embedded/protocol:rc" };
     const commit = { [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit" };
@@ -1253,7 +1313,9 @@ describe("v5 server surface", () => {
     const commits: Array<Record<string, unknown>> = [];
     let materializes = 0;
     const envelope = {
-      clientId: "client-1",
+      replicaId: "0123456789abcdef0123456789abcdef",
+      commitSeq: 1n,
+      consumedSeq: 0n,
       mutationId: "mutation-1",
       replayId: "replay-1",
       fingerprint: "fingerprint",
@@ -1331,7 +1393,7 @@ describe("v5 server surface", () => {
         throw new Error("Unexpected component mutation during replay.");
       },
     };
-    const embedded = defineEmbedded({ component: replayComponent, schema });
+    const embedded = defineEmbedded({ component: replayComponent, schema: schemaDefinition });
     const bump = embedded.replicated.mutation({ args: {}, handler: handler as never });
     const result = await (
       bump as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
@@ -1345,7 +1407,7 @@ describe("v5 server surface", () => {
     const payload = new TextEncoder().encode(`count:${effectOrdinal}`).buffer as ArrayBuffer;
     return {
       effectId: `effect:${effectOrdinal}`,
-      peerId: "7",
+      actorId: "00000000000000000000000000000007",
       table: "counters",
       rowId,
       field: "value",
@@ -1356,6 +1418,28 @@ describe("v5 server surface", () => {
     };
   };
 
+  const opaqueApplyEffect = async (
+    table: string,
+    rowId: string,
+    field: string,
+    kind: "doc" | "text" | "count" | "set",
+    bytes: Uint8Array,
+  ) => {
+    effectOrdinal += 1;
+    const payload = bytes.slice().buffer as ArrayBuffer;
+    return {
+      effectId: `effect:${effectOrdinal}`,
+      actorId: "00000000000000000000000000000007",
+      table,
+      rowId,
+      field,
+      kind,
+      payload,
+      hash: await bytesHash(payload),
+      intent: { op: "apply" as const, updateHash: await bytesHash(payload) },
+    };
+  };
+
   const rangeWitness = () => ({
     kind: "range" as const,
     table: "counters",
@@ -1363,6 +1447,18 @@ describe("v5 server surface", () => {
     equality: [],
     order: "asc" as const,
     membersHash: "members-hash",
+  });
+
+  test("requires a replay range index while component witnesses permit omission", () => {
+    const embedded = defineEmbedded({ component, schema });
+    const args = JSON.parse((embedded.push as unknown as { exportArgs(): string }).exportArgs());
+    const replayReads = args.value.request.fieldType.value[0].value.reads.fieldType.value;
+    const replayRange = replayReads.value.find(
+      (member: { value: { kind: { fieldType: { value: string } } } }) =>
+        member.value.kind.fieldType.value === "range",
+    );
+    expect(replayRange.value.index.optional).toBe(false);
+    expect(readWitnessValidator.members[1].fields.index.isOptional).toBe("optional");
   });
 
   test("accepts range witnesses up to the per-mutation cap", async () => {
@@ -1396,6 +1492,62 @@ describe("v5 server surface", () => {
     expect(request.crdt).toHaveLength(2);
     expect(request.changes).toEqual([]);
     expect((request.settlement as { outcome: string }).outcome).toBe("applied");
+  });
+
+  test("replays opaque updates for every declared root through ctx.db.merge.apply", async () => {
+    const rowId = "roots:1";
+    const effects = await Promise.all([
+      opaqueApplyEffect("roots", rowId, "doc", "doc", Uint8Array.of(1, 2, 3)),
+      opaqueApplyEffect("roots", rowId, "text", "text", Uint8Array.of(4, 5, 6)),
+      opaqueApplyEffect("roots", rowId, "count", "count", Uint8Array.of(7, 8, 9)),
+      opaqueApplyEffect("roots", rowId, "set", "set", Uint8Array.of(10, 11, 12)),
+    ]);
+    const { commits } = await replayHarness(
+      effects,
+      async (ctx) => {
+        for (const effect of effects) {
+          await ctx.db.merge.apply(effect.table, effect.rowId, effect.field, {
+            update: effect.payload.slice(0),
+          });
+        }
+        return null;
+      },
+      null,
+      [
+        {
+          _id: rowId,
+          _creationTime: 1,
+          owner: "owner",
+          doc: {},
+          text: "",
+          count: 0,
+          set: [],
+        },
+      ],
+      [],
+      [],
+      opaqueRootSchema,
+    );
+    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const committed = request.crdt as Array<{
+      effectId: string;
+      field: string;
+      intent: { op: string; updateHash: string };
+      kind: string;
+      payload: ArrayBuffer;
+      actorId: string;
+    }>;
+    expect(committed).toHaveLength(4);
+    for (const [index, effect] of effects.entries()) {
+      expect(committed[index]).toMatchObject({
+        effectId: effect.effectId,
+        field: effect.field,
+        intent: effect.intent,
+        kind: effect.kind,
+        actorId: effect.actorId,
+      });
+      expect(new Uint8Array(committed[index]!.payload)).toEqual(new Uint8Array(effect.payload));
+    }
   });
 
   test("materializes one row once for every read in a mutation transaction", async () => {
@@ -1452,14 +1604,14 @@ describe("v5 server surface", () => {
     table: string,
     rowId: string,
     field: string,
-    kind: "text" | "count",
+    kind: "text" | "count" | "set",
     value: unknown,
   ) => {
     effectOrdinal += 1;
     const payload = new TextEncoder().encode(`seed:${effectOrdinal}`).buffer as ArrayBuffer;
     return {
       effectId: `effect:${effectOrdinal}`,
-      peerId: "73656564000000000000000000000001",
+      actorId: "73656564000000000000000000000001",
       table,
       rowId,
       field,
@@ -1492,6 +1644,25 @@ describe("v5 server surface", () => {
     // The component keys crdtFields by rowId, so the effect must arrive under the hosted id.
     expect(committed[0]!.rowId).toBe(inserted[0]!.id);
     expect(committed[0]!.rowId).not.toBe(local);
+  });
+
+  test("settles an insert when an empty CRDT field has no wire initializer", async () => {
+    const local = "counters|e8bfe87b057ef60e0000000000000000";
+    const { commits, result } = await replayHarness(
+      [await seedEffect("counters", local, "members", "set", ["member"])],
+      async (ctx) => {
+        await ctx.db.insert("counters", { members: ["member"], owner: "o", value: 0 });
+        return null;
+      },
+      null,
+      [],
+      [],
+      [{ mutationId: "mutation-1", ordinal: 0, table: "counters" }],
+    );
+    expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
+    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    expect(request.crdt).toMatchObject([{ field: "members", rowId: expect.any(String) }]);
+    expect((request.settlement as { inserts: Array<{ id: string }> }).inserts).toHaveLength(1);
   });
 
   test("binds each seed effect to its own row when one mutation inserts several", async () => {
@@ -1556,7 +1727,7 @@ describe("v5 server surface", () => {
       [
         {
           effectId: `effect:${effectOrdinal}`,
-          peerId: "7",
+          actorId: "00000000000000000000000000000007",
           table: "documents",
           rowId,
           field: "body",
@@ -1585,7 +1756,7 @@ describe("v5 server surface", () => {
       [
         {
           effectId: `effect:${effectOrdinal}`,
-          peerId: "7",
+          actorId: "00000000000000000000000000000007",
           table: "documents",
           rowId,
           field: "body",
@@ -1615,7 +1786,7 @@ describe("v5 server surface", () => {
         [
           {
             effectId: `effect:${effectOrdinal}`,
-            peerId: "7",
+            actorId: "00000000000000000000000000000007",
             table: "documents",
             rowId,
             field: "body",
@@ -1648,7 +1819,7 @@ describe("v5 server surface", () => {
       [
         {
           effectId: `effect:${effectOrdinal}`,
-          peerId: "7",
+          actorId: "00000000000000000000000000000007",
           table: "documents",
           rowId: local,
           field: "body",
@@ -1996,70 +2167,14 @@ describe("v5 server surface", () => {
     expect((request.settlement as { outcome: string }).outcome).toBe("applied");
   });
 
-  const retireHarness = async (args: {
-    clientId: string;
-    expectedLastSeenAt: number;
-    expectedIdentity?: string;
-  }) => {
-    const client = {
-      _id: "clients:1",
-      clientId: "client-1",
-      lastSeenAt: 5,
-      identity: "identity-a",
-      retired: false,
-    };
-    const patches: Array<Record<string, unknown>> = [];
-    const ctx = {
-      db: {
-        query: () => ({
-          withIndex: (index: string, range: (q: unknown) => unknown) => {
-            expect(index).toBe("by_clientid");
-            range({ eq: () => ({}) });
-            return { unique: async () => client };
-          },
-        }),
-        patch: async (table: string, id: string, partial: Record<string, unknown>) => {
-          patches.push({ table, id, ...partial });
-        },
-      },
-    };
-    const result = await (
-      componentRetire as unknown as {
-        _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
-      }
-    )._handler(ctx as never, args);
-    return { result, patches };
-  };
-
-  test("retire fences a device and fails closed on a wrong expectedIdentity", async () => {
-    const fenced = await retireHarness({ clientId: "client-1", expectedLastSeenAt: 5 });
-    expect(fenced.result).toEqual({ retirement: "retired" });
-    expect(fenced.patches).toEqual([{ table: "clients", id: "clients:1", retired: true }]);
-
-    const matched = await retireHarness({
-      clientId: "client-1",
-      expectedLastSeenAt: 5,
-      expectedIdentity: "identity-a",
-    });
-    expect(matched.result).toEqual({ retirement: "retired" });
-
-    await expect(
-      retireHarness({
-        clientId: "client-1",
-        expectedLastSeenAt: 5,
-        expectedIdentity: "identity-b",
-      }),
-    ).rejects.toThrow(/identity changed/);
-
-    await expect(retireHarness({ clientId: "client-1", expectedLastSeenAt: 4 })).rejects.toThrow(
-      /changed after it was selected/,
-    );
-  });
-
-  test("commits by clientId alone and never carries an identity key", async () => {
+  test("commits by replica identity and never carries an identity key", async () => {
     const { commits } = await replayHarness([], async () => null);
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.clientId).toBe("client-1");
+    expect(request).toMatchObject({
+      replicaId: "0123456789abcdef0123456789abcdef",
+      commitSeq: 1n,
+      consumedSeq: 0n,
+    });
     expect(request).not.toHaveProperty("identityKey");
   });
 
@@ -2369,14 +2484,15 @@ describe("v5 server surface", () => {
     args,
     afterImages: [],
     runtime: pushRuntime,
-    clientId: "client-1",
+    replicaId: "0123456789abcdef0123456789abcdef",
+    commitSeq: 1n,
+    consumedSeq: 0n,
     mutationId: "mutation-1",
     replayId: "replay-1",
     logicalFingerprint: "client-supplied-forged",
     resultHash: "result-hash",
     mutationTime: 1,
     randomSeed: "seed",
-    argRefs: [],
     inserts: [],
     reads: [],
     schedules: [],
@@ -2388,6 +2504,73 @@ describe("v5 server surface", () => {
     (
       embedded.push as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
     )._handler(ctx, { request });
+
+  test("exports replica progress without legacy client fields", () => {
+    const embedded = defineEmbedded({ component, schema });
+    const push = JSON.parse(
+      (embedded.push as unknown as { exportArgs(): string }).exportArgs(),
+    ) as {
+      value: { request: { fieldType: { value: Array<{ value: Record<string, unknown> }> } } };
+    };
+    const variants = push.value.request.fieldType.value.map((variant) => variant.value);
+    const mutation = variants.find((variant) => "functionName" in variant);
+    const progress = variants.find(
+      (variant) => "consumedSeq" in variant && !("functionName" in variant),
+    );
+
+    expect(mutation).toMatchObject({
+      replicaId: expect.anything(),
+      commitSeq: expect.anything(),
+      consumedSeq: expect.anything(),
+    });
+    expect(progress).toMatchObject({
+      kind: { fieldType: { type: "literal", value: "progress" } },
+      replicaId: expect.anything(),
+      consumedSeq: expect.anything(),
+    });
+    expect(mutation).not.toHaveProperty("clientId");
+    expect(mutation).not.toHaveProperty("acknowledgeReplayId");
+    expect(progress).not.toHaveProperty("clientId");
+    expect(progress).not.toHaveProperty("replayId");
+    expect(variants).not.toContainEqual(
+      expect.objectContaining({ kind: { fieldType: { type: "literal", value: "acknowledge" } } }),
+    );
+  });
+
+  test("rejects malformed replica IDs before staging a server envelope", async () => {
+    const replayWrite = {
+      [Symbol.for("toReferencePath")]: "components/embedded/protocol:replayWrite",
+    };
+    const embedded = defineEmbedded({
+      component: {
+        protocol: { installation: {}, pull: componentPullReference, replayWrite },
+      } as unknown as ComponentApi<"embedded">,
+      schema,
+    });
+    let staged = 0;
+    const ctx = {
+      auth: { getUserIdentity: async () => null },
+      meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
+      runMutation: async () => {
+        staged += 1;
+        return null;
+      },
+    };
+
+    await expect(
+      invokePush(embedded, ctx, {
+        ...mutationPushRequest("documents:write", { title: "A" }),
+        replicaId: "0123456789ABCDEF0123456789ABCDEF",
+      }),
+    ).rejects.toThrow(/Replica ID/);
+    await expect(
+      invokePush(embedded, ctx, {
+        ...mutationPushRequest("documents:write", { title: "A" }),
+        replicaId: 7,
+      }),
+    ).rejects.toThrow(/Replica ID/);
+    expect(staged).toBe(0);
+  });
 
   test("recomputes the dedup logical fingerprint server-side and ignores the client value", async () => {
     const replayWrite = {
@@ -2419,12 +2602,10 @@ describe("v5 server surface", () => {
     const serverA = await hashValue({
       functionName: "documents:write",
       args: { title: "A" },
-      argRefs: [],
     });
     const serverB = await hashValue({
       functionName: "documents:write",
       args: { title: "B" },
-      argRefs: [],
     });
     expect(captured.map((entry) => entry.logicalFingerprint)).toEqual([serverA, serverB]);
     expect(captured[0]!.logicalFingerprint).not.toBe("client-supplied-forged");

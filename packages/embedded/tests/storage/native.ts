@@ -1,10 +1,14 @@
-import { rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 
-import { describe, expect, test } from "vitest";
+import { temporaryPath as tmp } from "../testkit/runtime";
+
+import { describe, expect, test, vi } from "vitest";
 
 import { commitTsPlaceholder } from "../../src/runtime/pending";
+import { createWriter, toSchema } from "../../src/runtime/database";
+import { openNativeFieldBackend } from "../../src/runtime/field";
+import { FieldEngine } from "../../src/component/merge/engine";
+import { bindField, type ContainerRef } from "../../src/merge/binding";
 import {
   PENDING_COMMIT_TS,
   type DocWrite,
@@ -15,15 +19,26 @@ import {
 } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
-import { defineConformance } from "../testkit/conformance";
 import { nativeModule, openNativeStore } from "../testkit/native";
 
-defineConformance({
-  name: "node-native",
-  async open(path: string, identityKey = ""): Promise<StorageBackend> {
-    return openNativeStore(nativeModule().Store, path, { identityKey });
-  },
-});
+const materializedReadContract = JSON.parse(
+  readFileSync(
+    new URL("../../../../protocol/merge/binding/materialized-read.json", import.meta.url),
+    "utf8",
+  ),
+) as {
+  reads: Array<{
+    name: string;
+    expected: { key?: string; text?: string; value?: { type: string; value: boolean } };
+  }>;
+  groupVisibility: {
+    target: string;
+    cases: Array<{ name: string; expected: boolean }>;
+    winner: string;
+    unknown: null;
+    crossScope: string;
+  };
+};
 
 const schema: StoreSchema = {
   hash: "0".repeat(64),
@@ -33,6 +48,24 @@ const schema: StoreSchema = {
       placement: "replicated",
       columns: [{ name: "status" }],
       indexes: [{ name: "by_status", fields: ["status"] }],
+    },
+  ],
+};
+
+const rootSchema: StoreSchema = {
+  hash: "3".repeat(64),
+  tables: [
+    {
+      name: "roots",
+      placement: "replicated",
+      columns: [],
+      indexes: [],
+      crdtFields: [
+        { field: "doc", kind: "doc", projection: { type: "object", value: {} } },
+        { field: "text", kind: "text" },
+        { field: "count", kind: "count" },
+        { field: "set", kind: "set", member: { type: "string" } },
+      ],
     },
   ],
 };
@@ -81,12 +114,6 @@ const cacheSchema: StoreSchema = {
   ],
 };
 
-function tmp(name: string): string {
-  const p = join(tmpdir(), name);
-  for (const f of [p, `${p}-wal`, `${p}-shm`]) rmSync(f, { force: true });
-  return p;
-}
-
 async function open(path: string): Promise<StoreAdapter> {
   return openNativeStore(nativeModule().Store, path);
 }
@@ -117,6 +144,16 @@ const rankSpec = {
   order: "asc" as const,
   pageSize: 2,
 };
+
+async function openRankedCache(path: string): Promise<StoreAdapter> {
+  const store = await open(tmp(path));
+  await store.setup(cacheSchema);
+  await store.commit({
+    deletes: [],
+    docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
+  });
+  return store;
+}
 
 /** Drives the adapter over a partial binding: each test supplies only the methods it exercises. */
 function wrapBinding(inner: unknown): StoreAdapter {
@@ -198,6 +235,652 @@ describe("native storage details", () => {
     const store = await open(tmp("native_backend_contract.db"));
     const backend: StorageBackend = store;
     expect(backend).toBe(store);
+    expect(store.nativeField).toBeDefined();
+    await store.close();
+  });
+
+  test("native authors carry every root's sealed bytes through merge.apply into storage", async () => {
+    const store = await open(tmp("native_root_merge_apply.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000001";
+    await store.commit({
+      deletes: [],
+      docWrites: [
+        {
+          table: "roots",
+          id: rowId,
+          data: { count: 0, doc: {}, set: [], text: "" },
+          cols: {},
+          creationTime: 1,
+        },
+      ],
+      freshIds: [{ table: "roots", id: rowId }],
+      idMappings: [
+        {
+          table: "roots",
+          localId: rowId,
+          convexId: "roots:server",
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+
+    const openField = async (kind: "doc" | "text" | "count" | "set", field: string) => {
+      const published: ArrayBuffer[] = [];
+      const committed: Array<{ kind: string; payload: string }> = [];
+      const backend = await openNativeFieldBackend(
+        store.nativeField!,
+        { table: "roots", rowId, field, kind },
+        async (update) => {
+          published.push(update.slice(0));
+          const writer = createWriter(store, toSchema(rootSchema));
+          await writer.db.merge.apply("roots" as never, rowId as never, field, { update });
+          const result = await store.commit(writer.toBatch());
+          committed.push(
+            ...(result.crdtOps ?? []).map((operation) => ({
+              kind: operation.kind,
+              payload: operation.payload,
+            })),
+          );
+        },
+      );
+      return { backend, committed, published };
+    };
+
+    const doc = await openField("doc", "doc");
+    const docHandle = bindField(doc.backend, "map");
+    const docGroup = await docHandle.group.create((group) => {
+      group.map.assign({ target: group.root, key: "title", value: "native" });
+      return null;
+    });
+
+    const text = await openField("text", "text");
+    const textHandle = bindField(text.backend, "text");
+    const textGroup = await textHandle.group.create((group) => {
+      group.text.insert({ target: group.root, at: { type: "start" }, text: "native" });
+      return null;
+    });
+
+    const count = await openField("count", "count");
+    const countHandle = bindField(count.backend, "count");
+    const countGroup = await countHandle.group.create((group) => {
+      group.count.add({ target: group.root, delta: 7n });
+      return null;
+    });
+
+    const set = await openField("set", "set");
+    const setHandle = bindField(set.backend, "set");
+    const setGroup = await setHandle.group.create((group) => {
+      group.set.add({ target: group.root, value: "native" });
+      return null;
+    });
+
+    for (const [field, kind, published, committed, group] of [
+      ["doc", "doc", doc.published, doc.committed, docGroup],
+      ["text", "text", text.published, text.committed, textGroup],
+      ["count", "count", count.published, count.committed, countGroup],
+      ["set", "set", set.published, set.committed, setGroup],
+    ] as const) {
+      expect(group.id.bytes.byteLength).toBeGreaterThan(0);
+      expect(published).toHaveLength(1);
+      const manifest = await store.crdt.manifest.read("roots", rowId, field);
+      expect(manifest).toMatchObject({ kind });
+      expect(committed).toHaveLength(1);
+      expect(committed[0]).toMatchObject({ kind });
+      expect(Uint8Array.from(Buffer.from(committed[0]!.payload, "base64"))).toEqual(
+        new Uint8Array(published[0]!),
+      );
+      expect(await store.crdt.value.read("roots", rowId, field)).toBeDefined();
+    }
+    await docHandle.close();
+    await textHandle.close();
+    await countHandle.close();
+    await setHandle.close();
+    await store.close();
+  });
+
+  test("native field observation and empty recovery survive flush, close, and reopen", async () => {
+    const recovery = JSON.parse(
+      readFileSync(
+        new URL("../../../../protocol/merge/binding/behavior.json", import.meta.url),
+        "utf8",
+      ),
+    ).recovery as { terminalCodeSamples: string[] };
+    expect(recovery.terminalCodeSamples).toContain("invalidGroup");
+
+    const store = await open(tmp("native_field_observation_reopen.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000004";
+    await store.commit({
+      deletes: [],
+      docWrites: [
+        {
+          table: "roots",
+          id: rowId,
+          data: { count: 0, doc: {}, set: [], text: "" },
+          cols: {},
+          creationTime: 1,
+        },
+      ],
+      freshIds: [{ table: "roots", id: rowId }],
+      idMappings: [
+        {
+          table: "roots",
+          localId: rowId,
+          convexId: "roots:observation",
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+
+    const apply = async (update: ArrayBuffer) => {
+      const writer = createWriter(store, toSchema(rootSchema));
+      await writer.db.merge.apply("roots" as never, rowId as never, "doc", { update });
+      await store.commit(writer.toBatch());
+    };
+    const doc = bindField(
+      await openNativeFieldBackend(
+        store.nativeField!,
+        { table: "roots", rowId, field: "doc", kind: "doc" },
+        apply,
+      ),
+      "map",
+    );
+    const changes: number[] = [];
+    const statuses: Array<{ lifecycle: string; dirty: boolean; refused: number }> = [];
+    const stopChanges = doc.change.subscribe({ listener: () => changes.push(changes.length) });
+    const stopStatuses = doc.status.subscribe({ listener: (status) => statuses.push(status) });
+
+    const group = await doc.group.create((author) => {
+      author.map.assign({ target: author.root, key: "title", value: "observed" });
+      return null;
+    });
+    await doc.flush();
+    await vi.waitFor(() => expect(changes).toEqual([0]));
+    expect(doc.status.get()).toEqual({ lifecycle: "ready", dirty: true, error: null, refused: 0 });
+    expect(statuses).toContainEqual({ lifecycle: "ready", dirty: true, error: null, refused: 0 });
+
+    const changePage = await doc.change.list({ paginationOpts: { numItems: 64, cursor: null } });
+    expect(changePage.page).not.toHaveLength(0);
+    expect(changePage.page.some((change) => change.type === "map")).toBe(true);
+    await expect(doc.refusal.get({ id: group.id })).resolves.toBeNull();
+    await expect(
+      doc.refusal.list({ paginationOpts: { numItems: 64, cursor: null } }),
+    ).resolves.toEqual({
+      page: [],
+      isDone: true,
+      continueCursor: "",
+    });
+    await expect(
+      store.nativeField!.crdtRefusalRemove!({
+        table: "roots",
+        rowId,
+        field: "doc",
+        id: { bytes: new Uint8Array(group.id.bytes), key: group.id.key },
+      }),
+    ).resolves.toBe(false);
+    await doc.refusal.remove({ id: group.id });
+    expect(doc.status.get().refused).toBe(0);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(changes).toEqual([0]);
+
+    await doc.close();
+    expect(doc.status.get().lifecycle).toBe("closed");
+    await expect(
+      doc.change.list({ paginationOpts: { numItems: 1, cursor: null } }),
+    ).rejects.toThrow("Field is closed");
+    stopChanges();
+    stopStatuses();
+
+    const reopened = bindField(
+      await openNativeFieldBackend(
+        store.nativeField!,
+        { table: "roots", rowId, field: "doc", kind: "doc" },
+        apply,
+      ),
+      "map",
+    );
+    await expect(reopened.root.get({ key: "title" })).resolves.toMatchObject({ value: "observed" });
+    await reopened.close();
+    await store.close();
+  });
+
+  test("native doc authors round-trip an owned text container through materialized reads", async () => {
+    const mark = materializedReadContract.reads.find(
+      ({ name }) => name === "text mark get retains its winning operation",
+    )?.expected;
+    expect(mark).toMatchObject({ key: "bold", value: { type: "boolean", value: true } });
+
+    const store = await open(tmp("native_dynamic_text_round_trip.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000002";
+    await store.commit({
+      deletes: [],
+      docWrites: [
+        {
+          table: "roots",
+          id: rowId,
+          data: { count: 0, doc: {}, set: [], text: "" },
+          cols: {},
+          creationTime: 1,
+        },
+      ],
+      freshIds: [{ table: "roots", id: rowId }],
+      idMappings: [
+        {
+          table: "roots",
+          localId: rowId,
+          convexId: "roots:dynamic-text",
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+
+    const published: ArrayBuffer[] = [];
+    const committed: string[] = [];
+    const backend = await openNativeFieldBackend(
+      store.nativeField!,
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        published.push(update.slice(0));
+        const writer = createWriter(store, toSchema(rootSchema));
+        await writer.db.merge.apply("roots" as never, rowId as never, "doc", { update });
+        const result = await store.commit(writer.toBatch());
+        committed.push(...(result.crdtOps ?? []).map((operation) => operation.payload));
+      },
+    );
+    const doc = bindField(backend, "map");
+    const authored = await doc.group.create((group) => {
+      const dynamic = group.container.create("text");
+      group.map.assign({ target: group.root, key: "body", value: dynamic });
+      const insertion = group.text.insert({
+        target: dynamic,
+        at: { type: "start" },
+        text: "abc",
+      });
+      group.text.mark.assign({
+        target: dynamic,
+        scalarIds: [{ operationId: insertion.id, scalarOffset: 0 }],
+        key: mark!.key!,
+        value: mark!.value!.value,
+        affinity: { start: "fixed", end: "expand" },
+      });
+      return { body: dynamic, write: insertion.id };
+    });
+    await doc.group.create((group) => {
+      group.text.insert({
+        target: authored.result.body,
+        at: { type: "after", anchor: { operationId: authored.result.write, scalarOffset: 0 } },
+        text: "X",
+      });
+      return null;
+    });
+
+    expect(published).toHaveLength(2);
+    expect(committed).toHaveLength(2);
+    for (const [index, update] of published.entries())
+      expect(Uint8Array.from(Buffer.from(committed[index]!, "base64"))).toEqual(
+        new Uint8Array(update),
+      );
+    const component = new FieldEngine();
+    component.import(published[0]!);
+    expect(component.materialize("doc")).toEqual({ body: "abc" });
+    component.import(published[1]!);
+    expect(component.materialize("doc")).toEqual({ body: "aXbc" });
+
+    const root = await doc.root.get({ key: "body" });
+    expect(root?.value).toMatchObject({ kind: "text" });
+    const dynamic = await doc.container.get({
+      ref: root!.value as ContainerRef<unknown, "text">,
+    });
+    expect(dynamic?.state).toBe("active");
+    if (!dynamic || dynamic.state !== "active") throw new Error("dynamic text is not active");
+
+    const page = await dynamic.handle.list({ paginationOpts: { numItems: 64, cursor: null } });
+    expect(page).toMatchObject({
+      page: [{ text: "aXbc" }],
+      isDone: true,
+      continueCursor: "",
+    });
+    const scalar = page.page[0]!.scalarIds[0]!;
+    await expect(
+      dynamic.handle.mark.get({ scalarId: scalar, key: mark!.key! }),
+    ).resolves.toMatchObject({
+      key: mark!.key,
+      value: mark!.value!.value,
+    });
+    const end = await dynamic.handle.position.capture({
+      index: 4n,
+      affinity: "right",
+    });
+    await expect(dynamic.handle.position.locate({ position: end })).resolves.toBe(4n);
+
+    await doc.close();
+    await store.close();
+  });
+
+  test("native doc fields retain every dynamic container through one publication and reopen", async () => {
+    const path = tmp("native_dynamic_container_matrix.db");
+    const rowId = "roots|00000000000040008000000000000005";
+    let store = await open(path);
+    await store.setup(rootSchema);
+    await store.commit({
+      deletes: [],
+      docWrites: [
+        {
+          table: "roots",
+          id: rowId,
+          data: { count: 0, doc: {}, set: [], text: "" },
+          cols: {},
+          creationTime: 1,
+        },
+      ],
+      freshIds: [{ table: "roots", id: rowId }],
+      idMappings: [
+        {
+          table: "roots",
+          localId: rowId,
+          convexId: "roots:dynamic-matrix",
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+
+    const published: ArrayBuffer[] = [];
+    const committed: string[] = [];
+    const apply = async (update: ArrayBuffer) => {
+      published.push(update.slice(0));
+      const writer = createWriter(store, toSchema(rootSchema));
+      await writer.db.merge.apply("roots" as never, rowId as never, "doc", { update });
+      const result = await store.commit(writer.toBatch());
+      committed.push(...(result.crdtOps ?? []).map((operation) => operation.payload));
+    };
+    const doc = bindField(
+      await openNativeFieldBackend(
+        store.nativeField!,
+        { table: "roots", rowId, field: "doc", kind: "doc" },
+        apply,
+      ),
+      "map",
+    );
+
+    await doc.group.create((group) => {
+      const register = group.container.create("register");
+      const count = group.container.create("count");
+      const set = group.container.create("set");
+      const map = group.container.create("map");
+      const sequence = group.container.create("sequence");
+      const text = group.container.create("text");
+      const tree = group.container.create("tree");
+      for (const [key, value] of [
+        ["register", register],
+        ["count", count],
+        ["set", set],
+        ["map", map],
+        ["sequence", sequence],
+        ["text", text],
+        ["tree", tree],
+      ] as const)
+        group.map.assign({ target: group.root, key, value });
+
+      group.register.assign({ target: register, value: "registered" });
+      group.count.add({ target: count, delta: 3n });
+      group.set.add({ target: set, value: "kept" });
+      group.map.assign({ target: map, key: "live", value: "mapped" });
+
+      const first = group.sequence.insert({
+        target: sequence,
+        at: { type: "start" },
+        value: "first",
+      });
+      const second = group.sequence.insert({
+        target: sequence,
+        at: { type: "after", anchor: first.positionId },
+        value: "second",
+      });
+      group.sequence.move({
+        target: sequence,
+        element: first.id,
+        at: { type: "after", anchor: second.positionId },
+      });
+      group.sequence.retract({ target: sequence, element: second.id });
+
+      group.text.insert({ target: text, at: { type: "start" }, text: "text" });
+
+      const firstNode = group.tree.insert({
+        target: tree,
+        parent: null,
+        at: { type: "start" },
+        value: "first",
+      });
+      const secondNode = group.tree.insert({
+        target: tree,
+        parent: null,
+        at: { type: "after", anchor: firstNode.positionId },
+        value: "second",
+      });
+      group.tree.move({
+        target: tree,
+        node: firstNode.id,
+        parent: null,
+        at: { type: "after", anchor: secondNode.positionId },
+      });
+      group.tree.retract({ target: tree, node: secondNode.id });
+      return null;
+    });
+    await doc.flush();
+    expect(published).toHaveLength(1);
+    expect(committed).toHaveLength(1);
+    expect(Uint8Array.from(Buffer.from(committed[0]!, "base64"))).toEqual(
+      new Uint8Array(published[0]!),
+    );
+    const component = new FieldEngine();
+    component.import(published[0]!);
+    expect(component.materialize("doc")).toEqual({
+      register: "registered",
+      count: 3,
+      set: ["kept"],
+      map: { live: "mapped" },
+      sequence: ["first"],
+      text: "text",
+      tree: [
+        {
+          id: expect.any(String),
+          value: "first",
+          children: [],
+        },
+      ],
+    });
+    await expect(doc.root.get({ key: "register" })).resolves.toMatchObject({
+      value: { kind: "register" },
+    });
+    const sequenceState = await doc.container.get({
+      ref: (await doc.root.get({ key: "sequence" }))!.value as ContainerRef<unknown, "sequence">,
+    });
+    if (!sequenceState || sequenceState.state !== "active")
+      throw new Error("sequence is not active");
+    const sequenceStart = await sequenceState.handle.position.capture({
+      index: 0n,
+      affinity: "right",
+    });
+    const treeState = await doc.container.get({
+      ref: (await doc.root.get({ key: "tree" }))!.value as ContainerRef<unknown, "tree">,
+    });
+    if (!treeState || treeState.state !== "active") throw new Error("tree is not active");
+    const treeStart = await treeState.handle.position.capture({
+      parentNodeId: null,
+      index: 0n,
+      affinity: "right",
+    });
+    expect(
+      (
+        await doc.container.get({
+          ref: (await doc.root.get({ key: "text" }))!.value as ContainerRef<unknown, "text">,
+        })
+      )?.state,
+    ).toBe("active");
+    await doc.close();
+    await store.close();
+
+    store = await open(path);
+    await store.setup(rootSchema);
+    const reopened = bindField(
+      await openNativeFieldBackend(
+        store.nativeField!,
+        { table: "roots", rowId, field: "doc", kind: "doc" },
+        async () => undefined,
+      ),
+      "map",
+    );
+    const active = async <
+      Kind extends "register" | "count" | "set" | "map" | "sequence" | "text" | "tree",
+    >(
+      key: string,
+      kind: Kind,
+    ) => {
+      const entry = await reopened.root.get({ key });
+      expect(entry?.value).toMatchObject({ kind });
+      const container = await reopened.container.get({
+        ref: entry!.value as ContainerRef<unknown, Kind>,
+      });
+      expect(container?.state).toBe("active");
+      if (!container || container.state !== "active") throw new Error(`${kind} is not active`);
+      return container.handle;
+    };
+
+    const register = await active("register", "register");
+    await expect(register.get()).resolves.toMatchObject({ value: "registered" });
+    const count = await active("count", "count");
+    await expect(count.get()).resolves.toBe(3n);
+    const set = await active("set", "set");
+    await expect(set.has({ value: "kept" })).resolves.toBe(true);
+    await expect(set.list({ paginationOpts: { numItems: 1, cursor: null } })).resolves.toEqual({
+      page: ["kept"],
+      isDone: true,
+      continueCursor: "",
+    });
+    const map = await active("map", "map");
+    await expect(
+      map.list({ paginationOpts: { numItems: 1, cursor: null } }),
+    ).resolves.toMatchObject({
+      page: [{ key: "live", value: "mapped" }],
+      isDone: true,
+      continueCursor: "",
+    });
+    const sequence = await active("sequence", "sequence");
+    await expect(
+      sequence.list({ paginationOpts: { numItems: 1, cursor: null } }),
+    ).resolves.toMatchObject({
+      page: [{ value: "first" }],
+      isDone: true,
+      continueCursor: "",
+    });
+    await expect(sequence.position.locate({ position: sequenceStart })).resolves.toBe(0n);
+    const text = await active("text", "text");
+    await expect(
+      text.list({ paginationOpts: { numItems: 4, cursor: null } }),
+    ).resolves.toMatchObject({
+      page: [{ text: "text" }],
+      isDone: true,
+      continueCursor: "",
+    });
+    const tree = await active("tree", "tree");
+    await expect(
+      tree.list({ parentNodeId: null, paginationOpts: { numItems: 1, cursor: null } }),
+    ).resolves.toMatchObject({ page: [{ value: "first" }], isDone: true, continueCursor: "" });
+    await expect(tree.position.locate({ position: treeStart })).resolves.toEqual({
+      parentNodeId: null,
+      index: 0n,
+    });
+
+    await reopened.close();
+    await store.close();
+  });
+
+  test("native group visibility reads its winning same-scope control", async () => {
+    const contract = materializedReadContract.groupVisibility;
+    expect(contract).toEqual({
+      target: "ordinary-same-scope-group-token",
+      cases: [
+        { name: "uncontrolled", expected: true },
+        { name: "winning-hidden-control", expected: false },
+        { name: "winning-visible-control", expected: true },
+      ],
+      winner: "highest-priority-actor-scoped-control",
+      unknown: null,
+      crossScope: "refused",
+    });
+
+    const store = await open(tmp("native_group_visibility_read.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000003";
+    await store.commit({
+      deletes: [],
+      docWrites: [
+        {
+          table: "roots",
+          id: rowId,
+          data: { count: 0, doc: {}, set: [], text: "" },
+          cols: {},
+          creationTime: 1,
+        },
+      ],
+      freshIds: [{ table: "roots", id: rowId }],
+      idMappings: [
+        {
+          table: "roots",
+          localId: rowId,
+          convexId: "roots:visibility",
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+
+    const openField = async (kind: "doc" | "text", field: "doc" | "text") =>
+      openNativeFieldBackend(
+        store.nativeField!,
+        { table: "roots", rowId, field, kind },
+        async (update) => {
+          const writer = createWriter(store, toSchema(rootSchema));
+          await writer.db.merge.apply("roots" as never, rowId as never, field, { update });
+          await store.commit(writer.toBatch());
+        },
+      );
+    const doc = bindField(await openField("doc", "doc"), "map");
+    const ordinary = await doc.group.create((group) => {
+      group.map.assign({ target: group.root, key: "title", value: "visible" });
+      return null;
+    });
+    await expect(doc.group.visibility.get({ id: ordinary.id })).resolves.toEqual({
+      id: ordinary.id,
+      visible: true,
+    });
+
+    await doc.group.visibility.assign({ targetGroupId: ordinary.id, visible: false });
+    await expect(doc.group.visibility.get({ id: ordinary.id })).resolves.toEqual({
+      id: ordinary.id,
+      visible: false,
+    });
+
+    const text = bindField(await openField("text", "text"), "text");
+    const foreign = await text.group.create((group) => {
+      group.text.insert({ target: group.root, at: { type: "start" }, text: "foreign" });
+      return null;
+    });
+    await expect(doc.group.visibility.get({ id: foreign.id as never })).rejects.toThrow("scope");
+
+    await doc.close();
+    await text.close();
     await store.close();
   });
 
@@ -603,12 +1286,7 @@ describe("native storage details", () => {
   });
 
   test("serves a cached page across a commit that inserts past its end", async () => {
-    const store = await open(tmp("native_read_cache_retain_after.db"));
-    await store.setup(cacheSchema);
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
-    });
+    const store = await openRankedCache("native_read_cache_retain_after.db");
 
     const page = await store.doc.page.read(rankSpec);
     expect(page.docs.map((doc) => doc.rank)).toEqual([1, 2]);
@@ -632,12 +1310,7 @@ describe("native storage details", () => {
   });
 
   test("invalidates a page an inserted row lands inside", async () => {
-    const store = await open(tmp("native_read_cache_retain_inside.db"));
-    await store.setup(cacheSchema);
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
-    });
+    const store = await openRankedCache("native_read_cache_retain_inside.db");
     const page = await store.doc.page.read(rankSpec);
 
     await store.commit({
@@ -735,12 +1408,7 @@ describe("native storage details", () => {
   });
 
   test("serves a descending page across an insert that sorts below it", async () => {
-    const store = await open(tmp("native_read_cache_retain_desc.db"));
-    await store.setup(cacheSchema);
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
-    });
+    const store = await openRankedCache("native_read_cache_retain_desc.db");
 
     const spec = { ...rankSpec, order: "desc" as const };
     const page = await store.doc.page.read(spec);
@@ -761,12 +1429,7 @@ describe("native storage details", () => {
   });
 
   test("invalidates a descending page an insert sorts to the head of", async () => {
-    const store = await open(tmp("native_read_cache_retain_desc_head.db"));
-    await store.setup(cacheSchema);
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
-    });
+    const store = await openRankedCache("native_read_cache_retain_desc_head.db");
 
     const spec = { ...rankSpec, order: "desc" as const };
     const page = await store.doc.page.read(spec);
@@ -785,12 +1448,7 @@ describe("native storage details", () => {
   });
 
   test("invalidates a page when an order key moves across its boundary either way", async () => {
-    const store = await open(tmp("native_read_cache_retain_moved.db"));
-    await store.setup(cacheSchema);
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
-    });
+    const store = await openRankedCache("native_read_cache_retain_moved.db");
 
     const outward = await store.doc.page.read(rankSpec);
     expect(outward.docs.map((doc) => doc._id)).toEqual(["r1", "r2"]);
@@ -808,12 +1466,7 @@ describe("native storage details", () => {
   });
 
   test("invalidates a page for a commit that deletes beside its insert", async () => {
-    const store = await open(tmp("native_read_cache_retain_delete.db"));
-    await store.setup(cacheSchema);
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r1", 1), ranked("r2", 2), ranked("r3", 3), ranked("r4", 4)],
-    });
+    const store = await openRankedCache("native_read_cache_retain_delete.db");
     const page = await store.doc.page.read(rankSpec);
 
     await store.commit({

@@ -13,6 +13,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
 import { fixtureAdminKey, fixtureRemoteUrl } from "../testkit/remote";
+import { waitUntil } from "../testkit/runtime";
 import * as documents from "../fixture/convex/documents";
 
 const remoteUrl = fixtureRemoteUrl();
@@ -60,7 +61,7 @@ async function pull(client: ConvexHttpClient, args: Omit<PullArgs, "kind">): Pro
   return result;
 }
 
-describe("v5 production pull contract", () => {
+describe("production pull contract", () => {
   test("rejects a stale protocol before reading app data", async () => {
     const client = new ConvexHttpClient(remoteUrl);
     await expect(
@@ -146,6 +147,7 @@ describe("v5 production pull contract", () => {
       schema,
       url: remoteUrl,
     });
+    await embedded.open();
     let updates = 0;
     const stop = embedded.watchQuery(api.documents.read, { prefix }).onUpdate(() => {
       updates += 1;
@@ -169,8 +171,6 @@ describe("v5 production pull contract", () => {
       await new Promise((resolve) => setTimeout(resolve, 750));
       expect(updates).toBe(updatesBeforeUnrelatedWrite);
 
-      // `title` is a CRDT field and create-only on an existing row, so the hosted edit that must
-      // reach this retained query is a plain-column patch.
       const hostedUpdatedAt = readTime() + 1_000;
       await hosted.mutation(api.documents.write, {
         id: document._id,
@@ -206,6 +206,7 @@ describe("v5 production pull contract", () => {
       schema,
       url: remoteUrl,
     });
+    await embedded.open();
     const stop = embedded.watchQuery(api.documents.read, { prefix }).onUpdate(() => undefined);
     try {
       let deadline = getTimerTime() + 15_000;
@@ -319,6 +320,7 @@ describe("v5 production pull contract", () => {
       schema,
       url: remoteUrl,
     });
+    await first.open();
     const stopFirst = first.watchQuery(api.documents.read, { prefix }).onUpdate(() => undefined);
     let second: ConvexEmbeddedClient | undefined;
     let stopSecond: (() => void) | undefined;
@@ -356,6 +358,7 @@ describe("v5 production pull contract", () => {
         schema,
         url: remoteUrl,
       });
+      await second.open();
       stopSecond = second.watchQuery(api.documents.read, { prefix }).onUpdate(() => undefined);
       const [fresh] = await waitUntil(
         () => second!.query(api.documents.read, { slug: prefix }),
@@ -389,6 +392,7 @@ describe("v5 production pull contract", () => {
     let hostedDocuments: Array<FunctionReturnType<typeof api.documents.read>[number]> = [];
     try {
       offline = new ConvexEmbeddedClient({ modules: { documents }, path, schema });
+      await offline.open();
       await Promise.all(
         ["1", "2", "3"].map((suffix) =>
           offline!.mutation(api.documents.write, {
@@ -406,6 +410,7 @@ describe("v5 production pull contract", () => {
       offline = undefined;
 
       live = new ConvexEmbeddedClient({ modules: { documents }, path, schema, url: remoteUrl });
+      await live.open();
       stopEvents = readDevtoolsBridge(live).subscribe((event) => {
         if (event.type === "remote") remoteEvents.push(event);
       });
@@ -483,22 +488,6 @@ describe("v5 production pull contract", () => {
     }
   }, 45_000);
 });
-
-async function waitUntil<T>(
-  read: () => Promise<T>,
-  accept: (value: T) => boolean,
-  label: string,
-  timeoutMs = 20_000,
-): Promise<T> {
-  const deadline = getTimerTime() + timeoutMs;
-  let value = await read();
-  while (!accept(value) && getTimerTime() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    value = await read();
-  }
-  if (!accept(value)) throw new Error(`Timed out waiting for ${label}.`);
-  return value;
-}
 
 async function stableCount(read: () => number, quietMs = 250, timeoutMs = 2_000): Promise<number> {
   const deadline = getTimerTime() + timeoutMs;

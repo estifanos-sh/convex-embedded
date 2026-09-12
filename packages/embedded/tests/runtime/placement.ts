@@ -1,10 +1,11 @@
+import { emptyCrdtStorage, idStorage } from "../testkit/storage";
 import { v } from "convex/values";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
 import type { LocalBuilders } from "../../src/local/types";
 import { defineLocal, isLocalFunction } from "../../src/local/internal";
 import { createWriter, toSchema } from "../../src/runtime/database";
-import { defineFunctions } from "../../src/runtime/functions";
+import { defineFunctions } from "../testkit/functions";
 import { createRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
 import {
   defineEmbeddedSchema,
@@ -17,10 +18,9 @@ import {
 } from "../../src/schema/define";
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";
-import { getTimerTime } from "../../src/lib/time";
 import { e } from "../../src/schema/values";
 import { nativeModule, openNativeStore } from "../testkit/native";
-import { temporaryPath } from "../testkit/runtime";
+import { nextUpdate, temporaryPath } from "../testkit/runtime";
 
 const schema: StoreSchema = {
   hash: "0".repeat(64),
@@ -489,17 +489,6 @@ function viewModule() {
   };
 }
 
-async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
-  const started = getTimerTime();
-  while (updates.length <= seen) {
-    if (getTimerTime() - started > 1_000) {
-      throw new Error(`timed out waiting for update ${seen + 1}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  return updates[seen] as T;
-}
-
 function draftsModule() {
   const clear = device.internalMutation({
     args: {},
@@ -556,21 +545,15 @@ function fakeStore(): RuntimeStorageWriter {
           ? { _id: id, _creationTime: 1, title: "wire" }
           : undefined,
       version: { read: async () => 1 },
-      crdt: {
-        read: async () => 0,
-        snapshot: { read: async () => [] },
-      },
       page: {
         read: async () => ({ docs: [], cursor: null }),
       },
       count: { read: async () => 0 },
     },
-    id: {
-      read: async () => undefined,
-      page: { read: async () => [] },
-    },
+    crdt: emptyCrdtStorage(),
+    id: idStorage(new Map()),
     key: {
       page: { read: async () => ({ ids: [], creationTimes: [], cursor: null }) },
     },
-  } as unknown as RuntimeStorageWriter;
+  };
 }

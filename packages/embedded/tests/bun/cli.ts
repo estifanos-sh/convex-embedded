@@ -1,41 +1,13 @@
-import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
-import { v } from "convex/values";
+import {
+  messageSchema as schema,
+  messages as messageFunctions,
+  sendMessage as send,
+  listMessages as list,
+} from "../testkit/messages";
 
 import { ConvexEmbeddedClient } from "../../src/bun";
-import { defineFunctions } from "../../src/runtime/functions";
-import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 
-const schema = defineEmbeddedSchema({
-  messages: replicatedTable({ channel: v.string(), body: v.string() }).index("by_channel", [
-    "channel",
-  ]),
-});
-type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-const { query, mutation } = defineFunctions<DataModel>().replicated;
-
-const modules = {
-  messages: {
-    send: mutation({
-      args: { channel: v.string(), body: v.string() },
-      handler: (ctx, args) => ctx.db.insert("messages", args),
-    }),
-    list: query({
-      args: { channel: v.string() },
-      handler: (ctx, args) =>
-        ctx.db
-          .query("messages")
-          .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-          .collect(),
-    }),
-  },
-};
-
-const send = makeFunctionReference<"mutation", { channel: string; body: string }, string>(
-  "messages:send",
-);
-const list = makeFunctionReference<"query", { channel: string }, { body: string }[]>(
-  "messages:list",
-);
+const modules = { messages: messageFunctions };
 
 const [command = "list", ...rest] = process.argv.slice(2);
 const path = process.env.CONVEX_EMBEDDED_DB ?? ".convex-embedded/db.sqlite3";

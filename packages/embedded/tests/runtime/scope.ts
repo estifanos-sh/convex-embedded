@@ -1,3 +1,4 @@
+import { messages as messageFunctions } from "../testkit/messages";
 /**
  * What a client with no deployment URL is allowed to spend on replication it is not doing.
  *
@@ -19,7 +20,7 @@ import { describe, expect, test } from "vitest";
 import type { DiagnosticEvent } from "../../src/runtime/events";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
-import { defineFunctions } from "../../src/runtime/functions";
+import { defineFunctions } from "../testkit/functions";
 import { createRunner } from "../../src/runtime/runner";
 import {
   defineEmbeddedSchema,
@@ -39,21 +40,11 @@ const schema = defineEmbeddedSchema({
 });
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 const storeSchema = toRuntimeStoreSchema(schema);
-const { query, mutation } = defineFunctions<DataModel>().replicated;
+const { query } = defineFunctions<DataModel>().replicated;
 
 const modules = {
-  send: mutation({
-    args: { channel: v.string(), body: v.string() },
-    handler: (ctx, args) => ctx.db.insert("messages", args),
-  }),
-  list: query({
-    args: { channel: v.string() },
-    handler: (ctx, args) =>
-      ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .collect(),
-  }),
+  send: messageFunctions.send,
+  list: messageFunctions.list,
   // The `v.id` argument is what makes each watcher's hosted subscription cost a store round trip:
   // pull-args translation resolves it through the id map every time a descriptor is formed. Without
   // it a descriptor is pure CPU and a call counter cannot see how many were formed.
@@ -117,6 +108,15 @@ async function openCountedStore(
   return { store: new StoreAdapter(counted), calls };
 }
 
+function runnerWithEvents(store: StoreAdapter) {
+  const events: DiagnosticEvent[] = [];
+  const runner = createRunner({ messages: modules }, store, storeSchema, {
+    emit: (event) => events.push(event),
+    hasEventListeners: () => true,
+  });
+  return { events, runner };
+}
+
 interface TurnCost {
   identityRead: number;
   idRead: number;
@@ -132,11 +132,7 @@ async function turnCost(
   const { store, calls } = await openCountedStore(path);
   try {
     await store.setup(storeSchema);
-    const events: DiagnosticEvent[] = [];
-    const runner = createRunner({ messages: modules }, store, storeSchema, {
-      emit: (event) => events.push(event),
-      hasEventListeners: () => true,
-    });
+    const { events, runner } = runnerWithEvents(store);
     const stops = Array.from({ length: watcherCount }, (_unused, index) =>
       options.hosted === true
         ? runner.onUpdate(
@@ -232,11 +228,7 @@ describe("local-only watch scope", () => {
     const store = new StoreAdapter(binding);
     try {
       await store.setup(storeSchema);
-      const events: DiagnosticEvent[] = [];
-      const runner = createRunner({ messages: modules }, store, storeSchema, {
-        emit: (event) => events.push(event),
-        hasEventListeners: () => true,
-      });
+      const { events, runner } = runnerWithEvents(store);
       const missing = makeFunctionReference<"query", { channel: string }, unknown>(
         "messages:missing",
       );

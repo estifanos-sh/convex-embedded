@@ -1,5 +1,5 @@
 import { ConvexHttpClient } from "convex/browser";
-import { makeFunctionReference, type FunctionArgs, type FunctionReturnType } from "convex/server";
+import { type FunctionArgs, type FunctionReturnType } from "convex/server";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,29 +14,50 @@ import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { fixtureRemoteUrl } from "../testkit/remote";
+import { waitUntil } from "../testkit/runtime";
 import { read as readTime } from "../testkit/time";
 
 const remoteUrl = fixtureRemoteUrl();
 const testRuntime = {
-  schemaHash: "v5-test",
-  moduleGraphHash: "v5-test",
+  schemaHash: "test",
+  moduleGraphHash: "test",
   contractId: CURRENT_WIRE_CONTRACT_ID,
 };
+
+async function createHostedText(prefix: string) {
+  const hosted = new ConvexHttpClient(remoteUrl);
+  const slug = `${prefix}-${crypto.randomUUID()}`;
+  const created = await hosted.mutation(api.documents.write, {
+    slug,
+    title: "abc",
+    updatedAt: readTime(),
+  });
+  return { hosted, slug, created };
+}
+
+async function openRemoteClient(directory: string): Promise<ConvexEmbeddedClient> {
+  const client = new ConvexEmbeddedClient({
+    modules: { documents },
+    path: join(directory, "embedded.sqlite3"),
+    schema,
+    url: remoteUrl,
+  });
+  await client.open();
+  return client;
+}
+
 type PushArgs = {
   kind: "mutation";
-  clientId: string;
+  replicaId: string;
+  commitSeq: bigint;
+  consumedSeq: bigint;
   mutationId: string;
   replayId: string;
   logicalFingerprint: string;
-  acknowledgeReplayId?: string;
   runtime: typeof testRuntime;
   functionName: string;
   args: unknown;
   resultHash: string;
-  argRefs: Array<
-    | { path: string; insert: { mutationId: string; ordinal: number; table: string } }
-    | { path: string; schedule: { mutationId: string; ordinal: number } }
-  >;
   inserts: Array<{ mutationId: string; ordinal: number; table: string }>;
   reads: Array<Record<string, unknown>>;
   mutationTime: number;
@@ -59,20 +80,9 @@ type PushResult = {
 };
 type PullArgs = Extract<FunctionArgs<typeof api.embedded.pull>["request"], { kind: "live" }>;
 type PullResult = Extract<FunctionReturnType<typeof api.embedded.pull>, { members: unknown }>;
-const readSettlement = makeFunctionReference<"query">("mutation:settlement");
+type RemoteDocument = FunctionReturnType<typeof api.documents.read>[number];
 /** Every CRDT field on `documents`. The server omits all of them from a row's plain hash. */
 const documentCrdtFields = ["body", "title"];
-
-interface RemoteClientMetadata {
-  clientId: string;
-  identity?: string;
-  lastPushAt?: number;
-  lastSeenAt: number;
-  moduleGraphHash: string;
-  contractId: string;
-  retired: boolean;
-  schemaHash: string;
-}
 
 async function runPush(client: ConvexHttpClient, args: PushArgs): Promise<PushResult> {
   return (await client.mutation(api.embedded.push, { request: args as never })) as PushResult;
@@ -92,16 +102,46 @@ async function runPull(
   return result;
 }
 
+async function waitForLocalDocument(
+  client: ConvexEmbeddedClient,
+  slug: string,
+  label: string,
+): Promise<RemoteDocument> {
+  const document = await waitUntil(
+    () => client.query(api.documents.read, { slug }).then((rows) => rows[0]),
+    (value) => value !== undefined,
+    label,
+    15_000,
+  );
+  if (!document) throw new Error(`Timed out waiting for ${label}.`);
+  return document;
+}
+
+async function waitForHostedTitle(
+  client: ConvexHttpClient,
+  id: RemoteDocument["_id"],
+  title: string,
+): Promise<RemoteDocument> {
+  const document = await waitUntil(
+    () => client.query(api.documents.read, { id }).then((rows) => rows[0]),
+    (value) => value?.title === title,
+    `hosted title ${JSON.stringify(title)}`,
+    15_000,
+  );
+  if (!document) throw new Error(`Timed out waiting for hosted title ${JSON.stringify(title)}.`);
+  return document;
+}
+
 async function pushArgs(input: {
-  clientId?: string;
+  replicaId?: string;
+  commitSeq?: bigint;
+  consumedSeq?: bigint;
   mutationId: string;
   replayId?: string;
   logicalFingerprint?: string;
-  acknowledgeReplayId?: string;
   functionName: string;
   args: unknown;
   result?: unknown;
-  argRefs?: PushArgs["argRefs"];
   inserts?: PushArgs["inserts"];
   reads?: PushArgs["reads"];
   schedules?: PushArgs["schedules"];
@@ -113,16 +153,16 @@ async function pushArgs(input: {
 }): Promise<PushArgs> {
   return {
     kind: "mutation",
-    clientId: input.clientId ?? crypto.randomUUID(),
+    replicaId: input.replicaId ?? crypto.randomUUID(),
+    commitSeq: input.commitSeq ?? 1n,
+    consumedSeq: input.consumedSeq ?? 0n,
     mutationId: input.mutationId,
     replayId: input.replayId ?? input.mutationId,
     logicalFingerprint: input.logicalFingerprint ?? input.mutationId,
-    acknowledgeReplayId: input.acknowledgeReplayId,
     runtime: testRuntime,
     functionName: input.functionName,
     args: input.args,
     resultHash: await hashValue(input.result ?? null),
-    argRefs: input.argRefs ?? [],
     inserts: input.inserts ?? [],
     reads: input.reads ?? [],
     mutationTime: input.mutationTime ?? readTime(),
@@ -135,38 +175,7 @@ async function pushArgs(input: {
   };
 }
 
-async function crdtSettlement(
-  client: ConvexHttpClient,
-  table: string,
-  rowId: string,
-  field: string,
-): Promise<{
-  authoritative: unknown[];
-  crdt: Array<{ field: string; rowId: string; table: string }>;
-}> {
-  const summaries = await client.query(api.mutation.list, {});
-  for (const summary of summaries.page) {
-    const record = (await client.query(readSettlement, {
-      clientId: summary.clientId,
-      mutationId: summary.mutationId,
-    })) as {
-      settlement: {
-        authoritative: unknown[];
-        crdt: Array<{ field: string; rowId: string; table: string }>;
-      };
-    } | null;
-    if (
-      record?.settlement.crdt.some(
-        (effect) => effect.table === table && effect.rowId === rowId && effect.field === field,
-      )
-    ) {
-      return record.settlement;
-    }
-  }
-  throw new Error(`Missing CRDT settlement for ${table}/${rowId}/${field}.`);
-}
-
-describe("v5 real Convex vertical slice", () => {
+describe("current real Convex vertical slice", () => {
   test("rejects a stale wire revision before reading or replaying app data", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     await expect(
@@ -182,28 +191,24 @@ describe("v5 real Convex vertical slice", () => {
   });
 
   test("routes actions and hosted-only functions through Convex", async () => {
-    const offlineDirectory = await mkdtemp(join(tmpdir(), "embedded-v5-offline-"));
+    const offlineDirectory = await mkdtemp(join(tmpdir(), "embedded-offline-"));
     const offline = new ConvexEmbeddedClient({
       modules: { documents },
       path: join(offlineDirectory, "embedded.sqlite3"),
       schema,
     });
+    await offline.open();
     try {
       await expect(offline.action(api.hosted.echo, { value: "offline" })).rejects.toMatchObject({
-        name: "ConvexEmbeddedOfflineError",
+        code: "EMBEDDED_OFFLINE",
       });
     } finally {
       await offline.close();
       await rm(offlineDirectory, { recursive: true, force: true });
     }
 
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-hosted-"));
-    const client = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directory, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const directory = await mkdtemp(join(tmpdir(), "embedded-hosted-"));
+    const client = await openRemoteClient(directory);
     try {
       expect(await client.action(api.hosted.echo, { value: "hosted" })).toBe("hosted");
       const validationError = await client.action(api.hosted.echo, { value: 42 as never }).then(
@@ -221,12 +226,13 @@ describe("v5 real Convex vertical slice", () => {
   }, 20_000);
 
   test("dispatches a single documents:write intent and rejects ambiguous combinations", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-write-intent-"));
+    const directory = await mkdtemp(join(tmpdir(), "embedded-write-intent-"));
     const client = new ConvexEmbeddedClient({
       modules: { documents },
       path: join(directory, "embedded.sqlite3"),
       schema,
     });
+    await client.open();
     try {
       const created = await client.mutation(api.documents.write, {});
       const id = created._id;
@@ -269,162 +275,11 @@ describe("v5 real Convex vertical slice", () => {
     }
   }, 20_000);
 
-  test("exposes code-controlled retention with retirement and deletion fences", async () => {
-    const client = new ConvexHttpClient(remoteUrl);
-    const clientId = `zzzz-v5-retention-${crypto.randomUUID()}`;
-    const prefix = `v5-retention-${crypto.randomUUID()}`;
-    await runPull(client, {
-      functionName: "documents:read",
-      args: { prefix },
-      runtime: testRuntime,
-    });
-
-    const mutationId = crypto.randomUUID();
-    const settlement = await runPush(
-      client,
-      await pushArgs({
-        clientId,
-        mutationId,
-        functionName: "replay:insertNull",
-        args: { slug: prefix, title: prefix, updatedAt: readTime() },
-        inserts: [{ mutationId, ordinal: 0, table: "documents" }],
-      }),
-    );
-    const inserted = settlement.inserts[0]?.id;
-    expect(inserted).toBeTypeOf("string");
-
-    const clientLookup = await remoteClientMetadata(client, clientId);
-    const metadata = clientLookup.metadata;
-    if (!metadata) throw new Error("Expected remote client retention metadata.");
-    expect(clientLookup.pagesRead).toBeGreaterThanOrEqual(1);
-    expect(metadata).toMatchObject({
-      moduleGraphHash: testRuntime.moduleGraphHash,
-      contractId: CURRENT_WIRE_CONTRACT_ID,
-      retired: false,
-      schemaHash: testRuntime.schemaHash,
-    });
-    expect(metadata.lastPushAt).toBeTypeOf("number");
-
-    await expect(
-      client.mutation(api.mutation.remove, {
-        clientId,
-        identityKey: metadata.identity,
-        settledBefore: readTime() + 1_000,
-        numItems: 100,
-      }),
-    ).rejects.toThrow(/has not acknowledged/i);
-
-    const laterMutationId = crypto.randomUUID();
-    await runPush(
-      client,
-      await pushArgs({
-        clientId,
-        mutationId: laterMutationId,
-        acknowledgeReplayId: mutationId,
-        functionName: "replay:insertNull",
-        args: {
-          slug: `${prefix}-later`,
-          title: `${prefix}-later`,
-          updatedAt: readTime(),
-        },
-        inserts: [{ mutationId: laterMutationId, ordinal: 0, table: "documents" }],
-      }),
-    );
-    const piggybacked = await client.query(api.mutation.list, {
-      identityKey: metadata.identity,
-    });
-    expect(
-      piggybacked.page.find((row: { mutationId: string }) => row.mutationId === mutationId),
-    ).toMatchObject({ acknowledged: true });
-    expect(
-      piggybacked.page.find((row: { mutationId: string }) => row.mutationId === laterMutationId),
-    ).toMatchObject({ acknowledged: false });
-
-    await client.mutation(api.embedded.push, {
-      request: {
-        kind: "acknowledge",
-        clientId,
-        replayId: laterMutationId,
-        runtime: testRuntime,
-      },
-    });
-    const acknowledged = await client.query(api.mutation.list, {
-      identityKey: metadata.identity,
-    });
-    for (const expectedMutationId of [mutationId, laterMutationId]) {
-      expect(
-        acknowledged.page.find(
-          (row: { mutationId: string }) => row.mutationId === expectedMutationId,
-        ),
-      ).toMatchObject({ acknowledged: true });
-    }
-    const acknowledgedMetadata = (await remoteClientMetadata(client, clientId)).metadata;
-    if (!acknowledgedMetadata) throw new Error("Expected acknowledged remote client metadata.");
-    expect(
-      await client.mutation(api.mutation.remove, {
-        clientId,
-        identityKey: metadata.identity,
-        settledBefore: readTime() + 1_000,
-        numItems: 100,
-      }),
-    ).toMatchObject({ deleted: expect.any(Number), isDone: true });
-
-    await expect(
-      client.mutation(api.client.retire, {
-        clientId,
-        expectedIdentity: metadata.identity,
-        expectedLastSeenAt: acknowledgedMetadata.lastSeenAt - 1,
-      }),
-    ).rejects.toThrow(/changed after it was selected/i);
-
-    expect(
-      await client.mutation(api.client.retire, {
-        clientId,
-        expectedIdentity: metadata.identity,
-        expectedLastSeenAt: acknowledgedMetadata.lastSeenAt,
-      }),
-    ).toEqual({ retirement: "retired" });
-    expect(
-      await client.mutation(api.client.retire, {
-        clientId,
-        expectedIdentity: metadata.identity,
-        expectedLastSeenAt: acknowledgedMetadata.lastSeenAt,
-      }),
-    ).toEqual({ retirement: "retired" });
-    expect(
-      await client.mutation(api.client.retire, {
-        clientId: crypto.randomUUID(),
-        expectedIdentity: metadata.identity,
-        expectedLastSeenAt: acknowledgedMetadata.lastSeenAt,
-      }),
-    ).toEqual({ retirement: "missing" });
-    expect((await remoteClientMetadata(client, clientId)).metadata).toMatchObject({
-      retired: true,
-    });
-    const retiredMutationId = crypto.randomUUID();
-    await expect(
-      runPush(
-        client,
-        await pushArgs({
-          clientId,
-          mutationId: retiredMutationId,
-          functionName: "replay:insertNull",
-          args: { slug: `${prefix}-retired`, title: prefix, updatedAt: readTime() },
-          inserts: [{ mutationId: retiredMutationId, ordinal: 0, table: "documents" }],
-        }),
-      ),
-    ).rejects.toThrow(/retired/i);
-
-    if (inserted) await client.mutation(api.documents.del, { id: inserted as never });
-  }, 20_000);
-
   test("bounds filtered operational scans and revision history pages", async () => {
     const client = new ConvexHttpClient(remoteUrl);
     const prefix = `cut4-${crypto.randomUUID()}`;
     const identityKey = `identity-${prefix}`;
     const storageIds = ["a", "b", "c"].map((suffix) => `\u0001${prefix}-${suffix}`);
-    const clientIds = ["a", "b", "c"].map((suffix) => `${prefix}-${suffix}`);
-    const unacknowledgedClientId = `${prefix}-unacked`;
     const revisionIds: Array<{ revId: string; rowId: string; table: string }> = [];
     let documentId: string | undefined;
 
@@ -435,12 +290,16 @@ describe("v5 real Convex vertical slice", () => {
         | { content: "value"; table: string; rowId: string; value: unknown }
         | { content: "deleted"; table: string; rowId: string }
       > = [],
-      clientId = "hosted",
+      replicaId = `${prefix}-replica`,
+      commitSeq = 1n,
+      consumedSeq = 0n,
     ) => {
       const mutationId = crypto.randomUUID();
       const result = await client.mutation(api.seed.commit, {
         identityKey,
-        clientId,
+        replicaId,
+        commitSeq,
+        consumedSeq,
         mutationId,
         outcome,
         files,
@@ -486,62 +345,6 @@ describe("v5 real Convex vertical slice", () => {
         expect.objectContaining({ references: 0, storageId: storageIds[2] }),
       ]);
 
-      await commit("applied", [], [], unacknowledgedClientId);
-      await commit("applied", [], [], unacknowledgedClientId);
-      const firstMutationPage = await client.query(api.mutation.list, {
-        identityKey,
-        acknowledged: true,
-        paginationOpts: { cursor: null, numItems: 1 },
-      });
-      expect(firstMutationPage).toMatchObject({ page: [], isDone: false });
-      const secondMutationPage = await client.query(api.mutation.list, {
-        identityKey,
-        acknowledged: true,
-        paginationOpts: { cursor: firstMutationPage.continueCursor, numItems: 1 },
-      });
-      expect(secondMutationPage.page).toHaveLength(1);
-      expect(secondMutationPage.page[0]).toMatchObject({ acknowledged: true });
-
-      for (const clientId of clientIds) {
-        await client.mutation(api.seed.client, {
-          identityKey,
-          clientId,
-          ...testRuntime,
-        });
-      }
-      const clients = await client.query(api.client.list, {
-        identityKey,
-        paginationOpts: { cursor: null, numItems: 10 },
-      });
-      for (const metadata of clients.page.filter((row) =>
-        clientIds.slice(0, 2).includes(row.clientId),
-      )) {
-        await client.mutation(api.client.retire, {
-          expectedIdentity: identityKey,
-          clientId: metadata.clientId,
-          expectedLastSeenAt: metadata.lastSeenAt,
-        });
-      }
-      const firstClientPage = await client.query(api.client.list, {
-        identityKey,
-        schemaHash: testRuntime.schemaHash,
-        retired: false,
-        paginationOpts: { cursor: null, numItems: 1 },
-      });
-      expect(firstClientPage).toMatchObject({ page: [], isDone: false });
-      let activeClientPage = firstClientPage;
-      while (activeClientPage.page.length === 0 && !activeClientPage.isDone) {
-        activeClientPage = await client.query(api.client.list, {
-          identityKey,
-          schemaHash: testRuntime.schemaHash,
-          retired: false,
-          paginationOpts: { cursor: activeClientPage.continueCursor, numItems: 1 },
-        });
-      }
-      expect(activeClientPage.page).toEqual([
-        expect.objectContaining({ clientId: clientIds[2], retired: false }),
-      ]);
-
       const firstRevisionPage = await client.query(api.rev.list, {
         where: {
           origin: "conflict",
@@ -583,21 +386,6 @@ describe("v5 real Convex vertical slice", () => {
         }
       }
     } finally {
-      const finalClientPage = await client.query(api.client.list, {
-        identityKey,
-        paginationOpts: { cursor: null, numItems: 10 },
-      });
-      for (const metadata of finalClientPage.page.filter(
-        (row) =>
-          (clientIds.includes(row.clientId) || row.clientId === unacknowledgedClientId) &&
-          !row.retired,
-      )) {
-        await client.mutation(api.client.retire, {
-          expectedIdentity: identityKey,
-          clientId: metadata.clientId,
-          expectedLastSeenAt: metadata.lastSeenAt,
-        });
-      }
       for (const revision of revisionIds) {
         await client.mutation(api.rev.remove, {
           id: revision.rowId as never,
@@ -615,20 +403,12 @@ describe("v5 real Convex vertical slice", () => {
       for (const storageId of storageIds) {
         await client.mutation(api.file.remove, { storageId, expectedVersion: 2 });
       }
-      let deletion = { deleted: 0, isDone: false };
-      while (!deletion.isDone) {
-        deletion = await client.mutation(api.mutation.remove, {
-          identityKey,
-          settledBefore: readTime() + 60_000,
-          numItems: 100,
-        });
-      }
     }
   }, 30_000);
 
   test("composes first-party migrations through the Embedded internal mutation", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-migration-${crypto.randomUUID()}`;
+    const prefix = `migration-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, {
       slug: prefix,
       title: prefix,
@@ -636,7 +416,6 @@ describe("v5 real Convex vertical slice", () => {
     });
     await client.mutation(api.migrations.run, {});
 
-    // `title` is a CRDT field now, so the migration normalizes plain columns only and leaves it be.
     expect((await client.query(api.documents.read, { id: document._id }))[0]).toMatchObject({
       title: prefix,
       updatedAt: 123,
@@ -656,16 +435,11 @@ describe("v5 real Convex vertical slice", () => {
     await client.mutation(api.documents.del, { id: document._id });
   }, 20_000);
 
-  test("replays one local Node mutation through the V5 native remote", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-native-"));
-    const slug = `v5-native-${crypto.randomUUID()}`;
+  test("replays one local Node mutation through the native remote", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "embedded-native-"));
+    const slug = `native-${crypto.randomUUID()}`;
     const hosted = new ConvexHttpClient(remoteUrl);
-    const client = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directory, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const client = await openRemoteClient(directory);
     const events: unknown[] = [];
     const stopEvents = readDevtoolsBridge(client).subscribe((event) => {
       if (event.type !== "remote" && event.type !== "runtime") return;
@@ -688,7 +462,7 @@ describe("v5 real Convex vertical slice", () => {
         remote = (await hosted.query(api.documents.read, { slug }))[0];
       }
       expect(remote).not.toBeNull();
-      if (!remote) throw new Error("Native V5 replay did not reach hosted Convex.");
+      if (!remote) throw new Error("Native replay did not reach hosted Convex.");
       hostedId = remote._id;
       expect(remote.title).toBe("abc");
       expect(remote._id).not.toBe(local._id);
@@ -701,7 +475,7 @@ describe("v5 real Convex vertical slice", () => {
       while (remote.title !== "aXbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { slug }))[0];
-        if (!remote) throw new Error("Native V5 CRDT target disappeared from hosted Convex.");
+        if (!remote) throw new Error("Native CRDT target disappeared from hosted Convex.");
       }
       expect(remote.title, JSON.stringify(events)).toBe("aXbc");
     } finally {
@@ -716,31 +490,20 @@ describe("v5 real Convex vertical slice", () => {
   }, 20_000);
 
   test("watches a server-only query through the hosted Convex subscription", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-hosted-watch-"));
-    const slug = `v5-hosted-watch-${crypto.randomUUID()}`;
+    const directory = await mkdtemp(join(tmpdir(), "embedded-hosted-watch-"));
+    const slug = `hosted-watch-${crypto.randomUUID()}`;
     const hosted = new ConvexHttpClient(remoteUrl);
     const created = await hosted.mutation(api.documents.write, {
       slug,
       title: "hosted watch",
       updatedAt: readTime(),
     });
-    const client = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directory, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const client = await openRemoteClient(directory);
     const listWatch = client.watchQuery(api.documents.read, { prefix: slug });
     const stopList = listWatch.onUpdate(() => undefined);
     let stopHistory: (() => void) | undefined;
     try {
-      const pullDeadline = getTimerTime() + 15_000;
-      let local = (await client.query(api.documents.read, { slug }))[0];
-      while (!local && getTimerTime() < pullDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        local = (await client.query(api.documents.read, { slug }))[0];
-      }
-      if (!local) throw new Error("Hosted-watch client did not pull the document.");
+      const local = await waitForLocalDocument(client, slug, "hosted-watch document");
 
       const history = client.watchQuery(api.rev.list, {
         where: { id: local._id },
@@ -770,26 +533,12 @@ describe("v5 real Convex vertical slice", () => {
   }, 25_000);
 
   test("rebases concurrent CRDT edits by pulling opaque payloads and retrying", async () => {
-    const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-crdt-rebase-${crypto.randomUUID()}`;
-    const created = await hosted.mutation(api.documents.write, {
-      slug,
-      title: "abc",
-      updatedAt: readTime(),
-    });
+    const { hosted, slug, created } = await createHostedText("crdt-rebase");
     const directories = await Promise.all([
-      mkdtemp(join(tmpdir(), "embedded-v5-crdt-a-")),
-      mkdtemp(join(tmpdir(), "embedded-v5-crdt-b-")),
+      mkdtemp(join(tmpdir(), "embedded-crdt-a-")),
+      mkdtemp(join(tmpdir(), "embedded-crdt-b-")),
     ]);
-    const clients = directories.map(
-      (directory) =>
-        new ConvexEmbeddedClient({
-          modules: { documents },
-          path: join(directory, "embedded.sqlite3"),
-          schema,
-          url: remoteUrl,
-        }),
-    );
+    const clients = await Promise.all(directories.map(openRemoteClient));
     const events: unknown[][] = clients.map(() => []);
     const stopEvents = clients.map((client, index) =>
       readDevtoolsBridge(client).subscribe((event) => {
@@ -875,19 +624,14 @@ describe("v5 real Convex vertical slice", () => {
 
   test("carries opaque CRDT checkpoints through app-authorized savepoint replay", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-crdt-revision-${crypto.randomUUID()}`;
+    const slug = `crdt-revision-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
       slug,
       title: "seed",
       updatedAt: readTime(),
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-crdt-revision-"));
-    const client = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directory, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const directory = await mkdtemp(join(tmpdir(), "embedded-crdt-revision-"));
+    const client = await openRemoteClient(directory);
     const watch = client.watchQuery(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
     let acceptedPushes = 0;
@@ -911,13 +655,7 @@ describe("v5 real Convex vertical slice", () => {
       if (event.error) remoteErrors.push(event.error);
     });
     try {
-      const pullDeadline = getTimerTime() + 15_000;
-      let local = (await client.query(api.documents.read, { slug }))[0];
-      while (!local && getTimerTime() < pullDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        local = (await client.query(api.documents.read, { slug }))[0];
-      }
-      if (!local) throw new Error("CRDT revision client did not pull the document.");
+      const local = await waitForLocalDocument(client, slug, "CRDT revision document");
       const receivedAfterInitialPull = received;
 
       await client.mutation(api.documents.write, {
@@ -947,8 +685,6 @@ describe("v5 real Convex vertical slice", () => {
       expect(
         await hosted.query(api.rev.get, { id: created._id, revId: revision.revId }),
       ).toMatchObject({
-        // A retained revision keeps the plain after-image plus a manifest per CRDT field; the
-        // materialized CRDT text itself never travels inside `value`.
         crdt: [{ field: "title", kind: "text" }],
         rowId: created._id,
         value: { slug },
@@ -984,70 +720,40 @@ describe("v5 real Convex vertical slice", () => {
     }
   }, 40_000);
 
-  test("compacts explicitly and removes only detached CRDT state", async () => {
-    const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-crdt-checkpoint-${crypto.randomUUID()}`;
-    const created = await hosted.mutation(api.documents.write, {
-      slug,
-      title: "abc",
-      updatedAt: readTime(),
-    });
+  test("folds accepted CRDT history and removes only detached state", async () => {
+    const { hosted, slug, created } = await createHostedText("crdt-checkpoint");
     const directories = await Promise.all([
-      mkdtemp(join(tmpdir(), "embedded-v5-checkpoint-a-")),
-      mkdtemp(join(tmpdir(), "embedded-v5-checkpoint-b-")),
+      mkdtemp(join(tmpdir(), "embedded-checkpoint-a-")),
+      mkdtemp(join(tmpdir(), "embedded-checkpoint-b-")),
     ]);
-    const first = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directories[0]!, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const first = await openRemoteClient(directories[0]!);
     const firstWatch = first.watchQuery(api.documents.read, { prefix: slug });
     const stopFirst = firstWatch.onUpdate(() => undefined);
     let second: ConvexEmbeddedClient | undefined;
     let stopSecond: (() => void) | undefined;
     let removed = false;
     try {
-      let deadline = getTimerTime() + 15_000;
-      let local = (await first.query(api.documents.read, { slug }))[0];
-      while (!local && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        local = (await first.query(api.documents.read, { slug }))[0];
-      }
-      if (!local) throw new Error("Checkpoint client did not pull the hosted document.");
+      const local = await waitForLocalDocument(first, slug, "checkpoint source document");
 
       await first.mutation(api.documents.write, {
         id: local._id,
         splices: [{ index: 1, delete: 0, insert: "X" }],
       });
-      deadline = getTimerTime() + 15_000;
-      let remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      while (remote?.title !== "aXbc" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      }
+      let remote = await waitForHostedTitle(hosted, created._id, "aXbc");
       expect(remote?.title).toBe("aXbc");
 
       await first.mutation(api.documents.write, {
         id: local._id,
         splices: [{ index: 2, delete: 0, insert: "Y" }],
       });
-      deadline = getTimerTime() + 15_000;
-      while (remote?.title !== "aXYbc" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      }
+      remote = await waitForHostedTitle(hosted, created._id, "aXYbc");
       expect(remote?.title).toBe("aXYbc");
 
       await first.mutation(api.documents.write, {
         id: local._id,
         splices: [{ index: 3, delete: 0, insert: "Z" }],
       });
-      deadline = getTimerTime() + 15_000;
-      while (remote?.title !== "aXYZbc" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      }
+      remote = await waitForHostedTitle(hosted, created._id, "aXYZbc");
       expect(remote?.title).toBe("aXYZbc");
 
       let field = await hosted.query(api.crdt.get, {
@@ -1061,11 +767,7 @@ describe("v5 real Convex vertical slice", () => {
         id: local._id,
         splices: [{ index: 4, delete: 0, insert: "W" }],
       });
-      deadline = getTimerTime() + 15_000;
-      while (remote?.title !== "aXYZWbc" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      }
+      remote = await waitForHostedTitle(hosted, created._id, "aXYZWbc");
       expect(remote?.title).toBe("aXYZWbc");
       field = await hosted.query(api.crdt.get, {
         rowId: created._id,
@@ -1080,15 +782,10 @@ describe("v5 real Convex vertical slice", () => {
           numItems: 100,
         }),
       ).rejects.toThrow(/detached CRDT epoch/i);
-      second = new ConvexEmbeddedClient({
-        modules: { documents },
-        path: join(directories[1]!, "embedded.sqlite3"),
-        schema,
-        url: remoteUrl,
-      });
+      second = await openRemoteClient(directories[1]!);
       const secondWatch = second.watchQuery(api.documents.read, { prefix: slug });
       stopSecond = secondWatch.onUpdate(() => undefined);
-      deadline = getTimerTime() + 15_000;
+      let deadline = getTimerTime() + 15_000;
       let pulled = (await second.query(api.documents.read, { slug }))[0];
       while (pulled?.title !== "aXYZWbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1174,31 +871,20 @@ describe("v5 real Convex vertical slice", () => {
     }
   }, 30_000);
 
-  test("compacts CRDT history only after an explicit request", async () => {
+  test("folds a sustained CRDT edit stream into a completed checkpoint", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-crdt-manual-checkpoint-${crypto.randomUUID()}`;
+    const slug = `crdt-checkpoint-stream-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
       slug,
       title: "a",
       updatedAt: readTime(),
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-manual-checkpoint-"));
-    const client = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directory, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const directory = await mkdtemp(join(tmpdir(), "embedded-checkpoint-stream-"));
+    const client = await openRemoteClient(directory);
     const watch = client.watchQuery(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
     try {
-      let deadline = getTimerTime() + 15_000;
-      let local = (await client.query(api.documents.read, { slug }))[0];
-      while (!local && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        local = (await client.query(api.documents.read, { slug }))[0];
-      }
-      if (!local) throw new Error("Manual checkpoint client did not pull the document.");
+      const local = await waitForLocalDocument(client, slug, "checkpoint stream document");
 
       let text = "a";
       for (let edit = 0; edit < 17; edit += 1) {
@@ -1208,7 +894,7 @@ describe("v5 real Convex vertical slice", () => {
           splices: [{ index: text.length, delete: 0, insert }],
         });
         text += insert;
-        deadline = getTimerTime() + 15_000;
+        const deadline = getTimerTime() + 15_000;
         let remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
         while (remote?.title !== text && getTimerTime() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1233,44 +919,30 @@ describe("v5 real Convex vertical slice", () => {
 
   test("executes a scheduled mutation once on the authoritative server", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-schedule-${crypto.randomUUID()}`;
+    const slug = `schedule-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
       slug,
       title: slug,
       updatedAt: readTime(),
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-schedule-"));
-    const client = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directory, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const directory = await mkdtemp(join(tmpdir(), "embedded-schedule-"));
+    const client = await openRemoteClient(directory);
     const watch = client.watchQuery(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
     try {
-      let deadline = getTimerTime() + 15_000;
-      let local = (await client.query(api.documents.read, { slug }))[0];
-      while (!local && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        local = (await client.query(api.documents.read, { slug }))[0];
-      }
-      if (!local) throw new Error("Schedule client did not pull the hosted document.");
+      const local = await waitForLocalDocument(client, slug, "scheduled document");
 
       await client.mutation(api.schedule.append, { id: local._id });
       expect((await client.query(api.documents.read, { slug }))[0]?.title).toBe(slug);
 
-      let remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      while (remote?.title !== `${slug}!` && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      }
+      const remote = await waitForHostedTitle(hosted, created._id, `${slug}!`);
       expect(remote?.title).toBe(`${slug}!`);
       await new Promise((resolve) => setTimeout(resolve, 500));
       expect((await hosted.query(api.documents.read, { id: created._id }))[0]?.title).toBe(
         `${slug}!`,
       );
 
+      const deadline = getTimerTime() + 15_000;
       let converged = (await client.query(api.documents.read, { slug }))[0];
       while (converged?.title !== `${slug}!` && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1287,19 +959,14 @@ describe("v5 real Convex vertical slice", () => {
 
   test("maps and cancels a hosted schedule through its local ID", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-schedule-cancel-${crypto.randomUUID()}`;
+    const slug = `schedule-cancel-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
       slug,
       title: slug,
       updatedAt: readTime(),
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-schedule-cancel-"));
-    const client = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directory, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const directory = await mkdtemp(join(tmpdir(), "embedded-schedule-cancel-"));
+    const client = await openRemoteClient(directory);
     const watch = client.watchQuery(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
     let acceptedPushes = 0;
@@ -1314,13 +981,7 @@ describe("v5 real Convex vertical slice", () => {
       if (event.error) remoteErrors.push(event.error);
     });
     try {
-      const deadline = getTimerTime() + 15_000;
-      let local = (await client.query(api.documents.read, { slug }))[0];
-      while (!local && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        local = (await client.query(api.documents.read, { slug }))[0];
-      }
-      if (!local) throw new Error("Schedule cancellation client did not pull the document.");
+      const local = await waitForLocalDocument(client, slug, "schedule cancellation document");
 
       const scheduleId = await client.mutation(api.schedule.appendAfter, {
         id: local._id,
@@ -1351,13 +1012,8 @@ describe("v5 real Convex vertical slice", () => {
   }, 40_000);
 
   test("replays generated upload URLs by ordinal", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-upload-url-"));
-    const client = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directory, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const directory = await mkdtemp(join(tmpdir(), "embedded-upload-url-"));
+    const client = await openRemoteClient(directory);
     const watch = client.watchQuery(api.documents.read, { prefix: crypto.randomUUID() });
     const stop = watch.onUpdate(() => undefined);
     let acceptedPushes = 0;
@@ -1392,7 +1048,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("journals a direct hosted mutation and pulls its query membership", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-direct-${crypto.randomUUID()}`;
+    const prefix = `direct-${crypto.randomUUID()}`;
     const created = await client.mutation(api.documents.write, {
       title: prefix,
       slug: prefix,
@@ -1410,20 +1066,9 @@ describe("v5 real Convex vertical slice", () => {
   });
 
   test("returns only CRDT payloads after the durable client frontier", async () => {
-    const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-crdt-delta-${crypto.randomUUID()}`;
-    const created = await hosted.mutation(api.documents.write, {
-      slug,
-      title: "abc",
-      updatedAt: readTime(),
-    });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-v5-crdt-delta-"));
-    const embedded = new ConvexEmbeddedClient({
-      modules: { documents },
-      path: join(directory, "embedded.sqlite3"),
-      schema,
-      url: remoteUrl,
-    });
+    const { hosted, slug, created } = await createHostedText("crdt-delta");
+    const directory = await mkdtemp(join(tmpdir(), "embedded-crdt-delta-"));
+    const embedded = await openRemoteClient(directory);
     const events: unknown[] = [];
     const stopEvents = readDevtoolsBridge(embedded).subscribe((event) => {
       if (event.type === "remote") events.push(event);
@@ -1437,34 +1082,14 @@ describe("v5 real Convex vertical slice", () => {
       runtime: testRuntime,
     };
     try {
-      let deadline = getTimerTime() + 15_000;
-      let local = (await embedded.query(api.documents.read, { slug }))[0];
-      while (!local && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        local = (await embedded.query(api.documents.read, { slug }))[0];
-      }
-      if (!local) {
-        throw new Error(
-          `CRDT delta client did not pull the hosted document: ${JSON.stringify(events)}`,
-        );
-      }
+      const local = await waitForLocalDocument(embedded, slug, "CRDT delta document");
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
         splices: [{ index: 1, delete: 0, insert: "X" }],
       });
-      deadline = getTimerTime() + 15_000;
-      let remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      while (remote?.title !== "aXbc" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      }
+      let remote = await waitForHostedTitle(hosted, created._id, "aXbc");
       expect(remote?.title).toBe("aXbc");
-
-      expect(await crdtSettlement(hosted, "documents", created._id, "title")).toMatchObject({
-        authoritative: [],
-        crdt: [{ field: "title", rowId: created._id, table: "documents" }],
-      });
 
       const first = await runPull(hosted, request);
       expect(first.members).toContainEqual({ rowId: created._id, table: "documents" });
@@ -1478,12 +1103,7 @@ describe("v5 real Convex vertical slice", () => {
         id: local._id,
         splices: [{ index: 2, delete: 0, insert: "Y" }],
       });
-      deadline = getTimerTime() + 15_000;
-      remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      while (remote?.title !== "aXYbc" && getTimerTime() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-      }
+      remote = await waitForHostedTitle(hosted, created._id, "aXYbc");
       expect(remote?.title, JSON.stringify(events)).toBe("aXYbc");
 
       const second = await runPull(hosted, request);
@@ -1562,31 +1182,27 @@ describe("v5 real Convex vertical slice", () => {
     });
   });
 
-  test("deduplicates a durable mutation after the worker client id changes", async () => {
+  test("deduplicates a durable mutation when its envelope retries", async () => {
     const client = new ConvexHttpClient(remoteUrl);
     const mutationId = crypto.randomUUID();
-    const firstClientId = `before-reload-${crypto.randomUUID()}`;
-    const nextClientId = `after-reload-${crypto.randomUUID()}`;
+    const replicaId = `replica-${crypto.randomUUID()}`;
     const firstRequest = await pushArgs({
-      clientId: firstClientId,
+      replicaId,
       mutationId,
       functionName: "replay:insertNull",
       args: { title: mutationId, slug: mutationId, updatedAt: readTime() },
       inserts: [{ mutationId, ordinal: 0, table: "documents" }],
     });
     const first = await runPush(client, firstRequest);
-    const replayed = await runPush(client, {
-      ...firstRequest,
-      clientId: nextClientId,
-    });
+    const replayed = await runPush(client, firstRequest);
 
     expect(replayed).toEqual(first);
     expect(replayed.inserts).toEqual(first.inserts);
     await client.mutation(api.embedded.push, {
       request: {
-        kind: "acknowledge",
-        clientId: nextClientId,
-        replayId: mutationId,
+        kind: "progress",
+        replicaId,
+        consumedSeq: 1n,
         runtime: testRuntime,
       },
     });
@@ -1599,7 +1215,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("rolls back an arbitrary mutation target that cannot write a settlement", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-rollback-${crypto.randomUUID()}`;
+    const slug = `rollback-${crypto.randomUUID()}`;
     const mutationId = crypto.randomUUID();
     await expect(
       runPush(
@@ -1616,7 +1232,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("preserves normal denial and does not disclose authorization-only reads", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const slug = `v5-denied-${crypto.randomUUID()}`;
+    const slug = `denied-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, { slug, title: slug });
 
     const pulled = await runPull(client, {
@@ -1677,7 +1293,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("removes a row from the complete snapshot after it exits query membership", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-membership-${crypto.randomUUID()}`;
+    const prefix = `membership-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, { title: prefix, slug: prefix });
     expect(document.updatedAt).toBeGreaterThan(0);
     const request = {
@@ -1687,7 +1303,6 @@ describe("v5 real Convex vertical slice", () => {
     };
     const first = await runPull(client, request);
     expect(first.members).toContainEqual({ rowId: document._id, table: "documents" });
-    // `documents:read` ranges its prefix over `slug`; `title` is a CRDT field and cannot be indexed.
     await client.mutation(api.documents.write, {
       id: document._id,
       slug: `moved-${prefix}`,
@@ -1702,7 +1317,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("includes an unchanged row when it enters a limited query window", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-window-${crypto.randomUUID()}`;
+    const prefix = `window-${crypto.randomUUID()}`;
     const older = await client.mutation(api.documents.write, {
       title: `${prefix}-b-older`,
       slug: `${prefix}-b-older`,
@@ -1730,7 +1345,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("makes retained-query membership transitions self-contained", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-window-reentry-${crypto.randomUUID()}`;
+    const prefix = `window-reentry-${crypto.randomUUID()}`;
     const first = await client.mutation(api.documents.write, {
       title: `${prefix}-b-first`,
       slug: `${prefix}-b-first`,
@@ -1771,7 +1386,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("rolls back a replay when a plain point witness moved", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-conflict-${crypto.randomUUID()}`;
+    const prefix = `conflict-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, { title: prefix, slug: prefix });
     const pulled = await runPull(client, {
       functionName: "documents:read",
@@ -1782,8 +1397,6 @@ describe("v5 real Convex vertical slice", () => {
       (change: any) => change.op === "put" && change.rowId === document._id,
     );
     if (!base) throw new Error("Expected the created document in pull.");
-    // `title` is a CRDT field and is omitted from every plain hash, so the witness this test moves
-    // has to be a plain column.
     const hostedUpdatedAt = readTime() + 1_000;
     await client.mutation(api.documents.write, {
       id: document._id,
@@ -1843,7 +1456,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("does not retain an equal after-image merely because its witness moved", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-equal-conflict-${crypto.randomUUID()}`;
+    const prefix = `equal-conflict-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, { title: prefix, slug: prefix });
     const updatedAt = readTime() + 1_000;
     try {
@@ -1891,7 +1504,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("shares only verified conflicting after-images from a failed grouped write", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-group-${crypto.randomUUID()}`;
+    const prefix = `group-${crypto.randomUUID()}`;
     const first = await client.mutation(api.documents.write, {
       slug: `${prefix}-one`,
       title: `${prefix}-one`,
@@ -1903,8 +1516,6 @@ describe("v5 real Convex vertical slice", () => {
       updatedAt: 1,
     });
     try {
-      // The grouped write moves `slug`: a title-only move would leave both after-images equal to
-      // the server's plain image, because every plain hash omits the CRDT fields.
       const hostedSlug = `${prefix}-hosted`;
       await client.mutation(api.documents.write, { id: first._id, slug: hostedSlug });
       const firstSlug = `${prefix}-local-one`;
@@ -1985,7 +1596,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("never lets an unrelated wire witness choose correction or revision rows", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-witness-boundary-${crypto.randomUUID()}`;
+    const prefix = `witness-boundary-${crypto.randomUUID()}`;
     const changed = await client.mutation(api.documents.write, {
       slug: `${prefix}-changed`,
       title: `${prefix}-changed`,
@@ -2063,11 +1674,10 @@ describe("v5 real Convex vertical slice", () => {
 
   test("exposes canonical rev facade paging, restore, active protection, and removal", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const title = `v5-rev-${crypto.randomUUID()}`;
+    const title = `rev-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, { slug: title, title });
     try {
       const first = await client.mutation(api.rev.create, { id: document._id });
-      // `title` is a CRDT field, so the edit between the two revisions is a splice.
       await client.mutation(api.documents.write, {
         id: document._id,
         splices: [{ index: title.length, delete: 0, insert: "-two" }],
@@ -2091,8 +1701,6 @@ describe("v5 real Convex vertical slice", () => {
       });
       expect(secondPage).toMatchObject({ isDone: true, page: [{ revId: first.revId }] });
 
-      // A restore's returned document carries the plain after-image; the CRDT text it restores is
-      // observable only by reading the row back.
       expect(
         await client.mutation(api.rev.restore, { id: document._id, revId: first.revId }),
       ).toMatchObject({ rev: { revId: first.revId } });
@@ -2146,7 +1754,7 @@ describe("v5 real Convex vertical slice", () => {
 
   test("reproduces a bounded index range and conflicts when its contents move", async () => {
     const client = new ConvexHttpClient(remoteUrl);
-    const prefix = `v5-range-${crypto.randomUUID()}`;
+    const prefix = `range-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, {
       title: prefix,
       slug: prefix,
@@ -2161,7 +1769,6 @@ describe("v5 real Convex vertical slice", () => {
         })),
       ),
     );
-    // The range members hash omits every CRDT field, so only a plain column can move this window.
     const hostedUpdatedAt = document.updatedAt + 1_000;
     await client.mutation(api.documents.write, {
       id: document._id,
@@ -2195,28 +1802,3 @@ describe("v5 real Convex vertical slice", () => {
     await client.mutation(api.documents.del, { id: document._id });
   });
 });
-
-async function remoteClientMetadata(
-  client: ConvexHttpClient,
-  clientId: string,
-): Promise<{ metadata: RemoteClientMetadata | undefined; pagesRead: number }> {
-  let cursor: string | null = null;
-  let pagesRead = 0;
-  for (;;) {
-    const clients: {
-      continueCursor: string;
-      isDone: boolean;
-      page: RemoteClientMetadata[];
-    } = await client.query(api.client.list, {
-      paginationOpts: { cursor, numItems: 100 },
-    });
-    pagesRead += 1;
-    const metadata = clients.page.find((row) => row.clientId === clientId);
-    if (metadata !== undefined) return { metadata, pagesRead };
-    if (clients.isDone) return { metadata: undefined, pagesRead };
-    if (clients.continueCursor === cursor) {
-      throw new Error("Remote client pagination did not advance.");
-    }
-    cursor = clients.continueCursor;
-  }
-}

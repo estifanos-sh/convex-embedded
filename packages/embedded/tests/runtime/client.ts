@@ -1,3 +1,5 @@
+import { emptyRemoteTick } from "../testkit/runtime";
+import { messages as messageFunctions } from "../testkit/messages";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +10,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
+import { createEmbeddedDevtoolsSource } from "../../src/devtools/core/source";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import type { LedgerReader } from "../../src/runtime/ledger";
 import type { DiagnosticEvent } from "../../src/runtime/events";
@@ -17,9 +20,9 @@ import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../../src/contract/wire";
-import { defineFunctions } from "../../src/runtime/functions";
+import { defineFunctions } from "../testkit/functions";
 import type { StoreBinding } from "../../src/storage/binding";
-import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
+import type { RemoteSurface } from "../../src/storage/types";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import {
   defineEmbeddedSchema,
@@ -44,22 +47,12 @@ type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 const { query, mutation } = defineFunctions<DataModel>().replicated;
 
 const modules = {
-  send: mutation({
-    args: { channel: v.string(), body: v.string() },
-    handler: (ctx, args) => ctx.db.insert("messages", args),
-  }),
+  send: messageFunctions.send,
   edit: mutation({
     args: { id: v.id("messages"), body: v.string() },
     handler: (ctx, args) => ctx.db.patch("messages", args.id, { body: args.body }),
   }),
-  list: query({
-    args: { channel: v.string() },
-    handler: (ctx, args) =>
-      ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .collect(),
-  }),
+  list: messageFunctions.list,
   identity: query({
     args: {},
     handler: async (ctx) => (await ctx.auth.getUserIdentity())?.tokenIdentifier ?? null,
@@ -144,7 +137,7 @@ const replicatedFromSetup = device.internalAction({
 const replicatedSetupModule = { readCompact: prefs.readCompact, setup: replicatedFromSetup };
 
 const setupModule = { ensureCompact, readCompact: prefs.readCompact, setup };
-stampLocal("local/setup", "setup-graph-v1", setupModule);
+stampLocal("local/setup", "setup-graph-prior", setupModule);
 stampLocal("local/setup", "setup-graph-replicated", replicatedSetupModule);
 
 const currentSetup = device.internalAction({
@@ -153,7 +146,7 @@ const currentSetup = device.internalAction({
   handler: async () => null,
 });
 const currentSetupModule = { currentSetup };
-stampLocal("local/setup", "setup-graph-v2", currentSetupModule);
+stampLocal("local/setup", "setup-graph-current", currentSetupModule);
 
 const writeThenFail = device.internalAction({
   args: {},
@@ -215,7 +208,7 @@ const writeLegacyPreference = legacyPreferences.mutation({
   },
 });
 const legacyPreferencesModule = { writeLegacyPreference };
-stampLocal("local/legacy", "legacy-preferences-v1", legacyPreferencesModule);
+stampLocal("local/legacy", "legacy-preferences-prior", legacyPreferencesModule);
 
 export const writeCurrentPreference = device.internalMutation({
   args: { compact: v.boolean() },
@@ -254,7 +247,7 @@ const droppedPreferencesModule = {
   migrateDroppedPreferences,
   writeCurrentPreference,
 };
-stampLocal("local/upgrade", "dropped-preferences-v2", droppedPreferencesModule);
+stampLocal("local/upgrade", "dropped-preferences-current", droppedPreferencesModule);
 
 const crdtSchema = defineEmbeddedSchema({
   documents: replicatedTable({
@@ -303,9 +296,69 @@ const listCrdtDocuments = makeFunctionReference<
   Array<{ body: string; title: string }>
 >("documents:list");
 
-describe("v5 embedded client", () => {
+describe("current embedded client", () => {
+  test("devtools resets only a failed local store before reopening the client", async () => {
+    let starts = 0;
+    let resets = 0;
+    const client = new EmbeddedClient({
+      resetLocalStore: async () => {
+        resets += 1;
+      },
+      start: async () => {
+        starts += 1;
+        if (starts === 1) throw new Error("incompatible local store");
+        return { runner: prebuiltRunner(false) };
+      },
+    });
+    await expect(client.open()).rejects.toThrow("incompatible local store");
+    const source = createEmbeddedDevtoolsSource(client);
+    try {
+      await source.refresh();
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      expect(source.getSnapshot("storage").runtime.status).toBe("error");
+      await Promise.all([source.resetFailedLocalStore(), source.resetFailedLocalStore()]);
+      expect(resets).toBe(1);
+      expect(starts).toBe(2);
+      expect(source.getSnapshot("storage").runtime.status).toBe("ready");
+    } finally {
+      source.dispose();
+      await client.close();
+    }
+  });
+  test("devtools permits another local-store reset after a failed reopen", async () => {
+    let starts = 0;
+    let resets = 0;
+    const client = new EmbeddedClient({
+      resetLocalStore: async () => {
+        resets += 1;
+      },
+      start: async () => {
+        starts += 1;
+        if (starts < 3) throw new Error(`incompatible local store ${starts}`);
+        return { runner: prebuiltRunner(false) };
+      },
+    });
+    await expect(client.open()).rejects.toThrow("incompatible local store 1");
+    const source = createEmbeddedDevtoolsSource(client);
+    try {
+      await source.refresh();
+      await expect(source.resetFailedLocalStore()).rejects.toThrow("incompatible local store 2");
+      expect(source.getSnapshot("storage").runtime).toMatchObject({
+        error: "incompatible local store 2",
+        status: "error",
+      });
+      expect(source.canResetFailedLocalStore()).toBe(true);
+      await source.resetFailedLocalStore();
+      expect(resets).toBe(2);
+      expect(starts).toBe(3);
+      expect(source.getSnapshot("storage").runtime.status).toBe("ready");
+    } finally {
+      source.dispose();
+      await client.close();
+    }
+  });
   test("does not acquire the runtime and rejects operations before explicit open", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-not-open-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-not-open-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -331,7 +384,7 @@ describe("v5 embedded client", () => {
   });
 
   test("rejects an unstamped setup action before acquiring a native store", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-unstamped-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-unstamped-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -389,8 +442,6 @@ describe("v5 embedded client", () => {
   test("does not expose document or revision side channels", async () => {
     const client = await createClient("surface");
     try {
-      // `doc` opens one declared collaborative field, so it is a function rather than the
-      // document-reading namespace this guards against; `rev` and `sync` stay absent entirely.
       expect(typeof (client as unknown as { doc: unknown }).doc).toBe("function");
       expect("rev" in client).toBe(false);
       expect("sync" in client).toBe(false);
@@ -400,7 +451,7 @@ describe("v5 embedded client", () => {
   });
 
   test("reopens the cached accepted identity and clears it offline", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-auth-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-auth-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const anonymousKey = await hashValue("anonymous");
     const accepted = {
@@ -432,10 +483,7 @@ describe("v5 embedded client", () => {
   });
 
   test("runs a compatible schema upgrade through the candidate protocol without app setup", async () => {
-    const path = join(
-      tmpdir(),
-      `convex-embedded-v5-automatic-upgrade-${crypto.randomUUID()}.sqlite3`,
-    );
+    const path = join(tmpdir(), `convex-embedded-automatic-upgrade-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const first = new ConvexEmbeddedClient({
       schema,
@@ -472,7 +520,7 @@ describe("v5 embedded client", () => {
   });
 
   test("carries CRDT field state through a compatible schema upgrade", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-crdt-upgrade-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-crdt-upgrade-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const first = new ConvexEmbeddedClient({
       schema: crdtSchema,
@@ -491,15 +539,11 @@ describe("v5 embedded client", () => {
         native,
       });
       try {
-        // A candidate reset that dropped the copied CRDT repository leaves the target projection
-        // without the field at all, so setup validation rejects the document as it cuts over.
         await expect(second.open()).resolves.toBeUndefined();
         await expect(second.query(listCrdtDocuments, {})).resolves.toMatchObject([
           { body: "abc", title: "one" },
         ]);
         await second.close();
-        // A second upgrade proves the reset left the copy replayable rather than claiming the
-        // repository was already carried into a generation it had just cleared.
         const third = new ConvexEmbeddedClient({
           schema: twiceUpgradedCrdtSchema,
           modules: { documents: crdtModules },
@@ -524,7 +568,7 @@ describe("v5 embedded client", () => {
   });
 
   test("moves a removed local table through the candidate ledger", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-dropped-table-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-dropped-table-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const original = new ConvexEmbeddedClient({
       schema: legacyPreferencesSchema,
@@ -569,7 +613,7 @@ describe("v5 embedded client", () => {
   test("plain open does not expose a candidate ledger", async () => {
     const path = join(
       tmpdir(),
-      `convex-embedded-v5-plain-compatibility-${crypto.randomUUID()}.sqlite3`,
+      `convex-embedded-plain-compatibility-${crypto.randomUUID()}.sqlite3`,
     );
     const client = new ConvexEmbeddedClient({
       schema,
@@ -591,10 +635,7 @@ describe("v5 embedded client", () => {
   });
 
   test("blocks cutover when carried local data violates the target validator", async () => {
-    const path = join(
-      tmpdir(),
-      `convex-embedded-v5-invalid-upgrade-${crypto.randomUUID()}.sqlite3`,
-    );
+    const path = join(tmpdir(), `convex-embedded-invalid-upgrade-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const originalOptions = {
       schema,
@@ -633,11 +674,8 @@ describe("v5 embedded client", () => {
     }
   });
 
-  test("law:setup-device-only — a setup action cannot write a replicated row", async () => {
-    const path = join(
-      tmpdir(),
-      `convex-embedded-v5-setup-placement-${crypto.randomUUID()}.sqlite3`,
-    );
+  test("a setup action cannot write a replicated row", async () => {
+    const path = join(tmpdir(), `convex-embedded-setup-placement-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -646,8 +684,6 @@ describe("v5 embedded client", () => {
       native: nativeModule(),
     });
     try {
-      // A replicated row written here would carry no origin surviving `finalizePrepare`, so the
-      // migration that created it would drop it; the refusal is what keeps that unreachable.
       await expect(client.open(replicatedFromSetup)).rejects.toThrow(
         "Embedded local functions cannot call replicated function",
       );
@@ -658,7 +694,7 @@ describe("v5 embedded client", () => {
   });
 
   test("runs a stamped internal local action before first publication and reuses its identity", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-setup-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const options = {
       schema,
@@ -691,7 +727,7 @@ describe("v5 embedded client", () => {
   });
 
   test("quarantines a validator-incompatible queued suffix before setup materialization", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-queue-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-queue-setup-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const original = new ConvexEmbeddedClient({
       schema,
@@ -721,7 +757,7 @@ describe("v5 embedded client", () => {
   });
 
   test("rejects a setup reference copied from a different local module graph", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-stale-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-stale-setup-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -740,7 +776,7 @@ describe("v5 embedded client", () => {
   });
 
   test("rejects nested local actions at runtime even through an untyped setup context", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-nested-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-nested-setup-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -759,7 +795,7 @@ describe("v5 embedded client", () => {
   });
 
   test("keeps the published generation unchanged and makes a failed setup open terminal", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-setup-failure-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-setup-failure-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const baselineOptions = {
       schema,
@@ -802,7 +838,7 @@ describe("v5 embedded client", () => {
    * that will not exit — node unrefs the timer.
    */
   test("issues no scheduler lease after close", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-pump-stop-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-pump-stop-${crypto.randomUUID()}.sqlite3`);
     const counts = { lease: 0 };
     const client = new ConvexEmbeddedClient({
       schema,
@@ -816,8 +852,6 @@ describe("v5 embedded client", () => {
       await client.close();
       const atClose = counts.lease;
 
-      // Two 1 s retry periods, so the window separates a pump that re-arms after every failed
-      // lease from one that attempted a single late lease and then went quiet.
       await new Promise((resolve) => setTimeout(resolve, 2_500));
       expect(counts.lease - atClose).toBe(0);
     } finally {
@@ -827,7 +861,7 @@ describe("v5 embedded client", () => {
   });
 });
 
-describe("v5 embedded client device-only functions", () => {
+describe("current embedded client device-only functions", () => {
   test("writes and watches a device table through registrations the app imported", async () => {
     const client = await createClient("device-only", {
       "sync/prefs": () => Promise.resolve(prefs),
@@ -947,7 +981,7 @@ describe("v5 embedded client device-only functions", () => {
   });
 
   test("imports device modules while the store sets up", async () => {
-    const path = join(tmpdir(), `convex-embedded-v5-device-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = join(tmpdir(), `convex-embedded-device-setup-${crypto.randomUUID()}.sqlite3`);
     const store = await openNativeStore(nativeModule().Store, path, {
       defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       selectorKey: path,
@@ -982,7 +1016,7 @@ describe("v5 embedded client device-only functions", () => {
   });
 });
 
-describe("v5 embedded client local-first remote start", () => {
+describe("current embedded client local-first remote start", () => {
   test("resolves local queries before the background remote start completes", async () => {
     const control = pendingRemote();
     const { client, path } = await createRemoteClient("local-first", control.remote);
@@ -1091,8 +1125,6 @@ describe("v5 embedded client local-first remote start", () => {
       await waitUntil(() =>
         timers.live().some((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
       );
-      // The client is still open and the backoff still pending: a process with nothing else to do
-      // must be free to exit rather than wait out a delay that reaches a full minute.
       expect(
         timers.live().filter((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
       ).toEqual([{ delayMs: REMOTE_REPLICATE_ERROR_DELAY_MS, holdsProcess: false }]);
@@ -1129,8 +1161,6 @@ describe("v5 embedded client local-first remote start", () => {
       control.resolveStart();
       await closing;
       expect(control.startSettled()).toBe(true);
-      // The start's own `notify` reaches `processRemoteTick`, which has no closed guard, so a
-      // close that stopped awaiting it would report replication activity for a closed client.
       expect(closedAtEvents).toBeGreaterThan(beforeRelease);
       await settleHost();
       expect(events.length).toBe(closedAtEvents);
@@ -1187,7 +1217,6 @@ describe("v5 embedded client local-first remote start", () => {
       try {
         await waitUntil(() => client.connectionState().replication.status === "error");
         expect(control.startCalls()).toBe(1);
-        // A retryable start would already have been re-attempted by the end of this wait.
         await new Promise((resolve) =>
           setTimeout(resolve, REMOTE_REPLICATE_ERROR_DELAY_MS + 2_000),
         );
@@ -1221,12 +1250,10 @@ describe("v5 embedded client local-first remote start", () => {
   );
 });
 
-describe("v5 embedded client hosted transport", () => {
+describe("current embedded client hosted transport", () => {
   test("does not install an unload prompt on the page that embeds it", async () => {
     await withScriptedSocketServer(async (server) => {
       const registered: string[] = [];
-      // Node has no `window`, which is the only reason this defect never showed here: convex
-      // suppresses the prompt for itself when there is none. The page is what has to be supplied.
       vi.stubGlobal("window", {
         addEventListener: (type: string) => registered.push(type),
         removeEventListener: () => undefined,
@@ -1260,7 +1287,15 @@ function prebuiltRunner(localConfigured: boolean): Runner {
     runMutation: async () => undefined,
     runAction: async () => undefined,
     handleUpload: async () => ({ storageId: "unused" }),
-    devtools: async () => undefined,
+    devtools: async () => ({
+      crdt: [],
+      data: [],
+      functions: [],
+      runtime: { role: "client", tableCount: 0 },
+      scheduler: { jobs: [] },
+      schema: [],
+      storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
+    }),
     invalidate: () => undefined,
     rerunResults: () => undefined,
     onUpdate: () => () => undefined,
@@ -1278,7 +1313,7 @@ function devtoolsQueries(client: EmbeddedClient): Array<{ key: string; name: str
  * @remarks
  * The real addon, the real store, one own property shadowing one prototype method — a scheduler
  * lease is only observable where it is issued, and a substitute binding would answer for a store
- * that was never closed (`law:fake-parity`).
+ * that was never closed (the rule).
  */
 function leaseCountingNative(counts: { lease: number }): unknown {
   const native = nativeModule();
@@ -1306,7 +1341,7 @@ function leaseCountingNative(counts: { lease: number }): unknown {
 }
 
 async function createClient(name: string, local?: Record<string, () => Promise<unknown>>) {
-  const path = join(tmpdir(), `convex-embedded-v5-${name}-${crypto.randomUUID()}.sqlite3`);
+  const path = join(tmpdir(), `convex-embedded-${name}-${crypto.randomUUID()}.sqlite3`);
   const options = { schema, local, modules: { messages: modules }, path };
   const client = new ConvexEmbeddedClient({ ...options, native: nativeModule() });
   const close = client.close.bind(client);
@@ -1323,7 +1358,7 @@ async function createRemoteClient(
   remote: RemoteSurface,
   observe?: (client: EmbeddedClient) => void,
 ): Promise<{ client: EmbeddedClient; path: string }> {
-  const path = join(tmpdir(), `convex-embedded-v5-remote-${name}-${crypto.randomUUID()}.sqlite3`);
+  const path = join(tmpdir(), `convex-embedded-remote-${name}-${crypto.randomUUID()}.sqlite3`);
   const store = await openNativeStore(nativeModule().Store, path, {
     defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     selectorKey: path,
@@ -1344,8 +1379,8 @@ function fakeRemote(overrides: Partial<RemoteSurface>): RemoteSurface {
   return {
     start: async () => undefined,
     close: async () => undefined,
-    pull: async () => emptyTick(),
-    doc: { push: async () => ({ state: "settled" as const, tick: emptyTick() }) },
+    pull: async () => emptyRemoteTick(),
+    doc: { push: async () => ({ state: "settled" as const, tick: emptyRemoteTick() }) },
     scope: { write: async () => undefined },
     identity: async () => ({ identity: null, contractId: CURRENT_WIRE_CONTRACT_ID }),
     ...overrides,
@@ -1401,7 +1436,7 @@ function abortableRemote(): { remote: RemoteSurface; startCalls: () => number } 
 /**
  * The retry timer the replication start arms is a host timer, so nothing but the host can report
  * whether it outlived the client. Wrapping the two globals is the only observation that survives a
- * `close()` that was supposed to have cleared it (`law:real-over-fake`).
+ * `close()` that was supposed to have cleared it (the rule).
  */
 function spyHostTimers(): {
   live: () => Array<{ delayMs: number; holdsProcess: boolean }>;
@@ -1431,8 +1466,6 @@ function spyHostTimers(): {
     realClearTimeout(handle as Parameters<typeof globalThis.clearTimeout>[0]);
   }) as typeof globalThis.clearTimeout;
   return {
-    // `hasRef()` is the host's own answer to "would this timer keep the process alive"; an
-    // `unref`'d timer stays armed and reports false, which is the whole distinction under test.
     live: () =>
       [...armed].map(([handle, delayMs]) => ({
         delayMs,
@@ -1474,7 +1507,7 @@ function notifyingRemote(): {
     start: async (options) => {
       calls += 1;
       await gate;
-      options.notify?.(emptyTick());
+      options.notify?.(emptyRemoteTick());
       settled = true;
     },
   });
@@ -1536,7 +1569,7 @@ function recoverableRemote(firstError: unknown): {
     },
     pull: async () => {
       pulls += 1;
-      return emptyTick();
+      return emptyRemoteTick();
     },
   });
   return { remote, startCalls: () => starts, pullCalls: () => pulls };
@@ -1549,29 +1582,4 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 2_000): Promise<v
     },
     { timeout: timeoutMs },
   );
-}
-
-function emptyTick(): RemoteTick {
-  return {
-    changedResults: [],
-    changedTables: [],
-    pullAttempted: 0,
-    pullChangesApplied: 0,
-    pullDiagnostics: 0,
-    pullSnapshots: 0,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushFailed: 0,
-    pushRebases: 0,
-    pushed: 0,
-    receiptsPushed: 0,
-    received: 0,
-    reconnected: false,
-    retainedRevisions: [],
-    settlements: [],
-    rowsApplied: 0,
-    sent: 0,
-    storeJobs: 0,
-  };
 }
