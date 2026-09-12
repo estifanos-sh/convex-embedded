@@ -659,11 +659,11 @@ pub struct ReadPlanView {
 }
 
 pub fn create_commits() -> &'static str {
-    crate::sql::create_commits()
+    crate::sql::ledger::create_commits()
 }
 
 pub fn create_commits_mutation_index() -> &'static str {
-    crate::sql::create_commits_mutation_index()
+    crate::sql::ledger::create_commits_mutation_index()
 }
 
 pub fn create_doc_table(def: &TableDef) -> String {
@@ -757,5 +757,5 @@ pub fn doc_watermark_sql(table: &str) -> String {
 }
 
 pub fn max_commit_seq_sql() -> &'static str {
-    crate::sql::max_commit_seq()
+    crate::sql::ledger::max_commit_seq()
 }

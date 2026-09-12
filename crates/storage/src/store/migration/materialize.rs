@@ -599,7 +599,7 @@ impl EmbeddedStore {
         let status = json_str(value, "status")?;
         match status {
             "accepted" => self.driver.execute(
-                sql::write_mutation(),
+                sql::ledger::write_mutation(),
                 vec![
                     text_value(record.identity_key.clone()),
                     text_value(mutation_id.to_owned()),
@@ -612,7 +612,7 @@ impl EmbeddedStore {
                 let commit_seq = json_i64(value, "commitSeq")?;
                 self.commit_seq_note_unlocked(commit_seq);
                 self.driver.execute(
-                    sql::write_committed_mutation_ok(),
+                    sql::ledger::write_committed_mutation_ok(),
                     vec![
                         text_value(record.identity_key.clone()),
                         text_value(mutation_id.to_owned()),
@@ -626,7 +626,7 @@ impl EmbeddedStore {
                 )
             }
             "failed" => self.driver.execute(
-                sql::write_failed_mutation(),
+                sql::ledger::write_failed_mutation(),
                 vec![
                     text_value(record.identity_key.clone()),
                     text_value(mutation_id.to_owned()),
@@ -654,7 +654,7 @@ impl EmbeddedStore {
             .origin_payload_read_unlocked(&bytes_hash)?
             .ok_or_else(|| json_decode("blob payload"))?;
         self.driver.execute(
-            sql::write_blob(),
+            sql::ledger::write_blob(),
             vec![
                 text_value(record.identity_key.clone()),
                 text_value(storage_id.to_owned()),

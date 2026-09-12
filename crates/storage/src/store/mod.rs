@@ -850,7 +850,8 @@ impl EmbeddedStore {
         let tables = store.read_tables()?;
         crate::log_open_phase("read_tables", listed);
         let cached = Instant::now();
-        let meta_table = sql::generation_identifier(sql::META_TABLE, store.driver.generation());
+        let meta_table =
+            sql::generation_identifier(sql::ledger::META_TABLE, store.driver.generation());
         if tables.iter().any(|table| table == &meta_table) {
             if let Some(state) =
                 store.read_meta_for_identity_unlocked(selector_key, IDENTITY_STATE_META)?
@@ -1898,7 +1899,7 @@ impl EmbeddedStore {
         self.clear_absent_mutation(&call.mutation_id);
         self.transaction_unlocked(|| {
             self.driver.execute(
-                sql::write_mutation(),
+                sql::ledger::write_mutation(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(call.mutation_id.clone()),
@@ -1955,7 +1956,7 @@ impl EmbeddedStore {
         if let Some((name, args)) = self.take_absent_mutation_call_for_fail(mutation_id) {
             return self.transaction_unlocked(|| {
                 self.driver.execute(
-                    sql::write_failed_mutation(),
+                    sql::ledger::write_failed_mutation(),
                     vec![
                         text_value(self.identity_key.clone()),
                         text_value(mutation_id.to_owned()),
@@ -1973,7 +1974,7 @@ impl EmbeddedStore {
         self.clear_absent_mutation(mutation_id);
         self.transaction_unlocked(|| {
             self.driver.execute(
-                sql::fail_mutation(),
+                sql::ledger::fail_mutation(),
                 vec![
                     text_value(MutationStatus::Failed.as_str().to_owned()),
                     text_value(error.to_owned()),
@@ -2078,7 +2079,7 @@ impl EmbeddedStore {
         key: &str,
     ) -> Result<Option<String>, StorageError> {
         self.driver.run_row(
-            sql::read_meta(),
+            sql::ledger::read_meta(),
             vec![
                 text_value(identity_key.to_owned()),
                 text_value(key.to_owned()),
@@ -2098,7 +2099,7 @@ impl EmbeddedStore {
         value: &str,
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::write_meta(),
+            sql::ledger::write_meta(),
             vec![
                 text_value(identity_key.to_owned()),
                 text_value(key.to_owned()),
@@ -2304,7 +2305,7 @@ impl EmbeddedStore {
         Ok(self
             .driver
             .run_row(
-                sql::max_commit_seq(),
+                sql::ledger::max_commit_seq(),
                 max_commit_seq_params(&self.identity_key.clone()),
                 |row| int_at(row, 0),
             )?
@@ -2381,9 +2382,9 @@ impl EmbeddedStore {
             }
             for sql in [
                 sql::CLEAR_ORIGIN,
-                sql::clear_commits(),
-                sql::clear_mutations(),
-                sql::clear_blobs(),
+                sql::ledger::clear_commits(),
+                sql::ledger::clear_mutations(),
+                sql::ledger::clear_blobs(),
                 sql::revisions::clear_revs(),
                 sql::revisions::clear_dirty_heads(),
                 sql::crdt_state::clear_crdt_manifest(),
@@ -3483,7 +3484,7 @@ impl EmbeddedStore {
             }
             let blob_key = format!("revision-checkpoint/{mutation_id}/{ordinal}/{field}/{hash}");
             self.driver.execute(
-                sql::write_blob(),
+                sql::ledger::write_blob(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(blob_key.clone()),
@@ -3676,7 +3677,7 @@ impl EmbeddedStore {
             return Ok(DeleteResult::default());
         }
         self.driver.execute(
-            sql::delete_commits(),
+            sql::ledger::delete_commits(),
             vec![
                 text_value(self.identity_key.clone()),
                 Value::from_i64(bound),
@@ -3684,7 +3685,7 @@ impl EmbeddedStore {
         )?;
         let commits_deleted = self.driver.changes();
         self.driver.execute(
-            sql::delete_mutations(),
+            sql::ledger::delete_mutations(),
             vec![
                 text_value(self.identity_key.clone()),
                 Value::from_i64(bound),
@@ -3996,7 +3997,7 @@ impl EmbeddedStore {
         let bytes = self
             .driver
             .run_row(
-                sql::read_blob(),
+                sql::ledger::read_blob(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(blob_key.to_owned()),
@@ -4430,7 +4431,7 @@ impl EmbeddedStore {
         )?;
         for blob_key in revision_blob_keys.unwrap_or_default() {
             self.driver.execute(
-                sql::delete_blob(),
+                sql::ledger::delete_blob(),
                 vec![text_value(self.identity_key.clone()), text_value(blob_key)],
             )?;
         }
@@ -4482,7 +4483,7 @@ impl EmbeddedStore {
     pub fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.driver.run_row(
-            sql::read_blob(),
+            sql::ledger::read_blob(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(key.to_owned()),
@@ -4495,7 +4496,7 @@ impl EmbeddedStore {
     pub fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.driver.execute(
-            sql::write_blob(),
+            sql::ledger::write_blob(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(key.to_owned()),
@@ -4508,7 +4509,7 @@ impl EmbeddedStore {
     pub fn blob_delete(&self, key: &str) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.driver.execute(
-            sql::delete_blob(),
+            sql::ledger::delete_blob(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(key.to_owned()),
@@ -8649,7 +8650,7 @@ impl EmbeddedStore {
 
         for blob in &pull.blobs {
             self.driver.execute(
-                sql::write_blob(),
+                sql::ledger::write_blob(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(blob.key.clone()),
@@ -10719,7 +10720,7 @@ impl EmbeddedStore {
         self.transaction_begin_unlocked()?;
         let written: Result<(), StorageError> = (|| {
             self.driver.execute(
-                sql::delete_blob(),
+                sql::ledger::delete_blob(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(storage_id.to_owned()),
@@ -10814,7 +10815,7 @@ impl EmbeddedStore {
         self.transaction_begin_unlocked()?;
         let written: Result<(), StorageError> = (|| {
             self.driver.execute(
-                sql::write_blob(),
+                sql::ledger::write_blob(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(input.metadata.storage_id.clone()),
@@ -11523,7 +11524,7 @@ impl EmbeddedStore {
         let write_commit_row = !options.is_local();
         if write_commit_row {
             self.driver.execute(
-                sql::write_commit(),
+                sql::ledger::write_commit(),
                 [
                     text_value(self.identity_key.clone()),
                     Value::from_i64(commit_seq),
@@ -11545,7 +11546,7 @@ impl EmbeddedStore {
         if let Some(mutation_id) = options.mutation_id() {
             if commit_existing_mutation {
                 self.driver.execute(
-                    sql::commit_mutation(),
+                    sql::ledger::commit_mutation(),
                     [
                         text_value(MutationStatus::Committed.as_str().to_owned()),
                         options
@@ -11569,7 +11570,7 @@ impl EmbeddedStore {
                     ))
                 })?;
                 self.driver.execute(
-                    sql::write_committed_mutation_ok(),
+                    sql::ledger::write_committed_mutation_ok(),
                     [
                         text_value(self.identity_key.clone()),
                         text_value(mutation_id.to_owned()),
@@ -11595,7 +11596,7 @@ impl EmbeddedStore {
 
     fn commit_has_unlocked(&self, commit_seq: i64) -> Result<bool, StorageError> {
         let found = self.driver.run_row(
-            sql::commit_has(),
+            sql::ledger::commit_has(),
             vec![
                 text_value(self.identity_key.clone()),
                 Value::from_i64(commit_seq),
@@ -11606,7 +11607,7 @@ impl EmbeddedStore {
             return Ok(true);
         }
         let dirty = self.driver.run_row(
-            sql::dirty_head_commit_has(),
+            sql::ledger::dirty_head_commit_has(),
             vec![
                 text_value(self.identity_key.clone()),
                 Value::from_i64(commit_seq),
@@ -11617,7 +11618,7 @@ impl EmbeddedStore {
             return Ok(true);
         }
         let mutation = self.driver.run_row(
-            sql::mutation_commit_has(),
+            sql::ledger::mutation_commit_has(),
             vec![
                 text_value(self.identity_key.clone()),
                 Value::from_i64(commit_seq),
@@ -11632,7 +11633,7 @@ impl EmbeddedStore {
         mutation_id: &str,
     ) -> Result<Option<MutationRecord>, StorageError> {
         self.driver.run_row(
-            sql::read_mutation(),
+            sql::ledger::read_mutation(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(mutation_id.to_owned()),
@@ -11646,7 +11647,7 @@ impl EmbeddedStore {
         mutation_id: &str,
     ) -> Result<Option<MutationCall>, StorageError> {
         self.driver.run_row(
-            sql::read_mutation_call(),
+            sql::ledger::read_mutation_call(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(mutation_id.to_owned()),
@@ -11706,7 +11707,7 @@ impl EmbeddedStore {
         call: &MutationCall,
     ) -> Result<(), StorageError> {
         let existing = self.driver.run_row(
-            sql::read_mutation_call(),
+            sql::ledger::read_mutation_call(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(call.mutation_id.clone()),
