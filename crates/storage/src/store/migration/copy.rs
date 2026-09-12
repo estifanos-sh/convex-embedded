@@ -109,11 +109,11 @@ impl EmbeddedStore {
         candidate_generation: i64,
     ) -> Result<MigrationStep, StorageError> {
         if self
-            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .as_deref()
             != Some(b"origins")
             && self
-                .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
+                .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
                 .as_deref()
                 != Some(b"complete")
         {
@@ -129,10 +129,15 @@ impl EmbeddedStore {
         let mut page = self.candidate_origin_copy_page_read_unlocked(source_generation, cursor)?;
         if page.is_empty() {
             self.transaction_unlocked(|| {
-                self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, b"complete")?;
+                self.write_bootstrap_unlocked(
+                    sql::bootstrap::CANDIDATE_COPY_STATE_KEY,
+                    b"complete",
+                )?;
                 self.driver.execute(
-                    sql::DELETE_BOOTSTRAP,
-                    vec![text_value(sql::CANDIDATE_COPY_CURSOR_KEY.to_owned())],
+                    sql::bootstrap::DELETE_BOOTSTRAP,
+                    vec![text_value(
+                        sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
+                    )],
                 )
             })?;
             return Ok(MigrationStep {
@@ -156,7 +161,7 @@ impl EmbeddedStore {
         self.transaction_unlocked(|| {
             for record in &page {
                 self.driver.execute(
-                    sql::WRITE_ORIGIN,
+                    sql::bootstrap::WRITE_ORIGIN,
                     vec![
                         Value::from_i64(candidate_generation),
                         text_value(record.identity_key.clone()),
@@ -168,7 +173,7 @@ impl EmbeddedStore {
                     ],
                 )?;
             }
-            self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY, &encoded)
+            self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &encoded)
         })?;
         Ok(MigrationStep {
             done: false,
@@ -273,10 +278,15 @@ impl EmbeddedStore {
         phase: &str,
     ) -> Result<MigrationStep, StorageError> {
         self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
+            self.write_bootstrap_unlocked(
+                sql::bootstrap::CANDIDATE_COPY_STATE_KEY,
+                phase.as_bytes(),
+            )?;
             self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::CANDIDATE_COPY_CURSOR_KEY.to_owned())],
+                sql::bootstrap::DELETE_BOOTSTRAP,
+                vec![text_value(
+                    sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
+                )],
             )
         })?;
         Ok(MigrationStep {
@@ -287,7 +297,7 @@ impl EmbeddedStore {
 
     fn candidate_crdt_copy_phase_read_unlocked(&self) -> Result<String, StorageError> {
         let bytes = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .unwrap_or_else(|| b"pending".to_vec());
         let phase = std::str::from_utf8(&bytes).map_err(|error| {
             StorageError::IncompatibleStore(format!(
@@ -338,7 +348,7 @@ impl EmbeddedStore {
     fn candidate_crdt_copy_cursor_read_unlocked(
         &self,
     ) -> Result<CandidateCrdtCursor, StorageError> {
-        self.bootstrap_read_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY)?
+        self.bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
             .map(|bytes| {
                 serde_json::from_slice(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -357,8 +367,8 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let bytes = serde_json::to_vec(cursor)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
-        self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY, &bytes)
+        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
+        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &bytes)
     }
 
     fn candidate_crdt_checkpoints_read_unlocked(
@@ -521,14 +531,14 @@ impl EmbeddedStore {
 
     fn candidate_origin_copy_complete_unlocked(&self) -> Result<bool, StorageError> {
         Ok(self
-            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .as_deref()
             == Some(b"complete"))
     }
 
     fn candidate_origin_copy_cursor_read_unlocked(&self) -> Result<OriginCursor, StorageError> {
         Ok(self
-            .bootstrap_read_unlocked(sql::CANDIDATE_COPY_CURSOR_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
             .map(|bytes| -> Result<OriginCursor, StorageError> {
                 let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -552,7 +562,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<OriginRecord>, StorageError> {
         let mut page = Vec::with_capacity(512);
         self.driver.run_rows(
-            sql::READ_ORIGIN,
+            sql::bootstrap::READ_ORIGIN,
             vec![
                 Value::from_i64(source_generation),
                 text_value(cursor.identity_key.clone()),

@@ -767,9 +767,9 @@ impl EmbeddedStore {
         };
         let mut has_tables = false;
         let mut has_bootstrap = false;
-        driver.run_rows(sql::LIST_TABLES, Vec::new(), |row| {
+        driver.run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |row| {
             has_tables = true;
-            if text_ref_at(row, 0)? == sql::BOOTSTRAP {
+            if text_ref_at(row, 0)? == sql::bootstrap::BOOTSTRAP {
                 has_bootstrap = true;
             }
             Ok(())
@@ -782,8 +782,8 @@ impl EmbeddedStore {
         if has_bootstrap {
             let active_contract = driver
                 .run_row(
-                    sql::READ_BOOTSTRAP,
-                    vec![text_value(sql::ACTIVE_CONTRACT_KEY.to_owned())],
+                    sql::bootstrap::READ_BOOTSTRAP,
+                    vec![text_value(sql::bootstrap::ACTIVE_CONTRACT_KEY.to_owned())],
                     |row| {
                         let bytes = blob_at(row, 0)?;
                         serde_json::from_slice::<StoreContract>(&bytes).map_err(|error| {
@@ -804,8 +804,8 @@ impl EmbeddedStore {
                         .to_owned(),
                 ));
             }
-            let generation =
-                bootstrap_i64_read(&driver, sql::ACTIVE_GENERATION_KEY)?.ok_or_else(|| {
+            let generation = bootstrap_i64_read(&driver, sql::bootstrap::ACTIVE_GENERATION_KEY)?
+                .ok_or_else(|| {
                     StorageError::IncompatibleStore(
                         "bootstrap has no active generation; the store was preserved".to_owned(),
                     )
@@ -850,8 +850,10 @@ impl EmbeddedStore {
         let tables = store.read_tables()?;
         crate::log_open_phase("read_tables", listed);
         let cached = Instant::now();
-        let meta_table =
-            sql::generation_identifier(sql::ledger::META_TABLE, store.driver.generation());
+        let meta_table = sql::bootstrap::generation_identifier(
+            sql::ledger::META_TABLE,
+            store.driver.generation(),
+        );
         if tables.iter().any(|table| table == &meta_table) {
             if let Some(state) =
                 store.read_meta_for_identity_unlocked(selector_key, IDENTITY_STATE_META)?
@@ -903,7 +905,10 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         let state = serde_json::to_string(&(identity_key, identity_json))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let has_origin = self.read_tables()?.iter().any(|table| table == sql::ORIGIN);
+        let has_origin = self
+            .read_tables()?
+            .iter()
+            .any(|table| table == sql::bootstrap::ORIGIN);
         let replica_id = self.transaction_unlocked(|| {
             self.write_meta_for_identity_unlocked(&self.selector_key, IDENTITY_STATE_META, &state)?;
             if has_origin {
@@ -951,13 +956,15 @@ impl EmbeddedStore {
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let _guard = lock(&self.operation_lock);
         let existing_tables = self.read_tables()?;
-        let has_bootstrap = existing_tables.iter().any(|table| table == sql::BOOTSTRAP);
+        let has_bootstrap = existing_tables
+            .iter()
+            .any(|table| table == sql::bootstrap::BOOTSTRAP);
         if has_bootstrap {
             let generation = self
                 .driver
                 .run_row(
-                    sql::READ_BOOTSTRAP,
-                    vec![text_value(sql::ACTIVE_GENERATION_KEY.to_owned())],
+                    sql::bootstrap::READ_BOOTSTRAP,
+                    vec![text_value(sql::bootstrap::ACTIVE_GENERATION_KEY.to_owned())],
                     |row| {
                         let bytes = blob_at(row, 0)?;
                         let text = std::str::from_utf8(&bytes).map_err(|error| {
@@ -997,7 +1004,7 @@ impl EmbeddedStore {
             ));
         }
         let active = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active contract; the existing store was preserved".to_owned(),
@@ -1011,7 +1018,7 @@ impl EmbeddedStore {
         }
         let requested = StoreContract::for_schema(schema);
         self.leader_fence_validate_for_contract_unlocked(&active)?;
-        let active_setup = self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)?;
+        let active_setup = self.setup_hash_read_unlocked(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)?;
         let requested_setup = Self::target_setup_hash(&active_setup, schema);
         if !active.has_same_candidate_identity(&requested) || requested_setup != active_setup {
             return Err(StorageError::IncompatibleStore(
@@ -1051,31 +1058,33 @@ impl EmbeddedStore {
                 self.driver
                     .execute(&sql::core::drop_table(table), Vec::new())?;
             }
-            self.driver.execute(sql::CREATE_BOOTSTRAP, Vec::new())?;
-            self.driver.execute(sql::CREATE_ORIGIN, Vec::new())?;
             self.driver
-                .execute(sql::CREATE_ORIGIN_PAYLOAD, Vec::new())?;
-            self.write_bootstrap_unlocked(sql::NEXT_GENERATION_KEY, b"2")?;
+                .execute(sql::bootstrap::CREATE_BOOTSTRAP, Vec::new())?;
+            self.driver
+                .execute(sql::bootstrap::CREATE_ORIGIN, Vec::new())?;
+            self.driver
+                .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD, Vec::new())?;
+            self.write_bootstrap_unlocked(sql::bootstrap::NEXT_GENERATION_KEY, b"2")?;
             self.driver.generation_write(1);
             self.create_system_schema_unlocked()?;
             self.create_doc_schema_unlocked(schema)?;
             self.write_meta_unlocked(SCHEMA_SIGNATURE_KEY, schema_signature)?;
             self.write_meta_unlocked(SCHEMA_MANIFEST_KEY, schema_manifest)?;
-            self.write_bootstrap_unlocked(sql::ACTIVE_GENERATION_KEY, b"1")?;
+            self.write_bootstrap_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
             self.write_bootstrap_unlocked(
-                sql::ACTIVE_SETUP_HASH_KEY,
+                sql::bootstrap::ACTIVE_SETUP_HASH_KEY,
                 schema.setup_hash.as_bytes(),
             )?;
-            self.write_bootstrap_unlocked(sql::LEADER_FENCE_KEY, b"0")?;
+            self.write_bootstrap_unlocked(sql::bootstrap::LEADER_FENCE_KEY, b"0")?;
             let contract = serde_json::to_vec(&StoreContract::for_schema(schema))
                 .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-            self.write_bootstrap_unlocked(sql::ACTIVE_CONTRACT_KEY, &contract)?;
+            self.write_bootstrap_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
             Ok(())
         })();
         match written {
             Ok(()) => self.commit_transaction_unlocked()?,
             Err(error) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.driver.generation_write(previous_generation);
                 return Err(combine_rollback(error, rolled));
             }
@@ -1088,14 +1097,14 @@ impl EmbeddedStore {
 
     fn write_bootstrap_unlocked(&self, key: &str, value: &[u8]) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::WRITE_BOOTSTRAP,
+            sql::bootstrap::WRITE_BOOTSTRAP,
             vec![text_value(key.to_owned()), Value::Blob(value.to_vec())],
         )
     }
 
     fn leader_fence_read_unlocked(&self) -> Result<i64, StorageError> {
         let bytes = self
-            .bootstrap_read_unlocked(sql::LEADER_FENCE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::LEADER_FENCE_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "leader fence is missing; the store was preserved".to_owned(),
@@ -1180,7 +1189,7 @@ impl EmbeddedStore {
         let kind = kind as i64;
         let payload_hash = origin_hash(identity_key, kind, record_key, ORIGIN_FLAGS_NONE, payload);
         self.driver.execute(
-            sql::WRITE_ORIGIN,
+            sql::bootstrap::WRITE_ORIGIN,
             vec![
                 Value::from_i64(generation),
                 text_value(identity_key.to_owned()),
@@ -1199,7 +1208,7 @@ impl EmbeddedStore {
         record_key: &[u8],
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::DELETE_ORIGIN,
+            sql::bootstrap::DELETE_ORIGIN,
             vec![
                 Value::from_i64(self.driver.generation()),
                 text_value(self.identity_key.clone()),
@@ -1234,17 +1243,18 @@ impl EmbeddedStore {
             Value::Blob(after.record_key),
             Value::from_i64(page_size as i64),
         ];
-        self.driver.run_rows(sql::READ_ORIGIN, params, |row| {
-            records.push(OriginRecord {
-                identity_key: text_at(row, 0)?,
-                kind: int_at(row, 1)?,
-                record_key: blob_at(row, 2)?,
-                flags: int_at(row, 3)?,
-                payload: blob_at(row, 4)?,
-                payload_hash: blob_at(row, 5)?,
-            });
-            Ok(())
-        })?;
+        self.driver
+            .run_rows(sql::bootstrap::READ_ORIGIN, params, |row| {
+                records.push(OriginRecord {
+                    identity_key: text_at(row, 0)?,
+                    kind: int_at(row, 1)?,
+                    record_key: blob_at(row, 2)?,
+                    flags: int_at(row, 3)?,
+                    payload: blob_at(row, 4)?,
+                    payload_hash: blob_at(row, 5)?,
+                });
+                Ok(())
+            })?;
         for record in &records {
             let expected = origin_hash(
                 &record.identity_key,
@@ -1306,7 +1316,7 @@ impl EmbeddedStore {
                 ]);
             }
             self.driver
-                .execute(&sql::write_origins(chunk.len()), params)?;
+                .execute(&sql::bootstrap::write_origins(chunk.len()), params)?;
         }
         Ok(())
     }
@@ -1375,7 +1385,7 @@ impl EmbeddedStore {
                 ]);
             }
             self.driver
-                .execute(&sql::write_origins(chunk.len()), params)?;
+                .execute(&sql::bootstrap::write_origins(chunk.len()), params)?;
         }
         Ok(())
     }
@@ -1625,7 +1635,7 @@ impl EmbeddedStore {
     fn origin_payload_write_unlocked(&self, bytes: &[u8]) -> Result<Vec<u8>, StorageError> {
         let hash = Sha256::digest(bytes).to_vec();
         self.driver.execute(
-            sql::WRITE_ORIGIN_PAYLOAD,
+            sql::bootstrap::WRITE_ORIGIN_PAYLOAD,
             vec![Value::Blob(hash.clone()), Value::Blob(bytes.to_vec())],
         )?;
         Ok(hash)
@@ -1633,7 +1643,7 @@ impl EmbeddedStore {
 
     fn bootstrap_read_unlocked(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         self.driver.run_row(
-            sql::READ_BOOTSTRAP,
+            sql::bootstrap::READ_BOOTSTRAP,
             vec![text_value(key.to_owned())],
             |row| blob_at(row, 0),
         )
@@ -1699,7 +1709,7 @@ impl EmbeddedStore {
         match self.transaction_commit_unlocked() {
             Ok(()) => Ok(()),
             Err(error) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.remote_subscription_state_cache_clear_unlocked();
                 Err(combine_rollback(error, rolled))
             }
@@ -1715,13 +1725,13 @@ impl EmbeddedStore {
             Ok(value) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(value),
                 Err(error) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     self.remote_subscription_state_cache_clear_unlocked();
                     Err(combine_rollback(error, rolled))
                 }
             },
             Err(error) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.remote_subscription_state_cache_clear_unlocked();
                 Err(combine_rollback(error, rolled))
             }
@@ -1729,7 +1739,7 @@ impl EmbeddedStore {
     }
 
     fn create_system_schema_unlocked(&self) -> Result<(), StorageError> {
-        for statement in sql::generation_layout_manifest() {
+        for statement in sql::bootstrap::generation_layout_manifest() {
             self.driver.execute(statement, Vec::new())?;
         }
         Ok(())
@@ -1750,8 +1760,8 @@ impl EmbeddedStore {
         let prefix = format!("g{generation}__");
         // The CRDT repository is copied from the source generation, not rebuilt from origins, so
         // the reset must leave it standing or the target projection loses every CRDT field value.
-        let repository = sql::crdt_repository_tables(generation);
-        let replicas = sql::replica_table(generation);
+        let repository = sql::bootstrap::crdt_repository_tables(generation);
+        let replicas = sql::bootstrap::replica_table(generation);
         for table in self.read_tables()? {
             if table.starts_with(&prefix) && !repository.contains(&table) && table != replicas {
                 self.driver
@@ -1770,15 +1780,19 @@ impl EmbeddedStore {
         // repository that survived, so every copy write is idempotent: manifests and checkpoints
         // upsert, and effects transplant through `crdt_effect_copy_unlocked` rather than through the
         // append whose primary key would reject the surviving rows.
-        self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, b"pending")?;
+        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"pending")?;
         self.driver.execute(
-            sql::DELETE_BOOTSTRAP,
-            vec![text_value(sql::CANDIDATE_COPY_CURSOR_KEY.to_owned())],
+            sql::bootstrap::DELETE_BOOTSTRAP,
+            vec![text_value(
+                sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
+            )],
         )?;
-        self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
+        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
         self.driver.execute(
-            sql::DELETE_BOOTSTRAP,
-            vec![text_value(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned())],
+            sql::bootstrap::DELETE_BOOTSTRAP,
+            vec![text_value(
+                sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned(),
+            )],
         )
     }
 
@@ -1843,7 +1857,7 @@ impl EmbeddedStore {
     pub fn leader_fence_write(&self) -> Result<String, StorageError> {
         let _guard = lock(&self.operation_lock);
         let active = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "active contract is missing; the store was preserved".to_owned(),
@@ -1868,7 +1882,7 @@ impl EmbeddedStore {
                     )
                 })?;
             let encoded = next.to_string();
-            self.write_bootstrap_unlocked(sql::LEADER_FENCE_KEY, encoded.as_bytes())?;
+            self.write_bootstrap_unlocked(sql::bootstrap::LEADER_FENCE_KEY, encoded.as_bytes())?;
             Ok(encoded)
         });
         let restored = self
@@ -1990,10 +2004,11 @@ impl EmbeddedStore {
     /// Lists every table name so setup can distinguish a new store from an incompatible one.
     fn read_tables(&self) -> Result<Vec<String>, StorageError> {
         let mut names = Vec::new();
-        self.driver.run_rows(sql::LIST_TABLES, Vec::new(), |row| {
-            names.push(text_at(row, 0)?);
-            Ok(())
-        })?;
+        self.driver
+            .run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |row| {
+                names.push(text_at(row, 0)?);
+                Ok(())
+            })?;
         Ok(names)
     }
 
@@ -2038,9 +2053,11 @@ impl EmbeddedStore {
         &self,
         table: &TableDef,
     ) -> Result<FxHashMap<String, Vec<String>>, StorageError> {
-        let prefix =
-            sql::generation_identifier(&format!("ix__{}__", table.name), self.driver.generation())
-                .to_ascii_lowercase();
+        let prefix = sql::bootstrap::generation_identifier(
+            &format!("ix__{}__", table.name),
+            self.driver.generation(),
+        )
+        .to_ascii_lowercase();
         let mut names = Vec::new();
         self.driver.run_rows(
             &sql::documents::read_doc_indexes(&table.name)?,
@@ -2119,7 +2136,9 @@ impl EmbeddedStore {
     #[doc(hidden)]
     pub fn leader_fence_debug_write(&self, value: &[u8]) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.write_bootstrap_unlocked(sql::LEADER_FENCE_KEY, value))
+        self.transaction_unlocked(|| {
+            self.write_bootstrap_unlocked(sql::bootstrap::LEADER_FENCE_KEY, value)
+        })
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -2128,8 +2147,8 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
             self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::LEADER_FENCE_KEY.to_owned())],
+                sql::bootstrap::DELETE_BOOTSTRAP,
+                vec![text_value(sql::bootstrap::LEADER_FENCE_KEY.to_owned())],
             )
         })
     }
@@ -2146,13 +2165,13 @@ impl EmbeddedStore {
             Ok(written) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(written),
                 Err(error) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     self.remote_subscription_state_cache_clear_unlocked();
                     Err(combine_rollback(error, rolled))
                 }
             },
             Err(error) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.remote_subscription_state_cache_clear_unlocked();
                 Err(combine_rollback(error, rolled))
             }
@@ -2162,7 +2181,7 @@ impl EmbeddedStore {
     fn creation_time_floor_key(&self) -> String {
         format!(
             "{}{}",
-            sql::CREATION_TIME_FLOOR_PREFIX,
+            sql::bootstrap::CREATION_TIME_FLOOR_PREFIX,
             self.identity_key.clone()
         )
     }
@@ -2238,7 +2257,7 @@ impl EmbeddedStore {
     fn commit_seq_high_key(&self) -> String {
         format!(
             "{}{}",
-            sql::COMMIT_SEQ_HIGH_PREFIX,
+            sql::bootstrap::COMMIT_SEQ_HIGH_PREFIX,
             self.identity_key.clone()
         )
     }
@@ -2315,7 +2334,8 @@ impl EmbeddedStore {
     fn transaction_begin_unlocked(&self) -> Result<(), StorageError> {
         *lock(&self.creation_time_pending) = 0.0;
         *lock(&self.commit_seq_pending) = 0;
-        self.driver.execute(sql::BEGIN_TRANSACTION, Vec::new())
+        self.driver
+            .execute(sql::bootstrap::BEGIN_TRANSACTION, Vec::new())
     }
 
     /// Flush the creation-time floor and the commit-sequence mark into the open transaction, then
@@ -2327,7 +2347,7 @@ impl EmbeddedStore {
         self.creation_time_floor_raise_unlocked(creation_time)?;
         let commit_seq = *lock(&self.commit_seq_pending);
         self.commit_seq_high_raise_unlocked(commit_seq)?;
-        self.driver.execute(sql::COMMIT, Vec::new())
+        self.driver.execute(sql::bootstrap::COMMIT, Vec::new())
     }
 
     fn max_creation_time_unlocked(&self) -> Result<f64, StorageError> {
@@ -2360,7 +2380,7 @@ impl EmbeddedStore {
         // disagree: the published generation would keep its rows and lose the origins they are
         // rebuilt from, which the next migration turns into silent loss of data the user never
         // asked to clear.
-        if self.bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
+        if self.bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             != Some(self.driver.generation())
         {
             return Err(StorageError::Unsatisfiable(
@@ -2369,7 +2389,7 @@ impl EmbeddedStore {
         }
         let replica_id = create_replica_id()?;
         self.driver
-            .execute(sql::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+            .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
         self.transaction_begin_unlocked()?;
         let cleared: Result<(), StorageError> = (|| {
             let names: Vec<String> = lock(&self.tables).keys().cloned().collect();
@@ -2381,7 +2401,7 @@ impl EmbeddedStore {
                 )?;
             }
             for sql in [
-                sql::CLEAR_ORIGIN,
+                sql::bootstrap::CLEAR_ORIGIN,
                 sql::ledger::clear_commits(),
                 sql::ledger::clear_mutations(),
                 sql::ledger::clear_blobs(),
@@ -2411,7 +2431,7 @@ impl EmbeddedStore {
             // same transaction, so dropping the key cannot understate anything: a later open finds
             // no key, scans an empty ledger, and gets the zero the in-memory reset already assumes.
             self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
+                sql::bootstrap::DELETE_BOOTSTRAP,
                 vec![text_value(self.commit_seq_high_key())],
             )?;
             self.write_replica_for_identity_unlocked(&identity_key, replica_id)?;
@@ -2425,13 +2445,13 @@ impl EmbeddedStore {
                     Ok(())
                 }
                 Err(e) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     self.remote_subscription_state_cache_clear_unlocked();
                     Err(combine_rollback(e, rolled))
                 }
             },
             Err(e) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.remote_subscription_state_cache_clear_unlocked();
                 Err(combine_rollback(e, rolled))
             }
@@ -2766,7 +2786,7 @@ impl EmbeddedStore {
             Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(result),
                 Err(e) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     if self.commit_has_unlocked(result.commit_seq)? {
                         Ok(result)
                     } else {
@@ -2775,7 +2795,7 @@ impl EmbeddedStore {
                 }
             },
             Err(e) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 Err(combine_rollback(e, rolled))
             }
         }
@@ -2826,7 +2846,7 @@ impl EmbeddedStore {
             Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(result),
                 Err(e) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     if self.commit_has_unlocked(result.commit_seq)? {
                         Ok(result)
                     } else {
@@ -2835,7 +2855,7 @@ impl EmbeddedStore {
                 }
             },
             Err(e) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 Err(combine_rollback(e, rolled))
             }
         }
@@ -2846,13 +2866,16 @@ impl EmbeddedStore {
     /// atomic in the database, while a power loss may still lose the most recent WAL frames.
     fn commit_ts_allocate_unlocked(&self) -> Result<i64, StorageError> {
         let floor = self
-            .bootstrap_i64_read_unlocked(sql::COMMIT_TS_FLOOR_KEY)?
+            .bootstrap_i64_read_unlocked(sql::bootstrap::COMMIT_TS_FLOOR_KEY)?
             .unwrap_or(0);
         let next =
             wall_ns()?.max(floor.checked_add(1).ok_or_else(|| {
                 StorageError::Unsatisfiable("commit timestamp overflow".to_owned())
             })?);
-        self.write_bootstrap_unlocked(sql::COMMIT_TS_FLOOR_KEY, next.to_string().as_bytes())?;
+        self.write_bootstrap_unlocked(
+            sql::bootstrap::COMMIT_TS_FLOOR_KEY,
+            next.to_string().as_bytes(),
+        )?;
         Ok(next)
     }
 
@@ -4179,13 +4202,13 @@ impl EmbeddedStore {
                     Ok(result)
                 }
                 Err(error) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     self.remote_subscription_state_cache_clear_unlocked();
                     Err(combine_rollback(error, rolled))
                 }
             },
             Err(error) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.remote_subscription_state_cache_clear_unlocked();
                 Err(combine_rollback(error, rolled))
             }
@@ -8587,13 +8610,13 @@ impl EmbeddedStore {
                     Ok(result)
                 }
                 Err(e) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     self.remote_subscription_state_cache_clear_unlocked();
                     Err(combine_rollback(e, rolled))
                 }
             },
             Err(e) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.remote_subscription_state_cache_clear_unlocked();
                 Err(combine_rollback(e, rolled))
             }
@@ -8782,13 +8805,13 @@ impl EmbeddedStore {
                     Ok(result)
                 }
                 Err(error) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     self.remote_subscription_state_cache_clear_unlocked();
                     Err(combine_rollback(error, rolled))
                 }
             },
             Err(error) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.remote_subscription_state_cache_clear_unlocked();
                 Err(combine_rollback(error, rolled))
             }
@@ -9382,7 +9405,7 @@ impl EmbeddedStore {
     #[cfg(any(test, feature = "testkit"))]
     pub fn active_contract_debug_read(&self) -> Result<StoreContract, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
+        self.bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| StorageError::IncompatibleStore("active contract is missing".to_owned()))
     }
 
@@ -9390,11 +9413,11 @@ impl EmbeddedStore {
     #[cfg(any(test, feature = "testkit"))]
     pub fn active_setup_hash_debug_read(&self) -> Result<String, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
+        self.bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore("active contract is missing".to_owned())
             })?;
-        self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)
+        self.setup_hash_read_unlocked(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)
     }
 
     /// Corrupts one immutable payload row without changing its content address.
@@ -9445,13 +9468,13 @@ impl EmbeddedStore {
     pub fn contract_layout_hash_debug_write(&self, hash: &str) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         let mut contract = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| StorageError::Unsatisfiable("active contract is missing".to_owned()))?;
         hash.clone_into(&mut contract.bootstrap_layout_hash);
         let encoded = serde_json::to_vec(&contract)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::ACTIVE_CONTRACT_KEY, &encoded)
+            self.write_bootstrap_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY, &encoded)
         })
     }
 
@@ -9460,8 +9483,8 @@ impl EmbeddedStore {
     pub fn active_contract_debug_delete(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.driver.execute(
-            sql::DELETE_BOOTSTRAP,
-            vec![text_value(sql::ACTIVE_CONTRACT_KEY.to_owned())],
+            sql::bootstrap::DELETE_BOOTSTRAP,
+            vec![text_value(sql::bootstrap::ACTIVE_CONTRACT_KEY.to_owned())],
         )
     }
 
@@ -9471,7 +9494,7 @@ impl EmbeddedStore {
     pub fn creation_time_floor_debug_delete(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.driver.execute(
-            sql::DELETE_BOOTSTRAP,
+            sql::bootstrap::DELETE_BOOTSTRAP,
             vec![text_value(self.creation_time_floor_key())],
         )
     }
@@ -9496,7 +9519,7 @@ impl EmbeddedStore {
     pub fn commit_seq_high_debug_delete(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.driver.execute(
-            sql::DELETE_BOOTSTRAP,
+            sql::bootstrap::DELETE_BOOTSTRAP,
             vec![text_value(self.commit_seq_high_key())],
         )
     }
@@ -10295,12 +10318,12 @@ impl EmbeddedStore {
             Ok(()) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(()),
                 Err(e) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     Err(combine_rollback(e, rolled))
                 }
             },
             Err(e) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 Err(combine_rollback(e, rolled))
             }
         }
@@ -10749,12 +10772,12 @@ impl EmbeddedStore {
             Ok(()) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(()),
                 Err(e) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     Err(combine_rollback(e, rolled))
                 }
             },
             Err(e) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 Err(combine_rollback(e, rolled))
             }
         }
@@ -10833,12 +10856,12 @@ impl EmbeddedStore {
             Ok(()) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(()),
                 Err(e) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     Err(combine_rollback(e, rolled))
                 }
             },
             Err(e) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 Err(combine_rollback(e, rolled))
             }
         }
@@ -11059,12 +11082,12 @@ impl EmbeddedStore {
             Ok(completed) => match self.transaction_commit_unlocked() {
                 Ok(()) => Ok(completed),
                 Err(e) => {
-                    let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     Err(combine_rollback(e, rolled))
                 }
             },
             Err(e) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 Err(combine_rollback(e, rolled))
             }
         }
@@ -11841,7 +11864,7 @@ fn owner_lease(path: &str, path_key: &str) -> Result<Option<Arc<OwnerLease>>, St
 
 fn bootstrap_i64_read(driver: &TursoDriver, key: &str) -> Result<Option<i64>, StorageError> {
     driver.run_row(
-        sql::READ_BOOTSTRAP,
+        sql::bootstrap::READ_BOOTSTRAP,
         vec![text_value(key.to_owned())],
         |row| {
             let bytes = blob_at(row, 0)?;

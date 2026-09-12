@@ -83,7 +83,7 @@ impl EmbeddedStore {
         .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let payload_hash = origin_hash(identity_key, kind, record_key, flags, &payload);
         self.driver.execute(
-            sql::WRITE_ORIGIN,
+            sql::bootstrap::WRITE_ORIGIN,
             vec![
                 Value::from_i64(generation),
                 text_value(identity_key.to_owned()),
@@ -156,7 +156,7 @@ impl EmbeddedStore {
             })
             .transpose()?;
         let state = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
             .and_then(|value| String::from_utf8(value).ok())
             .unwrap_or_else(|| "collecting".to_owned());
         if state == "complete" {
@@ -174,7 +174,7 @@ impl EmbeddedStore {
                     return Ok(false);
                 }
                 let has_threshold = self.driver.run_row(
-                    sql::HAS_ORIGIN_KIND,
+                    sql::bootstrap::HAS_ORIGIN_KIND,
                     vec![
                         Value::from_i64(generation),
                         Value::from_i64(OriginKind::CandidatePolicy as i64),
@@ -183,7 +183,7 @@ impl EmbeddedStore {
                 )?;
                 let complete = has_threshold.is_none();
                 self.write_bootstrap_unlocked(
-                    sql::CANDIDATE_QUEUE_POLICY_STATE_KEY,
+                    sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
                     if complete { b"complete" } else { b"associate" },
                 )?;
                 Ok(complete)
@@ -214,7 +214,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.ensure_candidate_unlocked(generation)?;
         let state = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
             .and_then(|value| String::from_utf8(value).ok())
             .unwrap_or_else(|| "collecting".to_owned());
         let cursor = self.queue_policy_cursor_read_unlocked()?;
@@ -310,7 +310,7 @@ impl EmbeddedStore {
     }
 
     fn queue_policy_cursor_read_unlocked(&self) -> Result<QueuePolicyCursor, StorageError> {
-        self.bootstrap_read_unlocked(sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?
+        self.bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?
             .map(|bytes| {
                 let value: serde_json::Value = serde_json::from_slice(&bytes)
                     .map_err(|error| json_decode(&error.to_string()))?;
@@ -350,16 +350,19 @@ impl EmbeddedStore {
         }
         let encoded = serde_json::to_vec(&value)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap_unlocked(sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY, &encoded)
+        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY, &encoded)
     }
 
     fn queue_policy_phase_write_unlocked(&self, phase: &str) -> Result<(), StorageError> {
         self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY, phase.as_bytes())?;
+            self.write_bootstrap_unlocked(
+                sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
+                phase.as_bytes(),
+            )?;
             self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
+                sql::bootstrap::DELETE_BOOTSTRAP,
                 vec![text_value(
-                    sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY.to_owned(),
+                    sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY.to_owned(),
                 )],
             )
         })
@@ -566,7 +569,7 @@ impl EmbeddedStore {
     fn queue_policy_cleanup_page_unlocked(&self, generation: i64) -> Result<bool, StorageError> {
         let deleted = self.transaction_unlocked(|| {
             self.driver.execute(
-                sql::DELETE_ORIGIN_KIND_PAGE,
+                sql::bootstrap::DELETE_ORIGIN_KIND_PAGE,
                 vec![
                     Value::from_i64(generation),
                     Value::from_i64(OriginKind::CandidatePolicy as i64),
@@ -583,14 +586,14 @@ impl EmbeddedStore {
 
     pub(super) fn ensure_candidate_unlocked(&self, generation: i64) -> Result<(), StorageError> {
         let active_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
+            .bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active generation; the store was preserved".to_owned(),
                 )
             })?;
         if self
-            .bootstrap_read_unlocked(sql::CANDIDATE_DELETE_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_DELETE_STATE_KEY)?
             .as_deref()
             == Some(b"authorized")
         {
@@ -598,8 +601,9 @@ impl EmbeddedStore {
                 "candidate generation is authorized only for deletion".to_owned(),
             ));
         }
-        if self.bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)? == Some(generation)
-            && self.bootstrap_i64_read_unlocked(sql::CANDIDATE_SOURCE_KEY)?
+        if self.bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_GENERATION_KEY)?
+            == Some(generation)
+            && self.bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_SOURCE_KEY)?
                 == Some(active_generation)
         {
             return Ok(());
@@ -617,7 +621,7 @@ impl EmbeddedStore {
         record_key: &[u8],
     ) -> Result<Option<OriginRecord>, StorageError> {
         self.driver.run_row(
-            sql::READ_ORIGIN_ONE,
+            sql::bootstrap::READ_ORIGIN_ONE,
             vec![
                 Value::from_i64(generation),
                 text_value(identity_key.to_owned()),

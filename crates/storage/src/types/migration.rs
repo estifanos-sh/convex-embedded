@@ -103,8 +103,12 @@ impl StoreContract {
     pub fn for_schema(schema: &super::StoreSchema) -> Self {
         Self {
             app_schema_hash: schema.hash.clone(),
-            bootstrap_layout_hash: manifest_hash(&crate::sql::bootstrap_layout_manifest()),
-            generation_layout_hash: manifest_hash(&crate::sql::generation_contract_manifest()),
+            bootstrap_layout_hash: manifest_hash(
+                &crate::sql::bootstrap::bootstrap_layout_manifest(),
+            ),
+            generation_layout_hash: manifest_hash(
+                &crate::sql::bootstrap::generation_contract_manifest(),
+            ),
             origin_writer_hash: manifest_hash(&origin_writer_manifest()),
             setup_hash: None,
         }
@@ -116,9 +120,10 @@ impl StoreContract {
 
     #[must_use]
     pub(crate) fn has_exact_current_layout(&self) -> bool {
-        self.bootstrap_layout_hash == manifest_hash(&crate::sql::bootstrap_layout_manifest())
+        self.bootstrap_layout_hash
+            == manifest_hash(&crate::sql::bootstrap::bootstrap_layout_manifest())
             && self.generation_layout_hash
-                == manifest_hash(&crate::sql::generation_contract_manifest())
+                == manifest_hash(&crate::sql::bootstrap::generation_contract_manifest())
             && self.origin_writer_hash == manifest_hash(&origin_writer_manifest())
             && self.setup_hash.is_none()
     }

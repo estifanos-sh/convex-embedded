@@ -48,9 +48,9 @@ impl EmbeddedStore {
         generation: i64,
     ) -> Result<Option<Vec<u8>>, StorageError> {
         self.driver
-            .execute(sql::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+            .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
         let cleanup_generation =
-            self.bootstrap_i64_read_unlocked(sql::PAYLOAD_CLEANUP_GENERATION_KEY)?;
+            self.bootstrap_i64_read_unlocked(sql::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY)?;
         if let Some(active) = cleanup_generation {
             if active != generation {
                 return Err(StorageError::Unsatisfiable(format!(
@@ -58,11 +58,11 @@ impl EmbeddedStore {
                 )));
             }
         }
-        let state = self.bootstrap_read_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY)?;
+        let state = self.bootstrap_read_unlocked(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY)?;
         let has_sentinel = self
             .driver
             .run_row(
-                sql::HAS_ORIGIN_PAYLOAD_REACHABLE_SENTINEL,
+                sql::bootstrap::HAS_ORIGIN_PAYLOAD_REACHABLE_SENTINEL,
                 Vec::new(),
                 |_| Ok(()),
             )?
@@ -70,16 +70,18 @@ impl EmbeddedStore {
         if cleanup_generation.is_none() {
             self.transaction_unlocked(|| {
                 self.driver
-                    .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
-                self.driver
-                    .execute(sql::WRITE_ORIGIN_PAYLOAD_REACHABLE_SENTINEL, Vec::new())?;
+                    .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+                self.driver.execute(
+                    sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE_SENTINEL,
+                    Vec::new(),
+                )?;
                 self.write_bootstrap_unlocked(
-                    sql::PAYLOAD_CLEANUP_GENERATION_KEY,
+                    sql::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY,
                     generation.to_string().as_bytes(),
                 )?;
-                self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
+                self.write_bootstrap_unlocked(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
                 self.write_bootstrap_unlocked(
-                    sql::PAYLOAD_CLEANUP_CURSOR_KEY,
+                    sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
                     br#"{"rowId":0,"offset":0}"#,
                 )
             })?;
@@ -97,12 +99,14 @@ impl EmbeddedStore {
         if !has_sentinel {
             self.transaction_unlocked(|| {
                 self.driver
-                    .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
-                self.driver
-                    .execute(sql::WRITE_ORIGIN_PAYLOAD_REACHABLE_SENTINEL, Vec::new())?;
-                self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
+                    .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+                self.driver.execute(
+                    sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE_SENTINEL,
+                    Vec::new(),
+                )?;
+                self.write_bootstrap_unlocked(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
                 self.write_bootstrap_unlocked(
-                    sql::PAYLOAD_CLEANUP_CURSOR_KEY,
+                    sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
                     br#"{"rowId":0,"offset":0}"#,
                 )
             })?;
@@ -116,10 +120,15 @@ impl EmbeddedStore {
         let records = self.origin_payload_reference_page_read_unlocked(cursor)?;
         if records.is_empty() {
             self.transaction_unlocked(|| {
-                self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY, b"delete")?;
+                self.write_bootstrap_unlocked(
+                    sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
+                    b"delete",
+                )?;
                 self.driver.execute(
-                    sql::DELETE_BOOTSTRAP,
-                    vec![text_value(sql::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned())],
+                    sql::bootstrap::DELETE_BOOTSTRAP,
+                    vec![text_value(
+                        sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned(),
+                    )],
                 )
             })?;
             return Ok(MigrationStep {
@@ -136,11 +145,11 @@ impl EmbeddedStore {
         self.transaction_unlocked(|| {
             for hash in &page.hashes {
                 self.driver.execute(
-                    sql::WRITE_ORIGIN_PAYLOAD_REACHABLE,
+                    sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE,
                     vec![Value::Blob(hash.clone())],
                 )?;
             }
-            self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_CURSOR_KEY, &encoded)
+            self.write_bootstrap_unlocked(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY, &encoded)
         })?;
         Ok(MigrationStep {
             done: false,
@@ -150,7 +159,7 @@ impl EmbeddedStore {
 
     fn origin_payload_cleanup_cursor_read_unlocked(&self) -> Result<(i64, usize), StorageError> {
         Ok(self
-            .bootstrap_read_unlocked(sql::PAYLOAD_CLEANUP_CURSOR_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)?
             .map(|bytes| {
                 let value: serde_json::Value = serde_json::from_slice(&bytes)
                     .map_err(|error| json_decode(&error.to_string()))?;
@@ -173,7 +182,7 @@ impl EmbeddedStore {
         let mut records = Vec::with_capacity(if cursor.1 == 0 { 512 } else { 1 });
         if cursor.1 == 0 {
             self.driver.run_rows(
-                sql::READ_ORIGIN_PAYLOAD_REFERENCE_PAGE,
+                sql::bootstrap::READ_ORIGIN_PAYLOAD_REFERENCE_PAGE,
                 vec![Value::from_i64(cursor.0)],
                 |row| {
                     records.push(OriginPayloadReference {
@@ -186,7 +195,7 @@ impl EmbeddedStore {
                 },
             )?;
         } else if let Some(record) = self.driver.run_row(
-            sql::READ_ORIGIN_PAYLOAD_REFERENCE_ONE_AT,
+            sql::bootstrap::READ_ORIGIN_PAYLOAD_REFERENCE_ONE_AT,
             vec![Value::from_i64(cursor.0)],
             |row| {
                 Ok(OriginPayloadReference {
@@ -250,7 +259,7 @@ impl EmbeddedStore {
         &self,
     ) -> Result<(), StorageError> {
         self.driver
-            .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+            .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
         let mut cursor = (0_i64, 0_usize);
         loop {
             let records = self.origin_payload_reference_page_read_unlocked(cursor)?;
@@ -260,32 +269,40 @@ impl EmbeddedStore {
             let page = Self::origin_payload_mark_page_collect(records, cursor)?;
             for hash in &page.hashes {
                 self.driver.execute(
-                    sql::WRITE_ORIGIN_PAYLOAD_REACHABLE,
+                    sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE,
                     vec![Value::Blob(hash.clone())],
                 )?;
             }
             cursor = page.cursor;
         }
         loop {
-            self.driver
-                .execute(sql::DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE, Vec::new())?;
+            self.driver.execute(
+                sql::bootstrap::DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE,
+                Vec::new(),
+            )?;
             if self.driver.changes() == 0 {
                 break;
             }
         }
         self.driver
-            .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
+            .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
     }
 
     fn origin_payload_cleanup_delete_step_unlocked(&self) -> Result<MigrationStep, StorageError> {
         let has_unreachable = self
             .driver
-            .run_row(sql::HAS_UNREACHABLE_ORIGIN_PAYLOAD, Vec::new(), |_| Ok(()))?
+            .run_row(
+                sql::bootstrap::HAS_UNREACHABLE_ORIGIN_PAYLOAD,
+                Vec::new(),
+                |_| Ok(()),
+            )?
             .is_some();
         if has_unreachable {
             let deleted = self.transaction_unlocked(|| {
-                self.driver
-                    .execute(sql::DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE, Vec::new())?;
+                self.driver.execute(
+                    sql::bootstrap::DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE,
+                    Vec::new(),
+                )?;
                 Ok(self.driver.changes())
             })?;
             return Ok(MigrationStep {
@@ -294,10 +311,12 @@ impl EmbeddedStore {
             });
         }
         self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::PAYLOAD_CLEANUP_STATE_KEY, b"complete")?;
+            self.write_bootstrap_unlocked(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"complete")?;
             self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned())],
+                sql::bootstrap::DELETE_BOOTSTRAP,
+                vec![text_value(
+                    sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned(),
+                )],
             )
         })?;
         Ok(MigrationStep {

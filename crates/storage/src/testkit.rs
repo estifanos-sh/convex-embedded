@@ -691,7 +691,7 @@ pub fn read_doc_sql(table: &str) -> String {
 }
 
 pub fn generation_sql(sql: &str) -> String {
-    crate::sql::generation_sql(sql, 1).into_owned()
+    crate::sql::bootstrap::generation_sql(sql, 1).into_owned()
 }
 
 /// Point-read SQL on the internal tables that share the composite-PK mis-planning hazard, exposed so

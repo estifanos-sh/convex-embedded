@@ -9,7 +9,7 @@ impl EmbeddedStore {
         generation: i64,
     ) -> Result<MigrationStep, StorageError> {
         let materialized = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
             .as_deref()
             == Some(b"complete");
         if materialized {
@@ -19,7 +19,7 @@ impl EmbeddedStore {
             });
         }
         let cursor = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
             .map(|bytes| -> Result<OriginCursor, StorageError> {
                 let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -37,10 +37,15 @@ impl EmbeddedStore {
         let page = self.origin_page_read_unlocked(generation, &cursor, 512)?;
         if page.is_empty() {
             self.transaction_unlocked(|| {
-                self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY, b"complete")?;
+                self.write_bootstrap_unlocked(
+                    sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+                    b"complete",
+                )?;
                 self.driver.execute(
-                    sql::DELETE_BOOTSTRAP,
-                    vec![text_value(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned())],
+                    sql::bootstrap::DELETE_BOOTSTRAP,
+                    vec![text_value(
+                        sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned(),
+                    )],
                 )
             })?;
             return Ok(MigrationStep {
@@ -63,8 +68,14 @@ impl EmbeddedStore {
             for record in &page {
                 self.materialize_checked_origin_record_unlocked(record)?;
             }
-            self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY, b"running")?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY, &encoded)
+            self.write_bootstrap_unlocked(
+                sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+                b"running",
+            )?;
+            self.write_bootstrap_unlocked(
+                sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
+                &encoded,
+            )
         });
         *lock(&self.candidate_seed_source) = None;
         written?;
@@ -80,7 +91,9 @@ impl EmbeddedStore {
         &self,
         generation: i64,
     ) -> Result<Option<Arc<StoreSchema>>, StorageError> {
-        let Some(source) = self.bootstrap_i64_read_unlocked(sql::CANDIDATE_SOURCE_KEY)? else {
+        let Some(source) =
+            self.bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_SOURCE_KEY)?
+        else {
             return Ok(None);
         };
         if source == generation {
@@ -142,7 +155,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<OriginRecord>, StorageError> {
         let mut records = Vec::with_capacity(page_size);
         self.driver.run_rows(
-            sql::READ_ORIGIN,
+            sql::bootstrap::READ_ORIGIN,
             vec![
                 Value::from_i64(generation),
                 text_value(after.identity_key.clone()),
@@ -573,7 +586,7 @@ impl EmbeddedStore {
         hash: &[u8],
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let bytes = self.driver.run_row(
-            sql::READ_ORIGIN_PAYLOAD,
+            sql::bootstrap::READ_ORIGIN_PAYLOAD,
             vec![Value::Blob(hash.to_vec())],
             |row| blob_at(row, 0),
         )?;

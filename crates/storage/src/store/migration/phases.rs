@@ -49,13 +49,16 @@ impl EmbeddedStore {
                 resumed: false,
             });
         }
-        if !existing_tables.iter().any(|table| table == sql::BOOTSTRAP) {
+        if !existing_tables
+            .iter()
+            .any(|table| table == sql::bootstrap::BOOTSTRAP)
+        {
             return Err(StorageError::IncompatibleStore(
                 "the store has no current bootstrap layout; the store was preserved".to_owned(),
             ));
         }
         let resolved_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
+            .bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active generation; the store was preserved".to_owned(),
@@ -71,7 +74,7 @@ impl EmbeddedStore {
         })?;
         let deleted_generations = self.deleted_generations_read_unlocked()?;
         let active = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active contract; the store was preserved".to_owned(),
@@ -85,7 +88,8 @@ impl EmbeddedStore {
             ));
         }
         self.leader_fence_validate_for_contract_unlocked(&active)?;
-        let active_setup_hash = self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)?;
+        let active_setup_hash =
+            self.setup_hash_read_unlocked(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)?;
         let target_setup_hash = Self::target_setup_hash(&active_setup_hash, schema);
         target_contract_hash = target
             .hash()
@@ -126,25 +130,25 @@ impl EmbeddedStore {
         let target_json = serde_json::to_vec(&target)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let resume = self
-            .bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)?
-            .zip(self.bootstrap_i64_read_unlocked(sql::CANDIDATE_SOURCE_KEY)?)
+            .bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_GENERATION_KEY)?
+            .zip(self.bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_SOURCE_KEY)?)
             .filter(|(_, source)| *source == active_generation)
             .filter(|_| {
-                self.bootstrap_read_unlocked(sql::CANDIDATE_CONTRACT_KEY)
+                self.bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_CONTRACT_KEY)
                     .ok()
                     .flatten()
                     .as_deref()
                     == Some(target_json.as_slice())
             })
             .filter(|_| {
-                self.bootstrap_read_unlocked(sql::CANDIDATE_SETUP_HASH_KEY)
+                self.bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_SETUP_HASH_KEY)
                     .ok()
                     .flatten()
                     .as_deref()
                     == Some(target_setup_hash.as_bytes())
             })
             .filter(|_| {
-                self.bootstrap_read_unlocked(sql::CANDIDATE_DELETE_STATE_KEY)
+                self.bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_DELETE_STATE_KEY)
                     .ok()
                     .flatten()
                     .as_deref()
@@ -157,7 +161,7 @@ impl EmbeddedStore {
             // Resetting only the cursor would replay non-idempotent system records (notably
             // mutations) over their partial prior copies.
             if self
-                .bootstrap_read_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY)?
+                .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY)?
                 .as_deref()
                 == Some(b"running")
             {
@@ -167,7 +171,10 @@ impl EmbeddedStore {
                     self.reset_candidate_projection_unlocked(schema, candidate_generation);
                 self.driver.generation_write(previous_generation);
                 rebuilt?;
-                self.write_bootstrap_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY, b"pending")?;
+                self.write_bootstrap_unlocked(
+                    sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY,
+                    b"pending",
+                )?;
             }
             return Ok(MigrationCandidate {
                 active_generation,
@@ -175,7 +182,7 @@ impl EmbeddedStore {
                 cleanup_generation: None,
                 source_schema,
                 setup_complete: matches!(
-                    self.bootstrap_read_unlocked(sql::CANDIDATE_SETUP_STATE_KEY)?
+                    self.bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
                         .as_deref(),
                     Some(b"complete" | b"skipped")
                 ),
@@ -187,7 +194,8 @@ impl EmbeddedStore {
             });
         }
 
-        let stale_candidate = self.bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)?;
+        let stale_candidate =
+            self.bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_GENERATION_KEY)?;
         if let Some(stale) = stale_candidate {
             if stale <= active_generation {
                 return Err(StorageError::IncompatibleStore(
@@ -196,12 +204,15 @@ impl EmbeddedStore {
                 ));
             }
             if self
-                .bootstrap_read_unlocked(sql::CANDIDATE_DELETE_STATE_KEY)?
+                .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_DELETE_STATE_KEY)?
                 .as_deref()
                 != Some(b"authorized")
             {
                 self.transaction_unlocked(|| {
-                    self.write_bootstrap_unlocked(sql::CANDIDATE_DELETE_STATE_KEY, b"authorized")
+                    self.write_bootstrap_unlocked(
+                        sql::bootstrap::CANDIDATE_DELETE_STATE_KEY,
+                        b"authorized",
+                    )
                 })?;
             }
             return Ok(MigrationCandidate {
@@ -218,7 +229,7 @@ impl EmbeddedStore {
             });
         }
         let candidate_generation = self
-            .bootstrap_i64_read_unlocked(sql::NEXT_GENERATION_KEY)?
+            .bootstrap_i64_read_unlocked(sql::bootstrap::NEXT_GENERATION_KEY)?
             .unwrap_or_else(|| active_generation.saturating_add(1));
         if candidate_generation <= active_generation {
             return Err(StorageError::IncompatibleStore(
@@ -237,50 +248,65 @@ impl EmbeddedStore {
             self.write_meta_unlocked(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
             self.write_meta_unlocked(SCHEMA_MANIFEST_KEY, &schema_manifest)?;
             self.write_bootstrap_unlocked(
-                sql::CANDIDATE_GENERATION_KEY,
+                sql::bootstrap::CANDIDATE_GENERATION_KEY,
                 candidate_generation.to_string().as_bytes(),
             )?;
             self.write_bootstrap_unlocked(
-                sql::CANDIDATE_SOURCE_KEY,
+                sql::bootstrap::CANDIDATE_SOURCE_KEY,
                 active_generation.to_string().as_bytes(),
             )?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_CONTRACT_KEY, &target_json)?;
+            self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_CONTRACT_KEY, &target_json)?;
             self.write_bootstrap_unlocked(
-                sql::CANDIDATE_SETUP_HASH_KEY,
+                sql::bootstrap::CANDIDATE_SETUP_HASH_KEY,
                 target_setup_hash.as_bytes(),
             )?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_COPY_STATE_KEY, b"pending")?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
+            self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"pending")?;
             self.write_bootstrap_unlocked(
-                sql::CANDIDATE_SETUP_STATE_KEY,
+                sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+                b"pending",
+            )?;
+            self.write_bootstrap_unlocked(
+                sql::bootstrap::CANDIDATE_SETUP_STATE_KEY,
                 if target_setup_hash.is_empty() {
                     b"skipped"
                 } else {
                     b"pending"
                 },
             )?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY, b"pending")?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY, b"collecting")?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::CANDIDATE_DELETE_STATE_KEY.to_owned())],
+            self.write_bootstrap_unlocked(
+                sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY,
+                b"pending",
+            )?;
+            self.write_bootstrap_unlocked(
+                sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
+                b"collecting",
             )?;
             self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::CANDIDATE_COPY_CURSOR_KEY.to_owned())],
-            )?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
-                vec![text_value(sql::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned())],
-            )?;
-            self.driver.execute(
-                sql::DELETE_BOOTSTRAP,
+                sql::bootstrap::DELETE_BOOTSTRAP,
                 vec![text_value(
-                    sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY.to_owned(),
+                    sql::bootstrap::CANDIDATE_DELETE_STATE_KEY.to_owned(),
+                )],
+            )?;
+            self.driver.execute(
+                sql::bootstrap::DELETE_BOOTSTRAP,
+                vec![text_value(
+                    sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
+                )],
+            )?;
+            self.driver.execute(
+                sql::bootstrap::DELETE_BOOTSTRAP,
+                vec![text_value(
+                    sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned(),
+                )],
+            )?;
+            self.driver.execute(
+                sql::bootstrap::DELETE_BOOTSTRAP,
+                vec![text_value(
+                    sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY.to_owned(),
                 )],
             )?;
             self.write_bootstrap_unlocked(
-                sql::NEXT_GENERATION_KEY,
+                sql::bootstrap::NEXT_GENERATION_KEY,
                 candidate_generation
                     .saturating_add(1)
                     .to_string()
@@ -292,7 +318,7 @@ impl EmbeddedStore {
         match written {
             Ok(()) => self.commit_transaction_unlocked()?,
             Err(error) => {
-                let rolled = self.driver.execute(sql::ROLLBACK, Vec::new());
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 return Err(combine_rollback(error, rolled));
             }
         }
@@ -323,7 +349,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.ensure_candidate_unlocked(generation)?;
         let active_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
+            .bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active generation; the store was preserved".to_owned(),
@@ -354,7 +380,7 @@ impl EmbeddedStore {
         let bound_generation = self.driver.generation();
         let bound_tables = lock(&self.tables).clone();
         let active_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
+            .bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active generation; the store was preserved".to_owned(),
@@ -387,7 +413,7 @@ impl EmbeddedStore {
             ));
         }
         self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::CANDIDATE_SETUP_STATE_KEY, b"complete")
+            self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_SETUP_STATE_KEY, b"complete")
         })
     }
 
@@ -396,7 +422,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.ensure_candidate_unlocked(generation)?;
         let source_generation = self
-            .bootstrap_i64_read_unlocked(sql::CANDIDATE_SOURCE_KEY)?
+            .bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_SOURCE_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "candidate source generation is missing; the active store was preserved"
@@ -404,7 +430,7 @@ impl EmbeddedStore {
                 )
             })?;
         if self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .is_none()
         {
             return Err(StorageError::IncompatibleStore(
@@ -412,7 +438,7 @@ impl EmbeddedStore {
             ));
         }
         if self
-            .bootstrap_contract_read_unlocked(sql::CANDIDATE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::CANDIDATE_CONTRACT_KEY)?
             .is_none()
         {
             return Err(StorageError::IncompatibleStore(
@@ -432,7 +458,7 @@ impl EmbeddedStore {
         validate_store_schema(schema)?;
         let _guard = lock(&self.operation_lock);
         self.ensure_candidate_unlocked(generation)?;
-        if self.bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
+        if self.bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             != Some(self.driver.generation())
         {
             return Err(StorageError::Unsatisfiable(
@@ -440,7 +466,7 @@ impl EmbeddedStore {
             ));
         }
         let candidate_target = self
-            .bootstrap_contract_read_unlocked(sql::CANDIDATE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::CANDIDATE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "candidate target contract is missing; the active store was preserved"
@@ -449,16 +475,17 @@ impl EmbeddedStore {
             })?;
         let target = StoreContract::for_schema(schema);
         let active = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "active contract is missing; the active store was preserved".to_owned(),
                 )
             })?;
         self.leader_fence_validate_for_contract_unlocked(&active)?;
-        let active_setup = self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)?;
+        let active_setup = self.setup_hash_read_unlocked(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)?;
         let target_setup = Self::target_setup_hash(&active_setup, schema);
-        let candidate_setup = self.setup_hash_read_unlocked(sql::CANDIDATE_SETUP_HASH_KEY)?;
+        let candidate_setup =
+            self.setup_hash_read_unlocked(sql::bootstrap::CANDIDATE_SETUP_HASH_KEY)?;
         if candidate_target != target {
             return Err(StorageError::IncompatibleStore(
                 "candidate contract no longer matches the target".to_owned(),
@@ -471,7 +498,7 @@ impl EmbeddedStore {
             ));
         }
         if !matches!(
-            self.bootstrap_read_unlocked(sql::CANDIDATE_SETUP_STATE_KEY)?
+            self.bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_SETUP_STATE_KEY)?
                 .as_deref(),
             Some(b"complete" | b"skipped")
         ) {
@@ -480,7 +507,7 @@ impl EmbeddedStore {
             ));
         }
         if self
-            .bootstrap_read_unlocked(sql::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
             .as_deref()
             != Some(b"complete")
         {
@@ -489,7 +516,7 @@ impl EmbeddedStore {
             ));
         }
         let finalize_state = self
-            .bootstrap_read_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY)?
             .unwrap_or_else(|| b"pending".to_vec());
         if finalize_state.as_slice() == b"running" {
             return Ok(());
@@ -518,7 +545,7 @@ impl EmbeddedStore {
         // clean target projection and never a half-reset generation.
         let reset = self.transaction_unlocked(|| {
             self.reset_candidate_projection_unlocked(schema, generation)?;
-            self.write_bootstrap_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY, b"running")
+            self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY, b"running")
         });
         self.driver.generation_write(previous_generation);
         *lock(&self.tables) = previous_tables;
@@ -536,7 +563,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.ensure_candidate_unlocked(generation)?;
         let active_generation = self
-            .bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
+            .bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active generation; the active store was preserved".to_owned(),
@@ -548,11 +575,11 @@ impl EmbeddedStore {
             ));
         }
         if self
-            .bootstrap_read_unlocked(sql::CANDIDATE_FINALIZE_STATE_KEY)?
+            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY)?
             .as_deref()
             != Some(b"running")
             || self
-                .bootstrap_read_unlocked(sql::CANDIDATE_MATERIALIZE_STATE_KEY)?
+                .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
                 .as_deref()
                 != Some(b"complete")
         {
@@ -561,7 +588,7 @@ impl EmbeddedStore {
             ));
         }
         let candidate_target = self
-            .bootstrap_contract_read_unlocked(sql::CANDIDATE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::CANDIDATE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "candidate target contract is missing; the active store was preserved"
@@ -570,16 +597,17 @@ impl EmbeddedStore {
             })?;
         let target = StoreContract::for_schema(schema);
         let active = self
-            .bootstrap_contract_read_unlocked(sql::ACTIVE_CONTRACT_KEY)?
+            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "active contract is missing; the active store was preserved".to_owned(),
                 )
             })?;
         self.leader_fence_validate_for_contract_unlocked(&active)?;
-        let active_setup = self.setup_hash_read_unlocked(sql::ACTIVE_SETUP_HASH_KEY)?;
+        let active_setup = self.setup_hash_read_unlocked(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)?;
         let target_setup = Self::target_setup_hash(&active_setup, schema);
-        let candidate_setup = self.setup_hash_read_unlocked(sql::CANDIDATE_SETUP_HASH_KEY)?;
+        let candidate_setup =
+            self.setup_hash_read_unlocked(sql::bootstrap::CANDIDATE_SETUP_HASH_KEY)?;
         if candidate_target != target {
             return Err(StorageError::IncompatibleStore(
                 "candidate contract no longer matches the target".to_owned(),
@@ -645,7 +673,7 @@ impl EmbeddedStore {
             }
         };
         let cutover = self.transaction_unlocked(|| {
-            if self.bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)?
+            if self.bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
                 != Some(active_generation)
             {
                 return Err(StorageError::IncompatibleStore(
@@ -653,33 +681,38 @@ impl EmbeddedStore {
                 ));
             }
             self.write_bootstrap_unlocked(
-                sql::ACTIVE_GENERATION_KEY,
+                sql::bootstrap::ACTIVE_GENERATION_KEY,
                 generation.to_string().as_bytes(),
             )?;
-            self.write_bootstrap_unlocked(sql::ACTIVE_CONTRACT_KEY, &contract)?;
-            self.write_bootstrap_unlocked(sql::ACTIVE_SETUP_HASH_KEY, target_setup.as_bytes())?;
+            self.write_bootstrap_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
+            self.write_bootstrap_unlocked(
+                sql::bootstrap::ACTIVE_SETUP_HASH_KEY,
+                target_setup.as_bytes(),
+            )?;
             let mut deleted = self.deleted_generations_read_unlocked()?;
             if !deleted.contains(&active_generation) {
                 deleted.push(active_generation);
             }
             self.deleted_generations_write_unlocked(&deleted)?;
             for key in [
-                sql::CANDIDATE_GENERATION_KEY,
-                sql::CANDIDATE_SOURCE_KEY,
-                sql::CANDIDATE_CONTRACT_KEY,
-                sql::CANDIDATE_SETUP_HASH_KEY,
-                sql::CANDIDATE_COPY_STATE_KEY,
-                sql::CANDIDATE_MATERIALIZE_STATE_KEY,
-                sql::CANDIDATE_SETUP_STATE_KEY,
-                sql::CANDIDATE_FINALIZE_STATE_KEY,
-                sql::CANDIDATE_COPY_CURSOR_KEY,
-                sql::CANDIDATE_MATERIALIZE_CURSOR_KEY,
-                sql::CANDIDATE_QUEUE_POLICY_STATE_KEY,
-                sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
-                sql::CANDIDATE_DELETE_STATE_KEY,
+                sql::bootstrap::CANDIDATE_GENERATION_KEY,
+                sql::bootstrap::CANDIDATE_SOURCE_KEY,
+                sql::bootstrap::CANDIDATE_CONTRACT_KEY,
+                sql::bootstrap::CANDIDATE_SETUP_HASH_KEY,
+                sql::bootstrap::CANDIDATE_COPY_STATE_KEY,
+                sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+                sql::bootstrap::CANDIDATE_SETUP_STATE_KEY,
+                sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY,
+                sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY,
+                sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
+                sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
+                sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
+                sql::bootstrap::CANDIDATE_DELETE_STATE_KEY,
             ] {
-                self.driver
-                    .execute(sql::DELETE_BOOTSTRAP, vec![text_value(key.to_owned())])?;
+                self.driver.execute(
+                    sql::bootstrap::DELETE_BOOTSTRAP,
+                    vec![text_value(key.to_owned())],
+                )?;
             }
             Ok(())
         });
@@ -721,7 +754,9 @@ impl EmbeddedStore {
     /// Remove a deleted generation after a later active generation has opened successfully.
     pub fn migration_delete_step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
         let _guard = lock(&self.operation_lock);
-        if self.bootstrap_i64_read_unlocked(sql::ACTIVE_GENERATION_KEY)? == Some(generation) {
+        if self.bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
+            == Some(generation)
+        {
             return Err(StorageError::Unsatisfiable(
                 "published active generation cannot be deleted".to_owned(),
             ));
@@ -731,8 +766,9 @@ impl EmbeddedStore {
                 "currently bound generation cannot be deleted".to_owned(),
             ));
         }
-        let stale_candidate =
-            self.bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)? == Some(generation);
+        let stale_candidate = self
+            .bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_GENERATION_KEY)?
+            == Some(generation);
         let deleted_generation = self
             .deleted_generations_read_unlocked()?
             .contains(&generation);
@@ -743,7 +779,7 @@ impl EmbeddedStore {
         }
         if stale_candidate
             && self
-                .bootstrap_read_unlocked(sql::CANDIDATE_DELETE_STATE_KEY)?
+                .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_DELETE_STATE_KEY)?
                 .as_deref()
                 != Some(b"authorized")
         {
@@ -754,7 +790,7 @@ impl EmbeddedStore {
         let has_origins = self
             .driver
             .run_row(
-                sql::HAS_ORIGIN_GENERATION,
+                sql::bootstrap::HAS_ORIGIN_GENERATION,
                 vec![Value::from_i64(generation)],
                 |_| Ok(()),
             )?
@@ -762,7 +798,7 @@ impl EmbeddedStore {
         if has_origins {
             let deleted = self.transaction_unlocked(|| {
                 self.driver.execute(
-                    sql::DELETE_ORIGIN_GENERATION_PAGE,
+                    sql::bootstrap::DELETE_ORIGIN_GENERATION_PAGE,
                     vec![Value::from_i64(generation)],
                 )?;
                 Ok(self.driver.changes())
@@ -793,7 +829,7 @@ impl EmbeddedStore {
         }
         self.transaction_unlocked(|| {
             if stale_candidate {
-                if self.bootstrap_i64_read_unlocked(sql::CANDIDATE_GENERATION_KEY)?
+                if self.bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_GENERATION_KEY)?
                     != Some(generation)
                 {
                     return Err(StorageError::IncompatibleStore(
@@ -807,15 +843,17 @@ impl EmbeddedStore {
                 self.deleted_generations_write_unlocked(&deleted)
             }?;
             for key in [
-                sql::PAYLOAD_CLEANUP_GENERATION_KEY,
-                sql::PAYLOAD_CLEANUP_STATE_KEY,
-                sql::PAYLOAD_CLEANUP_CURSOR_KEY,
+                sql::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY,
+                sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY,
+                sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
             ] {
-                self.driver
-                    .execute(sql::DELETE_BOOTSTRAP, vec![text_value(key.to_owned())])?;
+                self.driver.execute(
+                    sql::bootstrap::DELETE_BOOTSTRAP,
+                    vec![text_value(key.to_owned())],
+                )?;
             }
             self.driver
-                .execute(sql::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
+                .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
         })?;
         Ok(MigrationStep {
             done: true,
@@ -825,28 +863,31 @@ impl EmbeddedStore {
 
     fn candidate_metadata_clear_unlocked(&self) -> Result<(), StorageError> {
         for key in [
-            sql::CANDIDATE_GENERATION_KEY,
-            sql::CANDIDATE_SOURCE_KEY,
-            sql::CANDIDATE_CONTRACT_KEY,
-            sql::CANDIDATE_SETUP_HASH_KEY,
-            sql::CANDIDATE_COPY_STATE_KEY,
-            sql::CANDIDATE_MATERIALIZE_STATE_KEY,
-            sql::CANDIDATE_SETUP_STATE_KEY,
-            sql::CANDIDATE_FINALIZE_STATE_KEY,
-            sql::CANDIDATE_COPY_CURSOR_KEY,
-            sql::CANDIDATE_MATERIALIZE_CURSOR_KEY,
-            sql::CANDIDATE_QUEUE_POLICY_STATE_KEY,
-            sql::CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
-            sql::CANDIDATE_DELETE_STATE_KEY,
+            sql::bootstrap::CANDIDATE_GENERATION_KEY,
+            sql::bootstrap::CANDIDATE_SOURCE_KEY,
+            sql::bootstrap::CANDIDATE_CONTRACT_KEY,
+            sql::bootstrap::CANDIDATE_SETUP_HASH_KEY,
+            sql::bootstrap::CANDIDATE_COPY_STATE_KEY,
+            sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+            sql::bootstrap::CANDIDATE_SETUP_STATE_KEY,
+            sql::bootstrap::CANDIDATE_FINALIZE_STATE_KEY,
+            sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY,
+            sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
+            sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
+            sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
+            sql::bootstrap::CANDIDATE_DELETE_STATE_KEY,
         ] {
-            self.driver
-                .execute(sql::DELETE_BOOTSTRAP, vec![text_value(key.to_owned())])?;
+            self.driver.execute(
+                sql::bootstrap::DELETE_BOOTSTRAP,
+                vec![text_value(key.to_owned())],
+            )?;
         }
         Ok(())
     }
 
     fn deleted_generations_read_unlocked(&self) -> Result<Vec<i64>, StorageError> {
-        let Some(bytes) = self.bootstrap_read_unlocked(sql::DELETED_GENERATIONS_KEY)? else {
+        let Some(bytes) = self.bootstrap_read_unlocked(sql::bootstrap::DELETED_GENERATIONS_KEY)?
+        else {
             return Ok(Vec::new());
         };
         let generations: Vec<i64> = serde_json::from_slice(&bytes).map_err(|error| {
@@ -865,6 +906,6 @@ impl EmbeddedStore {
     fn deleted_generations_write_unlocked(&self, generations: &[i64]) -> Result<(), StorageError> {
         let encoded = serde_json::to_vec(generations)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap_unlocked(sql::DELETED_GENERATIONS_KEY, &encoded)
+        self.write_bootstrap_unlocked(sql::bootstrap::DELETED_GENERATIONS_KEY, &encoded)
     }
 }

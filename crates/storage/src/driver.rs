@@ -68,7 +68,7 @@ impl TursoDriver {
         driver.tune()?;
         crate::log_open_phase("pragmas", tuned);
         let probed = Instant::now();
-        driver.run_rows(sql::LIST_TABLES, Vec::new(), |_| Ok(()))?;
+        driver.run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |_| Ok(()))?;
         crate::log_open_phase("first_read", probed);
         Ok(driver)
     }
@@ -111,7 +111,7 @@ impl TursoDriver {
         I: IntoIterator<Item = Value>,
     {
         #[cfg(any(test, feature = "testkit"))]
-        if sql == sql::COMMIT && FAIL_NEXT_COMMIT.replace(false) {
+        if sql == sql::bootstrap::COMMIT && FAIL_NEXT_COMMIT.replace(false) {
             return Err(turso_core::LimboError::Busy.into());
         }
         self.run_rows(sql, params, |_| Ok(()))
@@ -149,7 +149,7 @@ impl TursoDriver {
     where
         I: IntoIterator<Item = Value>,
     {
-        let sql = sql::generation_sql(sql, self.generation());
+        let sql = sql::bootstrap::generation_sql(sql, self.generation());
         let sql = sql.as_ref();
         let mut stmt = self.take_stmt(sql)?;
         bind(&mut stmt, params)?;
@@ -220,7 +220,7 @@ impl TursoDriver {
     }
 
     fn tune(&self) -> Result<(), StorageError> {
-        for pragma in sql::PRAGMAS {
+        for pragma in sql::bootstrap::PRAGMAS {
             self.execute(pragma, Vec::new())?;
         }
         self.conn.set_busy_timeout(Duration::from_secs(5));
@@ -264,14 +264,16 @@ mod tests {
             .execute("CREATE TABLE half_step (id INTEGER PRIMARY KEY) STRICT", [])
             .expect("create table");
         driver
-            .execute(sql::BEGIN_TRANSACTION, [])
+            .execute(sql::bootstrap::BEGIN_TRANSACTION, [])
             .expect("open seed transaction");
         for id in 1..=SEEDED {
             driver
                 .execute("INSERT INTO half_step VALUES (?)", [Value::from_i64(id)])
                 .expect("seed row");
         }
-        driver.execute(sql::COMMIT, []).expect("commit seed rows");
+        driver
+            .execute(sql::bootstrap::COMMIT, [])
+            .expect("commit seed rows");
         driver.run_rows(SCAN, [], |_| Ok(())).expect("warm cache");
         driver
     }
@@ -309,7 +311,7 @@ mod tests {
     fn breaking_out_of_a_cached_read_inside_a_transaction_still_commits() {
         let driver = seeded_driver("storage-driver-break-commit");
         driver
-            .execute(sql::BEGIN_TRANSACTION, [])
+            .execute(sql::bootstrap::BEGIN_TRANSACTION, [])
             .expect("open transaction");
         break_after_first_row(&driver);
         driver
@@ -319,7 +321,7 @@ mod tests {
             )
             .expect("write inside the transaction");
         driver
-            .execute(sql::COMMIT, [])
+            .execute(sql::bootstrap::COMMIT, [])
             .expect("commit after a half-stepped cached read");
         assert_eq!(scan_ids(&driver), [seeded_ids(), vec![SEEDED + 1]].concat());
     }
@@ -328,7 +330,7 @@ mod tests {
     fn breaking_out_of_a_cached_read_after_a_write_still_commits() {
         let driver = seeded_driver("storage-driver-write-then-break");
         driver
-            .execute(sql::BEGIN_TRANSACTION, [])
+            .execute(sql::bootstrap::BEGIN_TRANSACTION, [])
             .expect("open transaction");
         driver
             .execute(
@@ -338,7 +340,7 @@ mod tests {
             .expect("write inside the transaction");
         break_after_first_row(&driver);
         driver
-            .execute(sql::COMMIT, [])
+            .execute(sql::bootstrap::COMMIT, [])
             .expect("commit after a half-stepped cached read");
         assert_eq!(scan_ids(&driver), [seeded_ids(), vec![SEEDED + 1]].concat());
     }
@@ -347,7 +349,7 @@ mod tests {
     fn breaking_out_of_a_cached_read_inside_a_transaction_still_rolls_back() {
         let driver = seeded_driver("storage-driver-break-rollback");
         driver
-            .execute(sql::BEGIN_TRANSACTION, [])
+            .execute(sql::bootstrap::BEGIN_TRANSACTION, [])
             .expect("open transaction");
         driver
             .execute(
@@ -357,7 +359,7 @@ mod tests {
             .expect("write inside the transaction");
         break_after_first_row(&driver);
         driver
-            .execute(sql::ROLLBACK, [])
+            .execute(sql::bootstrap::ROLLBACK, [])
             .expect("roll back after a half-stepped cached read");
         assert_eq!(scan_ids(&driver), seeded_ids());
     }
@@ -366,11 +368,11 @@ mod tests {
     fn a_cached_statement_half_stepped_in_a_transaction_replays_every_row_on_reuse() {
         let driver = seeded_driver("storage-driver-break-reuse");
         driver
-            .execute(sql::BEGIN_TRANSACTION, [])
+            .execute(sql::bootstrap::BEGIN_TRANSACTION, [])
             .expect("open transaction");
         break_after_first_row(&driver);
         assert_eq!(scan_ids(&driver), seeded_ids());
-        driver.execute(sql::COMMIT, []).expect("commit");
+        driver.execute(sql::bootstrap::COMMIT, []).expect("commit");
     }
 }
 
