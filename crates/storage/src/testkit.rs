@@ -48,8 +48,14 @@ pub fn cutover_migration(
     generation: i64,
 ) -> Result<(), StorageError> {
     store.migration_finalize_prepare(schema, generation)?;
-    bind_migration(store, schema, generation)?;
-    store.migration_unbind()?;
+    store.migration_bind_prepare(schema, generation)?;
+    let materialization: Result<(), StorageError> = (|| {
+        while !store.migration_materialize_step(generation)?.done {}
+        Ok(())
+    })();
+    let unbind = store.migration_unbind();
+    materialization?;
+    unbind?;
     store.migration_cutover(schema, generation)
 }
 

@@ -1805,7 +1805,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            69
+            68
         );
         assert_eq!(
             item["page"][0]["owners"][0]["ref"]["bytes"]
