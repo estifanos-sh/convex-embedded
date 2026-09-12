@@ -157,7 +157,7 @@ describe("generated contracts", () => {
     );
     expectSurfaceDrift(
       "storage",
-      "crates/storage/src/sql.rs",
+      "crates/storage/src/sql/core.rs",
       "fn quote_ident(",
       "fn quote_ident_probe(",
     );
