@@ -29,16 +29,14 @@ import {
   stripJsonComments,
 } from "./lexical";
 import {
-  EMBEDDED_GENERATED_FORMAT_VERSION,
   toEmbeddedGeneratedSchema,
   renderEmbeddedGenerated as renderGenerated,
   type EmbeddedGeneratedIdentity,
   type EmbeddedGeneratedSchema,
 } from "./generated";
+import { isInside } from "./path";
 
-export { readLocalExportNames } from "./lexical";
 export {
-  EMBEDDED_GENERATED_FORMAT_VERSION,
   renderEmbeddedGenerated,
   type EmbeddedGeneratedIdentity,
   type EmbeddedGeneratedSchema,
@@ -104,6 +102,7 @@ export interface EmbeddedBundleInput {
   generatedPath?: string;
 }
 
+/** Generated embedded contract source and the bundle used to produce it. */
 export interface GenerateEmbeddedResult {
   bundle: EmbeddedBundleResult;
   path: string;
@@ -187,21 +186,27 @@ export interface EmbeddedBundleResult {
   diagnostics: EmbeddedModuleDiagnostic[];
 }
 
+/** Placement at which an application function is available. */
 export type FunctionPlacement = "replicated" | "remote";
+/** Convex function category recorded in an embedded manifest. */
 export type EmbeddedFunctionKind = "query" | "mutation" | "action";
+/** Convex visibility recorded in an embedded manifest. */
 export type EmbeddedFunctionVisibility = "public" | "internal";
 
+/** One callable function registration in an {@link EmbeddedFunctionManifest}. */
 export interface EmbeddedFunctionManifestEntry {
   kind: EmbeddedFunctionKind;
   placement: FunctionPlacement;
   visibility: EmbeddedFunctionVisibility;
 }
 
+/** Canonical device-callable function registrations, keyed by module and export name. */
 export type EmbeddedFunctionManifest = Record<
   string,
   Record<string, EmbeddedFunctionManifestEntry>
 >;
 
+/** Immutable local-module export identity recorded in an application artifact. */
 export interface LocalExportDescriptor {
   name: string;
   reference: string;
@@ -217,6 +222,7 @@ export interface LocalSetupDescriptor extends LocalExportDescriptor {
   closureHash: string;
 }
 
+/** Content-addressed application module included in an {@link AppArtifact}. */
 export interface AppArtifactModule {
   contentHash: string;
   exports: LocalExportDescriptor[];
@@ -234,7 +240,6 @@ export interface AppArtifact {
   artifactHash: string;
   executionHash: string;
   expectedBinding: { mobileContractId: string; storageContractId: string };
-  format: 1;
   modules: AppArtifactModule[];
   replicationHash: string;
   schemaHash: string;
@@ -284,7 +289,13 @@ export async function createEmbeddedBundle(
   return createEmbeddedBundleInner(input, true);
 }
 
-/** Writes the checked-in generated contract and returns the bundle it was rendered from. */
+/**
+ * Generates and atomically writes the checked-in embedded contract for an analyzed application.
+ *
+ * @param input Schema analysis and source-layout inputs.
+ * @returns The generated source, destination path, and bundle.
+ * @throws If sources cannot be scanned or the generated file cannot be replaced.
+ */
 export async function generateEmbedded(
   input: EmbeddedBundleInput,
 ): Promise<GenerateEmbeddedResult> {
@@ -437,8 +448,6 @@ async function createEmbeddedBundleInner(
     }
     const [placement] = placements;
     placementByFile.set(resolved, placement!);
-    // A re-export target's own text carries no placement the device import graph can read, so the
-    // graph's remote and Node refusals would never fire for a module that imports it directly.
     for (const origin of origins.values()) {
       if (origin !== resolved) placementByFile.set(origin, placement!);
     }
@@ -465,8 +474,6 @@ async function createEmbeddedBundleInner(
     });
   }
 
-  // A module a retained device entrypoint reaches is a helper, not a function module that went
-  // quiet, so the reachability answer has to wait for the graph above.
   const diagnostics: EmbeddedModuleDiagnostic[] = silent
     .filter((module) => !sourceFiles.has(module.file))
     .map((module) => ({
@@ -536,7 +543,6 @@ async function createEmbeddedBundleInner(
       mobileContractId: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
       storageContractId: CURRENT_STORAGE_BINDING_CONTRACT_ID,
     },
-    format: 1 as const,
     modules: artifactModules,
     replicationHash: manifestHash,
     schemaHash,
@@ -600,11 +606,6 @@ function assertLocalFacadeExports(moduleId: string, source: string): void {
   }
 }
 
-/**
- * Reads setup candidates from local-builder semantics, not an export-name convention.
- *
- * A lifecycle setup is an internal local action; there is no migration-specific registration form.
- */
 function readLocalSetupDescriptors(
   localModules: EmbeddedBundleResult["localModules"],
   sources: ReadonlyMap<string, string>,
@@ -778,8 +779,6 @@ function isGeneratedImport(importer: string, specifier: string, generatedPath: s
   if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return false;
   const base = path.resolve(path.dirname(importer), specifier);
   if (base === generatedPath) return true;
-  // Local ESM sources conventionally import generated TypeScript with a `.js` specifier. Resolve
-  // that spelling to the same module before attempting normal project-import resolution.
   if (base.replace(/\.[^.]+$/, "") === generatedPath.replace(/\.[^.]+$/, "")) return true;
   return PROJECT_SOURCE_EXTENSIONS.some((extension) => `${base}${extension}` === generatedPath);
 }
@@ -816,11 +815,6 @@ async function assertGeneratedFile(
       `Generated Embedded contract at ${file} has an invalid identity; regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter.`,
     );
   }
-  if (identity.formatVersion !== EMBEDDED_GENERATED_FORMAT_VERSION) {
-    throw new Error(
-      `Generated Embedded contract format ${identity.formatVersion} is unsupported; regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter: ${file}`,
-    );
-  }
   if (identity.schemaSourceHash !== expected.schemaSourceHash) {
     throw new Error(
       `Generated Embedded contract at ${file} is stale for the current schema source; regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter.`,
@@ -836,11 +830,7 @@ async function assertGeneratedFile(
 function isGeneratedIdentity(value: unknown): value is EmbeddedGeneratedIdentity {
   if (typeof value !== "object" || value === null) return false;
   const identity = value as Record<string, unknown>;
-  return (
-    typeof identity.formatVersion === "number" &&
-    typeof identity.manifestHash === "string" &&
-    typeof identity.schemaSourceHash === "string"
-  );
+  return typeof identity.manifestHash === "string" && typeof identity.schemaSourceHash === "string";
 }
 
 const CANONICAL_REGISTRATION =
@@ -856,12 +846,6 @@ const LOCAL_BUILDER_REFERENCE =
 const PLACEMENT_IMPORT = /import\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2/g;
 const PLACEMENT_MODULE = /\/embedded(?:\.[cm]?[jt]s)?$/;
 
-/**
- * The canonical registrations one module's own text declares, with no refusals.
- *
- * Both the refusing reader below and the quiet reader used for modules outside the Convex
- * directory read entries through this function, so they can never disagree about what an entry is.
- */
 function readCanonicalEntries(source: string): Record<string, EmbeddedFunctionManifestEntry> {
   const code = maskCommentsAndStrings(source);
   const imported = readPlacementImports(source, code);
@@ -949,17 +933,9 @@ type ModuleReexport =
   | { kind: "namespace"; name: string; specifier: string }
   | { kind: "star"; specifier: string };
 
-/**
- * The re-export declarations of one module.
- *
- * The three type-only spellings — `export type * from`, `export type { A } from`, and a `type`
- * clause inside a value list — carry no runtime binding and are read as nothing.
- */
 function readModuleReexports(source: string): ModuleReexport[] {
   const code = maskCommentsAndStrings(source);
   const reexports: ModuleReexport[] = [];
-  // `maskCommentsAndStrings` blanks the specifier, so the raw source is matched and the match
-  // position confirmed against the masked code.
   for (const match of source.matchAll(MODULE_STAR_REEXPORT)) {
     if (!code.startsWith("export", match.index)) continue;
     reexports.push({ kind: "star", specifier: match[2]! });
@@ -1041,8 +1017,6 @@ async function resolveReexportTarget(
   file: string,
   specifier: string,
 ): Promise<string | undefined> {
-  // `tests/surface/bundler.ts` fixes that the bundler does not legislate about files outside its
-  // own directory, so an unresolvable re-export there is read as contributing nothing.
   const inside = isInside(file, graph.convexDir);
   let target: string | undefined;
   try {
@@ -1094,8 +1068,6 @@ async function readModuleNode(graph: ModuleGraph, file: string): Promise<ModuleN
   }
   for (const reexport of reexports) {
     if (reexport.kind === "namespace") {
-      // `manifestFunction` splits a reference on its first `:` and never on a dot, so
-      // `module:ns.name` is unspellable: a namespace contributes its own name and nothing under it.
       node.namespaces.push({ name: reexport.name, provenance: `${file}\0${reexport.name}` });
       continue;
     }
@@ -1181,7 +1153,6 @@ function recomputeModuleNames(graph: ModuleGraph, node: ModuleNode): ModuleNameM
   return { explicit, star };
 }
 
-/** Joins `previous` into `next` and reports whether `next` is strictly larger. */
 function joinModuleNames(
   previous: Map<string, ModuleNameBinding>,
   next: Map<string, ModuleNameBinding>,
@@ -1197,13 +1168,6 @@ function joinModuleNames(
   return false;
 }
 
-/**
- * Monotone worklist fixed point over the re-export graph.
- *
- * Every write strictly grows a provenance set, and both the name set and the provenance strings are
- * finite, so the lattice has finite height and the loop terminates. The budget cannot fire; it
- * exists so totality is checkable without that argument.
- */
 function resolveModuleNames(graph: ModuleGraph): void {
   const predecessors = new Map<string, Set<string>>();
   for (const [file, node] of graph.nodes) {
@@ -1241,18 +1205,10 @@ function resolveModuleNames(graph: ModuleGraph): void {
 }
 
 interface ModuleRegistrations {
-  /** The file each resolved registration is defined in, keyed by the name the module exports. */
   origins: Map<string, string>;
   registrations: Record<string, EmbeddedFunctionManifestEntry>;
 }
 
-/**
- * The canonical registrations one Convex module exports, following its re-exports.
- *
- * Convex accepts `export *`, so a barrel resolves rather than silently dropping out of the
- * manifest. The manifest stays keyed by the barrel's own module id, which is what a call names and
- * what ESM `export *` satisfies at load time.
- */
 async function readModuleRegistrations(
   graph: ModuleGraph,
   file: string,
@@ -1303,11 +1259,6 @@ export function toModuleId(convexDir: string, filePath: string): string {
   return normalizePath(path.relative(convexDir, filePath)).replace(/\.[^.]+$/, "");
 }
 
-/**
- * Resolves a possibly-relative input path against the project root.
- *
- * @internal
- */
 function resolveInputPath(root: string, value: string): string {
   return path.resolve(path.isAbsolute(value) ? value : path.join(root, value));
 }
@@ -1338,11 +1289,6 @@ async function listSourceFiles(root: string): Promise<string[]> {
 
 function normalizePath(value: string): string {
   return value.split(path.sep).join("/");
-}
-
-function isInside(file: string, dir: string): boolean {
-  const relative = path.relative(dir, file);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
 async function assertSchemaFile(schemaPath: string): Promise<void> {

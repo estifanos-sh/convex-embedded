@@ -20,16 +20,27 @@ import {
   VIRTUAL_MODULE_ID,
   VIRTUAL_SOURCE_MODULE_PREFIX,
 } from "./virtual";
+import { isInside } from "./path";
 
+/**
+ * Build-tool settings for generating and serving the embedded application graph.
+ *
+ * @remarks
+ * Reuse one options object for a bundler process so generation state and file
+ * invalidation remain coordinated across its hooks.
+ */
 export interface ConvexEmbeddedPluginOptions extends Omit<
   EmbeddedBundleInput,
   "analysis" | "root"
 > {
+  /** Leaves the host bundler unchanged. */
   disabled?: boolean;
 
+  /** Placement-aware Convex schema used to generate the device graph. */
   schema: ConvexEmbeddedSchema;
 }
 
+/** Bundler adapter methods supported by {@link convexEmbeddedUnplugin}. */
 export type ConvexEmbeddedUnplugin = Pick<
   UnpluginInstance<ConvexEmbeddedPluginOptions>,
   "esbuild" | "rollup" | "rolldown" | "rspack" | "vite" | "webpack"
@@ -222,14 +233,6 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
       });
     },
 
-    transformInclude(_id) {
-      return false;
-    },
-
-    transform(_code, _id) {
-      return null;
-    },
-
     vite: {
       configResolved(config) {
         setRoot(config.root);
@@ -275,9 +278,13 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
   };
 });
 
+/**
+ * Bundler adapters that generate the embedded registry and identity modules.
+ *
+ * @returns The adapter for Vite, Rollup, Rolldown, Webpack, Rspack, or esbuild.
+ */
 export const convexEmbeddedUnplugin = unplugin as ConvexEmbeddedUnplugin;
 
-export const convexEmbedded = convexEmbeddedUnplugin;
 export default convexEmbeddedUnplugin;
 
 function renderDiagnostic(diagnostic: EmbeddedModuleDiagnostic): string {
@@ -295,11 +302,6 @@ function isPluginSource(file: string, dir: string): boolean {
     .relative(dir, resolved)
     .split(path.sep)
     .every((part) => part !== "_generated");
-}
-
-function isInside(file: string, dir: string): boolean {
-  const relative = path.relative(dir, file);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
 function isRelativeOrAbsoluteImport(id: string): boolean {

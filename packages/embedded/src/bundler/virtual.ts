@@ -8,31 +8,28 @@ export const VIRTUAL_SOURCE_MODULE_PREFIX = `${VIRTUAL_MODULE_ID}/source/`;
 export const VIRTUAL_FACADE_MODULE_PREFIX = `${VIRTUAL_MODULE_ID}/facade/`;
 
 export function toVirtualSourceId(filePath: string): string {
-  return `${VIRTUAL_SOURCE_MODULE_PREFIX}${Buffer.from(path.resolve(filePath), "utf8").toString(
-    "base64url",
-  )}`;
+  return virtualId(VIRTUAL_SOURCE_MODULE_PREFIX, filePath);
 }
 
 export function fromVirtualSourceId(id: string): string | undefined {
-  if (!id.startsWith(VIRTUAL_SOURCE_MODULE_PREFIX)) return undefined;
-  const encoded = id.slice(VIRTUAL_SOURCE_MODULE_PREFIX.length);
-  try {
-    const decoded = Buffer.from(encoded, "base64url").toString("utf8");
-    return path.isAbsolute(decoded) ? path.normalize(decoded) : undefined;
-  } catch {
-    return undefined;
-  }
+  return virtualPath(VIRTUAL_SOURCE_MODULE_PREFIX, id);
 }
 
 export function toVirtualFacadeId(filePath: string): string {
-  return `${VIRTUAL_FACADE_MODULE_PREFIX}${Buffer.from(path.resolve(filePath), "utf8").toString(
-    "base64url",
-  )}`;
+  return virtualId(VIRTUAL_FACADE_MODULE_PREFIX, filePath);
 }
 
 export function fromVirtualFacadeId(id: string): string | undefined {
-  if (!id.startsWith(VIRTUAL_FACADE_MODULE_PREFIX)) return undefined;
-  const encoded = id.slice(VIRTUAL_FACADE_MODULE_PREFIX.length);
+  return virtualPath(VIRTUAL_FACADE_MODULE_PREFIX, id);
+}
+
+function virtualId(prefix: string, filePath: string): string {
+  return `${prefix}${Buffer.from(path.resolve(filePath), "utf8").toString("base64url")}`;
+}
+
+function virtualPath(prefix: string, id: string): string | undefined {
+  if (!id.startsWith(prefix)) return undefined;
+  const encoded = id.slice(prefix.length);
   try {
     const decoded = Buffer.from(encoded, "base64url").toString("utf8");
     return path.isAbsolute(decoded) ? path.normalize(decoded) : undefined;

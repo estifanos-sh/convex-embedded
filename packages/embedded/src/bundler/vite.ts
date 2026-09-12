@@ -5,8 +5,6 @@ export type { ConvexEmbeddedPluginOptions };
 
 type VitePlugin = {
   config?: () => Record<string, unknown>;
-  enforce?: "pre";
-  load?: (id: string) => null | string;
   name: string;
   transformIndexHtml?: {
     handler: () => Array<{
@@ -18,11 +16,20 @@ type VitePlugin = {
   };
 };
 
+/**
+ * Creates the Vite plugins required by an embedded browser application.
+ *
+ * @param options Embedded schema and source-location settings.
+ * @returns Vite plugins for generation, worker resolution, and cross-origin isolation headers.
+ * @remarks
+ * Install the returned array in both the main Vite config and any worker graph
+ * Vite creates for the client runtime.
+ */
 export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[] {
+  if (options.disabled) return [];
   return [
     convexEmbeddedViteConfig(options),
     convexEmbeddedUnplugin.vite(options) as unknown as VitePlugin,
-    convexEmbeddedCrdtWasm(),
   ];
 }
 
@@ -48,7 +55,7 @@ function convexEmbeddedViteConfig(options: ConvexEmbeddedPluginOptions): VitePlu
           include: ["@napi-rs/wasm-runtime", "convex", "convex/server", "convex/values"],
         },
         worker: {
-          plugins: () => [convexEmbeddedUnplugin.vite(options), convexEmbeddedCrdtWasm()],
+          plugins: () => [convexEmbeddedUnplugin.vite(options)],
         },
         server: {
           headers: crossOriginIsolationHeaders(),
@@ -57,30 +64,6 @@ function convexEmbeddedViteConfig(options: ConvexEmbeddedPluginOptions): VitePlu
           headers: crossOriginIsolationHeaders(),
         },
       };
-    },
-  };
-}
-
-const CRDT_ARTIFACT = /[/\\]component[/\\]crdt[/\\][^/\\]+\.wasm$/;
-
-function convexEmbeddedCrdtWasm(): VitePlugin {
-  return {
-    name: "convex-embedded:crdt-wasm",
-    enforce: "pre",
-    load(id) {
-      if (id.includes("?") || !CRDT_ARTIFACT.test(id)) return null;
-      return `import artifact from ${JSON.stringify(`${id}?url`)};
-
-export default await compileArtifact();
-
-async function compileArtifact() {
-  if (typeof WebAssembly.compileStreaming === "function") {
-    const streamed = await WebAssembly.compileStreaming(fetch(artifact)).catch(() => null);
-    if (streamed) return streamed;
-  }
-  return await WebAssembly.compile(await (await fetch(artifact)).arrayBuffer());
-}
-`;
     },
   };
 }

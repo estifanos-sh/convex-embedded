@@ -13,9 +13,19 @@ import {
 } from "./virtual";
 import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "../schema/define";
 
+/**
+ * Metro integration settings for an embedded Convex application.
+ *
+ * @remarks
+ * The integration writes generated registry and identity modules under the
+ * project's Metro cache and resolves only sources admitted to that graph.
+ */
 export interface ConvexEmbeddedMetroOptions extends Omit<EmbeddedBundleInput, "analysis" | "root"> {
+  /** Leaves the Metro resolver unchanged. */
   disabled?: boolean;
+  /** Application root used for source and cache resolution. */
   root?: string;
+  /** Placement-aware Convex schema used to generate the device graph. */
   schema: ConvexEmbeddedSchema;
 }
 
@@ -46,6 +56,15 @@ interface MetroResolution {
   filePath?: string;
 }
 
+/**
+ * Adds embedded registry resolution to a Metro configuration.
+ *
+ * @typeParam Config Concrete Metro configuration shape.
+ * @param config Existing Metro configuration.
+ * @param options Embedded schema and source-location settings.
+ * @returns The configuration with its resolver extended for generated embedded modules.
+ * @throws {Error} When a generated local source falls outside the admitted graph.
+ */
 export async function withConvexEmbedded<Config extends object>(
   config: Config,
   options: ConvexEmbeddedMetroOptions,
