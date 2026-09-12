@@ -1,7 +1,9 @@
 import type { RunnerDevtoolsCrdtField } from "../../runtime/runner";
 
+/** A CRDT field reported by the device runtime. */
 export type EmbeddedDevtoolsCrdtField = RunnerDevtoolsCrdtField;
 
+/** One observed CRDT checkpoint fold. */
 export interface EmbeddedDevtoolsCrdtFold {
   at: number;
   epoch: number;
@@ -13,6 +15,7 @@ export interface EmbeddedDevtoolsCrdtFold {
   toCursor?: string;
 }
 
+/** CRDT diagnostics collected by the devtools source. */
 export interface EmbeddedDevtoolsCrdt {
   fields: EmbeddedDevtoolsCrdtField[];
   folds: EmbeddedDevtoolsCrdtFold[];
@@ -21,6 +24,7 @@ export interface EmbeddedDevtoolsCrdt {
 
 const RETAINED_FOLDS = 50;
 
+/** @internal */
 export const CRDT_UNAVAILABLE: readonly string[] = Object.freeze([
   "detached — server-only state on the component crdtFields row; never replicated to the device",
   "compaction — server-side checkpoint compaction state, reported only by the component",
@@ -30,6 +34,7 @@ function fieldKey(field: EmbeddedDevtoolsCrdtField): string {
   return `${field.table}|${field.rowId}|${field.field}`;
 }
 
+/** @internal */
 export class CrdtLog {
   private readonly previous = new Map<string, EmbeddedDevtoolsCrdtField>();
   private readonly folds: EmbeddedDevtoolsCrdtFold[] = [];

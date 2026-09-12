@@ -19,6 +19,15 @@ export type {
   MountedEmbeddedDevtools,
 } from "./devtools/types";
 
+/**
+ * Mounts the browser-only embedded devtools panel for an open client.
+ *
+ * @param client The open client inspected by the panel.
+ * @param options Panel placement, source ownership, and diagnostic forwarding configuration.
+ * @returns A handle that removes the panel. It disposes an internally created source and sink;
+ * caller-supplied sources remain caller-owned.
+ * @throws When called outside a DOM-capable browser environment.
+ */
 export function mountEmbeddedDevtools(
   client: EmbeddedClient,
   options: MountEmbeddedDevtoolsOptions = {},

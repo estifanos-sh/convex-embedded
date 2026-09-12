@@ -4,21 +4,44 @@ import { readDevtoolsBridge } from "../runtime/bridge";
 import type { EmbeddedClient } from "../runtime/client";
 import type { DiagnosticEvent } from "../runtime/events";
 
+/** Default development-server endpoint used to receive client diagnostic batches. */
 export const EMBEDDED_DEVTOOLS_SINK_PATH = "/__embedded/devtools";
 
 const FLUSH_MS = 250;
 const MAX_BATCH = 256;
 
+/**
+ * Configuration for forwarding client diagnostics to a development server.
+ *
+ * @remarks Each sink has one session label, allowing a receiver to separate concurrent clients.
+ */
 export interface EmbeddedDevtoolsSinkOptions {
+  /** Same-origin or absolute HTTP endpoint. @defaultValue `EMBEDDED_DEVTOOLS_SINK_PATH` */
   endpoint?: string;
+  /** Session label stored with every forwarded event. A random label is generated when omitted. */
   session?: string;
 }
 
+/**
+ * Active diagnostic forwarder.
+ *
+ * @remarks Stopping is idempotent and affects only this forwarder's subscription.
+ */
 export interface StartedEmbeddedDevtoolsSink {
+  /** Session label attached to each forwarded batch. */
   readonly session: string;
+  /** Stops forwarding and releases its event subscription. */
   stop(): void;
 }
 
+/**
+ * Begins best-effort diagnostic forwarding for an open embedded client.
+ *
+ * @param client The open client whose diagnostic events are forwarded.
+ * @param options Endpoint and session configuration for forwarded batches.
+ * @returns A handle that stops forwarding without closing the client.
+ * @remarks Failed requests disable forwarding for this sink but do not affect client execution.
+ */
 export function startEmbeddedDevtoolsSink(
   client: EmbeddedClient,
   options: EmbeddedDevtoolsSinkOptions = {},

@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 
-import { OpfsDirectory, registerTursoFiles } from "../../src/browser/opfs";
+import {
+  OpfsDirectory,
+  registerTursoFiles,
+  resetBrowserTursoFiles,
+  resetTursoFiles,
+} from "../../src/browser/opfs";
 import { isUnavailableOpfsError } from "../../src/browser/runtime";
 
 describe("OPFS ownership", () => {
@@ -57,64 +62,95 @@ describe("OPFS ownership", () => {
     expect(opfs.getFileHandle("documents.db")).toBeNull();
   });
 
-  test("retries a named exclusive-handle reclaim race", async () => {
-    const phases: string[] = [];
-    const database = accessHandle();
-    let attempts = 0;
-    const opfs = directory(
-      {
-        "documents.db": async () => {
-          attempts += 1;
-          if (attempts === 1) {
-            throw new DOMException(
-              "Predecessor still owns the handle.",
-              "NoModificationAllowedError",
-            );
-          }
-          return database.handle;
-        },
+  test("resets only the database, WAL, and shared-memory files after closing prior handles", async () => {
+    const paths: string[] = [];
+    const original = [accessHandle(), accessHandle(), accessHandle()];
+    const fresh = [accessHandle(), accessHandle(), accessHandle()];
+    let opens = 0;
+    const opfs = new OpfsDirectory(undefined, async () => ({
+      getFileHandle: async (path) => {
+        paths.push(path);
+        const handle = (opens < 3 ? original : fresh)[opens % 3]!;
+        opens += 1;
+        return { createSyncAccessHandle: async () => handle.handle };
       },
-      (phase) => phases.push(phase),
-    );
+    }));
 
-    await opfs.registerFile("documents.db");
+    await registerTursoFiles(opfs, "documents.db");
+    await resetTursoFiles(opfs, "documents.db");
 
-    expect(attempts).toBe(2);
-    expect(phases).toEqual(["worker:opfs:acquire:retry", "worker:opfs:acquire:reclaimed"]);
-    opfs.closeAll();
-    expect(database.closeCalls).toBe(1);
-  });
-
-  test("retries a generic transient storage error", async () => {
-    const phases: string[] = [];
-    const database = accessHandle();
-    let attempts = 0;
-    const opfs = directory(
-      {
-        "documents.db": async () => {
-          attempts += 1;
-          if (attempts <= 2) {
-            throw new DOMException(
-              "The operation failed for an unknown transient reason (e.g. out of memory).",
-              "UnknownError",
-            );
-          }
-          return database.handle;
-        },
-      },
-      (phase) => phases.push(phase),
-    );
-
-    await opfs.registerFile("documents.db");
-
-    expect(attempts).toBe(3);
-    expect(phases).toEqual([
-      "worker:opfs:acquire:retry",
-      "worker:opfs:acquire:retry",
-      "worker:opfs:acquire:reclaimed",
+    expect(paths).toEqual([
+      "documents.db",
+      "documents.db-wal",
+      "documents.db-shm",
+      "documents.db",
+      "documents.db-wal",
+      "documents.db-shm",
     ]);
-    opfs.closeAll();
+    expect(original.map((entry) => entry.closeCalls)).toEqual([1, 1, 1]);
+    expect(fresh.map((entry) => entry.truncateCalls)).toEqual([1, 1, 1]);
   });
+
+  test("resets browser files without opening sync access handles on the page", async () => {
+    const removed: string[] = [];
+    await resetBrowserTursoFiles("documents.db", async () => ({
+      getFileHandle: async () => {
+        throw new Error("page reset must not open a file handle");
+      },
+      removeEntry: async (path) => {
+        removed.push(path);
+      },
+    }));
+
+    expect(removed).toEqual(["documents.db", "documents.db-wal", "documents.db-shm"]);
+  });
+
+  test.each([
+    {
+      attempts: 2,
+      failures: 1,
+      message: "Predecessor still owns the handle.",
+      name: "retries a named exclusive-handle reclaim race",
+      phases: ["worker:opfs:acquire:retry", "worker:opfs:acquire:reclaimed"],
+      type: "NoModificationAllowedError",
+    },
+    {
+      attempts: 3,
+      failures: 2,
+      message: "The operation failed for an unknown transient reason (e.g. out of memory).",
+      name: "retries a generic transient storage error",
+      phases: [
+        "worker:opfs:acquire:retry",
+        "worker:opfs:acquire:retry",
+        "worker:opfs:acquire:reclaimed",
+      ],
+      type: "UnknownError",
+    },
+  ])(
+    "$name",
+    async ({ attempts: expectedAttempts, failures, message, phases: expectedPhases, type }) => {
+      const phases: string[] = [];
+      const database = accessHandle();
+      let attempts = 0;
+      const opfs = directory(
+        {
+          "documents.db": async () => {
+            attempts += 1;
+            if (attempts <= failures) throw new DOMException(message, type);
+            return database.handle;
+          },
+        },
+        (phase) => phases.push(phase),
+      );
+
+      await opfs.registerFile("documents.db");
+
+      expect(attempts).toBe(expectedAttempts);
+      expect(phases).toEqual(expectedPhases);
+      opfs.closeAll();
+      expect(database.closeCalls).toBe(1);
+    },
+  );
 
   test("does not retry a deterministic quota failure", async () => {
     let attempts = 0;

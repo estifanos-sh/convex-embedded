@@ -137,7 +137,6 @@ const counters: Array<[label: string, key: keyof EmbeddedDevtoolsReplicationTota
   ["Rows applied", "rowsApplied"],
   ["Sent", "sent"],
   ["Received", "received"],
-  ["Receipts pushed", "receiptsPushed"],
   ["Store jobs", "storeJobs"],
   ["Retained revisions", "retainedRevisions"],
 ];

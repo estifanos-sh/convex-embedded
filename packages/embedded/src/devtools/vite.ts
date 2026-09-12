@@ -5,18 +5,35 @@ import { devtools, type TanStackDevtoolsViteConfig } from "@tanstack/devtools-vi
 
 import { EMBEDDED_DEVTOOLS_SINK_PATH } from "./sink";
 
+/**
+ * Minimal Vite plugin shape returned by the embedded devtools adapter.
+ *
+ * @remarks The concrete plugin is intentionally structural so callers do not need Vite's type
+ * package merely to compose a config.
+ */
 export interface EmbeddedDevtoolsVitePlugin {
   name: string;
   [key: string]: unknown;
 }
 
+/** One plugin or a plugin array, matching Vite's accepted plugin return shape. */
 export type EmbeddedDevtoolsVitePlugins = EmbeddedDevtoolsVitePlugin | EmbeddedDevtoolsVitePlugin[];
 
 const DEFAULT_SINK_FILE = ".convex-embedded/devtools.jsonl";
 
 const SINK_MAX_BYTES = 64 * 1024 * 1024;
 
+/**
+ * File-backed development-server sink configuration.
+ *
+ * @remarks The sink exists only while Vite serves the application and is removed from production
+ * builds.
+ */
 export interface EmbeddedDevtoolsSinkFileOptions {
+  /**
+   * JSONL output path relative to the Vite root unless absolute.
+   * @defaultValue `".convex-embedded/devtools.jsonl"`
+   */
   file?: string;
 }
 
@@ -36,6 +53,14 @@ interface DevServerLike {
   };
 }
 
+/**
+ * Installs the TanStack panel and the development-only endpoint that records embedded diagnostics.
+ *
+ * @param config TanStack panel settings plus an optional path for JSONL diagnostic batches.
+ * @returns Vite plugins for the panel and diagnostic sink.
+ * @remarks The diagnostic file is rotated once it grows beyond 64 MiB and is never installed in
+ * production builds.
+ */
 export function embeddedDevtools(
   config: EmbeddedDevtoolsSinkFileOptions & TanStackDevtoolsViteConfig = {},
 ): EmbeddedDevtoolsVitePlugins {

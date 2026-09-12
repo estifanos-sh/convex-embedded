@@ -5,8 +5,10 @@ import type {
   EmbeddedRemoteStatus,
 } from "../../runtime/events";
 
+/** Counters collected during one hosted-replication tick. */
 export type EmbeddedDevtoolsReplicationTick = NonNullable<EmbeddedRemoteEvent["tick"]>;
 
+/** One replication lifecycle event retained by devtools. */
 export interface EmbeddedDevtoolsReplicationEvent {
   at: number;
   attempt: number;
@@ -23,6 +25,7 @@ export interface EmbeddedDevtoolsReplicationEvent {
   tick?: EmbeddedDevtoolsReplicationTick;
 }
 
+/** Aggregate replication counters across retained events. */
 export interface EmbeddedDevtoolsReplicationTotals {
   pullAttempted: number;
   pullChangesApplied: number;
@@ -35,7 +38,6 @@ export interface EmbeddedDevtoolsReplicationTotals {
   pushRebases: number;
   pushed: number;
   received: number;
-  receiptsPushed: number;
   retainedRevisions: number;
   rowsApplied: number;
   sent: number;
@@ -43,6 +45,7 @@ export interface EmbeddedDevtoolsReplicationTotals {
   ticks: number;
 }
 
+/** Classification for a replication condition requiring operator attention. */
 export type EmbeddedDevtoolsReplicationAlertKind =
   | "push-accepted-then-failed"
   | "push-rebasing"
@@ -51,6 +54,7 @@ export type EmbeddedDevtoolsReplicationAlertKind =
   | "pull-blocked"
   | "remote-error";
 
+/** Actionable replication condition presented by devtools. */
 export interface EmbeddedDevtoolsReplicationAlert {
   at: number;
   count: number;
@@ -60,6 +64,7 @@ export interface EmbeddedDevtoolsReplicationAlert {
   title: string;
 }
 
+/** Replication history, totals, conflicts, and derived alerts for devtools. */
 export interface EmbeddedDevtoolsReplication {
   alerts: EmbeddedDevtoolsReplicationAlert[];
   conflicts: Array<EmbeddedConflict & { at: number }>;
@@ -72,6 +77,7 @@ const RETAINED_EVENTS = 200;
 const RETAINED_CONFLICTS = 100;
 const PINNED_TICKS = 3;
 
+/** @internal */
 export class ReplicationLog {
   private readonly events: EmbeddedDevtoolsReplicationEvent[] = [];
   private readonly conflicts: Array<EmbeddedConflict & { at: number }> = [];
@@ -122,6 +128,7 @@ export class ReplicationLog {
   }
 }
 
+/** @internal */
 export function emptyReplication(): EmbeddedDevtoolsReplication {
   return { alerts: [], conflicts: [], events: [], totals: emptyTotals() };
 }
@@ -139,7 +146,6 @@ function emptyTotals(): EmbeddedDevtoolsReplicationTotals {
     pushRebases: 0,
     pushed: 0,
     received: 0,
-    receiptsPushed: 0,
     retainedRevisions: 0,
     rowsApplied: 0,
     sent: 0,
@@ -148,6 +154,7 @@ function emptyTotals(): EmbeddedDevtoolsReplicationTotals {
   };
 }
 
+/** @internal */
 export function replicationTotals(
   events: readonly EmbeddedDevtoolsReplicationEvent[],
 ): EmbeddedDevtoolsReplicationTotals {
@@ -167,7 +174,6 @@ export function replicationTotals(
     totals.pushRebases += tick.pushRebases;
     totals.pushed += tick.pushed;
     totals.received += tick.received;
-    totals.receiptsPushed += tick.receiptsPushed;
     totals.retainedRevisions += tick.retainedRevisions;
     totals.rowsApplied += tick.rowsApplied;
     totals.sent += tick.sent;
@@ -176,6 +182,7 @@ export function replicationTotals(
   return totals;
 }
 
+/** @internal */
 export function replicationAlerts(
   events: readonly EmbeddedDevtoolsReplicationEvent[],
 ): EmbeddedDevtoolsReplicationAlert[] {

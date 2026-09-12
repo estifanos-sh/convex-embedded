@@ -8,14 +8,15 @@ import type {
   RunnerDevtoolsFunction,
   RunnerDevtoolsRows,
   RunnerDevtoolsSchemaTable,
+  RunnerDevtoolsScheduler,
   RunnerDevtoolsSnapshot,
   RunnerDevtoolsStorage,
   RunnerDevtoolsTable,
 } from "../../runtime/runner";
-import type { ScheduledJob } from "../../storage/types";
 import { CRDT_UNAVAILABLE, type EmbeddedDevtoolsCrdt } from "./crdt";
 import { emptyReplication, type EmbeddedDevtoolsReplication } from "./replication";
 
+/** A devtools panel whose snapshot updates may be observed independently. */
 export type EmbeddedDevtoolsView =
   | "activity"
   | "crdt"
@@ -25,10 +26,13 @@ export type EmbeddedDevtoolsView =
   | "scheduler"
   | "storage";
 
+/** A recorded query, mutation, action, or local operation. */
 export type EmbeddedDevtoolsOperation = DevtoolsOperation;
 
+/** A currently observed query and its latest local result. */
 export type EmbeddedDevtoolsQuery = DevtoolsQuery;
 
+/** A locally handled file-upload operation. */
 export type EmbeddedDevtoolsUpload = DevtoolsUpload;
 
 export type {
@@ -43,28 +47,27 @@ export type {
   EmbeddedDevtoolsReplicationTotals,
 } from "./replication";
 
+/** A table available to devtools data inspection. */
 export type EmbeddedDevtoolsTable = RunnerDevtoolsTable;
 
+/** A bounded page of rows returned by devtools data inspection. */
 export type EmbeddedDevtoolsRows = RunnerDevtoolsRows;
 
+/** A schema table visible to the device runtime. */
 export type EmbeddedDevtoolsSchemaTable = RunnerDevtoolsSchemaTable;
 
-export interface EmbeddedDevtoolsStorage {
-  dirtyHeads: RunnerDevtoolsStorage["dirtyHeads"];
-  files: Record<string, unknown>[];
-  idMappings: Record<string, unknown>[];
-  projections: Record<string, unknown>[];
-  uploads: Record<string, unknown>[];
-}
+/** Device storage diagnostics exposed to the devtools panel. */
+export type EmbeddedDevtoolsStorage = RunnerDevtoolsStorage;
 
-export interface EmbeddedDevtoolsScheduler {
-  jobs: ScheduledJob[];
-}
+/** Scheduled work visible to the device runtime. */
+export type EmbeddedDevtoolsScheduler = RunnerDevtoolsScheduler;
 
+/** A device-callable function available from devtools. */
 export type EmbeddedDevtoolsFunction = RunnerDevtoolsFunction;
 
+/** Current runtime identity, role, and availability reported to devtools. */
 export interface EmbeddedDevtoolsRuntime {
-  clientId: string;
+  runnerId: string;
   closed: boolean;
   error: string | null;
   role: string;
@@ -72,6 +75,7 @@ export interface EmbeddedDevtoolsRuntime {
   tableCount: number;
 }
 
+/** A consistent read model for every embedded devtools panel. */
 export interface EmbeddedDevtoolsSnapshot {
   activity: {
     operations: EmbeddedDevtoolsOperation[];
@@ -88,27 +92,49 @@ export interface EmbeddedDevtoolsSnapshot {
   storage: EmbeddedDevtoolsStorage;
 }
 
+/** Arguments for invoking a device-callable function through devtools. */
 export interface EmbeddedDevtoolsRunFunctionInput {
   args: Record<string, unknown>;
   path: string;
 }
 
+/**
+ * Live devtools data and control surface for one open embedded client.
+ *
+ * @remarks Call {@link dispose} when the source is no longer rendered. Snapshot reads are
+ * synchronous; operations that alter or fetch runtime state resolve asynchronously.
+ */
 export interface EmbeddedDevtoolsSource {
+  /** Removes accumulated activity, replication, and CRDT records from this source. */
   clearActivity(): void;
+  /** Whether a failed local runtime can be safely reset. */
+  canResetFailedLocalStore(): boolean;
+  /** Deletes all device-local runtime data without changing hosted data. */
   clearLocalData(): Promise<void>;
+  /** Deletes the failed device-local store and opens a fresh local runtime without changing hosted data. */
+  resetFailedLocalStore(): Promise<void>;
+  /** Deletes one device-local document and refreshes the data view. */
   deleteDocument(table: string, id: string): Promise<void>;
+  /** Releases subscriptions and prevents this source from refreshing again. */
   dispose(): void;
+  /** Refreshes runtime state before resolving. */
   refresh(): Promise<void>;
+  /** Returns the current synchronously readable snapshot for one panel view. */
   getSnapshot(view: EmbeddedDevtoolsView): EmbeddedDevtoolsSnapshot;
+  /** Reads one bounded device-local table page. */
   listTableRows(
     table: string,
     options?: { cursor?: string | null; limit?: number },
   ): Promise<EmbeddedDevtoolsRows>;
+  /** Patches one device-local document and refreshes the data view. */
   patchDocument(table: string, id: string, fields: Record<string, unknown>): Promise<void>;
+  /** Executes one device-callable function through the inspected runtime. */
   runFunction(input: EmbeddedDevtoolsRunFunctionInput): Promise<unknown>;
+  /** Observes invalidation for one panel view and returns an idempotent unsubscriber. */
   subscribe(view: EmbeddedDevtoolsView, callback: () => void): () => void;
 }
 
+/** @internal */
 export function emptySnapshot(): EmbeddedDevtoolsSnapshot {
   return mergeSnapshots(
     emptyClientSnapshot(),
@@ -119,9 +145,10 @@ export function emptySnapshot(): EmbeddedDevtoolsSnapshot {
   );
 }
 
+/** @internal */
 export function mergeSnapshots(
   client: DevtoolsClientSnapshot,
-  runtime: RunnerDevtoolsSnapshot,
+  runtime: RunnerDevtoolsSnapshot = emptyRuntimeSnapshot(),
   crdt: EmbeddedDevtoolsCrdt,
   replication: EmbeddedDevtoolsReplication,
   status: EmbeddedDevtoolsRuntime["status"] = "ready",
@@ -138,7 +165,7 @@ export function mergeSnapshots(
     functions: runtime.functions,
     replication,
     runtime: {
-      clientId: client.clientId,
+      runnerId: client.runnerId,
       closed: client.closed,
       error,
       role: runtime.runtime.role,
@@ -151,13 +178,14 @@ export function mergeSnapshots(
   };
 }
 
+/** @internal */
 export function emptyCrdt(): EmbeddedDevtoolsCrdt {
   return { fields: [], folds: [], unavailable: CRDT_UNAVAILABLE };
 }
 
 function emptyClientSnapshot(): DevtoolsClientSnapshot {
   return {
-    clientId: "unknown",
+    runnerId: "unknown",
     closed: false,
     operations: [],
     queries: [],

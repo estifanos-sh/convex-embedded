@@ -1,11 +1,8 @@
+import { errorMessage, reportListenerError } from "../../lib/error";
 import type { EmbeddedClient } from "../../runtime/client";
 import type { DiagnosticEvent } from "../../runtime/events";
 import { readDevtoolsBridge, type DevtoolsBridge } from "../../runtime/bridge";
-import type {
-  RunnerDevtoolsRequest,
-  RunnerDevtoolsRows,
-  RunnerDevtoolsSnapshot,
-} from "../../runtime/runner";
+import type { RunnerDevtoolsRows, RunnerDevtoolsSnapshot } from "../../runtime/runner";
 import type {
   EmbeddedDevtoolsCrdt,
   EmbeddedDevtoolsRuntime,
@@ -19,6 +16,12 @@ import { CrdtLog } from "./crdt";
 import { ReplicationLog } from "./replication";
 import { getTimerTime } from "../../lib/time";
 
+/**
+ * Creates a live devtools source for an open embedded client.
+ *
+ * @param client The client whose diagnostics and device state are inspected.
+ * @returns A source that must be disposed when it is no longer rendered.
+ */
 export function createEmbeddedDevtoolsSource(client: EmbeddedClient): EmbeddedDevtoolsSource {
   return new ClientDevtoolsSource(readDevtoolsBridge(client));
 }
@@ -48,7 +51,9 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   }
 
   getSnapshot(_view: EmbeddedDevtoolsView): EmbeddedDevtoolsSnapshot {
-    if (!this.disposed && !this.runtime && !this.refreshPromise) void this.readRuntime();
+    if (!this.disposed && !this.runtime && !this.refreshPromise && this.runtimeStatus !== "error") {
+      void this.readRuntime();
+    }
     return this.snapshot;
   }
 
@@ -76,7 +81,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     table: string,
     options: { cursor?: string | null; limit?: number } = {},
   ): Promise<RunnerDevtoolsRows> {
-    return (await this.runtimeRequest({
+    return (await this.bridge.runtime({
       cursor: options.cursor ?? null,
       kind: "listRows",
       limit: options.limit,
@@ -90,21 +95,43 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   }
 
   async patchDocument(table: string, id: string, fields: Record<string, unknown>): Promise<void> {
-    await this.runtimeRequest({ fields, id, kind: "patchDocument", table });
+    await this.bridge.runtime({ fields, id, kind: "patchDocument", table });
     await this.refresh();
     this.emit("data");
   }
 
   async deleteDocument(table: string, id: string): Promise<void> {
-    await this.runtimeRequest({ id, kind: "deleteDocument", table });
+    await this.bridge.runtime({ id, kind: "deleteDocument", table });
     await this.refresh();
     this.emit("data");
   }
 
   async clearLocalData(): Promise<void> {
-    await this.runtimeRequest({ kind: "clearData" });
+    await this.bridge.runtime({ kind: "clearData" });
     await this.refresh();
     this.emitAll();
+  }
+
+  async resetFailedLocalStore(): Promise<void> {
+    if (!this.canResetFailedLocalStore()) {
+      throw new Error("Local-store reset is available only after a runtime snapshot failure.");
+    }
+    try {
+      await this.bridge.resetLocalStore();
+    } catch (error) {
+      this.runtime = undefined;
+      this.runtimeError = errorMessage(error);
+      this.runtimeStatus = "error";
+      this.rebuild();
+      this.emitAll();
+      throw error;
+    }
+    await this.refresh();
+    this.emitAll();
+  }
+
+  canResetFailedLocalStore(): boolean {
+    return this.runtimeStatus === "error" && this.bridge.canResetLocalStore();
   }
 
   clearActivity(): void {
@@ -129,10 +156,6 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     this.listeners.clear();
   }
 
-  private async runtimeRequest(request: RunnerDevtoolsRequest): Promise<unknown> {
-    return this.bridge.runtime(request);
-  }
-
   private async readFunction(path: string) {
     await this.readRuntime();
     let fn = this.snapshot.functions.find((entry) => entry.path === path);
@@ -152,7 +175,8 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     this.runtimeStatus = "loading";
     this.rebuild();
     this.emitAll();
-    const refresh = this.runtimeRequest({ kind: "snapshot" })
+    const refresh = this.bridge
+      .runtime({ kind: "snapshot" })
       .then((snapshot) => {
         if (requestId !== this.refreshRequestId) return;
         this.runtime = snapshot as RunnerDevtoolsSnapshot;
@@ -164,7 +188,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       })
       .catch((error) => {
         if (requestId !== this.refreshRequestId) return;
-        this.runtimeError = formatRuntimeError(error);
+        this.runtimeError = errorMessage(error);
         this.runtimeStatus = "error";
         this.rebuild();
         this.emitAll();
@@ -172,7 +196,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       .catch((error: unknown) => {
         if (requestId !== this.refreshRequestId) return;
         this.runtime = undefined;
-        this.runtimeError = formatRuntimeError(error);
+        this.runtimeError = errorMessage(error);
         this.runtimeStatus = "error";
       })
       .finally(() => {
@@ -219,26 +243,6 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private rebuild(): void {
     const client = this.bridge.snapshot();
     const replication = this.replicationLog.read();
-    if (!this.runtime) {
-      this.snapshot = {
-        ...emptySnapshot(),
-        activity: {
-          operations: client.operations,
-          queries: client.queries,
-          uploads: client.uploads,
-        },
-        crdt: this.crdt,
-        replication,
-        runtime: {
-          ...emptySnapshot().runtime,
-          clientId: client.clientId,
-          closed: client.closed,
-          error: this.runtimeError,
-          status: this.runtimeStatus,
-        },
-      };
-      return;
-    }
     this.snapshot = mergeSnapshots(
       client,
       this.runtime,
@@ -294,19 +298,4 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private hasViewListeners(view: EmbeddedDevtoolsView): boolean {
     return (this.listeners.get(view)?.size ?? 0) > 0;
   }
-}
-
-function formatRuntimeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function reportListenerError(error: unknown): void {
-  const report = (globalThis as { reportError?: (value: unknown) => void }).reportError;
-  if (report) {
-    report(error);
-    return;
-  }
-  queueMicrotask(() => {
-    throw error;
-  });
 }

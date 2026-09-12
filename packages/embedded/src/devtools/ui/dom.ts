@@ -38,12 +38,19 @@ export function text(value: string | number): Text {
   return document.createTextNode(String(value));
 }
 
-export function button(label: string, onClick: () => void, className = ""): HTMLButtonElement {
-  return el("button", {
+export function button(
+  label: string,
+  onClick: () => void,
+  className = "",
+  disabled = false,
+): HTMLButtonElement {
+  const node = el("button", {
     className: `ce-button ${className}`.trim(),
     on: { click: onClick },
     text: label,
   });
+  node.disabled = disabled;
+  return node;
 }
 
 export function badge(label: string, tone = "neutral"): HTMLElement {
@@ -111,8 +118,11 @@ export const styleText = `${themeText}
 .ce-section{padding:14px 16px;border-bottom:1px solid var(--ce-border-primary)}
 .ce-section h3{margin:0 0 10px;font-size:13px;color:var(--ce-foreground-primary)}
 .ce-section h4{margin:12px 0 8px;font-size:12px;color:var(--ce-foreground-muted)}
-.ce-button{border:1px solid var(--ce-border-primary);background:var(--ce-background-tertiary);color:var(--ce-foreground-primary);border-radius:6px;padding:6px 11px;cursor:pointer;font:13px/1.2 var(--ce-font-sans)}
+.ce-button{min-height:32px;border:1px solid var(--ce-border-primary);background:var(--ce-background-tertiary);color:var(--ce-foreground-primary);border-radius:6px;padding:6px 11px;cursor:pointer;font:13px/1.2 var(--ce-font-sans);display:inline-flex;align-items:center;justify-content:center;text-align:center;white-space:normal}
 .ce-button:hover{border-color:var(--ce-border-selected);background:var(--ce-background-raised)}
+.ce-button:focus-visible,.ce-state-details>summary:focus-visible{outline:2px solid var(--ce-background-accent-secondary);outline-offset:2px}
+.ce-button:disabled{cursor:default;opacity:.58}
+.ce-button:disabled:hover{border-color:var(--ce-border-primary);background:var(--ce-background-tertiary)}
 .ce-button-primary{border-color:var(--ce-background-accent);background:var(--ce-background-accent);color:white}
 .ce-button-primary:hover{background:#6969f0}
 .ce-button-danger{border-color:var(--ce-border-error);color:var(--ce-foreground-error);background:var(--ce-background-error-secondary)}
@@ -144,8 +154,19 @@ export const styleText = `${themeText}
 .ce-json-token-boolean{color:#569cd6}
 .ce-json-token-null{color:#c586c0}
 .ce-json-token-punctuation{color:#858585}
-.ce-empty{color:var(--ce-foreground-muted);padding:16px;font-style:normal}
-.ce-empty-state{min-height:220px;display:flex;align-items:center;justify-content:center;color:var(--ce-foreground-muted);font-size:13px}
+.ce-empty{color:var(--ce-foreground-muted);padding:16px;font-style:normal;overflow-wrap:anywhere}
+.ce-state,.ce-empty-state{min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:16px;color:var(--ce-foreground-muted);font-size:13px;overflow-wrap:anywhere}
+.ce-empty-state{min-height:220px;align-items:center;justify-content:center;text-align:center}
+.ce-state-error{border-left:3px solid var(--ce-border-error);background:var(--ce-background-error-secondary)}
+.ce-state-title{color:var(--ce-foreground-primary);font-size:13px;line-height:1.3}
+.ce-state-summary{max-width:72ch;line-height:1.45}
+.ce-state-details{width:100%;max-width:72ch;color:var(--ce-foreground-secondary)}
+.ce-state-details>summary{width:max-content;max-width:100%;cursor:pointer;color:var(--ce-foreground-muted);font-size:12px}
+.ce-state-detail{max-width:100%;max-height:180px;overflow:auto;margin:8px 0 0;padding:8px 10px;border:1px solid var(--ce-border-secondary);border-radius:5px;background:var(--ce-input-background);color:var(--ce-foreground-error);font:12px/1.45 var(--ce-font-mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.ce-state-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px}
+.ce-state-compact{gap:6px;padding:12px;border-left-width:2px}
+.ce-data-list .ce-state-compact .ce-state-actions{width:100%;flex-direction:column;align-items:stretch}
+.ce-data-list .ce-state-compact .ce-button{width:100%}
 .ce-status{color:var(--ce-foreground-muted);font-size:12px}
 .ce-status[data-tone=success]{color:var(--ce-foreground-success)}
 .ce-status[data-tone=error]{color:var(--ce-foreground-error)}
@@ -176,11 +197,19 @@ export const styleText = `${themeText}
 .ce-data-main{min-width:0;min-height:0;overflow:auto}
 .ce-data-detail{min-width:0;min-height:0;overflow:auto;border-left:1px solid var(--ce-border-primary);background:var(--ce-background-secondary);display:none}
 .ce-data-detail[data-open=true]{display:block}
+.ce-data-browse{display:none}
+.ce-data[data-narrow=true]{position:relative}
+.ce-data[data-narrow=true] .ce-data-browse{display:inline-flex;flex:0 0 auto}
+.ce-data[data-narrow=true] .ce-data-list,.ce-data[data-narrow=true] .ce-data-detail{position:absolute;inset:0;z-index:2;border:0;box-shadow:0 12px 28px rgba(0,0,0,.22)}
+.ce-data[data-narrow=true] .ce-data-list{display:none}
+.ce-data[data-narrow=true][data-list-open=true] .ce-data-list{display:block}
+.ce-data[data-narrow=true] .ce-data-detail{z-index:3}
 .ce-system-toggle{justify-content:flex-start;color:var(--ce-foreground-muted)}
 .ce-caret{display:inline-block;width:12px;color:var(--ce-foreground-disabled);flex:0 0 auto}
-.ce-data-head{display:flex;align-items:baseline;gap:8px;padding:12px 14px 6px}
+.ce-data-head{display:flex;align-items:baseline;gap:8px;padding:12px 14px 6px;flex-wrap:wrap}
 .ce-data-head strong{font:14px var(--ce-font-mono);color:var(--ce-foreground-primary)}
 .ce-data-head span{color:var(--ce-foreground-muted)}
+.ce-data-head>.ce-button-danger{margin-left:auto}
 .ce-schema{padding:0 14px 10px}
 .ce-schema-toggle{border:0;background:transparent;color:var(--ce-foreground-muted);padding:3px 0;display:flex;align-items:center;gap:4px;cursor:pointer;font:12px var(--ce-font-sans)}
 .ce-indexes{padding:8px 0 0 16px}

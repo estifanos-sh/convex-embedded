@@ -45,6 +45,9 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
   let listWidth = readSize(DATA_LIST_KEY, 240);
   let detailWidth = readSize(DATA_DETAIL_KEY, 460);
   let detailEditor: JsonEditor | undefined;
+  let listOpen = false;
+  let narrow = false;
+  let resetPending = false;
 
   const list = el("aside", { className: "ce-data-list" });
   const main = el("main", { className: "ce-data-main" });
@@ -110,6 +113,14 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     const user = tables.filter((table) => !isSystemTable(table.name));
     const system = tables.filter((table) => isSystemTable(table.name));
     const items: Array<HTMLElement | string> = [
+      ...(narrow && listOpen
+        ? [
+            button("Back to table", () => {
+              listOpen = false;
+              applyDataGrid();
+            }),
+          ]
+        : []),
       el("div", { className: "ce-label", text: "Tables" }),
       ...user.map(tableButton),
     ];
@@ -141,9 +152,13 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     if (snapshot.runtime.status === "error") {
       list.append(
         errorState(
-          "Runtime snapshot failed",
+          "Runtime unavailable",
+          "The local runtime could not provide a snapshot.",
           snapshot.runtime.error,
           () => void refreshRuntimeRows(),
+          source.canResetFailedLocalStore() ? () => void resetFailedLocalStore() : undefined,
+          resetPending,
+          true,
         ),
       );
       return;
@@ -161,6 +176,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
           click: () => {
             selectTable(table.name);
             renderList();
+            applyDataGrid();
             void loadRows(true);
           },
         },
@@ -179,9 +195,12 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       } else if (snapshot.runtime.status === "error") {
         main.append(
           errorState(
-            "Runtime snapshot failed",
+            "Runtime unavailable",
+            "The local runtime could not provide a snapshot.",
             snapshot.runtime.error,
             () => void refreshRuntimeRows(),
+            source.canResetFailedLocalStore() ? () => void resetFailedLocalStore() : undefined,
+            resetPending,
           ),
         );
       } else {
@@ -194,19 +213,32 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       el(
         "div",
         { className: "ce-data-head" },
+        button(
+          "Tables",
+          () => {
+            listOpen = true;
+            applyDataGrid();
+          },
+          "ce-data-browse",
+        ),
         el("strong", { text: state.table }),
         el("span", { text: `${meta?.rowCount ?? 0} rows` }),
         el("span", { text: `${state.rows.length} loaded` }),
         state.rowsStatus === "loading" ? el("span", { text: "loading" }) : null,
-        button("Clear local data", () => void clearLocalData(), "ce-button-danger"),
+        snapshot.runtime.status === "ready"
+          ? button("Clear local data", () => void clearLocalData(), "ce-button-danger")
+          : null,
       ),
     );
     if (snapshot.runtime.status === "error") {
       main.append(
         errorState(
-          "Runtime snapshot failed",
+          "Runtime unavailable",
+          "The local runtime could not provide a snapshot.",
           snapshot.runtime.error,
           () => void refreshRuntimeRows(),
+          source.canResetFailedLocalStore() ? () => void resetFailedLocalStore() : undefined,
+          resetPending,
         ),
       );
       if (!state.rows.length && state.loadedTable !== state.table) return;
@@ -217,9 +249,12 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     if (state.rowsError) {
       main.append(
         errorState(
-          "Rows failed to load",
+          "Rows unavailable",
+          "The selected table could not be read.",
           state.rowsError,
           () => void loadRows(true, state.selectedRowId ?? undefined),
+          undefined,
+          resetPending,
         ),
       );
       return;
@@ -383,6 +418,28 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     renderDetail();
   };
 
+  const resetFailedLocalStore = async () => {
+    if (resetPending) return;
+    if (
+      !globalThis.confirm(
+        "Delete this browser's local embedded store and reopen it fresh? Hosted Convex data is retained.",
+      )
+    )
+      return;
+    resetPending = true;
+    renderList();
+    renderMain();
+    try {
+      await source.resetFailedLocalStore();
+    } catch {
+    } finally {
+      resetPending = false;
+      renderList();
+      renderMain();
+      renderDetail();
+    }
+  };
+
   const save = async (id: string, raw: string, status: HTMLElement) => {
     if (!state.table) return;
     try {
@@ -503,6 +560,17 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
   function applyDataGrid(): void {
     if (!root.clientWidth) return;
     const hasDetail = detail.dataset.open === "true";
+    narrow = root.clientWidth < 760;
+    root.dataset.narrow = String(narrow);
+    root.dataset.listOpen = String(listOpen);
+    if (narrow) {
+      listHandle.style.display = "none";
+      detailHandle.style.display = "none";
+      detail.style.display = hasDetail ? "" : "none";
+      root.style.gridTemplateColumns = "minmax(0,1fr)";
+      return;
+    }
+    listOpen = false;
     const maxList = Math.max(160, root.clientWidth - 420);
     listWidth = clamp(listWidth, 160, Math.min(420, maxList));
     const maxDetail = Math.max(320, root.clientWidth - listWidth - 240);
@@ -528,6 +596,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     state.editError = "";
     state.pendingRefresh = false;
     state.schemaExpanded = false;
+    listOpen = false;
   }
 
   function reconcileSelectedTable(tables: EmbeddedDevtoolsTable[]): void {
@@ -582,12 +651,41 @@ function numeric(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function errorState(title: string, message: string | null, retry: () => void): HTMLElement {
+function errorState(
+  title: string,
+  summary: string,
+  message: string | null,
+  retry: () => void,
+  reset?: () => void,
+  resetPending = false,
+  compact = false,
+): HTMLElement {
   return el(
     "div",
-    { className: "ce-empty ce-empty-actions" },
-    el("span", { text: message ? `${title}: ${message}` : `${title}.` }),
-    button("Retry", retry),
+    { className: `ce-state ce-state-error${compact ? " ce-state-compact" : ""}` },
+    el("strong", { className: "ce-state-title", text: title }),
+    compact ? null : el("span", { className: "ce-state-summary", text: summary }),
+    compact || !message
+      ? null
+      : el(
+          "details",
+          { className: "ce-state-details" },
+          el("summary", { text: "Show error details" }),
+          el("pre", { className: "ce-state-detail", text: message }),
+        ),
+    el(
+      "div",
+      { className: "ce-state-actions" },
+      button("Retry", retry, "", resetPending),
+      reset
+        ? button(
+            resetPending ? "Reopening local store…" : "Delete local store and reopen",
+            reset,
+            "ce-button-danger",
+            resetPending,
+          )
+        : null,
+    ),
   );
 }
 

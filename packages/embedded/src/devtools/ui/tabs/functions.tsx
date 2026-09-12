@@ -71,6 +71,26 @@ export function FunctionsTab(props: { source: EmbeddedDevtoolsSource }) {
     requestAnimationFrame(() => applyFunctionGrid());
   });
 
+  function recordFailure(
+    input: EmbeddedDevtoolsRunFunctionInput,
+    kind: EmbeddedDevtoolsFunction["kind"] | undefined,
+    error: unknown,
+    message: string,
+  ): void {
+    setHistory((entries) => [
+      {
+        at: getTimerTime(),
+        error: error instanceof Error ? error.message : String(error),
+        input,
+        kind,
+      },
+      ...entries,
+    ]);
+    setSelected(0);
+    setStatusMessage(message);
+    setStatusTone("error");
+  }
+
   async function run(): Promise<void> {
     const selectedFn = props.source
       .getSnapshot("functions")
@@ -80,18 +100,7 @@ export function FunctionsTab(props: { source: EmbeddedDevtoolsSource }) {
       parsed = parseObject(argsValue());
     } catch (error) {
       const inputValue = { args: {}, path: pathValue() };
-      setHistory((entries) => [
-        {
-          at: getTimerTime(),
-          error: error instanceof Error ? error.message : String(error),
-          input: inputValue,
-          kind: selectedFn?.kind,
-        },
-        ...entries,
-      ]);
-      setSelected(0);
-      setStatusMessage("Invalid arguments");
-      setStatusTone("error");
+      recordFailure(inputValue, selectedFn?.kind, error, "Invalid arguments");
       return;
     }
 
@@ -111,18 +120,7 @@ export function FunctionsTab(props: { source: EmbeddedDevtoolsSource }) {
       setStatusMessage("Complete");
       setStatusTone("success");
     } catch (error) {
-      setHistory((entries) => [
-        {
-          at: getTimerTime(),
-          error: error instanceof Error ? error.message : String(error),
-          input: inputValue,
-          kind: selectedFn?.kind,
-        },
-        ...entries,
-      ]);
-      setSelected(0);
-      setStatusMessage("Error");
-      setStatusTone("error");
+      recordFailure(inputValue, selectedFn?.kind, error, "Error");
     }
   }
 
