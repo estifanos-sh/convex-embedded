@@ -2,11 +2,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 
 import { deploymentUrl, requireDeploymentUrl } from "../config/deployment.ts";
-import { parseEnvFile, repoRoot, rootEnvFile } from "../config/read.ts";
-import { reportMobileToolchain } from "./preflight.ts";
-import { workspaceVp } from "../config/build.ts";
+import { reportMobileToolchain } from "../config/mobile.ts";
+import { workspaceEnvFile, workspaceRoot, workspaceVp } from "../config/workspace.ts";
 
 const args = process.argv.slice(2);
 const assumeYes = args.includes("--yes");
@@ -14,7 +14,7 @@ const link = args.includes("--link");
 const mobile = args.includes("--mobile");
 const interactive = Boolean(process.stdin.isTTY) && !process.env.CI && !assumeYes;
 
-const envLocalPath = fileURLToPath(rootEnvFile);
+const envLocalPath = fileURLToPath(workspaceEnvFile);
 const envExamplePath = fileURLToPath(new URL("../.env.example", import.meta.url));
 
 await setup();
@@ -22,10 +22,9 @@ await setup();
 async function setup(): Promise<void> {
   ensureEnvLocal();
   ensureBrowsers();
-  // Before the deployment work, so the report survives a run that goes on to prompt or to exit.
   if (mobile) reportMobileToolchain();
 
-  const resolved = deploymentUrl(repoRoot);
+  const resolved = deploymentUrl();
   if (resolved) {
     persistToEnvLocal(resolved);
     console.log(`Convex deployment configured: ${resolved}`);
@@ -41,10 +40,9 @@ async function setup(): Promise<void> {
     await promptForUrl();
   }
 
-  printNextSteps(requireDeploymentUrl(repoRoot));
+  printNextSteps(requireDeploymentUrl());
 }
 
-/** Seed `.env.local` from the checked-in example, with the values blanked out. */
 function ensureEnvLocal(): void {
   if (existsSync(envLocalPath)) return;
   const template = existsSync(envExamplePath)
@@ -54,18 +52,9 @@ function ensureEnvLocal(): void {
   console.log(`Created ${envLocalPath} from .env.example.`);
 }
 
-/**
- * Install the browsers the `browser` and `webkit` gate lanes drive (`law:gate-lane-browsers`).
- *
- * @remarks
- * A missing browser does not fail its lane — Playwright raises out of the provider before any test
- * is collected, so the lane reports that it ran nothing. That is why this is loud on failure rather
- * than silent: a developer who never sees this message and never sees a red lane concludes the lane
- * is green.
- */
 function ensureBrowsers(): void {
   const result = spawnSync(workspaceVp(), ["exec", "playwright", "install", "chromium", "webkit"], {
-    cwd: repoRoot,
+    cwd: workspaceRoot,
     stdio: "inherit",
   });
   if (result.status === 0) return;
@@ -75,9 +64,8 @@ function ensureBrowsers(): void {
   );
 }
 
-/** Persist an environment-provided URL to `.env.local` so later tooling reads it durably. */
 function persistToEnvLocal(url: string): void {
-  const fileEnv = parseEnvFile(rootEnvFile);
+  const fileEnv = parseEnv(readFileSync(envLocalPath, "utf8"));
   if (fileEnv.VITE_CONVEX_URL?.trim() || fileEnv.CONVEX_URL?.trim()) return;
   writeEnvValue("VITE_CONVEX_URL", url);
   console.log(`Persisted VITE_CONVEX_URL to ${envLocalPath}.`);
@@ -102,11 +90,10 @@ async function promptForUrl(): Promise<void> {
   }
 }
 
-/** Opt-in `--link`: let the Convex CLI provision a dev deployment once and exit. */
 function provisionWithConvex(): void {
   console.log("Provisioning a Convex dev deployment with `convex dev --once --configure`...");
   const result = spawnSync(workspaceVp(), ["exec", "convex", "dev", "--once", "--configure"], {
-    cwd: repoRoot,
+    cwd: workspaceRoot,
     stdio: "inherit",
   });
   if (result.status !== 0) {

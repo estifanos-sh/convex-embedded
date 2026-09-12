@@ -5,24 +5,23 @@
     "packages/embedded/src/browser/embedded.ts",
     "packages/embedded/src/browser.ts",
     "packages/embedded/src/component/crdt.ts",
-    "packages/embedded/src/component/crdt/field.ts",
+    "packages/embedded/src/component/merge/engine.ts",
+    "packages/embedded/src/component/merge/field.ts",
+    "packages/embedded/src/component/merge/lineage.ts",
     "packages/embedded/src/component/convex.config.ts",
     "packages/embedded/src/component/_generated/component.ts",
     "packages/embedded/src/component/file.ts",
     "packages/embedded/src/component/mutation.ts",
     "packages/embedded/src/component/protocol.ts",
-    "packages/embedded/src/component/remote/client.ts",
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/schema.ts",
     "packages/embedded/src/devtools.ts",
     "packages/embedded/src/devtools/testing.ts",
     "packages/embedded/src/devtools/vite.ts",
-    "packages/embedded/src/runtime/client.ts",
     "packages/embedded/src/storage/binding.ts",
     "packages/embedded/src/node.ts",
     "packages/embedded/src/bun.ts",
     "packages/embedded/src/bun/addon.ts",
-    "packages/embedded/src/tables.ts",
     "packages/embedded/src/server/define.ts",
     "packages/embedded/src/bundler/unplugin.ts",
     "packages/embedded/src/schema/values.ts",
@@ -34,16 +33,23 @@
     "packages/embedded/tests/server/**/*.ts",
     "packages/embedded/tests/remote/**/*.ts",
     "packages/embedded/tests/surface/**/*.ts",
-    "packages/embedded/tests/browser/**/*.ts",
-    "packages/embedded/tests/bench/**/*.ts",
-    "packages/embedded/tests/metal/**/*.ts",
-    "packages/embedded/tests/fixture/convex/**/*.ts",
-    "packages/embedded/lint/embedded.ts",
-    "packages/embedded/scripts/move.ts",
+    "packages/embedded/tests/replication/**/*.ts",
+    "packages/embedded/tests/fixture/**/*.ts",
+    "demos/browser/vite/tests/**/*.ts",
+    "config/lint.ts",
     "packages/embedded/src/expo.ts",
-    "packages/convex-crdt/tests/**/*.ts",
-    "packages/convex-crdt/scripts/**/*.mjs",
-    "packages/convex-crdt/tsdown.config.ts"
+    "scripts/time.ts",
+    "packages/embedded/src/local/generated.ts",
+    "packages/embedded/tests/browser/demo.setup.ts",
+    "packages/embedded/tests/browser/artifact.ts",
+    "packages/embedded/tests/browser/{demo,field-author,memory,protocol,recovery,runtime,stress,webkit}.ts",
+    "packages/embedded/tests/unit/bench-tooling.ts",
+    "packages/embedded/tests/bench/{runtime,scale,crossing,causal,runtime.bench,seed}.ts",
+    "packages/embedded/tests/bench/browser/*.ts",
+    "packages/embedded/tests/browser/convex/**/*.ts",
+    "packages/embedded/tests/browser/local/**/*.ts",
+    "packages/embedded/tests/config/bench.ts",
+    "packages/embedded/tests/vite.config.ts"
   ],
   "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
   "workspaces": {
@@ -53,39 +59,46 @@
   "ignoreDependencies": [
     "@napi-rs/cli",
     "binaryen",
+    "@estifanos-sh/convex-embedded-darwin-arm64",
+    "@estifanos-sh/convex-embedded-linux-arm64-gnu",
+    "@estifanos-sh/convex-embedded-linux-x64-gnu",
+    "@estifanos-sh/convex-embedded-win32-arm64",
+    "@estifanos-sh/convex-embedded-win32-x64",
     "expo-dev-client",
-    "pkg-pr-new",
+    "expo-crypto",
     "react-native-web",
-    "react-native-webview",
     "~convex"
   ],
-  "ignoreDependencyOverrides": [
-    {
-      "package": "@voidzero-dev/vite-plus"
-    }
-  ],
-  "ignorePatterns": ["vendor/**", "dist/**", "**/_generated/**", "tests/bench/.out/**"],
+  "ignorePatterns": ["vendor/**", "dist/**", "**/_generated/**"],
   "ignoreUnresolvedImports": [
     "**/wasm/index.wasm",
     "**/thread/browser-worker.mjs",
+    "**/thread/browser-worker.mjs[?]url",
     "**/browser-embedded.mjs",
+    "**/dist/bun/native.mjs",
     "**/dist/component/schema.mjs",
+    "**/dist/component/schema.js",
+    "**/dist/component/convex.config.mjs",
+    "**/dist/component/convex.config.js",
+    "**/dist/devtools/testing.mjs",
+    "**/dist/internal/candidate.mjs",
+    "**/dist/internal/storage.mjs",
+    "**/dist/native/**/convex-embedded.node",
+    "**/dist/node.mjs",
+    "@estifanos-sh/convex-embedded/internal/local",
     "**/tests/bench/.out/**"
   ],
   "boundaries": {
     "zones": [
       {
         "name": "component-transport",
-        "patterns": [
-          "packages/embedded/src/component/protocol.ts",
-          "packages/embedded/src/component/remote/**"
-        ]
+        "patterns": ["packages/embedded/src/component/protocol.ts"]
       },
       {
         "name": "component-public",
         "patterns": [
           "packages/embedded/src/component/crdt.ts",
-          "packages/embedded/src/component/crdt/**",
+          "packages/embedded/src/component/merge/**",
           "packages/embedded/src/component/rev.ts",
           "packages/embedded/src/component/file.ts",
           "packages/embedded/src/component/mutation.ts"
@@ -112,16 +125,8 @@
         "patterns": ["packages/embedded/src/contract/**"]
       },
       {
-        "name": "crdt",
-        "patterns": ["packages/embedded/src/crdt/**", "packages/embedded/src/text.ts"]
-      },
-      {
         "name": "local-zone",
-        "patterns": [
-          "packages/embedded/src/local/**",
-          "packages/embedded/src/local.ts",
-          "packages/embedded/src/internal/**"
-        ]
+        "patterns": ["packages/embedded/src/local/**", "packages/embedded/src/local.ts"]
       },
       {
         "name": "storage-zone",
@@ -164,9 +169,25 @@
       {
         "name": "devtools-zone",
         "patterns": ["packages/embedded/src/devtools/**", "packages/embedded/src/devtools.ts"]
+      },
+      {
+        "name": "merge",
+        "patterns": ["packages/embedded/src/merge/**"]
+      },
+      {
+        "name": "text",
+        "patterns": ["packages/embedded/src/text.ts"]
       }
     ],
     "rules": [
+      {
+        "from": "component-public",
+        "allow": ["lib", "merge"]
+      },
+      {
+        "from": "component-transport",
+        "allow": ["lib", "contract", "component-public"]
+      },
       {
         "from": "local-map",
         "allow": ["component-public", "runtime-zone"]
@@ -178,10 +199,6 @@
       {
         "from": "contract",
         "allow": ["lib", "schema"]
-      },
-      {
-        "from": "crdt",
-        "allow": ["lib", "schema", "contract", "runtime-zone"]
       },
       {
         "from": "local-zone",
@@ -197,12 +214,12 @@
           "lib",
           "contract",
           "schema",
-          "crdt",
           "storage-zone",
           "local-zone",
           "component-public",
           "component-transport",
-          "local-map"
+          "local-map",
+          "merge"
         ]
       },
       {
@@ -211,7 +228,6 @@
           "lib",
           "contract",
           "schema",
-          "crdt",
           "storage-zone",
           "component-public",
           "component-transport"
@@ -224,6 +240,14 @@
       {
         "from": "devtools-zone",
         "allow": ["lib", "schema", "runtime-zone", "storage-zone", "contract"]
+      },
+      {
+        "from": "merge",
+        "allow": ["lib"]
+      },
+      {
+        "from": "text",
+        "allow": ["lib", "schema"]
       }
     ]
   }

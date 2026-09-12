@@ -1,62 +1,110 @@
-/**
- * The mobile artifact toolchain, checked and reported rather than installed.
- *
- * @remarks
- * Every prerequisite below is already pinned somewhere in this repository, so a clean machine is
- * never missing a decision — only a path that names all of them before a build fails. Building the
- * mobile artifacts on a fresh machine took four rounds, each surfacing exactly one: the Rust
- * targets, the active Xcode developer directory, the pinned Android NDK, and the pinned cargo-ndk.
- * A check that stopped at the first would reproduce those four rounds, so this one collects them.
- *
- * Nothing here installs, switches, or elevates. An SDK download and an Xcode switch are the
- * operator's call and one of them needs `sudo`, so the report names the command and stops there;
- * the only processes it starts are the three read-only version probes.
- */
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 
-import {
-  androidNdk,
-  androidNdkVersion,
-  androidSdk,
-  cargoNdkVersion,
-  mobileRustTargets,
-  verifyAndroidNdk,
-  verifyCargoNdk,
-} from "../config/build.ts";
-import { repoRoot } from "../config/read.ts";
+import { environmentValue, workspaceRoot } from "./workspace.ts";
+
+export const androidNdkVersion = "28.1.13356709";
+export const cargoNdkVersion = "3.5.4";
+export const iosTargetTriples = ["aarch64-apple-ios", "aarch64-apple-ios-sim"] as const;
+export const androidAbis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"] as const;
 
 export interface MobilePrerequisite {
-  /** The exact command the operator runs to satisfy it. */
   readonly fix: string;
-  /** What is absent or mismatched, carrying the pinned version wherever one is pinned. */
   readonly missing: string;
 }
 
-/** One machine's answers to the probes, separated from the verdicts read off them. */
 export interface MobileToolchain {
-  /** The resolved and revision-checked NDK root, or the failure resolving it raised. */
   readonly androidNdk: string | Error;
-  /** The Android SDK root, absent when the machine has no SDK at all. */
   readonly androidSdk: string | undefined;
-  /** The cargo-ndk version failure, or `undefined` when the pinned release answered. */
   readonly cargoNdk: Error | undefined;
-  /** The active Xcode developer directory, absent when `xcode-select` did not answer. */
   readonly developerDir: string | undefined;
-  /** The `xcrun --sdk iphoneos` failure, or `undefined` when the SDK resolved. */
   readonly iosSdk: Error | undefined;
   readonly platform: NodeJS.Platform;
-  /** The target triples rustup reports installed, or the failure running it raised. */
   readonly rustTargets: readonly string[] | Error;
-  /** The `sdkmanager` the resolved SDK ships, absent when the fix must name it bare. */
   readonly sdkmanager: string | undefined;
-  /** An installed `Xcode.app`, absent when the developer-directory switch has no target yet. */
   readonly xcodeApp: string | undefined;
 }
 
 const xcodeApps = ["/Applications/Xcode.app", "/Applications/Xcode-beta.app"];
 const defaultXcode = xcodeApps[0] as string;
+
+export function androidNdk(): string {
+  const path = environmentValue("ANDROID_NDK_HOME") ?? environmentValue("ANDROID_NDK_ROOT");
+  if (path) return path;
+  const pinned = androidSdkCandidates()
+    .map((sdk) => resolve(sdk, "ndk", androidNdkVersion))
+    .find((candidate) => existsSync(resolve(candidate, "source.properties")));
+  if (pinned) return pinned;
+  throw new Error(
+    `Android NDK ${androidNdkVersion} was not found. Set ANDROID_NDK_HOME, or install the ` +
+      "pinned NDK under ANDROID_HOME/ANDROID_SDK_ROOT.",
+  );
+}
+
+export function androidSdk(): string | undefined {
+  const candidates = androidSdkCandidates();
+  return (
+    candidates.find((sdk) =>
+      existsSync(resolve(sdk, "ndk", androidNdkVersion, "source.properties")),
+    ) ??
+    candidates.find((sdk) => existsSync(resolve(sdk, "cmdline-tools"))) ??
+    candidates.find(existsSync)
+  );
+}
+
+export function mobileRustTargets(): string[] {
+  const toolchain = readFileSync(resolve(workspaceRoot, "rust-toolchain.toml"), "utf8");
+  const declared = /targets\s*=\s*\[([^\]]*)\]/.exec(toolchain)?.[1] ?? "";
+  return [...declared.matchAll(/"([^"]+)"/g)]
+    .map((match) => match[1] as string)
+    .filter((target) => target.includes("-apple-ios") || target.includes("-android"));
+}
+
+export function verifyAndroidToolchain(ndk = androidNdk()): void {
+  verifyCargoNdk();
+  verifyAndroidNdk(ndk);
+}
+
+export function verifyCargoNdk(): void {
+  let version: string;
+  try {
+    version = read("cargo", ["ndk", "--version"], true) ?? "";
+  } catch {
+    throw new Error(`cargo-ndk ${cargoNdkVersion} is required; it is not installed.`);
+  }
+  if (!version.includes(cargoNdkVersion)) {
+    throw new Error(`cargo-ndk ${cargoNdkVersion} is required; received ${version.trim()}`);
+  }
+}
+
+export function verifyAndroidNdk(ndk: string): void {
+  const properties = resolve(ndk, "source.properties");
+  if (!existsSync(properties)) {
+    throw new Error(`Android NDK ${androidNdkVersion} is required; ${ndk} is not an NDK.`);
+  }
+  const revision = /Pkg\.Revision\s*=\s*(\S+)/.exec(readFileSync(properties, "utf8"))?.[1];
+  if (revision !== androidNdkVersion) {
+    throw new Error(
+      `Android NDK ${androidNdkVersion} is required; ${ndk} is ${revision ?? "an unknown revision"}.`,
+    );
+  }
+}
+
+export function mobileSlices<Slice extends string>(all: readonly Slice[]): Slice[] {
+  const requested = environmentValue("CONVEX_EMBEDDED_MOBILE_SLICES");
+  if (!requested) return [...all];
+  const selected = requested.split(",").map((part) => part.trim());
+  const slices = all.filter((slice) => selected.includes(slice));
+  if (slices.length !== selected.length) {
+    throw new Error(
+      `CONVEX_EMBEDDED_MOBILE_SLICES must name distinct slices from ${all.join(", ")}; ` +
+        `received ${requested}.`,
+    );
+  }
+  return slices;
+}
 
 export function probeMobileToolchain(): MobileToolchain {
   const sdk = androidSdk();
@@ -84,13 +132,6 @@ export function probeMobileToolchain(): MobileToolchain {
   };
 }
 
-/**
- * Every prerequisite this machine does not meet, in the order the four failed rounds hit them.
- *
- * A prerequisite that belongs to a platform this machine is not is not a finding: a Linux
- * contributor has no Xcode to switch and reporting one would be noise the next reader learns to
- * skip past.
- */
 export function mobilePrerequisites(toolchain: MobileToolchain): MobilePrerequisite[] {
   const prerequisites: MobilePrerequisite[] = [];
 
@@ -167,12 +208,22 @@ export function mobileToolchainReport(prerequisites: readonly MobilePrerequisite
   return lines.join("\n");
 }
 
-/** Print the preflight, loudly where it found something and once where it did not. */
 export function reportMobileToolchain(): void {
   const prerequisites = mobilePrerequisites(probeMobileToolchain());
   const report = mobileToolchainReport(prerequisites);
   if (prerequisites.length === 0) console.log(report);
   else console.error(report);
+}
+
+function androidSdkCandidates(): string[] {
+  const configured = environmentValue("ANDROID_HOME") ?? environmentValue("ANDROID_SDK_ROOT");
+  return [
+    ...(configured ? [configured] : []),
+    resolve(homedir(), "Library/Android/sdk"),
+    resolve(homedir(), "Android/Sdk"),
+    "/opt/homebrew/share/android-commandlinetools",
+    "/usr/local/share/android-commandlinetools",
+  ];
 }
 
 function sdkmanagerOf(sdk: string): string | undefined {
@@ -194,11 +245,10 @@ function refusal(probe: () => void): Error | undefined {
   return result instanceof Error ? result : undefined;
 }
 
-/** Read a command's output, treating a missing command as no answer unless the caller needs one. */
 function read(command: string, args: string[], required = false): string | undefined {
   try {
     return execFileSync(command, args, {
-      cwd: repoRoot,
+      cwd: workspaceRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -212,7 +262,6 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-/** The first line of a failure, so a multi-line stderr does not swallow the fix printed under it. */
 function first(error: Error): string {
   const stderr = (error as { stderr?: unknown }).stderr;
   const text = typeof stderr === "string" && stderr.trim() ? stderr : error.message;
