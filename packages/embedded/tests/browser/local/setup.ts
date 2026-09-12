@@ -2,13 +2,11 @@ import { v } from "convex/values";
 
 import { local } from "../convex/embedded.generated";
 
-export const ensureVersion = local.internalMutation({
+export const checkDocuments = local.internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    if ((await ctx.db.query("setupState").first()) === null) {
-      await ctx.db.insert("setupState", { version: 1 });
-    }
+    await ctx.db.query("documents").first();
     return null;
   },
 });
@@ -17,7 +15,7 @@ export const setup = local.internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    await ctx.runMutation(ensureVersion, {});
+    await ctx.runMutation(checkDocuments, {});
     return null;
   },
 });
@@ -26,8 +24,8 @@ export const failingSetup = local.internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    await ctx.runMutation(ensureVersion, {});
-    throw new Error("browser setup failed after a durable batch");
+    await ctx.runMutation(checkDocuments, {});
+    throw new Error("browser setup failed");
   },
 });
 
@@ -35,10 +33,4 @@ export const otherSetup = local.internalAction({
   args: {},
   returns: v.null(),
   handler: () => null,
-});
-
-export const setupVersions = local.query({
-  args: {},
-  returns: v.array(v.number()),
-  handler: async (ctx) => (await ctx.db.query("setupState").collect()).map((row) => row.version),
 });

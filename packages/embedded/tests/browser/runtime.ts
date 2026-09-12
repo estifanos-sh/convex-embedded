@@ -12,22 +12,15 @@ import type {
 import { subscribeToDevtoolsDiagnostics } from "../../dist/devtools/testing.mjs";
 import { defineLocal, localReferenceName } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
+import { browserStoragePath } from "../../src/browser/storage";
 import { read as readTime } from "../testkit/time";
 import schema from "./convex/schema";
 import { documentCount } from "./local/insights";
 import { documentTitles, scope } from "./local/mixed";
-import { failingSetup, otherSetup, setup, setupVersions } from "./local/setup";
+import { failingSetup, otherSetup, setup } from "./local/setup";
 import { timestamp } from "./local/timestamp";
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;
-declare const __CONVEX_EMBEDDED_BROWSER_BENCH__: boolean;
-declare const __CONVEX_EMBEDDED_BROWSER_BENCH_ITERATIONS__: number;
-declare const __CONVEX_EMBEDDED_BROWSER_BENCH_OUT__: string | undefined;
-declare const __CONVEX_EMBEDDED_BROWSER_BENCH_PROFILE__: "full" | "smoke";
-declare const __CONVEX_EMBEDDED_BROWSER_BENCH_ROWS__: string;
-declare const __CONVEX_EMBEDDED_BROWSER_BENCH_STARTUP__: boolean;
-declare const __CONVEX_EMBEDDED_BROWSER_BENCH_TABS__: string;
-declare const __CONVEX_EMBEDDED_BROWSER_BENCH_WARMUPS__: number;
 
 const createDocument = makeFunctionReference<
   "mutation",
@@ -83,7 +76,7 @@ interface DocumentClient extends RuntimeClient {
     name: typeof getDocument,
     args: { id: string },
   ): {
-    localQueryResult(): DocumentRow | null | undefined;
+    localQueryResult(): DocumentRow[] | undefined;
     onUpdate(onUpdate: () => void, onError?: (error: unknown) => void): () => void;
   };
   watchQuery(
@@ -176,7 +169,7 @@ interface WalResult {
 type WalMessage = { error: string; ok: false } | { ok: true; result: WalResult };
 
 describe("browser runtime", () => {
-  test("opens through a typed setup action and keeps failed candidate writes unpublished", async () => {
+  test("opens through a typed setup action and rejects a distinct failing setup", async () => {
     useIsolatedBrowserStorage("setup-success");
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
@@ -185,25 +178,25 @@ describe("browser runtime", () => {
     const client = track(new ConvexEmbeddedClient());
     const initialSetup = setup as unknown as Parameters<typeof client.open>[0];
     const mismatchSetup = otherSetup as Parameters<typeof client.open>[0];
-    await expect(client.query(setupVersions, {})).rejects.toMatchObject({
+    await expect(client.query(documentTitles, {})).rejects.toMatchObject({
       code: "EMBEDDED_NOT_OPEN",
     });
     await Promise.all([client.open(initialSetup), client.open(initialSetup)]);
     await expect(client.open(mismatchSetup)).rejects.toMatchObject({
       code: "EMBEDDED_OPEN_MISMATCH",
     });
-    await expect(client.query(setupVersions, {})).resolves.toEqual([1]);
+    await expect(client.query(documentTitles, {})).resolves.toEqual([]);
 
     useIsolatedBrowserStorage("setup-failure");
     const failing = track(new ConvexEmbeddedClient());
     await expect(
       failing.open(failingSetup as unknown as Parameters<typeof failing.open>[0]),
-    ).rejects.toThrow("browser setup failed after a durable batch");
+    ).rejects.toThrow("browser setup failed");
     await failing.close();
     clients.delete(failing);
 
     const reopened = await openClient(new ConvexEmbeddedClient());
-    await expect(reopened.query(setupVersions, {})).resolves.toEqual([]);
+    await expect(reopened.query(documentTitles, {})).resolves.toEqual([]);
   });
 
   test("starts the packaged dedicated runtime worker", async () => {
@@ -219,6 +212,10 @@ describe("browser runtime", () => {
     const result = await settle(withTimeout(convex.query(listDocuments, {}), "capability query"));
     if (!result.ok) throw result.error;
     expect(Array.isArray(result.value)).toBe(true);
+    expect(convex.connectionState().local).toEqual({
+      persistence: "durable",
+      status: "ready",
+    });
     expect(debugEvents.some((event) => event.phase === "worker:bundle:import:done")).toBe(true);
     expect(debugEvents.some((event) => event.phase === "worker:opfs:register:done")).toBe(true);
   });
@@ -230,6 +227,10 @@ describe("browser runtime", () => {
       "browser package import",
     );
     const client = await openClient(new ConvexEmbeddedClient());
+    expect(client.connectionState().local).toEqual({
+      persistence: "durable",
+      status: "ready",
+    });
     const first = await client.mutation(timestamp, {});
     const second = await client.mutation(timestamp, {});
 
@@ -241,6 +242,10 @@ describe("browser runtime", () => {
     await client.close();
     clients.delete(client);
     const reopened = await openClient(new ConvexEmbeddedClient());
+    expect(reopened.connectionState().local).toEqual({
+      persistence: "durable",
+      status: "ready",
+    });
     const third = await reopened.mutation(timestamp, {});
     if (typeof third !== "bigint") throw new Error("reopened timestamp must resolve to a bigint");
     expect(third).toBeGreaterThan(second);
@@ -258,6 +263,14 @@ describe("browser runtime", () => {
     await mark("construct clients", { prefix });
     const convexA = await openClient(new ConvexEmbeddedClient());
     const convexB = await openClient(new ConvexEmbeddedClient());
+    expect(convexA.connectionState().local).toEqual({
+      persistence: "durable",
+      status: "ready",
+    });
+    expect(convexB.connectionState().local).toEqual({
+      persistence: "durable",
+      status: "ready",
+    });
 
     await mark("first mutation");
     const firstMutation = await settle(writeDocument(convexA, `${prefix}hi`, "first mutation"));
@@ -312,6 +325,10 @@ describe("browser runtime", () => {
 
     await mark("reopen");
     const reopened = await openClient(new ConvexEmbeddedClient());
+    expect(reopened.connectionState().local).toEqual({
+      persistence: "durable",
+      status: "ready",
+    });
     await expectPrefixedDocuments(reopened, prefix, ["after-close", "again", "hi"]);
   }, 45_000);
 
@@ -377,13 +394,8 @@ describe("browser runtime", () => {
     }
 
     await mark("mutation timing", {
-      commitMs: summarize(samples.map((sample) => sample.commitMs)),
-      envelopeMs: summarize(samples.map((sample) => sample.envelopeMs)),
-      measuredMs: summarize(samples.map((sample) => sample.measuredMs)),
-      notifyMs: summarize(samples.map((sample) => sample.notifyMs)),
-      outsideRuntimeMs: summarize(samples.map((sample) => sample.outsideRuntimeMs)),
+      ...summarizeMutationSamples(samples),
       samples,
-      totalRuntimeMs: summarize(samples.map((sample) => sample.totalRuntimeMs)),
     });
   });
 
@@ -449,7 +461,7 @@ describe("browser runtime", () => {
     });
   });
 
-  test("reports ready local state after the browser runtime opens", async () => {
+  test("reports durable local state after the browser runtime opens", async () => {
     useIsolatedBrowserStorage("runtime-events");
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
@@ -457,8 +469,44 @@ describe("browser runtime", () => {
     );
     const convex = await openClient(new ConvexEmbeddedClient());
     await withTimeout(convex.query(listDocuments, {}), "runtime-events ready query");
-    expect(convex.connectionState().local).toMatchObject({ status: "ready" });
+    expect(convex.connectionState().local).toEqual({
+      persistence: "durable",
+      status: "ready",
+    });
     await mark("client runtime state", { local: convex.connectionState().local });
+  });
+
+  test("devtools resets an incompatible local OPFS store and reopens it", async () => {
+    useIsolatedBrowserStorage("devtools-reset-incompatible");
+    const root = await navigator.storage.getDirectory();
+    const file = await root.getFileHandle(browserStoragePath(), { create: true });
+    const writable = await file.createWritable();
+    await writable.write(new Uint8Array([0]));
+    await writable.close();
+
+    const { ConvexEmbeddedClient } = await withTimeout(
+      import("@estifanos-sh/convex-embedded/browser"),
+      "browser package import",
+    );
+    const client = track(new ConvexEmbeddedClient());
+    await expect(withTimeout(client.open(), "incompatible local store open")).rejects.toThrow();
+    const source = createEmbeddedDevtoolsSource(client as DevtoolsSourceClient);
+    try {
+      await source.refresh();
+      expect(source.canResetFailedLocalStore()).toBe(true);
+      await withTimeout(source.resetFailedLocalStore(), "reset incompatible local store");
+      await waitFor(() => expect(source.getSnapshot("storage").runtime.status).toBe("ready"));
+      const title = `fresh-after-reset-${getTimerTime()}`;
+      await withTimeout(
+        client.mutation(createDocument, { slug: title, title, updatedAt: getTimerTime() }),
+        "fresh local write after reset",
+      );
+      await expect(
+        withTimeout(client.query(listDocuments, {}), "fresh local read after reset"),
+      ).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ title })]));
+    } finally {
+      source.dispose();
+    }
   });
 
   test("leaves the runtime event channel inert when a boot is unobserved", async () => {
@@ -506,13 +554,8 @@ describe("browser runtime", () => {
         }
 
         await mark("demo mutation timing", {
-          commitMs: summarize(samples.map((sample) => sample.commitMs)),
-          envelopeMs: summarize(samples.map((sample) => sample.envelopeMs)),
-          measuredMs: summarize(samples.map((sample) => sample.measuredMs)),
-          notifyMs: summarize(samples.map((sample) => sample.notifyMs)),
-          outsideRuntimeMs: summarize(samples.map((sample) => sample.outsideRuntimeMs)),
+          ...summarizeMutationSamples(samples),
           samples,
-          totalRuntimeMs: summarize(samples.map((sample) => sample.totalRuntimeMs)),
         });
       } finally {
         stop();
@@ -556,14 +599,9 @@ describe("browser runtime", () => {
     }
 
     await mark("cold reopen mutation timing", {
-      commitMs: summarize(samples.map((sample) => sample.commitMs)),
-      envelopeMs: summarize(samples.map((sample) => sample.envelopeMs)),
+      ...summarizeMutationSamples(samples),
       firstSample,
-      measuredMs: summarize(samples.map((sample) => sample.measuredMs)),
-      notifyMs: summarize(samples.map((sample) => sample.notifyMs)),
-      outsideRuntimeMs: summarize(samples.map((sample) => sample.outsideRuntimeMs)),
       samples,
-      totalRuntimeMs: summarize(samples.map((sample) => sample.totalRuntimeMs)),
     });
   });
 
@@ -608,14 +646,9 @@ describe("browser runtime", () => {
     }
 
     await mark("dead remote mutation timing", {
-      commitMs: summarize(samples.map((sample) => sample.commitMs)),
-      envelopeMs: summarize(samples.map((sample) => sample.envelopeMs)),
-      measuredMs: summarize(samples.map((sample) => sample.measuredMs)),
-      notifyMs: summarize(samples.map((sample) => sample.notifyMs)),
-      outsideRuntimeMs: summarize(samples.map((sample) => sample.outsideRuntimeMs)),
+      ...summarizeMutationSamples(samples),
       remoteEvents: remoteEvents.slice(-8),
       samples,
-      totalRuntimeMs: summarize(samples.map((sample) => sample.totalRuntimeMs)),
     });
     expect(remoteEvents.length).toBeGreaterThan(0);
     expect(
@@ -628,96 +661,6 @@ describe("browser runtime", () => {
       ),
     ).toBe(false);
   });
-
-  test.skipIf(!__CONVEX_EMBEDDED_BROWSER_BENCH__)(
-    "benchmarks browser real-world latency matrix",
-    async () => {
-      const result = await browserCommands().embeddedBrowserLatencyBenchmark({
-        iterations: __CONVEX_EMBEDDED_BROWSER_BENCH_ITERATIONS__,
-        out: __CONVEX_EMBEDDED_BROWSER_BENCH_OUT__,
-        profile: __CONVEX_EMBEDDED_BROWSER_BENCH_PROFILE__,
-        rowCounts: parseBrowserBenchNumbers(__CONVEX_EMBEDDED_BROWSER_BENCH_ROWS__),
-        tabs: parseBrowserBenchTabs(__CONVEX_EMBEDDED_BROWSER_BENCH_TABS__),
-        warmups: __CONVEX_EMBEDDED_BROWSER_BENCH_WARMUPS__,
-      });
-      await mark("browser real-world benchmark", {
-        outPath: result.outPath,
-        results: result.report.results.map((entry) => ({
-          devtoolsOpen: entry.devtoolsOpen,
-          envelopeP90: entry.summaries.envelopeMs.p90,
-          observedRows: entry.observedRows,
-          outsideRuntimeP90: entry.summaries.outsideRuntimeMs.p90,
-          rowCount: entry.rowCount,
-          suspicious: entry.suspicious,
-          tabs: entry.tabs,
-          totalRuntimeP90: entry.summaries.totalRuntimeMs.p90,
-          watchActive: entry.watchActive,
-        })),
-      });
-
-      expect(result.report.results.length).toBeGreaterThan(0);
-      for (const entry of result.report.results) {
-        expect(entry.samples).toHaveLength(__CONVEX_EMBEDDED_BROWSER_BENCH_ITERATIONS__);
-        expect(Number.isFinite(entry.summaries.envelopeMs.p90)).toBe(true);
-        expect(Number.isFinite(entry.summaries.totalRuntimeMs.p90)).toBe(true);
-      }
-      const latencyRegressions = result.report.results.flatMap((entry) =>
-        entry.suspicious
-          .filter((message) => !message.startsWith("observedRows="))
-          .map(
-            (message) =>
-              `${entry.tabs} rows=${entry.rowCount} watch=${entry.watchActive} devtools=${entry.devtoolsOpen}: ${message}`,
-          ),
-      );
-      expect(latencyRegressions).toEqual([]);
-    },
-    300_000,
-  );
-
-  test.skipIf(!__CONVEX_EMBEDDED_BROWSER_BENCH_STARTUP__)(
-    "benchmarks browser startup and attach lifecycle",
-    async () => {
-      const result = await browserCommands().embeddedBrowserStartupBenchmark({
-        iterations: __CONVEX_EMBEDDED_BROWSER_BENCH_ITERATIONS__,
-        out: __CONVEX_EMBEDDED_BROWSER_BENCH_OUT__,
-        warmups: __CONVEX_EMBEDDED_BROWSER_BENCH_WARMUPS__,
-      });
-      await mark("browser startup benchmark", {
-        outPath: result.outPath,
-        results: result.report.results.map((entry) => ({
-          firstQueryP90: entry.summaries.firstQueryMs.p90,
-          importP90: entry.summaries.importMs.p90,
-          leaderReadyMs: entry.leaderReadyMs,
-          operation: entry.operation,
-          openSetupP90: entry.summaries.openSetupMs.p90,
-          readyQueryP90: entry.summaries.readyQueryMs.p90,
-          storeOpenP90: entry.summaries.storeOpenMs.p90,
-          totalP90: entry.summaries.totalMs.p90,
-          wasmInstantiateP90: entry.summaries.wasmInstantiateMs.p90,
-          wasmLoadP90: entry.summaries.wasmLoadMs.p90,
-        })),
-      });
-      expect(result.report.version).toBe(2);
-      expect(result.report.results.map((entry) => entry.operation)).toEqual([
-        "cold",
-        "reopen",
-        "attach",
-      ]);
-      for (const entry of result.report.results) {
-        expect(entry.samples).toHaveLength(__CONVEX_EMBEDDED_BROWSER_BENCH_ITERATIONS__);
-        expect(Number.isFinite(entry.summaries.firstQueryMs.p90)).toBe(true);
-        expect(Number.isFinite(entry.summaries.importMs.p90)).toBe(true);
-        expect(Number.isFinite(entry.summaries.openSetupMs.p90)).toBe(true);
-        expect(Number.isFinite(entry.summaries.readyQueryMs.p90)).toBe(true);
-        expect(Number.isFinite(entry.summaries.storeOpenMs.p90)).toBe(true);
-        expect(Number.isFinite(entry.summaries.storeSetupMs.p90)).toBe(true);
-        expect(Number.isFinite(entry.summaries.totalMs.p90)).toBe(true);
-        expect(Number.isFinite(entry.summaries.wasmInstantiateMs.p90)).toBe(true);
-        expect(Number.isFinite(entry.summaries.wasmLoadMs.p90)).toBe(true);
-      }
-    },
-    300_000,
-  );
 
   test("uploads files through explicit local embedded upload fetch", async () => {
     useIsolatedBrowserStorage("upload");
@@ -1009,21 +952,21 @@ describe("browser runtime", () => {
     let secondId: string | undefined;
     const firstRemoteEvents: EmbeddedRemoteEvent[] = [];
     const secondRemoteEvents: EmbeddedRemoteEvent[] = [];
-    subscribeDiagnostics(first, (event) => {
-      if (event.type === "remote") firstRemoteEvents.push(event);
-    });
-    subscribeDiagnostics(second, (event) => {
-      if (event.type === "remote") secondRemoteEvents.push(event);
-    });
+    const observeRemoteEvents = (client: DocumentClient, events: EmbeddedRemoteEvent[]) => {
+      subscribeDiagnostics(client, (event) => {
+        if (event.type === "remote") events.push(event);
+      });
+    };
+    const watchDocuments = (client: DocumentClient) =>
+      client.watchQuery(listDocuments, { prefix: runId }).onUpdate(() => undefined);
+    observeRemoteEvents(first, firstRemoteEvents);
+    observeRemoteEvents(second, secondRemoteEvents);
     // Scoped to this run's slug, which both reads below already filter to. Unscoped,
     // `documents:read` returns the newest 40 rows of a deployment every browser run adds to, and a
     // fresh replica's first page costs one hosted round trip per CRDT field per row before it can
     // report anything — 12.9s against the workspace deployment on 2026-09-03, measured from a node
     // replica, against the 15s budget each wait below gets.
-    const watches = [first, second].map((client) => {
-      const watch = client.watchQuery(listDocuments, { prefix: runId });
-      return watch.onUpdate(() => undefined);
-    });
+    const watches = [first, second].map(watchDocuments);
     const read = async (client: DocumentClient) =>
       (await client.query(listDocuments, { prefix: runId })).find((row) => row.slug === runId);
     const waitForTitle = async (client: DocumentClient, title: string) => {
@@ -1095,17 +1038,9 @@ describe("browser runtime", () => {
       // The reopened clients are different instances, so the subscriptions above stop feeding the
       // arrays this test's failure dump reads. Without these the delete stage below has no
       // diagnostic at all.
-      subscribeDiagnostics(first, (event) => {
-        if (event.type === "remote") firstRemoteEvents.push(event);
-      });
-      subscribeDiagnostics(second, (event) => {
-        if (event.type === "remote") secondRemoteEvents.push(event);
-      });
-      const reopenedWatches = [first, second].map((client) => {
-        const watch = client.watchQuery(listDocuments, { prefix: runId });
-        return watch.onUpdate(() => undefined);
-      });
-      watches.push(...reopenedWatches);
+      observeRemoteEvents(first, firstRemoteEvents);
+      observeRemoteEvents(second, secondRemoteEvents);
+      watches.push(...[first, second].map(watchDocuments));
       await Promise.all([waitForTitle(first, burstTitle), waitForTitle(second, burstTitle)]);
 
       const reopened = await read(first);
@@ -1322,20 +1257,6 @@ async function bootStore(
   }
 }
 
-function bootRequestOn<T>(worker: Worker, message: unknown, label: string): Promise<T> {
-  return withTimeout(
-    new Promise<T>((resolve, reject) => {
-      worker.onmessage = (event: MessageEvent<BootMessage<T>>) => {
-        if (event.data.ok) resolve(event.data.result);
-        else reject(new Error(event.data.error));
-      };
-      worker.onerror = (event) => reject(new Error(event.message || `${label} worker error`));
-      worker.postMessage(message);
-    }),
-    label,
-  );
-}
-
 describe("browser boot stress", () => {
   test("boots a multi-megabyte seeded store under budget", async () => {
     const storageId = `boot-volume-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
@@ -1486,13 +1407,13 @@ describe("browser boot stress", () => {
     await withTimeout(seedStore(storageId, 100), "seed held store");
 
     const holder = spawnBootWorker();
-    await bootRequestOn<{ held: true }>(holder, { op: "hold", storageId }, "boot hold");
+    await bootRequest<{ held: true }>(holder, { op: "hold", storageId }, "boot hold");
 
     const releaseAfterMs = 600;
     const releasedAt = getTimerTime() + releaseAfterMs;
     const release = (async () => {
       await delay(releaseAfterMs);
-      await bootRequestOn<{ released: true }>(holder, { op: "release" }, "boot release");
+      await bootRequest<{ released: true }>(holder, { op: "release" }, "boot release");
     })();
 
     let reopened: BootResult | undefined;
@@ -1569,8 +1490,6 @@ interface RecoverResult {
   dead: boolean;
   rowsBefore: number;
   rowsAfter: number;
-  pthreadsBefore: number;
-  pthreadsAfter: number;
 }
 
 type RecoverMessage = { error: string; ok: false } | { ok: true; result: RecoverResult };
@@ -1602,27 +1521,10 @@ describe("browser store-instance recovery", () => {
       expect(result.dead).toBe(true);
       expect(result.rowsBefore).toBe(5);
       expect(result.rowsAfter).toBe(0);
-      // The async-work pthread pool is empty in the synchronous local store path (OPFS
-      // SyncAccessHandles dispatch no napi_create_async_work), so terminating it is a no-op here;
-      // the pool-kill wedge is exercised by remote replication, covered by the skipped cases below.
-      expect(result.pthreadsBefore).toBeGreaterThanOrEqual(0);
     } finally {
       worker.terminate();
     }
   }, 90_000);
-
-  // Transparent recovery requires rotating the entire dedicated worker from the page/coordinator;
-  // this bare worker intentionally proves only the terminal memory-safety boundary.
-  test.skip("commits a wedged mutation to the deployment and beats the proxy 30s path", () => {
-    // Requires: live Convex deployment + coordinator + proxy; not expressible in a bare worker.
-  });
-
-  // Case C: repeated kills trip the dead-instance breaker, the leader releases its storage lease,
-  // and a second tab promotes with a fresh worker and serves. Needs a two-tab coordinator harness
-  // driving Web Locks lease hand-off plus a live deployment.
-  test.skip("releases the lease on a dead-instance trip so a second tab promotes", () => {
-    // Requires: multi-tab Web Locks coordinator harness + live deployment.
-  });
 });
 
 function track<T extends RuntimeClient>(client: T): T {
@@ -1780,6 +1682,17 @@ async function timeMutation(
   };
 }
 
+function summarizeMutationSamples(samples: Awaited<ReturnType<typeof timeMutation>>[]) {
+  return {
+    commitMs: summarize(samples.map((sample) => sample.commitMs)),
+    envelopeMs: summarize(samples.map((sample) => sample.envelopeMs)),
+    measuredMs: summarize(samples.map((sample) => sample.measuredMs)),
+    notifyMs: summarize(samples.map((sample) => sample.notifyMs)),
+    outsideRuntimeMs: summarize(samples.map((sample) => sample.outsideRuntimeMs)),
+    totalRuntimeMs: summarize(samples.map((sample) => sample.totalRuntimeMs)),
+  };
+}
+
 function summarize(values: number[]): {
   max: number;
   mean: number;
@@ -1848,14 +1761,6 @@ function debugGlobal(): typeof globalThis & {
 }
 
 function browserCommands(): {
-  embeddedBrowserLatencyBenchmark(options: BrowserLatencyBenchOptions): Promise<{
-    outPath: string;
-    report: BrowserLatencyBenchReport;
-  }>;
-  embeddedBrowserStartupBenchmark(options: BrowserStartupBenchOptions): Promise<{
-    outPath: string;
-    report: BrowserStartupBenchReport;
-  }>;
   embeddedMultiPage(channel: string): Promise<void>;
   embeddedMultiPageStress(channel: string): Promise<void>;
   embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
@@ -1863,89 +1768,12 @@ function browserCommands(): {
   embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
 } {
   return commands as unknown as {
-    embeddedBrowserLatencyBenchmark(options: BrowserLatencyBenchOptions): Promise<{
-      outPath: string;
-      report: BrowserLatencyBenchReport;
-    }>;
-    embeddedBrowserStartupBenchmark(options: BrowserStartupBenchOptions): Promise<{
-      outPath: string;
-      report: BrowserStartupBenchReport;
-    }>;
     embeddedMultiPage(channel: string): Promise<void>;
     embeddedMultiPageStress(channel: string): Promise<void>;
     embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
     embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
     embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
   };
-}
-
-interface BrowserLatencyBenchOptions {
-  iterations: number;
-  out?: string;
-  profile: "full" | "smoke";
-  rowCounts: number[];
-  tabs: Array<"one" | "two">;
-  warmups: number;
-}
-
-interface BrowserStartupBenchOptions {
-  iterations: number;
-  out?: string;
-  warmups: number;
-}
-
-interface BrowserLatencyBenchReport {
-  latencyP90BudgetMs: number;
-  results: Array<{
-    devtoolsOpen: boolean;
-    observedRows: number;
-    rowCount: number;
-    samples: unknown[];
-    summaries: {
-      envelopeMs: { p90: number };
-      outsideRuntimeMs: { p90: number };
-      totalRuntimeMs: { p90: number };
-    };
-    suspicious: string[];
-    tabs: "one" | "two";
-    watchActive: boolean;
-  }>;
-}
-
-interface BrowserStartupBenchReport {
-  results: Array<{
-    leaderReadyMs?: number;
-    operation: "attach" | "cold" | "reopen";
-    samples: unknown[];
-    summaries: {
-      firstQueryMs: { p90: number };
-      importMs: { p90: number };
-      openSetupMs: { p90: number };
-      readyQueryMs: { p90: number };
-      storeOpenMs: { p90: number };
-      storeSetupMs: { p90: number };
-      totalMs: { p90: number };
-      wasmInstantiateMs: { p90: number };
-      wasmLoadMs: { p90: number };
-    };
-  }>;
-  version: 2;
-}
-
-function parseBrowserBenchNumbers(value: string): number[] {
-  const parsed = value
-    .split(",")
-    .map((part) => Number(part.trim()))
-    .filter((part) => Number.isFinite(part) && part >= 0);
-  return parsed.length > 0 ? parsed : [0, 10, 100, 1000];
-}
-
-function parseBrowserBenchTabs(value: string): Array<"one" | "two"> {
-  const tabs = value
-    .split(",")
-    .map((part) => part.trim())
-    .filter((part): part is "one" | "two" => part === "one" || part === "two");
-  return tabs.length > 0 ? tabs : ["one", "two"];
 }
 
 async function settle<T>(

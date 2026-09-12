@@ -1,11 +1,9 @@
+import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /** Dedicated worker for release-WASM linear-memory measurements. */
 import type { WasmSource } from "../../src/browser/artifact";
 import { initRuntime, type WorkerState } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";
 import { localIdForIndex } from "../testkit/id";
-
-import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
-import wasmUrl from "../../dist/wasm/index.wasm?url";
 
 interface SeedRequest {
   op: "seed";
@@ -34,14 +32,7 @@ self.onmessage = (event: MessageEvent<CandidateRequest | MemoryRequest | SeedReq
       : request.op === "candidate"
         ? measureCandidate(request)
         : measure(request);
-  void handler
-    .then((result) => self.postMessage({ ok: true, result }))
-    .catch((error: unknown) =>
-      self.postMessage({
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        ok: false,
-      }),
-    );
+  replyToWorkerRequest(handler);
 };
 
 async function measureCandidate(request: CandidateRequest): Promise<{
@@ -56,7 +47,7 @@ async function measureCandidate(request: CandidateRequest): Promise<{
 }> {
   const capture = installMemoryCapture();
   try {
-    const { modules, storeSchema, wasm } = await loadModules();
+    const { modules, storeSchema, wasm } = await loadWorkerFixture();
     const seeded = await openWithSchema(request.storageId, storeSchema, modules, wasm);
     const captured = capture.read();
     const initialKiB = memoryKiB(captured.memory);
@@ -71,21 +62,7 @@ async function measureCandidate(request: CandidateRequest): Promise<{
     }
     sample();
 
-    const target = {
-      ...storeSchema,
-      hash: "b".repeat(64),
-      setupHash: "",
-      tables: storeSchema.tables.map((table) =>
-        table.name === "setupState"
-          ? {
-              ...table,
-              columns: table.columns.some((column) => column.name === "version")
-                ? table.columns
-                : [...table.columns, { name: "version" }],
-            }
-          : table,
-      ),
-    };
+    const target = candidateTargetSchema(storeSchema);
     const coldStarted = performance.now();
     const cold = await openWithSchema(request.storageId, target, modules, wasm);
     const coldMs = performance.now() - coldStarted;
@@ -144,9 +121,9 @@ async function writeCandidateRows(
             return {
               cols: [],
               creationTime: index + 1,
-              data: { version: index },
-              id: localIdForIndex("setupState", index),
-              table: "setupState",
+              data: { documentId: localIdForIndex("documents", index) },
+              id: localIdForIndex("pins", index),
+              table: "pins",
             };
           }),
         },
@@ -155,6 +132,33 @@ async function writeCandidateRows(
       sample();
     }
   }
+}
+
+function candidateTargetSchema(storeSchema: StoreSchema): StoreSchema {
+  return {
+    ...storeSchema,
+    hash: "b".repeat(64),
+    setupHash: "",
+    tables: storeSchema.tables.map((table) => {
+      if (table.name !== "pins") return table;
+      if (table.document?.type !== "object") {
+        throw new Error("candidate stress fixture requires an object pins schema");
+      }
+      return {
+        ...table,
+        columns: table.columns.some((column) => column.name === "version")
+          ? table.columns
+          : [...table.columns, { name: "version" }],
+        document: {
+          ...table.document,
+          value: {
+            ...table.document.value,
+            version: { fieldType: { type: "number" }, optional: true },
+          },
+        },
+      };
+    }),
+  };
 }
 
 async function candidateRows(state: WorkerState, rows: number): Promise<number> {
@@ -167,9 +171,9 @@ async function candidateRows(state: WorkerState, rows: number): Promise<number> 
     ["stress:b", rows - second],
   ] as const) {
     await state.store.identity?.write(identity);
-    const count = (await state.store.doc.count.read({ table: "setupState" })) ?? 0;
+    const count = (await state.store.doc.count.read({ table: "pins" })) ?? 0;
     if (count !== expected) {
-      throw new Error(`${identity} candidate partition retained ${count}/${expected} rows`);
+      throw new Error(`${identity} candidate partition retained ${count}/${expected} pin rows`);
     }
     total += count;
   }
@@ -232,7 +236,7 @@ async function measure(request: MemoryRequest): Promise<{
 }
 
 async function open(storageId: string): Promise<WorkerState> {
-  const { modules, storeSchema, wasm } = await loadModules();
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
   return await openWithSchema(storageId, storeSchema, modules, wasm);
 }
 
@@ -255,24 +259,6 @@ async function close(state: WorkerState): Promise<void> {
   await state.store.wal.write();
   await state.store.close();
   state.opfs.closeAll();
-}
-
-async function loadModules(): Promise<{
-  modules: Awaited<typeof import("virtual:convex-embedded")>["modules"];
-  storeSchema: StoreSchema;
-  wasm: WasmSource;
-}> {
-  const { embeddedSchema, modules } = await import("virtual:convex-embedded");
-  const response = await fetch(wasmUrl);
-  if (!response.ok) throw new Error(`failed to load packaged WASM artifact: ${response.status}`);
-  return {
-    modules,
-    storeSchema: embeddedSchema.runtimeStoreSchema,
-    wasm: {
-      bytes: await response.arrayBuffer(),
-      worker: () => new Worker(new URL(napiWorkerUrl, import.meta.url), { type: "module" }),
-    },
-  };
 }
 
 async function writeRows(

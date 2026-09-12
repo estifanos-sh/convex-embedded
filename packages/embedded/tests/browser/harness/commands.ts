@@ -1,3 +1,4 @@
+import { browserDistPath } from "../../config/paths.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -8,33 +9,28 @@ import { getTimerTime } from "../../../src/lib/time.js";
 import { runBrowserLatencyBenchmark } from "../../bench/harness/latency.js";
 import {
   readBrowserLatencyBenchOptions,
-  readBrowserRemoteBenchOptions,
   readBrowserScaleBenchOptions,
   readBrowserStartupBenchOptions,
   resolveBenchOutPath,
 } from "../../bench/harness/options.js";
 import {
-  browserDistPath,
-  browserRemoteBenchOutPath,
   browserScaleBenchOutPath,
   browserStartupBenchOutPath,
   listRootDocuments,
 } from "../../bench/harness/paths.js";
-import { runBrowserRemoteBenchmark } from "../../bench/harness/remote.js";
 import { runBrowserScaleBenchmark } from "../../bench/harness/scale.js";
 import { runBrowserStartupBenchmark } from "../../bench/harness/startup.js";
 import type {
   BrowserLatencyBenchOptions,
-  BrowserRemoteBenchOptions,
   BrowserScaleBenchOptions,
   BrowserStartupBenchOptions,
-  MetalDeviceState,
+  HostedDeviceState,
   PlaywrightCommandContext,
 } from "../../bench/harness/types.js";
 import {
   assertNoPageFailures,
   installEmbeddedPage,
-  installMetalDevicePage,
+  installHostedDevicePage,
   observePageFailures,
   sendPageMessage,
   waitForPageBodies,
@@ -63,7 +59,7 @@ export const browserCommands = {
     const authoritativeTitle = `${runId}:authoritative`;
     let remoteId: string | undefined;
     try {
-      await installMetalDevicePage(page, pageUrl, browserUrl, {
+      await installHostedDevicePage(page, pageUrl, browserUrl, {
         device: "offline-protocol",
         queryLimit: 100,
         remoteUrl,
@@ -73,8 +69,8 @@ export const browserCommands = {
 
       const eventStart = await page.evaluate(
         () =>
-          (globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState })
-            .__embeddedMetalState.events.length,
+          (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
+            .__embeddedHostedState.events.length,
       );
       const offlineHintStartedAt = getTimerTime();
       await writePageNetwork(page, false);
@@ -83,20 +79,11 @@ export const browserCommands = {
       const localId = await page.evaluate(
         async (title) =>
           await (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState.create(title),
+            globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+          ).__embeddedHostedState.create(title),
         initialTitle,
       );
-      const offlineStatuses = await page.evaluate(
-        (start) =>
-          (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState.events
-            .slice(start)
-            .filter((event) => event.type === "remote")
-            .map((event) => event.status),
-        eventStart,
-      );
+      const offlineStatuses = await readRemoteStatuses(page, eventStart);
       if (!offlineStatuses.includes("offline")) {
         throw new Error(
           `Network loss never invalidated remote readiness: ${JSON.stringify(offlineStatuses)}`,
@@ -106,17 +93,17 @@ export const browserCommands = {
         () =>
           (
             globalThis as typeof globalThis & {
-              __embeddedMetalState: MetalDeviceState & {
+              __embeddedHostedState: HostedDeviceState & {
                 connectionState(): { local: string; remote: string };
               };
             }
-          ).__embeddedMetalState.connectionState().remote,
+          ).__embeddedHostedState.connectionState().remote,
       );
 
       const onlineEventStart = await page.evaluate(
         () =>
-          (globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState })
-            .__embeddedMetalState.events.length,
+          (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
+            .__embeddedHostedState.events.length,
       );
       const onlineHintStartedAt = getTimerTime();
       await writePageNetwork(page, true);
@@ -132,8 +119,8 @@ export const browserCommands = {
       } catch (error) {
         const diagnostic = await page.evaluate(async () => {
           const state = (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState;
+            globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+          ).__embeddedHostedState;
           return {
             dirtyHeads: await state.dirtyHeads(),
             errors: state.errors,
@@ -151,8 +138,8 @@ export const browserCommands = {
         async () =>
           await page.evaluate(async () => {
             const state = (
-              globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-            ).__embeddedMetalState;
+              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+            ).__embeddedHostedState;
             return (await state.dirtyHeads()).length === 0;
           }),
         "first settlement to become durable",
@@ -160,7 +147,7 @@ export const browserCommands = {
 
       observerPage = await context.newPage();
       observePageFailures(observerPage, failures);
-      await installMetalDevicePage(observerPage, pageUrl, browserUrl, {
+      await installHostedDevicePage(observerPage, pageUrl, browserUrl, {
         device: "offline-protocol-observer",
         queryLimit: 100,
         remoteUrl,
@@ -172,8 +159,8 @@ export const browserCommands = {
           async () =>
             await observerPage!.evaluate(async (title) => {
               const state = (
-                globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-              ).__embeddedMetalState;
+                globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+              ).__embeddedHostedState;
               const rows = await state.rows();
               return rows.length === 1 && rows[0]?.title === title ? true : undefined;
             }, initialTitle),
@@ -183,11 +170,11 @@ export const browserCommands = {
         const observerDiagnostic = await observerPage.evaluate(async () => {
           const state = (
             globalThis as typeof globalThis & {
-              __embeddedMetalState: MetalDeviceState & {
+              __embeddedHostedState: HostedDeviceState & {
                 connectionState(): { local: string; remote: string };
               };
             }
-          ).__embeddedMetalState;
+          ).__embeddedHostedState;
           return {
             connection: state.connectionState(),
             dirtyHeads: await state.dirtyHeads(),
@@ -208,19 +195,13 @@ export const browserCommands = {
 
       const conflictEventStart = await page.evaluate(
         () =>
-          (globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState })
-            .__embeddedMetalState.events.length,
+          (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
+            .__embeddedHostedState.events.length,
       );
       await writePageNetwork(page, false);
       await waitForRemoteInvalidation(page, conflictEventStart);
       await waitForRemoteStatus(page, conflictEventStart, "offline");
-      await page.evaluate(
-        async ({ id, title }) =>
-          await (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState.writeDraft(id, title),
-        { id: localId, title: offlineTitle },
-      );
+      await writeHostedDraft(page, localId, offlineTitle);
       const beforeConflict = (await hosted.query(listRootDocuments, {
         prefix: runId,
       })) as unknown as Array<{ _id: string; title: string }>;
@@ -238,31 +219,25 @@ export const browserCommands = {
         async () =>
           (
             await (
-              globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-            ).__embeddedMetalState.one()
+              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+            ).__embeddedHostedState.one()
           )._id,
       );
-      await observerPage.evaluate(
-        async ({ id, title }) =>
-          await (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState.writeDraft(id, title),
-        { id: observerLocalId, title: authoritativeTitle },
+      await writeHostedDraft(observerPage, observerLocalId, authoritativeTitle);
+      await waitForHostedTitle(
+        hosted,
+        remoteId,
+        authoritativeTitle,
+        "the second client's authoritative edit to reach Convex",
       );
-      await poll(async () => {
-        const rows = (await hosted.query(listRootDocuments, {
-          id: remoteId,
-        })) as unknown as Array<{ _id: string; title: string }>;
-        return rows.some((row) => row.title === authoritativeTitle) ? true : undefined;
-      }, "the second client's authoritative edit to reach Convex");
 
       // The offline window emits `starting` of its own while the loop retries under the pause, so
       // the reconnect is measured from a fresh index; reading from `conflictEventStart` would find
       // one of those and report a reconnect that has not happened yet.
       const reconnectEventStart = await page.evaluate(
         () =>
-          (globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState })
-            .__embeddedMetalState.events.length,
+          (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
+            .__embeddedHostedState.events.length,
       );
       const conflictReconnectStartedAt = getTimerTime();
       await writePageNetwork(page, true);
@@ -276,8 +251,8 @@ export const browserCommands = {
           async () =>
             await page.evaluate(async (title) => {
               const state = (
-                globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-              ).__embeddedMetalState;
+                globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+              ).__embeddedHostedState;
               const row = await state.one();
               const revisions = await state.revs(row._id);
               return row.title === title && revisions.length > 0
@@ -299,8 +274,8 @@ export const browserCommands = {
           : null;
         const diagnostic = await page.evaluate(async () => {
           const state = (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState;
+            globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+          ).__embeddedHostedState;
           const rows = await state.rows();
           return {
             dirtyHeads: await state.dirtyHeads(),
@@ -333,8 +308,8 @@ export const browserCommands = {
         async () =>
           await observerPage!.evaluate(async (title) => {
             const state = (
-              globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-            ).__embeddedMetalState;
+              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+            ).__embeddedHostedState;
             const rows = await state.rows();
             const row = rows.length === 1 ? rows[0] : undefined;
             if (!row) return undefined;
@@ -345,16 +320,7 @@ export const browserCommands = {
           }, authoritativeTitle),
         "independent browser to pull authority and conflict history",
       );
-      const conflictStatuses = await page.evaluate(
-        (start) =>
-          (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState.events
-            .slice(start)
-            .filter((event) => event.type === "remote")
-            .map((event) => event.status),
-        conflictEventStart,
-      );
+      const conflictStatuses = await readRemoteStatuses(page, conflictEventStart);
       const reconnectTimings = {
         authorityMs: conflictAuthorityMs,
         connectedMs: conflictConnectedMs,
@@ -384,16 +350,16 @@ export const browserCommands = {
       await observerPage
         ?.evaluate(async () => {
           await (
-            globalThis as typeof globalThis & { __embeddedMetalState?: MetalDeviceState }
-          ).__embeddedMetalState?.close();
+            globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
+          ).__embeddedHostedState?.close();
         })
         .catch(() => undefined);
       await observerPage?.close().catch(() => undefined);
       await page
         .evaluate(async () => {
           await (
-            globalThis as typeof globalThis & { __embeddedMetalState?: MetalDeviceState }
-          ).__embeddedMetalState?.close();
+            globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
+          ).__embeddedHostedState?.close();
         })
         .catch(() => undefined);
       await page.close().catch(() => undefined);
@@ -419,14 +385,14 @@ export const browserCommands = {
     const remove = makeFunctionReference<"mutation">("documents:del");
     let remoteId: string | undefined;
     try {
-      await installMetalDevicePage(owner, pageUrl, browserUrl, {
+      await installHostedDevicePage(owner, pageUrl, browserUrl, {
         device: "owner-handoff-owner",
         queryLimit: 100,
         remoteUrl,
         runId,
         storageId,
       });
-      await installMetalDevicePage(follower, pageUrl, browserUrl, {
+      await installHostedDevicePage(follower, pageUrl, browserUrl, {
         device: "owner-handoff-follower",
         queryLimit: 100,
         remoteUrl,
@@ -437,8 +403,8 @@ export const browserCommands = {
       await owner.evaluate(
         async (title) =>
           await (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState.create(title),
+            globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+          ).__embeddedHostedState.create(title),
         initialTitle,
       );
       remoteId = await poll(async () => {
@@ -451,8 +417,8 @@ export const browserCommands = {
         async () =>
           await follower.evaluate(async (title) => {
             const state = (
-              globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-            ).__embeddedMetalState;
+              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+            ).__embeddedHostedState;
             const rows = await state.rows();
             return rows.length === 1 && rows[0]?.title === title ? true : undefined;
           }, initialTitle),
@@ -461,11 +427,11 @@ export const browserCommands = {
           await follower.evaluate(async () => {
             const state = (
               globalThis as typeof globalThis & {
-                __embeddedMetalState: MetalDeviceState & {
+                __embeddedHostedState: HostedDeviceState & {
                   connectionState(): { local: string; remote: string };
                 };
               }
-            ).__embeddedMetalState;
+            ).__embeddedHostedState;
             return {
               connection: state.connectionState(),
               devtoolsRows: (await state.allDevtoolsRows()).map((row) => row.title),
@@ -480,8 +446,8 @@ export const browserCommands = {
         async () =>
           await follower.evaluate(() => {
             const events = (
-              globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-            ).__embeddedMetalState.events;
+              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+            ).__embeddedHostedState.events;
             for (let index = events.length - 1; index >= 0; index -= 1) {
               const event = events[index];
               const detail = event?.detail as
@@ -510,8 +476,8 @@ export const browserCommands = {
         async () =>
           await owner.evaluate(async () => {
             const state = (
-              globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-            ).__embeddedMetalState;
+              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+            ).__embeddedHostedState;
             try {
               await state.rows();
               return undefined;
@@ -522,28 +488,23 @@ export const browserCommands = {
         "page-hidden owner to stop accepting storage requests",
       );
       const followerLocalId = await follower.evaluate(async () => {
-        const state = (globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState })
-          .__embeddedMetalState;
+        const state = (
+          globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+        ).__embeddedHostedState;
         return (await state.one())._id;
       });
-      await follower.evaluate(
-        async ({ id, title }) =>
-          await (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState.writeDraft(id, title),
-        { id: followerLocalId, title: handoffTitle },
-      );
+      await writeHostedDraft(follower, followerLocalId, handoffTitle);
 
-      await poll(async () => {
-        const rows = (await hosted.query(listRootDocuments, {
-          id: remoteId,
-        })) as unknown as Array<{ _id: string; title: string }>;
-        return rows.some((row) => row.title === handoffTitle) ? true : undefined;
-      }, "promoted follower mutation to reach Convex");
+      await waitForHostedTitle(
+        hosted,
+        remoteId,
+        handoffTitle,
+        "promoted follower mutation to reach Convex",
+      );
       const temporaryStorage = await follower.evaluate(() =>
         (
-          globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-        ).__embeddedMetalState.events.some(
+          globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+        ).__embeddedHostedState.events.some(
           (event) => event.type === "runtime" && event.degradation === "temporary-storage",
         ),
       );
@@ -553,11 +514,11 @@ export const browserCommands = {
             ({ allowSame, incumbentIncarnation }) => {
               const state = (
                 globalThis as typeof globalThis & {
-                  __embeddedMetalState: MetalDeviceState & {
+                  __embeddedHostedState: HostedDeviceState & {
                     connectionState(): { local: string; remote: string };
                   };
                 }
-              ).__embeddedMetalState;
+              ).__embeddedHostedState;
               if (state.connectionState().remote !== "ready") return undefined;
               let firstSequence: number | undefined;
               let ready:
@@ -598,11 +559,11 @@ export const browserCommands = {
           await follower.evaluate(() => {
             const state = (
               globalThis as typeof globalThis & {
-                __embeddedMetalState: MetalDeviceState & {
+                __embeddedHostedState: HostedDeviceState & {
                   connectionState(): { local: string; remote: string };
                 };
               }
-            ).__embeddedMetalState;
+            ).__embeddedHostedState;
             return {
               connection: state.connectionState(),
               errors: state.errors,
@@ -612,7 +573,7 @@ export const browserCommands = {
           }),
       );
 
-      await installMetalDevicePage(lateFollower, pageUrl, browserUrl, {
+      await installHostedDevicePage(lateFollower, pageUrl, browserUrl, {
         device: "owner-handoff-late-follower",
         queryLimit: 100,
         remoteUrl,
@@ -623,8 +584,8 @@ export const browserCommands = {
         async () =>
           await lateFollower.evaluate(async (title) => {
             const state = (
-              globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-            ).__embeddedMetalState;
+              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+            ).__embeddedHostedState;
             const rows = await state.rows();
             return rows.length === 1 && rows[0]?.title === title ? rows[0].title : undefined;
           }, handoffTitle),
@@ -632,33 +593,28 @@ export const browserCommands = {
       );
       await follower.close();
       const lateFollowerLocalId = await lateFollower.evaluate(async () => {
-        const state = (globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState })
-          .__embeddedMetalState;
+        const state = (
+          globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+        ).__embeddedHostedState;
         return (await state.one())._id;
       });
-      await lateFollower.evaluate(
-        async ({ id, title }) =>
-          await (
-            globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState }
-          ).__embeddedMetalState.writeDraft(id, title),
-        { id: lateFollowerLocalId, title: terminatedTitle },
+      await writeHostedDraft(lateFollower, lateFollowerLocalId, terminatedTitle);
+      await waitForHostedTitle(
+        hosted,
+        remoteId,
+        terminatedTitle,
+        "second promoted follower mutation to reach Convex",
       );
-      await poll(async () => {
-        const rows = (await hosted.query(listRootDocuments, {
-          id: remoteId,
-        })) as unknown as Array<{ _id: string; title: string }>;
-        return rows.some((row) => row.title === terminatedTitle) ? true : undefined;
-      }, "second promoted follower mutation to reach Convex");
       const secondReplacement = await poll(
         async () =>
           await lateFollower.evaluate((previousIncarnation) => {
             const state = (
               globalThis as typeof globalThis & {
-                __embeddedMetalState: MetalDeviceState & {
+                __embeddedHostedState: HostedDeviceState & {
                   connectionState(): { local: string; remote: string };
                 };
               }
-            ).__embeddedMetalState;
+            ).__embeddedHostedState;
             if (state.connectionState().remote !== "ready") return undefined;
             let firstSequence: number | undefined;
             let ready:
@@ -695,8 +651,9 @@ export const browserCommands = {
         "replacement after owner termination to reach ready",
       );
       const finalTitle = await lateFollower.evaluate(async () => {
-        const state = (globalThis as typeof globalThis & { __embeddedMetalState: MetalDeviceState })
-          .__embeddedMetalState;
+        const state = (
+          globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+        ).__embeddedHostedState;
         return (await state.one()).title;
       });
       await assertNoPageFailures([lateFollower], failures);
@@ -715,8 +672,8 @@ export const browserCommands = {
           page
             .evaluate(async () => {
               await (
-                globalThis as typeof globalThis & { __embeddedMetalState?: MetalDeviceState }
-              ).__embeddedMetalState?.close();
+                globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
+              ).__embeddedHostedState?.close();
             })
             .catch(() => undefined),
         ),
@@ -731,13 +688,9 @@ export const browserCommands = {
   ) => {
     const context = commandContext as PlaywrightCommandContext;
     const benchOptions = readBrowserLatencyBenchOptions(options);
-    const browserUrl = `/@fs${browserDistPath}?bench=${getTimerTime()}`;
-    const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();
+    const { browserUrl, pageUrl } = browserBenchmarkUrls(context, "bench");
     const report = await runBrowserLatencyBenchmark(context, pageUrl, browserUrl, benchOptions);
-    const outPath = resolveBenchOutPath(benchOptions.out);
-    mkdirSync(path.dirname(outPath), { recursive: true });
-    writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-    return { outPath, report };
+    return writeBenchmarkReport(benchOptions.out, undefined, report);
   },
   embeddedBrowserStartupBenchmark: async (
     commandContext: unknown,
@@ -745,27 +698,9 @@ export const browserCommands = {
   ) => {
     const context = commandContext as PlaywrightCommandContext;
     const benchOptions = readBrowserStartupBenchOptions(options);
-    const browserUrl = `/@fs${browserDistPath}?bench=${getTimerTime()}`;
-    const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();
+    const { browserUrl, pageUrl } = browserBenchmarkUrls(context, "bench");
     const report = await runBrowserStartupBenchmark(context, pageUrl, browserUrl, benchOptions);
-    const outPath = resolveBenchOutPath(benchOptions.out, browserStartupBenchOutPath);
-    mkdirSync(path.dirname(outPath), { recursive: true });
-    writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-    return { outPath, report };
-  },
-  embeddedBrowserRemoteBenchmark: async (
-    commandContext: unknown,
-    options: BrowserRemoteBenchOptions,
-  ) => {
-    const context = commandContext as PlaywrightCommandContext;
-    const benchOptions = readBrowserRemoteBenchOptions(options);
-    const browserUrl = `/@fs${browserDistPath}?remote=${getTimerTime()}`;
-    const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();
-    const report = await runBrowserRemoteBenchmark(context, pageUrl, browserUrl, benchOptions);
-    const outPath = resolveBenchOutPath(benchOptions.out, browserRemoteBenchOutPath);
-    mkdirSync(path.dirname(outPath), { recursive: true });
-    writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-    return { outPath, report };
+    return writeBenchmarkReport(benchOptions.out, browserStartupBenchOutPath, report);
   },
   embeddedBrowserScaleBenchmark: async (
     commandContext: unknown,
@@ -773,18 +708,13 @@ export const browserCommands = {
   ) => {
     const context = commandContext as PlaywrightCommandContext;
     const benchOptions = readBrowserScaleBenchOptions(options);
-    const browserUrl = `/@fs${browserDistPath}?scale=${getTimerTime()}`;
-    const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();
+    const { browserUrl, pageUrl } = browserBenchmarkUrls(context, "scale");
     const report = await runBrowserScaleBenchmark(context, pageUrl, browserUrl, benchOptions);
-    const outPath = resolveBenchOutPath(benchOptions.out, browserScaleBenchOutPath);
-    mkdirSync(path.dirname(outPath), { recursive: true });
-    writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-    return { outPath, report };
+    return writeBenchmarkReport(benchOptions.out, browserScaleBenchOutPath, report);
   },
   embeddedMultiPage: async (commandContext: unknown, channel: string) => {
     const context = commandContext as PlaywrightCommandContext;
-    const browserUrl = `/@fs${browserDistPath}`;
-    const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();
+    const { browserUrl, pageUrl } = embeddedPageUrls(context);
     const pageA = await context.context.newPage();
     const pageB = await context.context.newPage();
     try {
@@ -845,8 +775,7 @@ export const browserCommands = {
   },
   embeddedMultiPageStress: async (commandContext: unknown, channel: string) => {
     const context = commandContext as PlaywrightCommandContext;
-    const browserUrl = `/@fs${browserDistPath}`;
-    const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();
+    const { browserUrl, pageUrl } = embeddedPageUrls(context);
     const pages = await Promise.all([
       context.context.newPage(),
       context.context.newPage(),
@@ -911,8 +840,7 @@ export const browserCommands = {
   },
   embeddedWatchOnlyLateSubscriber: async (commandContext: unknown, channel: string) => {
     const context = commandContext as PlaywrightCommandContext;
-    const browserUrl = `/@fs${browserDistPath}`;
-    const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();
+    const { browserUrl, pageUrl } = embeddedPageUrls(context);
     const pageA = await context.context.newPage();
     const pageB = await context.context.newPage();
     const pageC = await context.context.newPage();
@@ -953,6 +881,31 @@ export const browserCommands = {
   },
 };
 
+function embeddedPageUrls(context: PlaywrightCommandContext): {
+  browserUrl: string;
+  pageUrl: string;
+} {
+  return {
+    browserUrl: `/@fs${browserDistPath}`,
+    pageUrl: new URL("/__convex_embedded_page", context.page.url()).toString(),
+  };
+}
+
+function browserBenchmarkUrls(
+  context: PlaywrightCommandContext,
+  kind: "bench" | "scale",
+): { browserUrl: string; pageUrl: string } {
+  const { browserUrl, pageUrl } = embeddedPageUrls(context);
+  return { browserUrl: `${browserUrl}?${kind}=${getTimerTime()}`, pageUrl };
+}
+
+function writeBenchmarkReport<T>(out: string | undefined, fallback: string | undefined, report: T) {
+  const outPath = resolveBenchOutPath(out, fallback);
+  mkdirSync(path.dirname(outPath), { recursive: true });
+  writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  return { outPath, report };
+}
+
 /**
  * Takes one page off replication without touching the context it shares with another page.
  *
@@ -969,6 +922,47 @@ export const browserCommands = {
  * by construction, which the observer needs and which Playwright offers no other way to get: page
  * routing (`page.routeWebSocket`) does not see a worker's socket at all.
  */
+async function writeHostedDraft(
+  page: import("playwright").Page,
+  id: string,
+  title: string,
+): Promise<void> {
+  await page.evaluate(
+    async ({ id, title }) =>
+      await (
+        globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+      ).__embeddedHostedState.writeDraft(id, title),
+    { id, title },
+  );
+}
+
+async function waitForHostedTitle(
+  hosted: ConvexHttpClient,
+  id: string | undefined,
+  title: string,
+  label: string,
+): Promise<void> {
+  await poll(async () => {
+    const rows = (await hosted.query(listRootDocuments, {
+      id,
+    })) as unknown as Array<{ title: string }>;
+    return rows.some((row) => row.title === title) ? true : undefined;
+  }, label);
+}
+
+async function readRemoteStatuses(page: import("playwright").Page, start: number) {
+  return await page.evaluate(
+    (start) =>
+      (
+        globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+      ).__embeddedHostedState.events
+        .slice(start)
+        .filter((event) => event.type === "remote")
+        .map((event) => event.status),
+    start,
+  );
+}
+
 async function writePageNetwork(page: import("playwright").Page, online: boolean): Promise<void> {
   await page.evaluate((value) => {
     Object.defineProperty(navigator, "onLine", { configurable: true, get: () => value });
@@ -1036,8 +1030,9 @@ async function waitForRemoteInvalidation(
 ): Promise<void> {
   await page.waitForFunction(
     (start) => {
-      const events = (globalThis as typeof globalThis & { __embeddedMetalState?: MetalDeviceState })
-        .__embeddedMetalState?.events;
+      const events = (
+        globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
+      ).__embeddedHostedState?.events;
       return events
         ?.slice(start)
         .some(
@@ -1058,8 +1053,9 @@ async function waitForRemoteStatus(
 ): Promise<void> {
   await page.waitForFunction(
     ({ start, target }) => {
-      const events = (globalThis as typeof globalThis & { __embeddedMetalState?: MetalDeviceState })
-        .__embeddedMetalState?.events;
+      const events = (
+        globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
+      ).__embeddedHostedState?.events;
       return events
         ?.slice(start)
         .some((event) => event.type === "remote" && event.status === target);

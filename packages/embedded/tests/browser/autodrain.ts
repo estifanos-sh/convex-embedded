@@ -1,28 +1,10 @@
-/**
- * Dedicated worker that exercises the browser remote upload drain end to end. It runs inside a
- * Worker so OPFS sync access handles are available, stages a pending upload through the local
- * upload path, then drives a loopback {@link RemoteTransportHost} so the real WASM uploader
- * bridge transfers and completes the upload during a replication tick — with no live backend.
- */
+import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { makeFunctionReference } from "convex/server";
 
 import { initRuntime, transferRemoteUpload, type WorkerState } from "../../src/browser/runtime";
 import type { RemoteTransportHost } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-
-import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
-import wasmUrl from "../../dist/wasm/index.wasm?url";
-
-declare const Worker: new (
-  url: URL | string,
-  options: { name?: string; type: "module" },
-) => {
-  addEventListener(type: "message", callback: (event: unknown) => void): void;
-  addEventListener(type: "error", callback: (event: unknown) => void): void;
-  postMessage(message: unknown): void;
-  removeEventListener(type: "message", callback: (event: unknown) => void): void;
-};
 
 const generateUploadUrl = makeFunctionReference<"mutation", Record<string, never>, string>(
   "files:generateUploadUrl",
@@ -36,32 +18,17 @@ interface AutoDrainResult {
 }
 
 self.onmessage = (event: MessageEvent<{ storageId: string }>) => {
-  void run(event.data.storageId)
-    .then((result) => self.postMessage({ ok: true, result }))
-    .catch((error: unknown) =>
-      self.postMessage({
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        ok: false,
-      }),
-    );
+  replyToWorkerRequest(run(event.data.storageId));
 };
 
 async function run(storageId: string): Promise<AutoDrainResult> {
-  const { embeddedSchema, modules } = await import("virtual:convex-embedded");
-  const wasmResponse = await fetch(wasmUrl);
-  if (!wasmResponse.ok) {
-    throw new Error(`failed to load packaged WASM artifact: ${wasmResponse.status}`);
-  }
-  const wasmBytes = await wasmResponse.arrayBuffer();
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const state = await initRuntime({
     modules,
-    setupSchema: embeddedSchema.runtimeStoreSchema,
+    setupSchema: storeSchema,
     storagePath: `convex-embedded-${storageId}.db`,
-    storeSchema: embeddedSchema.runtimeStoreSchema,
-    wasm: {
-      bytes: wasmBytes,
-      worker: () => new Worker(new URL(napiWorkerUrl, import.meta.url), { type: "module" }),
-    },
+    storeSchema: storeSchema,
+    wasm,
   });
   try {
     const remote = state.store.remote;
@@ -152,8 +119,10 @@ function createLoopbackTransport(
     let result: unknown;
     if (udfPath === "embedded:upload") {
       result = { uploadUrl: "https://loopback.invalid/api/storage/upload?token=fake" };
+    } else if (udfPath === "embedded:push") {
+      result = null;
     } else {
-      result = { accepted: true, idempotent: false };
+      throw new Error(`unexpected loopback mutation ${udfPath}`);
     }
     const start = version;
     const end = version + 1;

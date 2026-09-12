@@ -1,9 +1,17 @@
+import type { RegisteredMutation } from "convex/server";
 import { v } from "convex/values";
 
 import { components } from "./_generated/api";
 import { remote } from "./embedded";
-import { read as readTime } from "./time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../../src/contract/wire";
+import type { commit as protocolCommit } from "../../../src/component/protocol";
+
+type MutationArgs<T> = T extends RegisteredMutation<any, infer Args, any> ? Args : never;
+type CommitRequest = MutationArgs<typeof protocolCommit>["request"];
+
+function commitRequest(request: CommitRequest): CommitRequest {
+  return request;
+}
 
 const revisionValidator = v.union(
   v.object({
@@ -18,7 +26,9 @@ const revisionValidator = v.union(
 export const commit = remote.mutation({
   args: {
     identityKey: v.string(),
-    clientId: v.string(),
+    replicaId: v.string(),
+    commitSeq: v.int64(),
+    consumedSeq: v.int64(),
     mutationId: v.string(),
     outcome: v.union(
       v.literal("applied"),
@@ -40,7 +50,9 @@ export const commit = remote.mutation({
     };
     const identity = {
       identity: args.identityKey,
-      clientId: args.clientId,
+      replicaId: args.replicaId,
+      commitSeq: args.commitSeq,
+      consumedSeq: args.consumedSeq,
       replayId: args.mutationId,
       fingerprint: args.mutationId,
       logicalFingerprint: args.mutationId,
@@ -51,8 +63,8 @@ export const commit = remote.mutation({
       },
     };
     if (args.outcome === "applied") {
-      return await ctx.runMutation(components.embedded.protocol.commit, {
-        request: {
+      return await ctx.runMutation(components.embedded.protocol.commit as any, {
+        request: commitRequest({
           ...identity,
           kind: "apply",
           verification: { kind: "ready", witnesses: [] },
@@ -60,16 +72,17 @@ export const commit = remote.mutation({
           changes: [],
           crdt: [],
           files: args.files,
-        },
+        }),
       });
     }
     if (args.files.length > 0) {
-      await ctx.runMutation(components.embedded.protocol.commit, {
-        request: {
+      await ctx.runMutation(components.embedded.protocol.commit as any, {
+        request: commitRequest({
           ...identity,
           replayId: `${args.mutationId}:files`,
           fingerprint: `${args.mutationId}:files`,
           logicalFingerprint: `${args.mutationId}:files`,
+          commitSeq: args.commitSeq + 1n,
           kind: "apply",
           verification: { kind: "ready", witnesses: [] },
           settlement: {
@@ -81,7 +94,7 @@ export const commit = remote.mutation({
           changes: [],
           crdt: [],
           files: args.files,
-        },
+        }),
       });
     }
     const code =
@@ -90,89 +103,14 @@ export const commit = remote.mutation({
         : args.outcome === "rebase"
           ? "EMBEDDED_REBASE"
           : "EMBEDDED_REJECTED";
-    return await ctx.runMutation(components.embedded.protocol.commit, {
-      request: {
+    return await ctx.runMutation(components.embedded.protocol.commit as any, {
+      request: commitRequest({
         ...identity,
         kind: "failure",
         settlement: { ...common, outcome: args.outcome, error: { code } },
         changes: [],
         revisions: args.revisions,
-      },
+      }),
     });
-  },
-});
-
-export const client = remote.mutation({
-  args: {
-    identityKey: v.string(),
-    clientId: v.string(),
-    schemaHash: v.string(),
-    moduleGraphHash: v.string(),
-    contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
-  },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    const mutationId = crypto.randomUUID();
-    const functionName = "cut4:seed";
-    const requestId = crypto.randomUUID();
-    await ctx.runMutation(components.embedded.protocol.replayWrite, {
-      tokenHash: crypto.randomUUID(),
-      kind: "push",
-      clientId: args.clientId,
-      requestId,
-      functionName,
-      mutationId,
-      replayId: mutationId,
-      fingerprint: mutationId,
-      logicalFingerprint: mutationId,
-      resultHash: mutationId,
-      mutationTime: readTime(),
-      randomSeed: mutationId,
-      reads: [],
-      inserts: [],
-      schedules: [],
-      uploads: [],
-      crdt: [],
-      revisionCheckpoints: [],
-      runtime: {
-        schemaHash: args.schemaHash,
-        moduleGraphHash: args.moduleGraphHash,
-        contractId: args.contractId,
-      },
-      expiresAt: readTime() + 60_000,
-    });
-    await ctx.runMutation(components.embedded.protocol.replayConsume, {
-      requestId,
-      functionName,
-    });
-    await ctx.runMutation(components.embedded.protocol.commit, {
-      request: {
-        identity: args.identityKey,
-        clientId: args.clientId,
-        replayId: mutationId,
-        fingerprint: mutationId,
-        logicalFingerprint: mutationId,
-        runtime: {
-          schemaHash: args.schemaHash,
-          moduleGraphHash: args.moduleGraphHash,
-          contractId: args.contractId,
-        },
-        kind: "apply",
-        verification: { kind: "ready", witnesses: [] },
-        settlement: {
-          mutationId,
-          inserts: [],
-          schedules: [],
-          uploads: [],
-          revisions: [],
-          outcome: "applied",
-          result: null,
-        },
-        changes: [],
-        crdt: [],
-        files: [],
-      },
-    });
-    return null;
   },
 });

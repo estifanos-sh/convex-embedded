@@ -1,3 +1,4 @@
+import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /**
  * Dedicated worker for the headless boot stress harness. It runs inside a Worker so OPFS sync
  * access handles are available, and exposes three command shapes over `postMessage`:
@@ -14,25 +15,11 @@
  */
 import { makeFunctionReference } from "convex/server";
 
-import type { WasmSource } from "../../src/browser/artifact";
 import type { EmbeddedRuntimeEvent } from "../../src/runtime/events";
 import { OpfsDirectory, registerTursoFiles } from "../../src/browser/opfs";
 import { initRuntime, openStoreInstance, type WorkerState } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
-
-import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
-import wasmUrl from "../../dist/wasm/index.wasm?url";
-
-declare const Worker: new (
-  url: URL | string,
-  options: { name?: string; type: "module" },
-) => {
-  addEventListener(type: "message", callback: (event: unknown) => void): void;
-  addEventListener(type: "error", callback: (event: unknown) => void): void;
-  postMessage(message: unknown): void;
-  removeEventListener(type: "message", callback: (event: unknown) => void): void;
-};
 
 const createDocument = makeFunctionReference<
   "mutation",
@@ -142,14 +129,7 @@ self.onmessage = (
                 : request.op === "woundStage"
                   ? woundStage(request)
                   : wound(request);
-  void handler
-    .then((result) => self.postMessage({ ok: true, result }))
-    .catch((error: unknown) =>
-      self.postMessage({
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        ok: false,
-      }),
-    );
+  replyToWorkerRequest(handler);
 };
 
 /**
@@ -158,7 +138,7 @@ self.onmessage = (
  * requested direction before higher layers can rely on them.
  */
 async function order(request: OrderRequest): Promise<Record<string, string[]>> {
-  const { wasm } = await loadModules();
+  const { wasm } = await loadWorkerFixture();
   const opfs = new OpfsDirectory();
   const opened = await openStoreInstance(opfs, {
     storagePath: storagePath(request.storageId),
@@ -227,31 +207,40 @@ async function order(request: OrderRequest): Promise<Record<string, string[]>> {
 const damageBytes = new TextEncoder().encode("embedded-corrupt-database");
 
 async function damage(request: DamageRequest): Promise<{ bytes: number[] }> {
-  const path = storagePath(request.storageId);
-  const opfs = new OpfsDirectory();
-  try {
-    await registerTursoFiles(opfs, path);
-    const handle = opfs.getFileHandle(path);
-    if (handle === null) throw new Error("damaged database handle was not registered");
+  return await withRegisteredDatabase(request.storageId, "damaged", async (opfs, handle) => {
     opfs.truncate(handle, 0);
     opfs.write(handle, damageBytes, 0);
     opfs.sync(handle);
     return { bytes: [...damageBytes] };
-  } finally {
-    opfs.closeAll();
-  }
+  });
 }
 
 async function inspect(request: InspectRequest): Promise<{ bytes: number[] }> {
-  const path = storagePath(request.storageId);
-  const opfs = new OpfsDirectory();
-  try {
-    await registerTursoFiles(opfs, path);
-    const handle = opfs.getFileHandle(path);
-    if (handle === null) throw new Error("inspected database handle was not registered");
+  return await withRegisteredDatabase(request.storageId, "inspected", async (opfs, handle) => {
     const bytes = new Uint8Array(damageBytes.length);
     opfs.read(handle, bytes, 0);
     return { bytes: [...bytes] };
+  });
+}
+
+async function withRegisteredDatabase<Result>(
+  storageId: string,
+  operation: string,
+  run: (opfs: OpfsDirectory, handle: number) => Promise<Result>,
+): Promise<Result> {
+  const path = storagePath(storageId);
+  return await withOpfs(async (opfs) => {
+    await registerTursoFiles(opfs, path);
+    const handle = opfs.getFileHandle(path);
+    if (handle === null) throw new Error(`${operation} database handle was not registered`);
+    return await run(opfs, handle);
+  });
+}
+
+async function withOpfs<Result>(run: (opfs: OpfsDirectory) => Promise<Result>): Promise<Result> {
+  const opfs = new OpfsDirectory();
+  try {
+    return await run(opfs);
   } finally {
     opfs.closeAll();
   }
@@ -264,33 +253,12 @@ async function hold(request: HoldRequest): Promise<{ held: true }> {
   return { held: true };
 }
 
-async function loadModules(): Promise<{
-  modules: Awaited<typeof import("virtual:convex-embedded")>["modules"];
-  storeSchema: StoreSchema;
-  wasm: WasmSource;
-}> {
-  const { embeddedSchema, modules } = await import("virtual:convex-embedded");
-  const wasmResponse = await fetch(wasmUrl);
-  if (!wasmResponse.ok) {
-    throw new Error(`failed to load packaged WASM artifact: ${wasmResponse.status}`);
-  }
-  const wasmBytes = await wasmResponse.arrayBuffer();
-  return {
-    modules,
-    storeSchema: embeddedSchema.runtimeStoreSchema,
-    wasm: {
-      bytes: wasmBytes,
-      worker: () => new Worker(new URL(napiWorkerUrl, import.meta.url), { type: "module" }),
-    },
-  };
-}
-
 function storagePath(storageId: string): string {
   return `convex-embedded-${storageId}.db`;
 }
 
 async function seed(request: SeedRequest): Promise<SeedResult> {
-  const { modules, storeSchema, wasm } = await loadModules();
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
   const state = await initRuntime({
     modules,
@@ -318,7 +286,7 @@ async function seed(request: SeedRequest): Promise<SeedResult> {
 }
 
 async function boot(request: BootRequest): Promise<BootResult> {
-  const { modules, storeSchema, wasm } = await loadModules();
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
   const phases: BootPhaseTimings = {};
   const acquired: BootPhaseTimings = {};
@@ -368,7 +336,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
 }
 
 async function wound(request: WoundRequest): Promise<never> {
-  const { modules, storeSchema, wasm } = await loadModules();
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
   const state = await initRuntime({
     modules,
@@ -386,7 +354,7 @@ async function wound(request: WoundRequest): Promise<never> {
 }
 
 async function woundStage(request: WoundStageRequest): Promise<never> {
-  const { modules, storeSchema, wasm } = await loadModules();
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
   const announce = () => {
     self.postMessage({ ok: true, result: { stage: request.stage, wounding: true } });

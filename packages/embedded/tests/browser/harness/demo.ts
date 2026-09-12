@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import type { Browser, BrowserContext, Page } from "playwright";
 
-import { hostedRemoteUrl } from "../../bench/harness/paths.js";
+import { hostedRemoteUrl } from "../../config/environment.js";
 import { getTimerTime } from "../../../src/lib/time.js";
 
 const repoRootUrl = new URL("../../../../../", import.meta.url);
@@ -72,12 +72,6 @@ export interface DemoDocument {
   updatedAt: number;
 }
 
-/** The deployment's own view of one structural document field. */
-export interface DemoBodyField {
-  digest: string;
-  empty: boolean;
-}
-
 /** One line of the lane's durability witness. */
 export interface DemoWitnessRecord {
   at: number;
@@ -101,27 +95,12 @@ export function recordDemoWitness(file: string, record: DemoWitnessRecord): void
   appendFileSync(file, `${JSON.stringify(record)}\n`);
 }
 
-/**
- * The window the harness resolves a freshly created document through.
- *
- * `documents` declares two CRDT fields and a replicated query materializes every declared field of
- * every row its handler read, so the component's `MAX_MATERIALIZE_FIELDS` refuses this read above 64
- * rows however high `documents:read` lets `limit` go. The refusal arrives as a whole-query
- * `Server Error`, not as a truncated list, so a limit above the ceiling is not a bigger window — it
- * is no window at all once the shared deployment grows past it. 40 is what the demo page itself
- * watches, so a row the harness cannot resolve here is a row the page's own sidebar does not hold
- * either; and the lane only ever resolves a document it has just created, whose create and whose
- * every title splice stamp the `updatedAt` this window orders by.
- */
+/** Match the sidebar window when resolving freshly created documents. */
 const DEMO_LIST_LIMIT = 40;
 
 /** The workspace deployment the demo already points at, read over plain HTTP. */
 export class DemoDeployment {
   constructor(private readonly url: string) {}
-
-  async getBody(id: string): Promise<DemoBodyField> {
-    return await this.call<DemoBodyField>("query", "documents:body", { id });
-  }
 
   async getDocument(id: string): Promise<DemoDocument | null> {
     const rows = await this.call<DemoDocument[]>("query", "documents:read", { id });
@@ -167,7 +146,7 @@ export class DemoDeployment {
 
 /** The deployment the demo build was compiled against, or a failure naming the missing setting. */
 export function requireDemoDeployment(): DemoDeployment {
-  const url = hostedRemoteUrl;
+  const url = hostedRemoteUrl();
   if (!url) {
     throw new Error(
       "Set VITE_CONVEX_URL in the repository root .env.local before running the demo lane.",
@@ -268,7 +247,7 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
       seen.add(client);
       probe.clients += 1;
       client.subscribeToMutationSettlements((settlement) => probe.settlements.push(settlement));
-      client.subscribeToConnectionState(() => {
+      const observeConnection = (): void => {
         const state = client.connectionState();
         if (probe.local.at(-1) !== state.local.status) probe.local.push(state.local.status);
         if (probe.replication.at(-1) !== state.replication.status) {
@@ -276,7 +255,9 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
         }
         const failure = state.local.error?.message ?? state.replication.error?.message;
         if (failure !== undefined && !probe.errors.includes(failure)) probe.errors.push(failure);
-      });
+      };
+      client.subscribeToConnectionState(observeConnection);
+      observeConnection();
     };
     setInterval(attach, 10);
   });
@@ -318,6 +299,17 @@ export async function readDemoProbe(page: Page): Promise<DemoProbe> {
   );
 }
 
+async function readDemoConnectionState(page: Page): Promise<unknown> {
+  return await page.evaluate(
+    () =>
+      (
+        globalThis as unknown as {
+          __convexEmbeddedDemoClient?: { connectionState(): unknown };
+        }
+      ).__convexEmbeddedDemoClient?.connectionState() ?? null,
+  );
+}
+
 /**
  * Create a document through the demo's own button and give it a title unique to this run.
  *
@@ -346,7 +338,19 @@ export async function createDemoDocument(
     60_000,
   );
   if (found === null) {
-    throw new Error(`The deployment never stored a document titled ${JSON.stringify(title)}.`);
+    const [probe, state, draft] = await Promise.all([
+      readDemoProbe(page),
+      readDemoConnectionState(page),
+      input.inputValue(),
+    ]);
+    throw new Error(
+      `The deployment never stored a document titled ${JSON.stringify(title)}: ${JSON.stringify({
+        draft,
+        failures: pageFailures(page),
+        probe,
+        state,
+      })}`,
+    );
   }
   return found._id;
 }
@@ -378,47 +382,23 @@ export async function readDemoTitleDraft(page: Page): Promise<string> {
   return await page.locator('input[aria-label="Document title"]').inputValue();
 }
 
-/** Type into the BlockNote body, which is bound to `documents.body` through the document handle. */
 export async function writeDemoBody(page: Page, text: string): Promise<void> {
-  const editor = page.locator(".ProseMirror").first();
-  await editor.waitFor({ state: "visible" });
+  const editor = page.locator(".bn-editor").first();
+  await editor.waitFor({ state: "visible", timeout: 60_000 });
   await editor.click();
-  await collapseToEnd(page);
-  await page.keyboard.type(text, { delay: 12 });
+  await page.keyboard.type(text);
 }
 
-/**
- * The body as the local CRDT holds it, flattened to text.
- *
- * This reads the Loro document the demo publishes for exactly this purpose rather than the rendered
- * ProseMirror view: the question every body test asks is whether the durable state carries the
- * characters, not whether they were painted.
- */
-export async function readDemoBodyText(page: Page): Promise<string> {
-  const snapshot = await page.evaluate(() =>
-    (globalThis as unknown as { __demoBody?: { toJSON(): unknown } }).__demoBody?.toJSON(),
+export async function readDemoBody(page: Page): Promise<string> {
+  return await page.locator(".bn-editor").first().innerText();
+}
+
+export async function waitForDemoBody(page: Page, expected: string): Promise<string> {
+  return await pollFor(
+    async () => await readDemoBody(page).catch(() => ""),
+    (body) => body.includes(expected),
+    60_000,
   );
-  if (snapshot === undefined) throw new Error("The demo page exposes no open Loro body document.");
-  const parts: string[] = [];
-  // Only `children` carries authored text; every other key holds node names and block attributes.
-  const walk = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      for (const child of node) walk(child);
-      return;
-    }
-    if (typeof node !== "object" || node === null) return;
-    const children = (node as { children?: unknown }).children;
-    if (Array.isArray(children)) {
-      for (const child of children) {
-        if (typeof child === "string") parts.push(child);
-        else walk(child);
-      }
-      return;
-    }
-    for (const value of Object.values(node as Record<string, unknown>)) walk(value);
-  };
-  walk(snapshot);
-  return parts.join("");
 }
 
 export async function selectDemoDocument(page: Page, title: string): Promise<void> {
@@ -449,32 +429,6 @@ export async function waitForDurableTitle(
   return settled ?? "<document missing>";
 }
 
-/** Wait for the deployment to hold a non-empty structural body, returning its change marker. */
-export async function waitForDurableBody(
-  deployment: DemoDeployment,
-  id: string,
-  timeoutMs = 45_000,
-): Promise<DemoBodyField> {
-  return await pollFor(
-    () => deployment.getBody(id),
-    (field) => !field.empty,
-    timeoutMs,
-  );
-}
-
-/** Wait until the page's local body text contains `expected`, returning whatever it ended with. */
-export async function waitForBodyText(
-  page: Page,
-  expected: string,
-  timeoutMs = 45_000,
-): Promise<string> {
-  return await pollFor(
-    () => readDemoBodyText(page).catch(() => ""),
-    (text) => text.includes(expected),
-    timeoutMs,
-  );
-}
-
 /** Wait until the page has observed `count` settlements of `functionName`. */
 export async function waitForSettlements(
   page: Page,
@@ -482,7 +436,7 @@ export async function waitForSettlements(
   count: number,
   timeoutMs = 45_000,
 ): Promise<DemoSettlement[]> {
-  return await pollFor(
+  const settlements = await pollFor(
     async () =>
       (await readDemoProbe(page)).settlements.filter(
         (settlement) => settlement.functionName === functionName,
@@ -490,6 +444,12 @@ export async function waitForSettlements(
     (settlements) => settlements.length >= count,
     timeoutMs,
   );
+  if (settlements.length < count) {
+    throw new Error(
+      `Timed out waiting for ${count} ${functionName} settlement(s); observed ${settlements.length}.`,
+    );
+  }
+  return settlements;
 }
 
 /** Put the caret after everything already written; macOS never moves it with `End`. */

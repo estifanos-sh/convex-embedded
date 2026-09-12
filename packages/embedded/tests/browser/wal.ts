@@ -1,3 +1,4 @@
+import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /**
  * Dedicated worker that exercises WAL truncation against OPFS. It runs inside
  * a Worker so OPFS sync access handles are available, opens the WASM store, writes enough rows to
@@ -8,19 +9,6 @@
 import { makeFunctionReference } from "convex/server";
 
 import { initRuntime } from "../../src/browser/runtime";
-
-import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
-import wasmUrl from "../../dist/wasm/index.wasm?url";
-
-declare const Worker: new (
-  url: URL | string,
-  options: { name?: string; type: "module" },
-) => {
-  addEventListener(type: "message", callback: (event: unknown) => void): void;
-  addEventListener(type: "error", callback: (event: unknown) => void): void;
-  postMessage(message: unknown): void;
-  removeEventListener(type: "message", callback: (event: unknown) => void): void;
-};
 
 const createDocument = makeFunctionReference<"mutation", Record<string, never>, { _id: string }>(
   "documents:write",
@@ -36,34 +24,17 @@ interface WalResult {
 const ROW_COUNT = 200;
 
 self.onmessage = (event: MessageEvent<{ storageId: string }>) => {
-  void run(event.data.storageId)
-    .then((result) => self.postMessage({ ok: true, result }))
-    .catch((error: unknown) =>
-      self.postMessage({
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        ok: false,
-      }),
-    );
+  replyToWorkerRequest(run(event.data.storageId));
 };
 
 async function run(storageId: string): Promise<WalResult> {
-  const { embeddedSchema, modules } = await import("virtual:convex-embedded");
-  const wasmResponse = await fetch(wasmUrl);
-  if (!wasmResponse.ok) {
-    throw new Error(`failed to load packaged WASM artifact: ${wasmResponse.status}`);
-  }
-  const wasmBytes = await wasmResponse.arrayBuffer();
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const storagePath = `convex-embedded-${storageId}.db`;
-  const wasm = {
-    bytes: wasmBytes,
-    worker: () => new Worker(new URL(napiWorkerUrl, import.meta.url), { type: "module" }),
-  };
-
   const state = await initRuntime({
     modules,
-    setupSchema: embeddedSchema.runtimeStoreSchema,
+    setupSchema: storeSchema,
     storagePath,
-    storeSchema: embeddedSchema.runtimeStoreSchema,
+    storeSchema: storeSchema,
     wasm,
   });
   let walBefore = 0;
@@ -84,9 +55,9 @@ async function run(storageId: string): Promise<WalResult> {
 
   const reopened = await initRuntime({
     modules,
-    setupSchema: embeddedSchema.runtimeStoreSchema,
+    setupSchema: storeSchema,
     storagePath,
-    storeSchema: embeddedSchema.runtimeStoreSchema,
+    storeSchema: storeSchema,
     wasm,
   });
   let rowsAfterReopen = 0;

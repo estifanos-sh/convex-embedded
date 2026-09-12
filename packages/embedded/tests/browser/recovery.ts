@@ -1,3 +1,4 @@
+import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /**
  * Dedicated worker for the store-instance recovery harness. It exercises terminal detection of a
  * genuinely wedged WASM store against a real emnapi pthread pool, with no server and no coordinator.
@@ -13,24 +14,9 @@
  */
 import { makeFunctionReference } from "convex/server";
 
-import type { WasmSource } from "../../src/browser/artifact";
 import { initRuntime } from "../../src/browser/runtime";
 import { StoreRecovery, type RecoveryHost } from "../../src/browser/recovery";
 import { getTimerTime } from "../../src/lib/time";
-
-import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
-import wasmUrl from "../../dist/wasm/index.wasm?url";
-
-declare const Worker: new (
-  url: URL | string,
-  options: { name?: string; type: "module" },
-) => {
-  addEventListener(type: "message", callback: (event: unknown) => void): void;
-  addEventListener(type: "error", callback: (event: unknown) => void): void;
-  postMessage(message: unknown): void;
-  removeEventListener(type: "message", callback: (event: unknown) => void): void;
-  terminate(): void;
-};
 
 const createDocument = makeFunctionReference<
   "mutation",
@@ -51,44 +37,14 @@ interface RecoverResult {
   dead: boolean;
   rowsBefore: number;
   rowsAfter: number;
-  pthreadsBefore: number;
-  pthreadsAfter: number;
 }
 
 self.onmessage = (event: MessageEvent<RecoverRequest>) => {
-  void recover(event.data)
-    .then((result) => self.postMessage({ ok: true, result }))
-    .catch((error: unknown) =>
-      self.postMessage({
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-        ok: false,
-      }),
-    );
+  replyToWorkerRequest(recover(event.data));
 };
 
-async function loadModules(): Promise<{
-  modules: Awaited<typeof import("virtual:convex-embedded")>["modules"];
-  storeSchema: import("../../src/storage/types").StoreSchema;
-  wasm: WasmSource;
-}> {
-  const { embeddedSchema, modules } = await import("virtual:convex-embedded");
-  const wasmResponse = await fetch(wasmUrl);
-  if (!wasmResponse.ok) {
-    throw new Error(`failed to load packaged WASM artifact: ${wasmResponse.status}`);
-  }
-  const wasmBytes = await wasmResponse.arrayBuffer();
-  return {
-    modules,
-    storeSchema: embeddedSchema.runtimeStoreSchema,
-    wasm: {
-      bytes: wasmBytes,
-      worker: () => new Worker(new URL(napiWorkerUrl, import.meta.url), { type: "module" }),
-    },
-  };
-}
-
 async function recover(request: RecoverRequest): Promise<RecoverResult> {
-  const { modules, storeSchema, wasm } = await loadModules();
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = `convex-embedded-${request.storageId}.db`;
   const state = await initRuntime({
     modules,
@@ -127,10 +83,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
       await state.runner.runMutation(createDocument, seedFields(index));
     }
     const rowsBefore = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
-    const pthreadsBefore = state.pthreads?.size ?? 0;
 
-    // Wedge the instance: arm a lane, then terminate the whole pthread pool with no further
-    // progress signal. The watchdog must select the terminal worker boundary.
     recovery.arm("pull");
     const liveness = setInterval(() => recovery.transportActive(), 100);
     state.pthreads?.terminateAll();
@@ -144,8 +97,6 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
       return {
         dead,
         degraded,
-        pthreadsAfter: state.pthreads?.size ?? 0,
-        pthreadsBefore,
         rebuilt: false,
         ready,
         rowsAfter: 0,
@@ -153,16 +104,12 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
       };
     }
 
-    // A fresh mutation on the grafted runner commits, and the seeded rows survived the graft.
     await state.runner.runMutation(createDocument, seedFields(request.rows));
     const rowsAfter = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
-    const pthreadsAfter = state.pthreads?.size ?? 0;
 
     return {
       dead,
       degraded,
-      pthreadsAfter,
-      pthreadsBefore,
       rebuilt: ready,
       ready,
       rowsAfter,

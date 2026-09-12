@@ -9,9 +9,17 @@ import {
   list as hostedList,
   remove as hostedRemove,
   restore as hostedRestore,
-  revValidator,
 } from "../../../../../convex/rev";
-import { documentValidator } from "../../../../../convex/documents";
+import { revValidator } from "../../../../../convex/lib/revision";
+
+const documentValidator = v.object({
+  _creationTime: v.number(),
+  _id: v.id("documents"),
+  body: v.record(v.string(), v.any()),
+  slug: v.string(),
+  title: v.string(),
+  updatedAt: v.number(),
+});
 
 export const create = remote.mutation({
   args: { id: v.id("documents") },

@@ -1,26 +1,58 @@
 import { getTimerTime } from "../../../src/lib/time.js";
 
-import { devtoolsDistPath, devtoolsTestingDistPath } from "../../bench/harness/paths.js";
+import { devtoolsDistPath, devtoolsTestingDistPath } from "../../config/paths.js";
 import type {
-  BrowserDirectPageState,
   BrowserLatencyBenchResult,
   BrowserLatencyBenchSample,
   BrowserLatencyBenchScenario,
-  BrowserRemoteRuntimeTiming,
-  BrowserRemoteTickEvidence,
   BrowserScaleBenchSample,
   BrowserScalePageState,
-  MetalDeviceState,
-  MetalDocument,
-  MetalEventSummary,
-  MetalOpenTiming,
-  MetalRemoteTickTotals,
-  MetalRevEntry,
-  MetalWatchTarget,
+  HostedDeviceState,
+  HostedDocument,
+  HostedEventSummary,
+  HostedOpenTiming,
+  HostedRemoteTickTotals,
+  HostedRevEntry,
+  HostedWatchTarget,
 } from "../../bench/harness/types.js";
 
 const disallowedBrowserRuntimeError =
   /leader became unresponsive|worker request|timed out|document write failed/i;
+
+type HostedBodyContainer = { id: unknown; kind: "text" };
+
+type HostedBodyScalar = { operationId: unknown; scalarOffset: number };
+
+type HostedBodyText = {
+  list(args: { paginationOpts: { cursor: string | null; numItems: number } }): Promise<{
+    continueCursor: string;
+    isDone: boolean;
+    page: Array<{ scalarIds: HostedBodyScalar[]; text: string }>;
+  }>;
+};
+
+type HostedBodyField = {
+  close(): Promise<void>;
+  container: {
+    get(args: {
+      ref: HostedBodyContainer;
+    }): Promise<{ handle: HostedBodyText; state: "active" } | { state: "dormant" } | null>;
+  };
+  group: {
+    create<Result>(
+      operations: (group: {
+        container: { create(kind: "text"): unknown };
+        map: { assign(args: { key: string; target: unknown; value: unknown }): unknown };
+        root: unknown;
+        text: {
+          insert(args: { at: unknown; target: unknown; text: string }): unknown;
+          retract(args: { scalarIds: HostedBodyScalar[]; target: unknown }): unknown;
+        };
+      }) => Result,
+    ): Promise<{ result: Result }>;
+  };
+  root: { get(args: { key: string }): Promise<{ value: unknown } | null> };
+};
 
 export interface EmbeddedPageState {
   channel: string;
@@ -126,7 +158,7 @@ export async function installEmbeddedPage(
   );
 }
 
-export async function installMetalDevicePage(
+export async function installHostedDevicePage(
   page: import("playwright").Page,
   url: string,
   browserUrl: string,
@@ -139,7 +171,7 @@ export async function installMetalDevicePage(
     storageId: string;
   },
 ): Promise<void> {
-  await page.goto(`${url}?metal=${encodeURIComponent(`${options.device}-${getTimerTime()}`)}`);
+  await page.goto(`${url}?hosted=${encodeURIComponent(`${options.device}-${getTimerTime()}`)}`);
   await page.evaluate(
     async ({
       browserUrl,
@@ -166,6 +198,11 @@ export async function installMetalDevicePage(
         };
         open(): Promise<void>;
         mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
+        doc(options: {
+          apply: string;
+          args: { id: string };
+          capability: string;
+        }): Promise<HostedBodyField>;
         query(name: string, args: Record<string, unknown>): Promise<unknown>;
         watchQuery(
           name: string,
@@ -178,6 +215,11 @@ export async function installMetalDevicePage(
       type TestDevtoolsSource = {
         dispose(): void;
         refresh(): Promise<void>;
+        getSnapshot(view: "crdt"): {
+          crdt: {
+            fields: Array<Record<string, unknown>>;
+          };
+        };
         getSnapshot(view: "storage"): {
           storage: {
             dirtyHeads?: Array<Record<string, unknown>>;
@@ -191,7 +233,7 @@ export async function installMetalDevicePage(
         ): Promise<{
           cursor?: string | null;
           isDone?: boolean;
-          rows?: MetalDocument[];
+          rows?: HostedDocument[];
         }>;
       };
       const createDevtoolsSource = (
@@ -210,15 +252,16 @@ export async function installMetalDevicePage(
       ).subscribeToDevtoolsDiagnostics;
       let client: BrowserClient | undefined;
       let devtools: TestDevtoolsSource | undefined;
+      const bodyFields = new Map<string, HostedBodyField>();
       let stopEvents: (() => void) | undefined;
       let stopWatch: (() => void) | undefined;
-      let watchTarget: MetalWatchTarget =
+      let watchTarget: HostedWatchTarget =
         initialWatch === "none" ? { kind: "none" } : { kind: "list" };
       const errors: string[] = [];
-      const events: MetalEventSummary[] = [];
+      const events: HostedEventSummary[] = [];
       let lastOpenStartedAt: number | null = null;
       let firstRemoteEventAfterLastOpenMs: number | null = null;
-      const remoteTickTotals: MetalRemoteTickTotals = {
+      const remoteTickTotals: HostedRemoteTickTotals = {
         pullAttempted: 0,
         pushAccepted: 0,
         pushAttempted: 0,
@@ -229,10 +272,9 @@ export async function installMetalDevicePage(
         retainedRevisions: 0,
         rowsApplied: 0,
         sent: 0,
-        receiptsPushed: 0,
         storeJobs: 0,
       };
-      const pushEvent = (event: MetalEventSummary) => {
+      const pushEvent = (event: HostedEventSummary) => {
         if (
           event.type === "remote" &&
           lastOpenStartedAt !== null &&
@@ -251,7 +293,6 @@ export async function installMetalDevicePage(
           remoteTickTotals.retainedRevisions += event.tick.retainedRevisions ?? 0;
           remoteTickTotals.rowsApplied += event.tick.rowsApplied ?? 0;
           remoteTickTotals.sent += event.tick.sent ?? 0;
-          remoteTickTotals.receiptsPushed += event.tick.receiptsPushed ?? 0;
           remoteTickTotals.storeJobs += event.tick.storeJobs ?? 0;
         }
         events.push(event);
@@ -293,12 +334,12 @@ export async function installMetalDevicePage(
             try {
               const result = watch.localQueryResult();
               if (watchTarget.kind === "document") {
-                const row = result as MetalDocument | null;
+                const row = result as HostedDocument | null;
                 if (row && !row.title.startsWith(`${runId}:`)) {
                   errors.push(`target document escaped run scope: ${row.title}`);
                 }
               } else {
-                ((result ?? []) as MetalDocument[]).filter((row) =>
+                ((result ?? []) as HostedDocument[]).filter((row) =>
                   row.title.startsWith(`${runId}:`),
                 );
               }
@@ -309,44 +350,12 @@ export async function installMetalDevicePage(
           (error) => errors.push(formatError(error)),
         );
       };
-      const summarizeEvent = (event: unknown): MetalEventSummary => {
+      const summarizeEvent = (event: unknown): HostedEventSummary => {
         if (!event || typeof event !== "object") return {};
-        const item = event as {
-          conflicts?: unknown[];
-          degradation?: string;
+        const item = event as HostedEventSummary & {
           incarnation?: string;
-          durationMs?: number;
-          error?: string;
           generation?: number;
-          name?: string;
-          phase?: string;
-          status?: string;
           sequence?: number;
-          tick?: {
-            changedTables?: string[];
-            pullAttempted?: number;
-            pushAccepted?: number;
-            pushAttempted?: number;
-            pushConflicts?: number;
-            pushRebases?: number;
-            pushFailed?: number;
-            pushed?: number;
-            received?: number;
-            reconnected?: boolean;
-            retainedRevisions?: number;
-            rowsApplied?: number;
-            sent?: number;
-            receiptsPushed?: number;
-            storeJobs?: number;
-            pending?: {
-              inflight: number;
-              mutations: number;
-              scope: number;
-              settlements: number;
-              uploads: number;
-            };
-          };
-          type?: string;
         };
         return {
           ...(item.type === undefined ? {} : { type: item.type }),
@@ -385,7 +394,6 @@ export async function installMetalDevicePage(
                   retainedRevisions: item.tick.retainedRevisions,
                   rowsApplied: item.tick.rowsApplied,
                   sent: item.tick.sent,
-                  receiptsPushed: item.tick.receiptsPushed,
                   storeJobs: item.tick.storeJobs,
                   pending: item.tick.pending,
                 },
@@ -393,34 +401,101 @@ export async function installMetalDevicePage(
         };
       };
       const currentClient = () => {
-        if (!client) throw new Error(`Metal device ${device} is not open.`);
+        if (!client) throw new Error(`Hosted device ${device} is not open.`);
         return client;
       };
+      const bodyField = async (id: string) => {
+        const cached = bodyFields.get(id);
+        if (cached) return cached;
+        const field = await currentClient().doc({
+          apply: "documents:bodyApply",
+          args: { id },
+          capability: "documents:body",
+        });
+        bodyFields.set(id, field);
+        return field;
+      };
+      const reopenBody = async (id: string) => {
+        const field = bodyFields.get(id);
+        await field?.close();
+        bodyFields.delete(id);
+      };
+      const openedTextContainer = async (id: string, create: boolean) => {
+        const field = await bodyField(id);
+        let entry = await field.root.get({ key: "body" });
+        if (entry === null && create) {
+          const created = await field.group.create((group) => {
+            const text = group.container.create("text");
+            group.map.assign({ key: "body", target: group.root, value: text });
+            return text;
+          });
+          entry = { value: { id: created.result, kind: "text" } };
+        }
+        if (entry === null) throw new Error(`Hosted document ${id} body is unavailable.`);
+        const value = entry.value;
+        if (
+          value === null ||
+          typeof value !== "object" ||
+          !("id" in value) ||
+          (value as { kind?: unknown }).kind !== "text"
+        ) {
+          throw new Error(`Hosted document ${id} body is not a text container.`);
+        }
+        const ref = value as HostedBodyContainer;
+        const text = await field.container.get({ ref });
+        if (!text || text.state !== "active") {
+          throw new Error(`Hosted document ${id} body text is unavailable.`);
+        }
+        return { field, ref, text: text.handle };
+      };
+      const bodySnapshot = async (id: string, create = false) => {
+        const opened = await openedTextContainer(id, create);
+        const scalarIds: HostedBodyScalar[] = [];
+        const texts: string[] = [];
+        let cursor: string | null = null;
+        do {
+          const page = await opened.text.list({ paginationOpts: { cursor, numItems: 64 } });
+          for (const run of page.page) {
+            texts.push(run.text);
+            scalarIds.push(...run.scalarIds);
+          }
+          cursor = page.isDone ? null : page.continueCursor;
+        } while (cursor !== null);
+        return { ...opened, scalarIds, text: texts.join("") };
+      };
       const currentDevtools = () => {
-        if (!devtools) throw new Error(`Metal device ${device} has no devtools test bridge.`);
+        if (!devtools) throw new Error(`Hosted device ${device} has no devtools test bridge.`);
         return devtools;
       };
       const revisionEntry = async (
-        id: string,
         revision: Record<string, unknown> | null,
-        document?: MetalDocument | null,
-      ): Promise<MetalRevEntry | null> => {
+      ): Promise<HostedRevEntry | null> => {
         if (!revision) return null;
-        const current =
-          document ??
-          ((await currentClient().query("documents:read", { id })) as MetalDocument[])[0] ??
-          null;
-        const value = revision.value as Omit<MetalDocument, "_id" | "_creationTime"> | undefined;
         return {
-          doc:
-            revision.deleted === true || !value || !current
-              ? null
-              : { _id: id, _creationTime: current._creationTime, ...value },
+          doc: null,
           rev: {
+            crdt: Array.isArray(revision.crdt)
+              ? revision.crdt.flatMap((entry) => {
+                  if (
+                    entry === null ||
+                    typeof entry !== "object" ||
+                    typeof (entry as { field?: unknown }).field !== "string" ||
+                    typeof (entry as { hash?: unknown }).hash !== "string" ||
+                    typeof (entry as { kind?: unknown }).kind !== "string"
+                  )
+                    return [];
+                  const item = entry as { field: string; hash: string; kind: string };
+                  return [item];
+                })
+              : [],
+            deleted: revision.deleted === true,
+            groupId: String(revision.groupId),
+            origin: String(revision.origin),
             revId: String(revision.revId),
             status: String(revision.status),
+            table: String(revision.table),
+            rowId: String(revision.rowId),
             updatedTime: Number(revision.createdAt),
-            ...(typeof revision.origin === "string" ? { origin: revision.origin } : {}),
             ...(typeof revision.parentRevId === "string"
               ? { parentRevId: revision.parentRevId }
               : {}),
@@ -431,13 +506,13 @@ export async function installMetalDevicePage(
         if (watchTarget.kind === "document") {
           const [result] = (await currentClient().query("documents:read", {
             id: watchTarget.id,
-          })) as MetalDocument[];
+          })) as HostedDocument[];
           return result && result.title.startsWith(`${runId}:`) ? [result] : [];
         }
         const result = (await currentClient().query("documents:read", {
           limit: queryLimit,
           prefix: runId,
-        })) as MetalDocument[];
+        })) as HostedDocument[];
         return result.filter((row) => row.title.startsWith(`${runId}:`));
       };
       const allDevtoolsRows = async () => {
@@ -447,7 +522,7 @@ export async function installMetalDevicePage(
         return result?.rows ?? [];
       };
       const devtoolsRows = async () => {
-        const rows: MetalDocument[] = [];
+        const rows: HostedDocument[] = [];
         let cursor: string | null = null;
         do {
           const result = await currentDevtools().listTableRows("documents", {
@@ -455,9 +530,9 @@ export async function installMetalDevicePage(
             limit: 1024,
           });
           rows.push(
-            ...((result?.rows ?? []).filter((row: MetalDocument) =>
+            ...((result?.rows ?? []).filter((row: HostedDocument) =>
               row.title.startsWith(`${runId}:`),
-            ) as MetalDocument[]),
+            ) as HostedDocument[]),
           );
           cursor = result?.cursor ?? null;
         } while (cursor !== null);
@@ -472,6 +547,18 @@ export async function installMetalDevicePage(
         const source = currentDevtools();
         await source.refresh();
         return source.getSnapshot("storage").storage.projections ?? [];
+      };
+      const crdtFields = async () => {
+        const source = currentDevtools();
+        await source.refresh();
+        const currentIds = new Set((await rows()).map((row) => row._id));
+        return source.getSnapshot("crdt").crdt.fields.filter((field) => {
+          return (
+            field.table === "documents" &&
+            typeof field.rowId === "string" &&
+            currentIds.has(field.rowId)
+          );
+        });
       };
       const idMappings = async () => {
         const source = currentDevtools();
@@ -493,12 +580,14 @@ export async function installMetalDevicePage(
         stopEvents = undefined;
         devtools?.dispose();
         devtools = undefined;
+        await Promise.all([...bodyFields.values()].map((field) => field.close()));
+        bodyFields.clear();
         const closing = client;
         client = undefined;
         await closing?.close();
         await delay(1_300);
       };
-      const openTimed = async (remoteEnabled: boolean): Promise<MetalOpenTiming> => {
+      const openTimed = async (remoteEnabled: boolean): Promise<HostedOpenTiming> => {
         await close();
         const startedAt = performance.now();
         lastOpenStartedAt = startedAt;
@@ -525,7 +614,7 @@ export async function installMetalDevicePage(
       const open = async (remoteEnabled: boolean) => {
         await openTimed(remoteEnabled);
       };
-      const state: MetalDeviceState & {
+      const state: HostedDeviceState & {
         connectionState(): {
           local: string;
           localError?: string;
@@ -552,17 +641,41 @@ export async function installMetalDevicePage(
               : { remoteError: connection.replication.error.message }),
           };
         },
+        readBody: async (id) => (await bodySnapshot(id)).text,
+        reopenBody,
         writeBody: async (id, body) => {
-          await currentClient().mutation("documents:write", { id, splices: [body] });
+          const snapshot = await bodySnapshot(id, true);
+          const scalars = Array.from(snapshot.text);
+          if (
+            !Number.isSafeInteger(body.index) ||
+            !Number.isSafeInteger(body.delete) ||
+            body.index < 0 ||
+            body.delete < 0 ||
+            body.index > scalars.length ||
+            body.index + body.delete > scalars.length
+          ) {
+            throw new Error(`Hosted document ${id} body splice is out of bounds.`);
+          }
+          const removed = snapshot.scalarIds.slice(body.index, body.index + body.delete);
+          const at =
+            body.index === 0
+              ? { type: "start" }
+              : { type: "after", anchor: snapshot.scalarIds[body.index - 1] };
+          if (body.insert.length === 0 && removed.length === 0) return;
+          await snapshot.field.group.create((group) => {
+            if (removed.length > 0)
+              group.text.retract({ scalarIds: removed, target: snapshot.ref.id });
+            if (body.insert.length > 0)
+              group.text.insert({ at, target: snapshot.ref.id, text: body.insert });
+            return null;
+          });
         },
-        // `title` is create-only once the row exists: an existing title moves only through
-        // splices against the CRDT string, so a draft is a full replace of the current value.
         writeDraft: async (id, title) => {
           const [current] = (await currentClient().query("documents:read", {
             id,
-          })) as MetalDocument[];
+          })) as HostedDocument[];
           if (!current) {
-            throw new Error(`Metal device ${device} cannot draft unknown document ${id}.`);
+            throw new Error(`Hosted device ${device} cannot draft unknown document ${id}.`);
           }
           await currentClient().mutation("documents:write", {
             id,
@@ -574,18 +687,18 @@ export async function installMetalDevicePage(
           const doc = (await currentClient().mutation("documents:write", {
             slug: title,
             title,
-          })) as MetalDocument;
+          })) as HostedDocument;
           return doc._id;
         },
         allDevtoolsRows,
+        crdtFields,
         devtoolsRows,
         dirtyHeads,
         errors,
         events,
         getSnapshot: async (id, revId) =>
           await revisionEntry(
-            id,
-            (await currentClient().query("documents:revision", { id, revId })) as Record<
+            (await currentClient().query("rev:get", { id, revId })) as Record<
               string,
               unknown
             > | null,
@@ -616,11 +729,11 @@ export async function installMetalDevicePage(
           const restored = (await currentClient().mutation("rev:restore", {
             id,
             revId,
-          })) as { document: MetalDocument; rev: Record<string, unknown> };
-          return await revisionEntry(id, restored.rev, restored.document);
+          })) as { rev: Record<string, unknown> };
+          return await revisionEntry(restored.rev);
         },
         revs: async (id) => {
-          const revisions: MetalRevEntry["rev"][] = [];
+          const revisions: HostedRevEntry["rev"][] = [];
           let cursor: string | null = null;
           do {
             const result = (await currentClient().query("rev:list", {
@@ -629,15 +742,12 @@ export async function installMetalDevicePage(
             })) as {
               continueCursor: string;
               isDone: boolean;
-              page: MetalRevEntry["rev"][];
+              page: Array<Record<string, unknown>>;
             };
-            revisions.push(
-              ...result.page.map((revision) => ({
-                revId: String((revision as Record<string, unknown>).revId),
-                status: String((revision as Record<string, unknown>).status),
-                updatedTime: Number((revision as Record<string, unknown>).createdAt),
-              })),
-            );
+            for (const revision of result.page) {
+              const entry = await revisionEntry(revision);
+              if (entry) revisions.push(entry.rev);
+            }
             cursor = result.isDone ? null : result.continueCursor;
             if (result.isDone) break;
           } while (cursor !== null);
@@ -650,462 +760,22 @@ export async function installMetalDevicePage(
         },
         snapshot: async (id) =>
           await revisionEntry(
-            id,
             (await currentClient().mutation("rev:create", { id })) as Record<string, unknown>,
           ),
         storageId,
       };
       (
         globalThis as typeof globalThis & {
-          __embeddedMetalState?: MetalDeviceState;
+          __embeddedHostedState?: HostedDeviceState;
         }
-      ).__embeddedMetalState = state;
+      ).__embeddedHostedState = state;
       await state.open(true);
     },
     {
       ...options,
       browserUrl,
-      devtoolsUrl: `/@fs${devtoolsDistPath}?metal=${getTimerTime()}`,
-      devtoolsTestUrl: `/@fs${devtoolsTestingDistPath}?metal=${getTimerTime()}`,
-    },
-  );
-}
-
-export async function installDirectRemoteBenchPage(
-  page: import("playwright").Page,
-  pageUrl: string,
-  convexBrowserUrl: string,
-  convexServerUrl: string,
-  remoteUrl: string,
-  prefix: string,
-): Promise<void> {
-  await page.goto(`${pageUrl}?direct=${encodeURIComponent(prefix)}`);
-  await page.evaluate(
-    async ({ convexBrowserUrl, convexServerUrl, prefix, remoteUrl }) => {
-      const [{ ConvexClient }, { makeFunctionReference }] = await Promise.all([
-        import(convexBrowserUrl),
-        import(convexServerUrl),
-      ]);
-      type Row = { _id: string; title: string; updatedAt: number };
-      const client = new ConvexClient(remoteUrl);
-      const summaries = makeFunctionReference("documents:summaries");
-      const get = makeFunctionReference("documents:read");
-      const create = makeFunctionReference("documents:write");
-      const update = makeFunctionReference("documents:write");
-      const writeSlug = makeFunctionReference("documents:write");
-      const remove = makeFunctionReference("documents:del");
-      let rows: Row[] = [];
-      let summaryKeys: string[] = [];
-      let stopDocument: (() => void) | undefined;
-      let documentTitle: string | undefined;
-      let documentSlug: string | undefined;
-      let listTransitions = 0;
-      let pointTransitions = 0;
-      let nextWaiter = 1;
-      const listeners = new Set<() => void>();
-      const waiters = new Map<number, Promise<number>>();
-      const notify = () => {
-        for (const listener of listeners) listener();
-      };
-      const waitFor = (read: () => boolean, label: string, timeoutMs: number): Promise<number> =>
-        new Promise((resolve, reject) => {
-          let timer: ReturnType<typeof setTimeout>;
-          const finish = () => {
-            clearTimeout(timer);
-            listeners.delete(check);
-          };
-          const check = () => {
-            if (!read()) return;
-            finish();
-            resolve(performance.now());
-          };
-          timer = setTimeout(() => {
-            finish();
-            reject(new Error(`Timed out waiting for ${label}.`));
-          }, timeoutMs);
-          listeners.add(check);
-          check();
-        });
-      const arm = (promise: Promise<number>) => {
-        const id = nextWaiter++;
-        waiters.set(id, promise);
-        return id;
-      };
-      const stop = client.onUpdate(
-        summaries,
-        { limit: 40, prefix },
-        (value: unknown) => {
-          if (Array.isArray(value)) {
-            rows = value as Row[];
-            const first = rows[0];
-            if (first) summaryKeys = Object.keys(first).sort();
-          }
-          listTransitions += 1;
-          notify();
-        },
-        (error: Error) => {
-          throw error;
-        },
-      );
-      const state: BrowserDirectPageState = {
-        armDocumentSlug: (slug, timeoutMs) =>
-          arm(waitFor(() => documentSlug === slug, `document slug ${slug}`, timeoutMs)),
-        armDocumentTitle: (title, timeoutMs) =>
-          arm(waitFor(() => documentTitle === title, `document title ${title}`, timeoutMs)),
-        armMissing: (title, timeoutMs) =>
-          arm(
-            waitFor(() => !rows.some((row) => row.title === title), `${title} deletion`, timeoutMs),
-          ),
-        armTitle: (title, timeoutMs) =>
-          arm(waitFor(() => rows.some((row) => row.title === title), title, timeoutMs)),
-        close: async () => {
-          stop();
-          stopDocument?.();
-          await client.close();
-        },
-        create: async (title, body) => {
-          const created = (await client.mutation(create, {
-            body,
-            slug: title,
-            title,
-            updatedAt: performance.now(),
-          })) as { _id: string };
-          return { id: created._id };
-        },
-        remove: async (id) => {
-          await client.mutation(remove, { id });
-        },
-        rows: () => rows,
-        select: (id) => {
-          stopDocument?.();
-          stopDocument = client.onUpdate(get, { id }, (value: unknown) => {
-            const document = (value as Array<{ slug?: string; title?: string }> | undefined)?.[0];
-            documentTitle = document?.title;
-            documentSlug = document?.slug;
-            pointTransitions += 1;
-            notify();
-          });
-        },
-        summaryKeys: () => summaryKeys,
-        listTransitionCount: () => listTransitions,
-        pointTransitionCount: () => pointTransitions,
-        transitionCount: () => listTransitions,
-        update: async (id, title, updatedAt) => {
-          const startedAt = performance.now();
-          await client.mutation(update, { id, title, updatedAt });
-          return { consistencyMs: performance.now() - startedAt };
-        },
-        writeSlug: async (id, slug) => {
-          const startedAt = performance.now();
-          await client.mutation(writeSlug, { id, slug });
-          return { consistencyMs: performance.now() - startedAt };
-        },
-        wait: async (id) => {
-          const waiter = waiters.get(id);
-          if (!waiter) throw new Error(`Unknown direct benchmark waiter ${id}.`);
-          try {
-            return await waiter;
-          } finally {
-            waiters.delete(id);
-          }
-        },
-      };
-      (
-        globalThis as typeof globalThis & { __convexBrowserRemote?: BrowserDirectPageState }
-      ).__convexBrowserRemote = state;
-    },
-    { convexBrowserUrl, convexServerUrl, prefix, remoteUrl },
-  );
-}
-
-export async function installBrowserRemoteBenchPage(
-  page: import("playwright").Page,
-  pageUrl: string,
-  browserUrl: string,
-  remoteUrl: string,
-  storageId: string,
-  prefix: string,
-): Promise<void> {
-  await page.goto(`${pageUrl}?remote=${encodeURIComponent(storageId)}`);
-  await page.evaluate(
-    async ({ browserUrl, devtoolsTestUrl, prefix, remoteUrl, storageId }) => {
-      localStorage.setItem("convex-embedded.storageId", storageId);
-      const [{ ConvexEmbeddedClient }, devtoolsTestModule] = await Promise.all([
-        import(browserUrl),
-        import(devtoolsTestUrl),
-      ]);
-      const client = new ConvexEmbeddedClient({ url: remoteUrl });
-      const subscribeToDevtoolsDiagnostics = (
-        devtoolsTestModule as {
-          subscribeToDevtoolsDiagnostics(
-            this: void,
-            client: unknown,
-            listener: (event: unknown) => void,
-          ): () => void;
-        }
-      ).subscribeToDevtoolsDiagnostics;
-      await client.open();
-      type Summary = { _id: string; title: string; updatedAt: number };
-      type Document = { _id: string; body: string; title: string };
-      type Tick = BrowserRemoteTickEvidence;
-      const events: Tick[] = [];
-      let accepted = 0;
-      let cacheServes = 0;
-      let resultWrites = 0;
-      let summaryKeys: string[] = [];
-      let runtimeAdmission: BrowserRemoteRuntimeTiming | undefined;
-      let rows: Summary[] = [];
-      const documents = new Map<string, Document | null>();
-      const documentStops = new Map<string, () => void>();
-      let listTransitions = 0;
-      let pointTransitions = 0;
-      let nextWaiter = 1;
-      const listeners = new Set<() => void>();
-      const waiters = new Map<number, Promise<number>>();
-      const absoluteNow = () => performance.now();
-      const notify = () => {
-        for (const listener of listeners) listener();
-      };
-      const waitFor = (read: () => boolean, label: string, timeoutMs: number): Promise<number> =>
-        new Promise((resolve, reject) => {
-          let timer: ReturnType<typeof setTimeout>;
-          const finish = () => {
-            clearTimeout(timer);
-            listeners.delete(check);
-          };
-          const check = () => {
-            if (!read()) return;
-            finish();
-            resolve(absoluteNow());
-          };
-          timer = setTimeout(() => {
-            finish();
-            reject(new Error(`Timed out waiting for ${label}.`));
-          }, timeoutMs);
-          listeners.add(check);
-          check();
-        });
-      const arm = (promise: Promise<number>) => {
-        const id = nextWaiter++;
-        waiters.set(id, promise);
-        return id;
-      };
-      const watchDocument = (id: string) => {
-        if (documentStops.has(id)) return;
-        const documentWatch = client.watchQuery("documents:read", { id });
-        const refreshDocument = () => {
-          const result = documentWatch.localQueryResult() as Document[] | undefined;
-          documents.set(id, result?.[0] ?? null);
-          pointTransitions += 1;
-          notify();
-        };
-        documentStops.set(id, documentWatch.onUpdate(refreshDocument));
-        refreshDocument();
-      };
-      const stopEvents = subscribeToDevtoolsDiagnostics(client, (event) => {
-        const operation = event as {
-          kind?: string;
-          phase?: string;
-          timing?: BrowserRemoteRuntimeTiming;
-          type?: string;
-        };
-        if (
-          operation.type === "operation" &&
-          operation.kind === "mutation" &&
-          operation.phase === "finish" &&
-          operation.timing
-        ) {
-          runtimeAdmission = operation.timing;
-          return;
-        }
-        const data = event as { source?: string; type?: string };
-        if (data.type === "data" && data.source === "cache") {
-          cacheServes += 1;
-          notify();
-          return;
-        }
-        const remote = event as {
-          durationMs?: number;
-          foreground?: { actorQueueDepth?: number; actorQueueMs?: number };
-          tick?: Partial<Tick> & { changedResults?: string[] };
-          type?: string;
-        };
-        if (remote.type !== "remote" || !remote.tick) return;
-        const tick = remote.tick;
-        accepted += tick.pushAccepted ?? 0;
-        const tickResultWrites = tick.changedResults?.length ?? 0;
-        resultWrites += tickResultWrites;
-        events.push({
-          actorQueueDepth: remote.foreground?.actorQueueDepth ?? 0,
-          actorQueueMs: remote.foreground?.actorQueueMs ?? 0,
-          durationMs: remote.durationMs ?? 0,
-          pullAttempted: tick.pullAttempted ?? 0,
-          pushAccepted: tick.pushAccepted ?? 0,
-          pushAttempted: tick.pushAttempted ?? 0,
-          received: tick.received ?? 0,
-          resultWrites: tickResultWrites,
-          rowsApplied: tick.rowsApplied ?? 0,
-          sent: tick.sent ?? 0,
-          storeJobs: tick.storeJobs ?? 0,
-        });
-        notify();
-      });
-      const watch = client.watchQuery("documents:summaries", { limit: 40, prefix });
-      const refresh = () => {
-        try {
-          const value = watch.localQueryResult();
-          if (Array.isArray(value)) {
-            rows = value as Summary[];
-            const first = rows[0];
-            if (first) summaryKeys = Object.keys(first).sort();
-          }
-        } finally {
-          listTransitions += 1;
-          notify();
-        }
-      };
-      const stop = watch.onUpdate(refresh);
-      refresh();
-      const evidenceSince = (cursor: number): Tick =>
-        events.slice(cursor).reduce<Tick>(
-          (total, tick) => ({
-            actorQueueDepth: Math.max(total.actorQueueDepth, tick.actorQueueDepth),
-            actorQueueMs: total.actorQueueMs + tick.actorQueueMs,
-            durationMs: total.durationMs + tick.durationMs,
-            pullAttempted: total.pullAttempted + tick.pullAttempted,
-            pushAccepted: total.pushAccepted + tick.pushAccepted,
-            pushAttempted: total.pushAttempted + tick.pushAttempted,
-            received: total.received + tick.received,
-            resultWrites: total.resultWrites + tick.resultWrites,
-            rowsApplied: total.rowsApplied + tick.rowsApplied,
-            sent: total.sent + tick.sent,
-            storeJobs: total.storeJobs + tick.storeJobs,
-          }),
-          {
-            actorQueueDepth: 0,
-            actorQueueMs: 0,
-            durationMs: 0,
-            pullAttempted: 0,
-            pushAccepted: 0,
-            pushAttempted: 0,
-            received: 0,
-            resultWrites: 0,
-            rowsApplied: 0,
-            sent: 0,
-            storeJobs: 0,
-          },
-        );
-      const state = {
-        accepted: () => accepted,
-        cacheServeCount: () => cacheServes,
-        resultWriteCount: () => resultWrites,
-        summaryKeys: () => summaryKeys,
-        armBody: (title: string, body: string, timeoutMs: number) =>
-          arm(
-            (async () => {
-              await waitFor(
-                () => rows.some((row) => row.title === title),
-                `${title} summary`,
-                timeoutMs,
-              );
-              const summary = rows.find((row) => row.title === title);
-              if (!summary) throw new Error(`Missing ${title} summary after subscription update.`);
-              watchDocument(summary._id);
-              return await waitFor(
-                () => documents.get(summary._id)?.body === body,
-                `${title} body ${body}`,
-                timeoutMs,
-              );
-            })(),
-          ),
-        armMissing: (title: string, timeoutMs: number) =>
-          arm(
-            waitFor(() => !rows.some((row) => row.title === title), `${title} deletion`, timeoutMs),
-          ),
-        close: async () => {
-          stop();
-          stopEvents();
-          for (const stopDocument of documentStops.values()) stopDocument();
-          documentStops.clear();
-          await client.close();
-        },
-        create: async (title: string, body: string) => {
-          const acceptedBefore = accepted;
-          const startedAt = absoluteNow();
-          const created = (await client.mutation("documents:write", {
-            body,
-            slug: title,
-            title,
-            updatedAt: performance.now(),
-          })) as { _id: string };
-          return {
-            acceptedBefore,
-            admissionMs: absoluteNow() - startedAt,
-            id: created._id,
-            startedAt,
-          };
-        },
-        eventCount: () => events.length,
-        evidenceSince,
-        remove: async (id: string) => await client.mutation("documents:del", { id }),
-        // Cut 7 §4.5: disclosing the selected row via its point query places a non-member row in the
-        // partial list's index range, so the list evaluates foreign and is served from the cache.
-        select: (id: string) => watchDocument(id),
-        rows: () => rows,
-        listTransitionCount: () => listTransitions,
-        pointTransitionCount: () => pointTransitions,
-        transitionCount: () => listTransitions,
-        update: async (id: string, title: string, updatedAt: number) => {
-          const acceptedBefore = accepted;
-          const startedAt = absoluteNow();
-          runtimeAdmission = undefined;
-          await client.mutation("documents:write", { id, title, updatedAt });
-          if (!runtimeAdmission) {
-            throw new Error("Embedded mutation did not report runtime admission timing.");
-          }
-          return {
-            acceptedBefore,
-            admissionMs: absoluteNow() - startedAt,
-            runtime: runtimeAdmission,
-          };
-        },
-        wait: async (id: number) => {
-          const waiter = waiters.get(id);
-          if (!waiter) throw new Error(`Unknown remote benchmark waiter ${id}.`);
-          try {
-            return await waiter;
-          } finally {
-            waiters.delete(id);
-          }
-        },
-        waitForPushAccepted: (after: number) =>
-          waitFor(() => accepted > after, "writer settlement", 30_000),
-        write: async (id: string, body: { delete: number; index: number; insert: string }) => {
-          const acceptedBefore = accepted;
-          const startedAt = absoluteNow();
-          runtimeAdmission = undefined;
-          await client.mutation("documents:write", { splices: [body], id });
-          if (!runtimeAdmission) {
-            throw new Error("Embedded mutation did not report runtime admission timing.");
-          }
-          return {
-            acceptedBefore,
-            admissionMs: absoluteNow() - startedAt,
-            runtime: runtimeAdmission,
-            startedAt,
-          };
-        },
-      };
-      (
-        globalThis as typeof globalThis & { __embeddedBrowserRemote?: unknown }
-      ).__embeddedBrowserRemote = state;
-    },
-    {
-      browserUrl,
-      devtoolsTestUrl: `/@fs${devtoolsTestingDistPath}?remote=${getTimerTime()}`,
-      prefix,
-      remoteUrl,
-      storageId,
+      devtoolsUrl: `/@fs${devtoolsDistPath}?hosted=${getTimerTime()}`,
+      devtoolsTestUrl: `/@fs${devtoolsTestingDistPath}?hosted=${getTimerTime()}`,
     },
   );
 }
@@ -1132,10 +802,6 @@ export async function installBrowserScalePage(
       const documentFields = (title: string) => {
         const now = Math.trunc(performance.now());
         return {
-          body: JSON.stringify([
-            { content: title, props: { level: 1 }, type: "heading" },
-            { content: title, type: "paragraph" },
-          ]),
           slug: `scale-${now.toString(36)}-${Math.random().toString(36).slice(2)}`,
           title,
           updatedAt: now,
@@ -1204,13 +870,12 @@ export async function installBrowserScalePage(
         let finalTitle = `${prefix}seed`;
         do {
           fanoutWrites += 1;
+          const previousTitle = finalTitle;
           finalTitle = `${prefix}fanout-${fanoutWrites}`;
           const startedAt = performance.now();
-          const fields = documentFields(finalTitle);
           await client.mutation("documents:write", {
             id: created._id,
-            title: fields.title,
-            updatedAt: fields.updatedAt,
+            splices: [{ index: 0, delete: previousTitle.length, insert: finalTitle }],
           });
           writeSamples.push(performance.now() - startedAt);
         } while (performance.now() < deadline);
@@ -1239,11 +904,11 @@ export async function installBrowserScalePage(
       ).__embeddedBrowserScale = state;
       (
         globalThis as typeof globalThis & {
-          __embeddedBrowserScaleDispose?: () => void;
+          __embeddedBrowserScaleDispose?: () => Promise<void>;
         }
-      ).__embeddedBrowserScaleDispose = () => {
+      ).__embeddedBrowserScaleDispose = async () => {
         stop();
-        void client.close();
+        await client.close();
       };
     },
     { ...options, browserUrl },
@@ -1257,7 +922,7 @@ export async function installBrowserBenchPage(
   scenario: BrowserLatencyBenchScenario,
   role: "primary" | "secondary",
 ): Promise<void> {
-  const queryLimit = Math.max(100, scenario.rowCount + 128);
+  const queryLimit = 64;
   await page.goto(
     `${url}?bench=${encodeURIComponent(`${role}-${getTimerTime()}-${Math.random()}`)}`,
   );
@@ -1357,17 +1022,16 @@ export async function installBrowserBenchPage(
       const documentFields = (title: string) => {
         const now = Math.trunc(performance.now());
         return {
-          body: JSON.stringify([
-            { content: title, props: { level: 1 }, type: "heading" },
-            { content: title, type: "paragraph" },
-          ]),
           slug: `document-${now.toString(36)}-${Math.random().toString(36).slice(2)}`,
           title,
           updatedAt: now,
         };
       };
       const writeDocument = async (title: string) => {
-        await client.mutation("documents:write", documentFields(title));
+        return (await client.mutation("documents:write", documentFields(title))) as {
+          _id: string;
+          title: string;
+        };
       };
       const queryRows = async () => {
         const rows = (await client.query("documents:read", { limit: queryLimit })) as Array<{
@@ -1443,16 +1107,20 @@ export async function installBrowserBenchPage(
         latencyP90BudgetMs: number,
       ): Promise<BrowserLatencyBenchResult> => {
         const seedStartedAt = performance.now();
+        const seeded: Array<{ _id: string; title: string }> = [];
         for (let index = 0; index < activeScenario.rowCount; index += 1) {
-          await writeDocument(`${prefix}seed-${index}`);
+          seeded.push(await writeDocument(`${prefix}seed-${index}`));
         }
         const seedMs = performance.now() - seedStartedAt;
-        await waitFor(async () => {
-          const rows = await queryRows();
-          if (rows.length < activeScenario.rowCount) {
-            throw new Error(`only observed ${rows.length} seeded rows`);
+        for (const seed of seeded) {
+          const rows = (await client.query("documents:read", { id: seed._id })) as Array<{
+            _id: string;
+            title: string;
+          }>;
+          if (rows.length !== 1 || rows[0]?._id !== seed._id || rows[0]?.title !== seed.title) {
+            throw new Error(`seeded document ${seed._id} was not readable`);
           }
-        });
+        }
         let rows = await queryRows();
         for (let index = 0; index < warmups; index += 1) {
           await writeDocument(`${prefix}warmup-${index}`);
@@ -1474,8 +1142,11 @@ export async function installBrowserBenchPage(
           totalRuntimeMs: summarize(samples.map((sample) => sample.totalRuntimeMs)),
         };
         const suspicious: string[] = [];
-        if (activeScenario.rowCount > rows.length) {
-          suspicious.push(`observedRows=${rows.length} below rowCount=${activeScenario.rowCount}`);
+        const expectedRows = Math.min(queryLimit, activeScenario.rowCount + warmups + iterations);
+        if (rows.length !== expectedRows) {
+          suspicious.push(
+            `observedRows=${rows.length} differs from expected bounded list=${expectedRows}`,
+          );
         }
         if (
           devtoolsEnabled &&
@@ -1514,12 +1185,12 @@ export async function installBrowserBenchPage(
       ).__embeddedBrowserBench = { run };
       (
         globalThis as typeof globalThis & {
-          __embeddedBrowserBenchDispose?: () => void;
+          __embeddedBrowserBenchDispose?: () => Promise<void>;
         }
-      ).__embeddedBrowserBenchDispose = () => {
+      ).__embeddedBrowserBenchDispose = async () => {
         for (const stop of watchers) stop();
         mounted?.unmount?.();
-        void client.close();
+        await client.close();
       };
     },
     {
