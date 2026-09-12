@@ -1,27 +1,21 @@
+import { hex, compareBytes, fromHex } from "../../merge/identity.js";
+
 /**
- * The hosted component's CRDT engine, in TypeScript.
- *
- * The component used to reach three WebAssembly modules built from a vendored engine to check and
- * read causal bytes. It reaches `src/kernel` instead: the field's durable representation is
- * canonical `CGRP/v1` group frames, and every question the component asks of them — is this the
- * group the application authorised, what does the field read as, what may be folded into a
- * checkpoint — is answered by decoding and merging those frames here.
- *
  * A field is its frames and the order they arrived in. Nothing is cached across a `reset`, and
  * nothing materialized is stored: the value is derived from the groups every time, so a component
  * that received the same groups in a different order still reads the same field.
  */
 
-import { encodeGroup } from "../../kernel/author.js";
-import { sha256 } from "../../kernel/hash.js";
-import type { ContainerKind, Group } from "../../kernel/merge.js";
-import { projectContainer, type ObservationTable } from "../../kernel/project.js";
-import type { AuthoredOperation } from "../../kernel/operation.js";
-import { materialize as materializeScenario } from "../../kernel/materialize.js";
-import { type Scenario } from "../../kernel/state.js";
-import { Refusal, valuesEqual, type CrdtValue } from "../../kernel/value.js";
-import { contextClock, type ClockGroup, type ContextClock } from "./context.js";
-import { decodeFrame, ROOT, type DecodedFrame } from "./frame.js";
+import { encodeGroup } from "../../merge/author.js";
+import { sha256 } from "../../merge/hash.js";
+import type { ContainerKind, Group } from "../../merge/engine.js";
+import { projectContainer, type ObservationTable } from "../../merge/project.js";
+import { operationKind, type AuthoredOperation } from "../../merge/operation.js";
+import { materialize as materializeScenario } from "../../merge/materialize.js";
+import { type Scenario } from "../../merge/state.js";
+import { Refusal, valuesEqual, type CrdtValue } from "../../merge/value.js";
+import { contextClock, type ClockGroup, type ContextClock } from "../../merge/context.js";
+import { decodeFrame, ROOT, scalarBytes, type DecodedFrame } from "../../merge/frame.js";
 
 export type CrdtKind = "text" | "count" | "doc" | "set";
 
@@ -34,72 +28,19 @@ export type CrdtKind = "text" | "count" | "doc" | "set";
  */
 const SEED_ACTOR = Uint8Array.of(0x73, 0x65, 0x65, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
 const ACTOR_BYTES = 16;
-const OPERATION_ID_BYTES = 25;
-const SCALAR_ID_BYTES = 27;
-const CGRP = Uint8Array.of(0x43, 0x47, 0x52, 0x50);
 const MAX_I64 = 9_223_372_036_854_775_807n;
 const MIN_I64 = -9_223_372_036_854_775_808n;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-const fromHex = (text: string): Uint8Array =>
-  Uint8Array.from({ length: text.length / 2 }, (_, at) =>
-    Number.parseInt(text.slice(at * 2, at * 2 + 2), 16),
-  );
-
-const hex = (bytes: Uint8Array): string =>
-  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
   left.length === right.length && left.every((byte, index) => byte === right[index]);
 
-const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
-  const shared = Math.min(left.length, right.length);
-  for (let index = 0; index < shared; index += 1) {
-    if (left[index] !== right[index]) return left[index]! - right[index]!;
-  }
-  return left.length - right.length;
-};
-
-/**
- * Sixteen actor bytes from the durable peer spelling.
- *
- * A peer that already spells an actor is used as it stands; anything else is hashed into one, so a
- * numeric peer keeps a stable identity rather than being renumbered into a collision. This is the
- * client's own derivation and must stay it: an actor derived differently here would make every
- * group the component checks belong to somebody else.
- */
-export const actorOf = async (peer: string): Promise<Uint8Array> => {
-  if (/^[0-9a-fA-F]{32}$/.test(peer)) {
-    const bytes = Uint8Array.from(peer.match(/../g)!, (pair) => Number.parseInt(pair, 16));
-    if (bytes.some((byte) => byte !== 0)) return bytes;
-  }
-  const digest = await sha256(encoder.encode(`convex-embedded/peer/v1\0${peer}`));
-  const actor = digest.slice(0, ACTOR_BYTES);
-  if (actor.every((byte) => byte === 0)) actor[ACTOR_BYTES - 1] = 1;
-  return actor;
-};
-
-/** A scalar identity's twenty-seven bytes from its `actor:counter:ordinal/offset` spelling. */
-const scalarBytes = (text: string): Uint8Array | null => {
-  const slash = text.lastIndexOf("/");
-  if (slash < 0) return null;
-  const parts = text.slice(0, slash).split(":");
-  if (parts.length !== 3 || !/^[0-9a-f]{32}$/.test(parts[0]!)) return null;
-  const counter = Number(parts[1]);
-  const ordinal = Number(parts[2]);
-  const offset = Number(text.slice(slash + 1));
-  if (!Number.isSafeInteger(counter) || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
-    return null;
-  }
-  const out = new Uint8Array(SCALAR_ID_BYTES);
-  out.set(Uint8Array.from(parts[0]!.match(/../g)!, (pair) => Number.parseInt(pair, 16)));
-  new DataView(out.buffer).setBigUint64(ACTOR_BYTES, BigInt(counter), false);
-  out[OPERATION_ID_BYTES - 1] = ordinal & 0xff;
-  out[OPERATION_ID_BYTES] = (offset >> 8) & 0xff;
-  out[OPERATION_ID_BYTES + 1] = offset & 0xff;
-  return out;
+export const actorFromId = (actorId: string): Uint8Array | null => {
+  if (!/^[0-9a-f]{32}$/.test(actorId)) return null;
+  const actor = fromHex(actorId);
+  return actor.some((byte) => byte !== 0) ? actor : null;
 };
 
 /**
@@ -306,10 +247,10 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
  * length — because the component feeds both through the same door and a checkpoint is exactly the
  * groups it folds rather than a second encoding that could disagree with them.
  */
-export class NativeEngine {
+export class FieldEngine {
   #frames: Uint8Array[] = [];
   #groups: Group[] = [];
-  #delivery = new Set<string>();
+  #delivery = new Map<string, Uint8Array>();
   /**
    * Each group's author-context root, in delivery order.
    *
@@ -322,19 +263,25 @@ export class NativeEngine {
   reset(): void {
     this.#frames = [];
     this.#groups = [];
-    this.#delivery = new Set();
+    this.#delivery = new Map();
     this.#contextRoots = [];
   }
 
   import(bytes: ArrayBuffer): void {
     const source = new Uint8Array(bytes);
     if (source.length === 0) throw new Error("CRDT verification base is empty.");
-    // A frame announces itself; a checkpoint opens with a `u32` length, whose first byte would have
-    // to be `C` for the two to be confusable — a frame of over a gigabyte, past every bound here.
-    if (CGRP.every((byte, index) => source[index] === byte)) {
+    let direct: DecodedFrame | null = null;
+    try {
+      direct = decodeFrame(source);
+    } catch {
+      // The checkpoint path below owns its own length-delimited validation.
+    }
+    if (direct !== null) {
+      this.#preflight([source]);
       this.#admit(source);
       return;
     }
+    const frames: Uint8Array[] = [];
     let at = 0;
     while (at < source.length) {
       if (at + 4 > source.length) throw new Error("CRDT checkpoint is truncated.");
@@ -345,9 +292,13 @@ export class NativeEngine {
         source[at + 3]!;
       at += 4;
       if (at + length > source.length) throw new Error("CRDT checkpoint frame runs past its end.");
-      this.#admit(source.subarray(at, at + length));
+      const frame = source.subarray(at, at + length);
+      decodeFrame(frame);
+      frames.push(frame);
       at += length;
     }
+    this.#preflight(frames);
+    for (const frame of frames) this.#admit(frame);
   }
 
   /** Every group this field holds, as one self-describing byte string. */
@@ -378,21 +329,13 @@ export class NativeEngine {
   }
 
   /**
-   * Whether `candidate` is the group the application authorised.
-   *
-   * Under the previous engine this re-derived the exact update the intent implied and compared it byte for byte,
-   * because that engine’s update was opaque: nothing about it could be checked except that it was the one
-   * the intent produced. A `CGRP/v1` frame is not opaque, so the check is made of the parts that
-   * statement was standing in for, and each is now checked directly:
-   *
    * - The frame is canonical. The decoder is the canonicality check — a minimal varint, one
    *   spelling of zero, ordered object keys, ascending scalar identities, a declared length equal
    *   to the frame — so a frame that decodes at all is the only frame that could carry these
    *   operations.
    * - It names the author the client declared. A group names exactly one actor in its prelude and
    *   every operation identity derives from it, so there is no way to smuggle a second peer's work
-   *   inside one. This is strictly stronger than the previous check, which had to enumerate the peers
-   *   that had contributed operations and require each to be registered.
+   *   inside one.
    * - Its identity is unspent. A group whose `(actor, counter)` the field already holds would claim
    *   an identity that names different bytes everywhere else.
    * - It belongs to this epoch, and the causal context it commits to is one this field has stood
@@ -405,7 +348,7 @@ export class NativeEngine {
    *
    * A structural update (`op: "apply"`) is authored by an application-owned document rather than by
    * an intent this component can replay, so it is admitted on its identity and its declared digest
-   * instead. That is what the previous verifier did with it too.
+   * instead.
    */
   async verify(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<boolean> {
     // An intent the derivation cannot author is an intent this group does not carry, so a refusal
@@ -421,16 +364,51 @@ export class NativeEngine {
 
   async #admissible(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<boolean> {
     const bytes = new Uint8Array(candidate);
-    let request: { kind?: unknown; peerId?: unknown; intent?: unknown };
+    let request: { kind?: unknown; actorId?: unknown; intent?: unknown };
     try {
       request = JSON.parse(decoder.decode(new Uint8Array(intent))) as typeof request;
     } catch {
       return false;
     }
     const kind = request.kind;
-    const peerId = request.peerId;
-    if (!isKind(kind) || typeof peerId !== "string") return false;
+    const actor = typeof request.actorId === "string" ? actorFromId(request.actorId) : null;
+    if (!isKind(kind) || actor === null) return false;
     const declared = (request.intent ?? {}) as Intent;
+
+    if (declared.op === "apply") {
+      if (typeof declared["updateHash"] !== "string") return false;
+      if (hex(await sha256(bytes)) !== declared["updateHash"]) return false;
+      // A structural update is one authored group, or — when a re-offer carries everything durable
+      // state is missing — a container of them, which is the same pair of shapes the local store
+      // admits. Two groups cannot become one without changing their identities, so the alternative
+      // to accepting a container is losing one of them.
+      let frames: UpdateFrame[];
+      try {
+        frames = decodeUpdate(bytes);
+      } catch {
+        return false;
+      }
+      if (frames.length === 0) return false;
+      try {
+        this.#validateUpdate(kind, frames);
+      } catch {
+        return false;
+      }
+      // NOT CHECKED HERE: each frame's author-context root. A structural update is authored by an
+      // application-owned document rather than by an intent this component can replay, so there is
+      // no derivation to compare its root against — the application's declared digest covers the
+      // whole update, the roots included, and that is what stands behind it. The root is therefore
+      // trusted for admission and never believed afterwards: `contextClock` leaves a group whose
+      // root it cannot resolve out of the clock, so an unproven context can never become one
+      // another group is allowed to claim.
+      if (sameBytes(actor, SEED_ACTOR)) return false;
+      return frames.every(
+        (each) =>
+          each.decoded.group.epoch === this.#epoch() &&
+          !this.#delivery.has(each.decoded.group.id) &&
+          sameBytes(actor, each.decoded.actor),
+      );
+    }
 
     let frame: DecodedFrame;
     try {
@@ -441,26 +419,12 @@ export class NativeEngine {
     if (frame.group.epoch !== this.#epoch()) return false;
     if (this.#delivery.has(frame.group.id)) return false;
 
-    if (declared.op === "apply") {
-      if (kind !== "doc" || typeof declared["updateHash"] !== "string") return false;
-      if (hex(await sha256(bytes)) !== declared["updateHash"]) return false;
-      // NOT CHECKED HERE: this frame's author-context root. A structural update is authored by an
-      // application-owned document rather than by an intent this component can replay, so there is
-      // no derivation to compare its root against — the application's declared digest covers the
-      // whole frame, the root included, and that is what stands behind it. The root is therefore
-      // trusted for admission and never believed afterwards: `contextClock` leaves a group whose
-      // root it cannot resolve out of the clock, so an unproven context can never become one
-      // another group is allowed to claim.
-      const actor = await actorOf(peerId);
-      return !sameBytes(actor, SEED_ACTOR) && sameBytes(actor, frame.actor);
-    }
-
     const working = this.#fork();
     if (declared.op === "initialize") {
       if (working.#groups.length !== 0) return false;
       const operations = seedOperations(kind, declared["value"]);
       if (operations === null || operations.length === 0) return false;
-      return await working.#authored(SEED_ACTOR, operations, frame);
+      return working.#authored(SEED_ACTOR, operations, frame);
     }
 
     const seed = declared["seed"];
@@ -471,32 +435,74 @@ export class NativeEngine {
       // The client authors the seed as its own group under the reserved actor before it writes, so
       // the derivation has to stand on the same base — the seed decides both the next counter and
       // the scalars a splice index resolves against.
-      if (seeded.length > 0) await working.#author(SEED_ACTOR, seeded);
+      if (seeded.length > 0) working.#author(SEED_ACTOR, seeded);
     }
 
-    const actor = await actorOf(peerId);
     if (sameBytes(actor, SEED_ACTOR)) return false;
     const operations = await working.#intentOperations(kind, declared);
     if (operations === null || operations.length === 0) return false;
-    return await working.#authored(actor, operations, frame);
+    return working.#authored(actor, operations, frame);
   }
 
   #admit(frame: Uint8Array): void {
     const decoded = decodeFrame(frame);
-    // A repeat of a group already held is one contribution, not a second: counting it twice is
-    // exactly the defect an idempotent merge exists to prevent.
-    if (this.#delivery.has(decoded.group.id)) return;
-    this.#delivery.add(decoded.group.id);
+    const epoch = this.#groups[0]?.epoch;
+    if (epoch !== undefined && decoded.group.epoch !== epoch) {
+      throw new Error("CRDT group wire epoch differs from this field.");
+    }
+    const existing = this.#delivery.get(decoded.group.id);
+    if (existing !== undefined) {
+      if (!sameBytes(existing, frame)) throw new Error("CRDT group ID names different bytes.");
+      return;
+    }
+    const retained = frame.slice();
+    this.#delivery.set(decoded.group.id, retained);
     this.#groups.push(decoded.group);
-    this.#frames.push(frame.slice());
+    this.#frames.push(retained);
     this.#contextRoots.push(decoded.contextRootHex);
   }
 
-  #fork(): NativeEngine {
-    const copy = new NativeEngine();
+  #preflight(frames: readonly Uint8Array[]): void {
+    let epoch = this.#groups[0]?.epoch;
+    const delivered = new Map(this.#delivery);
+    for (const frame of frames) {
+      const decoded = decodeFrame(frame);
+      if (epoch === undefined) epoch = decoded.group.epoch;
+      else if (decoded.group.epoch !== epoch) {
+        throw new Error("CRDT group wire epoch differs from this field.");
+      }
+      const existing = delivered.get(decoded.group.id);
+      if (existing !== undefined && !sameBytes(existing, frame)) {
+        throw new Error("CRDT group ID names different bytes.");
+      }
+      delivered.set(decoded.group.id, frame);
+    }
+  }
+
+  #validateUpdate(kind: CrdtKind, frames: readonly UpdateFrame[]): void {
+    this.#preflight(frames.map((frame) => frame.source));
+    const root = rootKind(kind);
+    if (
+      frames.some((frame) =>
+        frame.decoded.operations.some(
+          (operation) =>
+            "address" in operation &&
+            operation.address === null &&
+            operationKind(operation) !== root,
+        ),
+      )
+    )
+      throw new Error("CRDT update root does not match the field kind.");
+    const candidate = this.#fork();
+    for (const { source } of frames) candidate.#admit(source);
+    candidate.#observe(kind);
+  }
+
+  #fork(): FieldEngine {
+    const copy = new FieldEngine();
     copy.#frames = [...this.#frames];
     copy.#groups = [...this.#groups];
-    copy.#delivery = new Set(this.#delivery);
+    copy.#delivery = new Map(this.#delivery);
     copy.#contextRoots = [...this.#contextRoots];
     return copy;
   }
@@ -508,7 +514,7 @@ export class NativeEngine {
    * materialized is stored either — a clock kept beside the groups could disagree with them, and
    * this one is what decides whether a group is admitted at all.
    */
-  async #clock(): Promise<ContextClock> {
+  #clock(): ContextClock {
     const groups: ClockGroup[] = this.#groups.map((group, index) => ({
       actorId: group.actorId,
       counter: group.counter,
@@ -523,19 +529,20 @@ export class NativeEngine {
    * The root is proven, not trusted: an author claiming a causal context is claiming to have
    * applied a particular set of groups, and only a set this field has actually held can produce
    * the digest. A root the clock has never reached names nothing here, which is the refusal
-   * `law:crdt-group-rejections` requires of an unknown author-context root.
+   * the rule requires of an unknown author-context root.
    */
-  async #recognizes(root: string): Promise<boolean> {
-    const clock = await this.#clock();
+  #recognizes(root: string): boolean {
+    if (this.#groups.length === 0 && root === "0".repeat(64)) return true;
+    const clock = this.#clock();
     return clock.usable && clock.known.has(root);
   }
 
   /** Author one group into this working copy, so what follows stands on it. */
-  async #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): Promise<void> {
+  #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): void {
     // The client's seed commits to the root its own engine derived, so a working copy that seeded
     // against a zero root would reach a different clock than the author did and refuse every group
     // standing on the seed.
-    const { root } = await this.#clock();
+    const { root } = this.#clock();
     this.#admit(
       encodeGroup(
         {
@@ -549,11 +556,11 @@ export class NativeEngine {
   }
 
   /** Whether the frame is the group these operations, authored by this actor, would have been. */
-  async #authored(
+  #authored(
     actor: Uint8Array,
     operations: readonly AuthoredOperation[],
     frame: DecodedFrame,
-  ): Promise<boolean> {
+  ): boolean {
     return (
       sameBytes(actor, frame.actor) &&
       frame.counter === this.#nextCounter(hex(actor)) &&
@@ -561,7 +568,7 @@ export class NativeEngine {
       operations.every((operation, index) =>
         operationAdmits(operation, frame.operations[index]!),
       ) &&
-      (await this.#recognizes(frame.contextRootHex))
+      this.#recognizes(frame.contextRootHex)
     );
   }
 
@@ -626,6 +633,34 @@ export class NativeEngine {
   }
 }
 
+/**
+ * One update's frames: itself, or each frame a length-prefixed container holds.
+ *
+ * The same discrimination {@link FieldEngine.import} makes.
+ */
+type UpdateFrame = { decoded: DecodedFrame; source: Uint8Array };
+
+const decodeUpdate = (bytes: Uint8Array): UpdateFrame[] => {
+  try {
+    return [{ decoded: decodeFrame(bytes), source: bytes }];
+  } catch {
+    // The container path below owns its own length-delimited validation.
+  }
+  const frames: UpdateFrame[] = [];
+  let at = 0;
+  while (at < bytes.length) {
+    if (at + 4 > bytes.length) throw new Error("CRDT update is truncated.");
+    const length =
+      bytes[at]! * 0x100_0000 + (bytes[at + 1]! << 16) + (bytes[at + 2]! << 8) + bytes[at + 3]!;
+    at += 4;
+    if (at + length > bytes.length) throw new Error("CRDT update frame runs past its end.");
+    const source = bytes.subarray(at, at + length);
+    frames.push({ decoded: decodeFrame(source), source });
+    at += length;
+  }
+  return frames;
+};
+
 const groupIdOf = (actor: Uint8Array, counter: bigint): Uint8Array => {
   const out = new Uint8Array(24);
   out.set(actor);
@@ -635,5 +670,3 @@ const groupIdOf = (actor: Uint8Array, counter: bigint): Uint8Array => {
 
 const isKind = (value: unknown): value is CrdtKind =>
   value === "text" || value === "count" || value === "set" || value === "doc";
-
-export const nativeEngine = (): NativeEngine => new NativeEngine();

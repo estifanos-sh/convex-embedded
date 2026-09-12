@@ -9,17 +9,17 @@
  */
 
 import type * as blob from "../blob.js";
-import type * as compatibility from "../compatibility.js";
 import type * as crdt from "../crdt.js";
-import type * as crdt_field from "../crdt/field.js";
 import type * as file from "../file.js";
 import type * as identity from "../identity.js";
 import type * as local from "../local.js";
+import type * as merge_engine from "../merge/engine.js";
+import type * as merge_field from "../merge/field.js";
+import type * as merge_lineage from "../merge/lineage.js";
 import type * as model from "../model.js";
 import type * as mutation from "../mutation.js";
 import type * as pagination from "../pagination.js";
 import type * as protocol from "../protocol.js";
-import type * as remote_client from "../remote/client.js";
 import type * as rev from "../rev.js";
 import type * as settlement from "../settlement.js";
 import type * as time from "../time.js";
@@ -29,17 +29,17 @@ import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
   blob: typeof blob;
-  compatibility: typeof compatibility;
   crdt: typeof crdt;
-  "crdt/field": typeof crdt_field;
   file: typeof file;
   identity: typeof identity;
   local: typeof local;
+  "merge/engine": typeof merge_engine;
+  "merge/field": typeof merge_field;
+  "merge/lineage": typeof merge_lineage;
   model: typeof model;
   mutation: typeof mutation;
   pagination: typeof pagination;
   protocol: typeof protocol;
-  "remote/client": typeof remote_client;
   rev: typeof rev;
   settlement: typeof settlement;
   time: typeof time;

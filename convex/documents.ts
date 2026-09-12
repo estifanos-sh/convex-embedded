@@ -4,18 +4,6 @@ import { type GenericId, v } from "convex/values";
 import { replicated } from "./embedded";
 import { read as readTime } from "./time";
 
-/** Matches `e.doc(...)` in the schema: the editor binding owns the top-level container names. */
-export const bodyProjectionValidator = v.record(v.string(), v.any());
-
-export const documentValidator = v.object({
-  _creationTime: v.number(),
-  _id: v.id("documents"),
-  body: bodyProjectionValidator,
-  slug: v.string(),
-  title: v.string(),
-  updatedAt: v.number(),
-});
-
 const summaryValidator = v.object({
   _creationTime: v.number(),
   _id: v.id("documents"),
@@ -25,9 +13,8 @@ const summaryValidator = v.object({
 });
 
 const capabilityValidator = v.object({
-  digest: v.string(),
-  empty: v.boolean(),
   field: v.string(),
+  kind: v.literal("docField"),
   rowId: v.string(),
   table: v.string(),
 });
@@ -61,8 +48,9 @@ function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
 }
 
 /**
- * Document metadata without the document body. `title` is a CRDT string, so it cannot back an index:
- * `prefix` ranges over `slug`, which the demo derives from the title.
+ * Document metadata without the document body. `title` is a CRDT string, so it cannot back an index.
+ * `slug` is an opaque indexed selector for remote replication tests; the demos use the CRDT title
+ * as the document's visible name.
  */
 export const read = replicated.query({
   args: {
@@ -192,8 +180,7 @@ export const write = replicated.mutation({
 });
 
 /**
- * Authorization boundary for opening `documents.body` as a real collaborative document. The returned capability
- * addresses exactly one field; its change marker keeps `client.doc`'s watch subscribed.
+ * The capability addresses exactly one authorized field.
  */
 export const body = replicated.query({
   args: { id: v.id("documents") },
@@ -201,7 +188,7 @@ export const body = replicated.query({
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
-    return docField("documents", args.id, "body", document.body);
+    return docField<typeof document.body>("documents", args.id, "body");
   },
 });
 
@@ -220,7 +207,7 @@ export const bodyApply = replicated.mutation({
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
-    await ctx.db.doc.apply("documents", args.id, "body", { update: args.update });
+    await ctx.db.merge.apply("documents", args.id, "body", { update: args.update });
     return null;
   },
 });

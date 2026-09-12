@@ -10,7 +10,8 @@ import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
-import { checkpointRemove, crdtValue, crdtValueValidator } from "./crdt/field";
+import { checkpointRemove, crdtValue, crdtValueValidator } from "./merge/field";
+import { lineageEnsure } from "./merge/lineage";
 import { deleteResult, deleteResultValidator } from "./model";
 import schema from "./schema";
 
@@ -134,6 +135,7 @@ export const remove = mutation({
         .take(1);
       if (!checkpoint) {
         if (historical) return deleteResult(deleted, true);
+        await lineageEnsure(ctx, field, field.epoch + 1);
         await ctx.db.delete("fields", field._id);
         return deleteResult(deleted + 1, true);
       }

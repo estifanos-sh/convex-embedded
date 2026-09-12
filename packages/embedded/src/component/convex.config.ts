@@ -1,3 +1,6 @@
 import { defineComponent } from "convex/server";
 
-export default defineComponent("embedded");
+/** Embedded component definition referenced by the application's Convex config. */
+const component = defineComponent("embedded");
+
+export default component;

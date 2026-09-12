@@ -3,6 +3,7 @@ import type {
   DataModelFromSchemaDefinition,
   GenericMutationCtx,
   GenericQueryCtx,
+  IndexRange,
   MutationBuilder,
   QueryBuilder,
 } from "convex/server";
@@ -16,7 +17,8 @@ import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
 import { inlineBlobInsert } from "./blob";
-import { readyCheckpointRead } from "./crdt/field";
+import { readyCheckpointRead } from "./merge/field";
+import { lineageEnsure, lineageRead } from "./merge/lineage";
 import {
   crdtKindValidator,
   deleteResult,
@@ -212,98 +214,95 @@ function revisionListStream(ctx: QueryCtx, where: RevisionWhere) {
   if (where.table !== undefined && where.rowId !== undefined) {
     if (where.status !== undefined && where.origin !== undefined)
       return revisions
-        .withIndex("by_table_rowid_status_origin_createdat", (q) => {
-          const range = q
-            .eq("table", where.table!)
-            .eq("rowId", where.rowId!)
-            .eq("status", where.status!)
-            .eq("origin", where.origin!);
-          return before === undefined ? range : range.lt("createdAt", before);
-        })
+        .withIndex("by_table_rowid_status_origin_createdat", (q) =>
+          createdBefore(
+            q
+              .eq("table", where.table!)
+              .eq("rowId", where.rowId!)
+              .eq("status", where.status!)
+              .eq("origin", where.origin!),
+            before,
+          ),
+        )
         .order("desc");
     if (where.status !== undefined)
       return revisions
-        .withIndex("by_table_and_rowid_and_status_and_createdat", (q) => {
-          const range = q
-            .eq("table", where.table!)
-            .eq("rowId", where.rowId!)
-            .eq("status", where.status!);
-          return before === undefined ? range : range.lt("createdAt", before);
-        })
+        .withIndex("by_table_and_rowid_and_status_and_createdat", (q) =>
+          createdBefore(
+            q.eq("table", where.table!).eq("rowId", where.rowId!).eq("status", where.status!),
+            before,
+          ),
+        )
         .order("desc");
     if (where.origin !== undefined)
       return revisions
-        .withIndex("by_table_and_rowid_and_origin_and_createdat", (q) => {
-          const range = q
-            .eq("table", where.table!)
-            .eq("rowId", where.rowId!)
-            .eq("origin", where.origin!);
-          return before === undefined ? range : range.lt("createdAt", before);
-        })
+        .withIndex("by_table_and_rowid_and_origin_and_createdat", (q) =>
+          createdBefore(
+            q.eq("table", where.table!).eq("rowId", where.rowId!).eq("origin", where.origin!),
+            before,
+          ),
+        )
         .order("desc");
     return revisions
-      .withIndex("by_table_and_rowid_and_createdat", (q) => {
-        const range = q.eq("table", where.table!).eq("rowId", where.rowId!);
-        return before === undefined ? range : range.lt("createdAt", before);
-      })
+      .withIndex("by_table_and_rowid_and_createdat", (q) =>
+        createdBefore(q.eq("table", where.table!).eq("rowId", where.rowId!), before),
+      )
       .order("desc");
   }
   if (where.table !== undefined) {
     if (where.status !== undefined && where.origin !== undefined)
       return revisions
-        .withIndex("by_table_and_status_and_origin_and_createdat", (q) => {
-          const range = q
-            .eq("table", where.table!)
-            .eq("status", where.status!)
-            .eq("origin", where.origin!);
-          return before === undefined ? range : range.lt("createdAt", before);
-        })
+        .withIndex("by_table_and_status_and_origin_and_createdat", (q) =>
+          createdBefore(
+            q.eq("table", where.table!).eq("status", where.status!).eq("origin", where.origin!),
+            before,
+          ),
+        )
         .order("desc");
     if (where.status !== undefined)
       return revisions
-        .withIndex("by_table_and_status_and_createdat", (q) => {
-          const range = q.eq("table", where.table!).eq("status", where.status!);
-          return before === undefined ? range : range.lt("createdAt", before);
-        })
+        .withIndex("by_table_and_status_and_createdat", (q) =>
+          createdBefore(q.eq("table", where.table!).eq("status", where.status!), before),
+        )
         .order("desc");
     if (where.origin !== undefined)
       return revisions
-        .withIndex("by_table_and_origin_and_createdat", (q) => {
-          const range = q.eq("table", where.table!).eq("origin", where.origin!);
-          return before === undefined ? range : range.lt("createdAt", before);
-        })
+        .withIndex("by_table_and_origin_and_createdat", (q) =>
+          createdBefore(q.eq("table", where.table!).eq("origin", where.origin!), before),
+        )
         .order("desc");
     return revisions
-      .withIndex("by_table_and_createdat", (q) => {
-        const range = q.eq("table", where.table!);
-        return before === undefined ? range : range.lt("createdAt", before);
-      })
+      .withIndex("by_table_and_createdat", (q) =>
+        createdBefore(q.eq("table", where.table!), before),
+      )
       .order("desc");
   }
   if (where.status !== undefined && where.origin !== undefined)
     return revisions
-      .withIndex("by_status_and_origin_and_createdat", (q) => {
-        const range = q.eq("status", where.status!).eq("origin", where.origin!);
-        return before === undefined ? range : range.lt("createdAt", before);
-      })
+      .withIndex("by_status_and_origin_and_createdat", (q) =>
+        createdBefore(q.eq("status", where.status!).eq("origin", where.origin!), before),
+      )
       .order("desc");
   if (where.status !== undefined)
     return revisions
-      .withIndex("by_status_and_createdat", (q) => {
-        const range = q.eq("status", where.status!);
-        return before === undefined ? range : range.lt("createdAt", before);
-      })
+      .withIndex("by_status_and_createdat", (q) =>
+        createdBefore(q.eq("status", where.status!), before),
+      )
       .order("desc");
   if (where.origin !== undefined)
     return revisions
-      .withIndex("by_origin_and_createdat", (q) => {
-        const range = q.eq("origin", where.origin!);
-        return before === undefined ? range : range.lt("createdAt", before);
-      })
+      .withIndex("by_origin_and_createdat", (q) =>
+        createdBefore(q.eq("origin", where.origin!), before),
+      )
       .order("desc");
-  return revisions
-    .withIndex("by_createdat", (q) => (before === undefined ? q : q.lt("createdAt", before)))
-    .order("desc");
+  return revisions.withIndex("by_createdat", (q) => createdBefore(q, before)).order("desc");
+}
+
+function createdBefore(
+  range: IndexRange & { lt(field: "createdAt", value: number): IndexRange },
+  before: number | undefined,
+): IndexRange {
+  return before === undefined ? range : range.lt("createdAt", before);
 }
 
 export const restore = mutation({
@@ -326,7 +325,10 @@ export const restore = mutation({
       if (!bytes) throw new Error("Revision CRDT state is unavailable.");
       const hash = await bytesHash(bytes);
       let field = await fieldRead(ctx, args.table, args.rowId, link.field);
-      const existing = field !== null;
+      const address = { table: args.table, rowId: args.rowId, field: link.field };
+      const lineage = await lineageRead(ctx, address);
+      const nextEpoch = field ? field.epoch + 1 : lineage ? lineage.epoch + 1 : 0;
+      await lineageEnsure(ctx, address, nextEpoch);
       if (!field) {
         const id = await ctx.db.insert("fields", {
           key: JSON.stringify([args.table, args.rowId, link.field]),
@@ -334,7 +336,7 @@ export const restore = mutation({
           rowId: args.rowId,
           field: link.field,
           kind: link.kind,
-          epoch: 0,
+          epoch: nextEpoch,
           detached: false,
           createdAt: readTime(),
           updatedAt: readTime(),
@@ -342,12 +344,12 @@ export const restore = mutation({
         field = await ctx.db.get("fields", id);
       } else
         await ctx.db.patch("fields", field._id, {
-          epoch: field.epoch + 1,
+          epoch: nextEpoch,
           detached: false,
           updatedAt: readTime(),
         });
       if (!field) throw new Error("CRDT revision field is unavailable.");
-      const epoch = field.epoch + (existing ? 1 : 0);
+      const epoch = nextEpoch;
       const blobId = await inlineBlob(ctx, bytes, hash);
       await ctx.db.insert("checkpoints", {
         fieldId: field._id,

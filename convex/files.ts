@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { replicated } from "./embedded";
+import { attachmentUrl } from "./lib/attachments";
 
 export const generateUploadUrl = replicated.mutation({
   args: {},
@@ -57,13 +58,7 @@ export const attach = replicated.mutation({
 export const resolve = replicated.query({
   args: { token: v.string() },
   returns: v.union(v.string(), v.null()),
-  handler: async (ctx, args) => {
-    const attachment = await ctx.db
-      .query("attachments")
-      .withIndex("by_token", (q) => q.eq("token", args.token))
-      .unique();
-    return attachment ? await ctx.storage.getUrl(attachment.storageId) : null;
-  },
+  handler: async (ctx, args) => await attachmentUrl(ctx.db, ctx.storage, args.token),
 });
 
 export const metadata = replicated.query({

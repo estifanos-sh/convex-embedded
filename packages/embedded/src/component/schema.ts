@@ -16,48 +16,39 @@ export const storedRuntimeValidator = v.object({
   moduleGraphHash: v.string(),
   contractId: v.string(),
 });
-const clientFields = {
-  clientId: v.string(),
-  peerId: v.optional(v.string()),
-  peerIds: v.optional(v.array(v.string())),
-  schemaHash: v.string(),
-  moduleGraphHash: v.string(),
-  lastSeenAt: v.number(),
-  lastPushAt: v.optional(v.number()),
-  retired: v.boolean(),
-  identity: v.optional(v.string()),
-};
-
 export default defineSchema({
   mutations: defineTable({
-    clientId: v.string(),
+    replicaId: v.string(),
+    commitSeq: v.int64(),
     mutationId: v.string(),
     replayId: v.string(),
     fingerprint: v.string(),
     logicalFingerprint: v.string(),
     settlement: settlementValidator,
-    settledAt: v.number(),
-    acknowledgedAt: v.optional(v.commitTs()),
     identity: v.optional(v.string()),
   })
-    .index("by_clientid_and_mutationid", ["clientId", "mutationId"])
     .index("by_identity_and_mutationid", ["identity", "mutationId"])
     .index("by_identity_and_replayid", ["identity", "replayId"])
-    .index("by_clientid_and_settledat", ["clientId", "settledAt"])
-    .index("by_identity_and_settledat", ["identity", "settledAt"]),
+    .index("by_identity_and_replica_and_commitseq", ["identity", "replicaId", "commitSeq"]),
+
+  replicas: defineTable({
+    identity: v.optional(v.string()),
+    replicaId: v.string(),
+    seenSeq: v.int64(),
+    consumedSeq: v.int64(),
+  }).index("by_identity_and_replicaid", ["identity", "replicaId"]),
 
   replays: defineTable({
     tokenHash: v.string(),
     kind: v.literal("push"),
-    clientId: v.string(),
-    requestId: v.string(),
-    functionName: v.string(),
+    replicaId: v.string(),
+    commitSeq: v.int64(),
+    consumedSeq: v.int64(),
     mutationId: v.string(),
     replayId: v.string(),
     fingerprint: v.string(),
     logicalFingerprint: v.string(),
     runtime: storedRuntimeValidator,
-    acknowledgeReplayId: v.optional(v.string()),
     resultHash: v.string(),
     mutationTime: v.number(),
     randomSeed: v.string(),
@@ -71,8 +62,18 @@ export default defineSchema({
     consumedAt: v.optional(v.number()),
   })
     .index("by_tokenhash", ["tokenHash"])
-    .index("by_clientid_and_requestid_and_functionname", ["clientId", "requestId", "functionName"])
     .index("by_expiresat", ["expiresAt"]),
+
+  lineages: defineTable({
+    key: v.string(),
+    finalKey: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    epoch: v.number(),
+  })
+    .index("by_key", ["key"])
+    .index("by_finalkey", ["finalKey"]),
 
   fields: defineTable({
     key: v.optional(v.string()),
@@ -100,7 +101,7 @@ export default defineSchema({
     rowId: v.string(),
     field: v.string(),
     kind: crdtKindValidator,
-    peerId: v.string(),
+    actorId: v.string(),
     intent: crdtEffectValidator.fields.intent,
     appendCursor: v.optional(v.string()),
     bytes: v.bytes(),
@@ -223,9 +224,4 @@ export default defineSchema({
     version: v.number(),
     updatedAt: v.number(),
   }).index("by_storageid", ["storageId"]),
-
-  clients: defineTable(v.object({ ...clientFields, contractId: v.string() }))
-    .index("by_clientid", ["clientId"])
-    .index("by_lastseenat", ["lastSeenAt"])
-    .index("by_identity_and_lastseenat", ["identity", "lastSeenAt"]),
 });

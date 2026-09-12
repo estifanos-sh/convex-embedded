@@ -199,7 +199,7 @@ const crdtIntentValidator = v.union(
 
 export const crdtEffectValidator = v.object({
   effectId: v.string(),
-  peerId: v.string(),
+  actorId: v.string(),
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
@@ -216,7 +216,7 @@ export const crdtEffectReferenceValidator = v.object({
   field: v.string(),
   kind: crdtKindValidator,
   hash: v.string(),
-  peerId: v.string(),
+  actorId: v.string(),
   intent: crdtIntentValidator,
 });
 
@@ -279,27 +279,29 @@ export const insertRefValidator = v.object({
   table: v.string(),
 });
 
-const readBoundValidator = v.object({
+export const readBoundValidator = v.object({
   field: v.string(),
   value: v.any(),
   inclusive: v.boolean(),
   commitTs: v.optional(v.literal(true)),
 });
 
+export const pointReadWitnessValidator = v.object({
+  kind: v.literal("point"),
+  table: v.string(),
+  rowId: v.string(),
+  plainHash: v.string(),
+  crdt: v.array(
+    v.object({
+      field: v.string(),
+      epoch: v.number(),
+      cursor: v.optional(v.string()),
+    }),
+  ),
+});
+
 export const readWitnessValidator = v.union(
-  v.object({
-    kind: v.literal("point"),
-    table: v.string(),
-    rowId: v.string(),
-    plainHash: v.string(),
-    crdt: v.array(
-      v.object({
-        field: v.string(),
-        epoch: v.number(),
-        cursor: v.optional(v.string()),
-      }),
-    ),
-  }),
+  pointReadWitnessValidator,
   v.object({
     kind: v.literal("range"),
     table: v.string(),

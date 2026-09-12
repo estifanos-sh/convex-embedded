@@ -1,17 +1,12 @@
 import { v } from "convex/values";
 
 import { remote } from "./embedded";
+import { attachmentByToken, attachmentUrl } from "./lib/attachments";
 
 export const hostedUrl = remote.query({
   args: { token: v.string() },
   returns: v.union(v.string(), v.null()),
-  handler: async (ctx, args) => {
-    const attachment = await ctx.db
-      .query("attachments")
-      .withIndex("by_token", (q) => q.eq("token", args.token))
-      .unique();
-    return attachment ? await ctx.storage.getUrl(attachment.storageId) : null;
-  },
+  handler: async (ctx, args) => await attachmentUrl(ctx.db, ctx.storage, args.token),
 });
 
 export const serve = remote.internalQuery({
@@ -24,10 +19,7 @@ export const serve = remote.internalQuery({
     v.null(),
   ),
   handler: async (ctx, args) => {
-    const attachment = await ctx.db
-      .query("attachments")
-      .withIndex("by_token", (q) => q.eq("token", args.token))
-      .unique();
+    const attachment = await attachmentByToken(ctx.db, args.token);
     return attachment
       ? { contentType: attachment.contentType, storageId: attachment.storageId }
       : null;

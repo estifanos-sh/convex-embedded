@@ -131,10 +131,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "mutation",
       "internal",
       {
-        clientId?: string;
-        identity?: { tokenIdentifier: string } | { identityKey: string };
+        identity: { tokenIdentifier: string } | { identityKey: string };
         numItems: number;
-        settledBefore: number;
+        replicaId: string;
       },
       { deleted: number; isDone: boolean },
       Name
@@ -143,8 +142,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "query",
       "internal",
       {
-        acknowledged?: boolean;
-        identity?: { tokenIdentifier: string } | { identityKey: string };
+        identity: { tokenIdentifier: string } | { identityKey: string };
         paginationOpts: {
           cursor: string | null;
           endCursor?: string | null;
@@ -153,31 +151,23 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           maximumRowsRead?: number;
           numItems: number;
         };
-        settledBefore?: number;
+        replicaId: string;
       },
       {
         continueCursor: string;
         isDone: boolean;
         page: Array<{
-          acknowledged: boolean;
-          clientId: string;
-          identity?: string;
+          commitSeq: bigint;
           mutationId: string;
           outcome: "applied" | "conflict" | "rejected";
-          settledAt: number;
+          reclaimable: boolean;
+          replicaId: string;
         }>;
       },
       Name
     >;
   };
   protocol: {
-    acknowledge: FunctionReference<
-      "mutation",
-      "internal",
-      { identity?: string; replayId: string },
-      null,
-      Name
-    >;
     causalRead: FunctionReference<
       "query",
       "internal",
@@ -243,7 +233,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       {
         request:
           | {
-              acknowledgeReplayId?: string;
               changes: Array<
                 | {
                     contentHash: string;
@@ -259,8 +248,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table: string;
                   }
               >;
-              clientId: string;
+              commitSeq: bigint;
+              consumedSeq: bigint;
               crdt: Array<{
+                actorId: string;
                 effectId: string;
                 field: string;
                 hash: string;
@@ -278,7 +269,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { op: "initialize"; value: any };
                 kind: "text" | "count" | "doc" | "set";
                 payload: ArrayBuffer;
-                peerId: string;
                 rowId: string;
                 table: string;
               }>;
@@ -288,8 +278,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               kind: "apply";
               logicalFingerprint: string;
               replayId: string;
+              replicaId: string;
               runtime: {
-                contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
+                contractId: "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -329,7 +320,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { kind: "unsupported" };
             }
           | {
-              acknowledgeReplayId?: string;
               changes: Array<
                 | {
                     contentHash: string;
@@ -345,12 +335,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table: string;
                   }
               >;
-              clientId: string;
+              commitSeq: bigint;
+              consumedSeq: bigint;
               fingerprint: string;
               identity?: string;
               kind: "failure";
               logicalFingerprint: string;
               replayId: string;
+              replicaId: string;
               revisions: Array<
                 | {
                     content: "value";
@@ -361,7 +353,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { content: "deleted"; rowId: string; table: string }
               >;
               runtime: {
-                contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
+                contractId: "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -542,6 +534,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       Array<{ rowId: string; table: string; values: any }>,
       Name
     >;
+    progress: FunctionReference<
+      "mutation",
+      "internal",
+      { consumedSeq: bigint; identity?: string; replicaId: string },
+      null,
+      Name
+    >;
     pull: FunctionReference<
       "query",
       "internal",
@@ -553,7 +552,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
+          contractId: "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -593,9 +592,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "internal",
       { functionName: string; requestId: string },
       {
-        acknowledgeReplayId?: string;
-        clientId: string;
+        commitSeq: bigint;
+        consumedSeq: bigint;
         crdt: Array<{
+          actorId: string;
           effectId: string;
           field: string;
           hash: string;
@@ -613,7 +613,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "initialize"; value: any };
           kind: "text" | "count" | "doc" | "set";
           payload: ArrayBuffer;
-          peerId: string;
           rowId: string;
           table: string;
         }>;
@@ -659,6 +658,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }
         >;
         replayId: string;
+        replicaId: string;
         resultHash: string;
         revisionCheckpoints: Array<{
           operation: "create" | "retain";
@@ -673,7 +673,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
+          contractId: string;
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -686,9 +686,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "mutation",
       "internal",
       {
-        acknowledgeReplayId?: string;
-        clientId: string;
+        commitSeq: bigint;
+        consumedSeq: bigint;
         crdt: Array<{
+          actorId: string;
           effectId: string;
           field: string;
           hash: string;
@@ -706,13 +707,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "initialize"; value: any };
           kind: "text" | "count" | "doc" | "set";
           payload: ArrayBuffer;
-          peerId: string;
           rowId: string;
           table: string;
         }>;
         expiresAt: number;
         fingerprint: string;
-        functionName: string;
         identity?: string;
         inserts: Array<{
           mutationId: string;
@@ -755,7 +754,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }
         >;
         replayId: string;
-        requestId: string;
+        replicaId: string;
         resultHash: string;
         revisionCheckpoints: Array<{
           operation: "create" | "retain";
@@ -770,7 +769,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
+          contractId: "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -893,164 +892,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       | null,
       Name
     >;
-    settlementRead: FunctionReference<
-      "query",
-      "internal",
-      { clientId: string; mutationId: string },
-      {
-        fingerprint: string;
-        settlement:
-          | {
-              authoritative: Array<
-                | {
-                    fields: any;
-                    op: "put";
-                    plainHash: string;
-                    rowId: string;
-                    table: string;
-                  }
-                | {
-                    op: "del";
-                    plainHash: string;
-                    rowId: string;
-                    table: string;
-                  }
-              >;
-              crdt: Array<{
-                cursor: string;
-                effectId: string;
-                field: string;
-                hash: string;
-                kind: "text" | "count" | "doc" | "set";
-                rowId: string;
-                table: string;
-              }>;
-              inserts: Array<{ id: string; ordinal: number; table: string }>;
-              mutationId: string;
-              outcome: "applied";
-              result: any;
-              revisions: Array<{
-                revId: string;
-                rowId: string;
-                table: string;
-              }>;
-              schedules: Array<{ id: string; ordinal: number }>;
-              uploads: Array<{ ordinal: number; url: string }>;
-            }
-          | {
-              authoritative: Array<
-                | {
-                    fields: any;
-                    op: "put";
-                    plainHash: string;
-                    rowId: string;
-                    table: string;
-                  }
-                | {
-                    op: "del";
-                    plainHash: string;
-                    rowId: string;
-                    table: string;
-                  }
-              >;
-              crdt: Array<{
-                cursor: string;
-                effectId: string;
-                field: string;
-                hash: string;
-                kind: "text" | "count" | "doc" | "set";
-                rowId: string;
-                table: string;
-              }>;
-              error: any;
-              inserts: Array<{ id: string; ordinal: number; table: string }>;
-              mutationId: string;
-              outcome: "conflict";
-              revisions: Array<{
-                revId: string;
-                rowId: string;
-                table: string;
-              }>;
-              schedules: Array<{ id: string; ordinal: number }>;
-              uploads: Array<{ ordinal: number; url: string }>;
-            }
-          | {
-              authoritative: Array<
-                | {
-                    fields: any;
-                    op: "put";
-                    plainHash: string;
-                    rowId: string;
-                    table: string;
-                  }
-                | {
-                    op: "del";
-                    plainHash: string;
-                    rowId: string;
-                    table: string;
-                  }
-              >;
-              crdt: Array<{
-                cursor: string;
-                effectId: string;
-                field: string;
-                hash: string;
-                kind: "text" | "count" | "doc" | "set";
-                rowId: string;
-                table: string;
-              }>;
-              error: any;
-              inserts: Array<{ id: string; ordinal: number; table: string }>;
-              mutationId: string;
-              outcome: "rejected";
-              revisions: Array<{
-                revId: string;
-                rowId: string;
-                table: string;
-              }>;
-              schedules: Array<{ id: string; ordinal: number }>;
-              uploads: Array<{ ordinal: number; url: string }>;
-            }
-          | {
-              authoritative: Array<
-                | {
-                    fields: any;
-                    op: "put";
-                    plainHash: string;
-                    rowId: string;
-                    table: string;
-                  }
-                | {
-                    op: "del";
-                    plainHash: string;
-                    rowId: string;
-                    table: string;
-                  }
-              >;
-              crdt: Array<{
-                cursor: string;
-                effectId: string;
-                field: string;
-                hash: string;
-                kind: "text" | "count" | "doc" | "set";
-                rowId: string;
-                table: string;
-              }>;
-              error: any;
-              inserts: Array<{ id: string; ordinal: number; table: string }>;
-              mutationId: string;
-              outcome: "rebase";
-              revisions: Array<{
-                revId: string;
-                rowId: string;
-                table: string;
-              }>;
-              schedules: Array<{ id: string; ordinal: number }>;
-              uploads: Array<{ ordinal: number; url: string }>;
-            };
-      } | null,
-      Name
-    >;
     witnessRead: FunctionReference<
       "query",
       "internal",
@@ -1062,56 +903,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       }>,
       Name
     >;
-  };
-  remote: {
-    client: {
-      read: FunctionReference<
-        "query",
-        "internal",
-        {
-          contractId?: string;
-          identity?: { tokenIdentifier: string } | { identityKey: string };
-          lastSeenBefore?: number;
-          moduleGraphHash?: string;
-          paginationOpts: {
-            cursor: string | null;
-            endCursor?: string | null;
-            id?: number;
-            maximumBytesRead?: number;
-            maximumRowsRead?: number;
-            numItems: number;
-          };
-          retired?: boolean;
-          schemaHash?: string;
-        },
-        {
-          continueCursor: string;
-          isDone: boolean;
-          page: Array<{
-            clientId: string;
-            contractId: "sha256:8a6d3dc575b37eec30adc8924fa30a8e8ec559a768c38844b8a5d31692cc1c97";
-            identity?: string;
-            lastPushAt?: number;
-            lastSeenAt: number;
-            moduleGraphHash: string;
-            retired: boolean;
-            schemaHash: string;
-          }>;
-        },
-        Name
-      >;
-      retire: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          clientId: string;
-          expectedIdentity?: string;
-          expectedLastSeenAt: number;
-        },
-        { retirement: "retired" } | { retirement: "missing" },
-        Name
-      >;
-    };
   };
   rev: {
     create: FunctionReference<

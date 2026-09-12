@@ -15,6 +15,8 @@ import type * as embedded from "../embedded.js";
 import type * as files from "../files.js";
 import type * as hosted from "../hosted.js";
 import type * as http from "../http.js";
+import type * as lib_attachments from "../lib/attachments.js";
+import type * as lib_revision from "../lib/revision.js";
 import type * as migrations from "../migrations.js";
 import type * as remote from "../remote.js";
 import type * as rev from "../rev.js";
@@ -37,6 +39,8 @@ declare const fullApi: ApiFromModules<{
   files: typeof files;
   hosted: typeof hosted;
   http: typeof http;
+  "lib/attachments": typeof lib_attachments;
+  "lib/revision": typeof lib_revision;
   migrations: typeof migrations;
   remote: typeof remote;
   rev: typeof rev;
