@@ -1,13 +1,4 @@
-import { benchDefaults } from "../../../../../config/bench.js";
-
-export type BenchLayer =
-  | "adapter"
-  | "binding"
-  | "client"
-  | "memory"
-  | "runtime-cold"
-  | "runtime-hot"
-  | "runtime-insert";
+import { benchDefaults, parseLayers, type BenchLayer } from "../../config/bench-options.js";
 
 export interface NodeBenchOptions {
   iterations: number;
@@ -20,16 +11,6 @@ export interface NodeBenchOptions {
   warmups: number;
   watcherFanout: number;
 }
-
-const layerNames = [
-  "adapter",
-  "binding",
-  "client",
-  "memory",
-  "runtime-cold",
-  "runtime-hot",
-  "runtime-insert",
-] as const satisfies readonly BenchLayer[];
 
 export function nodeBenchOptions(): NodeBenchOptions {
   const smoke = process.env.EMBEDDED_BENCH_SMOKE === "1";
@@ -70,15 +51,4 @@ export function readNonNegativeNumber(name: string): number | undefined {
     throw new Error(`${name} must be a non-negative number`);
   }
   return Math.floor(parsed);
-}
-
-function parseLayers(raw: string): BenchLayer[] {
-  const layers = raw.split(",").flatMap<BenchLayer>((part) => {
-    const layer = part.trim();
-    if (layer === "all") return ["memory", "runtime-hot", "runtime-cold", "adapter", "binding"];
-    if (layer === "native") return ["runtime-hot", "runtime-cold", "adapter", "binding"];
-    if ((layerNames as readonly string[]).includes(layer)) return [layer as BenchLayer];
-    throw new Error(`EMBEDDED_BENCH_LAYER must be one of: all, native, ${layerNames.join(", ")}`);
-  });
-  return [...new Set(layers)];
 }

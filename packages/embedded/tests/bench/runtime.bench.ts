@@ -12,7 +12,6 @@ import {
   createBindingBenchHarness,
   createNativeRuntimeBenchHarness,
   createRuntimeBenchHarness,
-  nativeModule,
   type AdapterBenchHarness,
   type BindingBenchHarness,
   type RuntimeBenchHarness,
@@ -207,39 +206,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
     );
   });
 
-  benchScenario("mutation.insert", async () => {
-    const harness = await createHarness({ seedRows: 0 });
-    const phases = createMutationTimingRecorder(options.split);
-    let sequence = 0;
-    return runtimeCase(
-      harness,
-      () =>
-        harness.runner.runMutation(
-          runtimeBenchRevs.insert,
-          { body: `inserted-${sequence}`, channel: harness.channel, sequence: sequence++ },
-          mutationTimingOption(phases),
-        ),
-      phases,
-    );
-  });
-
-  benchScenario("mutation.insert.with_id", async () => {
-    const harness = await createHarness({ seedRows: 0 });
-    const phases = createMutationTimingRecorder(options.split);
-    let sequence = 0;
-    return runtimeCase(
-      harness,
-      () => {
-        const id = sequence++;
-        return harness.runner.runMutation(
-          runtimeBenchRevs.insert,
-          { body: `inserted-with-id-${id}`, channel: harness.channel, sequence: id },
-          mutationIdTimingOption(`bench:${id}`, phases),
-        );
-      },
-      phases,
-    );
-  });
+  registerInsertMutations(createHarness);
 
   benchScenario("mutation.read_your_writes", async () => {
     const harness = await createHarness({ seedRows: 0 });
@@ -262,7 +229,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
   }
 }
 
-function registerRuntimeInsertScenarios(createHarness: HarnessFactory): void {
+function registerInsertMutations(createHarness: HarnessFactory): void {
   benchScenario("mutation.insert", async () => {
     const harness = await createHarness({ seedRows: 0 });
     const phases = createMutationTimingRecorder(options.split);
@@ -296,6 +263,10 @@ function registerRuntimeInsertScenarios(createHarness: HarnessFactory): void {
       phases,
     );
   });
+}
+
+function registerRuntimeInsertScenarios(createHarness: HarnessFactory): void {
+  registerInsertMutations(createHarness);
 
   benchScenario("storage.one_doc_write.no_handler", async () => {
     const harness = await createHarness({ seedRows: 0 });
@@ -372,18 +343,7 @@ function registerWatchScenarios(createHarness: HarnessFactory, subscribers: numb
         () => tracker.callback(),
       ),
     );
-    await tracker.waitForInitial();
-    let sequence = 0;
-    return watchCase(harness, stops, async () => {
-      sequence += 1;
-      const settled = tracker.waitForNext();
-      await harness.runner.runMutation(runtimeBenchRevs.patch, {
-        body: `watch-same-${sequence}`,
-        id: harness.ids[0]!,
-        updated: sequence,
-      });
-      await settled;
-    });
+    return watchedPatchCase(harness, stops, tracker, "watch-same");
   });
 
   benchScenario(`watch.constant_work_fanout.${subscribers}`, async () => {
@@ -396,18 +356,7 @@ function registerWatchScenarios(createHarness: HarnessFactory, subscribers: numb
         () => tracker.callback(),
       ),
     );
-    await tracker.waitForInitial();
-    let sequence = 0;
-    return watchCase(harness, stops, async () => {
-      sequence += 1;
-      const settled = tracker.waitForNext();
-      await harness.runner.runMutation(runtimeBenchRevs.patch, {
-        body: `watch-constant-${sequence}`,
-        id: harness.ids[0]!,
-        updated: sequence,
-      });
-      await settled;
-    });
+    return watchedPatchCase(harness, stops, tracker, "watch-constant");
   });
 
   benchScenario(`watch.distinct_query_fanout.${subscribers}`, async () => {
@@ -420,18 +369,7 @@ function registerWatchScenarios(createHarness: HarnessFactory, subscribers: numb
         () => tracker.callback(),
       ),
     );
-    await tracker.waitForInitial();
-    let sequence = 0;
-    return watchCase(harness, stops, async () => {
-      sequence += 1;
-      const settled = tracker.waitForNext();
-      await harness.runner.runMutation(runtimeBenchRevs.patch, {
-        body: `watch-distinct-${sequence}`,
-        id: harness.ids[0]!,
-        updated: sequence,
-      });
-      await settled;
-    });
+    return watchedPatchCase(harness, stops, tracker, "watch-distinct");
   });
 
   benchScenario(`watch.hidden_data_only_fanout.${subscribers}`, async () => {
@@ -519,53 +457,8 @@ function registerAdapterScenarios(): void {
     );
   });
 
-  benchScenario("adapter.commit.patch.data_only", async () => {
-    const harness = await createAdapterBenchHarness({ seedRows: options.rows });
-    const batches: WriteBatch[] = Array.from({ length: totalIterations }, (_, batchIndex) => {
-      const index = batchIndex % harness.ids.length;
-      return {
-        docWrites: [
-          adapterWrite(harness.ids[index]!, harness.channel, index, `patched-${batchIndex + 1}`),
-        ],
-        dataOnlyIds: [{ table: "messages", id: harness.ids[index]! }],
-        deletes: [],
-      };
-    });
-    let sequence = 0;
-    return adapterCase(harness, () =>
-      harness.store.commit(batches[sequence++ % batches.length]!, {
-        changes: "include",
-        mutation: "none",
-        source: "local",
-      }),
-    );
-  });
-
-  benchScenario("adapter.commit.patch.full_index", async () => {
-    const harness = await createAdapterBenchHarness({ seedRows: options.rows });
-    const batches: WriteBatch[] = Array.from({ length: totalIterations }, (_, batchIndex) => {
-      const index = batchIndex % harness.ids.length;
-      return {
-        docWrites: [
-          adapterWrite(
-            harness.ids[index]!,
-            harness.channel,
-            index,
-            `full-patched-${batchIndex + 1}`,
-          ),
-        ],
-        deletes: [],
-      };
-    });
-    let sequence = 0;
-    return adapterCase(harness, () =>
-      harness.store.commit(batches[sequence++ % batches.length]!, {
-        changes: "include",
-        mutation: "none",
-        source: "local",
-      }),
-    );
-  });
+  registerAdapterPatchScenario("adapter.commit.patch.data_only", "patched", true);
+  registerAdapterPatchScenario("adapter.commit.patch.full_index", "full-patched", false);
 
   benchScenario("adapter.commit.rewrite_same_row.data_only", async () => {
     const harness = await createAdapterBenchHarness({ seedRows: 1 });
@@ -631,6 +524,21 @@ function registerAdapterScenarios(): void {
       harness.store.commit(batches[sequence++ % batches.length]!, {
         changes: "include",
         source: "remote",
+      }),
+    );
+  });
+}
+
+function registerAdapterPatchScenario(name: string, bodyPrefix: string, dataOnly: boolean): void {
+  benchScenario(name, async () => {
+    const harness = await createAdapterBenchHarness({ seedRows: options.rows });
+    const batches = adapterPatchBatches(harness, bodyPrefix, dataOnly);
+    let sequence = 0;
+    return adapterCase(harness, () =>
+      harness.store.commit(batches[sequence++ % batches.length]!, {
+        changes: "include",
+        mutation: "none",
+        source: "local",
       }),
     );
   });
@@ -764,18 +672,7 @@ function registerBindingScenarios(): void {
 
   benchScenario("binding.commit.patch.data_only", async () => {
     const harness = await createBindingBenchHarness({ seedRows: options.rows });
-    const batches = Array.from({ length: totalIterations }, (_, batchIndex) => {
-      const index = batchIndex % harness.ids.length;
-      return {
-        docWrites: [
-          bindingWrite(harness.ids[index]!, harness.channel, index, `patched-${batchIndex + 1}`),
-        ],
-        deletes: [],
-        dataOnlyIds: [{ table: "messages", id: harness.ids[index]! }],
-        freshIds: [],
-        idMappings: [],
-      };
-    });
+    const batches = bindingPatchBatches(harness, "patched", true);
     let sequence = 0;
     return bindingCase(harness, () =>
       bindingCommit(harness, batches[sequence++ % batches.length]!, { source: "local" }),
@@ -784,22 +681,7 @@ function registerBindingScenarios(): void {
 
   benchScenario("binding.commit.patch.full_index", async () => {
     const harness = await createBindingBenchHarness({ seedRows: options.rows });
-    const batches = Array.from({ length: totalIterations }, (_, batchIndex) => {
-      const index = batchIndex % harness.ids.length;
-      return {
-        docWrites: [
-          bindingWrite(
-            harness.ids[index]!,
-            harness.channel,
-            index,
-            `full-patched-${batchIndex + 1}`,
-          ),
-        ],
-        deletes: [],
-        freshIds: [],
-        idMappings: [],
-      };
-    });
+    const batches = bindingPatchBatches(harness, "full-patched", false);
     let sequence = 0;
     return bindingCase(harness, () =>
       bindingCommit(harness, batches[sequence++ % batches.length]!, { source: "local" }),
@@ -821,35 +703,20 @@ function registerBindingScenarios(): void {
     );
   });
 
-  benchScenario("binding.commit.insert", async () => {
-    const harness = await createBindingBenchHarness({ seedRows: 0 });
-    const batches = bindingInsertBatches(harness.channel);
-    let sequence = 0;
-    return bindingCase(harness, () =>
-      bindingCommit(harness, batches[sequence++ % batches.length]!, { source: "local" }),
-    );
-  });
-
-  benchScenario("binding.commit.insert.no_changes", async () => {
-    const harness = await createBindingBenchHarness({ seedRows: 0 });
-    const batches = bindingInsertBatches(harness.channel);
-    let sequence = 0;
-    return bindingCase(harness, () =>
-      bindingCommit(harness, batches[sequence++ % batches.length]!, {
-        includeChanges: false,
-        source: "local",
-      }),
-    );
-  });
-
-  benchScenario("binding.commit.insert.remote", async () => {
-    const harness = await createBindingBenchHarness({ seedRows: 0 });
-    const batches = bindingInsertBatches(harness.channel);
-    let sequence = 0;
-    return bindingCase(harness, () =>
-      bindingCommit(harness, batches[sequence++ % batches.length]!, { source: "remote" }),
-    );
-  });
+  for (const [name, options] of [
+    ["binding.commit.insert", { source: "local" }],
+    ["binding.commit.insert.no_changes", { includeChanges: false, source: "local" }],
+    ["binding.commit.insert.remote", { source: "remote" }],
+  ] as const) {
+    benchScenario(name, async () => {
+      const harness = await createBindingBenchHarness({ seedRows: 0 });
+      const batches = bindingInsertBatches(harness.channel);
+      let sequence = 0;
+      return bindingCase(harness, () =>
+        bindingCommit(harness, batches[sequence++ % batches.length]!, { ...options }),
+      );
+    });
+  }
 
   benchScenario("binding.mutation.fresh", async () => {
     const harness = await createBindingBenchHarness({ seedRows: 0 });
@@ -1022,6 +889,26 @@ function runtimeCase(
   return { close: () => harness.close(), phases, readCacheStats: harness.readCacheStats, run };
 }
 
+async function watchedPatchCase(
+  harness: RuntimeBenchHarness,
+  stops: readonly (() => void)[],
+  tracker: ReturnType<typeof createWatchTracker>,
+  bodyPrefix: string,
+): Promise<BenchCase> {
+  await tracker.waitForInitial();
+  let sequence = 0;
+  return watchCase(harness, stops, async () => {
+    sequence += 1;
+    const settled = tracker.waitForNext();
+    await harness.runner.runMutation(runtimeBenchRevs.patch, {
+      body: `${bodyPrefix}-${sequence}`,
+      id: harness.ids[0]!,
+      updated: sequence,
+    });
+    await settled;
+  });
+}
+
 function watchCase(
   harness: RuntimeBenchHarness,
   stops: readonly (() => void)[],
@@ -1111,6 +998,22 @@ function adapterInsertBatches(channel: string): WriteBatch[] {
   }));
 }
 
+function adapterPatchBatches(
+  harness: AdapterBenchHarness,
+  bodyPrefix: string,
+  dataOnly: boolean,
+): WriteBatch[] {
+  return Array.from({ length: totalIterations }, (_, batchIndex) => {
+    const index = batchIndex % harness.ids.length;
+    const id = harness.ids[index]!;
+    return {
+      docWrites: [adapterWrite(id, harness.channel, index, `${bodyPrefix}-${batchIndex + 1}`)],
+      ...(dataOnly ? { dataOnlyIds: [{ table: "messages", id }] } : {}),
+      deletes: [],
+    };
+  });
+}
+
 function bindingInsertBatches(channel: string): BindingWriteBatch[] {
   return Array.from({ length: totalIterations }, (_, index) => ({
     docWrites: [bindingWrite(benchId(index), channel, index)],
@@ -1118,6 +1021,24 @@ function bindingInsertBatches(channel: string): BindingWriteBatch[] {
     freshIds: [{ table: "messages", id: benchId(index) }],
     idMappings: [],
   }));
+}
+
+function bindingPatchBatches(
+  harness: BindingBenchHarness,
+  bodyPrefix: string,
+  dataOnly: boolean,
+): BindingWriteBatch[] {
+  return Array.from({ length: totalIterations }, (_, batchIndex) => {
+    const index = batchIndex % harness.ids.length;
+    const id = harness.ids[index]!;
+    return {
+      docWrites: [bindingWrite(id, harness.channel, index, `${bodyPrefix}-${batchIndex + 1}`)],
+      ...(dataOnly ? { dataOnlyIds: [{ table: "messages", id }] } : {}),
+      deletes: [],
+      freshIds: [],
+      idMappings: [],
+    };
+  });
 }
 
 function emptyBindingBatch(): BindingWriteBatch {
@@ -1314,3 +1235,4 @@ function createWatchTracker(expected: number): {
     },
   };
 }
+import { nativeModule } from "../testkit/native";

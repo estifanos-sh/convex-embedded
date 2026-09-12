@@ -178,7 +178,7 @@ function optionalMedian(values: readonly (number | undefined)[]): number | undef
   return median(values as readonly number[]);
 }
 
-function median(values: readonly number[]): number {
+export function median(values: readonly number[]): number {
   if (values.length === 0) throw new Error("Cannot calculate a median of no values.");
   const sorted = [...values].sort((left, right) => left - right);
   const right = Math.floor(sorted.length / 2);

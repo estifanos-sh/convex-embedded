@@ -3,16 +3,16 @@ import { dirname, resolve } from "node:path";
 
 import { test } from "vitest";
 
-import { causalBench } from "../../../../config/bench.js";
-import { hostedRemoteUrl } from "../../../../config/env.js";
+import { causalBench } from "../config/bench-options.js";
+import { hostedRemoteUrl } from "../config/environment.js";
 import { CAUSAL_TIMER_CONTRACT, runCausalBench } from "./harness/causal.js";
 import type { CausalBenchReport } from "./harness/causal.js";
-import { packageRoot } from "./harness/paths.js";
+import { packageRoot } from "../config/paths.js";
 
 const options = causalBench();
 
 test.skipIf(process.env.EMBEDDED_BENCH_CAUSAL !== "1")(
-  "causal benchmark measures CRDT settlement latency, rebases, and backlog depth cost",
+  "causal benchmark measures CRDT settlement latency, rebases, and seeded edit history cost",
   async () => {
     const remoteUrl = hostedRemoteUrl();
     if (!remoteUrl) {
@@ -42,7 +42,7 @@ function print(report: CausalBenchReport, output: string): void {
   console.table(
     Object.entries(report.cases).map(([name, result]) => ({
       case: name,
-      depth: result.backlogDepth,
+      seededEdits: result.seededEdits,
       writers: result.writers,
       ops: result.operations,
       failed: result.failures,

@@ -5,12 +5,12 @@ import { performance } from "node:perf_hooks";
 import { makeFunctionReference } from "convex/server";
 import { expect, test } from "vitest";
 
-import { benchDefaults } from "../../../../config/bench.js";
+import { benchDefaults } from "../config/bench-options.js";
+import { readNumber, readNonNegativeNumber } from "./harness/node";
 import {
   benchModules,
   benchSchema,
   benchId,
-  nativeModule,
   removeTemporaryStore,
   runtimeBenchRevs,
   seedNativeVolume,
@@ -64,7 +64,6 @@ interface ScaleReport {
     };
   };
   runtime: "node";
-  version: 4;
 }
 
 const TOTAL_BUDGET_MS = 300_000;
@@ -113,6 +112,7 @@ test.skipIf(process.env.EMBEDDED_BENCH_SCALE !== "1")(
       client = createClient(path);
       const constructMs = performance.now() - constructStartedAt;
       const firstQueryStartedAt = performance.now();
+      await client.open();
       const initial = await client.query(listByChannel, { channel, limit: 1 });
       const readyQueryMs = performance.now() - firstQueryStartedAt;
       expect(initial.length).toBe(options.rows === 0 ? 0 : 1);
@@ -161,7 +161,6 @@ test.skipIf(process.env.EMBEDDED_BENCH_SCALE !== "1")(
           },
         },
         runtime: "node",
-        version: 4,
       };
 
       printReport(report);
@@ -288,7 +287,7 @@ function parseOptions(): ScaleOptions {
     operations:
       readNumber("EMBEDDED_BENCH_OPERATIONS") ?? (smoke ? scale.smokeOperations : scale.operations),
     out: process.env.EMBEDDED_BENCH_OUT,
-    rows: readCount("EMBEDDED_BENCH_ROWS") ?? (smoke ? scale.smokeRows : scale.rows),
+    rows: readNonNegativeNumber("EMBEDDED_BENCH_ROWS") ?? (smoke ? scale.smokeRows : scale.rows),
     seedBatchSize: readNumber("EMBEDDED_BENCH_SEED_BATCH") ?? scale.seedBatchSize,
     smoke,
   };
@@ -298,26 +297,6 @@ function assertWithinRunBudget(runStartedAt: number): void {
   if (performance.now() - runStartedAt >= TOTAL_BUDGET_MS - 5_000) {
     throw new Error("scale benchmark exhausted its five-minute wall-clock budget");
   }
-}
-
-function readNumber(name: string): number | undefined {
-  const raw = process.env[name];
-  if (raw === undefined) return undefined;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new Error(`${name} must be a positive number`);
-  }
-  return Math.floor(parsed);
-}
-
-function readCount(name: string): number | undefined {
-  const raw = process.env[name];
-  if (raw === undefined) return undefined;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    throw new Error(`${name} must be a non-negative number`);
-  }
-  return Math.floor(parsed);
 }
 
 function summarize(values: number[]): ScaleSample {
@@ -383,3 +362,4 @@ function storeBytes(path: string): number {
     }
   }, 0);
 }
+import { nativeModule } from "../testkit/native";

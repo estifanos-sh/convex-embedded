@@ -65,15 +65,15 @@ export async function runBrowserStartupBenchmark(
       wasmLoadMs: summarize(samples.map((sample) => sample.phaseMs.wasmLoadMs ?? 0)),
     },
   });
-  const timePageClient = async (
+  const timeClient = async (
     page: import("playwright").Page,
     input: {
       measureImport: boolean;
-      operation: "cold" | "reopen";
+      operation: "attach" | "cold" | "reopen";
       storageId: string;
       token: string;
     },
-  ): Promise<BrowserStartupBenchSample> =>
+  ): Promise<{ leaderReadyMs: number; sample: BrowserStartupBenchSample }> =>
     await page.evaluate(
       async ({ browserUrl, measureImport, operation, storageId, token }) => {
         localStorage.setItem("convex-embedded.storageId", storageId);
@@ -86,6 +86,7 @@ export async function runBrowserStartupBenchmark(
         type BrowserClientModule = {
           ConvexEmbeddedClient: new () => {
             close(): Promise<void>;
+            open(): Promise<void>;
             query(name: string, args: Record<string, unknown>): Promise<unknown>;
           };
         };
@@ -146,7 +147,17 @@ export async function runBrowserStartupBenchmark(
           module = await importClient(token);
           importMs = performance.now() - importStartedAt;
         } else {
-          module = await importClient(`warm-${token}`);
+          module = await importClient(`${operation === "attach" ? "attach" : "warm"}-${token}`);
+          if (operation !== "attach") takeDebugEvents();
+        }
+        let leader: InstanceType<BrowserClientModule["ConvexEmbeddedClient"]> | undefined;
+        let leaderReadyMs = 0;
+        if (operation === "attach") {
+          leader = new module.ConvexEmbeddedClient();
+          const leaderStartedAt = performance.now();
+          await leader.open();
+          await leader.query("documents:read", {});
+          leaderReadyMs = performance.now() - leaderStartedAt;
           takeDebugEvents();
         }
         const totalStartedAt = performance.now();
@@ -154,24 +165,40 @@ export async function runBrowserStartupBenchmark(
         const client = new module.ConvexEmbeddedClient();
         const constructMs = performance.now() - constructStartedAt;
         const readyStartedAt = performance.now();
+        await client.open();
+        const queryStartedAt = performance.now();
         await client.query("documents:read", {});
+        const firstQueryMs = performance.now() - queryStartedAt;
         const readyQueryMs = performance.now() - readyStartedAt;
         const closeStartedAt = performance.now();
         await client.close();
         const closeMs = performance.now() - closeStartedAt;
+        if (leader !== undefined) await leader.close();
         return {
-          closeMs,
-          constructMs,
-          firstQueryMs: readyQueryMs,
-          importMs,
-          operation,
-          phaseMs: phaseDurations(takeDebugEvents()),
-          readyQueryMs,
-          totalMs: performance.now() - totalStartedAt + importMs,
+          leaderReadyMs,
+          sample: {
+            closeMs,
+            constructMs,
+            firstQueryMs,
+            importMs,
+            operation,
+            phaseMs: phaseDurations(takeDebugEvents()),
+            readyQueryMs,
+            totalMs: performance.now() - totalStartedAt + importMs,
+          },
         };
       },
       { browserUrl, ...input },
     );
+  const timePageClient = async (
+    page: import("playwright").Page,
+    input: {
+      measureImport: boolean;
+      operation: "cold" | "reopen";
+      storageId: string;
+      token: string;
+    },
+  ): Promise<BrowserStartupBenchSample> => (await timeClient(page, input)).sample;
   const prepareReopenStorage = async (storageId: string, token: string): Promise<void> => {
     const page = await openPage(`reopen-prepare-${token}`);
     try {
@@ -185,108 +212,10 @@ export async function runBrowserStartupBenchmark(
       await page.close().catch(() => undefined);
     }
   };
-  const timeAttachClient = async (
+  const timeAttachClient = (
     page: import("playwright").Page,
     input: { storageId: string; token: string },
-  ): Promise<{ leaderReadyMs: number; sample: BrowserStartupBenchSample }> =>
-    await page.evaluate(
-      async ({ browserUrl, storageId, token }) => {
-        localStorage.setItem("convex-embedded.storageId", storageId);
-        type DebugEvent = {
-          at: number;
-          detail?: unknown;
-          phase: string;
-          source: "worker";
-        };
-        type BrowserClientModule = {
-          ConvexEmbeddedClient: new () => {
-            close(): Promise<void>;
-            query(name: string, args: Record<string, unknown>): Promise<unknown>;
-          };
-        };
-        const debugEvents: DebugEvent[] = [];
-        (
-          globalThis as typeof globalThis & {
-            __CONVEX_EMBEDDED_DEBUG_LOG__?: (event: Omit<DebugEvent, "at">) => void;
-          }
-        ).__CONVEX_EMBEDDED_DEBUG_LOG__ = (event) => {
-          debugEvents.push({ ...event, at: performance.now() });
-        };
-        const takeDebugEvents = (): DebugEvent[] => debugEvents.splice(0);
-        const importClient = async (importToken: string): Promise<BrowserClientModule> => {
-          const separator = browserUrl.includes("?") ? "&" : "?";
-          return await import(
-            `${browserUrl}${separator}startup=${encodeURIComponent(importToken)}`
-          );
-        };
-        const phaseDurations = (events: DebugEvent[]): BrowserStartupPhaseTimings => {
-          const starts = new Map<string, number[]>();
-          const durations = new Map<string, number>();
-          for (const event of events) {
-            if (event.phase.endsWith(":start")) {
-              const key = event.phase.slice(0, -":start".length);
-              const stack = starts.get(key) ?? [];
-              stack.push(event.at);
-              starts.set(key, stack);
-              continue;
-            }
-            if (!event.phase.endsWith(":done")) continue;
-            const key = event.phase.slice(0, -":done".length);
-            const startedAt = starts.get(key)?.shift();
-            if (startedAt !== undefined) durations.set(key, event.at - startedAt);
-          }
-          const phaseMs: BrowserStartupPhaseTimings = {
-            openSetupMs: 0,
-            opfsRegisterMs: durations.get("worker:opfs:register"),
-            storeWalWriteMs: durations.get("worker:store:wal-write"),
-            storeOpenMs: durations.get("worker:store:open"),
-            storeSetupMs: durations.get("worker:store:setup"),
-            wasmBeforeInitMs: durations.get("worker:wasm:before-init"),
-            wasmFetchMs: durations.get("worker:wasm:fetch"),
-            wasmInstantiateMs: durations.get("worker:wasm:instantiate"),
-            wasmLoadMs: durations.get("worker:wasm:load"),
-          };
-          phaseMs.openSetupMs =
-            (phaseMs.opfsRegisterMs ?? 0) +
-            (phaseMs.wasmLoadMs ?? 0) +
-            (phaseMs.storeOpenMs ?? 0) +
-            (phaseMs.storeSetupMs ?? 0) +
-            (phaseMs.storeWalWriteMs ?? 0);
-          return phaseMs;
-        };
-        const module = await importClient(`attach-${token}`);
-        const leader = new module.ConvexEmbeddedClient();
-        const leaderStartedAt = performance.now();
-        await leader.query("documents:read", {});
-        const leaderReadyMs = performance.now() - leaderStartedAt;
-        takeDebugEvents();
-        const totalStartedAt = performance.now();
-        const constructStartedAt = performance.now();
-        const follower = new module.ConvexEmbeddedClient();
-        const constructMs = performance.now() - constructStartedAt;
-        const readyStartedAt = performance.now();
-        await follower.query("documents:read", {});
-        const readyQueryMs = performance.now() - readyStartedAt;
-        const closeStartedAt = performance.now();
-        await follower.close();
-        const closeMs = performance.now() - closeStartedAt;
-        await leader.close();
-        return {
-          leaderReadyMs,
-          sample: {
-            closeMs,
-            constructMs,
-            firstQueryMs: readyQueryMs,
-            importMs: 0,
-            operation: "attach",
-            phaseMs: phaseDurations(takeDebugEvents()),
-            readyQueryMs,
-            totalMs: performance.now() - totalStartedAt,
-          },
-        };
-      },
-      { browserUrl, ...input },
-    );
+  ) => timeClient(page, { ...input, operation: "attach", measureImport: false });
   try {
     for (let index = 0; index < options.warmups; index += 1) {
       const page = await openPage(`startup-warmup-${index}`);
@@ -380,12 +309,11 @@ export async function runBrowserStartupBenchmark(
         "cold uses a fresh page and fresh storage id, then dynamically imports the browser entrypoint before constructing the client",
         "reopen prepares an OPFS store in one page, closes it, then opens the same storage id from a fresh page",
         "attach keeps one leader client alive in the same page while measuring follower client construction/readiness",
-        "readyQueryMs includes worker init/coordination and first query response for that client",
-        "firstQueryMs is currently the same measured call as readyQueryMs; it is reported separately so future startup work can split queueing from query execution",
+        "readyQueryMs measures explicit open(), including worker init/coordination, and the first query response",
+        "firstQueryMs measures the first query after open() resolves",
         "phaseMs is derived from worker debug start/done events: OPFS registration, WASM load/fetch/instantiate, store open/setup, and wal write",
       ],
       results: result.results,
-      version: 2,
       warmups: options.warmups,
     };
   } finally {

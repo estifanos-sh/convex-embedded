@@ -1,32 +1,33 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { benchDefaults, readTabs } from "../../../../../config/bench.js";
-import { readList, readNumber } from "../../../../../config/read.js";
-import { writeRevisionVolume } from "../../../scripts/volume.js";
-import { browserBenchOutPath, hostedDeployment, metalFixtureDir, packageRoot } from "./paths.js";
+import {
+  benchDefaults,
+  readList,
+  readDefaultNumber,
+  readTabs,
+} from "../../config/bench-options.js";
+import { browserBenchOutPath } from "./paths.js";
+import { hostedDeployment, hostedFixtureDir, packageRoot } from "../../config/paths.js";
 import type {
   BrowserLatencyBenchOptions,
   BrowserLatencyBenchScenario,
-  BrowserRemoteBenchOptions,
   BrowserScaleBenchOptions,
   BrowserStartupBenchOptions,
-  MetalReconnectVolumeBenchOptions,
-  MetalScaleBenchOptions,
+  HostedReconnectVolumeBenchOptions,
+  HostedScaleBenchOptions,
 } from "./types.js";
 
 export function browserLatencyScenarios(
   options: BrowserLatencyBenchOptions,
 ): BrowserLatencyBenchScenario[] {
-  const devtoolsValues = options.profile === "full" ? [false, true] : [false, true];
-  const watchValues = options.profile === "full" ? [false, true] : [false, true];
   const scenarios: BrowserLatencyBenchScenario[] = [];
   for (const tabs of options.tabs) {
     for (const rowCount of options.rowCounts) {
-      for (const devtoolsOpen of devtoolsValues) {
-        for (const watchActive of watchValues) {
+      for (const devtoolsOpen of [false, true]) {
+        for (const watchActive of [false, true]) {
           if (
             options.profile === "smoke" &&
             tabs === "two" &&
@@ -46,11 +47,11 @@ export function readBrowserLatencyBenchOptions(
   fallback: BrowserLatencyBenchOptions,
 ): BrowserLatencyBenchOptions {
   return {
-    iterations: readNumber(
+    iterations: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_ITERATIONS",
       fallback.iterations || benchDefaults.browser.iterations,
     ),
-    latencyP90BudgetMs: readNumber(
+    latencyP90BudgetMs: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_LATENCY_P90_BUDGET_MS",
       fallback.latencyP90BudgetMs || benchDefaults.browser.latencyP90BudgetMs,
     ),
@@ -63,9 +64,9 @@ export function readBrowserLatencyBenchOptions(
           : fallback.profile,
     rowCounts: readList("EMBEDDED_BROWSER_BENCH_ROWS", fallback.rowCounts),
     tabs: readTabs("EMBEDDED_BROWSER_BENCH_TABS", fallback.tabs),
-    warmups: readNumber(
+    warmups: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_WARMUPS",
-      fallback.warmups || benchDefaults.browser.warmups,
+      fallback.warmups ?? benchDefaults.browser.warmups,
     ),
   };
 }
@@ -74,35 +75,14 @@ export function readBrowserStartupBenchOptions(
   fallback: BrowserStartupBenchOptions,
 ): BrowserStartupBenchOptions {
   return {
-    iterations: readNumber(
+    iterations: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_ITERATIONS",
       fallback.iterations || benchDefaults.browser.iterations,
     ),
     out: process.env.EMBEDDED_BROWSER_BENCH_OUT ?? fallback.out,
-    warmups: readNumber(
+    warmups: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_WARMUPS",
-      fallback.warmups || benchDefaults.browser.warmups,
-    ),
-  };
-}
-
-export function readBrowserRemoteBenchOptions(
-  fallback: BrowserRemoteBenchOptions,
-): BrowserRemoteBenchOptions {
-  return {
-    iterations: readNumber(
-      "EMBEDDED_BROWSER_REMOTE_ITERATIONS",
-      fallback.iterations || benchDefaults.browser.remoteIterations,
-    ),
-    out: process.env.EMBEDDED_BROWSER_REMOTE_OUT ?? fallback.out,
-    remoteUrl: process.env.EMBEDDED_BROWSER_REMOTE_URL ?? fallback.remoteUrl,
-    timeoutMs: readNumber(
-      "EMBEDDED_BROWSER_REMOTE_TIMEOUT_MS",
-      fallback.timeoutMs || benchDefaults.browser.remoteTimeoutMs,
-    ),
-    warmups: readNumber(
-      "EMBEDDED_BROWSER_REMOTE_WARMUPS",
-      fallback.warmups || benchDefaults.browser.remoteWarmups,
+      fallback.warmups ?? benchDefaults.browser.warmups,
     ),
   };
 }
@@ -111,78 +91,81 @@ export function readBrowserScaleBenchOptions(
   fallback: BrowserScaleBenchOptions,
 ): BrowserScaleBenchOptions {
   return {
-    clients: readNumber(
+    clients: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_CLIENTS",
       fallback.clients || benchDefaults.browser.scaleClients,
     ),
-    durationMs: readNumber(
+    durationMs: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_DURATION_MS",
       fallback.durationMs || benchDefaults.browser.scaleDurationMs,
     ),
     out: process.env.EMBEDDED_BROWSER_BENCH_OUT ?? fallback.out,
-    rows: readNumber(
+    rows: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_SCALE_ROWS",
       fallback.rows || benchDefaults.browser.scaleRows,
     ),
   };
 }
 
-export function readMetalScaleBenchOptions(
-  fallback: MetalScaleBenchOptions,
-): MetalScaleBenchOptions {
+export function readHostedScaleBenchOptions(
+  fallback: HostedScaleBenchOptions,
+): HostedScaleBenchOptions {
   return {
-    clients: readNumber(
-      "EMBEDDED_METAL_BENCH_CLIENTS",
-      fallback.clients || benchDefaults.metal.clients,
+    clients: readDefaultNumber(
+      "EMBEDDED_HOSTED_BENCH_CLIENTS",
+      fallback.clients || benchDefaults.hosted.clients,
     ),
-    out: process.env.EMBEDDED_METAL_BENCH_OUT ?? fallback.out,
+    out: process.env.EMBEDDED_HOSTED_BENCH_OUT ?? fallback.out,
     remoteUrl: fallback.remoteUrl,
-    revs: readNumber("EMBEDDED_METAL_BENCH_REVS", fallback.revs || benchDefaults.metal.scaleRevs),
+    revs: readDefaultNumber(
+      "EMBEDDED_HOSTED_BENCH_REVS",
+      fallback.revs || benchDefaults.hosted.scaleRevs,
+    ),
     skipRevList:
-      process.env.EMBEDDED_METAL_BENCH_SKIP_REV_LIST === "1" || fallback.skipRevList === true,
+      process.env.EMBEDDED_HOSTED_BENCH_SKIP_REV_LIST === "1" || fallback.skipRevList === true,
     timeoutMs: Math.min(
       300_000,
-      readNumber(
-        "EMBEDDED_METAL_BENCH_TIMEOUT_MS",
-        fallback.timeoutMs ?? benchDefaults.metal.timeoutMs,
+      readDefaultNumber(
+        "EMBEDDED_HOSTED_BENCH_TIMEOUT_MS",
+        fallback.timeoutMs ?? benchDefaults.hosted.timeoutMs,
       ),
     ),
-    writes: readNumber(
-      "EMBEDDED_METAL_BENCH_WRITES",
-      fallback.writes || benchDefaults.metal.writes,
+    writes: readDefaultNumber(
+      "EMBEDDED_HOSTED_BENCH_WRITES",
+      fallback.writes || benchDefaults.hosted.writes,
     ),
   };
 }
 
-export function readMetalReconnectVolumeBenchOptions(
-  fallback: MetalReconnectVolumeBenchOptions,
-): MetalReconnectVolumeBenchOptions {
+export function readHostedReconnectVolumeBenchOptions(
+  fallback: HostedReconnectVolumeBenchOptions,
+): HostedReconnectVolumeBenchOptions {
   return {
-    clients: readNumber(
-      "EMBEDDED_METAL_BENCH_CLIENTS",
-      fallback.clients || benchDefaults.metal.clients,
+    clients: readDefaultNumber(
+      "EMBEDDED_HOSTED_BENCH_CLIENTS",
+      fallback.clients || benchDefaults.hosted.clients,
     ),
     deployment:
-      process.env.EMBEDDED_METAL_BENCH_DEPLOYMENT ??
+      process.env.EMBEDDED_HOSTED_BENCH_DEPLOYMENT ??
       process.env.CONVEX_DEPLOYMENT ??
       hostedDeployment ??
       fallback.deployment,
-    out: process.env.EMBEDDED_METAL_BENCH_OUT ?? fallback.out,
+    out: process.env.EMBEDDED_HOSTED_BENCH_OUT ?? fallback.out,
     remoteUrl: fallback.remoteUrl,
-    revs: readNumber(
-      "EMBEDDED_METAL_BENCH_REVS",
-      fallback.revs || benchDefaults.metal.reconnectRevs,
+    revs: readDefaultNumber(
+      "EMBEDDED_HOSTED_BENCH_REVS",
+      fallback.revs || benchDefaults.hosted.reconnectRevs,
     ),
     skipRevList:
-      process.env.EMBEDDED_METAL_BENCH_SKIP_REV_LIST === "1" || fallback.skipRevList === true,
-    timeoutMs: readNumber(
-      "EMBEDDED_METAL_BENCH_TIMEOUT_MS",
-      fallback.timeoutMs || benchDefaults.metal.timeoutMs,
+      process.env.EMBEDDED_HOSTED_BENCH_SKIP_REV_LIST === "1" || fallback.skipRevList === true,
+    timeoutMs: readDefaultNumber(
+      "EMBEDDED_HOSTED_BENCH_TIMEOUT_MS",
+      fallback.timeoutMs || benchDefaults.hosted.timeoutMs,
     ),
   };
 }
 
-export function replaceMetalRevisionVolume(options: {
+export function replaceHostedRevisionVolume(options: {
   deployment: string;
   remoteUrl: string;
   revs: number;
@@ -191,7 +174,7 @@ export function replaceMetalRevisionVolume(options: {
   const deployment = options.deployment.trim();
   if (!deployment) {
     throw new Error(
-      "Hosted volume seeding requires EMBEDDED_METAL_BENCH_DEPLOYMENT or CONVEX_DEPLOYMENT.",
+      "Hosted volume seeding requires EMBEDDED_HOSTED_BENCH_DEPLOYMENT or CONVEX_DEPLOYMENT.",
     );
   }
   if (deployment === "prod" || deployment.startsWith("prod:")) {
@@ -224,7 +207,7 @@ export function replaceMetalRevisionVolume(options: {
     const imported = spawnSync(
       "vp",
       ["exec", "convex", "import", "--component", "embedded", "--replace", "--yes", input],
-      { cwd: metalFixtureDir, encoding: "utf8" },
+      { cwd: hostedFixtureDir, encoding: "utf8" },
     );
     if (imported.status !== 0) {
       throw new Error(
@@ -242,4 +225,43 @@ export function resolveBenchOutPath(
 ): string {
   if (!out) return fallback;
   return path.isAbsolute(out) ? out : path.resolve(packageRoot, out);
+}
+
+function writeRevisionVolume(options: { out: string; rowId: string; rows: number }): void {
+  mkdirSync(path.dirname(options.out), { recursive: true });
+  const file = openSync(options.out, "w");
+  try {
+    const chunkSize = 10_000;
+    for (let start = 0; start < options.rows; start += chunkSize) {
+      const end = Math.min(options.rows, start + chunkSize);
+      let chunk = "";
+      for (let sequence = start; sequence < end; sequence += 1) {
+        const createdAt = sequence + 1;
+        const revId = revisionVolumeId(sequence);
+        chunk += `${JSON.stringify({
+          createdAt,
+          deleted: true,
+          groupId: volumeId(sequence, 0x67),
+          key: `${String(createdAt).padStart(16, "0")}:${revId}`,
+          origin: "delete",
+          revId,
+          rowId: options.rowId,
+          status: "retained",
+          table: "documents",
+        })}\n`;
+      }
+      writeSync(file, chunk);
+    }
+  } finally {
+    closeSync(file);
+  }
+}
+
+export function revisionVolumeId(sequence: number): string {
+  return volumeId(sequence, 0x51);
+}
+
+function volumeId(sequence: number, marker: number): string {
+  const hex = `${marker.toString(16).padStart(2, "0")}${sequence.toString(16).padStart(30, "0")}`;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}`;
 }

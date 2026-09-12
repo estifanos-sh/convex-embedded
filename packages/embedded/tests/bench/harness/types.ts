@@ -24,216 +24,6 @@ export interface BrowserStartupBenchOptions {
   warmups: number;
 }
 
-export interface BrowserRemoteBenchOptions {
-  iterations: number;
-  out?: string;
-  remoteUrl: string;
-  timeoutMs: number;
-  warmups: number;
-}
-
-export interface BrowserRemoteNetworkEvidence {
-  queryAdds: number;
-  queryRemoves: number;
-  received: number;
-  sent: number;
-}
-
-export interface BrowserRemoteSocketTrace {
-  armReceived(value: string, timeoutMs: number): Promise<number>;
-  cursor(): number;
-  evidenceSince(cursor: number): BrowserRemoteNetworkEvidence;
-}
-
-export interface BrowserRemoteTickEvidence {
-  actorQueueDepth: number;
-  actorQueueMs: number;
-  durationMs: number;
-  pullAttempted: number;
-  pushAccepted: number;
-  pushAttempted: number;
-  received: number;
-  resultWrites: number;
-  rowsApplied: number;
-  sent: number;
-  storeJobs: number;
-}
-
-export interface BrowserRemoteEmbeddedSample {
-  admissionMs: number;
-  cacheServes: number;
-  listTransitions: number;
-  network: BrowserRemoteNetworkEvidence;
-  observer: BrowserRemoteTickEvidence;
-  peerApplyMs: number;
-  queryDeliveryMs: number;
-  peerMs: number;
-  resultWrites: number;
-  settlementMs: number;
-  transitions: number;
-  runtime: BrowserRemoteRuntimeTiming;
-  writer: BrowserRemoteTickEvidence;
-}
-
-export interface BrowserRemoteDirectSample {
-  consistencyMs: number;
-  listTransitions: number;
-  network: BrowserRemoteNetworkEvidence;
-  peerApplyMs: number;
-  queryDeliveryMs: number;
-  peerMs: number;
-  transitions: number;
-}
-
-export interface BrowserRemoteBenchSample {
-  delta: {
-    peerApplyMs: number;
-    peerMs: number;
-    queryDeliveryMs: number;
-  };
-  direct: BrowserRemoteDirectSample;
-  embedded: BrowserRemoteEmbeddedSample;
-  index: number;
-  order: "direct-first" | "embedded-first";
-}
-
-export interface BrowserRemoteRuntimeTiming {
-  argsEncodeMs: number;
-  batchMs: number;
-  beginMs: number;
-  commitMs: number;
-  handlerMs: number;
-  mutationId: boolean;
-  notifyMs: number;
-  prepareMs: number;
-  resultEncodeMs: number;
-  totalMs: number;
-}
-
-export interface BrowserRemoteStats {
-  max: number;
-  mean: number;
-  min: number;
-  p50: number;
-  p90: number;
-  p95: number;
-  p99: number;
-  samples: number;
-}
-
-export interface BrowserRemoteBenchReport {
-  artifact: {
-    browserBundle: string;
-    deployment: string;
-    remoteUrl: string;
-  };
-  browser: "chromium";
-  cache: {
-    embeddedListFunction: string;
-    embeddedListOmitsBody: boolean;
-    embeddedSummaryKeys: string[];
-    bodyEditCacheServes: number;
-    bodyEditListWrites: number;
-    bodyEditResultWrites: number;
-    titleEditCacheServes: number;
-    titleEditResultWrites: number;
-  };
-  generatedAt: string;
-  iterations: number;
-  lifecycle: {
-    create: boolean;
-    crdt: boolean;
-    delete: boolean;
-    plain: boolean;
-  };
-  notes: string[];
-  remoteUrl: string;
-  samples: BrowserRemoteBenchSample[];
-  summaries: {
-    deltaPeerApplyMs: BrowserRemoteStats;
-    deltaPeerMs: BrowserRemoteStats;
-    deltaQueryDeliveryMs: BrowserRemoteStats;
-    directConsistencyMs: BrowserRemoteStats;
-    directPeerMs: BrowserRemoteStats;
-    embeddedAdmissionMs: BrowserRemoteStats;
-    embeddedPeerMs: BrowserRemoteStats;
-    embeddedRuntimeCommitMs: BrowserRemoteStats;
-    embeddedRuntimeMs: BrowserRemoteStats;
-    embeddedSettlementMs: BrowserRemoteStats;
-  };
-  suspicious: string[];
-  unrelated: {
-    directNetwork: BrowserRemoteNetworkEvidence;
-    directTransitions: number;
-    embeddedNetwork: BrowserRemoteNetworkEvidence;
-    embeddedObserver: BrowserRemoteTickEvidence;
-    embeddedTransitions: number;
-  };
-  version: 4;
-  warmups: number;
-}
-
-export interface BrowserDirectPageState {
-  armDocumentSlug(slug: string, timeoutMs: number): number;
-  armDocumentTitle(title: string, timeoutMs: number): number;
-  armMissing(title: string, timeoutMs: number): number;
-  armTitle(title: string, timeoutMs: number): number;
-  close(): Promise<void>;
-  create(title: string, body: string): Promise<{ id: string }>;
-  remove(id: string): Promise<void>;
-  rows(): Array<{ _id: string; title: string }>;
-  select(id: string): void;
-  summaryKeys(): string[];
-  listTransitionCount(): number;
-  pointTransitionCount(): number;
-  transitionCount(): number;
-  update(id: string, title: string, updatedAt: number): Promise<{ consistencyMs: number }>;
-  writeSlug(id: string, slug: string): Promise<{ consistencyMs: number }>;
-  wait(id: number): Promise<number>;
-}
-
-export interface BrowserRemotePageState {
-  accepted(): number;
-  armBody(title: string, body: string, timeoutMs: number): number;
-  armMissing(title: string, timeoutMs: number): number;
-  cacheServeCount(): number;
-  close(): Promise<void>;
-  create(
-    title: string,
-    body: string,
-  ): Promise<{ acceptedBefore: number; admissionMs: number; id: string; startedAt: number }>;
-  eventCount(): number;
-  evidenceSince(cursor: number): BrowserRemoteTickEvidence;
-  remove(id: string): Promise<unknown>;
-  resultWriteCount(): number;
-  rows(): Array<{ _id: string; title: string }>;
-  select(id: string): void;
-  summaryKeys(): string[];
-  listTransitionCount(): number;
-  pointTransitionCount(): number;
-  transitionCount(): number;
-  update(
-    id: string,
-    title: string,
-    updatedAt: number,
-  ): Promise<{
-    acceptedBefore: number;
-    admissionMs: number;
-    runtime: BrowserRemoteRuntimeTiming;
-  }>;
-  wait(id: number): Promise<number>;
-  waitForPushAccepted(after: number): Promise<number>;
-  write(
-    id: string,
-    body: { delete: number; index: number; insert: string },
-  ): Promise<{
-    acceptedBefore: number;
-    admissionMs: number;
-    runtime: BrowserRemoteRuntimeTiming;
-    startedAt: number;
-  }>;
-}
-
 export interface BrowserStartupPhaseTimings {
   opfsRegisterMs?: number;
   openSetupMs: number;
@@ -253,7 +43,7 @@ export interface BrowserScaleBenchOptions {
   rows: number;
 }
 
-export interface MetalScaleBenchOptions {
+export interface HostedScaleBenchOptions {
   clients: number;
   out?: string;
   remoteUrl: string;
@@ -263,7 +53,7 @@ export interface MetalScaleBenchOptions {
   writes: number;
 }
 
-export interface MetalReconnectVolumeBenchOptions {
+export interface HostedReconnectVolumeBenchOptions {
   clients: number;
   deployment: string;
   out?: string;
@@ -315,7 +105,6 @@ export interface BrowserLatencyBenchReport {
   results: BrowserLatencyBenchResult[];
   rowCounts: number[];
   tabs: Array<"one" | "two">;
-  version: 1;
   warmups: number;
 }
 
@@ -359,7 +148,6 @@ export interface BrowserStartupBenchReport {
   iterations: number;
   notes: string[];
   results: BrowserStartupBenchResult[];
-  version: 2;
   warmups: number;
 }
 
@@ -392,10 +180,9 @@ export interface BrowserScaleBenchReport {
     streamConvergenceMs: BrowserScaleBenchSample;
     writeMs: BrowserScaleBenchSample;
   };
-  version: 4;
 }
 
-export interface MetalScaleBenchReport {
+export interface HostedScaleBenchReport {
   browser: string;
   clients: number;
   finalTitle: string;
@@ -415,7 +202,6 @@ export interface MetalScaleBenchReport {
     retainedRevisions: number;
     rowsApplied: number;
     sent: number;
-    receiptsPushed: number;
     storeJobs: number;
   };
   revs: number;
@@ -429,16 +215,14 @@ export interface MetalScaleBenchReport {
     revCycleMs: BrowserScaleBenchSample;
     revListSkipped: boolean;
     revWriteMs: BrowserScaleBenchSample;
-    settlementMs: BrowserScaleBenchSample;
     streamConvergenceMs: BrowserScaleBenchSample;
     writeMs: BrowserScaleBenchSample;
   };
   runId: string;
-  version: 5;
   writes: number;
 }
 
-export interface MetalReconnectVolumeBenchReport {
+export interface HostedReconnectVolumeBenchReport {
   browser: string;
   clientFinalTitles: Array<string | null>;
   clientStorageIds: string[];
@@ -449,9 +233,9 @@ export interface MetalReconnectVolumeBenchReport {
   observerFinalTitle: string | null;
   observerStorageId: string;
   remoteTicks: {
-    observer: MetalRemoteTickTotals;
-    total: MetalRemoteTickTotals;
-    writer: MetalRemoteTickTotals;
+    observer: HostedRemoteTickTotals;
+    total: HostedRemoteTickTotals;
+    writer: HostedRemoteTickTotals;
   };
   revs: number;
   runId: string;
@@ -480,18 +264,17 @@ export interface MetalReconnectVolumeBenchReport {
     offlineWriteMs: BrowserScaleBenchSample;
     seedMs: BrowserScaleBenchSample;
   };
-  version: 3;
 }
 
-export type MetalRemoteTickTotals = MetalScaleBenchReport["remoteTicks"];
+export type HostedRemoteTickTotals = HostedScaleBenchReport["remoteTicks"];
 
-export class MetalWaitError extends Error {
+export class HostedWaitError extends Error {
   constructor(
     label: string,
     readonly lastState: unknown,
   ) {
-    super(`Timed out waiting for ${label}. Last state: ${JSON.stringify(lastState)}`);
-    this.name = "MetalWaitError";
+    super(JSON.stringify({ label, lastState }));
+    this.name = "HostedWaitError";
   }
 }
 
@@ -506,12 +289,12 @@ export interface BrowserScalePageState {
   waitForTitle(title: string): Promise<void>;
 }
 
-export interface MetalDocumentsSyncOptions {
+export interface HostedDocumentsSyncOptions {
   remoteUrl: string;
   timeoutMs?: number;
 }
 
-export interface MetalDocumentsSyncResult {
+export interface HostedDocumentsSyncResult {
   conflictObserved: boolean;
   createIdStable: boolean;
   deviceCount: number;
@@ -521,29 +304,31 @@ export interface MetalDocumentsSyncResult {
   snapshotTitle: string;
 }
 
-export interface MetalDocument {
+export interface HostedDocument {
   _creationTime: number;
   _id: string;
-  body: string;
   slug: string;
   title: string;
   updatedAt: number;
 }
 
-export interface MetalRevEntry {
-  doc: MetalDocument | null;
+export interface HostedRevEntry {
+  doc: HostedDocument | null;
   rev: {
-    nodeId?: string;
-    origin?: string;
+    crdt: Array<{ field: string; hash: string; kind: string }>;
+    deleted: boolean;
+    groupId: string;
+    origin: string;
     parentRevId?: string;
-    rootId?: string;
+    rowId: string;
     revId: string;
     status: string;
+    table: string;
     updatedTime: number;
   };
 }
 
-export interface MetalEventSummary {
+export interface HostedEventSummary {
   conflicts?: unknown[];
   degradation?: string;
   detail?: unknown;
@@ -566,7 +351,6 @@ export interface MetalEventSummary {
     retainedRevisions?: number;
     rowsApplied?: number;
     sent?: number;
-    receiptsPushed?: number;
     storeJobs?: number;
     pending?: {
       inflight: number;
@@ -579,40 +363,44 @@ export interface MetalEventSummary {
   type?: string;
 }
 
-export interface MetalDeviceStatus {
-  allDevtoolsRows: MetalDocument[];
-  devtoolsRows: MetalDocument[];
+export interface HostedDeviceStatus {
+  allDevtoolsRows: HostedDocument[];
+  crdtFields: Array<Record<string, unknown>>;
+  devtoolsRows: HostedDocument[];
   dirtyHeads: Array<Record<string, unknown>>;
   errors: string[];
-  events: MetalEventSummary[];
+  events: HostedEventSummary[];
   idMappings: Array<Record<string, unknown>>;
   projections: Array<Record<string, unknown>>;
-  remoteTickTotals: MetalRemoteTickTotals;
-  revs: Record<string, MetalRevEntry["rev"][] | { error: string }>;
-  rows: MetalDocument[];
+  remoteTickTotals: HostedRemoteTickTotals;
+  revs: Record<string, HostedRevEntry["rev"][] | { error: string }>;
+  rows: HostedDocument[];
   firstRemoteEventAfterLastOpenMs: number | null;
   storageId: string;
 }
 
-export interface MetalDeviceState {
+export interface HostedDeviceState {
   close(): Promise<void>;
   create(title: string): Promise<string>;
-  allDevtoolsRows(): Promise<MetalDocument[]>;
-  devtoolsRows(): Promise<MetalDocument[]>;
+  allDevtoolsRows(): Promise<HostedDocument[]>;
+  crdtFields(): Promise<Array<Record<string, unknown>>>;
+  devtoolsRows(): Promise<HostedDocument[]>;
   dirtyHeads(): Promise<Array<Record<string, unknown>>>;
   idMappings(): Promise<Array<Record<string, unknown>>>;
   projections(): Promise<Array<Record<string, unknown>>>;
+  readBody(id: string): Promise<string>;
+  reopenBody(id: string): Promise<void>;
   errors: string[];
-  events: MetalEventSummary[];
-  getSnapshot(id: string, revId: string): Promise<MetalRevEntry | null>;
-  one(): Promise<MetalDocument>;
+  events: HostedEventSummary[];
+  getSnapshot(id: string, revId: string): Promise<HostedRevEntry | null>;
+  one(): Promise<HostedDocument>;
   open(remoteEnabled: boolean): Promise<void>;
-  openTimed(remoteEnabled: boolean): Promise<MetalOpenTiming>;
-  remoteTickTotals: MetalRemoteTickTotals;
-  restoreSnapshot(id: string, revId: string): Promise<MetalRevEntry | null>;
-  revs(id: string): Promise<MetalRevEntry["rev"][]>;
-  rows(): Promise<MetalDocument[]>;
-  snapshot(id: string): Promise<MetalRevEntry | null>;
+  openTimed(remoteEnabled: boolean): Promise<HostedOpenTiming>;
+  remoteTickTotals: HostedRemoteTickTotals;
+  restoreSnapshot(id: string, revId: string): Promise<HostedRevEntry | null>;
+  revs(id: string): Promise<HostedRevEntry["rev"][]>;
+  rows(): Promise<HostedDocument[]>;
+  snapshot(id: string): Promise<HostedRevEntry | null>;
   firstRemoteEventAfterLastOpenMs(): number | null;
   setWatchDocument(id: string | null): Promise<void>;
   storageId: string;
@@ -620,12 +408,12 @@ export interface MetalDeviceState {
   writeDraft(id: string, title: string): Promise<void>;
 }
 
-export type MetalWatchTarget =
+export type HostedWatchTarget =
   | { kind: "document"; id: string }
   | { kind: "list" }
   | { kind: "none" };
 
-export interface MetalOpenTiming {
+export interface HostedOpenTiming {
   firstLocalQueryMs: number;
   localRowCount: number;
   localTitle: string | null;

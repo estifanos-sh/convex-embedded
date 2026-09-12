@@ -43,7 +43,6 @@ interface ColdReport {
   smoke: boolean;
   timestamp: string;
   trials?: number;
-  version: 4;
   warmups: number;
 }
 
@@ -88,7 +87,7 @@ test.skipIf(!options.layers.includes("runtime-cold"))(
       semanticNotes: [
         "the runtime read cache is dropped before every timed call, so each sample is a cache miss",
         "the cache miss count is the proof the cold path ran; a zero miss count invalidates the run",
-        "throughput gates live in tests/bench/runtime.bench.ts and scripts/bench.ts, not here",
+        "throughput gates live in tests/bench/runtime.bench.ts and tests/bench/commands/run.ts, not here",
         ...(options.trials > 1
           ? [
               "public metrics are the median of fresh, serial trials; pooled samples stay diagnostic",
@@ -98,7 +97,6 @@ test.skipIf(!options.layers.includes("runtime-cold"))(
       smoke: options.smoke,
       timestamp: new Date().toISOString(),
       trials: options.trials > 1 ? options.trials : undefined,
-      version: 4,
       warmups: options.warmups,
     };
 

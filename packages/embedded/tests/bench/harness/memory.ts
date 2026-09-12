@@ -1,19 +1,3 @@
-/**
- * Standing memory gate. Mirrors the runtime-hot latency baseline (`tests/bench/baseline.json` +
- * `bench:compare`) but records the wasm heap high-water per scenario instead of throughput.
- *
- * The measured quantity is `WebAssembly.Memory.buffer.byteLength`: turso's page-cache arena is
- * `std::alloc::alloc_zeroed` on wasm (an `mmap` arena only on native), and the Rust + engine heap sit
- * in the same linear memory, so `byteLength` is the whole embedded runtime footprint the browser must
- * back — and the number iOS kills a tab over. Linear memory only ever grows, so this is a true
- * high-water mark; `peakKiB` samples it during the scenario and `settledKiB` reads it once the
- * scenario's async work quiesces. A future `allocatedBytes` export could separate live from reserved.
- *
- * Integration: the browser memory test runs the packaged artifact in a fresh worker, intercepts the
- * exact shared memory passed to it, and drives boot, 100-row, and 10k-row scenarios. This module owns
- * the sample/budget shapes, summary, and threshold comparison used by that real browser gate.
- */
-
 export type MemoryScenario = "boot" | "steady100" | "pull10k";
 
 export const MEMORY_SCENARIOS: readonly MemoryScenario[] = ["boot", "steady100", "pull10k"];
@@ -41,7 +25,6 @@ export interface MemoryBaseline {
   notes: string[];
   budgets: MemoryBudget[];
   source: string;
-  version: 2;
 }
 
 export interface MemoryComparison {
@@ -117,7 +100,7 @@ export function summarizeMemory(samples: readonly MemorySample[]): MemorySummary
 
 export function readMemoryBaseline(value: unknown): MemoryBaseline {
   const baseline = value as MemoryBaseline;
-  if (baseline.version !== 2 || !Array.isArray(baseline.budgets)) {
+  if (!Array.isArray(baseline.budgets) || typeof baseline.source !== "string") {
     throw new Error("memory budget is malformed");
   }
   for (const scenario of MEMORY_SCENARIOS) {

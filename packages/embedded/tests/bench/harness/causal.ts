@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
 import { ConvexHttpClient } from "convex/browser";
-import { makeFunctionReference } from "convex/server";
 
 import * as documents from "../../../../../convex/documents";
 import { api } from "../../../../../convex/_generated/api";
@@ -14,7 +13,7 @@ import { readDevtoolsBridge } from "../../../src/runtime/bridge";
 import { getTimerTime } from "../../../src/lib/time";
 import { ConvexEmbeddedClient } from "../../../src/node/client";
 import type { EmbeddedMutationSettlement } from "../../../src/node/client";
-import { sleep } from "./env.js";
+import { setTimeout as sleep } from "node:timers/promises";
 
 /** What the settlement timer starts and stops on. Printed and embedded in every report. */
 export const CAUSAL_TIMER_CONTRACT = [
@@ -24,20 +23,12 @@ export const CAUSAL_TIMER_CONTRACT = [
   "remote actor wake, the hosted embedded:push mutation (witnessAssert plus effectVerify plus effect",
   "append), every internal EMBEDDED_REBASE pull/re-run/re-push cycle, and the remote tick that",
   "publishes the settlement. localMs is the same start stopped when mutation() resolves, i.e. the",
-  "optimistic local write alone. These numbers are NOT comparable with scripts/blocks.ts, which",
-  "measures one ConvexHttpClient round trip against plain Convex tables and never enters the causal",
-  "CRDT path.",
+  "optimistic local write alone.",
 ].join(" ");
 
 const DOCUMENT_LIMIT = 512;
 const SEED_TEXT = "seed";
 const CONVERGE_TIMEOUT_MS = 60_000;
-
-const status = makeFunctionReference<
-  "query",
-  Record<string, never>,
-  { class: string; name: string; region: string | null }
->("benchmark:status");
 
 interface CausalBenchOptions {
   backlogDepths: number[];
@@ -69,7 +60,7 @@ interface PushCounters {
 }
 
 interface CausalCaseResult {
-  backlogDepth: number;
+  seededEdits: number;
   errorCodes: Record<string, number>;
   errors: string[];
   failures: number;
@@ -146,7 +137,7 @@ export async function runCausalBench(
   const startedAt = performance.now();
   const runId = `causal-${crypto.randomUUID()}`;
   const hosted = new ConvexHttpClient(remoteUrl);
-  const deployment = await hosted.query(status, {});
+  const deployment = await hosted.query(api.benchmark.status, {});
   deploymentAssert(remoteUrl, deployment.name);
 
   const width = Math.max(...options.writers);
@@ -206,41 +197,21 @@ export async function runCausalBench(
 
       for (const writers of options.writers) {
         const fleet = devices.slice(0, writers);
-        cases[`crdt.contention.same.w${writers}.d${depth}`] = await caseRun(
+        cases[`crdt.contention.same.w${writers}.d${depth}`] = await contentionRun(
           fleet,
           writers,
           depth,
           options,
-          async (record) => {
-            for (let round = 0; round < options.rounds; round += 1) {
-              for (const sample of await Promise.all(
-                fleet.map((device, writer) =>
-                  spliceOne(device, sameRow, one(writer), options.timeoutMs),
-                ),
-              )) {
-                record(sample);
-              }
-            }
-          },
+          () => sameRow,
         );
         await convergeAssert(devices, hosted, watch, rows.length);
 
-        cases[`crdt.contention.different.w${writers}.d${depth}`] = await caseRun(
+        cases[`crdt.contention.different.w${writers}.d${depth}`] = await contentionRun(
           fleet,
           writers,
           depth,
           options,
-          async (record) => {
-            for (let round = 0; round < options.rounds; round += 1) {
-              for (const sample of await Promise.all(
-                fleet.map((device, writer) =>
-                  spliceOne(device, differentRows[writer]!, one(writer), options.timeoutMs),
-                ),
-              )) {
-                record(sample);
-              }
-            }
-          },
+          (writer) => differentRows[writer]!,
         );
         await convergeAssert(devices, hosted, watch, rows.length);
       }
@@ -278,7 +249,7 @@ export async function runCausalBench(
     measures: CAUSAL_TIMER_CONTRACT,
     notes: [
       "Every writer is a real ConvexEmbeddedClient with its own SQLite store. A ConvexHttpClient cannot drive this path: hostedIntentCtx replaces every CRDT intent method with an EMBEDDED_UNSUPPORTED rejector, so only a client-authored effect reaches the component.",
-      "backlogDepth is the number of splice effects appended to the field since its genesis with no compaction requested, so it is the exact length of the tail effectVerify re-imports once per effect.",
+      "seededEdits counts splice effects appended before measurement. Hosted replay may automatically fold checkpoints, so this count does not measure the retained effect tail.",
       "rebases come from the remote diagnostic tick counter pushRebases summed per case. EmbeddedMutationSettlement deliberately omits rebases because a rebase is an internal retry, so this counter is the only rebase signal.",
       "Each device keeps at most one outstanding mutation, so settlements correlate to mutations by per-device FIFO order.",
       "contention.different gives every writer its own row, so no two writers share a CRDT witness; it is the contention-free control for the same-field case.",
@@ -489,10 +460,30 @@ function waiterDelete(
   waiter(null);
 }
 
+async function contentionRun(
+  fleet: Device[],
+  writers: number,
+  depth: number,
+  options: CausalBenchOptions,
+  rowFor: (writer: number) => Row,
+): Promise<CausalCaseResult> {
+  return await caseRun(fleet, writers, depth, options, async (record) => {
+    for (let round = 0; round < options.rounds; round += 1) {
+      for (const sample of await Promise.all(
+        fleet.map((device, writer) =>
+          spliceOne(device, rowFor(writer), one(writer), options.timeoutMs),
+        ),
+      )) {
+        record(sample);
+      }
+    }
+  });
+}
+
 async function caseRun(
   devices: Device[],
   writers: number,
-  backlogDepth: number,
+  seededEdits: number,
   options: CausalBenchOptions,
   body: (record: (sample: Sample) => void) => Promise<void>,
 ): Promise<CausalCaseResult> {
@@ -509,7 +500,7 @@ async function caseRun(
     errorCodes[sample.code] = (errorCodes[sample.code] ?? 0) + 1;
   }
   return {
-    backlogDepth,
+    seededEdits,
     errorCodes,
     errors: [...new Set(samples.flatMap((sample) => (sample.error ? [sample.error] : [])))].slice(
       0,

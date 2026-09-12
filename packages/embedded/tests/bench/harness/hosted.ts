@@ -2,30 +2,29 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { getTimerTime } from "../../../src/lib/time.js";
-import { revisionVolumeId } from "../../../scripts/volume.js";
-import { installMetalDevicePage, observePageFailures } from "../../browser/harness/page.js";
-import { sleep } from "./env.js";
-import { replaceMetalRevisionVolume } from "./options.js";
-import { MetalWaitError } from "./types.js";
+import { installHostedDevicePage, observePageFailures } from "../../browser/harness/page.js";
+import { setTimeout as sleep } from "node:timers/promises";
+import { replaceHostedRevisionVolume, revisionVolumeId } from "./options.js";
+import { HostedWaitError } from "./types.js";
 import type {
   BrowserScaleBenchSample,
-  MetalDeviceState,
-  MetalDeviceStatus,
-  MetalDocument,
-  MetalDocumentsSyncOptions,
-  MetalDocumentsSyncResult,
-  MetalEventSummary,
-  MetalOpenTiming,
-  MetalReconnectVolumeBenchOptions,
-  MetalReconnectVolumeBenchReport,
-  MetalRemoteTickTotals,
-  MetalRevEntry,
-  MetalScaleBenchOptions,
-  MetalScaleBenchReport,
+  HostedDeviceState,
+  HostedDeviceStatus,
+  HostedDocument,
+  HostedDocumentsSyncOptions,
+  HostedDocumentsSyncResult,
+  HostedEventSummary,
+  HostedOpenTiming,
+  HostedReconnectVolumeBenchOptions,
+  HostedReconnectVolumeBenchReport,
+  HostedRemoteTickTotals,
+  HostedRevEntry,
+  HostedScaleBenchOptions,
+  HostedScaleBenchReport,
   PlaywrightCommandContext,
 } from "./types.js";
 
-async function assertMetalRemoteReachable(remoteUrl: string, timeoutMs: number): Promise<void> {
+async function assertHostedRemoteReachable(remoteUrl: string, timeoutMs: number): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -33,26 +32,56 @@ async function assertMetalRemoteReachable(remoteUrl: string, timeoutMs: number):
   } catch (error) {
     const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     throw new Error(
-      `Metal remote ${remoteUrl} is not reachable. Start the Convex backend in another process before running browser metal tests. ${message}`,
+      `Hosted remote ${remoteUrl} is not reachable. Start the Convex backend in another process before running browser hosted tests. ${message}`,
     );
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function runMetalDocumentsSync(
+async function installBenchmarkDevices(
+  pages: import("playwright").Page[],
+  installedPages: import("playwright").Page[],
+  labels: string[],
+  pageUrl: string,
+  browserUrl: string,
+  options: { queryLimit: number; remoteUrl: string; runId: string },
+): Promise<void> {
+  await Promise.all(
+    pages.map(async (page, index) => {
+      await installHostedDevicePage(page, pageUrl, browserUrl, {
+        ...options,
+        device: labels[index]!,
+        storageId: `${options.runId}-${labels[index]}`,
+      });
+      installedPages.push(page);
+    }),
+  );
+}
+
+async function closeHostedPages(
+  installedPages: import("playwright").Page[],
+  pages: import("playwright").Page[],
+  contexts: import("playwright").BrowserContext[],
+): Promise<void> {
+  await Promise.all(installedPages.map((page) => hostedClose(page))).catch(() => undefined);
+  await Promise.all(pages.map((page) => page.close())).catch(() => undefined);
+  await Promise.all(contexts.map((context) => context.close())).catch(() => undefined);
+}
+
+export async function runHostedDocumentsSync(
   commandContext: PlaywrightCommandContext,
   pageUrl: string,
   browserUrl: string,
-  options: MetalDocumentsSyncOptions,
-): Promise<MetalDocumentsSyncResult> {
+  options: HostedDocumentsSyncOptions,
+): Promise<HostedDocumentsSyncResult> {
   const browser = commandContext.context.browser();
   if (!browser) {
-    throw new Error("Metal browser sync requires a Playwright browser with newContext support.");
+    throw new Error("Hosted browser sync requires a Playwright browser with newContext support.");
   }
   const timeoutMs = options.timeoutMs ?? 45_000;
-  await assertMetalRemoteReachable(options.remoteUrl, Math.min(timeoutMs, 5_000));
-  const runId = `metal-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+  await assertHostedRemoteReachable(options.remoteUrl, Math.min(timeoutMs, 5_000));
+  const runId = `hosted-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
   const deviceNames = ["a", "b", "c", "d", "e"] as const;
   const contexts = await Promise.all(deviceNames.map(() => browser.newContext()));
   const pages = await Promise.all(contexts.map((context) => context.newPage()));
@@ -64,14 +93,14 @@ export async function runMetalDocumentsSync(
     pageD === undefined ||
     pageE === undefined
   ) {
-    throw new Error("Metal browser sync failed to allocate all browser devices.");
+    throw new Error("Hosted browser sync failed to allocate all browser devices.");
   }
   const initialPages = [pageA, pageB, pageC, pageD];
   const installedPages: import("playwright").Page[] = [];
   const failures: string[] = [];
   for (const page of pages) observePageFailures(page, failures);
   const installDevice = async (page: import("playwright").Page, device: string) => {
-    await installMetalDevicePage(page, pageUrl, browserUrl, {
+    await installHostedDevicePage(page, pageUrl, browserUrl, {
       device,
       queryLimit: 10_000,
       remoteUrl: options.remoteUrl,
@@ -91,20 +120,37 @@ export async function runMetalDocumentsSync(
     const snapshotTitle = `${runId}: snapshot base`;
     const afterSnapshotTitle = `${runId}: after snapshot`;
 
-    const createdId = await metalCreate(pageA, createdTitle);
-    await waitForMetalTitle(pageA, createdTitle, "device A local create", timeoutMs);
-    await waitForAllMetalTitle(
+    const createdId = await hostedCreate(pageA, createdTitle);
+    await waitForHostedTitle(pageA, createdTitle, "device A local create", timeoutMs);
+    await waitForAllHostedTitle(
       initialPages,
       createdTitle,
       "initial live devices import create",
       timeoutMs,
       deviceNames,
     );
-    const createIdStable = (await metalOne(pageA))._id === createdId;
+    const createIdStable = (await hostedOne(pageA))._id === createdId;
 
-    await metalDraftWrite(pageB, (await metalOne(pageB))._id, updatedTitle);
-    await waitForMetalTitle(pageB, updatedTitle, "device B local draft write", timeoutMs);
-    await waitForAllMetalTitle(
+    const bodyBase = `${createdTitle} body`;
+    const beforeBodyWrite = await hostedStatus(pageA, true);
+    await hostedBodyWrite(pageA, createdId, { index: 0, delete: 0, insert: bodyBase });
+    await waitForHostedPushSettlement(
+      pageA,
+      beforeBodyWrite.remoteTickTotals,
+      "initial document body settlement",
+      timeoutMs,
+    );
+    await waitForAllHostedBody(
+      initialPages,
+      bodyBase,
+      "initial document body propagation",
+      timeoutMs,
+      deviceNames,
+    );
+
+    await hostedDraftWrite(pageB, (await hostedOne(pageB))._id, updatedTitle);
+    await waitForHostedTitle(pageB, updatedTitle, "device B local draft write", timeoutMs);
+    await waitForAllHostedTitle(
       initialPages,
       updatedTitle,
       "initial live devices import B draft write",
@@ -113,7 +159,7 @@ export async function runMetalDocumentsSync(
     );
     await installDevice(pageE, "e");
     const allPages = [...initialPages, pageE];
-    await waitForAllMetalTitle(
+    await waitForAllHostedTitle(
       allPages,
       updatedTitle,
       "late device imports B draft write",
@@ -121,30 +167,29 @@ export async function runMetalDocumentsSync(
       deviceNames,
     );
 
-    const bodyBase = (await metalOne(pageA)).body;
     const bodyMarker = `${createdTitle} body`;
     const bodyIndex = bodyBase.indexOf(bodyMarker) + bodyMarker.length;
-    if (bodyIndex < bodyMarker.length) throw new Error("Metal CRDT body marker was not found.");
-    await metalBodyWrite(pageA, (await metalOne(pageA))._id, {
+    if (bodyIndex < bodyMarker.length) throw new Error("Hosted CRDT body marker was not found.");
+    await hostedBodyWrite(pageA, (await hostedOne(pageA))._id, {
       index: bodyIndex,
       delete: 0,
       insert: " A",
     });
     const bodyA = `${bodyBase.slice(0, bodyIndex)} A${bodyBase.slice(bodyIndex)}`;
-    await waitForAllMetalBody(
+    await waitForAllHostedBody(
       allPages,
       bodyA,
       "device A CRDT body propagation",
       timeoutMs,
       deviceNames,
     );
-    await metalBodyWrite(pageB, (await metalOne(pageB))._id, {
+    await hostedBodyWrite(pageB, (await hostedOne(pageB))._id, {
       index: bodyIndex + 2,
       delete: 0,
       insert: " B",
     });
     const bodyB = `${bodyA.slice(0, bodyIndex + 2)} B${bodyA.slice(bodyIndex + 2)}`;
-    await waitForAllMetalBody(
+    await waitForAllHostedBody(
       allPages,
       bodyB,
       "device B CRDT body propagation",
@@ -152,44 +197,44 @@ export async function runMetalDocumentsSync(
       deviceNames,
     );
 
-    await Promise.all([metalClose(pageA), metalClose(pageB)]);
-    await Promise.all([metalOpen(pageA, false), metalOpen(pageB, false)]);
-    await metalDraftWrite(pageA, (await metalOne(pageA))._id, offlineATitle);
-    await metalDraftWrite(pageB, (await metalOne(pageB))._id, offlineBTitle);
-    await waitForMetalTitle(pageA, offlineATitle, "device A offline local draft write", timeoutMs);
-    await waitForMetalTitle(pageB, offlineBTitle, "device B offline local draft write", timeoutMs);
-    await Promise.all([metalClose(pageA), metalClose(pageB)]);
-    await Promise.all([metalOpen(pageA, false), metalOpen(pageB, false)]);
-    await waitForMetalTitle(
+    await Promise.all([hostedClose(pageA), hostedClose(pageB)]);
+    await Promise.all([hostedOpen(pageA, false), hostedOpen(pageB, false)]);
+    await hostedDraftWrite(pageA, (await hostedOne(pageA))._id, offlineATitle);
+    await hostedDraftWrite(pageB, (await hostedOne(pageB))._id, offlineBTitle);
+    await waitForHostedTitle(pageA, offlineATitle, "device A offline local draft write", timeoutMs);
+    await waitForHostedTitle(pageB, offlineBTitle, "device B offline local draft write", timeoutMs);
+    await Promise.all([hostedClose(pageA), hostedClose(pageB)]);
+    await Promise.all([hostedOpen(pageA, false), hostedOpen(pageB, false)]);
+    await waitForHostedTitle(
       pageA,
       offlineATitle,
       "device A offline reopen keeps local draft",
       timeoutMs,
     );
-    await waitForMetalTitle(
+    await waitForHostedTitle(
       pageB,
       offlineBTitle,
       "device B offline reopen keeps local draft",
       timeoutMs,
     );
-    await Promise.all([metalClose(pageA), metalClose(pageB)]);
-    await Promise.all([metalOpen(pageA, true), metalOpen(pageB, true)]);
+    await Promise.all([hostedClose(pageA), hostedClose(pageB)]);
+    await Promise.all([hostedOpen(pageA, true), hostedOpen(pageB, true)]);
 
-    const conflictResult = await waitForMetalCondition(
+    const conflictResult = await waitForHostedCondition(
       "offline edits converge with conflict signal",
       timeoutMs,
       async () => {
-        const statuses = await Promise.all(allPages.map((page) => metalStatus(page)));
-        assertMetalStatus(...statuses, failures);
+        const statuses = await Promise.all(allPages.map((page) => hostedStatus(page)));
+        assertHostedStatus(...statuses, failures);
         const titles = [offlineATitle, offlineBTitle];
-        const rows = statuses.map((status) => singleMetalRow(status.rows));
+        const rows = statuses.map((status) => singleHostedRow(status.rows));
         const finalTitle = rows[0]?.title ?? "";
         const sameTitle =
           titles.includes(finalTitle) && rows.every((row) => row?.title === finalTitle);
-        const conflictObserved = metalConflictObserved(...statuses);
+        const conflictObserved = hostedConflictObserved(...statuses);
         return {
           detail: {
-            devices: metalConflictWaitDetail(deviceNames, statuses),
+            devices: hostedConflictWaitDetail(deviceNames, statuses),
             conflictObserved,
             finalTitle,
             sameTitle,
@@ -200,101 +245,158 @@ export async function runMetalDocumentsSync(
       },
     );
 
-    await metalDraftWrite(pageA, (await metalOne(pageA))._id, snapshotTitle);
-    await waitForAllMetalTitle(
+    await hostedDraftWrite(pageA, (await hostedOne(pageA))._id, snapshotTitle);
+    await waitForAllHostedTitle(
       allPages,
       snapshotTitle,
       "snapshot base propagation",
       timeoutMs,
       deviceNames,
     );
-    const beforeSnapshot = await metalStatus(pageA);
-    const snapshot = await metalSnapshot(pageA, (await metalOne(pageA))._id);
-    if (!snapshot?.doc) throw new Error("Snapshot create did not return a document.");
-    if (snapshot.doc.title !== snapshotTitle) {
-      throw new Error(`Snapshot captured ${snapshot.doc.title}, expected ${snapshotTitle}.`);
-    }
-    const snapshotSettlement = await waitForMetalCondition(
-      "snapshot savepoint settlement",
+    const snapshot = await hostedSnapshot(pageA, (await hostedOne(pageA))._id);
+    if (!snapshot) throw new Error("Snapshot create did not return a revision.");
+    assertSnapshotRevision(
+      snapshot,
+      hostedConvexId(await hostedStatus(pageA), (await hostedOne(pageA))._id),
+      "retained",
+    );
+    const snapshotSettlement = await waitForHostedCondition(
+      "snapshot savepoint becomes readable from device B",
       Math.min(timeoutMs, 10_000),
       async () => {
-        const status = await metalStatus(pageA);
-        const accepted =
-          status.remoteTickTotals.pushAccepted > beforeSnapshot.remoteTickTotals.pushAccepted;
-        const failed =
-          status.remoteTickTotals.pushFailed > beforeSnapshot.remoteTickTotals.pushFailed;
+        const id = (await hostedOne(pageB))._id;
+        const revision = await hostedGetSnapshot(pageB, id, snapshot.rev.revId);
         return {
-          detail: { accepted, failed, snapshot, status: metalWaitDetail(snapshotTitle, status) },
-          done: accepted || failed,
-          value: { accepted, failed },
+          detail: { revision, snapshot },
+          done: revision?.rev.revId === snapshot.rev.revId,
+          value: revision,
         };
       },
     );
-    if (!snapshotSettlement.accepted) {
-      throw new Error(
-        `Snapshot savepoint replay failed: ${JSON.stringify({ snapshot, snapshotSettlement })}`,
-      );
-    }
+    if (!snapshotSettlement) throw new Error("Snapshot savepoint was not readable from device B.");
+    assertSnapshotRevision(
+      snapshotSettlement,
+      hostedConvexId(await hostedStatus(pageB), (await hostedOne(pageB))._id),
+      "retained",
+    );
 
-    await metalDraftWrite(pageA, (await metalOne(pageA))._id, afterSnapshotTitle);
-    await waitForAllMetalTitle(
+    await hostedDraftWrite(pageA, (await hostedOne(pageA))._id, afterSnapshotTitle);
+    await waitForAllHostedTitle(
       allPages,
       afterSnapshotTitle,
       "post-snapshot edit",
       timeoutMs,
       deviceNames,
     );
-    const preview = await metalGetSnapshot(pageA, (await metalOne(pageA))._id, snapshot.rev.revId);
-    if (!preview?.doc || preview.doc.title !== snapshotTitle) {
-      throw new Error("Snapshot preview did not return the saved document contraction.");
-    }
-
-    const restored = await metalRestoreSnapshot(
+    const bodyAfterSnapshot = `${bodyB} after snapshot`;
+    await hostedBodyWrite(pageA, (await hostedOne(pageA))._id, {
+      index: bodyB.length,
+      delete: 0,
+      insert: " after snapshot",
+    });
+    await waitForAllHostedBody(
+      allPages,
+      bodyAfterSnapshot,
+      "post-snapshot body edit",
+      timeoutMs,
+      deviceNames,
+    );
+    const preview = await hostedGetSnapshot(
       pageA,
-      (await metalOne(pageA))._id,
+      (await hostedOne(pageA))._id,
       snapshot.rev.revId,
     );
-    if (!restored?.doc || restored.doc.title !== snapshotTitle) {
-      throw new Error("Snapshot restore did not return the saved document contraction.");
+    if (!preview || preview.rev.revId !== snapshot.rev.revId) {
+      throw new Error("Snapshot lookup did not return the saved revision.");
     }
-    await waitForAllMetalTitle(
+    assertSnapshotRevision(
+      preview,
+      hostedConvexId(await hostedStatus(pageA), (await hostedOne(pageA))._id),
+      "retained",
+    );
+
+    const restored = await hostedRestoreSnapshot(
+      pageA,
+      (await hostedOne(pageA))._id,
+      snapshot.rev.revId,
+    );
+    if (!restored || restored.rev.revId !== snapshot.rev.revId) {
+      throw new Error("Snapshot restore did not return the saved revision.");
+    }
+    assertSnapshotRevision(
+      restored,
+      hostedConvexId(await hostedStatus(pageA), (await hostedOne(pageA))._id),
+      "active",
+    );
+    await waitForAllHostedTitle(
       allPages,
       snapshotTitle,
       "snapshot restore propagation",
       timeoutMs,
       deviceNames,
     );
-    assertMetalStatus(...(await Promise.all(allPages.map((page) => metalStatus(page)))), failures);
+    await Promise.all(allPages.map((page) => hostedReopenBody(page)));
+    await waitForAllHostedBody(
+      allPages,
+      bodyB,
+      "snapshot body restore propagation",
+      timeoutMs,
+      deviceNames,
+    );
+    assertHostedStatus(
+      ...(await Promise.all(allPages.map((page) => hostedStatus(page)))),
+      failures,
+    );
 
     return {
       conflictObserved: conflictResult.conflictObserved,
       createIdStable,
       deviceCount: allPages.length,
       finalTitle: conflictResult.finalTitle,
-      restoredTitle: restored.doc.title,
+      restoredTitle: snapshotTitle,
       runId,
-      snapshotTitle: snapshot.doc.title,
+      snapshotTitle,
     };
   } finally {
-    await Promise.all(installedPages.map((page) => metalClose(page))).catch(() => undefined);
-    await Promise.all(pages.map((page) => page.close())).catch(() => undefined);
-    await Promise.all(contexts.map((context) => context.close())).catch(() => undefined);
+    await closeHostedPages(installedPages, pages, contexts);
   }
 }
 
-export async function runMetalScaleBenchmark(
+function assertSnapshotRevision(
+  entry: HostedRevEntry,
+  id: string,
+  status: "active" | "retained",
+): void {
+  if (
+    entry.rev.revId.length === 0 ||
+    entry.rev.groupId.length === 0 ||
+    !Number.isFinite(entry.rev.updatedTime) ||
+    entry.rev.origin !== "savepoint" ||
+    entry.rev.status !== status ||
+    entry.rev.deleted ||
+    entry.rev.table !== "documents" ||
+    entry.rev.rowId !== id ||
+    !entry.rev.crdt.some((field) => field.field === "body" && field.kind === "doc")
+  ) {
+    throw new Error(`Snapshot revision has the wrong semantics: ${JSON.stringify(entry.rev)}`);
+  }
+}
+
+export async function runHostedScaleBenchmark(
   commandContext: PlaywrightCommandContext,
   pageUrl: string,
   browserUrl: string,
-  options: MetalScaleBenchOptions,
-): Promise<MetalScaleBenchReport> {
+  options: HostedScaleBenchOptions,
+): Promise<HostedScaleBenchReport> {
   const browser = commandContext.context.browser();
   if (!browser) {
-    throw new Error("Metal scale benchmark requires a Playwright browser with newContext support.");
+    throw new Error(
+      "Hosted scale benchmark requires a Playwright browser with newContext support.",
+    );
   }
   const timeoutMs = options.timeoutMs ?? 120_000;
-  await assertMetalRemoteReachable(options.remoteUrl, Math.min(timeoutMs, 5_000));
-  const runId = `metal-scale-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+  await assertHostedRemoteReachable(options.remoteUrl, Math.min(timeoutMs, 5_000));
+  const runId = `hosted-scale-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
   const contexts = await Promise.all(
     Array.from({ length: options.clients }, () => browser.newContext()),
   );
@@ -304,41 +406,33 @@ export async function runMetalScaleBenchmark(
   const failures: string[] = [];
   for (const page of pages) observePageFailures(page, failures);
   try {
-    await Promise.all(
-      pages.map(async (page, index) => {
-        await installMetalDevicePage(page, pageUrl, browserUrl, {
-          device: labels[index]!,
-          queryLimit: 10_000,
-          remoteUrl: options.remoteUrl,
-          runId,
-          storageId: `${runId}-${labels[index]}`,
-        });
-        installedPages.push(page);
-      }),
-    );
+    await installBenchmarkDevices(pages, installedPages, labels, pageUrl, browserUrl, {
+      queryLimit: 10_000,
+      remoteUrl: options.remoteUrl,
+      runId,
+    });
     const primary = pages[0];
-    if (!primary) throw new Error("Metal scale benchmark needs at least one browser device.");
+    if (!primary) throw new Error("Hosted scale benchmark needs at least one browser device.");
 
     const seedTitle = `${runId}: seed`;
-    const beforeSeed = await metalStatus(primary, true);
-    const documentId = await metalCreate(primary, seedTitle);
-    await waitForMetalPushSettlement(
+    const beforeSeed = await hostedStatus(primary, true);
+    const documentId = await hostedCreate(primary, seedTitle);
+    await waitForHostedPushSettlement(
       primary,
       beforeSeed.remoteTickTotals,
-      "metal scale seed settlement",
+      "hosted scale seed settlement",
       timeoutMs,
     );
-    await waitForAllMetalTitle(
+    await waitForAllHostedTitle(
       pages,
       seedTitle,
-      "metal scale seed convergence",
+      "hosted scale seed convergence",
       timeoutMs,
       labels,
       options.skipRevList === true,
     );
-    await waitForMetalAcknowledgments(primary, "metal scale seed receipt settlement", timeoutMs);
-    const baselineStatuses = await Promise.all(pages.map((page) => metalStatus(page, true)));
-    const baselineRemoteTicks = summarizeMetalRemoteTicks(baselineStatuses);
+    const baselineStatuses = await Promise.all(pages.map((page) => hostedStatus(page, true)));
+    const baselineRemoteTicks = summarizeHostedRemoteTicks(baselineStatuses);
     const baselineEventCounts = baselineStatuses.map((status) => status.events.length);
 
     const revCreateSamples: number[] = [];
@@ -347,34 +441,34 @@ export async function runMetalScaleBenchmark(
     for (let index = 0; index < options.revs; index += 1) {
       const cycleStartedAt = getTimerTime();
       const title = `${runId}: rev-${index}`;
-      const beforeWrite = await metalStatus(primary, true);
+      const beforeWrite = await hostedStatus(primary, true);
       const writeStartedAt = getTimerTime();
-      await metalDraftWrite(primary, documentId, title);
-      await waitForMetalPushSettlement(
+      await hostedDraftWrite(primary, documentId, title);
+      await waitForHostedPushSettlement(
         primary,
         beforeWrite.remoteTickTotals,
-        `metal scale rev ${index} draft settlement`,
+        `hosted scale rev ${index} draft settlement`,
         timeoutMs,
       );
       revWriteSamples.push(getTimerTime() - writeStartedAt);
-      const beforeSnapshot = await metalStatus(primary, true);
+      const beforeSnapshot = await hostedStatus(primary, true);
       const startedAt = getTimerTime();
-      const rev = await metalSnapshot(primary, documentId);
-      await waitForMetalPushSettlement(
+      const rev = await hostedSnapshot(primary, documentId);
+      await waitForHostedPushSettlement(
         primary,
         beforeSnapshot.remoteTickTotals,
-        `metal scale rev ${index} savepoint settlement`,
+        `hosted scale rev ${index} savepoint settlement`,
         timeoutMs,
       );
       revCreateSamples.push(getTimerTime() - startedAt);
       revCycleSamples.push(getTimerTime() - cycleStartedAt);
-      if (!rev) throw new Error(`rev.create returned null at metal scale rev ${index}`);
+      if (!rev) throw new Error(`rev.create returned null at hosted scale rev ${index}`);
     }
-    const revList = options.skipRevList ? null : await metalRevs(primary, documentId);
+    const revList = options.skipRevList ? null : await hostedRevs(primary, documentId);
 
     const writeSamples: number[] = [];
     if (!Number.isSafeInteger(options.writes) || options.writes < 1) {
-      throw new Error("Metal scale writes must be a positive integer.");
+      throw new Error("Hosted scale writes must be a positive integer.");
     }
     let fanoutWrites = 0;
     let finalTitle = options.revs > 0 ? `${runId}: rev-${options.revs - 1}` : seedTitle;
@@ -382,45 +476,44 @@ export async function runMetalScaleBenchmark(
       fanoutWrites += 1;
       finalTitle = `${runId}: fanout-${fanoutWrites}`;
       const startedAt = getTimerTime();
-      await metalDraftWrite(primary, documentId, finalTitle);
+      await hostedDraftWrite(primary, documentId, finalTitle);
       writeSamples.push(getTimerTime() - startedAt);
     }
-    const primaryAfterFanout = await metalStatus(primary, options.skipRevList === true);
-    const primaryRowAfterFanout = singleMetalRow(primaryAfterFanout.rows);
-    const primaryStorageRowAfterFanout = singleMetalRow(primaryAfterFanout.devtoolsRows);
+    const primaryAfterFanout = await hostedStatus(primary, options.skipRevList === true);
+    const primaryRowAfterFanout = singleHostedRow(primaryAfterFanout.rows);
+    const primaryStorageRowAfterFanout = singleHostedRow(primaryAfterFanout.devtoolsRows);
     if (
       primaryRowAfterFanout?.title !== finalTitle ||
       primaryStorageRowAfterFanout?.title !== finalTitle
     ) {
       throw new Error(
-        `Primary did not persist final awaited metal fanout write. Last state: ${JSON.stringify(
-          metalWaitDetail(finalTitle, primaryAfterFanout),
+        `Primary did not persist final awaited hosted fanout write. Last state: ${JSON.stringify(
+          hostedWaitDetail(finalTitle, primaryAfterFanout),
         )}`,
       );
     }
     const streamConvergenceStartedAt = getTimerTime();
-    await waitForAllMetalTitle(
+    await waitForAllHostedTitle(
       pages,
       finalTitle,
-      "metal scale final convergence",
+      "hosted scale final convergence",
       timeoutMs,
       labels,
       options.skipRevList === true,
     );
     const streamConvergenceMs = getTimerTime() - streamConvergenceStartedAt;
-    await waitForMetalAcknowledgments(primary, "metal scale receipt settlement", timeoutMs);
     const statuses = await Promise.all(
-      pages.map((page) => metalStatus(page, options.skipRevList === true)),
+      pages.map((page) => hostedStatus(page, options.skipRevList === true)),
     );
-    assertMetalStatus(...statuses, failures);
-    const rows = statuses.map((status) => singleMetalRow(status.rows));
+    assertHostedStatus(...statuses, failures);
+    const rows = statuses.map((status) => singleHostedRow(status.rows));
     const observerFinalTitles = rows.map((row) => row?.title ?? null);
-    const remotePullMs = summarizeMetalRemotePhase(
+    const remotePullMs = summarizeHostedRemotePhase(
       statuses,
       baselineEventCounts,
       (event) => (event.tick?.pullAttempted ?? 0) > 0,
     );
-    const remotePushMs = summarizeMetalRemotePhase(
+    const remotePushMs = summarizeHostedRemotePhase(
       statuses,
       baselineEventCounts,
       (event) =>
@@ -430,13 +523,8 @@ export async function runMetalScaleBenchmark(
         (event.tick?.pushRebases ?? 0) > 0 ||
         (event.tick?.pushFailed ?? 0) > 0,
     );
-    const settlementMs = summarizeMetalRemotePhase(
-      statuses,
-      baselineEventCounts,
-      (event) => (event.tick?.receiptsPushed ?? 0) > 0,
-    );
-    const remoteTicks = subtractMetalRemoteTicks(
-      summarizeMetalRemoteTicks(statuses),
+    const remoteTicks = subtractHostedRemoteTicks(
+      summarizeHostedRemoteTicks(statuses),
       baselineRemoteTicks,
     );
     return {
@@ -452,7 +540,7 @@ export async function runMetalScaleBenchmark(
       ],
       observerFinalTitles,
       observerRevCounts: statuses.map((status) =>
-        options.skipRevList ? null : metalStatusRevCount(status),
+        options.skipRevList ? null : hostedStatusRevCount(status),
       ),
       observerStorageIds: statuses.map((status) => status.storageId),
       remoteTicks,
@@ -467,36 +555,32 @@ export async function runMetalScaleBenchmark(
         revCycleMs: summarizeBenchSamples(revCycleSamples),
         revListSkipped: options.skipRevList === true,
         revWriteMs: summarizeBenchSamples(revWriteSamples),
-        settlementMs,
         streamConvergenceMs: summarizeBenchSamples([streamConvergenceMs]),
         writeMs: summarizeBenchSamples(writeSamples),
       },
       runId,
-      version: 5,
       writes: options.writes,
     };
   } finally {
-    await Promise.all(installedPages.map((page) => metalClose(page))).catch(() => undefined);
-    await Promise.all(pages.map((page) => page.close())).catch(() => undefined);
-    await Promise.all(contexts.map((context) => context.close())).catch(() => undefined);
+    await closeHostedPages(installedPages, pages, contexts);
   }
 }
 
-export async function runMetalReconnectVolumeBenchmark(
+export async function runHostedReconnectVolumeBenchmark(
   commandContext: PlaywrightCommandContext,
   pageUrl: string,
   browserUrl: string,
-  options: MetalReconnectVolumeBenchOptions,
-): Promise<MetalReconnectVolumeBenchReport> {
+  options: HostedReconnectVolumeBenchOptions,
+): Promise<HostedReconnectVolumeBenchReport> {
   const browser = commandContext.context.browser();
   if (!browser) {
     throw new Error(
-      "Metal reconnect-with-volume benchmark requires a Playwright browser with newContext support.",
+      "Hosted reconnect-with-volume benchmark requires a Playwright browser with newContext support.",
     );
   }
   const timeoutMs = Math.min(300_000, options.timeoutMs ?? 120_000);
-  await assertMetalRemoteReachable(options.remoteUrl, Math.min(timeoutMs, 5_000));
-  const runId = `metal-reconnect-volume-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+  await assertHostedRemoteReachable(options.remoteUrl, Math.min(timeoutMs, 5_000));
+  const runId = `hosted-reconnect-volume-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
   const clientCount = Math.max(2, options.clients);
   const labels = Array.from({ length: clientCount }, (_, index) =>
     index === 0 ? "writer" : index === 1 ? "observer" : `peer-${index}`,
@@ -505,35 +589,28 @@ export async function runMetalReconnectVolumeBenchmark(
   const pages = await Promise.all(contexts.map((context) => context.newPage()));
   const writer = pages[0];
   const observer = pages[1];
-  if (!writer || !observer) throw new Error("Metal reconnect benchmark needs two pages.");
+  if (!writer || !observer) throw new Error("Hosted reconnect benchmark needs two pages.");
   const installedPages: import("playwright").Page[] = [];
   const failures: string[] = [];
   for (const page of pages) observePageFailures(page, failures);
   try {
-    await Promise.all(
-      pages.map(async (page, index) => {
-        await installMetalDevicePage(page, pageUrl, browserUrl, {
-          device: labels[index]!,
-          queryLimit: Math.max(10_000, options.revs + 128),
-          remoteUrl: options.remoteUrl,
-          runId,
-          storageId: `${runId}-${labels[index]}`,
-        });
-        installedPages.push(page);
-      }),
-    );
+    await installBenchmarkDevices(pages, installedPages, labels, pageUrl, browserUrl, {
+      queryLimit: Math.max(10_000, options.revs + 128),
+      remoteUrl: options.remoteUrl,
+      runId,
+    });
 
     const seedTitle = `${runId}: seed`;
-    const documentId = await metalCreate(writer, seedTitle);
-    await waitForAllMetalTitle(pages, seedTitle, "reconnect seed convergence", timeoutMs, labels);
-    const seededDocuments = await Promise.all(pages.map((page) => metalOne(page)));
-    const beforePointScopes = await Promise.all(pages.map((page) => metalStatus(page, true)));
+    const documentId = await hostedCreate(writer, seedTitle);
+    await waitForAllHostedTitle(pages, seedTitle, "reconnect seed convergence", timeoutMs, labels);
+    const seededDocuments = await Promise.all(pages.map((page) => hostedOne(page)));
+    const beforePointScopes = await Promise.all(pages.map((page) => hostedStatus(page, true)));
     await Promise.all(
-      pages.map((page, index) => metalWatchDocument(page, seededDocuments[index]!._id)),
+      pages.map((page, index) => hostedWatchDocument(page, seededDocuments[index]!._id)),
     );
     await Promise.all(
       pages.map((page, index) =>
-        waitForMetalPull(
+        waitForHostedPull(
           page,
           beforePointScopes[index]!.remoteTickTotals.pullAttempted,
           `reconnect point scope ${labels[index]}`,
@@ -541,17 +618,16 @@ export async function runMetalReconnectVolumeBenchmark(
         ),
       ),
     );
-    await waitForMetalAcknowledgments(writer, "reconnect seed receipt settlement", timeoutMs);
-    const reconnectBaselines = await Promise.all(pages.map((page) => metalStatus(page, true)));
+    const reconnectBaselines = await Promise.all(pages.map((page) => hostedStatus(page, true)));
     const seededWriterStatus = reconnectBaselines[0]!;
-    const baselineRemoteTicks = summarizeMetalRemoteTicks(reconnectBaselines);
+    const baselineRemoteTicks = summarizeHostedRemoteTicks(reconnectBaselines);
     const baselineEventCounts = reconnectBaselines.map((status) => status.events.length);
-    const convexDocumentId = metalConvexId(seededWriterStatus, documentId);
+    const convexDocumentId = hostedConvexId(seededWriterStatus, documentId);
 
-    await metalClose(observer);
+    await hostedClose(observer);
 
     const seedStartedAt = getTimerTime();
-    replaceMetalRevisionVolume({
+    replaceHostedRevisionVolume({
       deployment: options.deployment,
       remoteUrl: options.remoteUrl,
       revs: options.revs,
@@ -580,29 +656,29 @@ export async function runMetalReconnectVolumeBenchmark(
     }
 
     const volumeFinalTitle = `${runId}: volume`;
-    const beforeOfflineWrite = await metalStatus(writer, true);
+    const beforeOfflineWrite = await hostedStatus(writer, true);
     const offlineWriteStartedAt = getTimerTime();
-    await metalDraftWrite(writer, documentId, volumeFinalTitle);
+    await hostedDraftWrite(writer, documentId, volumeFinalTitle);
     const offlineWriteMs = getTimerTime() - offlineWriteStartedAt;
     const offlineRevStartedAt = getTimerTime();
-    const offlineRev = await metalSnapshot(writer, documentId);
+    const offlineRev = await hostedSnapshot(writer, documentId);
     const offlineRevCreateMs = getTimerTime() - offlineRevStartedAt;
     if (!offlineRev) throw new Error("rev.create returned null after hosted volume seed");
-    await waitForMetalPushSettlement(
+    await waitForHostedPushSettlement(
       writer,
       beforeOfflineWrite.remoteTickTotals,
       "reconnect offline write settlement",
       timeoutMs,
     );
-    await waitForMetalProjectedTitle(
+    await waitForHostedProjectedTitle(
       writer,
       volumeFinalTitle,
       "writer volume final title",
       timeoutMs,
     );
     const reconnectStartedAt = getTimerTime();
-    const openTiming = await metalOpenTimed(observer, true);
-    await waitForAllMetalTitle(
+    const openTiming = await hostedOpenTimed(observer, true);
+    await waitForAllHostedTitle(
       pages,
       volumeFinalTitle,
       "reconnect volume catchup",
@@ -611,11 +687,11 @@ export async function runMetalReconnectVolumeBenchmark(
       options.skipRevList === true,
     );
     const reconnectStartToConvergenceMs = getTimerTime() - reconnectStartedAt;
-    const observerBeforeForeground = await metalStatus(observer, options.skipRevList === true);
+    const observerBeforeForeground = await hostedStatus(observer, options.skipRevList === true);
     const observerForegroundDocument =
-      singleMetalRow(observerBeforeForeground.rows) ??
-      singleMetalRow(observerBeforeForeground.devtoolsRows) ??
-      (await waitForMetalProjectedDocument(
+      singleHostedRow(observerBeforeForeground.rows) ??
+      singleHostedRow(observerBeforeForeground.devtoolsRows) ??
+      (await waitForHostedProjectedDocument(
         observer,
         "observer foreground base document",
         timeoutMs,
@@ -624,14 +700,14 @@ export async function runMetalReconnectVolumeBenchmark(
 
     const foregroundTitle = `${runId}: foreground`;
     const foregroundWriteStartedAt = getTimerTime();
-    await metalDraftWrite(observer, observerForegroundDocument._id, foregroundTitle);
+    await hostedDraftWrite(observer, observerForegroundDocument._id, foregroundTitle);
     const foregroundDocWriteMs = getTimerTime() - foregroundWriteStartedAt;
     const foregroundRevStartedAt = getTimerTime();
-    const foregroundRev = await metalSnapshot(observer, observerForegroundDocument._id);
+    const foregroundRev = await hostedSnapshot(observer, observerForegroundDocument._id);
     const foregroundRevCreateMs = getTimerTime() - foregroundRevStartedAt;
     if (!foregroundRev) throw new Error("foreground rev.create returned null after catchup");
 
-    await waitForAllMetalTitle(
+    await waitForAllHostedTitle(
       pages,
       foregroundTitle,
       "reconnect final convergence",
@@ -641,22 +717,22 @@ export async function runMetalReconnectVolumeBenchmark(
     );
     const streamConvergenceMs = getTimerTime() - streamConvergenceStartedAt;
     const statuses = await Promise.all(
-      pages.map((page) => metalStatus(page, options.skipRevList === true)),
+      pages.map((page) => hostedStatus(page, options.skipRevList === true)),
     );
-    assertMetalStatus(...statuses, failures);
+    assertHostedStatus(...statuses, failures);
     const writerStatus = statuses[0]!;
     const observerStatus = statuses[1]!;
-    const writerFinalTitle = singleMetalRow(writerStatus.rows)?.title ?? null;
-    const observerFinalTitle = singleMetalRow(observerStatus.rows)?.title ?? null;
-    const clientFinalTitles = statuses.map((status) => singleMetalRow(status.rows)?.title ?? null);
+    const writerFinalTitle = singleHostedRow(writerStatus.rows)?.title ?? null;
+    const observerFinalTitle = singleHostedRow(observerStatus.rows)?.title ?? null;
+    const clientFinalTitles = statuses.map((status) => singleHostedRow(status.rows)?.title ?? null);
     const finalConvergenceCorrect = clientFinalTitles.every((title) => title === foregroundTitle);
     const remoteTicks = {
-      observer: subtractMetalRemoteTicks(
+      observer: subtractHostedRemoteTicks(
         observerStatus.remoteTickTotals,
         reconnectBaselines[1]!.remoteTickTotals,
       ),
-      total: subtractMetalRemoteTicks(summarizeMetalRemoteTicks(statuses), baselineRemoteTicks),
-      writer: subtractMetalRemoteTicks(
+      total: subtractHostedRemoteTicks(summarizeHostedRemoteTicks(statuses), baselineRemoteTicks),
+      writer: subtractHostedRemoteTicks(
         writerStatus.remoteTickTotals,
         reconnectBaselines[0]!.remoteTickTotals,
       ),
@@ -704,7 +780,7 @@ export async function runMetalReconnectVolumeBenchmark(
             : [observerStatus.firstRemoteEventAfterLastOpenMs],
         ),
         reconnectStartToConvergenceMs: summarizeBenchSamples([reconnectStartToConvergenceMs]),
-        remotePullMs: summarizeMetalRemotePhase(
+        remotePullMs: summarizeHostedRemotePhase(
           [observerStatus],
           [baselineEventCounts[1]!],
           (event) => (event.tick?.pullAttempted ?? 0) > 0,
@@ -712,85 +788,82 @@ export async function runMetalReconnectVolumeBenchmark(
         hostedRevFirstReadMs: summarizeBenchSamples([hostedRevFirstReadMs]),
         hostedRevReadMs: summarizeBenchSamples(hostedRevReadSamples),
         hostedSeedVisible: options.revs === 0 || hostedSeed !== null,
-        localRevCount: options.skipRevList === true ? null : metalStatusRevCount(observerStatus),
+        localRevCount: options.skipRevList === true ? null : hostedStatusRevCount(observerStatus),
         revListSkipped: options.skipRevList === true,
         streamConvergenceMs: summarizeBenchSamples([streamConvergenceMs]),
         storeJobs: remoteTicks.observer.storeJobs,
         seedMs: summarizeBenchSamples([seedMs]),
       },
-      version: 3,
     };
   } finally {
-    await Promise.all(installedPages.map((page) => metalClose(page))).catch(() => undefined);
-    await Promise.all(pages.map((page) => page.close())).catch(() => undefined);
-    await Promise.all(contexts.map((context) => context.close())).catch(() => undefined);
+    await closeHostedPages(installedPages, pages, contexts);
   }
 }
 
-async function metalOpen(page: import("playwright").Page, remoteEnabled: boolean): Promise<void> {
+async function hostedOpen(page: import("playwright").Page, remoteEnabled: boolean): Promise<void> {
   await page.evaluate(async (remoteEnabled) => {
     const state = (
       globalThis as typeof globalThis & {
-        __embeddedMetalState: MetalDeviceState;
+        __embeddedHostedState: HostedDeviceState;
       }
-    ).__embeddedMetalState;
+    ).__embeddedHostedState;
     await state.open(remoteEnabled);
   }, remoteEnabled);
 }
 
-async function metalOpenTimed(
+async function hostedOpenTimed(
   page: import("playwright").Page,
   remoteEnabled: boolean,
-): Promise<MetalOpenTiming> {
+): Promise<HostedOpenTiming> {
   return await page.evaluate(async (remoteEnabled) => {
     const state = (
       globalThis as typeof globalThis & {
-        __embeddedMetalState: MetalDeviceState;
+        __embeddedHostedState: HostedDeviceState;
       }
-    ).__embeddedMetalState;
+    ).__embeddedHostedState;
     return await state.openTimed(remoteEnabled);
   }, remoteEnabled);
 }
 
-async function metalWatchDocument(
+async function hostedWatchDocument(
   page: import("playwright").Page,
   id: string | null,
 ): Promise<void> {
   await page.evaluate(async (id) => {
     const state = (
       globalThis as typeof globalThis & {
-        __embeddedMetalState: MetalDeviceState;
+        __embeddedHostedState: HostedDeviceState;
       }
-    ).__embeddedMetalState;
+    ).__embeddedHostedState;
     await state.setWatchDocument(id);
   }, id);
 }
 
-async function metalClose(page: import("playwright").Page): Promise<void> {
+async function hostedClose(page: import("playwright").Page): Promise<void> {
   await page
     .evaluate(async () => {
       const state = (
         globalThis as typeof globalThis & {
-          __embeddedMetalState?: MetalDeviceState;
+          __embeddedHostedState?: HostedDeviceState;
         }
-      ).__embeddedMetalState;
+      ).__embeddedHostedState;
       await state?.close();
     })
     .catch(() => undefined);
 }
 
-async function metalCreate(page: import("playwright").Page, title: string): Promise<string> {
+async function hostedCreate(page: import("playwright").Page, title: string): Promise<string> {
   return await page.evaluate(async (title) => {
     const state = (
       globalThis as typeof globalThis & {
-        __embeddedMetalState: MetalDeviceState;
+        __embeddedHostedState: HostedDeviceState;
       }
-    ).__embeddedMetalState;
+    ).__embeddedHostedState;
     return await state.create(title);
   }, title);
 }
 
-async function metalDraftWrite(
+async function hostedDraftWrite(
   page: import("playwright").Page,
   id: string,
   title: string,
@@ -799,16 +872,16 @@ async function metalDraftWrite(
     async ({ id, title }) => {
       const state = (
         globalThis as typeof globalThis & {
-          __embeddedMetalState: MetalDeviceState;
+          __embeddedHostedState: HostedDeviceState;
         }
-      ).__embeddedMetalState;
+      ).__embeddedHostedState;
       await state.writeDraft(id, title);
     },
     { id, title },
   );
 }
 
-async function metalBodyWrite(
+async function hostedBodyWrite(
   page: import("playwright").Page,
   id: string,
   body: { delete: number; index: number; insert: string },
@@ -817,93 +890,100 @@ async function metalBodyWrite(
     async ({ id, body }) => {
       const state = (
         globalThis as typeof globalThis & {
-          __embeddedMetalState: MetalDeviceState;
+          __embeddedHostedState: HostedDeviceState;
         }
-      ).__embeddedMetalState;
+      ).__embeddedHostedState;
       await state.writeBody(id, body);
     },
     { id, body },
   );
 }
 
-async function metalSnapshot(
-  page: import("playwright").Page,
-  id: string,
-): Promise<MetalRevEntry | null> {
-  return await page.evaluate(async (id) => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedMetalState: MetalDeviceState;
-      }
-    ).__embeddedMetalState;
-    return await state.snapshot(id);
-  }, id);
+async function hostedReopenBody(page: import("playwright").Page): Promise<void> {
+  await page.evaluate(async () => {
+    const state = (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
+      .__embeddedHostedState;
+    await state.reopenBody((await state.one())._id);
+  });
 }
 
-async function metalGetSnapshot(
+type HostedRevisionOperation = "get" | "restore" | "snapshot";
+
+async function hostedRevision(
   page: import("playwright").Page,
+  operation: HostedRevisionOperation,
   id: string,
-  revId: string,
-): Promise<MetalRevEntry | null> {
+  revId?: string,
+): Promise<HostedRevEntry | null> {
   return await page.evaluate(
-    async ({ id, revId }) => {
+    async ({ id, operation, revId }) => {
       const state = (
         globalThis as typeof globalThis & {
-          __embeddedMetalState: MetalDeviceState;
+          __embeddedHostedState: HostedDeviceState;
         }
-      ).__embeddedMetalState;
-      return await state.getSnapshot(id, revId);
+      ).__embeddedHostedState;
+      if (operation === "snapshot") return await state.snapshot(id);
+      if (revId === undefined) throw new Error("Hosted revision operation requires a revision id.");
+      return operation === "get"
+        ? await state.getSnapshot(id, revId)
+        : await state.restoreSnapshot(id, revId);
     },
-    { id, revId },
+    { id, operation, revId },
   );
 }
 
-async function metalRestoreSnapshot(
+async function hostedSnapshot(
+  page: import("playwright").Page,
+  id: string,
+): Promise<HostedRevEntry | null> {
+  return await hostedRevision(page, "snapshot", id);
+}
+
+async function hostedGetSnapshot(
   page: import("playwright").Page,
   id: string,
   revId: string,
-): Promise<MetalRevEntry | null> {
-  return await page.evaluate(
-    async ({ id, revId }) => {
-      const state = (
-        globalThis as typeof globalThis & {
-          __embeddedMetalState: MetalDeviceState;
-        }
-      ).__embeddedMetalState;
-      return await state.restoreSnapshot(id, revId);
-    },
-    { id, revId },
-  );
+): Promise<HostedRevEntry | null> {
+  return await hostedRevision(page, "get", id, revId);
 }
 
-async function metalOne(page: import("playwright").Page): Promise<MetalDocument> {
+async function hostedRestoreSnapshot(
+  page: import("playwright").Page,
+  id: string,
+  revId: string,
+): Promise<HostedRevEntry | null> {
+  return await hostedRevision(page, "restore", id, revId);
+}
+
+async function hostedOne(page: import("playwright").Page): Promise<HostedDocument> {
   return await page.evaluate(async () => {
     const state = (
       globalThis as typeof globalThis & {
-        __embeddedMetalState: MetalDeviceState;
+        __embeddedHostedState: HostedDeviceState;
       }
-    ).__embeddedMetalState;
+    ).__embeddedHostedState;
     return await state.one();
   });
 }
 
-async function metalStatus(
+async function hostedStatus(
   page: import("playwright").Page,
   skipRevList = false,
-): Promise<MetalDeviceStatus> {
+): Promise<HostedDeviceStatus> {
   return await page.evaluate(async (skipRevList) => {
     const state = (
       globalThis as typeof globalThis & {
-        __embeddedMetalState: MetalDeviceState;
+        __embeddedHostedState: HostedDeviceState;
       }
-    ).__embeddedMetalState;
+    ).__embeddedHostedState;
     const rows = await state.rows();
     const allDevtoolsRows = await state.allDevtoolsRows();
+    const crdtFields = await state.crdtFields();
     const devtoolsRows = await state.devtoolsRows();
     const dirtyHeads = await state.dirtyHeads();
     const idMappings = await state.idMappings();
     const projections = await state.projections();
-    const revs: MetalDeviceStatus["revs"] = {};
+    const revs: HostedDeviceStatus["revs"] = {};
     if (!skipRevList) {
       for (const row of rows) {
         try {
@@ -917,6 +997,7 @@ async function metalStatus(
     }
     return {
       allDevtoolsRows,
+      crdtFields,
       devtoolsRows,
       dirtyHeads,
       errors: [...state.errors],
@@ -932,18 +1013,18 @@ async function metalStatus(
   }, skipRevList);
 }
 
-async function waitForMetalPushSettlement(
+async function waitForHostedPushSettlement(
   page: import("playwright").Page,
-  before: MetalRemoteTickTotals,
+  before: HostedRemoteTickTotals,
   label: string,
   timeoutMs: number,
 ): Promise<void> {
-  const result = await waitForMetalCondition(label, timeoutMs, async () => {
-    const status = await metalStatus(page, true);
+  const result = await waitForHostedCondition(label, timeoutMs, async () => {
+    const status = await hostedStatus(page, true);
     const accepted = status.remoteTickTotals.pushAccepted > before.pushAccepted;
     const failed = status.remoteTickTotals.pushFailed > before.pushFailed;
     return {
-      detail: metalWaitDetail(label, status),
+      detail: hostedWaitDetail(label, status),
       done: accepted || failed,
       value: { accepted, failed },
     };
@@ -951,51 +1032,32 @@ async function waitForMetalPushSettlement(
   if (!result.accepted) throw new Error(`${label} failed.`);
 }
 
-async function waitForMetalPull(
+async function waitForHostedPull(
   page: import("playwright").Page,
   before: number,
   label: string,
   timeoutMs: number,
 ): Promise<void> {
-  await waitForMetalCondition(label, timeoutMs, async () => {
-    const status = await metalStatus(page, true);
+  await waitForHostedCondition(label, timeoutMs, async () => {
+    const status = await hostedStatus(page, true);
     return {
-      detail: metalWaitDetail(label, status),
+      detail: hostedWaitDetail(label, status),
       done: status.remoteTickTotals.pullAttempted > before,
       value: undefined,
     };
   });
 }
 
-async function waitForMetalAcknowledgments(
-  page: import("playwright").Page,
-  label: string,
-  timeoutMs: number,
-): Promise<void> {
-  await waitForMetalCondition(label, timeoutMs, async () => {
-    const status = await metalStatus(page, true);
-    return {
-      detail: metalWaitDetail(label, status),
-      done:
-        status.remoteTickTotals.receiptsPushed >=
-        status.remoteTickTotals.pushAccepted +
-          status.remoteTickTotals.pushConflicts +
-          status.remoteTickTotals.pushFailed,
-      value: undefined,
-    };
-  });
-}
-
-async function metalRevs(
+async function hostedRevs(
   page: import("playwright").Page,
   id: string,
-): Promise<MetalRevEntry["rev"][]> {
+): Promise<HostedRevEntry["rev"][]> {
   return await page.evaluate(async (id) => {
     const state = (
       globalThis as typeof globalThis & {
-        __embeddedMetalState: MetalDeviceState;
+        __embeddedHostedState: HostedDeviceState;
       }
-    ).__embeddedMetalState;
+    ).__embeddedHostedState;
     return await state.revs(id);
   }, id);
 }
@@ -1017,10 +1079,10 @@ export function summarizeBenchSamples(values: number[]): BrowserScaleBenchSample
   };
 }
 
-function summarizeMetalRemoteTicks(
-  statuses: MetalDeviceStatus[],
-): MetalScaleBenchReport["remoteTicks"] {
-  const totals: MetalScaleBenchReport["remoteTicks"] = {
+function summarizeHostedRemoteTicks(
+  statuses: HostedDeviceStatus[],
+): HostedScaleBenchReport["remoteTicks"] {
+  const totals: HostedScaleBenchReport["remoteTicks"] = {
     pullAttempted: 0,
     pushAccepted: 0,
     pushAttempted: 0,
@@ -1031,7 +1093,6 @@ function summarizeMetalRemoteTicks(
     retainedRevisions: 0,
     rowsApplied: 0,
     sent: 0,
-    receiptsPushed: 0,
     storeJobs: 0,
   };
   for (const status of statuses) {
@@ -1045,16 +1106,15 @@ function summarizeMetalRemoteTicks(
     totals.retainedRevisions += status.remoteTickTotals.retainedRevisions;
     totals.rowsApplied += status.remoteTickTotals.rowsApplied;
     totals.sent += status.remoteTickTotals.sent;
-    totals.receiptsPushed += status.remoteTickTotals.receiptsPushed;
     totals.storeJobs += status.remoteTickTotals.storeJobs;
   }
   return totals;
 }
 
-function subtractMetalRemoteTicks(
-  total: MetalScaleBenchReport["remoteTicks"],
-  baseline: MetalScaleBenchReport["remoteTicks"],
-): MetalScaleBenchReport["remoteTicks"] {
+function subtractHostedRemoteTicks(
+  total: HostedScaleBenchReport["remoteTicks"],
+  baseline: HostedScaleBenchReport["remoteTicks"],
+): HostedScaleBenchReport["remoteTicks"] {
   return {
     pullAttempted: Math.max(0, total.pullAttempted - baseline.pullAttempted),
     pushAccepted: Math.max(0, total.pushAccepted - baseline.pushAccepted),
@@ -1066,15 +1126,14 @@ function subtractMetalRemoteTicks(
     retainedRevisions: Math.max(0, total.retainedRevisions - baseline.retainedRevisions),
     rowsApplied: Math.max(0, total.rowsApplied - baseline.rowsApplied),
     sent: Math.max(0, total.sent - baseline.sent),
-    receiptsPushed: Math.max(0, total.receiptsPushed - baseline.receiptsPushed),
     storeJobs: Math.max(0, total.storeJobs - baseline.storeJobs),
   };
 }
 
-function summarizeMetalRemotePhase(
-  statuses: MetalDeviceStatus[],
+function summarizeHostedRemotePhase(
+  statuses: HostedDeviceStatus[],
   baselineEventCounts: number[],
-  includes: (event: MetalEventSummary) => boolean,
+  includes: (event: HostedEventSummary) => boolean,
 ): BrowserScaleBenchSample {
   const values = statuses.flatMap((status, index) =>
     status.events
@@ -1091,63 +1150,69 @@ function summarizeMetalRemotePhase(
   return summarizeBenchSamples(values);
 }
 
-async function waitForMetalTitle(
+async function waitForHostedRow(
+  page: import("playwright").Page,
+  title: string | undefined,
+  label: string,
+  timeoutMs: number,
+  select: (status: HostedDeviceStatus) => HostedDocument | undefined,
+): Promise<HostedDocument> {
+  return await waitForHostedCondition(label, timeoutMs, async () => {
+    const status = await hostedStatus(page);
+    assertHostedStatus(status);
+    const row = select(status);
+    return {
+      detail: hostedWaitDetail(title ?? "<any>", status),
+      done: title === undefined ? row !== undefined : row?.title === title,
+      value: row!,
+    };
+  });
+}
+
+async function waitForHostedTitle(
   page: import("playwright").Page,
   title: string,
   label: string,
   timeoutMs: number,
-): Promise<MetalDocument> {
-  return await waitForMetalCondition(label, timeoutMs, async () => {
-    const status = await metalStatus(page);
-    assertMetalStatus(status);
-    const row = singleMetalRow(status.rows);
-    return {
-      detail: metalWaitDetail(title, status),
-      done: row?.title === title,
-      value: row!,
-    };
-  });
+): Promise<HostedDocument> {
+  return await waitForHostedRow(page, title, label, timeoutMs, (status) =>
+    singleHostedRow(status.rows),
+  );
 }
 
-async function waitForMetalProjectedTitle(
+async function waitForHostedProjectedTitle(
   page: import("playwright").Page,
   title: string,
   label: string,
   timeoutMs: number,
-): Promise<MetalDocument> {
-  return await waitForMetalCondition(label, timeoutMs, async () => {
-    const status = await metalStatus(page);
-    assertMetalStatus(status);
-    const row =
-      singleMetalRow(status.rows) ??
-      singleMetalRow(status.devtoolsRows) ??
-      status.devtoolsRows.find((item) => item.title === title);
-    return {
-      detail: metalWaitDetail(title, status),
-      done: row?.title === title,
-      value: row!,
-    };
-  });
+): Promise<HostedDocument> {
+  return await waitForHostedRow(
+    page,
+    title,
+    label,
+    timeoutMs,
+    (status) =>
+      singleHostedRow(status.rows) ??
+      singleHostedRow(status.devtoolsRows) ??
+      status.devtoolsRows.find((item) => item.title === title),
+  );
 }
 
-async function waitForMetalProjectedDocument(
+async function waitForHostedProjectedDocument(
   page: import("playwright").Page,
   label: string,
   timeoutMs: number,
-): Promise<MetalDocument> {
-  return await waitForMetalCondition(label, timeoutMs, async () => {
-    const status = await metalStatus(page);
-    assertMetalStatus(status);
-    const row = singleMetalRow(status.rows) ?? singleMetalRow(status.devtoolsRows);
-    return {
-      detail: metalWaitDetail("<any>", status),
-      done: row !== undefined,
-      value: row!,
-    };
-  });
+): Promise<HostedDocument> {
+  return await waitForHostedRow(
+    page,
+    undefined,
+    label,
+    timeoutMs,
+    (status) => singleHostedRow(status.rows) ?? singleHostedRow(status.devtoolsRows),
+  );
 }
 
-async function waitForAllMetalTitle(
+async function waitForAllHostedTitle(
   pages: import("playwright").Page[],
   title: string,
   label: string,
@@ -1155,60 +1220,77 @@ async function waitForAllMetalTitle(
   labels: readonly string[],
   skipRevList = false,
 ): Promise<void> {
-  await waitForMetalCondition(label, timeoutMs, async () => {
-    const statuses = await Promise.all(pages.map((page) => metalStatus(page, skipRevList)));
-    assertMetalStatus(...statuses);
-    const rows = statuses.map((status) => singleMetalRow(status.rows));
+  await waitForHostedCondition(label, timeoutMs, async () => {
+    const statuses = await Promise.all(pages.map((page) => hostedStatus(page, skipRevList)));
+    assertHostedStatus(...statuses);
+    const rows = statuses.map((status) => singleHostedRow(status.rows));
     return {
-      detail: metalGroupWaitDetail(labels, title, statuses),
+      detail: hostedGroupWaitDetail(labels, title, statuses),
       done: rows.every((row) => row?.title === title),
       value: undefined,
     };
   });
 }
 
-async function waitForAllMetalBody(
+async function waitForAllHostedBody(
   pages: import("playwright").Page[],
   body: string,
   label: string,
   timeoutMs: number,
   labels: readonly string[],
 ): Promise<void> {
-  await waitForMetalCondition(label, timeoutMs, async () => {
-    const statuses = await Promise.all(pages.map((page) => metalStatus(page, true)));
-    assertMetalStatus(...statuses);
-    const rows = statuses.map((status) => singleMetalRow(status.rows));
+  await waitForHostedCondition(label, timeoutMs, async () => {
+    const [statuses, bodies] = await Promise.all([
+      Promise.all(pages.map((page) => hostedStatus(page, true))),
+      Promise.all(
+        pages.map((page) =>
+          page
+            .evaluate(async () => {
+              const state = (
+                globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
+              ).__embeddedHostedState;
+              return await state.readBody((await state.one())._id);
+            })
+            .then((value) => ({ value }))
+            .catch((error: unknown) => ({
+              error: error instanceof Error ? error.message : String(error),
+            })),
+        ),
+      ),
+    ]);
+    assertHostedStatus(...statuses);
     return {
       detail: {
+        bodies,
         expectedBody: body,
-        devices: metalGroupWaitDetail(labels, label, statuses),
+        devices: hostedGroupWaitDetail(labels, label, statuses),
       },
-      done: rows.every((row) => row?.body === body),
+      done: bodies.every((result) => "value" in result && result.value === body),
       value: undefined,
     };
   });
 }
 
-function metalStatusRevCount(status: MetalDeviceStatus): number {
-  const row = singleMetalRow(status.rows);
+function hostedStatusRevCount(status: HostedDeviceStatus): number {
+  const row = singleHostedRow(status.rows);
   if (!row) return 0;
   const revs = status.revs[row._id];
   return Array.isArray(revs) ? revs.length : 0;
 }
 
-function metalGroupWaitDetail(
+function hostedGroupWaitDetail(
   labels: readonly string[],
   title: string,
-  statuses: MetalDeviceStatus[],
+  statuses: HostedDeviceStatus[],
 ): Record<string, unknown> {
   const detail: Record<string, unknown> = {};
   for (const [index, status] of statuses.entries()) {
-    detail[labels[index] ?? `device-${index}`] = metalWaitDetail(title, status);
+    detail[labels[index] ?? `device-${index}`] = hostedWaitDetail(title, status);
   }
   return detail;
 }
 
-function metalWaitDetail(title: string, status: MetalDeviceStatus): unknown {
+function hostedWaitDetail(title: string, status: HostedDeviceStatus): unknown {
   const remoteTicks = status.events
     .filter((event) => event.type === "remote" && event.tick !== undefined)
     .map((event) => event.tick!);
@@ -1236,6 +1318,7 @@ function metalWaitDetail(title: string, status: MetalDeviceStatus): unknown {
     allDevtoolsRows: status.allDevtoolsRows
       .slice(0, 12)
       .map((item) => ({ id: item._id, title: item.title })),
+    crdtFields: status.crdtFields,
     dirtyHeads: status.dirtyHeads,
     events: status.events.slice(-24),
     errors: status.errors,
@@ -1253,9 +1336,9 @@ function metalWaitDetail(title: string, status: MetalDeviceStatus): unknown {
   };
 }
 
-function metalConflictWaitDetail(
+function hostedConflictWaitDetail(
   labels: readonly string[],
-  statuses: MetalDeviceStatus[],
+  statuses: HostedDeviceStatus[],
 ): Record<string, unknown> {
   const detail: Record<string, unknown> = {};
   for (const [index, status] of statuses.entries()) {
@@ -1273,7 +1356,7 @@ function metalConflictWaitDetail(
   return detail;
 }
 
-async function waitForMetalCondition<T>(
+async function waitForHostedCondition<T>(
   label: string,
   timeoutMs: number,
   check: () => Promise<{ detail?: unknown; done: boolean; value: T }>,
@@ -1290,30 +1373,30 @@ async function waitForMetalCondition<T>(
     }
     await sleep(250);
   }
-  throw new MetalWaitError(label, lastDetail);
+  throw new HostedWaitError(label, lastDetail);
 }
 
-function assertMetalStatus(...statuses: Array<MetalDeviceStatus | string[]>): void {
+function assertHostedStatus(...statuses: Array<HostedDeviceStatus | string[]>): void {
   const errors = statuses.flatMap((status) => (Array.isArray(status) ? status : status.errors));
   if (errors.length > 0) {
-    throw new Error(`Metal browser sync observed errors:\n${errors.join("\n")}`);
+    throw new Error(`Hosted browser sync observed errors:\n${errors.join("\n")}`);
   }
 }
 
-function singleMetalRow(rows: MetalDocument[]): MetalDocument | undefined {
+function singleHostedRow(rows: HostedDocument[]): HostedDocument | undefined {
   return rows.length === 1 ? rows[0] : undefined;
 }
 
-function metalConvexId(status: MetalDeviceStatus, localId: string): string {
+function hostedConvexId(status: HostedDeviceStatus, localId: string): string {
   const mapping = status.idMappings.find((entry) => entry.localId === localId);
   const convexId = mapping?.convexId;
   if (typeof convexId !== "string" || convexId.length === 0) {
-    throw new Error(`Metal document ${localId} has no settled Convex ID mapping.`);
+    throw new Error(`Hosted document ${localId} has no settled Convex ID mapping.`);
   }
   return convexId;
 }
 
-function metalConflictObserved(...statuses: MetalDeviceStatus[]): boolean {
+function hostedConflictObserved(...statuses: HostedDeviceStatus[]): boolean {
   return statuses.some((status) => {
     if (
       Object.values(status.revs).some((revs) =>

@@ -1,3 +1,9 @@
+import {
+  committedBatch,
+  emptyCrdtStorage,
+  idStorage,
+  mutationStorage,
+} from "../../testkit/storage";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +28,6 @@ import type {
   DocPage,
   IdMapping,
   KeyPage,
-  MutationCall,
   MutationRecord,
   RuntimeStorage,
   ReadSpec,
@@ -31,13 +36,13 @@ import type {
   DocWrite,
   WriteBatch,
 } from "../../../src/storage/types";
-import { loadNativeModule } from "../../../src/node/artifact";
-import { openArtifactStore, type StorageArtifactModule } from "../../../src/storage/artifact";
+import { openArtifactStore } from "../../../src/storage/artifact";
+import { nativeModule } from "../../testkit/native";
 import { StoreAdapter as StoreAdapterClass } from "../../../src/storage/binding";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../../src/contract/wire";
 import { recordCrossings, type CrossingRecorder } from "./crossing";
 import { encode } from "../../../src/runtime/codec";
-import { defineFunctions } from "../../../src/runtime/functions";
+import { defineFunctions } from "../../testkit/functions";
 import { getTimerTime } from "../../../src/lib/time";
 import { createRunner, type Runner } from "../../../src/runtime/runner";
 import {
@@ -208,7 +213,6 @@ export interface NativeVolumeSeed {
 
 export const runtimeBenchStoreSchema = toStoreSchema(benchSchema);
 const runtimeBenchClientStoreSchema = toRuntimeStoreSchema(benchSchema);
-let native: StorageArtifactModule | undefined;
 let nativePathCounter = 0;
 
 export async function createRuntimeBenchHarness(
@@ -286,7 +290,7 @@ export async function createAdapterBenchHarness(
   const store = await openArtifactStore(nativeModule().Store, path);
   await store.setup(runtimeBenchStoreSchema);
   const channel = options.channel ?? "general";
-  const ids = await seedAdapter(store, channel, options.seedRows ?? 1_000);
+  const ids = await seedRuntimeStore(store, channel, options.seedRows ?? 1_000);
   return {
     channel,
     close: async () => {
@@ -402,16 +406,7 @@ export class BenchStorage implements RuntimeStorage {
     },
   };
 
-  readonly crdt = {
-    manifest: { read: () => Promise.resolve(undefined) },
-    checkpoint: { read: () => Promise.resolve(undefined) },
-    effect: {
-      read: () => Promise.resolve(undefined),
-      page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
-    },
-    materialize: { read: () => Promise.resolve([]) },
-    value: { read: () => Promise.resolve(undefined) },
-  };
+  readonly crdt = emptyCrdtStorage();
 
   readonly key = {
     page: {
@@ -426,58 +421,9 @@ export class BenchStorage implements RuntimeStorage {
     },
   };
 
-  readonly mutation = {
-    write: (call: MutationCall): Promise<MutationRecord> => {
-      const existing = this.mutations.get(call.mutationId);
-      if (existing) {
-        if (existing.args !== call.args || existing.name !== call.name) {
-          throw new Error(`mutation id reused with different call: ${call.mutationId}`);
-        }
-        return Promise.resolve(existing);
-      }
-      const record: MutationRecord & { args: string; name: string } = {
-        args: call.args,
-        mutationId: call.mutationId,
-        name: call.name,
-        status: "accepted",
-      };
-      this.mutations.set(call.mutationId, record);
-      return Promise.resolve(record);
-    },
-    fail: (mutationId: string, error: string): Promise<void> => {
-      const record = this.mutations.get(mutationId);
-      if (record) {
-        record.error = error;
-        record.status = "failed";
-      }
-      return Promise.resolve();
-    },
-  };
+  readonly mutation = mutationStorage(this.mutations);
 
-  readonly id = {
-    write: (mapping: IdMapping): Promise<void> => {
-      this.ids.set(`${mapping.table}\0${mapping.localId}`, { ...mapping });
-      return Promise.resolve();
-    },
-    read: (table: string, localId: string): Promise<IdMapping | undefined> => {
-      const mapping = this.ids.get(`${table}\0${localId}`);
-      return Promise.resolve(mapping ? { ...mapping } : undefined);
-    },
-    page: {
-      read: (table: string): Promise<IdMapping[]> =>
-        Promise.resolve(
-          [...this.ids.values()]
-            .filter((mapping) => mapping.table === table)
-            .map((mapping) => ({
-              ...mapping,
-            })),
-        ),
-    },
-    delete: (table: string, localId: string): Promise<void> => {
-      this.ids.delete(`${table}\0${localId}`);
-      return Promise.resolve();
-    },
-  };
+  readonly id = idStorage(this.ids);
 
   constructor(private readonly schema: StoreSchema) {
     for (const table of schema.tables) this.tables.set(table.name, new Map());
@@ -503,24 +449,6 @@ export class BenchStorage implements RuntimeStorage {
       }
     }
 
-    const changes = [
-      ...batch.docWrites.map((docWrite) => ({
-        id: docWrite.id,
-        op: "write" as const,
-        row: {
-          ...docWrite.data,
-          _creationTime: docWrite.creationTime,
-          _id: docWrite.id,
-        },
-        table: docWrite.table,
-      })),
-      ...batch.deletes.map((deleted) => ({
-        id: deleted.id,
-        op: "delete" as const,
-        table: deleted.table,
-      })),
-    ];
-
     for (const docWrite of batch.docWrites) {
       this.table(docWrite.table).set(docWrite.id, {
         ...docWrite.data,
@@ -537,20 +465,14 @@ export class BenchStorage implements RuntimeStorage {
 
     this.seq += 1;
     if (options?.source === "local" && options.mutation !== "none") {
-      const record = this.mutations.get(options.mutationId);
-      if (!record) throw new Error(`mutation disappeared during commit: ${options.mutationId}`);
-      record.commitSeq = this.seq;
-      record.result = "mutationResult" in options ? options.mutationResult : undefined;
-      record.status = "committed";
+      this.mutation.commit(
+        options.mutationId,
+        this.seq,
+        "mutationResult" in options ? options.mutationResult : undefined,
+      );
     }
 
-    return Promise.resolve({
-      changedTables: [
-        ...new Set([...batch.docWrites, ...batch.deletes].map((write) => write.table)),
-      ],
-      changes,
-      commitSeq: this.seq,
-    });
+    return Promise.resolve(committedBatch(batch, this.seq));
   }
 
   private table(name: string): Map<string, StoredDoc> {
@@ -634,21 +556,6 @@ export function bindingEq(value: string | number): { kind: "eq"; value: BindingT
   return { kind: "eq", value: bindingValue(value) };
 }
 
-async function seedAdapter(store: StoreAdapter, channel: string, rows: number): Promise<string[]> {
-  const ids = Array.from({ length: rows }, (_, index) => benchId(index));
-  for (let start = 0; start < ids.length; start += 500) {
-    const slice = ids.slice(start, start + 500);
-    await store.commit(
-      {
-        docWrites: slice.map((id, offset) => adapterWrite(id, channel, start + offset)),
-        deletes: [],
-      },
-      { changes: "include", source: "remote" },
-    );
-  }
-  return ids;
-}
-
 async function seedBinding(
   binding: StoreBinding,
   channel: string,
@@ -711,12 +618,6 @@ function matchesBounds(
     }
   }
   return true;
-}
-
-export function nativeModule(): StorageArtifactModule {
-  if (native) return native;
-  native = loadNativeModule();
-  return native;
 }
 
 export function temporaryStorePath(): string {

@@ -1,6 +1,6 @@
 import { getTimerTime } from "../../../src/lib/time.js";
 import { installBrowserScalePage } from "../../browser/harness/page.js";
-import { summarizeBenchSamples } from "./metal.js";
+import { summarizeBenchSamples } from "./hosted.js";
 import { browserSeedPath } from "./paths.js";
 import type {
   BrowserScaleBenchOptions,
@@ -96,16 +96,15 @@ export async function runBrowserScaleBenchmark(
         streamConvergenceMs: summarizeBenchSamples([streamConvergenceMs]),
         writeMs: result.writeMs,
       },
-      version: 4,
     };
   } finally {
     await Promise.all(
       pages.map((page) =>
         page
-          .evaluate(() => {
-            (
+          .evaluate(async () => {
+            await (
               globalThis as typeof globalThis & {
-                __embeddedBrowserScaleDispose?: () => void;
+                __embeddedBrowserScaleDispose?: () => Promise<void>;
               }
             ).__embeddedBrowserScaleDispose?.();
           })

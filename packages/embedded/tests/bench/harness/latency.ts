@@ -59,10 +59,10 @@ export async function runBrowserLatencyBenchmark(
       await Promise.all(
         pages.map((page) =>
           page
-            .evaluate(() => {
-              (
+            .evaluate(async () => {
+              await (
                 globalThis as typeof globalThis & {
-                  __embeddedBrowserBenchDispose?: () => void;
+                  __embeddedBrowserBenchDispose?: () => Promise<void>;
                 }
               ).__embeddedBrowserBenchDispose?.();
             })
@@ -83,8 +83,8 @@ export async function runBrowserLatencyBenchmark(
       "remote is disabled for all scenarios",
       "each scenario uses a fresh Playwright BrowserContext when available",
       "browserUrl includes a cache-busting query, but Vite optimized dependency caching may still affect import/setup outside the measured window",
-      "browser latency scenarios pass documents:read a benchmark limit large enough to observe seeded rows",
-      "rowCount=0 measures empty-store add latency, so observedRows reflects warmup/sample inserts after the initially empty setup",
+      "each seeded row is verified by id before timing; list/watch queries use the demo API limit of 64",
+      "observedRows counts the bounded metadata list, up to 64 rows; writes create metadata and a title with an empty document body",
       "measured mutation latency is the public browser client promise; totalRuntimeMs is worker runtime timing reported by embedded diagnostics",
       `browser latency gate fails when measured p90 exceeds ${options.latencyP90BudgetMs}ms`,
     ],
@@ -92,7 +92,6 @@ export async function runBrowserLatencyBenchmark(
     results,
     rowCounts: options.rowCounts,
     tabs: options.tabs,
-    version: 1,
     warmups: options.warmups,
   };
 }
