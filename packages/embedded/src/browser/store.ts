@@ -3,10 +3,32 @@ import type { RemoteTransportIngress } from "../storage/types";
 import { normalizeStorageError } from "../lib/error";
 
 interface WasmStoreBinding extends StoreBinding {
+  crdtFieldAuthorExecute(
+    request: BrowserFieldAuthorRequest,
+    plan: string,
+  ): BrowserNativeFieldExecution;
   remoteRun?(): Promise<void>;
   remoteTransportClosed?(reason: string): void;
   remoteTransportFrame?(message: string): boolean;
   remoteTransportWake?(): void;
+}
+
+export interface BrowserNativeToken {
+  bytes: Uint8Array;
+  key: string;
+}
+
+export interface BrowserNativeFieldExecution {
+  groupId: BrowserNativeToken;
+  result: unknown;
+  update: Uint8Array;
+}
+
+export interface BrowserFieldAuthorRequest {
+  table: string;
+  rowId: string;
+  field: string;
+  kind: "count" | "doc" | "set" | "text";
 }
 
 export interface WasmStoreOptions {
@@ -19,8 +41,11 @@ export class WasmStore extends StoreAdapter {
 
   readonly remoteRun: (() => Promise<void>) | undefined;
 
+  private readonly innerBinding: WasmStoreBinding;
+
   private constructor(inner: WasmStoreBinding) {
     super(inner);
+    this.innerBinding = inner;
     this.remoteRun = inner.remoteRun ? async () => await inner.remoteRun!() : undefined;
     this.remoteIngress =
       inner.remoteTransportFrame && inner.remoteTransportClosed && inner.remoteTransportWake
@@ -30,6 +55,21 @@ export class WasmStore extends StoreAdapter {
             wake: () => inner.remoteTransportWake!(),
           }
         : undefined;
+  }
+
+  crdtFieldAuthorExecute(
+    request: BrowserFieldAuthorRequest,
+    plan: string,
+  ): BrowserNativeFieldExecution {
+    const executed = this.innerBinding.crdtFieldAuthorExecute(request, plan);
+    return {
+      groupId: {
+        bytes: Uint8Array.from(executed.groupId.bytes),
+        key: executed.groupId.key,
+      },
+      result: structuredClone(executed.result),
+      update: Uint8Array.from(executed.update),
+    };
   }
 
   static async openWith(

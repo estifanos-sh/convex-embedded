@@ -8,10 +8,9 @@ import type {
   EmbeddedRuntimeEvent,
   EmbeddedRuntimePhase,
 } from "../runtime/events";
-import { EMBEDDED_ERROR_CODES, errorMessage } from "../lib/error";
-import { randomId } from "../lib/random";
+import { errorMessage, isRemoteDeploymentMismatch } from "../lib/error";
 import { createRunner, type Runner } from "../runtime/runner";
-import { localGraphHash, localReferenceName } from "../local/internal";
+import { validateLocalSetup } from "../local/internal";
 import {
   consumeRemoteTick,
   remotePendingIsEmpty,
@@ -30,7 +29,6 @@ import type {
 } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { isRemoteDeploymentMismatch, RotationBreaker } from "../runtime/retirement";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
 import { LaneWork, type StoreRecovery } from "./recovery";
 import { OpfsDirectory, registerTursoFiles } from "./opfs";
@@ -68,6 +66,7 @@ export interface WorkerState {
     event: EmbeddedRemoteEvent,
     settlements: readonly RemoteMutationSettlement[],
   ) => void;
+  emitRemoteError(error: unknown): void;
   opfs: OpfsDirectory;
   runner: Runner;
   remoteStop?: () => void;
@@ -95,7 +94,6 @@ export interface WorkerState {
   storageBindingId?: string;
   pthreads?: PthreadRegistry;
   recovery?: StoreRecovery;
-  rotationBreaker?: RotationBreaker;
   remotePullWork?: LaneWork;
   remotePullDiagnostic?: string;
 }
@@ -260,22 +258,7 @@ async function validateBrowserSetup(
   if (setup.graphHash !== moduleGraphHash) {
     throw new Error("Candidate setup graph identity does not match the worker runtime.");
   }
-  const separator = setup.reference.lastIndexOf(":");
-  const moduleId = separator < 0 ? "" : setup.reference.slice(0, separator);
-  const exportName = separator < 0 ? "" : setup.reference.slice(separator + 1);
-  const load = localModules[moduleId];
-  if (load === undefined || exportName.length === 0) {
-    throw new Error(
-      `Candidate setup ${setup.reference} is not registered in the loaded local module graph.`,
-    );
-  }
-  const loaded = (await load()) as Record<string, unknown>;
-  const value = loaded[exportName];
-  if (localReferenceName(value) !== setup.reference || localGraphHash(value) !== setup.graphHash) {
-    throw new Error(
-      `Candidate setup ${setup.reference} does not match the loaded local module graph.`,
-    );
-  }
+  await validateLocalSetup(setup, localModules, "local");
 }
 
 async function startWorkerRemote(
@@ -338,7 +321,7 @@ async function startWorkerRemote(
   state.remotePullDiagnostic = undefined;
   await state.store.remote.start({
     auth,
-    clientId: remote.clientId,
+    convexClientHeader: remote.convexClientHeader,
     moduleGraphHash: remote.moduleGraphHash,
     operationTimeoutMs: remote.operationTimeoutMs,
     contractId: remote.contractId,
@@ -371,39 +354,8 @@ async function startWorkerRemote(
   state.remoteStop = startWorkerRemoteLoop(
     state,
     (phase, detail) => postDebug(debug, phase, detail, postResponse),
-    () => {
-      void rotateRetiredClient(state, remote, debug, postResponse);
-    },
     eventGeneration,
   );
-}
-
-export async function rotateRetiredClient(
-  state: WorkerState,
-  remote: NonNullable<Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>["remote"]>,
-  debug: boolean | undefined,
-  postResponse: (message: WorkerResponse) => void,
-): Promise<void> {
-  const breaker = (state.rotationBreaker ??= new RotationBreaker());
-  if (breaker.record(getTimerTime())) {
-    postDebug(
-      debug,
-      "worker:remote:retired:exhausted",
-      { clientId: remote.clientId },
-      postResponse,
-    );
-    await stopWorkerRemote(state);
-    state.emit?.(
-      runtimeDegradation("retired", { error: EMBEDDED_ERROR_CODES.EMBEDDED_CLIENT_RETIRED }),
-    );
-    return;
-  }
-  const previous = remote.clientId;
-  remote.clientId = randomId("client");
-  postDebug(debug, "worker:remote:retired", { next: remote.clientId, previous }, postResponse);
-  await stopWorkerRemote(state);
-  if (state.closed) return;
-  await ensureWorkerRemoteStarted(state, remote, debug, postResponse);
 }
 
 interface RemoteEventDetail {
@@ -565,33 +517,6 @@ function scheduleWorkerRemoteStart(
     void ensureWorkerRemoteStarted(state, remote, debug, postResponse);
   }, delayMs);
   return delayMs;
-}
-
-export function abandonWorkerRemote(state: WorkerState): void {
-  if (state.remoteStartTimer !== undefined) {
-    clearTimeout(state.remoteStartTimer);
-    state.remoteStartTimer = undefined;
-  }
-  const transport = state.remoteTransport;
-  state.remoteTransport = undefined;
-  void transport?.close();
-  const stop = state.remoteStop;
-  state.remoteStop = undefined;
-  stop?.();
-  state.remoteEventGeneration = (state.remoteEventGeneration ?? 0) + 1;
-  state.remoteEventSequence = 0;
-  state.remoteSocket = { kind: "idle" };
-  state.remotePending = undefined;
-  state.remoteReady = undefined;
-  state.remoteReset = undefined;
-  state.remoteStartAttempt = 0;
-  state.remoteStartImmediate = false;
-  state.remoteStartWake = undefined;
-  state.remoteKey = undefined;
-  state.remoteWake = undefined;
-  state.remotePullWork = undefined;
-  state.remotePullDiagnostic = undefined;
-  rejectPendingRemoteAuth(state, new Error("Browser remote replication rebuilding."));
 }
 
 export function closeWorkerRemoteSocket(state: WorkerState): void {
@@ -953,7 +878,6 @@ function syncWorkerRemotePullArm(state: WorkerState): void {
 export function startWorkerRemoteLoop(
   state: WorkerState,
   debug: (phase: string, detail?: unknown) => void = () => undefined,
-  onRetired: () => void = () => undefined,
   eventGeneration: number = state.remoteEventGeneration ?? 0,
 ): () => void {
   const remote = state.store.remote;
@@ -988,10 +912,6 @@ export function startWorkerRemoteLoop(
         nextRunIn: event.nextRunAt === undefined ? undefined : event.nextRunAt - getTimerTime(),
         tick,
       });
-    },
-    async () => {
-      teardown();
-      onRetired();
     },
     undefined,
     {
@@ -1155,6 +1075,7 @@ export async function initRuntime(options: {
     const state: WorkerState = {
       emit: options.emit,
       emitRemote: options.emitRemote,
+      emitRemoteError: (error) => emitWorkerRemoteError(state, error),
       opfs,
       pthreads: opened.pthreads,
       runner,

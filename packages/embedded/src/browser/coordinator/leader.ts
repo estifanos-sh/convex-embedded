@@ -4,6 +4,7 @@ import { getTimerTime } from "../../lib/time";
 import { rejectMutationsForRebuild, StoreRecovery, type RecoveryHost } from "../recovery";
 import { assertSameRuntimeIdentity, RuntimeIdentityMismatchError } from "../identity";
 import {
+  copyNativeVisibilityGroup,
   serializeError,
   WorkerCommand,
   WorkerEvent,
@@ -16,7 +17,7 @@ import { normalizeObject } from "../../runtime/codec";
 import type { RunMutationTiming, StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
 import type { RemoteMutationSettlement } from "../../storage/types";
 import { remoteConfigKey } from "../remote";
-import { emitWorkerRemoteError, type WorkerState } from "../runtime";
+import type { WorkerState } from "../runtime";
 import type { BroadcastChannelLike, PeerMessage } from "./protocol";
 import {
   AttachRejection,
@@ -26,9 +27,9 @@ import {
   requestAck,
   workerChannelName,
 } from "./protocol";
-import { clientId, localClientKey } from "./state";
+import { localRunnerKey } from "./state";
 
-export interface ClientState {
+export interface RunnerState {
   activeMutations: number;
   id: string;
   post: (response: WorkerResponse) => void;
@@ -50,13 +51,13 @@ export interface LeaderRecoveryHooks {
 
 export interface FollowerHandle {
   channel: BroadcastChannelLike;
-  clients: Set<string>;
+  runners: Set<string>;
   monitorStarted: boolean;
   workerId: string;
 }
 
 export interface LeaderState {
-  clients: Map<string, ClientState>;
+  runners: Map<string, RunnerState>;
   deadError?: Error;
   eventStop?: () => void;
   followers: Map<string, FollowerHandle>;
@@ -72,7 +73,7 @@ export interface LeaderState {
   watches: Map<string, SharedWatch>;
 }
 
-export type LeaderClient = ClientState;
+export type LeaderRunner = RunnerState;
 export type RemoteFollower = FollowerHandle;
 
 export class LeaderRuntime {
@@ -109,9 +110,9 @@ export class LeaderRuntime {
     return this.state.identity;
   }
 
-  addLocalClient(client: LeaderClient): void {
-    this.state.clients.set(client.id, client);
-    postRemoteSnapshot(this.state, client);
+  addLocalRunner(runner: LeaderRunner): void {
+    this.state.runners.set(runner.id, runner);
+    postRemoteSnapshot(this.state, runner);
   }
 
   attachFollower(
@@ -130,16 +131,16 @@ export class LeaderRuntime {
       op: PeerOp.Attached,
       coordinationId: BrowserCoordinationContractId,
     } satisfies PeerMessage);
-    const client = this.state.clients.get(localClientKey(message.workerId, message.clientId));
-    if (client) postRemoteSnapshot(this.state, client);
+    const runner = this.state.runners.get(localRunnerKey(message.workerId, message.runnerId));
+    if (runner) postRemoteSnapshot(this.state, runner);
   }
 
   followerDelete(workerId: string): void {
     followerDelete(this.state, workerId);
   }
 
-  handle(client: LeaderClient, request: WorkerRequest): Promise<void> {
-    return handleLeaderRequest(this.state, client, request);
+  handle(runner: LeaderRunner, request: WorkerRequest): Promise<void> {
+    return handleLeaderRequest(this.state, runner, request);
   }
 
   enableRecovery(hooks: LeaderRecoveryHooks): StoreRecovery {
@@ -147,7 +148,7 @@ export class LeaderRuntime {
     const host: RecoveryHost = {
       now: () => getTimerTime(),
       emitDegraded: (error) => postEvent(this.state, degradedEvent(error)),
-      emitRemoteError: (error) => emitWorkerRemoteError(this.state.runtime, error),
+      emitRemoteError: (error) => this.state.runtime.emitRemoteError(error),
       closeRemoteSocket: () => hooks.closeRemoteSocket(),
       deadInstance: (error) => this.deadInstance(error),
       walWrite: () => this.state.runtime.store.wal.write(),
@@ -200,7 +201,7 @@ interface SharedWatch {
 }
 
 interface WatchSubscriber {
-  client: ClientState;
+  runner: RunnerState;
   deliveredValue?: unknown;
   hasDeliveredValue: boolean;
   pendingTimer?: ReturnType<typeof setTimeout>;
@@ -216,7 +217,7 @@ interface WatchSubscriber {
 
 type LeaderRequestHandler<T extends WorkerRequest = WorkerRequest> = (
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: T,
 ) => Promise<void> | void;
 
@@ -231,6 +232,16 @@ const leaderRequestHandlers = {
   [WorkerCommand.Upload]: handleUpload,
   [WorkerCommand.Devtools]: handleDevtools,
   [WorkerCommand.DocRead]: handleDocRead,
+  [WorkerCommand.CrdtFieldManifestRead]: handleCrdtFieldManifestRead,
+  [WorkerCommand.CrdtFieldHasPending]: handleCrdtFieldHasPending,
+  [WorkerCommand.CrdtFieldMaterializedRead]: handleCrdtFieldMaterializedRead,
+  [WorkerCommand.CrdtFieldRefusalCount]: handleCrdtFieldRefusalCount,
+  [WorkerCommand.CrdtFieldRefusalGet]: handleCrdtFieldRefusalGet,
+  [WorkerCommand.CrdtFieldRefusalList]: handleCrdtFieldRefusalList,
+  [WorkerCommand.CrdtFieldChangeList]: handleCrdtFieldChangeList,
+  [WorkerCommand.CrdtFieldRefusalRemove]: handleCrdtFieldRefusalRemove,
+  [WorkerCommand.CrdtFieldAuthorExecute]: handleCrdtFieldAuthorExecute,
+  [WorkerCommand.CrdtFieldVisibilityEncode]: handleCrdtFieldVisibilityEncode,
   [WorkerCommand.Mutation]: handleMutation,
   [WorkerCommand.Action]: handleAction,
   [WorkerCommand.Query]: handleQuery,
@@ -253,7 +264,7 @@ export function createLeaderState(options: {
   storagePath: string;
 }): LeaderState {
   const state: LeaderState = {
-    clients: new Map(),
+    runners: new Map(),
     followers: new Map(),
     identity: options.identity,
     leaderEpoch: options.leaderEpoch,
@@ -276,13 +287,13 @@ export function createLeaderState(options: {
 
 export async function handleLeaderRequest(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: WorkerRequest,
 ): Promise<void> {
   try {
-    await leaderRequestHandlers[request.op](leader, client, request as never);
+    await leaderRequestHandlers[request.op](leader, runner, request as never);
   } catch (error) {
-    client.post({ error: serializeError(error), id: request.id, op: WorkerEvent.Result });
+    runner.post({ error: serializeError(error), id: request.id, op: WorkerEvent.Result });
   }
 }
 
@@ -347,13 +358,13 @@ export function attachFollower(
       }
       leader.runtime.remoteKey ??= key;
     }
-    const key = localClientKey(message.workerId, message.clientId);
+    const key = localRunnerKey(message.workerId, message.runnerId);
     const existingFollower = leader.followers.get(message.workerId);
     const follower =
       existingFollower ??
       ({
         channel,
-        clients: new Set(),
+        runners: new Set(),
         monitorStarted: false,
         workerId: message.workerId,
       } satisfies FollowerHandle);
@@ -370,13 +381,13 @@ export function attachFollower(
         coordinationId: BrowserCoordinationContractId,
         response,
       } satisfies PeerMessage);
-    follower.clients.add(key);
-    const existing = leader.clients.get(key);
+    follower.runners.add(key);
+    const existing = leader.runners.get(key);
     if (existing) {
       existing.post = post;
       updateClientRemoteConfigured(leader, existing, message.remote !== undefined);
     } else {
-      leader.clients.set(key, {
+      leader.runners.set(key, {
         activeMutations: 0,
         id: key,
         post,
@@ -417,9 +428,9 @@ export async function handlePeerRequest(
   if (message.leaderEpoch !== leader.leaderEpoch || message.leaderFence !== leader.leaderFence) {
     return;
   }
-  const key = localClientKey(message.fromWorkerId, clientId(message.request));
-  const client = leader.clients.get(key);
-  if (!client) {
+  const key = localRunnerKey(message.fromWorkerId, message.request.runnerId);
+  const runner = leader.runners.get(key);
+  if (!runner) {
     const follower = leader.followers.get(message.fromWorkerId);
     follower?.channel.postMessage({
       leaderEpoch: leader.leaderEpoch,
@@ -439,15 +450,15 @@ export async function handlePeerRequest(
   leader.followers
     .get(message.fromWorkerId)
     ?.channel.postMessage(requestAck(leader.leaderEpoch, leader.leaderFence, message.request.id));
-  await handleLeaderRequest(leader, client, message.request);
+  await handleLeaderRequest(leader, runner, message.request);
 }
 
 export function followerDelete(leader: LeaderState, workerId: string): void {
   const follower = leader.followers.get(workerId);
   if (!follower) return;
-  for (const id of Array.from(follower.clients)) {
-    const client = leader.clients.get(id);
-    if (client) disconnectClient(leader, client);
+  for (const id of Array.from(follower.runners)) {
+    const runner = leader.runners.get(id);
+    if (runner) disconnectRunner(leader, runner);
   }
   follower.channel.close();
   leader.followers.delete(workerId);
@@ -491,93 +502,296 @@ function watchKey(name: string, args: Record<string, unknown>): string {
 
 function handleUnexpectedInit(
   _leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>,
 ): void {
-  client.post({
+  runner.post({
     error: serializeError(new Error("Convex embedded worker is already initialized.")),
     id: request.id,
     op: WorkerEvent.Result,
   });
 }
 
+function assertActive(leader: LeaderState): void {
+  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+}
+
 async function handleQuery(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Query }>,
 ): Promise<void> {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+  assertActive(leader);
   const result = await leader.runtime.runner.runQuery(request.name, request.args, {
     auth: request.auth as never,
   });
-  client.post({ id: request.id, result, op: WorkerEvent.Result });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
 async function handleDocRead(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.DocRead }>,
 ): Promise<void> {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+  assertActive(leader);
   const document = leader.runtime.runner.doc;
   if (document === undefined) {
     throw new Error("This embedded runtime does not support structural documents.");
   }
   const result = await document.read(request.table, request.rowId, request.field);
-  client.post({ id: request.id, result, op: WorkerEvent.Result });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleCrdtFieldManifestRead(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldManifestRead }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (field === undefined) throw new Error("WASM storage does not support materialized fields");
+  const result = await field.crdtManifestRead({
+    table: request.table,
+    rowId: request.rowId,
+    field: request.field,
+  });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleCrdtFieldHasPending(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldHasPending }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (!field?.crdtFieldHasPending)
+    throw new Error("WASM storage does not support durable field status");
+  const result = await field.crdtFieldHasPending({
+    table: request.table,
+    rowId: request.rowId,
+    field: request.field,
+  });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleCrdtFieldMaterializedRead(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldMaterializedRead }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (field === undefined) throw new Error("WASM storage does not support materialized fields");
+  const result = await field.crdtMaterializedRead(
+    request.table,
+    request.rowId,
+    request.field,
+    request.requestJson,
+  );
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleCrdtFieldRefusalCount(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldRefusalCount }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (!field?.crdtRefusalCount) throw new Error("WASM storage does not support refusal recovery");
+  const result = await field.crdtRefusalCount({
+    table: request.table,
+    rowId: request.rowId,
+    field: request.field,
+  });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleCrdtFieldRefusalGet(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldRefusalGet }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (!field?.crdtRefusalGet) throw new Error("WASM storage does not support refusal recovery");
+  const result = await field.crdtRefusalGet({
+    table: request.table,
+    rowId: request.rowId,
+    field: request.field,
+    id: {
+      bytes: Uint8Array.from(request.targetGroupId.bytes),
+      key: request.targetGroupId.key,
+    },
+  });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleCrdtFieldRefusalList(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldRefusalList }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (!field?.crdtRefusalList) throw new Error("WASM storage does not support refusal recovery");
+  const result = await field.crdtRefusalList({
+    table: request.table,
+    rowId: request.rowId,
+    field: request.field,
+    limit: request.limit,
+    ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+  });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleCrdtFieldChangeList(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldChangeList }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (!field?.crdtChangeList) throw new Error("WASM storage does not support change journals");
+  const result = await field.crdtChangeList({
+    table: request.table,
+    rowId: request.rowId,
+    field: request.field,
+    limit: request.limit,
+    ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+  });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleCrdtFieldRefusalRemove(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldRefusalRemove }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (!field?.crdtRefusalRemove) throw new Error("WASM storage does not support refusal recovery");
+  const removed = await field.crdtRefusalRemove({
+    table: request.table,
+    rowId: request.rowId,
+    field: request.field,
+    id: {
+      bytes: Uint8Array.from(request.targetGroupId.bytes),
+      key: request.targetGroupId.key,
+    },
+  });
+  runner.post({ id: request.id, result: removed, op: WorkerEvent.Result });
+}
+
+async function handleCrdtFieldVisibilityEncode(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldVisibilityEncode }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (field === undefined) throw new Error("WASM storage does not support materialized fields");
+  const encoded = await field.crdtFieldVisibilityEncode(
+    {
+      table: request.table,
+      rowId: request.rowId,
+      field: request.field,
+      kind: request.kind,
+    },
+    {
+      bytes: Uint8Array.from(request.targetGroupId.bytes),
+      key: request.targetGroupId.key,
+    },
+    request.visible,
+  );
+  runner.post({
+    id: request.id,
+    result: copyNativeVisibilityGroup(encoded),
+    op: WorkerEvent.Result,
+  });
+}
+
+async function handleCrdtFieldAuthorExecute(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldAuthorExecute }>,
+): Promise<void> {
+  assertActive(leader);
+  const executed = leader.runtime.store.crdtFieldAuthorExecute(
+    {
+      table: request.table,
+      rowId: request.rowId,
+      field: request.field,
+      kind: request.kind,
+    },
+    request.plan,
+  );
+  runner.post({
+    id: request.id,
+    result: {
+      groupId: {
+        bytes: Uint8Array.from(executed.groupId.bytes),
+        key: executed.groupId.key,
+      },
+      result: structuredClone(executed.result),
+      update: Uint8Array.from(executed.update),
+    },
+    op: WorkerEvent.Result,
+  });
 }
 
 async function handleAction(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Action }>,
 ): Promise<void> {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+  assertActive(leader);
   const result = await leader.runtime.runner.runAction(request.name, request.args, {
     allowInternal: true,
     auth: request.auth as never,
   });
-  client.post({ id: request.id, result, op: WorkerEvent.Result });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
 async function handleRoute(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Route }>,
 ): Promise<void> {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+  assertActive(leader);
   const result = await leader.runtime.runner.route(request.name, request.args, request.kind);
-  client.post({ id: request.id, result, op: WorkerEvent.Result });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
 async function handleIdentityRead(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.IdentityRead }>,
 ): Promise<void> {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+  assertActive(leader);
   const result = await leader.runtime.runner.identity.read();
-  client.post({ id: request.id, result, op: WorkerEvent.Result });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
 async function handleIdentityWrite(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.IdentityWrite }>,
 ): Promise<void> {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+  assertActive(leader);
   await leader.runtime.runner.identity.write(request.identityKey);
-  client.post({ id: request.id, result: null, op: WorkerEvent.Result });
+  runner.post({ id: request.id, result: null, op: WorkerEvent.Result });
 }
 
 async function handleRemoteIdentityRead(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.RemoteIdentityRead }>,
 ): Promise<void> {
   try {
     const result = await leader.runtime.runner.remote?.identity.read();
-    client.post({ id: request.id, result, op: WorkerEvent.Result });
+    runner.post({ id: request.id, result, op: WorkerEvent.Result });
   } catch (error) {
     await leader.runtime.remoteReset?.();
     throw error;
@@ -586,41 +800,41 @@ async function handleRemoteIdentityRead(
 
 async function handleUpload(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Upload }>,
 ): Promise<void> {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+  assertActive(leader);
   const buffer = request.bytes.buffer.slice(
     request.bytes.byteOffset,
     request.bytes.byteOffset + request.bytes.byteLength,
   ) as ArrayBuffer;
   const blob = new Blob([buffer], { type: request.contentType });
   const result = await leader.runtime.runner.handleUpload(request.url, blob);
-  client.post({ id: request.id, result, op: WorkerEvent.Result });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
 async function handleDevtools(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Devtools }>,
 ): Promise<void> {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+  assertActive(leader);
   const result = await leader.runtime.runner.devtools(request.request);
-  client.post({ id: request.id, result, op: WorkerEvent.Result });
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
 async function handleMutation(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Mutation }>,
 ): Promise<void> {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
-  client.activeMutations += 1;
+  assertActive(leader);
+  runner.activeMutations += 1;
   const mutationId = request.mutationId;
   try {
     let running = leader.mutations.get(mutationId);
     if (running) {
-      client.post({ id: request.id, mutationId, op: WorkerEvent.MutationAccepted });
+      runner.post({ id: request.id, mutationId, op: WorkerEvent.MutationAccepted });
     } else {
       let rejectRunning!: (error: unknown) => void;
       const entry: RunningMutation = {
@@ -636,7 +850,7 @@ async function handleMutation(
                 rngSeed: request.rngSeed,
               },
               onAccepted: (acceptedMutationId) =>
-                client.post({
+                runner.post({
                   id: request.id,
                   mutationId: acceptedMutationId,
                   op: WorkerEvent.MutationAccepted,
@@ -658,19 +872,19 @@ async function handleMutation(
       leader.mutations.set(mutationId, running);
     }
     const result = await running.promise;
-    client.post({ id: request.id, result, timing: running.timing, op: WorkerEvent.Result });
+    runner.post({ id: request.id, result, timing: running.timing, op: WorkerEvent.Result });
   } finally {
-    client.activeMutations -= 1;
-    flushClientWatchUpdates(leader, client);
+    runner.activeMutations -= 1;
+    flushRunnerWatchUpdates(leader, runner);
   }
 }
 
 function handleWatchStart(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.WatchStart }>,
 ): void {
-  stopClientWatch(leader, client, request.watchId);
+  stopRunnerWatch(leader, runner, request.watchId);
   const key = watchKey(request.name, { ...request.args, __auth: request.auth ?? null });
   let watch = leader.watches.get(key);
   if (!watch) {
@@ -687,76 +901,76 @@ function handleWatchStart(
     watch.stop = startSharedWatch(leader, watch);
     leader.watches.set(key, watch);
   }
-  const subscriberKey = `${client.id}:${request.watchId}`;
+  const subscriberKey = `${runner.id}:${request.watchId}`;
   const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
   watch.subscribers.set(subscriberKey, {
-    client,
+    runner,
     hasDeliveredValue: false,
-    post: (response) => client.post(response),
-    remoteConfigured: client.remoteConfigured,
+    post: (response) => runner.post(response),
+    remoteConfigured: runner.remoteConfigured,
     watchId: request.watchId,
   });
   if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) writeRemoteScope(leader);
-  client.watches.set(request.watchId, key);
-  client.post({ id: request.id, op: WorkerEvent.Result });
+  runner.watches.set(request.watchId, key);
+  runner.post({ id: request.id, op: WorkerEvent.Result });
   if (watch.hasValue) {
     queueWatchValue(watch.subscribers.get(subscriberKey)!, watch.value);
   } else if (watch.error) {
-    client.post({ error: watch.error, op: WorkerEvent.WatchFailed, watchId: request.watchId });
+    runner.post({ error: watch.error, op: WorkerEvent.WatchFailed, watchId: request.watchId });
   }
 }
 
 function handleWatchStop(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.WatchStop }>,
 ): void {
-  stopClientWatch(leader, client, request.watchId);
-  client.post({ id: request.id, op: WorkerEvent.Result });
+  stopRunnerWatch(leader, runner, request.watchId);
+  runner.post({ id: request.id, op: WorkerEvent.Result });
 }
 
 function handleClose(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Close }>,
 ): void {
-  disconnectClient(leader, client);
-  client.post({ id: request.id, op: WorkerEvent.Result });
+  disconnectRunner(leader, runner);
+  runner.post({ id: request.id, op: WorkerEvent.Result });
 }
 
 async function handleAuthTokenResult(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.AuthTokenResult }>,
 ): Promise<void> {
   const { handleWorkerRemoteAuthResult } = await import("../runtime");
   handleWorkerRemoteAuthResult(leader.runtime, request);
-  client.post({ id: request.id, op: WorkerEvent.Result });
+  runner.post({ id: request.id, op: WorkerEvent.Result });
 }
 
 async function handleRemoteNetworkWrite(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.RemoteNetworkWrite }>,
 ): Promise<void> {
   const { writeWorkerRemoteNetwork } = await import("../runtime");
   writeWorkerRemoteNetwork(leader.runtime, request.online);
-  client.post({ id: request.id, op: WorkerEvent.Result });
+  runner.post({ id: request.id, op: WorkerEvent.Result });
 }
 
 function handleUnexpectedStorageOwnerWrite(
   _leader: LeaderState,
-  _client: ClientState,
+  _runner: RunnerState,
   _request: Extract<WorkerRequest, { op: typeof WorkerCommand.StorageOwnerWrite }>,
 ): never {
   throw new Error("Storage ownership grants are local to the requesting page runtime.");
 }
 
-function stopClientWatch(leader: LeaderState, client: ClientState, watchId: number): void {
-  const key = client.watches.get(watchId);
+function stopRunnerWatch(leader: LeaderState, runner: RunnerState, watchId: number): void {
+  const key = runner.watches.get(watchId);
   if (!key) return;
-  client.watches.delete(watchId);
-  const subscriberKey = `${client.id}:${watchId}`;
+  runner.watches.delete(watchId);
+  const subscriberKey = `${runner.id}:${watchId}`;
   const watch = leader.watches.get(key);
   if (!watch) return;
   const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
@@ -852,7 +1066,7 @@ function enqueueWatchUpdate(
         };
   if (subscriber.pendingTimer !== undefined) return;
   subscriber.pendingTimer = setTimeout(() => {
-    if (subscriber.client.activeMutations > 0) {
+    if (subscriber.runner.activeMutations > 0) {
       subscriber.pendingTimer = undefined;
       return;
     }
@@ -905,10 +1119,10 @@ function clearPendingWatchUpdate(subscriber: WatchSubscriber | undefined): void 
   subscriber.pendingValue = undefined;
 }
 
-function flushClientWatchUpdates(leader: LeaderState, client: ClientState): void {
-  if (client.activeMutations > 0) return;
-  for (const [watchId, key] of client.watches) {
-    const subscriber = leader.watches.get(key)?.subscribers.get(`${client.id}:${watchId}`);
+function flushRunnerWatchUpdates(leader: LeaderState, runner: RunnerState): void {
+  if (runner.activeMutations > 0) return;
+  for (const [watchId, key] of runner.watches) {
+    const subscriber = leader.watches.get(key)?.subscribers.get(`${runner.id}:${watchId}`);
     if (!subscriber?.pendingUpdate || subscriber.pendingTimer !== undefined) continue;
     queueWatchValue(subscriber, subscriber.pendingValue);
   }
@@ -934,14 +1148,14 @@ function postEvent(
       ? {}
       : { settlements: [...settlements] }),
   };
-  for (const client of leader.clients.values()) {
-    if (canReadEvent(client, forwarded)) client.post(response);
+  for (const runner of leader.runners.values()) {
+    if (canReadEvent(runner, forwarded)) runner.post(response);
   }
 }
 
-function postRemoteSnapshot(leader: LeaderState, client: ClientState): void {
-  if (!client.remoteConfigured || !leader.runtime.remoteEvent) return;
-  client.post({
+function postRemoteSnapshot(leader: LeaderState, runner: RunnerState): void {
+  if (!runner.remoteConfigured || !leader.runtime.remoteEvent) return;
+  runner.post({
     event: {
       ...leader.runtime.remoteEvent,
       incarnation: leader.leaderEpoch,
@@ -951,8 +1165,8 @@ function postRemoteSnapshot(leader: LeaderState, client: ClientState): void {
   });
 }
 
-function canReadEvent(client: ClientState, event: DiagnosticEvent): boolean {
-  return client.remoteConfigured || !isRemoteScopedEvent(event);
+function canReadEvent(runner: RunnerState, event: DiagnosticEvent): boolean {
+  return runner.remoteConfigured || !isRemoteScopedEvent(event);
 }
 
 function isRemoteScopedEvent(event: DiagnosticEvent): boolean {
@@ -976,14 +1190,14 @@ function writeRemoteScope(leader: LeaderState): void {
 
 function updateClientRemoteConfigured(
   leader: LeaderState,
-  client: ClientState,
+  runner: RunnerState,
   remoteConfigured: boolean,
 ): void {
-  if (client.remoteConfigured === remoteConfigured) return;
-  client.remoteConfigured = remoteConfigured;
+  if (runner.remoteConfigured === remoteConfigured) return;
+  runner.remoteConfigured = remoteConfigured;
   let changed = false;
-  for (const [watchId, key] of client.watches) {
-    const subscriber = leader.watches.get(key)?.subscribers.get(`${client.id}:${watchId}`);
+  for (const [watchId, key] of runner.watches) {
+    const subscriber = leader.watches.get(key)?.subscribers.get(`${runner.id}:${watchId}`);
     if (subscriber === undefined || subscriber.remoteConfigured === remoteConfigured) continue;
     subscriber.remoteConfigured = remoteConfigured;
     changed = true;
@@ -992,17 +1206,17 @@ function updateClientRemoteConfigured(
   stopRemoteIfIdle(leader);
 }
 
-function disconnectClient(leader: LeaderState, client: ClientState): void {
-  for (const watchId of Array.from(client.watches.keys())) stopClientWatch(leader, client, watchId);
-  leader.clients.delete(client.id);
-  const follower = leader.followers.get(client.workerId);
-  follower?.clients.delete(client.id);
+function disconnectRunner(leader: LeaderState, runner: RunnerState): void {
+  for (const watchId of Array.from(runner.watches.keys())) stopRunnerWatch(leader, runner, watchId);
+  leader.runners.delete(runner.id);
+  const follower = leader.followers.get(runner.workerId);
+  follower?.runners.delete(runner.id);
   stopRemoteIfIdle(leader);
 }
 
 function hasRemoteClient(leader: LeaderState): boolean {
-  for (const client of leader.clients.values()) {
-    if (client.remoteConfigured) return true;
+  for (const runner of leader.runners.values()) {
+    if (runner.remoteConfigured) return true;
   }
   return false;
 }

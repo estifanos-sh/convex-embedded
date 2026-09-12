@@ -1,4 +1,5 @@
 import { randomId } from "../../lib/random";
+import { deferred, type Deferred } from "../../lib/promise";
 import { getTimerTime } from "../../lib/time";
 import { assertSameBundleIdentity, createRuntimeIdentity, runtimeScope } from "../identity";
 import {
@@ -16,8 +17,7 @@ import {
   workerGlobal,
 } from "./env";
 import { RequestOutbox } from "./outbox";
-import { LeaderRuntime, type LeaderClient, type RemoteFollower } from "./leader";
-import { Mailbox } from "./mailbox";
+import { LeaderRuntime, type LeaderRunner, type RemoteFollower } from "./leader";
 import {
   controlChannelName,
   compareFence,
@@ -27,22 +27,17 @@ import {
   isControlMessage,
   isForeignCoordinationFrame,
   isPeerMessage,
+  isWorkerRequest,
   PeerOp,
   RejectCode,
   workerChannelName,
   workerLockName,
+  type BroadcastChannelLike,
   type ControlMessage,
   type InitRequest,
   type PeerMessage,
 } from "./protocol";
-import {
-  DEFAULT_COORDINATOR_TIMEOUTS,
-  clientId,
-  deferred,
-  localClientKey,
-  type CoordinatorTimeouts,
-  type Deferred,
-} from "./state";
+import { DEFAULT_COORDINATOR_TIMEOUTS, localRunnerKey, type CoordinatorTimeouts } from "./state";
 
 export interface CoordinatorRuntime {
   start(): Promise<void>;
@@ -89,7 +84,7 @@ function isFollowerOwnership(
 }
 
 interface RuntimeAddress {
-  clientId: string;
+  runnerId: string;
   controlName: string;
   identity: NonNullable<InitRequest["identity"]>;
   scope: string;
@@ -114,7 +109,7 @@ interface LeaderDiscovery {
 const MAX_ATTACH_BACKOFF_EXPONENT = 16;
 interface RuntimeResources {
   control?: Mailbox<ControlMessage>;
-  localClient: LeaderClient;
+  localRunner: LeaderRunner;
   leaderFence?: string;
   leaderEpoch?: string;
   ownership: RuntimeOwnership;
@@ -182,6 +177,46 @@ const localRequestHandlers = new Map<WorkerCommandCode, LocalRequestHandler>([
   [WorkerCommand.Action, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
   [WorkerCommand.Query, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
   [WorkerCommand.DocRead, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
+  [
+    WorkerCommand.CrdtFieldHasPending,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
+  [
+    WorkerCommand.CrdtFieldManifestRead,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
+  [
+    WorkerCommand.CrdtFieldMaterializedRead,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
+  [
+    WorkerCommand.CrdtFieldRefusalCount,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
+  [
+    WorkerCommand.CrdtFieldRefusalGet,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
+  [
+    WorkerCommand.CrdtFieldRefusalList,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
+  [
+    WorkerCommand.CrdtFieldChangeList,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
+  [
+    WorkerCommand.CrdtFieldRefusalRemove,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
+  [
+    WorkerCommand.CrdtFieldVisibilityEncode,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
+  [
+    WorkerCommand.CrdtFieldAuthorExecute,
+    (runtime, request) => runtime.handleRuntimeRequest(request as never),
+  ],
   [WorkerCommand.Route, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
   [
     WorkerCommand.IdentityRead,
@@ -225,7 +260,8 @@ const peerHandlers = new Map<number, PeerHandler>([
 export function createConvexEmbeddedCoordinatedWorkerFromMessage(): void {
   const state = workerCoordinatorState();
   workerGlobal().onmessage = (event) => {
-    const request = event.data as WorkerRequest;
+    if (!isWorkerRequest(event.data)) return;
+    const request = event.data;
     if (request.op === WorkerCommand.Init) {
       if (state.runtime) {
         postDefault({
@@ -283,9 +319,8 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
 
     const workerId = env.randomId("worker");
     const scope = runtimeScope(init.identity);
-    const id = clientId(init);
     const address: RuntimeAddress = {
-      clientId: id,
+      runnerId: init.runnerId,
       controlName: controlChannelName(init.identity.storageId),
       identity: init.identity,
       scope,
@@ -298,9 +333,9 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
       post: (response) => this.postLocal(response),
       setTimer: (callback, ms) => this.env.setTimer(callback, ms),
     });
-    const localClient: LeaderClient = {
+    const localRunner: LeaderRunner = {
       activeMutations: 0,
-      id: localClientKey(workerId, id),
+      id: localRunnerKey(workerId, init.runnerId),
       post: (response) => this.postRuntimeResponse(response),
       remoteConfigured: init.remote !== undefined,
       watches: new Map(),
@@ -320,7 +355,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
         lifecycle: "starting",
       },
       resources: {
-        localClient,
+        localRunner,
         ownership: { ownership: "seeking" },
         workerLease,
       },
@@ -376,7 +411,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     try {
       const ownership = this.state.resources.ownership;
       if (ownership.ownership === "leader") {
-        void ownership.leader.handle(this.state.resources.localClient, request);
+        void ownership.leader.handle(this.state.resources.localRunner, request);
         return;
       }
       this.state.outbox.record(request);
@@ -603,7 +638,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     if (ownership.ownership !== "leader" && ownership.ownership !== "follower") return;
     this.state.outbox.markSent(request.id);
     if (ownership.ownership === "leader") {
-      void ownership.leader.handle(this.state.resources.localClient, request);
+      void ownership.leader.handle(this.state.resources.localRunner, request);
       return;
     }
     ownership.mailbox.send({
@@ -684,7 +719,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     };
     this.postDebug("worker:coordination:attaching", { leaderEpoch, leaderId });
     mailbox.send({
-      clientId: this.state.address.clientId,
+      runnerId: this.state.address.runnerId,
       identity: this.state.address.identity,
       leaderEpoch,
       leaderFence,
@@ -760,7 +795,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
         coordinationId: BrowserCoordinationContractId,
         scope: this.state.address.scope,
       });
-      leader.addLocalClient(this.state.resources.localClient);
+      leader.addLocalRunner(this.state.resources.localRunner);
       const { closeWorkerRemoteSocket, ensureWorkerRemoteStarted } = await import("../runtime");
       leader.enableRecovery({
         closeRemoteSocket: () => {
@@ -969,7 +1004,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
         return;
       }
       this.state.resources.control?.send({
-        clientId: this.state.address.clientId,
+        runnerId: this.state.address.runnerId,
         identity: this.state.address.identity,
         op: ControlOp.SeekLeader,
         coordinationId: BrowserCoordinationContractId,
@@ -1125,6 +1160,46 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     }
     peerHandlers.get(message.op)?.(this, message as never);
   };
+}
+
+class Mailbox<T> {
+  private closed = false;
+  private readonly listen: boolean;
+  private readonly listeners = new Set<(message: T) => void>();
+  private readonly onMessage = (event: { data: unknown }) => {
+    for (const listener of this.listeners) listener(event.data as T);
+  };
+
+  constructor(
+    readonly name: string,
+    private readonly channel: BroadcastChannelLike,
+    options: { listen?: boolean } = {},
+  ) {
+    this.listen = options.listen ?? true;
+    if (this.listen) this.channel.addEventListener("message", this.onMessage);
+  }
+
+  on(listener: (message: T) => void): () => void {
+    if (!this.listen) {
+      throw new Error(`Mailbox ${this.name} is send-only.`);
+    }
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  send(message: T): void {
+    if (!this.closed) this.channel.postMessage(message);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.listeners.clear();
+    if (this.listen) this.channel.removeEventListener("message", this.onMessage);
+    this.channel.close();
+  }
 }
 
 function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {

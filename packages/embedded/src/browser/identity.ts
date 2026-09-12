@@ -1,7 +1,6 @@
 import type { RuntimeIdentity } from "./protocol";
 import { browserStorageId } from "./storage";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
-import { EMBEDDED_STORE_EPOCH } from "../storage/abi";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 
 declare const __EMBEDDED_PACKAGE_VERSION__: string | undefined;
@@ -36,7 +35,6 @@ export function createRuntimeIdentity(storageId = browserStorageId()): RuntimeId
     contractId: CURRENT_WIRE_CONTRACT_ID,
     schemaHash: embeddedIdentity.schemaHash,
     storageId,
-    storeFormatVersion: EMBEDDED_STORE_EPOCH,
     storageBindingId: CURRENT_STORAGE_BINDING_CONTRACT_ID,
   };
 }
@@ -65,7 +63,6 @@ const bundleIdentityFields = [
   "packageVersion",
   "contractId",
   "schemaHash",
-  "storeFormatVersion",
   "storageBindingId",
 ] as const satisfies ReadonlyArray<keyof RuntimeIdentity>;
 
@@ -92,7 +89,6 @@ function identityFieldLabel(field: keyof RuntimeIdentity): string {
   if (field === "packageVersion") return "package";
   if (field === "contractId") return "protocol";
   if (field === "storageBindingId") return "storage runtime";
-  if (field === "storeFormatVersion") return "store format";
   return "storage";
 }
 

@@ -4,7 +4,7 @@ import { decodeError, encodeError } from "../runtime/codec";
 import { EmbeddedError, isEmbeddedError, type EmbeddedErrorCode } from "../lib/error";
 import type { RunnerDevtoolsRequest, RunMutationTiming } from "../runtime/runner";
 import type { DiagnosticEvent } from "../runtime/events";
-import type { RemoteMutationSettlement } from "../storage/types";
+import type { NativeVisibilityGroup, RemoteMutationSettlement } from "../storage/types";
 
 export type EmbeddedWorker = {
   addEventListener(type: "message", callback: (event: { data: unknown }) => void): void;
@@ -19,6 +19,12 @@ export type EmbeddedWorker = {
 
 export type EmbeddedWorkerSource = EmbeddedWorker | (() => EmbeddedWorker);
 
+export const copyNativeVisibilityGroup = (group: NativeVisibilityGroup): NativeVisibilityGroup => ({
+  groupId: { bytes: Uint8Array.from(group.groupId.bytes), key: group.groupId.key },
+  operationId: { bytes: Uint8Array.from(group.operationId.bytes), key: group.operationId.key },
+  update: Uint8Array.from(group.update),
+});
+
 export interface RuntimeIdentity {
   moduleGraphHash: string;
   packageVersion: string;
@@ -27,7 +33,6 @@ export interface RuntimeIdentity {
   setupGraphHash?: string;
   setupReference?: string;
   storageId: string;
-  storeFormatVersion: number;
   storageBindingId: string;
 }
 
@@ -49,6 +54,16 @@ export const WorkerCommand = {
   StorageOwnerWrite: 17,
   Action: 18,
   DocRead: 19,
+  CrdtFieldAuthorExecute: 20,
+  CrdtFieldManifestRead: 23,
+  CrdtFieldMaterializedRead: 24,
+  CrdtFieldVisibilityEncode: 25,
+  CrdtFieldRefusalCount: 26,
+  CrdtFieldRefusalGet: 27,
+  CrdtFieldRefusalList: 28,
+  CrdtFieldRefusalRemove: 29,
+  CrdtFieldChangeList: 30,
+  CrdtFieldHasPending: 31,
 } as const;
 
 export type WorkerCommandCode = (typeof WorkerCommand)[keyof typeof WorkerCommand];
@@ -67,7 +82,15 @@ export const WorkerEvent = {
 
 export type WorkerRequest =
   | {
-      clientId?: string;
+      runnerId: string;
+      field: string;
+      id: number;
+      op: typeof WorkerCommand.CrdtFieldHasPending;
+      rowId: string;
+      table: string;
+    }
+  | {
+      runnerId: string;
       debug?: boolean;
       id: number;
       identity?: RuntimeIdentity;
@@ -75,7 +98,7 @@ export type WorkerRequest =
       setup?: { graphHash: string; reference: string };
       remote?: {
         authFetchToken: boolean;
-        clientId?: string;
+        convexClientHeader?: string;
         moduleGraphHash: string;
         operationTimeoutMs?: number;
         contractId: string;
@@ -88,7 +111,7 @@ export type WorkerRequest =
     }
   | {
       authRequestId: number;
-      clientId?: string;
+      runnerId: string;
       error?: SerializedError;
       id: number;
       op: typeof WorkerCommand.AuthTokenResult;
@@ -97,7 +120,7 @@ export type WorkerRequest =
   | {
       args: Record<string, unknown>;
       auth?: unknown;
-      clientId?: string;
+      runnerId: string;
       id: number;
       name: string;
       op: typeof WorkerCommand.Query;
@@ -105,7 +128,7 @@ export type WorkerRequest =
   | {
       args: Record<string, unknown>;
       auth?: unknown;
-      clientId?: string;
+      runnerId: string;
       id: number;
       name: string;
       op: typeof WorkerCommand.Action;
@@ -113,7 +136,7 @@ export type WorkerRequest =
   | {
       args: Record<string, unknown>;
       auth?: unknown;
-      clientId?: string;
+      runnerId: string;
       id: number;
       mutationId: string;
       mutationIsFresh?: boolean;
@@ -123,41 +146,41 @@ export type WorkerRequest =
     }
   | {
       args: Record<string, unknown>;
-      clientId?: string;
+      runnerId: string;
       id: number;
       kind: "query" | "mutation" | "action";
       name: string;
       op: typeof WorkerCommand.Route;
     }
   | {
-      clientId?: string;
+      runnerId: string;
       id: number;
       op: typeof WorkerCommand.IdentityRead;
     }
   | {
-      clientId?: string;
+      runnerId: string;
       id: number;
       identityKey: string;
       op: typeof WorkerCommand.IdentityWrite;
     }
   | {
-      clientId?: string;
+      runnerId: string;
       id: number;
       op: typeof WorkerCommand.RemoteIdentityRead;
     }
   | {
-      clientId?: string;
+      runnerId: string;
       id: number;
       online: boolean;
       op: typeof WorkerCommand.RemoteNetworkWrite;
     }
   | {
-      clientId?: string;
+      runnerId: string;
       id: number;
       op: typeof WorkerCommand.StorageOwnerWrite;
     }
   | {
-      clientId?: string;
+      runnerId: string;
       field: string;
       id: number;
       op: typeof WorkerCommand.DocRead;
@@ -165,15 +188,99 @@ export type WorkerRequest =
       table: string;
     }
   | {
+      runnerId: string;
+      field: string;
+      id: number;
+      op: typeof WorkerCommand.CrdtFieldRefusalCount;
+      rowId: string;
+      table: string;
+    }
+  | {
+      runnerId: string;
+      field: string;
+      id: number;
+      op: typeof WorkerCommand.CrdtFieldRefusalGet;
+      rowId: string;
+      table: string;
+      targetGroupId: { bytes: Uint8Array; key: string };
+    }
+  | {
+      runnerId: string;
+      cursor?: string;
+      field: string;
+      id: number;
+      limit: number;
+      op: typeof WorkerCommand.CrdtFieldRefusalList;
+      rowId: string;
+      table: string;
+    }
+  | {
+      runnerId: string;
+      cursor?: string;
+      field: string;
+      id: number;
+      limit: number;
+      op: typeof WorkerCommand.CrdtFieldChangeList;
+      rowId: string;
+      table: string;
+    }
+  | {
+      runnerId: string;
+      field: string;
+      id: number;
+      op: typeof WorkerCommand.CrdtFieldRefusalRemove;
+      rowId: string;
+      table: string;
+      targetGroupId: { bytes: Uint8Array; key: string };
+    }
+  | {
+      runnerId: string;
+      field: string;
+      id: number;
+      kind: "count" | "doc" | "set" | "text";
+      op: typeof WorkerCommand.CrdtFieldAuthorExecute;
+      plan: string;
+      rowId: string;
+      table: string;
+    }
+  | {
+      runnerId: string;
+      field: string;
+      id: number;
+      op: typeof WorkerCommand.CrdtFieldManifestRead;
+      rowId: string;
+      table: string;
+    }
+  | {
+      runnerId: string;
+      field: string;
+      id: number;
+      op: typeof WorkerCommand.CrdtFieldMaterializedRead;
+      requestJson: string;
+      rowId: string;
+      table: string;
+    }
+  | {
+      runnerId: string;
+      field: string;
+      id: number;
+      kind: "count" | "doc" | "set" | "text";
+      op: typeof WorkerCommand.CrdtFieldVisibilityEncode;
+      rowId: string;
+      table: string;
+      targetGroupId: { bytes: Uint8Array; key: string };
+      visible: boolean;
+    }
+  | {
       bytes: Uint8Array;
-      clientId?: string;
+      runnerId: string;
       contentType?: string;
       id: number;
       op: typeof WorkerCommand.Upload;
       url: string;
     }
   | {
-      clientId?: string;
+      runnerId: string;
       id: number;
       op: typeof WorkerCommand.Devtools;
       request: RunnerDevtoolsRequest;
@@ -181,20 +288,20 @@ export type WorkerRequest =
   | {
       args: Record<string, unknown>;
       auth?: unknown;
-      clientId?: string;
+      runnerId: string;
       id: number;
       name: string;
       op: typeof WorkerCommand.WatchStart;
       watchId: number;
     }
   | {
-      clientId?: string;
+      runnerId: string;
       id: number;
       op: typeof WorkerCommand.WatchStop;
       watchId: number;
     }
   | {
-      clientId?: string;
+      runnerId: string;
       id: number;
       op: typeof WorkerCommand.Close;
     };

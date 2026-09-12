@@ -4,7 +4,7 @@ import {
   type NapiModule,
   WASI,
 } from "@napi-rs/wasm-runtime";
-import { OpfsDirectory, opfsImports } from "./opfs";
+import { OpfsDirectory, opfsImports, opfsStubImports } from "./opfs";
 import { validateStorageArtifact, type StorageArtifactModule } from "../storage/artifact";
 import { EmbeddedError } from "../lib/error";
 
@@ -30,10 +30,6 @@ export class PthreadRegistry {
       } catch {}
     }
     this.workers.clear();
-  }
-
-  get size(): number {
-    return this.workers.size;
   }
 }
 
@@ -65,7 +61,6 @@ export type WasmSource =
 
 export interface LoadWasmOptions {
   debug?: (phase: string, detail?: unknown) => void;
-  initialMemoryPages?: number;
   opfs?: OpfsDirectory;
   registry?: PthreadRegistry;
 }
@@ -96,7 +91,6 @@ export async function loadWasmModule(
     options.worker ?? (() => defaultWorker(loadOptions.debug)),
     loadOptions.opfs,
     loadOptions.debug,
-    loadOptions.initialMemoryPages,
     loadOptions.registry,
   );
   loadOptions.debug?.("worker:wasm:instantiate:done");
@@ -105,8 +99,6 @@ export async function loadWasmModule(
 
 const MEMORY_HEADROOM_PAGES = 256;
 
-const PACKAGED_ARTIFACT_MEMORY_PAGES = 1009;
-
 const MAX_MEMORY_PAGES = 8192;
 
 async function instantiateStorageModule(
@@ -114,14 +106,13 @@ async function instantiateStorageModule(
   worker: () => BrowserWorker,
   opfs: OpfsDirectory | undefined,
   debug: ((phase: string, detail?: unknown) => void) | undefined,
-  initialMemoryPages?: number,
   registry?: PthreadRegistry,
 ): Promise<NapiModule> {
   assertCrossOriginIsolated();
   const context = getDefaultContext();
   const wasi = new WASI({ version: "preview1" });
   const program = await resolveWasmProgram(bytes, debug);
-  const initial = Math.min(initialMemoryPages ?? program.initialPages, MAX_MEMORY_PAGES);
+  const initial = Math.min(program.initialPages, MAX_MEMORY_PAGES);
   debug?.("worker:wasm:memory", {
     initial,
     maximum: MAX_MEMORY_PAGES,
@@ -164,7 +155,7 @@ async function instantiateStorageModule(
           ...importObject.env,
           ...importObject.napi,
           ...importObject.emnapi,
-          ...(opfs ? opfsImports(opfs, memory) : {}),
+          ...(opfs ? opfsImports(opfs, memory) : opfsStubImports()),
           memory,
         };
         return importObject;
@@ -186,6 +177,7 @@ async function resolveWasmProgram(
     };
   }
   const url = new URL("./wasm/index.wasm", import.meta.url);
+  const initialPages = await fetchPackagedMemoryPages();
   if (typeof WebAssembly.compileStreaming === "function") {
     try {
       debug?.("worker:wasm:fetch:stream:start");
@@ -193,7 +185,7 @@ async function resolveWasmProgram(
       debug?.("worker:wasm:fetch:stream:done");
       return {
         source,
-        initialPages: PACKAGED_ARTIFACT_MEMORY_PAGES + MEMORY_HEADROOM_PAGES,
+        initialPages,
         streamed: true,
       };
     } catch (error) {
@@ -207,7 +199,7 @@ async function resolveWasmProgram(
   debug?.("worker:wasm:fetch:buffered:done", { bytes: buffered.byteLength });
   return {
     source: buffered,
-    initialPages: initialMemoryPagesFromDeclared(declaredMemoryPages(buffered)),
+    initialPages,
     streamed: false,
   };
 }
@@ -222,10 +214,7 @@ function createSharedMemory(initial: number): { buffer: ArrayBufferLike } {
 
 function initialMemoryPagesFromDeclared(declared: number | undefined): number {
   if (declared === undefined) {
-    throw new Error(
-      "browser WASM artifact memory import could not be parsed; pass initialMemoryPages only " +
-        "for an explicitly reviewed custom artifact.",
-    );
+    throw new Error("browser WASM artifact memory import could not be parsed");
   }
   return declared + MEMORY_HEADROOM_PAGES;
 }
@@ -319,6 +308,23 @@ async function fetchPackagedWasm(url: URL): Promise<ArrayBuffer> {
     throw new Error(`failed to load browser WASM storage artifact: ${response.status}`);
   }
   return response.arrayBuffer();
+}
+
+async function fetchPackagedMemoryPages(): Promise<number> {
+  const response = await fetch(new URL("./wasm/memory.json", import.meta.url));
+  if (!response.ok) {
+    throw new Error(`failed to load browser WASM memory metadata: ${response.status}`);
+  }
+  const value = (await response.json()) as { initialMemoryPages?: unknown };
+  if (
+    typeof value.initialMemoryPages !== "number" ||
+    !Number.isSafeInteger(value.initialMemoryPages) ||
+    value.initialMemoryPages <= 0 ||
+    value.initialMemoryPages > MAX_MEMORY_PAGES - MEMORY_HEADROOM_PAGES
+  ) {
+    throw new Error("browser WASM memory metadata is invalid");
+  }
+  return value.initialMemoryPages + MEMORY_HEADROOM_PAGES;
 }
 
 function defaultWorker(debug?: (phase: string, detail?: unknown) => void): BrowserWorker {

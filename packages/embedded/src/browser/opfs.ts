@@ -16,6 +16,7 @@ type DirectoryHandle = {
   ): Promise<{
     createSyncAccessHandle(options?: { mode: "readwrite" }): Promise<SyncAccessHandle>;
   }>;
+  removeEntry?(path: string): Promise<void>;
 };
 
 declare const navigator:
@@ -256,6 +257,27 @@ export async function resetTursoFiles(opfs: OpfsDirectory, path: string): Promis
   for (const suffix of ["", "-wal", "-shm"]) {
     opfs.removeFile(`${path}${suffix}`);
   }
+}
+
+/** @internal */
+export async function resetBrowserTursoFiles(
+  path: string,
+  root: OpfsRoot = opfsRoot,
+): Promise<void> {
+  const directory = await root();
+  const removeEntry = directory.removeEntry;
+  if (removeEntry === undefined) {
+    throw new Error("ConvexEmbeddedClient browser storage requires OPFS removeEntry support.");
+  }
+  await Promise.all(
+    ["", "-wal", "-shm"].map(async (suffix) => {
+      try {
+        await removeEntry.call(directory, `${path}${suffix}`);
+      } catch (error) {
+        if (errorName(error) !== "NotFoundError") throw error;
+      }
+    }),
+  );
 }
 
 export function opfsImports(

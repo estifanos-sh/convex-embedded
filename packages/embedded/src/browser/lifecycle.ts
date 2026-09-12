@@ -3,6 +3,7 @@ import type { UserIdentity } from "convex/server";
 import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
 import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "../runtime/events";
 import type { FunctionReference } from "../runtime/functions";
+import type { OpenCrdtFieldBackend } from "../runtime/field";
 import type {
   Runner,
   RunnerDevtoolsRequest,
@@ -12,6 +13,7 @@ import type {
   StopOnUpdate,
 } from "../runtime/runner";
 import type { RemoteIdentity, RemoteMutationSettlement } from "../storage/types";
+import { subscribe } from "./listener";
 import type { WorkerRunner } from "./proxy";
 
 export interface BrowserRunnerHandle {
@@ -38,7 +40,6 @@ export class BrowserLifecycleRunner implements Runner {
   private eventStop: StopOnUpdate | undefined;
   private settlementStop: StopOnUpdate | undefined;
   private generation = 0;
-  private initial: Promise<WorkerRunner>;
   private readonly listeners = new Set<DiagnosticEventListener>();
   private readonly settlementListeners = new Set<
     (event: EmbeddedRemoteEvent, settlements: readonly RemoteMutationSettlement[]) => void
@@ -52,11 +53,6 @@ export class BrowserLifecycleRunner implements Runner {
     const active = this.open();
     this.active = active;
     this.bindEvents(active);
-    this.initial = Promise.resolve(active.runner);
-  }
-
-  initialized(): Promise<WorkerRunner> {
-    return this.initial;
   }
 
   get localConfigured(): boolean {
@@ -91,17 +87,14 @@ export class BrowserLifecycleRunner implements Runner {
     },
   };
 
-  readonly storage = {
-    owner: {
-      write: async (): Promise<void> => {
-        await (await this.current()).storage.owner.write();
-      },
-    },
-  };
-
   readonly doc = {
     read: async (table: string, id: string, field: string): Promise<ArrayBuffer | undefined> =>
       await (await this.current()).doc.read(table, id, field),
+  };
+
+  readonly field = {
+    open: async (...args: Parameters<OpenCrdtFieldBackend>) =>
+      await (await this.current()).field.open(...args),
   };
 
   async route(
@@ -145,10 +138,7 @@ export class BrowserLifecycleRunner implements Runner {
   }
 
   subscribeEvents(listener: DiagnosticEventListener): StopOnUpdate {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return subscribe(this.listeners, listener);
   }
 
   subscribeRemoteSettlements(
@@ -157,10 +147,7 @@ export class BrowserLifecycleRunner implements Runner {
       settlements: readonly RemoteMutationSettlement[],
     ) => void,
   ): StopOnUpdate {
-    this.settlementListeners.add(listener);
-    return () => {
-      this.settlementListeners.delete(listener);
-    };
+    return subscribe(this.settlementListeners, listener);
   }
 
   invalidate(_changedTables: string[], _source: "local" | "remote"): void {

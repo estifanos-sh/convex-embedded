@@ -84,10 +84,6 @@ export class RequestOutbox {
     for (const entry of this.entries.values()) this.clearAckTimer(entry);
   }
 
-  desiredWatches(): WatchStartRequest[] {
-    return [...this.desired.values()];
-  }
-
   ownershipRequests(): WorkerRequest[] {
     const requests: WorkerRequest[] = [...this.desired.values()];
     for (const [requestId, entry] of this.entries) {
@@ -190,6 +186,13 @@ function isOwnershipReplaySafe(request: WorkerRequest): boolean {
   switch (request.op) {
     case WorkerCommand.Query:
     case WorkerCommand.DocRead:
+    case WorkerCommand.CrdtFieldHasPending:
+    case WorkerCommand.CrdtFieldManifestRead:
+    case WorkerCommand.CrdtFieldMaterializedRead:
+    case WorkerCommand.CrdtFieldRefusalCount:
+    case WorkerCommand.CrdtFieldRefusalGet:
+    case WorkerCommand.CrdtFieldRefusalList:
+    case WorkerCommand.CrdtFieldChangeList:
     case WorkerCommand.Action:
     case WorkerCommand.Mutation:
     case WorkerCommand.WatchStart:
@@ -207,6 +210,9 @@ function isOwnershipReplaySafe(request: WorkerRequest): boolean {
     case WorkerCommand.Devtools:
     case WorkerCommand.AuthTokenResult:
     case WorkerCommand.StorageOwnerWrite:
+    case WorkerCommand.CrdtFieldAuthorExecute:
+    case WorkerCommand.CrdtFieldVisibilityEncode:
+    case WorkerCommand.CrdtFieldRefusalRemove:
       return false;
   }
 }

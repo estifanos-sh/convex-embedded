@@ -10,7 +10,7 @@ import { CURRENT_BROWSER_COORDINATION_CONTRACT_ID } from "./contract";
 
 export type InitRequest = Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>;
 
-export type Timer = ReturnType<typeof setTimeout>;
+export type Timer = ReturnType<typeof globalThis.setTimeout>;
 
 export type BroadcastChannelLike = {
   addEventListener(type: "message", callback: (event: { data: unknown }) => void): void;
@@ -65,7 +65,7 @@ export class AttachRejection extends Error {
 
 export type ControlMessage =
   | {
-      clientId: string;
+      runnerId: string;
       identity: RuntimeIdentity;
       op: typeof ControlOp.SeekLeader;
       coordinationId: typeof BrowserCoordinationContractId;
@@ -85,7 +85,7 @@ export type ControlMessage =
 
 export type PeerMessage =
   | {
-      clientId: string;
+      runnerId: string;
       identity: RuntimeIdentity;
       leaderEpoch: string;
       leaderFence: string;
@@ -141,7 +141,7 @@ const controlValidators = new Map<ControlOpCode, Validator>([
   [
     ControlOp.SeekLeader,
     (value) =>
-      typeof value.clientId === "string" &&
+      typeof value.runnerId === "string" &&
       isRuntimeIdentity(value.identity) &&
       typeof value.scope === "string" &&
       typeof value.storagePath === "string" &&
@@ -162,7 +162,7 @@ const peerValidators = new Map<PeerOpCode, Validator>([
   [
     PeerOp.Attach,
     (value) =>
-      typeof value.clientId === "string" &&
+      typeof value.runnerId === "string" &&
       isRuntimeIdentity(value.identity) &&
       typeof value.leaderEpoch === "string" &&
       isCanonicalFence(value.leaderFence) &&
@@ -268,7 +268,6 @@ function isRuntimeIdentity(value: unknown): value is RuntimeIdentity {
     typeof value.contractId === "string" &&
     typeof value.schemaHash === "string" &&
     typeof value.storageId === "string" &&
-    typeof value.storeFormatVersion === "number" &&
     typeof value.storageBindingId === "string"
   );
 }
@@ -285,11 +284,12 @@ export function isForeignCoordinationFrame(value: unknown): boolean {
   return isRecord(value) && typeof value.op === "number" && !hasCurrentCoordinationId(value);
 }
 
-function isWorkerRequest(value: unknown): value is WorkerRequest {
+export function isWorkerRequest(value: unknown): value is WorkerRequest {
   return (
     isRecord(value) &&
     typeof value.id === "number" &&
     typeof value.op === "number" &&
+    typeof value.runnerId === "string" &&
     workerCommands.has(value.op)
   );
 }
@@ -298,6 +298,8 @@ function isRemoteInit(value: unknown): value is NonNullable<InitRequest["remote"
   return (
     isRecord(value) &&
     typeof value.authFetchToken === "boolean" &&
+    !("clientId" in value) &&
+    (value.convexClientHeader === undefined || typeof value.convexClientHeader === "string") &&
     typeof value.moduleGraphHash === "string" &&
     (value.operationTimeoutMs === undefined || typeof value.operationTimeoutMs === "number") &&
     (value.receiveTimeoutMs === undefined || typeof value.receiveTimeoutMs === "number") &&

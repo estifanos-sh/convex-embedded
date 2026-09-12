@@ -20,8 +20,19 @@ import type { FunctionReference } from "../runtime/functions";
 import { getTimerTime } from "../lib/time";
 import { randomId } from "../lib/random";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import type { RemoteIdentity, RemoteMutationSettlement } from "../storage/types";
+import type {
+  NativeFieldChangePage,
+  NativeFieldPageRequest,
+  NativeFieldSurface,
+  NativeFieldRefusal,
+  NativeFieldRefusalPage,
+  RemoteIdentity,
+  RemoteMutationSettlement,
+} from "../storage/types";
+import { openNativeFieldBackend } from "../runtime/field";
+import { subscribe } from "./listener";
 import {
+  copyNativeVisibilityGroup,
   deserializeError,
   serializeError,
   type EmbeddedWorker,
@@ -34,6 +45,10 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
+
+type FieldPageOperation =
+  | typeof WorkerCommand.CrdtFieldRefusalList
+  | typeof WorkerCommand.CrdtFieldChangeList;
 
 export interface WorkerRunnerInit {
   acceptedResultTimeoutMs?: number;
@@ -116,7 +131,7 @@ export class IndeterminateMutationError extends Error {
 
 export class WorkerRunner implements Runner {
   localConfigured = false;
-  private readonly clientId = randomId("client");
+  private readonly runnerId = randomId("runner");
   private closed = false;
   private closedError = new Error("ConvexEmbeddedClient has already been closed.");
   private nextId = 1;
@@ -140,7 +155,7 @@ export class WorkerRunner implements Runner {
   constructor(source: EmbeddedWorkerSource, init?: WorkerRunnerInit) {
     this.worker = typeof source === "function" ? source() : source;
     debugHook()?.({
-      detail: { clientId: this.clientId },
+      detail: { runnerId: this.runnerId },
       phase: "main:worker:init",
       source: "worker",
     });
@@ -159,7 +174,7 @@ export class WorkerRunner implements Runner {
       ? Promise.resolve(init.storageOwner ?? false).then(async (storageOwner) => {
           const localConfigured = await this.request<boolean | undefined>(
             {
-              clientId: this.clientId,
+              runnerId: this.runnerId,
               debug: init.debug ?? debugHook() !== undefined,
               id: this.allocateId(),
               identity: init.identity,
@@ -167,7 +182,7 @@ export class WorkerRunner implements Runner {
               remote: init.remote
                 ? {
                     authFetchToken: init.remoteAuth !== undefined,
-                    clientId: this.clientId,
+                    convexClientHeader: init.remote.convexClientHeader,
                     moduleGraphHash: init.identity?.moduleGraphHash ?? "local",
                     operationTimeoutMs: init.remote.operationTimeoutMs,
                     contractId: init.identity?.contractId ?? CURRENT_WIRE_CONTRACT_ID,
@@ -197,7 +212,7 @@ export class WorkerRunner implements Runner {
       await this.ready;
       return await this.request<{ identity: UserIdentity | null; identityKey: string } | undefined>(
         {
-          clientId: this.clientId,
+          runnerId: this.runnerId,
           id: this.allocateId(),
           op: WorkerCommand.IdentityRead,
         },
@@ -208,7 +223,7 @@ export class WorkerRunner implements Runner {
       await this.ready;
       await this.request(
         {
-          clientId: this.clientId,
+          runnerId: this.runnerId,
           id: this.allocateId(),
           identityKey,
           op: WorkerCommand.IdentityWrite,
@@ -224,7 +239,7 @@ export class WorkerRunner implements Runner {
         await this.ready;
         return await this.request<RemoteIdentity | undefined>(
           {
-            clientId: this.clientId,
+            runnerId: this.runnerId,
             id: this.allocateId(),
             op: WorkerCommand.RemoteIdentityRead,
           },
@@ -237,7 +252,7 @@ export class WorkerRunner implements Runner {
         await this.ready;
         await this.request(
           {
-            clientId: this.clientId,
+            runnerId: this.runnerId,
             id: this.allocateId(),
             online,
             op: WorkerCommand.RemoteNetworkWrite,
@@ -254,7 +269,7 @@ export class WorkerRunner implements Runner {
       await this.ready;
       return await this.request<ArrayBuffer | undefined>(
         {
-          clientId: this.clientId,
+          runnerId: this.runnerId,
           field,
           id: this.allocateId(),
           op: WorkerCommand.DocRead,
@@ -266,13 +281,231 @@ export class WorkerRunner implements Runner {
     },
   };
 
+  readonly crdtFieldAuthor = {
+    execute: async (
+      request: {
+        table: string;
+        rowId: string;
+        field: string;
+        kind: "count" | "doc" | "set" | "text";
+      },
+      plan: string,
+    ) => {
+      await this.ready;
+      const executed = await this.request<{
+        groupId: { bytes: Uint8Array; key: string };
+        result: unknown;
+        update: Uint8Array;
+      }>(
+        {
+          runnerId: this.runnerId,
+          field: request.field,
+          id: this.allocateId(),
+          kind: request.kind,
+          op: WorkerCommand.CrdtFieldAuthorExecute,
+          plan: structuredClone(plan),
+          rowId: request.rowId,
+          table: request.table,
+        },
+        { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+      );
+      return {
+        groupId: {
+          bytes: Uint8Array.from(executed.groupId.bytes),
+          key: executed.groupId.key,
+        },
+        result: structuredClone(executed.result),
+        update: Uint8Array.from(executed.update),
+      };
+    },
+  };
+
+  readonly field = {
+    open: async (
+      address: Parameters<NonNullable<Runner["field"]>["open"]>[0],
+      apply: Parameters<NonNullable<Runner["field"]>["open"]>[1],
+    ) =>
+      openNativeFieldBackend(this.browserFieldSurface(), address, apply, (listener) =>
+        this.subscribeEvents(listener),
+      ),
+  };
+
+  private browserFieldSurface(): NativeFieldSurface {
+    return {
+      crdtFieldHasPending: async ({ table, rowId, field }) => {
+        await this.ready;
+        return await this.request<boolean>(
+          {
+            runnerId: this.runnerId,
+            field,
+            id: this.allocateId(),
+            op: WorkerCommand.CrdtFieldHasPending,
+            rowId,
+            table,
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        );
+      },
+      crdtManifestRead: async ({ table, rowId, field }) => {
+        await this.ready;
+        return await this.request<{ epoch: number | bigint } | null | undefined>(
+          {
+            runnerId: this.runnerId,
+            field,
+            id: this.allocateId(),
+            op: WorkerCommand.CrdtFieldManifestRead,
+            rowId,
+            table,
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        );
+      },
+      crdtMaterializedRead: async (table, rowId, field, requestJson) => {
+        await this.ready;
+        return await this.request<string | null | undefined>(
+          {
+            runnerId: this.runnerId,
+            field,
+            id: this.allocateId(),
+            op: WorkerCommand.CrdtFieldMaterializedRead,
+            requestJson,
+            rowId,
+            table,
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        );
+      },
+      crdtRefusalCount: async ({ table, rowId, field }) => {
+        await this.ready;
+        return await this.request<number | bigint>(
+          {
+            runnerId: this.runnerId,
+            field,
+            id: this.allocateId(),
+            op: WorkerCommand.CrdtFieldRefusalCount,
+            rowId,
+            table,
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        );
+      },
+      crdtRefusalGet: async ({ table, rowId, field, id: targetGroupId }) => {
+        await this.ready;
+        return await this.request<NativeFieldRefusal | null | undefined>(
+          {
+            runnerId: this.runnerId,
+            field,
+            id: this.allocateId(),
+            op: WorkerCommand.CrdtFieldRefusalGet,
+            rowId,
+            table,
+            targetGroupId: {
+              bytes: Uint8Array.from(targetGroupId.bytes),
+              key: targetGroupId.key,
+            },
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        );
+      },
+      crdtRefusalList: async ({ table, rowId, field, limit, cursor }) => {
+        return await this.readFieldPage<NativeFieldRefusalPage>(
+          WorkerCommand.CrdtFieldRefusalList,
+          { table, rowId, field, limit, ...(cursor === undefined ? {} : { cursor }) },
+        );
+      },
+      crdtChangeList: async ({ table, rowId, field, limit, cursor }) => {
+        return await this.readFieldPage<NativeFieldChangePage>(WorkerCommand.CrdtFieldChangeList, {
+          table,
+          rowId,
+          field,
+          limit,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+      },
+      crdtRefusalRemove: async ({ table, rowId, field, id: targetGroupId }) => {
+        await this.ready;
+        return await this.request<boolean>(
+          {
+            runnerId: this.runnerId,
+            field,
+            id: this.allocateId(),
+            op: WorkerCommand.CrdtFieldRefusalRemove,
+            rowId,
+            table,
+            targetGroupId: {
+              bytes: Uint8Array.from(targetGroupId.bytes),
+              key: targetGroupId.key,
+            },
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        );
+      },
+      crdtFieldAuthorExecute: async (request, plan) => {
+        const executed = await this.crdtFieldAuthor.execute(request, plan);
+        return {
+          groupId: {
+            bytes: Uint8Array.from(executed.groupId.bytes),
+            key: executed.groupId.key,
+          },
+          result: structuredClone(executed.result),
+          update: Uint8Array.from(executed.update),
+        };
+      },
+      crdtFieldVisibilityEncode: async (request, targetGroupId, visible) => {
+        await this.ready;
+        const encoded = await this.request<{
+          groupId: { bytes: Uint8Array; key: string };
+          operationId: { bytes: Uint8Array; key: string };
+          update: Uint8Array;
+        }>(
+          {
+            runnerId: this.runnerId,
+            field: request.field,
+            id: this.allocateId(),
+            kind: request.kind,
+            op: WorkerCommand.CrdtFieldVisibilityEncode,
+            rowId: request.rowId,
+            table: request.table,
+            targetGroupId: {
+              bytes: Uint8Array.from(targetGroupId.bytes),
+              key: targetGroupId.key,
+            },
+            visible,
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        );
+        return copyNativeVisibilityGroup(encoded);
+      },
+    };
+  }
+
+  private async readFieldPage<Result>(
+    op: FieldPageOperation,
+    { table, rowId, field, limit, cursor }: NativeFieldPageRequest,
+  ): Promise<Result> {
+    await this.ready;
+    return await this.request<Result>(
+      {
+        runnerId: this.runnerId,
+        ...(cursor === undefined ? {} : { cursor }),
+        field,
+        id: this.allocateId(),
+        limit,
+        op,
+        rowId,
+        table,
+      },
+      { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+    );
+  }
+
   readonly storage = {
     owner: {
       write: async () => {
         await this.ready;
         await this.request(
           {
-            clientId: this.clientId,
+            runnerId: this.runnerId,
             id: this.allocateId(),
             op: WorkerCommand.StorageOwnerWrite,
           },
@@ -291,7 +524,7 @@ export class WorkerRunner implements Runner {
     return this.request<RunnerRoute>(
       {
         args,
-        clientId: this.clientId,
+        runnerId: this.runnerId,
         id: this.allocateId(),
         kind,
         name: functionName(ref),
@@ -306,18 +539,7 @@ export class WorkerRunner implements Runner {
     args: Record<string, unknown> = {},
     options: RunOptions = {},
   ): Promise<unknown> {
-    await this.ready;
-    return this.request(
-      {
-        args,
-        auth: options.auth,
-        clientId: this.clientId,
-        id: this.allocateId(),
-        name: functionName(ref),
-        op: WorkerCommand.Query,
-      },
-      { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-    );
+    return this.runFunction(WorkerCommand.Query, ref, args, options);
   }
 
   async runMutation(
@@ -332,10 +554,10 @@ export class WorkerRunner implements Runner {
       {
         args,
         auth: options.auth,
-        clientId: this.clientId,
+        runnerId: this.runnerId,
         id,
         mutationIsFresh: generatedMutationId,
-        mutationId: options.mutationId ?? `${this.clientId}:${id}`,
+        mutationId: options.mutationId ?? `${this.runnerId}:${id}`,
         name: functionName(ref),
         op: WorkerCommand.Mutation,
         rngSeed: randomId("rng"),
@@ -353,15 +575,24 @@ export class WorkerRunner implements Runner {
     args: Record<string, unknown> = {},
     options: RunOptions = {},
   ): Promise<unknown> {
+    return this.runFunction(WorkerCommand.Action, ref, args, options);
+  }
+
+  private async runFunction(
+    op: typeof WorkerCommand.Query | typeof WorkerCommand.Action,
+    ref: FunctionReference,
+    args: Record<string, unknown>,
+    options: RunOptions,
+  ): Promise<unknown> {
     await this.ready;
     return this.request(
       {
         args,
         auth: options.auth,
-        clientId: this.clientId,
+        runnerId: this.runnerId,
         id: this.allocateId(),
         name: functionName(ref),
-        op: WorkerCommand.Action,
+        op,
       },
       { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
     );
@@ -373,7 +604,7 @@ export class WorkerRunner implements Runner {
     return this.request<{ storageId: string }>(
       {
         bytes,
-        clientId: this.clientId,
+        runnerId: this.runnerId,
         contentType: blob.type || undefined,
         id: this.allocateId(),
         op: WorkerCommand.Upload,
@@ -391,7 +622,7 @@ export class WorkerRunner implements Runner {
     await this.ready;
     return this.request(
       {
-        clientId: this.clientId,
+        runnerId: this.runnerId,
         id: this.allocateId(),
         op: WorkerCommand.Devtools,
         request,
@@ -401,10 +632,7 @@ export class WorkerRunner implements Runner {
   }
 
   subscribeEvents(listener: DiagnosticEventListener): StopOnUpdate {
-    this.eventListeners.add(listener);
-    return () => {
-      this.eventListeners.delete(listener);
-    };
+    return subscribe(this.eventListeners, listener);
   }
 
   subscribeRemoteSettlements(
@@ -413,10 +641,7 @@ export class WorkerRunner implements Runner {
       settlements: readonly RemoteMutationSettlement[],
     ) => void,
   ): StopOnUpdate {
-    this.settlementListeners.add(listener);
-    return () => {
-      this.settlementListeners.delete(listener);
-    };
+    return subscribe(this.settlementListeners, listener);
   }
 
   invalidate(): void {}
@@ -448,7 +673,7 @@ export class WorkerRunner implements Runner {
           {
             args,
             auth: options.auth,
-            clientId: this.clientId,
+            runnerId: this.runnerId,
             id: this.allocateId(),
             name: functionName(ref),
             op: WorkerCommand.WatchStart,
@@ -459,7 +684,7 @@ export class WorkerRunner implements Runner {
         if (watch.stopped && !this.closed) {
           await this.request(
             {
-              clientId: this.clientId,
+              runnerId: this.runnerId,
               id: this.allocateId(),
               op: WorkerCommand.WatchStop,
               watchId,
@@ -482,7 +707,7 @@ export class WorkerRunner implements Runner {
         .then(() =>
           this.request(
             {
-              clientId: this.clientId,
+              runnerId: this.runnerId,
               id: this.allocateId(),
               op: WorkerCommand.WatchStop,
               watchId,
@@ -500,7 +725,7 @@ export class WorkerRunner implements Runner {
     try {
       await this.request(
         {
-          clientId: this.clientId,
+          runnerId: this.runnerId,
           id: this.allocateId(),
           op: WorkerCommand.Close,
         },
@@ -755,7 +980,7 @@ export class WorkerRunner implements Runner {
         (token) => {
           this.worker.postMessage({
             authRequestId: message.authRequestId,
-            clientId: this.clientId,
+            runnerId: this.runnerId,
             id,
             op: WorkerCommand.AuthTokenResult,
             token,
@@ -764,7 +989,7 @@ export class WorkerRunner implements Runner {
         (error) => {
           this.worker.postMessage({
             authRequestId: message.authRequestId,
-            clientId: this.clientId,
+            runnerId: this.runnerId,
             error: serializeError(error),
             id,
             op: WorkerCommand.AuthTokenResult,
@@ -831,6 +1056,16 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
   [WorkerCommand.Query, "query"],
   [WorkerCommand.Action, "action"],
   [WorkerCommand.DocRead, "docRead"],
+  [WorkerCommand.CrdtFieldAuthorExecute, "crdtFieldAuthorExecute"],
+  [WorkerCommand.CrdtFieldHasPending, "crdtFieldHasPending"],
+  [WorkerCommand.CrdtFieldManifestRead, "crdtFieldManifestRead"],
+  [WorkerCommand.CrdtFieldMaterializedRead, "crdtFieldMaterializedRead"],
+  [WorkerCommand.CrdtFieldRefusalCount, "crdtFieldRefusalCount"],
+  [WorkerCommand.CrdtFieldRefusalGet, "crdtFieldRefusalGet"],
+  [WorkerCommand.CrdtFieldRefusalList, "crdtFieldRefusalList"],
+  [WorkerCommand.CrdtFieldChangeList, "crdtFieldChangeList"],
+  [WorkerCommand.CrdtFieldRefusalRemove, "crdtFieldRefusalRemove"],
+  [WorkerCommand.CrdtFieldVisibilityEncode, "crdtFieldVisibilityEncode"],
   [WorkerCommand.Mutation, "mutation"],
   [WorkerCommand.Upload, "upload"],
   [WorkerCommand.Devtools, "devtools"],

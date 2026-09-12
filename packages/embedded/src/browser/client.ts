@@ -4,16 +4,16 @@ import {
   type LocalSetupAction,
   type EmbeddedAuthState,
 } from "../runtime/client";
-import { localGraphHash, localReferenceName } from "../local/internal";
+import { localGraphHash, localReferenceName, validateLocalSetup } from "../local/internal";
 import { createRuntimeIdentity } from "./identity";
 import { storageOwnerLockName } from "./coordinator/protocol";
-import { requestStoragePersistence } from "./opfs";
+import { requestStoragePersistence, resetBrowserTursoFiles } from "./opfs";
 import {
   BrowserLifecycleRunner,
   type BrowserRunnerHandle,
   installPageLifecycle,
 } from "./lifecycle";
-import { WorkerRunner } from "./proxy";
+import { WorkerRunner, type WorkerRunnerInit } from "./proxy";
 import type { EmbeddedWorkerSource, RuntimeIdentity } from "./protocol";
 import type { LocalModuleMap } from "../runtime/runner";
 import { browserStoragePath } from "./storage";
@@ -36,9 +36,19 @@ export type {
 } from "../runtime/client";
 export type { ConvexEmbeddedSchema } from "../schema/define";
 
+/**
+ * Browser client configuration.
+ *
+ * @remarks Omit `url` for a device-only client; supplying it enables hosted replication.
+ * @public
+ */
 export interface ConvexEmbeddedClientOptions {
+  /** Value sent in the Convex-Client request header when hosted replication is enabled. */
+  convexClientHeader?: string;
+  /** Hosted Convex deployment URL. Omit it to keep all work on this device. */
   url?: string;
 
+  /** @internal */
   readonly __convexEmbeddedClientOptionsBrand?: never;
 }
 
@@ -55,20 +65,39 @@ const LOCAL_RUNTIME_IDLE_CLOSE_MS = 1_000;
 const BROWSER_WORKER_INIT_TIMEOUT_MS = 15_000;
 let browserLocalModules: LocalModuleMap | undefined;
 
+/** @internal */
 export function setBrowserLocalModules(modules: LocalModuleMap | undefined): void {
   browserLocalModules = modules;
 }
 
+/**
+ * A browser client backed by the dedicated-worker OPFS runtime.
+ *
+ * @extends EmbeddedClient
+ * @remarks The page realm coordinates lifecycle and exposes the client API while the worker owns
+ * durable storage and CRDT execution.
+ * @public
+ */
 export class ConvexEmbeddedClient extends EmbeddedClient {
   private readonly setSetup: (setup: { graphHash: string; reference: string } | undefined) => void;
+  /**
+   * Creates a browser client without opening its worker or OPFS store.
+   *
+   * @param options Browser storage and optional hosted replication settings.
+   */
   constructor(options: ConvexEmbeddedClientOptions = {}) {
     const authState = createEmbeddedAuthState();
     let browserSetup: { graphHash: string; reference: string } | undefined;
     super({
       authState,
-      hosted: options.url === undefined ? undefined : { url: options.url },
+      hosted:
+        options.url === undefined
+          ? undefined
+          : { url: options.url, convexClientHeader: options.convexClientHeader },
       start: async () => {
-        if (browserSetup !== undefined) await validateBrowserSetupReference(browserSetup);
+        if (browserSetup !== undefined) {
+          await validateLocalSetup(browserSetup, browserLocalModules, "browser");
+        }
         assertDedicatedWorkerSupport();
         requestStoragePersistence();
         const storagePath = browserStoragePath();
@@ -103,9 +132,15 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
           eagerRunner: runtime,
           runner: runtime,
           authState,
-          hosted: options.url === undefined ? undefined : { url: options.url },
+          hosted:
+            options.url === undefined
+              ? undefined
+              : { url: options.url, convexClientHeader: options.convexClientHeader },
           remoteConfigured: options.url !== undefined,
         };
+      },
+      resetLocalStore: async () => {
+        await resetBrowserTursoFiles(browserStoragePath());
       },
     });
     this.setSetup = (setup) => {
@@ -128,28 +163,6 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
   }
 }
 
-async function validateBrowserSetupReference(
-  setup: { graphHash: string; reference: string } | undefined,
-): Promise<void> {
-  if (setup === undefined) return;
-  const separator = setup.reference.lastIndexOf(":");
-  const moduleId = separator < 0 ? "" : setup.reference.slice(0, separator);
-  const exportName = separator < 0 ? "" : setup.reference.slice(separator + 1);
-  const load = browserLocalModules?.[moduleId];
-  if (load === undefined || exportName.length === 0) {
-    throw new Error(
-      `Candidate setup ${setup.reference} is not registered in the loaded browser module graph.`,
-    );
-  }
-  const loaded = (await load()) as Record<string, unknown>;
-  const value = loaded[exportName];
-  if (localReferenceName(value) !== setup.reference || localGraphHash(value) !== setup.graphHash) {
-    throw new Error(
-      `Candidate setup ${setup.reference} does not match the loaded browser module graph.`,
-    );
-  }
-}
-
 function defaultBrowserRuntime(
   options: ConvexEmbeddedClientOptions,
   authState: EmbeddedAuthState,
@@ -157,20 +170,44 @@ function defaultBrowserRuntime(
   storagePath: string,
   setup: { graphHash: string; reference: string } | undefined,
 ): BrowserRunnerHandle {
-  const remote = options.url === undefined ? undefined : { url: options.url };
+  const remote =
+    options.url === undefined
+      ? undefined
+      : { url: options.url, convexClientHeader: options.convexClientHeader };
   if (remote === undefined) {
     return cachedLocalBrowserRuntime(identity, storagePath, setup);
   }
-  const ownership = createBrowserStorageOwnership(identity);
-  const runner = new WorkerRunner(defaultRuntimeWorker(), {
+  const { runner, ownership, stopTemporaryStorage } = ownedBrowserWorker({
     identity,
-    initTimeoutMs: BROWSER_WORKER_INIT_TIMEOUT_MS,
-    onDispose: () => ownership.close(),
     remote,
     remoteAuth: async (args) => (await authState.fetchToken?.(args)) ?? null,
     storagePath,
-    storageOwner: ownership.initial,
     setup,
+  });
+  void runner.initialized().catch(() => runner.terminate());
+  return {
+    close: async () => {
+      stopTemporaryStorage();
+      await runner.close();
+      ownership.close();
+    },
+    closeNow: () => {
+      stopTemporaryStorage();
+      runner.terminate();
+      ownership.close();
+    },
+    eagerRunner: runner,
+    runner,
+  };
+}
+
+function ownedBrowserWorker(init: WorkerRunnerInit & { identity: RuntimeIdentity }) {
+  const ownership = createBrowserStorageOwnership(init.identity);
+  const runner = new WorkerRunner(defaultRuntimeWorker(), {
+    ...init,
+    initTimeoutMs: BROWSER_WORKER_INIT_TIMEOUT_MS,
+    onDispose: () => ownership.close(),
+    storageOwner: ownership.initial,
   });
   let stopTemporaryStorage: (() => void) | undefined;
   stopTemporaryStorage = runner.subscribeEvents((event) => {
@@ -185,21 +222,7 @@ function defaultBrowserRuntime(
     },
     () => runner.terminate(),
   );
-  void runner.initialized().catch(() => runner.terminate());
-  return {
-    close: async () => {
-      stopTemporaryStorage?.();
-      await runner.close();
-      ownership.close();
-    },
-    closeNow: () => {
-      stopTemporaryStorage?.();
-      runner.terminate();
-      ownership.close();
-    },
-    eagerRunner: runner,
-    runner,
-  };
+  return { runner, ownership, stopTemporaryStorage: () => stopTemporaryStorage?.() };
 }
 
 interface PageLockManager {
@@ -221,6 +244,7 @@ interface BrowserStorageOwnership {
   close(): void;
 }
 
+/** @internal */
 export function createBrowserStorageOwnership(
   identity: RuntimeIdentity,
   locks: PageLockManager | undefined = (globalThis as { navigator?: { locks?: PageLockManager } })
@@ -319,28 +343,7 @@ function cachedLocalBrowserRuntime(
   const key = localRuntimeCacheKey(identity, storagePath, setup);
   let cached = localRuntimeCache.get(key);
   if (!cached) {
-    const ownership = createBrowserStorageOwnership(identity);
-    const runner = new WorkerRunner(defaultRuntimeWorker(), {
-      identity,
-      initTimeoutMs: BROWSER_WORKER_INIT_TIMEOUT_MS,
-      onDispose: () => ownership.close(),
-      storagePath,
-      storageOwner: ownership.initial,
-      setup,
-    });
-    let stopTemporaryStorage: (() => void) | undefined;
-    stopTemporaryStorage = runner.subscribeEvents((event) => {
-      if (event.type !== "runtime" || event.degradation !== "temporary-storage") return;
-      ownership.close();
-      stopTemporaryStorage?.();
-      stopTemporaryStorage = undefined;
-    });
-    ownership.bind(
-      () => {
-        void runner.storage.owner.write().catch(() => runner.terminate());
-      },
-      () => runner.terminate(),
-    );
+    const { runner, ownership } = ownedBrowserWorker({ identity, storagePath, setup });
     const created: CachedBrowserRuntime = {
       ownership,
       ready: Promise.resolve(runner),
@@ -441,6 +444,7 @@ interface BrowserNetworkGlobal {
 const OFFLINE_HINT_PROBE_MS = 5_000;
 const OFFLINE_HINT_RELEASE_MS = 60_000;
 
+/** @internal */
 export function installBrowserNetworkLifecycle(
   _remoteUrl: string,
   write: (online: boolean) => void,
