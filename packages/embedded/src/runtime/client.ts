@@ -8,7 +8,6 @@ import type {
   UserIdentity,
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher, type QueryJournal } from "convex/browser";
-import type { CollaborativeDocument } from "../crdt/doc";
 import { freezeNormalizedTree, normalizeObject } from "./codec";
 import {
   createRunner,
@@ -30,7 +29,7 @@ import type {
   LocalQuery,
 } from "../local/types";
 import { isLocalFunction, localGraphHash, localReferenceName } from "../local/internal";
-import { isRemoteDeploymentMismatch } from "./retirement";
+import { isRemoteDeploymentMismatch } from "../lib/error";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
 import { toEmbeddedMutationSettlement, type EmbeddedMutationSettlement } from "./settlement";
 export type {
@@ -60,8 +59,9 @@ import {
   EmbeddedHostedWriteIndeterminateError,
   EmbeddedOfflineError,
   errorMessage,
+  reportListenerError,
 } from "../lib/error";
-import { randomId } from "../lib/random";
+import { mutationReplicaId, randomId } from "../lib/random";
 import {
   REMOTE_REPLICATE_ERROR_DELAY_MS,
   REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
@@ -84,24 +84,70 @@ import {
   type DevtoolsRunFunctionInput,
   type DevtoolsUpload,
 } from "./bridge";
-import { openDocument, type DocHandle, type DocOptions } from "../crdt/doc";
+import {
+  openCount,
+  openDocument,
+  openSet,
+  openText,
+  type CountHandle,
+  type CountOptions,
+  type DocHandle,
+  type DocOptions,
+  type SetHandle,
+  type SetOptions,
+  type TextHandle,
+  type TextOptions,
+} from "./field";
 
 export type { ConvexEmbeddedSchema } from "../schema/define";
-export type { DocHandle, DocOptions, DocStatus, DocFieldCapability } from "../crdt/doc";
+export type {
+  CountHandle,
+  CountOptions,
+  DocHandle,
+  DocOptions,
+  DocStatus,
+  SetHandle,
+  SetOptions,
+  TextHandle,
+  TextOptions,
+} from "./field";
 export type { AuthTokenFetcher } from "convex/browser";
 
+/**
+ * A reactive local-query result.
+ *
+ * @typeParam T The query result value.
+ * @remarks A watcher holds the latest locally materialized result. It does not make an
+ * independent hosted subscription and callbacks only signal that callers should read again.
+ */
 export interface Watch<T> {
+  /** Registers an invalidation listener and returns an idempotent unsubscriber. */
   onUpdate(callback: () => void): () => void;
 
+  /** Returns the most recently materialized local result, or `undefined` before the first value. */
   localQueryResult(): T | undefined;
 
+  /** Returns diagnostic logs from the latest local execution, when the runtime produced them. */
   localQueryLogs(): string[] | undefined;
 }
 
+/**
+ * Application function modules available to the embedded runtime.
+ *
+ * @remarks Node and Bun clients receive this map from their platform adapter. Browser and Expo
+ * applications normally receive an equivalent generated graph from their bundler integration.
+ */
 export type ConvexModules = ModuleMap;
 
+/**
+ * Lazily loaded local function modules available to the embedded runtime.
+ *
+ * @remarks Each loader resolves a device-only module on demand. The map must match the graph hash
+ * recorded by the generated embedded artifact.
+ */
 export type ConvexLocalModules = LocalModuleMap;
 
+/** @internal */
 export type LocalSetupAction = LocalAction<"internal", any, any>;
 
 type ValidLocalSetup<Setup extends LocalSetupAction> = keyof LocalFunctionArgs<Setup> extends never
@@ -110,18 +156,23 @@ type ValidLocalSetup<Setup extends LocalSetupAction> = keyof LocalFunctionArgs<S
     : never
   : never;
 
+/** @internal */
 export type LocalArgs<Fn> =
   LocalFunctionArgs<Fn> extends Record<string, never>
     ? [args?: Record<string, never>]
     : [args: LocalFunctionArgs<Fn>];
 
+/** @internal */
 export interface EmbeddedAuthState {
   fetchToken?: AuthTokenFetcher;
   onChange?: (isAuthenticated: boolean) => void;
   identity: UserIdentity | null;
 }
 
+/** @internal */
 export interface ConvexEmbeddedRemoteOptions {
+  /** Value sent in the Convex-Client request header. */
+  convexClientHeader?: string;
   url: string;
   receiveTimeoutMs?: number;
   operationTimeoutMs?: number;
@@ -136,6 +187,7 @@ interface EmbeddedClientBaseOptions {
   remote?: ConvexEmbeddedRemoteOptions;
 }
 
+/** @internal */
 export type EmbeddedClientOptions = EmbeddedClientBaseOptions &
   (
     | {
@@ -152,6 +204,7 @@ export type EmbeddedClientOptions = EmbeddedClientBaseOptions &
       }
   );
 
+/** @internal */
 export interface EmbeddedRuntimeClientOptions {
   close?: () => Promise<void> | void;
   eagerRunner?: Runner;
@@ -161,10 +214,12 @@ export interface EmbeddedRuntimeClientOptions {
   remoteConfigured?: boolean;
 }
 
+/** @internal */
 export interface DeferredEmbeddedClientOptions {
   authState?: EmbeddedAuthState;
   hosted?: ConvexEmbeddedRemoteOptions;
   start(setup?: LocalSetupAction): Promise<EmbeddedClientOptions | EmbeddedRuntimeClientOptions>;
+  resetLocalStore?(): Promise<void>;
 }
 
 interface ClientState {
@@ -175,6 +230,12 @@ interface ClientState {
   store?: StorageBackend;
 }
 
+/**
+ * Current state of the device-local runtime and durable store.
+ *
+ * @remarks `ready` reports whether the opened store is durable or a temporary fallback. `failed`
+ * retains the error that prevented local execution from continuing.
+ */
 export type EmbeddedLocalConnectionState =
   | { readonly status: "idle" }
   | { readonly status: "starting" }
@@ -182,6 +243,12 @@ export type EmbeddedLocalConnectionState =
   | { readonly status: "failed"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
+/**
+ * Current state of replication with the optional hosted deployment.
+ *
+ * @remarks `online` distinguishes pending local replication from an idle frontier. `blocked`
+ * means the runtime cannot safely continue replication until the reported cause is resolved.
+ */
 export type EmbeddedReplicationConnectionState =
   | { readonly status: "disabled" }
   | { readonly status: "starting" }
@@ -191,13 +258,26 @@ export type EmbeddedReplicationConnectionState =
   | { readonly status: "error"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
+/**
+ * A snapshot of local-runtime and hosted-replication connectivity.
+ *
+ * @remarks The local and replication state machines are independent: local work can remain
+ * available while hosted replication is offline or has a recoverable error.
+ */
 export interface EmbeddedConnectionState {
   readonly local: EmbeddedLocalConnectionState;
   readonly replication: EmbeddedReplicationConnectionState;
 }
 
+/** Error codes that can place a connection state in `failed`, `blocked`, or `error`. */
 export type EmbeddedConnectionErrorCode = (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number];
 
+/**
+ * Failure details attached to a connection state.
+ *
+ * @remarks `code` is suitable for recovery decisions. `message` is diagnostic context and should
+ * not be used as a stable programmatic contract.
+ */
 export interface EmbeddedConnectionError {
   readonly code: EmbeddedConnectionErrorCode;
   readonly message: string;
@@ -330,10 +410,15 @@ interface QueryState<T = unknown> {
   value: T | undefined;
 }
 
+/**
+ * The platform-neutral Convex Embedded client lifecycle and query surface.
+ *
+ * Platform entrypoints provide the durable store and runtime implementation.
+ */
 export class EmbeddedClient {
   private closed = false;
   private opened = false;
-  private clientId = randomId("client");
+  private runnerId = mutationReplicaId();
   private closePromise: Promise<void> | undefined;
   private nextMutationId = 1;
   private readonly localRoutes = new Map<string, "replicated" | "local">();
@@ -374,18 +459,23 @@ export class EmbeddedClient {
   >();
   private readonly acceptedRemoteSettlementEvents = new WeakSet<EmbeddedRemoteEvent>();
   private readonly devtools: DevtoolsBridge;
+  private readonly resetStore: (() => Promise<void>) | undefined;
+  private resetStorePromise: Promise<void> | undefined;
   constructor(
     options: EmbeddedClientOptions | EmbeddedRuntimeClientOptions | DeferredEmbeddedClientOptions,
   ) {
     this.auth = options.authState ?? createEmbeddedAuthState();
+    this.resetStore = "start" in options ? options.resetLocalStore : undefined;
     const hostedOptions =
       "start" in options ? options.hosted : "runner" in options ? options.hosted : options.remote;
     this.hosted = hostedOptions;
     this.start = "start" in options ? (setup) => options.start(setup) : async () => options;
     this.devtools = createDevtoolsBridge(this, {
+      canResetLocalStore: () => this.canResetLocalStore(),
       clearActivity: () => {
         this.debugOperations.length = 0;
       },
+      resetLocalStore: () => this.resetLocalStore(),
       runFunction: (input) => this.runDevtoolsFunction(input),
       runtime: (request) => this.runDevtoolsRequest(request),
       snapshot: () => this.devtoolsSnapshot(),
@@ -399,36 +489,105 @@ export class EmbeddedClient {
         options.remoteConfigured === true ? { status: "starting" } : { status: "disabled" },
       );
       this.state = this.init(options);
-      void this.state.then(
-        () => {
-          this.setLocalConnection({ persistence: this.persistence, status: "ready" });
-        },
-        (error) => {
-          this.failLocalStart(error);
-        },
-      );
-      void this.state.catch(() => undefined);
+      this.observeInitialization();
     }
   }
 
-  doc<
-    Args extends Record<string, Value>,
-    Projection extends Value,
-    MutationResult,
-    Doc extends CollaborativeDocument = CollaborativeDocument,
-  >(
-    options: DocOptions<Args, Projection, MutationResult, Doc>,
-  ): Promise<DocHandle<Projection, Doc>> {
+  /**
+   * Opens a collaborative document field through its authorized capability query.
+   *
+   * @typeParam Args Shared capability-query and update-mutation arguments.
+   * @typeParam Projection Materialized document projection.
+   * @typeParam MutationResult App mutation return type.
+   * @param options Capability, forwarding mutation, and address arguments for one field.
+   * @returns The open map-rooted field handle.
+   * @throws {@link EmbeddedNotOpenError} when the client has not opened, or an error when the
+   * configured runtime has no native collaborative-field support.
+   */
+  doc<Args extends Record<string, Value>, Projection extends Value, MutationResult>(
+    options: DocOptions<Args, Projection, MutationResult>,
+  ): Promise<DocHandle<Projection>> {
     this.ensureOpen();
-    return openDocument(this, options, async (table, rowId, field) => {
-      const runner = await this.openRunner();
-      if (runner.doc === undefined) {
-        throw new Error("This embedded runtime does not expose structural document snapshots.");
+    return this.openRunner().then((runner) => {
+      if (runner.field === undefined) {
+        throw new Error("This embedded runtime does not expose native collaborative fields.");
       }
-      return await runner.doc.read(table, rowId, field);
+      return openDocument(this, options, runner.field.open);
     });
   }
 
+  /**
+   * Opens a collaborative text field through its authorized capability query.
+   *
+   * @typeParam Args Shared capability-query and update-mutation arguments.
+   * @typeParam MutationResult App mutation return type.
+   * @param options Capability, forwarding mutation, and address arguments for one field.
+   * @returns The open text-rooted field handle.
+   * @throws {@link EmbeddedNotOpenError} when the client has not opened.
+   */
+  text<Args extends Record<string, Value>, MutationResult>(
+    options: TextOptions<Args, MutationResult>,
+  ): Promise<TextHandle> {
+    this.ensureOpen();
+    return this.openRunner().then((runner) => {
+      if (runner.field === undefined) {
+        throw new Error("This embedded runtime does not expose native collaborative fields.");
+      }
+      return openText(this, options, runner.field.open);
+    });
+  }
+
+  /**
+   * Opens a collaborative counter field through its authorized capability query.
+   *
+   * @typeParam Args Shared capability-query and update-mutation arguments.
+   * @typeParam MutationResult App mutation return type.
+   * @param options Capability, forwarding mutation, and address arguments for one field.
+   * @returns The open count-rooted field handle.
+   * @throws {@link EmbeddedNotOpenError} when the client has not opened.
+   */
+  count<Args extends Record<string, Value>, MutationResult>(
+    options: CountOptions<Args, MutationResult>,
+  ): Promise<CountHandle> {
+    this.ensureOpen();
+    return this.openRunner().then((runner) => {
+      if (runner.field === undefined) {
+        throw new Error("This embedded runtime does not expose native collaborative fields.");
+      }
+      return openCount(this, options, runner.field.open);
+    });
+  }
+
+  /**
+   * Opens a collaborative set field through its authorized capability query.
+   *
+   * @typeParam Args Shared capability-query and update-mutation arguments.
+   * @typeParam Member Value category admitted by the set.
+   * @typeParam MutationResult App mutation return type.
+   * @param options Capability, forwarding mutation, and address arguments for one field.
+   * @returns The open set-rooted field handle.
+   * @throws {@link EmbeddedNotOpenError} when the client has not opened.
+   */
+  set<Args extends Record<string, Value>, Member, MutationResult>(
+    options: SetOptions<Args, Member, MutationResult>,
+  ): Promise<SetHandle<Member>> {
+    this.ensureOpen();
+    return this.openRunner().then((runner) => {
+      if (runner.field === undefined) {
+        throw new Error("This embedded runtime does not expose native collaborative fields.");
+      }
+      return openSet(this, options, runner.field.open);
+    });
+  }
+
+  /**
+   * Opens the local runtime and, when configured, starts hosted replication.
+   *
+   * @typeParam Setup A no-argument internal setup action included in the loaded device graph.
+   * @param setup Optional one-time local setup action.
+   * @returns Resolves after durable storage and the local runtime are ready.
+   * @throws {@link EmbeddedOpenMismatchError} when a later call supplies a different setup action.
+   */
   open(): Promise<void>;
   open<Setup extends LocalSetupAction>(setup: ValidLocalSetup<Setup>): Promise<void>;
   open(setup?: LocalSetupAction): Promise<void> {
@@ -461,20 +620,19 @@ export class EmbeddedClient {
         return await this.start(setup);
       })
       .then((options) => this.init(options, setup));
-    void this.state.then(
-      () => {
-        this.setLocalConnection({ persistence: this.persistence, status: "ready" });
-      },
-      (error) => {
-        this.failLocalStart(error);
-      },
-    );
-    void this.state.catch(() => undefined);
+    this.observeInitialization();
     return this.state.then(() => undefined);
   }
 
   protected configureOpen(_setup: LocalSetupAction | undefined, _identity: string): void {}
 
+  /**
+   * Installs hosted authentication and refreshes the identity used by local execution.
+   *
+   * @param fetchToken Convex token provider.
+   * @param onChange Called after the locally accepted authentication state changes.
+   * @throws {@link EmbeddedClosedError} when shutdown has begun.
+   */
   setAuth(fetchToken: AuthTokenFetcher, onChange?: (isAuthenticated: boolean) => void): void {
     this.ensureNotClosed();
     this.auth.fetchToken = fetchToken;
@@ -484,6 +642,11 @@ export class EmbeddedClient {
     if (this.opened) void this.refreshIdentity(generation);
   }
 
+  /**
+   * Removes hosted authentication and clears the replicated local identity.
+   *
+   * @throws {@link EmbeddedClosedError} when shutdown has begun.
+   */
   clearAuth(): void {
     this.ensureNotClosed();
     this.auth.fetchToken = undefined;
@@ -495,10 +658,17 @@ export class EmbeddedClient {
     if (this.opened) this.identityReady = this.clearIdentity(generation);
   }
 
+  /** Returns the current local-runtime and hosted-replication state without subscribing. */
   connectionState(): EmbeddedConnectionState {
     return this.connection.read();
   }
 
+  /**
+   * Observes committed connection-state transitions.
+   *
+   * @param callback Receives each changed state snapshot.
+   * @returns An idempotent unsubscriber.
+   */
   subscribeToConnectionState(
     callback: (connectionState: EmbeddedConnectionState) => void,
   ): () => void {
@@ -506,6 +676,12 @@ export class EmbeddedClient {
     return this.connection.subscribe(callback);
   }
 
+  /**
+   * Observes authoritative outcomes for locally replicated mutations.
+   *
+   * @param callback Receives each settled mutation exactly once while subscribed.
+   * @returns An idempotent unsubscriber.
+   */
   subscribeToMutationSettlements(
     callback: (settlement: EmbeddedMutationSettlement) => void,
   ): () => void {
@@ -519,6 +695,15 @@ export class EmbeddedClient {
     };
   }
 
+  /**
+   * Executes a query locally when its placement permits, otherwise on the hosted deployment.
+   *
+   * @typeParam Query Query reference or public local query declaration.
+   * @param query Callable query reference.
+   * @param args Query arguments when required by `query`.
+   * @returns The query's materialized result.
+   * @throws {@link EmbeddedOfflineError} when hosted execution is required but unavailable.
+   */
   query<Query extends FunctionReference<"query">>(
     query: Query,
     ...args: OptionalRestArgs<Query>
@@ -546,6 +731,15 @@ export class EmbeddedClient {
     });
   }
 
+  /**
+   * Executes a mutation locally when its placement permits, otherwise on the hosted deployment.
+   *
+   * @typeParam Mutation Mutation reference or public local mutation declaration.
+   * @param mutation Callable mutation reference.
+   * @param args Mutation arguments when required by `mutation`.
+   * @returns The mutation's result after local commit or hosted completion.
+   * @throws {@link EmbeddedOfflineError} when hosted execution is required but unavailable.
+   */
   mutation<Mutation extends FunctionReference<"mutation">>(
     mutation: Mutation,
     ...args: OptionalRestArgs<Mutation>
@@ -561,18 +755,9 @@ export class EmbeddedClient {
     return await this.runMutation(mutation, args[0]);
   }
 
-  async mutationAuthored(
-    mutation: FunctionReference<"mutation">,
-    args: Record<string, Value>,
-    onAuthored: (this: void, mutationId: string) => void,
-  ): Promise<unknown> {
-    return await this.runMutation(mutation, args, onAuthored);
-  }
-
   private async runMutation(
     mutation: FunctionReference<"mutation"> | LocalMutation<"public", any, any>,
     args: Record<string, Value> | undefined,
-    onAuthored?: (this: void, mutationId: string) => void,
   ): Promise<unknown> {
     const runner = await this.openRunner();
     const reference = toReference(mutation, runner.localConfigured);
@@ -605,7 +790,6 @@ export class EmbeddedClient {
           return value;
         }
         const mutationId = this.allocateMutationId();
-        onAuthored?.(mutationId);
         const value = await runner.runMutation(
           reference,
           normalized,
@@ -639,6 +823,15 @@ export class EmbeddedClient {
     return result;
   }
 
+  /**
+   * Executes a hosted Convex action.
+   *
+   * @typeParam Action Hosted action reference.
+   * @param action Callable action reference.
+   * @param args Action arguments when required by `action`.
+   * @returns The action's result.
+   * @throws {@link EmbeddedOfflineError} when no hosted deployment is available.
+   */
   async action<Action extends FunctionReference<"action">>(
     action: Action,
     ...args: OptionalRestArgs<Action>
@@ -690,6 +883,15 @@ export class EmbeddedClient {
     }
   }
 
+  /**
+   * Creates a reusable local-result watcher for a query.
+   *
+   * @typeParam Query Query reference or public local query declaration.
+   * @param query Callable query reference.
+   * @param args Query arguments when required by `query`.
+   * @returns A watcher whose result is updated after each local invalidation.
+   * @throws {@link EmbeddedNotOpenError} when the client has not opened.
+   */
   watchQuery<Query extends FunctionReference<"query">>(
     query: Query,
     ...args: OptionalRestArgs<Query>
@@ -716,6 +918,11 @@ export class EmbeddedClient {
     };
   }
 
+  /**
+   * Closes the local runtime, replication transport, field handles, and active watchers.
+   *
+   * @returns Resolves after owned runtime resources have stopped. Repeated calls share this result.
+   */
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
@@ -739,9 +946,47 @@ export class EmbeddedClient {
     return this.closePromise;
   }
 
+  private async resetLocalStore(): Promise<void> {
+    if (this.resetStorePromise) return this.resetStorePromise;
+    const reset = this.resetLocalStoreOnce();
+    this.resetStorePromise = reset;
+    try {
+      await reset;
+    } finally {
+      if (this.resetStorePromise === reset) this.resetStorePromise = undefined;
+    }
+  }
+
+  private canResetLocalStore(): boolean {
+    return (
+      Boolean(this.resetStore) && this.opened && this.connectionState().local.status === "failed"
+    );
+  }
+
+  private async resetLocalStoreOnce(): Promise<void> {
+    if (!this.resetStore) throw new Error("This embedded runtime cannot reset its local store.");
+    if (!this.canResetLocalStore()) {
+      throw new Error(
+        "Local-store reset is available only after the embedded runtime fails to open.",
+      );
+    }
+    await this.state.catch(() => undefined);
+    await this.resetStore();
+    const setup = this.openSetup;
+    this.opened = false;
+    this.openSetup = undefined;
+    this.openIdentity = undefined;
+    this.setLocalConnection({ status: "idle" });
+    this.setReplicationConnection(
+      this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
+    );
+    if (setup === undefined) await this.open();
+    else await this.open(setup as never);
+  }
+
   private devtoolsSnapshot(): DevtoolsClientSnapshot {
     return {
-      clientId: this.clientId,
+      runnerId: this.runnerId,
       closed: this.closed,
       operations: this.debugOperations.map((operation) => ({ ...operation })),
       queries: [...this.queries.values()].map((query) => ({
@@ -878,7 +1123,7 @@ export class EmbeddedClient {
         const remote = store.remote;
         const startRemote = async () => {
           await remote.start({
-            ...toRemoteStartOptions(options.remote!, this.auth, this.clientId, {
+            ...toRemoteStartOptions(options.remote!, this.auth, {
               schemaHash: schema.hash ?? "local",
               moduleGraphHash,
               contractId: CURRENT_WIRE_CONTRACT_ID,
@@ -900,11 +1145,6 @@ export class EmbeddedClient {
               }
             },
             (event) => this.emitDiagnostic(event),
-            async () => {
-              await remote.close().catch(() => undefined);
-              this.clientId = randomId("client");
-              await startRemote();
-            },
             (settlements) => this.publishMutationSettlements(settlements),
             { terminal: isRemoteDeploymentMismatch },
           ).stop;
@@ -1176,6 +1416,18 @@ export class EmbeddedClient {
     if (this.closed && next.status !== "closed") return;
     this.replicationConnection = next;
     this.connection.write(connectionState(this.localConnection, this.replicationConnection));
+  }
+
+  private observeInitialization(): void {
+    void this.state.then(
+      () => {
+        this.setLocalConnection({ persistence: this.persistence, status: "ready" });
+      },
+      (error) => {
+        this.failLocalStart(error);
+      },
+    );
+    void this.state.catch(() => undefined);
   }
 
   private failLocalStart(cause: unknown): void {
@@ -1451,7 +1703,7 @@ export class EmbeddedClient {
   }
 
   private allocateMutationId(): string {
-    const id = `${this.clientId}:${this.nextMutationId}`;
+    const id = `${this.runnerId}:${this.nextMutationId}`;
     this.nextMutationId += 1;
     return id;
   }
@@ -1523,6 +1775,7 @@ function isCanonicalLeaderEpoch(value: unknown): value is string {
   );
 }
 
+/** @internal */
 export function createEmbeddedAuthState(): EmbeddedAuthState {
   return { identity: null };
 }
@@ -1530,13 +1783,12 @@ export function createEmbeddedAuthState(): EmbeddedAuthState {
 function toRemoteStartOptions(
   options: ConvexEmbeddedRemoteOptions,
   auth: EmbeddedAuthState,
-  clientId: string,
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
 ): RemoteStartOptions {
   return {
     auth: async (request) =>
       (await auth.fetchToken?.({ forceRefreshToken: request?.forceRefreshToken ?? false })) ?? null,
-    clientId,
+    convexClientHeader: options.convexClientHeader,
     moduleGraphHash: runtime.moduleGraphHash,
     operationTimeoutMs: options.operationTimeoutMs,
     contractId: runtime.contractId,
@@ -1668,6 +1920,7 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
   return `${reference}\u0000${graphHash}`;
 }
 
+/** @internal */
 export function validateLoadedSetupIdentity(
   setup: LocalSetupAction | undefined,
   loaded: Readonly<Record<string, string>> | undefined,
@@ -1737,17 +1990,6 @@ const narrowerConnectionErrorCodes: ReadonlySet<string> = new Set(
 
 function isNarrowerConnectionErrorCode(value: string): value is EmbeddedConnectionErrorCode {
   return narrowerConnectionErrorCodes.has(value);
-}
-
-function reportListenerError(error: unknown): void {
-  const report = (globalThis as { reportError?: (value: unknown) => void }).reportError;
-  if (report) {
-    report(error);
-    return;
-  }
-  queueMicrotask(() => {
-    throw error;
-  });
 }
 
 function operationEvent(

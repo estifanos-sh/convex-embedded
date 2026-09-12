@@ -1,6 +1,7 @@
+import { readPointer } from "../lib/pointer";
 import type { JSONValue } from "convex/values";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
-import { isDocFieldCapability } from "../crdt/capability";
+import { isDocFieldCapability } from "../schema/document";
 import { hashDocument } from "../lib/hash";
 import { pointerPart, validatorIdReferences } from "../schema/id";
 import { fromJson } from "./codec";
@@ -23,28 +24,47 @@ interface ResultPaths {
 
 function decodeResultPaths(bytes: Uint8Array): ResultPaths {
   const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-  const fields = (Array.isArray(parsed) ? undefined : parsed) as
-    | { rows?: unknown; members?: unknown }
-    | undefined;
-  const rows = Array.isArray(parsed) ? parsed : fields?.rows;
+  const fields = record(parsed, "retained result paths");
+  const rows = array(fields.rows, "retained result paths.rows");
+  const shipped = array(fields.members, "retained result paths.members");
   const members = new Map<string, string>();
-  const shipped = fields?.members;
-  if (Array.isArray(shipped)) {
-    for (const entry of shipped) {
-      const member = entry as Record<string, unknown>;
-      if (typeof member.table === "string" && typeof member.rowId === "string") {
-        members.set(member.rowId, member.table);
-      }
+  for (const entry of shipped) {
+    const member = record(entry, "retained result paths.members entry");
+    const table = string(member.table, "retained result paths.members entry.table");
+    const rowId = string(member.rowId, "retained result paths.members entry.rowId");
+    if (members.has(rowId)) {
+      throw new Error(`retained result paths has duplicate member ${rowId}`);
     }
+    members.set(rowId, table);
   }
-  if (!Array.isArray(rows)) return { rows: [], members };
   return {
     rows: rows.map((entry) => {
-      const row = entry as Record<string, unknown>;
-      return { path: String(row.path), table: String(row.table), rowId: String(row.rowId) };
+      const row = record(entry, "retained result paths.rows entry");
+      return {
+        path: string(row.path, "retained result paths.rows entry.path"),
+        table: string(row.table, "retained result paths.rows entry.table"),
+        rowId: string(row.rowId, "retained result paths.rows entry.rowId"),
+      };
     }),
     members,
   };
+}
+
+function record(value: unknown, name: string): Record<string, unknown> {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  throw new Error(`${name} must be an object`);
+}
+
+function array(value: unknown, name: string): unknown[] {
+  if (Array.isArray(value)) return value;
+  throw new Error(`${name} must be an array`);
+}
+
+function string(value: unknown, name: string): string {
+  if (typeof value === "string") return value;
+  throw new Error(`${name} must be a string`);
 }
 
 export function decodePaths(bytes: Uint8Array): ResultRow[] {
@@ -154,17 +174,6 @@ function collectIdPositions(root: unknown): Set<string> {
   };
   walk(root, "");
   return positions;
-}
-
-function readPointer(root: unknown, pointer: string): unknown {
-  if (pointer === "") return root;
-  let current = root;
-  for (const raw of pointer.slice(1).split("/")) {
-    if (current === null || typeof current !== "object") return undefined;
-    const part = raw.replaceAll("~1", "/").replaceAll("~0", "~");
-    current = (current as Record<string, unknown>)[part];
-  }
-  return current;
 }
 
 async function resolveReferencedRow(

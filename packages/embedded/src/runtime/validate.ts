@@ -52,10 +52,40 @@ type RuntimeValidatorHandlers = {
   ) => string | undefined;
 };
 
-const checkValueByKind = {
-  any(value, _validator, path) {
+const scalarChecks = {
+  any: (value, _validator, path) => {
     return checkAnyValue(value, path);
   },
+  string: (value, _validator, path) => {
+    return typeof value === "string" ? undefined : `${path} must be a string${received(value)}`;
+  },
+  float64: (value, _validator, path) => {
+    return typeof value === "number" ? undefined : `${path} must be a number${received(value)}`;
+  },
+  int64: (value, _validator, path) => {
+    return typeof value === "bigint" ? undefined : `${path} must be an int64${received(value)}`;
+  },
+  commitTs: (value, _validator, path) => {
+    return typeof value === "bigint" || isPendingCommitTs(value)
+      ? undefined
+      : `${path} must be a commit timestamp${received(value)}`;
+  },
+  boolean: (value, _validator, path) => {
+    return typeof value === "boolean" ? undefined : `${path} must be a boolean${received(value)}`;
+  },
+  bytes: (value, _validator, path) => {
+    return value instanceof ArrayBuffer ? undefined : `${path} must be bytes${received(value)}`;
+  },
+  null: (value, _validator, path) => {
+    return value === null ? undefined : `${path} must be null${received(value)}`;
+  },
+} satisfies Record<
+  string,
+  (value: unknown, validator: unknown, path: string) => string | undefined
+>;
+
+const checkValueByKind = {
+  ...scalarChecks,
   id(value, validator, path) {
     if (typeof value !== "string") return `${path} must be an id${received(value)}`;
     if (validator.tableName && tableFromId(value) !== validator.tableName) {
@@ -63,41 +93,13 @@ const checkValueByKind = {
     }
     return undefined;
   },
-  string(value, _validator, path) {
-    return typeof value === "string" ? undefined : `${path} must be a string${received(value)}`;
-  },
-  float64(value, _validator, path) {
-    return typeof value === "number" ? undefined : `${path} must be a number${received(value)}`;
-  },
-  int64(value, _validator, path) {
-    return typeof value === "bigint" ? undefined : `${path} must be an int64${received(value)}`;
-  },
-  commitTs(value, _validator, path) {
-    return typeof value === "bigint" || isPendingCommitTs(value)
-      ? undefined
-      : `${path} must be a commit timestamp${received(value)}`;
-  },
-  boolean(value, _validator, path) {
-    return typeof value === "boolean" ? undefined : `${path} must be a boolean${received(value)}`;
-  },
-  bytes(value, _validator, path) {
-    return value instanceof ArrayBuffer ? undefined : `${path} must be bytes${received(value)}`;
-  },
-  null(value, _validator, path) {
-    return value === null ? undefined : `${path} must be null${received(value)}`;
-  },
   literal(value, validator, path) {
     return equals(value, validator.value)
       ? undefined
       : `${path} must be the literal value${received(value)}`;
   },
   array(value, validator, path) {
-    if (!Array.isArray(value)) return `${path} must be an array${received(value)}`;
-    for (const [i, entry] of value.entries()) {
-      const error = checkValue(entry, validator.element, `${path}[${i}]`);
-      if (error !== undefined) return error;
-    }
-    return undefined;
+    return checkArray(value, validator.element, path, checkValue);
   },
   object(value, validator, path) {
     const shape = checkRecordObject(value, path);
@@ -105,17 +107,7 @@ const checkValueByKind = {
     return checkFields(value as Record<string, unknown>, validator.fields, path);
   },
   record(value, validator, path) {
-    const shape = checkRecordObject(value, path);
-    if (shape !== undefined) return shape;
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      const nameError = recordKeyError(key, path);
-      if (nameError !== undefined) return nameError;
-      const keyError = checkValue(key, validator.key, `${path}.${key} key`);
-      if (keyError !== undefined) return keyError;
-      const error = checkValue(entry, validator.value, `${path}.${key}`);
-      if (error !== undefined) return error;
-    }
-    return undefined;
+    return checkRecord(value, validator.key, validator.value, path, checkValue);
   },
   union(value, validator, path) {
     for (const member of validator.members) {
@@ -139,9 +131,14 @@ type JsonValidatorHandlers = {
 };
 
 const checkJsonByType = {
-  any(value, _validator, path) {
-    return checkAnyValue(value, path);
-  },
+  any: scalarChecks.any,
+  string: scalarChecks.string,
+  number: scalarChecks.float64,
+  bigint: scalarChecks.int64,
+  commitTs: scalarChecks.commitTs,
+  boolean: scalarChecks.boolean,
+  bytes: scalarChecks.bytes,
+  null: scalarChecks.null,
   id(value, validator, path) {
     if (typeof value !== "string") return `${path} must be an id${received(value)}`;
     if (tableFromId(value) !== validator.tableName) {
@@ -149,41 +146,13 @@ const checkJsonByType = {
     }
     return undefined;
   },
-  string(value, _validator, path) {
-    return typeof value === "string" ? undefined : `${path} must be a string${received(value)}`;
-  },
-  number(value, _validator, path) {
-    return typeof value === "number" ? undefined : `${path} must be a number${received(value)}`;
-  },
-  bigint(value, _validator, path) {
-    return typeof value === "bigint" ? undefined : `${path} must be an int64${received(value)}`;
-  },
-  commitTs(value, _validator, path) {
-    return typeof value === "bigint" || isPendingCommitTs(value)
-      ? undefined
-      : `${path} must be a commit timestamp${received(value)}`;
-  },
-  boolean(value, _validator, path) {
-    return typeof value === "boolean" ? undefined : `${path} must be a boolean${received(value)}`;
-  },
-  bytes(value, _validator, path) {
-    return value instanceof ArrayBuffer ? undefined : `${path} must be bytes${received(value)}`;
-  },
-  null(value, _validator, path) {
-    return value === null ? undefined : `${path} must be null${received(value)}`;
-  },
   literal(value, validator, path) {
     return equals(value, fromJson(validator.value))
       ? undefined
       : `${path} must be the literal value${received(value)}`;
   },
   array(value, validator, path) {
-    if (!Array.isArray(value)) return `${path} must be an array${received(value)}`;
-    for (const [i, entry] of value.entries()) {
-      const error = checkJson(entry, validator.value, `${path}[${i}]`);
-      if (error !== undefined) return error;
-    }
-    return undefined;
+    return checkArray(value, validator.value, path, checkJson);
   },
   object(value, validator, path) {
     const shape = checkRecordObject(value, path);
@@ -191,17 +160,7 @@ const checkJsonByType = {
     return checkJsonFields(value as Record<string, unknown>, validator.value, path);
   },
   record(value, validator, path) {
-    const shape = checkRecordObject(value, path);
-    if (shape !== undefined) return shape;
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      const nameError = recordKeyError(key, path);
-      if (nameError !== undefined) return nameError;
-      const keyError = checkJson(key, validator.keys, `${path}.${key} key`);
-      if (keyError !== undefined) return keyError;
-      const error = checkJson(entry, validator.values.fieldType, `${path}.${key}`);
-      if (error !== undefined) return error;
-    }
-    return undefined;
+    return checkRecord(value, validator.keys, validator.values.fieldType, path, checkJson);
   },
   union(value, validator, path) {
     for (const member of validator.value) {
@@ -210,6 +169,40 @@ const checkJsonByType = {
     return `${path} does not match any union member${received(value)}`;
   },
 } satisfies JsonValidatorHandlers;
+
+function checkArray<Validator>(
+  value: unknown,
+  element: Validator,
+  path: string,
+  check: (value: unknown, validator: Validator, path: string) => string | undefined,
+): string | undefined {
+  if (!Array.isArray(value)) return `${path} must be an array${received(value)}`;
+  for (const [i, entry] of value.entries()) {
+    const error = check(entry, element, `${path}[${i}]`);
+    if (error !== undefined) return error;
+  }
+  return undefined;
+}
+
+function checkRecord<Validator>(
+  value: unknown,
+  keys: Validator,
+  values: Validator,
+  path: string,
+  check: (value: unknown, validator: Validator, path: string) => string | undefined,
+): string | undefined {
+  const shape = checkRecordObject(value, path);
+  if (shape !== undefined) return shape;
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const nameError = recordKeyError(key, path);
+    if (nameError !== undefined) return nameError;
+    const keyError = check(key, keys, `${path}.${key} key`);
+    if (keyError !== undefined) return keyError;
+    const error = check(entry, values, `${path}.${key}`);
+    if (error !== undefined) return error;
+  }
+  return undefined;
+}
 
 function formatIdTableError(path: string, tableName: string, value: string): string {
   return `${path} must be an id for table ${tableName}; received ${JSON.stringify(value)}. If this came from stale local browser data, clear local data for this origin, including OPFS/storage buckets. Clearing only localStorage does not reset the embedded database.`;

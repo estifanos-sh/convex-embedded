@@ -1,6 +1,6 @@
 import { EmbeddedUnsupportedError } from "../lib/error";
 import type { DiagnosticEventListener } from "./events";
-import type { RuntimeStorageWriter, ScheduledJob } from "../storage/types";
+import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { decode, encode, normalizeCopy } from "./codec";
 import { assertNoPendingCommitTs } from "./pending";
@@ -28,14 +28,21 @@ export interface SchedulerPump {
   stop(): void;
 }
 
+type SchedulerStore = Pick<RuntimeStorageWriter, "clock"> & {
+  readonly schedule?: Pick<ScheduleSurface, "write" | "cancel">;
+};
+
 type SchedulerTimer = ReturnType<typeof setTimeout> & { unref?(): void };
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
 const SCHEDULER_RETRY_MS = 1_000;
 
-const scheduleAnchors = new WeakMap<RuntimeStorageWriter, { absolute: number; timer: number }>();
+const scheduleAnchors = new WeakMap<
+  Pick<RuntimeStorageWriter, "clock">,
+  { absolute: number; timer: number }
+>();
 
-function scheduleTime(store: RuntimeStorageWriter): number {
+function scheduleTime(store: Pick<RuntimeStorageWriter, "clock">): number {
   let anchor = scheduleAnchors.get(store);
   if (anchor === undefined) {
     anchor = { absolute: store.clock.read(), timer: getTimerTime() };
@@ -51,7 +58,7 @@ function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
 }
 
 export function createSchedulerService(
-  store: RuntimeStorageWriter,
+  store: SchedulerStore,
   emit: DiagnosticEventListener,
   calls: RuntimeCalls | undefined,
   remoteActionRuntime: boolean,
@@ -60,14 +67,13 @@ export function createSchedulerService(
   scheduled?: string[],
   pendingRows?: ScheduledJob[],
 ): SchedulerService {
-  const service = fullStore(store);
   const insert = async (
     delayOrTime: number,
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     absolute: boolean,
   ) => {
-    const schedule = service.schedule;
+    const schedule = store.schedule;
     if (!schedule) {
       throw new Error("Convex embedded runtime storage backend does not support scheduler.");
     }
@@ -116,7 +122,7 @@ export function createSchedulerService(
     runAt: (timeMs: number | Date, ref: FunctionReference, args?: Record<string, unknown>) =>
       insert(timeMs instanceof Date ? timeMs.getTime() : timeMs, ref, args, true),
     cancel: async (jobId: string) => {
-      const schedule = service.schedule;
+      const schedule = store.schedule;
       if (!schedule) {
         throw new Error("Convex embedded runtime storage backend does not support scheduler.");
       }

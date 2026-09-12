@@ -38,7 +38,6 @@ export type EmbeddedRuntimePhase =
 
 export type EmbeddedRuntimeDegradation =
   | "deployment-mismatch"
-  | "retired"
   | "opfs-acquire-retry"
   | "opfs-acquire-reclaimed"
   | "temporary-storage"
@@ -136,7 +135,6 @@ export interface EmbeddedRemoteEvent {
     pushFailed: number;
     retainedRevisions: number;
     sent: number;
-    receiptsPushed: number;
     storeJobs: number;
     pending?: {
       inflight: number;

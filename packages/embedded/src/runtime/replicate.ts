@@ -1,6 +1,5 @@
-import { EmbeddedClientRetiredError, errorMessage } from "../lib/error";
+import { errorMessage } from "../lib/error";
 import { getTimerTime } from "../lib/time";
-import { REMOTE_CLIENT_RETIRED_PREFIX, RotationBreaker } from "./retirement";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
 import type { DiagnosticEvent, EmbeddedRemoteEvent } from "./events";
 import type { Runner } from "./runner";
@@ -26,7 +25,6 @@ export function startRemoteLoop(
   runner: Runner,
   ensureIdentity: () => Promise<void>,
   emit: (event: DiagnosticEvent, tick?: RemoteTick) => void,
-  rotateRetiredClient?: () => Promise<void>,
   publishSettlements?: (settlements: readonly RemoteMutationSettlement[]) => void,
   options?: RemoteLoopOptions,
 ): RemoteLoopControl {
@@ -35,7 +33,6 @@ export function startRemoteLoop(
   let wakePending = false;
   let nextAllowedRunAt = 0;
   let immediateRetry = false;
-  const rotationBreaker = new RotationBreaker();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let microtaskPending = false;
   let attempt = 0;
@@ -180,24 +177,6 @@ export function startRemoteLoop(
       .catch(async (error: unknown) => {
         if (stale()) return;
         let failure = error;
-        if (rotateRetiredClient && errorMessage(error).startsWith(REMOTE_CLIENT_RETIRED_PREFIX)) {
-          const retired = errorMessage(new EmbeddedClientRetiredError());
-          if (rotationBreaker.record(getTimerTime())) {
-            stopped = true;
-            emit({ at: getTimerTime(), attempt, error: retired, status: "error", type: "remote" });
-            return;
-          }
-          emit({ at: getTimerTime(), attempt, error: retired, status: "error", type: "remote" });
-          try {
-            await rotateRetiredClient();
-            nextAllowedRunAt = 0;
-            consecutiveErrors = 0;
-            nextDelay = 0;
-            return;
-          } catch (rotationError) {
-            failure = rotationError;
-          }
-        }
         if (options?.terminal?.(failure) === true) {
           stopped = true;
           emit({

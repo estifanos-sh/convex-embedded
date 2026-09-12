@@ -28,9 +28,11 @@ import { pointerPart } from "../schema/id";
 import {
   embeddedSourceTables,
   projectWireDoc,
+  assertReplicatedTable,
+  assertReplicatedIndex,
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
-import { withEmptyCrdtValues } from "../crdt/intent";
+import { withEmptyCrdtValues } from "../schema/field";
 import { embeddedFieldMeta, type EmbeddedCrdtKind } from "../schema/meta";
 
 const TRANSPORT_FIELD = "embeddedTransport";
@@ -542,7 +544,7 @@ class QueryCapture {
               }
               return null;
             }
-            this.assertReplicatedTable(table);
+            assertReplicatedTable(this.tableNames, table);
             return await this.projectAndRecord(table, row);
           };
         }
@@ -567,7 +569,7 @@ class QueryCapture {
   }
 
   private table(table: string, reader: object): object {
-    this.assertReplicatedTable(table);
+    assertReplicatedTable(this.tableNames, table);
     return new Proxy(reader, {
       get: (target, property, receiver) => {
         if (property === "get") {
@@ -585,21 +587,21 @@ class QueryCapture {
   }
 
   private query(table: string, query: object): object {
-    this.assertReplicatedTable(table);
+    assertReplicatedTable(this.tableNames, table);
     return new Proxy(query, {
       get: (target, property, receiver) => {
         if (property === Symbol.asyncIterator) {
-          const capture = this;
+          const project = (row: unknown) => this.projectAndRecord(table, row);
           return async function* () {
             for await (const row of target as AsyncIterable<unknown>) {
-              yield await capture.projectAndRecord(table, row);
+              yield await project(row);
             }
           };
         }
         const value = Reflect.get(target, property, receiver);
         if (typeof value !== "function") return value;
         return (...args: unknown[]) => {
-          if (property === "withIndex") this.assertReplicatedIndex(table, args[0]);
+          if (property === "withIndex") assertReplicatedIndex(this.placements, table, args[0]);
           const next = value.apply(target, args);
           if (property === "collect" || property === "take") {
             return Promise.resolve(next).then((rows: unknown[]) => {
@@ -670,21 +672,6 @@ class QueryCapture {
       if ((this.db as any).normalizeId(table, id) !== null) return table;
     }
     return null;
-  }
-
-  private assertReplicatedTable(table: string): void {
-    if (!this.tableNames.includes(table)) {
-      throw new Error(`Replicated functions cannot access non-replicated table ${table}.`);
-    }
-  }
-
-  private assertReplicatedIndex(table: string, index: unknown): void {
-    if (
-      typeof index === "string" &&
-      this.placements.indexes[table]?.remote.includes(index) === true
-    ) {
-      throw new Error(`Replicated functions cannot access remote index ${table}.${index}.`);
-    }
   }
 
   private assertBound(): void {

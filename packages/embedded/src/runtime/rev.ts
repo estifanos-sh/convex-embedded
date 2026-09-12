@@ -33,7 +33,6 @@ export function remoteTickHasLiveness(tick: RemoteTick): boolean {
     tick.rowsApplied > 0 ||
     tick.pullChangesApplied > 0 ||
     tick.pushAccepted > 0 ||
-    tick.receiptsPushed > 0 ||
     tick.settlements.length > 0 ||
     tick.changedResults.length > 0 ||
     tick.retainedRevisions.length > 0 ||

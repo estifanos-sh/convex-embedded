@@ -1,4 +1,5 @@
 import type {
+  DocumentByName as Doc,
   FilterBuilder as ConvexFilterBuilder,
   GenericDataModel,
   IndexNames,
@@ -15,6 +16,7 @@ import {
   DEFAULT_READ_PAGE,
   type Bound,
   type ColValue,
+  type DocPage,
   PENDING_COMMIT_TS,
   type RuntimeStorageReader,
   type TableDef,
@@ -22,7 +24,6 @@ import {
 import { hashDocument, hashValue } from "../lib/hash";
 import type { ReadAuthority } from "./cache";
 import { compare as compareConvex, equals as equalsConvex, freezeNormalizedTree } from "./codec";
-import type { Doc } from "./model";
 import { compileFieldPath, readFieldPath, type RawDoc } from "./doc";
 import { isPendingCommitTs } from "./pending";
 
@@ -547,12 +548,10 @@ export class QueryBuilder<
         cursor,
         resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
       });
-      for (const doc of page.docs) this.tracker?.doc?.(doc._id);
-      this.tracker?.authority?.readRange(this.indexName !== undefined);
       const witnessed = hasPendingBound
         ? page.docs.filter((doc) => this.matchesBounds(doc))
         : page.docs;
-      await this.captureRange(bounds, witnessed, page.versions);
+      await this.recordPage(bounds, page, witnessed);
       const docs = this.deviceDocs(page.docs, page.deviceFields);
       if (docs.length) yield docs;
       if (page.cursor === null) return;
@@ -575,9 +574,7 @@ export class QueryBuilder<
         order: this.orderDir,
         pageSize: limit,
       });
-      for (const doc of page.docs) this.tracker?.doc?.(doc._id);
-      this.tracker?.authority?.readRange(this.indexName !== undefined);
-      await this.captureRange(bounds, page.docs, page.versions);
+      await this.recordPage(bounds, page);
       return this.deviceDocs(page.docs, page.deviceFields);
     }
     const docs: RawDoc[] = [];
@@ -593,9 +590,7 @@ export class QueryBuilder<
         pageSize: Math.min(remaining, DEFAULT_READ_PAGE),
         cursor,
       });
-      for (const doc of page.docs) this.tracker?.doc?.(doc._id);
-      this.tracker?.authority?.readRange(this.indexName !== undefined);
-      await this.captureRange(bounds, page.docs, page.versions);
+      await this.recordPage(bounds, page);
       docs.push(...this.deviceDocs(page.docs, page.deviceFields));
       cursor = page.cursor ?? undefined;
     } while (cursor !== undefined);
@@ -753,6 +748,16 @@ export class QueryBuilder<
     );
   }
 
+  private async recordPage(
+    bounds: Bound[] | undefined,
+    page: DocPage,
+    witnessed: readonly RawDoc[] = page.docs,
+  ): Promise<void> {
+    for (const doc of page.docs) this.tracker?.doc?.(doc._id);
+    this.tracker?.authority?.readRange(this.indexName !== undefined);
+    await this.captureRange(bounds, witnessed, page.versions);
+  }
+
   private buildBounds(): Bound[] | undefined {
     if (!this.bounds?.length || !this.indexName) return undefined;
     const index = this.def.indexes.find((i) => i.name === this.indexName);
@@ -904,8 +909,7 @@ function boundsHavePendingCommitTs(bounds: Bound[] | undefined): boolean {
 }
 
 const END = Symbol("end-cursor");
-const PAGE_CURSOR_PREFIX = "v1:";
-const PAGE_CURSOR_END = "v1:end";
+const PAGE_CURSOR_END = toBase64Url(JSON.stringify({ e: true }));
 
 function encodePageCursor(key: KeyTuple, fields: readonly OrderField[]): string {
   const missing: number[] = [];
@@ -916,21 +920,26 @@ function encodePageCursor(key: KeyTuple, fields: readonly OrderField[]): string 
     }
     return convexToJson(value as Value);
   });
-  return (
-    PAGE_CURSOR_PREFIX +
-    toBase64Url(JSON.stringify({ f: fields.map((field) => field.field), k: values, u: missing }))
+  return toBase64Url(
+    JSON.stringify({ f: fields.map((field) => field.field), k: values, u: missing }),
   );
+}
+
+export function isPageCursor(cursor: string): boolean {
+  try {
+    decodePageCursor(cursor);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function decodePageCursor(cursor: string | null): KeyTuple | typeof END | undefined {
   if (cursor === null) return undefined;
   if (cursor === PAGE_CURSOR_END) return END;
-  if (!cursor.startsWith(PAGE_CURSOR_PREFIX)) {
-    throw new Error(`invalid pagination cursor: ${cursor}`);
-  }
   let parsed: { f: string[]; k: JSONValue[]; u: number[] };
   try {
-    parsed = JSON.parse(fromBase64Url(cursor.slice(PAGE_CURSOR_PREFIX.length))) as {
+    parsed = JSON.parse(fromBase64Url(cursor)) as {
       f: string[];
       k: JSONValue[];
       u: number[];
@@ -958,9 +967,7 @@ export function pageCursorBoundary(cursor: string):
     }
   | undefined {
   if (cursor === PAGE_CURSOR_END) return undefined;
-  if (!cursor.startsWith(PAGE_CURSOR_PREFIX))
-    throw new Error(`invalid pagination cursor: ${cursor}`);
-  const parsed = JSON.parse(fromBase64Url(cursor.slice(PAGE_CURSOR_PREFIX.length))) as {
+  const parsed = JSON.parse(fromBase64Url(cursor)) as {
     f: string[];
     k: JSONValue[];
     u: number[];

@@ -1,3 +1,4 @@
+import { reportListenerError } from "../lib/error";
 import type { EmbeddedClient } from "./client";
 import type { DiagnosticEvent, DiagnosticEventListener, EmbeddedOperationKind } from "./events";
 import type { RunMutationTiming, RunnerDevtoolsRequest } from "./runner";
@@ -38,7 +39,7 @@ export interface DevtoolsUpload {
 }
 
 export interface DevtoolsClientSnapshot {
-  clientId: string;
+  runnerId: string;
   closed: boolean;
   operations: DevtoolsOperation[];
   queries: DevtoolsQuery[];
@@ -52,14 +53,19 @@ export interface DevtoolsRunFunctionInput {
 }
 
 interface DevtoolsControls {
+  canResetLocalStore(): boolean;
   clearActivity(): void;
+  resetLocalStore(): Promise<void>;
   runFunction(input: DevtoolsRunFunctionInput): Promise<unknown>;
   runtime(request: RunnerDevtoolsRequest): Promise<unknown>;
   snapshot(): DevtoolsClientSnapshot;
 }
 
+/** @internal */
 export interface DevtoolsBridge {
+  canResetLocalStore(): boolean;
   clearActivity(): void;
+  resetLocalStore(): Promise<void>;
   emit(event: DiagnosticEvent): void;
   hasListeners(): boolean;
   runFunction(input: DevtoolsRunFunctionInput): Promise<unknown>;
@@ -92,6 +98,14 @@ class ClientDevtoolsBridge implements DevtoolsBridge {
 
   clearActivity(): void {
     this.controls.clearActivity();
+  }
+
+  canResetLocalStore(): boolean {
+    return this.controls.canResetLocalStore();
+  }
+
+  resetLocalStore(): Promise<void> {
+    return this.controls.resetLocalStore();
   }
 
   emit(event: DiagnosticEvent): void {
@@ -129,15 +143,4 @@ class ClientDevtoolsBridge implements DevtoolsBridge {
       this.listeners.delete(listener);
     };
   }
-}
-
-function reportListenerError(error: unknown): void {
-  const report = (globalThis as { reportError?: (error: unknown) => void }).reportError;
-  if (report) {
-    report(error);
-    return;
-  }
-  queueMicrotask(() => {
-    throw error;
-  });
 }

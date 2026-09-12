@@ -232,17 +232,11 @@ function normalizeCopyInner(
 
   const out: Record<string, unknown> = {};
   let pending = false;
-  let fields = 0;
-  for (const [key, v] of Object.entries(value)) {
-    if (v === undefined) continue;
-    assertFieldName(key, path);
-    if ((fields += 1) > MAX_OBJECT_FIELDS) {
-      throw new Error(`${path}: object has more than the maximum ${MAX_OBJECT_FIELDS} fields.`);
-    }
+  forEachObjectField(value, path, (key, v) => {
     const normalized = normalizeCopyInner(v, false, `${path}.${key}`, depth + 1);
     pending ||= hasPendingCommitTs(normalized);
     out[key] = normalized;
-  }
+  });
   return markPendingTree(markNormalized(out), pending);
 }
 
@@ -292,14 +286,24 @@ function assertValueInner(value: unknown, topLevel: boolean, path: string, depth
     return;
   }
   if (!isSimpleObject(value)) throw new Error(`${path} must be a plain Convex object`);
+  forEachObjectField(value, path, (key, v) => {
+    assertValueInner(v, false, `${path}.${key}`, depth + 1);
+  });
+}
+
+function forEachObjectField(
+  value: Record<string, unknown>,
+  path: string,
+  visit: (key: string, value: unknown) => void,
+): void {
   let fields = 0;
-  for (const [key, v] of Object.entries(value)) {
-    if (v === undefined) continue;
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) continue;
     assertFieldName(key, path);
     if ((fields += 1) > MAX_OBJECT_FIELDS) {
       throw new Error(`${path}: object has more than the maximum ${MAX_OBJECT_FIELDS} fields.`);
     }
-    assertValueInner(v, false, `${path}.${key}`, depth + 1);
+    visit(key, entry);
   }
 }
 

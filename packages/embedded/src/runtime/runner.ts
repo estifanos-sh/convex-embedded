@@ -1,3 +1,4 @@
+import { readPointer } from "../lib/pointer";
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import type { GenericValidator, PropertyValidators, Value, ValidatorJSON } from "convex/values";
@@ -18,6 +19,7 @@ import type {
   TableDef,
   WriteBatch,
 } from "../storage/types";
+import { openNativeFieldBackend, type OpenCrdtFieldBackend } from "./field";
 import type {
   DiagnosticEvent,
   DiagnosticEventListener,
@@ -81,7 +83,7 @@ import {
 } from "./components";
 import type { FunctionPlacement, FunctionReference, RegisteredFunction } from "./functions";
 import { createLedgerReader } from "./ledger";
-import type { RunnerMode } from "./mode";
+import type { RunnerMode } from "../storage/candidate";
 import type { BaseVersion, ReadBound, ReadTracker } from "./query";
 import { validateFields, validateJson, validateValue } from "./validate";
 import { emitCommit, emitDeletes } from "./emit";
@@ -312,6 +314,9 @@ export interface Runner {
   readonly doc?: {
     read(table: string, id: string, field: string): Promise<ArrayBuffer | undefined>;
   };
+  readonly field?: {
+    open: OpenCrdtFieldBackend;
+  };
   invalidate(changedTables: string[], source: "local" | "remote"): void;
   rerunResults(keys: string[]): void;
   readonly remote?: {
@@ -471,13 +476,7 @@ async function resultHash(
 }
 
 function pointerRead(value: unknown, reference: ValidatorIdReference): string | undefined {
-  if (reference.path === "") return typeof value === "string" ? value : undefined;
-  let current = value;
-  for (const raw of reference.path.slice(1).split("/")) {
-    if (current === null || typeof current !== "object") return undefined;
-    const part = raw.replaceAll("~1", "/").replaceAll("~0", "~");
-    current = (current as Record<string, unknown>)[part];
-  }
+  const current = readPointer(value, reference.path);
   return typeof current === "string" ? current : undefined;
 }
 
@@ -588,6 +587,16 @@ export function createRunner(
   const objectUrls = new Map<string, string>();
   const eventListeners = new Set<DiagnosticEventListener>();
   const remoteWakeListeners = new Set<() => void>();
+  const nativeField = store.nativeField;
+  const field: { open: OpenCrdtFieldBackend } | undefined = nativeField
+    ? {
+        open: (address, apply) =>
+          openNativeFieldBackend(nativeField, address, apply, (listener) => {
+            eventListeners.add(listener);
+            return () => eventListeners.delete(listener);
+          }),
+      }
+    : undefined;
   let nextSpanId = 1;
   let mutationQueue: Promise<void> | null = null;
   let entropySpan: Promise<void> | null = null;
@@ -1305,7 +1314,6 @@ export function createRunner(
               ]),
             ),
           ),
-          argRefs: [],
           inserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh, ordinal) => ({
             mutationId,
             ordinal,
@@ -1948,6 +1956,7 @@ export function createRunner(
         return snapshot?.bytes;
       },
     },
+    ...(field === undefined ? {} : { field }),
     invalidate(changedTables, source) {
       invalidateTables(changedTables, source);
     },
@@ -2235,17 +2244,7 @@ export function createRunner(
       rootScope.schema.get(table)?.placement === "device" ? "device" : "replicated",
     );
     await root.db.patch(table as never, id as never, normalizeCopy(fields) as never);
-    const batch = root.toBatch();
-    const commit = await runSpan("storage.commit", () =>
-      store.commit(
-        batch,
-        rootScope.schema.get(table)?.placement === "device"
-          ? { changes: "omit", source: "device" }
-          : { changes: "omit", mutation: "none", source: "local" },
-      ),
-    );
-    if (hasEventListeners()) emitCommit(emit, commit, batch, "local");
-    scheduleNotify({ dataOnlyDocIds: new Map(), tables: new Set(commit.changedTables) });
+    await commitDirectWrite(table, root.toBatch());
   }
 
   async function devtoolsDelete(table: string, id: string): Promise<void> {
@@ -2267,7 +2266,10 @@ export function createRunner(
     );
     if ((await root.db.get(table as never, id as never)) === null) return;
     await root.db.delete(table as never, id as never);
-    const batch = root.toBatch();
+    await commitDirectWrite(table, root.toBatch());
+  }
+
+  async function commitDirectWrite(table: string, batch: WriteBatch): Promise<void> {
     const commit = await runSpan("storage.commit", () =>
       store.commit(
         batch,

@@ -66,6 +66,10 @@ export function namespaceStore(
         read: (table, rowId, ops) =>
           store.crdt.materialize.read(physicalTable(instancePath, table), rowId, ops),
       },
+      observation: {
+        read: (table, rowId, field) =>
+          store.crdt.observation.read(physicalTable(instancePath, table), rowId, field),
+      },
       value: {
         read: (table, rowId, field, ops) =>
           store.crdt.value.read(physicalTable(instancePath, table), rowId, field, ops),

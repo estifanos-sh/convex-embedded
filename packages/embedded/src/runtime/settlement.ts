@@ -1,16 +1,19 @@
 import type { RemoteMutationCause, RemoteMutationSettlement } from "../storage/types";
 
+/** A revision retained locally after a conflicting or rejected hosted mutation. */
 export interface EmbeddedRetainedRevision {
   readonly id: string;
   readonly revId: string;
   readonly table: string;
 }
 
+/** Application-provided reason attached to a rejected mutation. */
 export interface EmbeddedMutationCause {
   readonly code?: string;
   readonly message: string;
 }
 
+/** The authoritative outcome reported after a locally committed hosted mutation settles. */
 export type EmbeddedMutationSettlement =
   | {
       readonly outcome: "applied";

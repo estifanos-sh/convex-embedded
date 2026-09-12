@@ -1,3 +1,4 @@
+import { assertReplicaId } from "../component/settlement";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
   ActionBuilder,
@@ -40,13 +41,14 @@ import {
   assertFiniteDelta,
   assertIntentField,
   assertTextBase,
+  emptyCrdtValue,
   fieldValue,
   textSpliceIntent,
   validateCountAdd,
   validateSetField,
   validateTextSplice,
   withEmptyCrdtValues,
-} from "../crdt/intent";
+} from "../schema/field";
 import { bytesHash, canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
 import {
@@ -63,6 +65,8 @@ import {
   crdtCheckpointManifestValidator,
   crdtEffectValidator,
   insertRefValidator,
+  pointReadWitnessValidator,
+  readBoundValidator,
   pullChangeValidator,
   pullCrdtValidator,
   resultRowValidator,
@@ -74,6 +78,8 @@ import {
   embeddedSchemaMeta,
   fieldPlacements,
   projectWireDoc,
+  assertReplicatedTable,
+  assertReplicatedIndex,
   type ConvexEmbeddedSchema,
   type EmbeddedSchemaDefinition,
   type EmbeddedSchemaPlacements,
@@ -101,14 +107,12 @@ import {
   type CompiledStorageIdPaths,
 } from "../storage/id";
 
-export { docField, type DocFieldCapability } from "../crdt/capability";
-
 const MAX_TRACKED_ROWS = 1_024;
 const MAX_TRACKED_RANGES = 1_024;
 const MAX_TRACKED_SCAN = 8_192;
 const MAX_CRDT_WITNESSES = 8_192;
 const REPLAY_TTL_MS = 60_000;
-const SEED_PEER = "73656564000000000000000000000001";
+const SEED_ACTOR = "73656564000000000000000000000001";
 
 type EmbeddedRegisteredFunction = {
   __embeddedHandler?: (ctx: unknown, args: Record<string, unknown>) => unknown;
@@ -134,12 +138,13 @@ type RevisionCheckpoint = {
 };
 
 type ReplayEnvelope = {
-  clientId: string;
+  replicaId: string;
+  commitSeq: bigint;
+  consumedSeq: bigint;
   mutationId: string;
   replayId: string;
   fingerprint: string;
   logicalFingerprint: string;
-  acknowledgeReplayId?: string;
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string };
   resultHash: string;
   mutationTime: number;
@@ -159,7 +164,6 @@ type RevisionCandidate =
 type InsertRef = { mutationId: string; ordinal: number; table: string };
 type ScheduleRef = { mutationId: string; ordinal: number };
 type UploadRef = { mutationId: string; ordinal: number };
-type ArgRef = { path: string; insert: InsertRef } | { path: string; schedule: ScheduleRef };
 type MutationStorage = GenericMutationCtx<any>["storage"];
 
 type ReadWitness =
@@ -233,7 +237,7 @@ type Settlement = SettlementInput & {
 type WireSettlement = Settlement;
 
 type CrdtIntentWriter = {
-  doc: {
+  merge: {
     apply(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
   };
   text: {
@@ -324,12 +328,27 @@ type RemoteActionBuilder<
 }) => RegisteredAction<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>) &
   ActionBuilder<DataModel, Visibility>;
 
+/**
+ * Application bindings required to expose an embedded Convex surface.
+ *
+ * @typeParam Schema The placement-aware schema used by the app.
+ * @remarks
+ * `manifest` restricts device execution to functions discovered by the bundler.
+ */
 export type DefineEmbeddedOptions<Schema extends EmbeddedSchemaDefinition> = {
   component: EmbeddedComponent;
   manifest?: FunctionManifest;
   schema: Schema;
 };
 
+/**
+ * Server builders and transport functions derived from an embedded schema.
+ *
+ * @typeParam Schema The schema supplied to {@link defineEmbedded}.
+ * @remarks
+ * Use `replicated` for functions that can execute on a device and `remote` for
+ * hosted-only functions.
+ */
 export type DefinedEmbedded<Schema extends EmbeddedSchemaDefinition> = {
   replicated: {
     query: EmbeddedQueryBuilder<ReplicatedDataModel<Schema>, "public">;
@@ -350,6 +369,18 @@ export type DefinedEmbedded<Schema extends EmbeddedSchemaDefinition> = {
   upload: ReturnType<typeof buildUpload>;
 };
 
+/**
+ * Creates the replicated, remote, and synchronization functions for an embedded app.
+ *
+ * @typeParam Schema The placement-aware application schema.
+ * @param options Component, schema, and optional function manifest bindings.
+ * @returns Builders for application functions plus the pull, push, and upload endpoints.
+ * @example
+ * ```ts
+ * const embedded = defineEmbedded({ component, schema, manifest });
+ * export const { pull, push, replicated, remote } = embedded;
+ * ```
+ */
 export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
   options: DefineEmbeddedOptions<Schema>,
 ): DefinedEmbedded<Schema> {
@@ -513,7 +544,6 @@ function buildMutationBuilder(
           placements,
         );
         const mutationId = replay.mutationId;
-        const clientId = replay.clientId;
         const effects = new EffectCursor(capture, replay.crdt, crdtFields);
         const schedules = new ScheduleCapture(ctx.scheduler, mutationId, replay.schedules);
         const uploads = new UploadCapture(ctx.storage, mutationId, replay.uploads);
@@ -593,13 +623,14 @@ function buildMutationBuilder(
         const committed = (await (ctx.runMutation as any)(component.protocol.commit, {
           request: {
             kind: "apply",
-            clientId,
+            replicaId: replay.replicaId,
+            commitSeq: replay.commitSeq,
+            consumedSeq: replay.consumedSeq,
             replayId: replay.replayId,
             fingerprint,
             logicalFingerprint: replay.logicalFingerprint,
             runtime: replay.runtime,
             ...(identity === null ? {} : { identity }),
-            acknowledgeReplayId: replay.acknowledgeReplayId,
             verification: witnessState.unsupported
               ? { kind: "unsupported" }
               : witnessState.conflict
@@ -635,31 +666,8 @@ const scheduleRefValidator = v.object({
   ordinal: v.number(),
 });
 
-const argRefValidator = v.union(
-  v.object({ path: v.string(), insert: insertRefValidator }),
-  v.object({ path: v.string(), schedule: scheduleRefValidator }),
-);
-
-const readBoundValidator = v.object({
-  field: v.string(),
-  value: v.any(),
-  inclusive: v.boolean(),
-  commitTs: v.optional(v.literal(true)),
-});
 const readWitnessValidator = v.union(
-  v.object({
-    kind: v.literal("point"),
-    table: v.string(),
-    rowId: v.string(),
-    plainHash: v.string(),
-    crdt: v.array(
-      v.object({
-        field: v.string(),
-        epoch: v.number(),
-        cursor: v.optional(v.string()),
-      }),
-    ),
-  }),
+  pointReadWitnessValidator,
   v.object({
     kind: v.literal("range"),
     table: v.string(),
@@ -676,11 +684,12 @@ const readWitnessValidator = v.union(
 );
 
 const replayValidator = v.object({
-  clientId: v.string(),
+  replicaId: v.string(),
+  commitSeq: v.int64(),
+  consumedSeq: v.int64(),
   mutationId: v.string(),
   replayId: v.string(),
   logicalFingerprint: v.string(),
-  acknowledgeReplayId: v.optional(v.string()),
   runtime: v.object({
     schemaHash: v.string(),
     moduleGraphHash: v.string(),
@@ -689,7 +698,6 @@ const replayValidator = v.object({
   resultHash: v.string(),
   mutationTime: v.number(),
   randomSeed: v.string(),
-  argRefs: v.array(argRefValidator),
   inserts: v.array(insertRefValidator),
   reads: v.array(readWitnessValidator),
   schedules: v.array(scheduleRefValidator),
@@ -807,7 +815,11 @@ class RevisionCapture {
     const operation = this.operation(ref);
     if (operation === "create") {
       const current = await this.current(args);
-      const requested = this.project(revisionExpectation(args));
+      const requested = projectRevisionExpectation(
+        this.placements,
+        this.tableNames,
+        revisionExpectation(args),
+      );
       if (!sameRevisionValue(current, requested)) {
         throw new Error("rev.create must match the document visible in the current transaction.");
       }
@@ -829,7 +841,11 @@ class RevisionCapture {
       return this.projectResult(result);
     }
     if (operation === "retain") {
-      const requested = this.project(revisionExpectation(args));
+      const requested = projectRevisionExpectation(
+        this.placements,
+        this.tableNames,
+        revisionExpectation(args),
+      );
       const captureId = this.captured("retain", requested);
       return this.projectResult(
         await this.invoked(ref, {
@@ -866,19 +882,6 @@ class RevisionCapture {
     this.expectations.push(target);
     return result;
   };
-
-  private project(revision: RevisionExpectation): RevisionExpectation {
-    if (revision.deleted) return revision;
-    if (!this.tableNames.includes(revision.table)) {
-      throw new Error(
-        `Replicated functions cannot access revisions for non-replicated table ${revision.table}.`,
-      );
-    }
-    return {
-      ...revision,
-      value: projectWireDoc(this.placements, revision.table, revision.value ?? {}),
-    };
-  }
 
   private projectResult(result: unknown): unknown {
     return projectRevision(this.placements, this.tableNames, result);
@@ -918,7 +921,12 @@ class RevisionCapture {
     const current = (await this.capture.db.get(rowId as never)) as Record<string, unknown> | null;
     return current === null
       ? { table, rowId, deleted: true }
-      : this.project({ table, rowId, deleted: false, value: withoutSystemFields(current) });
+      : projectRevisionExpectation(this.placements, this.tableNames, {
+          table,
+          rowId,
+          deleted: false,
+          value: withoutSystemFields(current),
+        });
   }
 
   private captured(
@@ -1097,9 +1105,9 @@ const pushRequestValidator = v.union(
     ...replayValidator.fields,
   }),
   v.object({
-    kind: v.literal("acknowledge"),
-    clientId: v.string(),
-    replayId: v.string(),
+    kind: v.literal("progress"),
+    replicaId: v.string(),
+    consumedSeq: v.int64(),
     runtime: currentRuntimeRequestValidator,
   }),
 );
@@ -1354,24 +1362,26 @@ function buildPush(
     args: { request: pushRequestValidator },
     returns: v.union(wireSettlementValidator, v.null()),
     handler: async (ctx, { request: args }): Promise<WireSettlement | null> => {
-      if (args.kind === "acknowledge") {
+      if (args.kind === "progress") {
+        assertReplicaId(args.replicaId);
         normalizeRuntime(args.runtime);
         const identity = await identityAttributeOf(ctx);
-        await ctx.runMutation(component.protocol.acknowledge, {
-          replayId: args.replayId,
+        await (ctx.runMutation as any)((component.protocol as any).progress, {
+          replicaId: args.replicaId,
+          consumedSeq: args.consumedSeq,
           ...(identity === null ? {} : { identity }),
         });
         return null;
       }
       const runtime = normalizeRuntime(args.runtime);
       if (args.kind === "mutation") {
+        assertReplicaId(args.replicaId);
         const identity = await identityAttributeOf(ctx);
         const { requestId } = await ctx.meta.getRequestMetadata();
         const fingerprint = await hashValue({
           functionName: args.functionName,
           args: args.args,
           resultHash: args.resultHash,
-          argRefs: args.argRefs,
           inserts: args.inserts,
           reads: args.reads,
           mutationTime: args.mutationTime,
@@ -1385,15 +1395,14 @@ function buildPush(
         const logicalFingerprint = await hashValue({
           functionName: args.functionName,
           args: args.args,
-          argRefs: args.argRefs,
         });
         const prior = (await (ctx.runMutation as any)(component.protocol.replayWrite, {
           tokenHash: await hashValue({ requestId, functionName: args.functionName }),
           kind: "push",
-          clientId: args.clientId,
+          replicaId: args.replicaId,
+          commitSeq: args.commitSeq,
+          consumedSeq: args.consumedSeq,
           ...(identity === null ? {} : { identity }),
-          requestId,
-          functionName: args.functionName,
           mutationId: args.mutationId,
           replayId: args.replayId,
           fingerprint,
@@ -1408,7 +1417,6 @@ function buildPush(
           crdt: args.crdt,
           revisionCheckpoints: args.revisionCheckpoints,
           runtime,
-          acknowledgeReplayId: args.acknowledgeReplayId,
           expiresAt: readTime() + REPLAY_TTL_MS,
         })) as Settlement | null;
         if (prior) {
@@ -1428,14 +1436,7 @@ function buildPush(
         try {
           assertReplicatedTarget(manifest, args.functionName, "mutation");
           assertWireAfterImages(args.afterImages, placements);
-          const authoredArgs = (await resolveArgRefs(
-            ctx,
-            component,
-            args.clientId,
-            args.args,
-            args.argRefs,
-          )) as Record<string, unknown>;
-          const result = await ctx.runMutation(target, authoredArgs);
+          const result = await ctx.runMutation(target, args.args as Record<string, unknown>);
           if (!isEmbeddedReplayResult(result)) {
             throw new ConvexError({
               code: "EMBEDDED_INELIGIBLE_FUNCTION",
@@ -1482,13 +1483,14 @@ function buildPush(
               (await (ctx.runMutation as any)(component.protocol.commit, {
                 request: {
                   kind: "failure",
-                  clientId: args.clientId,
+                  replicaId: args.replicaId,
+                  commitSeq: args.commitSeq,
+                  consumedSeq: args.consumedSeq,
                   replayId: args.replayId,
                   fingerprint,
                   logicalFingerprint,
                   runtime,
                   ...(identity === null ? {} : { identity }),
-                  acknowledgeReplayId: args.acknowledgeReplayId,
                   settlement,
                   changes,
                   revisions,
@@ -1764,7 +1766,7 @@ class WriteCapture {
       get: (target, property, receiver) => {
         if (property === "insert") {
           return async (table: string, value: unknown) => {
-            this.assertReplicatedTable(table);
+            assertReplicatedTable(this.tableNames, table);
             this.assertReplicatedWrite(table, value);
             this.assertHostedCrdtInsert(table, value);
             const id = await (this.real as any).insert(table, this.plainValue(table, value));
@@ -1790,7 +1792,7 @@ class WriteCapture {
         }
         if (property === "query") {
           return (table: string) => {
-            this.assertReplicatedTable(table);
+            assertReplicatedTable(this.tableNames, table);
             return this.projectQuery(table, (this.real as any).query(table));
           };
         }
@@ -1804,7 +1806,7 @@ class WriteCapture {
   }
 
   private scoped(table: string, scoped: any): any {
-    this.assertReplicatedTable(table);
+    assertReplicatedTable(this.tableNames, table);
     return new Proxy(scoped, {
       get: (target, property, receiver) => {
         if (property === "insert") {
@@ -1829,12 +1831,7 @@ class WriteCapture {
             await this.track(table, id, true);
             if (property === "replace" && !restore) {
               const current = await target.get(id);
-              const preserved = Object.fromEntries(
-                fieldPlacements(this.placements, table).remote.flatMap((field) =>
-                  current && Object.hasOwn(current, field) ? [[field, current[field]]] : [],
-                ),
-              );
-              args[1] = { ...(args[1] as Record<string, unknown>), ...preserved };
+              args[1] = this.withPreservedRemoteCrdt(table, args[1], current);
             }
             if (property !== "delete") args[1] = this.plainValue(table, args[1]);
             const result = await target[property](...args);
@@ -1867,12 +1864,7 @@ class WriteCapture {
     await this.track(table, id, true);
     if (kind === "replace" && !restore) {
       const current = await (this.real as any).get(table, id);
-      const preserved = Object.fromEntries(
-        fieldPlacements(this.placements, table).remote.flatMap((field) =>
-          current && Object.hasOwn(current, field) ? [[field, current[field]]] : [],
-        ),
-      );
-      args[qualified ? 2 : 1] = { ...(value as Record<string, unknown>), ...preserved };
+      args[qualified ? 2 : 1] = this.withPreservedRemoteCrdt(table, value, current);
     }
     if (kind !== "delete")
       args[qualified ? 2 : 1] = this.plainValue(table, args[qualified ? 2 : 1]);
@@ -1913,14 +1905,32 @@ class WriteCapture {
     return plain;
   }
 
+  private withPreservedRemoteCrdt(table: string, value: unknown, current: unknown): unknown {
+    const source =
+      current !== null && typeof current === "object"
+        ? (current as Record<string, unknown>)
+        : undefined;
+    const preserved = Object.fromEntries(
+      fieldPlacements(this.placements, table).remote.flatMap((field) =>
+        source && Object.hasOwn(source, field) ? [[field, source[field]]] : [],
+      ),
+    );
+    return { ...(value as Record<string, unknown>), ...preserved };
+  }
+
   private recordInitialCrdt(table: string, id: string, value: unknown): void {
     if (value === null || typeof value !== "object" || Array.isArray(value)) return;
     const declared = this.crdtFields.get(table);
     if (!declared) return;
     const initial = new Map<string, unknown>();
-    for (const field of declared.keys()) {
+    for (const [field, kind] of declared) {
       const initialValue = readField(value, field);
-      if (initialValue !== undefined) initial.set(field, initialValue);
+      if (
+        initialValue !== undefined &&
+        canonicalJson(initialValue) !== canonicalJson(emptyCrdtValue(kind))
+      ) {
+        initial.set(field, initialValue);
+      }
     }
     if (initial.size > 0) this.initialCrdt.set(`${table}\u0000${id}`, initial);
   }
@@ -1932,12 +1942,6 @@ class WriteCapture {
     throw new Error("Unable to resolve the table for an unqualified document ID.");
   }
 
-  private assertReplicatedTable(table: string): void {
-    if (!this.tableNames.includes(table)) {
-      throw new Error(`Replicated functions cannot access non-replicated table ${table}.`);
-    }
-  }
-
   private assertReplicatedWrite(table: string, value: unknown): void {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return;
     const forbidden = new Set([
@@ -1947,15 +1951,6 @@ class WriteCapture {
     const field = Object.keys(value as Record<string, unknown>).find((name) => forbidden.has(name));
     if (field !== undefined) {
       throw new Error(`Replicated functions cannot write non-replicated field ${table}.${field}.`);
-    }
-  }
-
-  private assertReplicatedIndex(table: string, index: unknown): void {
-    if (
-      typeof index === "string" &&
-      this.placements.indexes[table]?.remote.includes(index) === true
-    ) {
-      throw new Error(`Replicated functions cannot access remote index ${table}.${index}.`);
     }
   }
 
@@ -1996,7 +1991,7 @@ class WriteCapture {
         const value = Reflect.get(target, property, receiver);
         if (typeof value !== "function") return value;
         return (...args: unknown[]) => {
-          if (property === "withIndex") this.assertReplicatedIndex(table, args[0]);
+          if (property === "withIndex") assertReplicatedIndex(this.placements, table, args[0]);
           const next = value.apply(target, args);
           if (property === "collect" || property === "take") {
             return Promise.resolve(next).then(
@@ -2037,6 +2032,21 @@ class WriteCapture {
   }
 }
 
+function effectReferencesMatch(
+  expected: readonly { mutationId: string; ordinal: number }[] | undefined,
+  mutationId: string,
+  count: number,
+): boolean {
+  return (
+    expected === undefined ||
+    (expected.length === count &&
+      expected.every(
+        (reference, ordinal) =>
+          reference.mutationId === mutationId && reference.ordinal === ordinal,
+      ))
+  );
+}
+
 class ScheduleCapture {
   private readonly allocated: string[] = [];
 
@@ -2067,14 +2077,7 @@ class ScheduleCapture {
   }
 
   finish(): void {
-    if (this.expected === undefined) return;
-    const valid =
-      this.expected.length === this.allocated.length &&
-      this.expected.every(
-        (reference, ordinal) =>
-          reference.mutationId === this.mutationId && reference.ordinal === ordinal,
-      );
-    if (!valid) {
+    if (!effectReferencesMatch(this.expected, this.mutationId, this.allocated.length)) {
       throw new ConvexError({
         code: "EMBEDDED_SCHEDULE_EFFECT",
         message: "Mutation produced missing, reordered, or unexpected scheduled functions.",
@@ -2121,14 +2124,7 @@ class UploadCapture {
   }
 
   finish(): void {
-    if (this.expected === undefined) return;
-    const valid =
-      this.expected.length === this.allocated.length &&
-      this.expected.every(
-        (reference, ordinal) =>
-          reference.mutationId === this.mutationId && reference.ordinal === ordinal,
-      );
-    if (!valid) {
+    if (!effectReferencesMatch(this.expected, this.mutationId, this.allocated.length)) {
       throw new ConvexError({
         code: "EMBEDDED_UPLOAD_EFFECT",
         message: "Mutation produced missing, reordered, or unexpected upload URLs.",
@@ -2161,7 +2157,7 @@ function hostedIntentCtx<DataModel extends GenericDataModel>(
   };
   const db = Object.assign(projectedDb, {
     count: { add: reject },
-    doc: { apply: reject },
+    merge: { apply: reject },
     set: { add: reject, delete: reject },
     text: { splice: reject },
   }) as GenericDatabaseWriter<DataModel> & CrdtIntentWriter;
@@ -2297,7 +2293,7 @@ class EffectCursor {
         !kind ||
         !row.fields.has(effect.field) ||
         effect.kind !== kind ||
-        effect.peerId !== SEED_PEER ||
+        effect.actorId !== SEED_ACTOR ||
         canonicalJson((effect.intent as { value: unknown }).value) !==
           canonicalJson(row.fields.get(effect.field)) ||
         !this.bindRow(effect, effect.table, row.rowId)
@@ -2420,16 +2416,18 @@ class EffectCursor {
           );
         },
       },
-      doc: {
+      merge: {
         apply: async (
           table: string,
           id: string,
           field: string,
           change: { update: ArrayBuffer },
         ) => {
-          assertIntentField(table, field, "doc", this.crdtFields.get(table)?.get(field));
+          const kind = this.crdtFields.get(table)?.get(field);
+          if (kind === undefined)
+            throw new Error(`${table}.${field} is not an embedded CRDT field`);
           if (!(await this.current(table, id))) {
-            throw new Error(`doc.apply: document not found: ${id}`);
+            throw new Error(`merge.apply: document not found: ${id}`);
           }
           const effect = this.intentEffects[this.index];
           if (effect === undefined || !bytesEqual(effect.payload, change.update)) {
@@ -2438,7 +2436,7 @@ class EffectCursor {
               message: "Update bytes do not match the carried CRDT effect.",
             });
           }
-          await this.consume("doc", table, id, field, {
+          await this.consume(kind, table, id, field, {
             op: "apply",
             updateHash: await bytesHash(change.update),
           });
@@ -2748,76 +2746,6 @@ function assertExpectedInserts(
       message: "Carried insert references do not match authoritative insert order.",
     });
   }
-}
-
-async function resolveArgRefs(
-  ctx: GenericMutationCtx<any>,
-  component: EmbeddedComponent,
-  clientId: string,
-  value: unknown,
-  refs: ArgRef[],
-): Promise<unknown> {
-  const resolved = structuredClone(value);
-  for (const ref of refs) {
-    const dependency = "insert" in ref ? ref.insert : ref.schedule;
-    const settled = await ctx.runQuery(component.protocol.settlementRead, {
-      clientId,
-      mutationId: dependency.mutationId,
-    });
-    const settlement = settled?.settlement as Settlement | undefined;
-    if (!settlement || settlement.outcome !== "applied") {
-      throw new ConvexError({
-        code: "EMBEDDED_DEPENDENCY",
-        message: "An argument references an effect that has not applied.",
-      });
-    }
-    const id =
-      "insert" in ref
-        ? settlement.inserts.find(
-            (candidate) =>
-              candidate.ordinal === ref.insert.ordinal && candidate.table === ref.insert.table,
-          )?.id
-        : settlement.schedules.find((candidate) => candidate.ordinal === ref.schedule.ordinal)?.id;
-    if (!id) {
-      throw new ConvexError({
-        code: "EMBEDDED_ARG_REF",
-        message: "An argument reference does not match its prior settlement.",
-      });
-    }
-    writePointer(resolved, ref.path, id);
-  }
-  return resolved;
-}
-
-function writePointer(root: unknown, path: string, value: string): void {
-  if (!path.startsWith("/")) {
-    throw new ConvexError({
-      code: "EMBEDDED_ARG_REF",
-      message: "Argument reference paths must use JSON Pointer syntax.",
-    });
-  }
-  const parts = path
-    .slice(1)
-    .split("/")
-    .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
-  let parent = root as any;
-  for (const part of parts.slice(0, -1)) {
-    if (parent === null || typeof parent !== "object" || !(part in parent)) {
-      throw new ConvexError({
-        code: "EMBEDDED_ARG_REF",
-        message: "Argument reference path is missing.",
-      });
-    }
-    parent = parent[part];
-  }
-  const key = parts.at(-1);
-  if (key === undefined || parent === null || typeof parent !== "object" || !(key in parent)) {
-    throw new ConvexError({
-      code: "EMBEDDED_ARG_REF",
-      message: "Argument reference path is missing.",
-    });
-  }
-  parent[key] = value;
 }
 
 async function identityAttributeOf(

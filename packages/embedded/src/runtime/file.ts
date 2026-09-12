@@ -61,7 +61,7 @@ export function createStorageService(
   generatedUploadUrls?: string[],
 ): StorageReaderService | StorageWriterService | StorageActionService {
   const service = fullStore(store);
-  const storeBlob = async (blob: Blob): Promise<string> => {
+  const storeBlob = async (blob: Blob, source?: string): Promise<string> => {
     if (!service.file) {
       throw new Error("Convex embedded runtime storage backend does not support local files.");
     }
@@ -74,6 +74,7 @@ export function createStorageService(
       sha256,
       size: bytes.byteLength,
       contentType: blob.type || undefined,
+      ...(source === undefined ? {} : { source }),
       createdTime: now,
       updatedTime: now,
     };
@@ -166,7 +167,7 @@ export function createStorageService(
         throw new Error("Embedded upload URL is expired or already used.");
       }
       entry.used = true;
-      const storageId = await storeBlobWithSource(blob, entry.source);
+      const storageId = await storeBlob(blob, entry.source);
       return { storageId };
     },
   };
@@ -176,36 +177,4 @@ export function createStorageService(
     store: storeBlob,
     get: getBlob,
   };
-
-  async function storeBlobWithSource(blob: Blob, source: string): Promise<string> {
-    if (!service.file) {
-      throw new Error("Convex embedded runtime storage backend does not support local files.");
-    }
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const storageId = localStorageId();
-    const now = getTimerTime();
-    const sha256 = await sha256Hex(bytes);
-    await service.file.write({
-      bytes,
-      metadata: {
-        storageId,
-        sha256,
-        size: bytes.byteLength,
-        contentType: blob.type || undefined,
-        source,
-        createdTime: now,
-        updatedTime: now,
-      },
-    });
-    emitFileStore(emit, {
-      storageId,
-      sha256,
-      size: bytes.byteLength,
-      contentType: blob.type || undefined,
-      source,
-      createdTime: now,
-      updatedTime: now,
-    });
-    return storageId;
-  }
 }

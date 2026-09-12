@@ -1,4 +1,9 @@
-import type { GenericDataModel, TableNamesInDataModel, WithoutSystemFields } from "convex/server";
+import type {
+  DocumentByName as Doc,
+  GenericDataModel,
+  TableNamesInDataModel,
+  WithoutSystemFields,
+} from "convex/server";
 import type {
   ColEntries,
   CrdtOp,
@@ -20,13 +25,15 @@ import {
   assertFiniteDelta,
   assertIntentField,
   assertTextBase,
+  emptyCrdtValue,
+  fieldValue,
   hasUnpairedSurrogate,
   textSpliceIntent,
   validateCountAdd,
   validateSetField,
   validateTextSplice,
-} from "../crdt/intent";
-import type { Doc, Id } from "./model";
+} from "../schema/field";
+import type { GenericId as Id } from "convex/values";
 import { type Query, QueryBuilder, type QueryOverlay, type ReadTracker } from "./query";
 import { validateJson } from "./validate";
 import {
@@ -73,7 +80,7 @@ export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseRea
       delta: number,
     ): Promise<void>;
   };
-  doc: {
+  merge: {
     apply<T extends TableNamesInDataModel<DM>>(
       table: T,
       id: Id<T>,
@@ -249,6 +256,34 @@ async function crdtReadWitnesses(
   );
 }
 
+async function completePointRead(
+  store: RuntimeStorageReader,
+  def: TableDef,
+  table: string,
+  id: string,
+  stored: RawDoc | undefined,
+  tracker: ReadTracker | undefined,
+  view: "replicated" | "device",
+): Promise<RawDoc | null> {
+  const version = stored ? ((await store.doc.version.read(table, id)) ?? 0) : 0;
+  tracker?.point?.({
+    table,
+    id,
+    version,
+    crdt: await crdtReadWitnesses(store, def, stored),
+    contentHash: await hashDocument(
+      stored ?? null,
+      (def.crdtFields ?? []).map((field) => field.field),
+    ),
+  });
+  if (!stored) return null;
+  const fields =
+    view === "device" && def.placement === "replicated"
+      ? await store.local?.fields.read(table, id)
+      : undefined;
+  return { ...stored, ...fields };
+}
+
 export function createReader<DM extends GenericDataModel>(
   store: RuntimeStorageReader & Partial<{ file: FileSurface }>,
   schema: Schema,
@@ -272,23 +307,15 @@ export function createReader<DM extends GenericDataModel>(
         tracker?.doc?.(localId);
         const stored = await store.doc.read(table, localId);
         tracker?.authority?.readPoint(stored !== undefined && stored !== null, localId);
-        const version = stored ? ((await store.doc.version.read(table, localId)) ?? 0) : 0;
-        tracker?.point?.({
+        return (await completePointRead(
+          store,
+          def,
           table,
-          id: localId,
-          version,
-          crdt: await crdtReadWitnesses(store, def, stored),
-          contentHash: await hashDocument(
-            stored ?? null,
-            (def.crdtFields ?? []).map((field) => field.field),
-          ),
-        });
-        if (!stored) return null;
-        const fields =
-          view === "device" && def.placement === "replicated"
-            ? await store.local?.fields.read(table, localId)
-            : undefined;
-        return { ...stored, ...fields } as unknown as Doc<DM, T>;
+          localId,
+          stored,
+          tracker,
+          view,
+        )) as unknown as Doc<DM, T> | null;
       };
       if (isLocalIdForTable(table, id)) return readPoint(id);
       if (isLocalIdShape(id)) {
@@ -437,23 +464,7 @@ export function createWriter<DM extends GenericDataModel>(
     if (staged) return cloneTree(materialize(staged.doc));
     tracker?.doc?.(id);
     const stored = await store.doc.read(table, id);
-    const version = stored ? ((await store.doc.version.read(table, id)) ?? 0) : 0;
-    tracker?.point?.({
-      table,
-      id,
-      version,
-      crdt: await crdtReadWitnesses(store, def, stored),
-      contentHash: await hashDocument(
-        stored ?? null,
-        (def.crdtFields ?? []).map((field) => field.field),
-      ),
-    });
-    if (!stored) return null;
-    const fields =
-      view === "device" && def.placement === "replicated"
-        ? await store.local?.fields.read(table, id)
-        : undefined;
-    return { ...stored, ...fields };
+    return completePointRead(store, def, table, id, stored, tracker, view);
   };
 
   const overlayFor = (table: string): QueryOverlay => ({
@@ -466,6 +477,92 @@ export function createWriter<DM extends GenericDataModel>(
     deleted: deletesByTable.get(table) ?? EMPTY_DELETES,
   });
 
+  const writableCrdtField = (
+    operation: string,
+    table: TableNamesInDataModel<DM>,
+    id: Id<TableNamesInDataModel<DM>>,
+    field: string,
+    kind: "count" | "doc" | "set" | "text",
+  ): TableDef => {
+    if (view === "device") throw new Error("Local functions cannot write replicated CRDT fields.");
+    if (tableFromId(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
+    const def = tableDef(schema, table);
+    assertCrdtField(def, field, kind);
+    return def;
+  };
+
+  const crdtSeed = (
+    document: Record<string, unknown>,
+    field: string,
+    kind: "count" | "doc" | "set" | "text",
+  ) => {
+    const value = fieldValue(document, field);
+    return cloneTree(value === undefined ? emptyCrdtValue(kind) : value);
+  };
+
+  const applyOpaqueUpdate = async (
+    operation: string,
+    table: TableNamesInDataModel<DM>,
+    id: Id<TableNamesInDataModel<DM>>,
+    field: string,
+    change: { update: ArrayBuffer },
+  ): Promise<void> => {
+    if (view === "device") throw new Error("Local functions cannot write replicated CRDT fields.");
+    if (tableFromId(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
+    const def = tableDef(schema, table);
+    const declared = explicitCrdtField(def, field);
+    if (!declared) throw new Error(`${table}.${field} is not an embedded CRDT field`);
+    assertCrdtField(def, field, declared.kind);
+    const current = await read(id);
+    if (!current) throw new Error(`${operation}: document not found: ${id}`);
+    const bytes = new Uint8Array(change.update);
+    if (bytes.byteLength === 0) throw new Error(`${operation}: update must not be empty`);
+    const op = {
+      table,
+      id,
+      field,
+      seed: crdtSeed(current, field, declared.kind),
+      kind: "merge.apply" as const,
+      update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    };
+    const projection = await store.crdt.value.read(table, id, field, [...crdtOps, op]);
+    stage(def, id, dataOf(withValueAtPath(current, field, projection)), current._creationTime, {
+      crdtOnly: true,
+    });
+    crdtOps.push(op);
+  };
+
+  async function updateSet(
+    kind: "set.add" | "set.delete",
+    table: TableNamesInDataModel<DM>,
+    id: Id<TableNamesInDataModel<DM>>,
+    field: string,
+    value: unknown,
+  ): Promise<void> {
+    const def = writableCrdtField(kind, table, id, field, "set");
+    assertNoPendingCommitTs(value, "CRDT set values");
+    const current = await read(id);
+    const members = validateSetField(kind, table, id, field, current);
+    let next: unknown[];
+    if (kind === "set.delete") {
+      next = members.filter((member) => !equals(member, value));
+    } else {
+      next = [...members];
+      if (!next.some((member) => equals(member, value))) next.push(cloneTree(value));
+    }
+    stage(def, id, dataOf(withValueAtPath(current!, field, next)), current!._creationTime, {
+      crdtOnly: true,
+    });
+    crdtOps.push({
+      table,
+      id,
+      field,
+      seed: crdtSeed(current!, field, "set"),
+      kind,
+      value: cloneTree(value),
+    });
+  }
+
   const db: DatabaseWriter<DM> = {
     vars: { commitTs: commitTsPlaceholder },
     count: {
@@ -475,11 +572,7 @@ export function createWriter<DM extends GenericDataModel>(
         field: string,
         delta: number,
       ): Promise<void> {
-        if (view === "device")
-          throw new Error("Local functions cannot write replicated CRDT fields.");
-        if (tableFromId(id) !== table) throw new Error(`count.add: id is not in ${table}`);
-        const def = tableDef(schema, table);
-        assertCrdtField(def, field, "count");
+        const def = writableCrdtField("count.add", table, id, field, "count");
         assertFiniteDelta(table, field, delta);
         const current = await read(id);
         const decision = validateCountAdd(table, id, field, current, delta);
@@ -493,37 +586,24 @@ export function createWriter<DM extends GenericDataModel>(
             crdtOnly: true,
           },
         );
-        crdtOps.push({ table, id, field, kind: "count.add", delta });
+        crdtOps.push({
+          table,
+          id,
+          field,
+          seed: crdtSeed(current!, field, "count"),
+          kind: "count.add",
+          delta,
+        });
       },
     },
-    doc: {
-      async apply(
+    merge: {
+      apply: async (
         table: TableNamesInDataModel<DM>,
         id: Id<TableNamesInDataModel<DM>>,
         field: string,
         change: { update: ArrayBuffer },
-      ): Promise<void> {
-        if (view === "device")
-          throw new Error("Local functions cannot write replicated CRDT fields.");
-        if (tableFromId(id) !== table) throw new Error(`doc.apply: id is not in ${table}`);
-        const def = tableDef(schema, table);
-        assertCrdtField(def, field, "doc");
-        const current = await read(id);
-        if (!current) throw new Error(`doc.apply: document not found: ${id}`);
-        const bytes = new Uint8Array(change.update);
-        if (bytes.byteLength === 0) throw new Error("doc.apply: update must not be empty");
-        const op = {
-          table,
-          id,
-          field,
-          kind: "doc.apply",
-          update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-        } as const;
-        const projection = await store.crdt.value.read(table, id, field, [...crdtOps, op]);
-        stage(def, id, dataOf(withValueAtPath(current, field, projection)), current._creationTime, {
-          crdtOnly: true,
-        });
-        crdtOps.push(op);
+      ): Promise<void> => {
+        await applyOpaqueUpdate("merge.apply", table, id, field, change);
       },
     },
     async get<T extends TableNamesInDataModel<DM>>(
@@ -684,47 +764,8 @@ export function createWriter<DM extends GenericDataModel>(
       if (allowedRestore) revisionRestores.delete(`${table}\u0000${id}`);
     },
     set: {
-      async add(
-        table: TableNamesInDataModel<DM>,
-        id: Id<TableNamesInDataModel<DM>>,
-        field: string,
-        value: unknown,
-      ): Promise<void> {
-        if (view === "device")
-          throw new Error("Local functions cannot write replicated CRDT fields.");
-        if (tableFromId(id) !== table) throw new Error(`set.add: id is not in ${table}`);
-        const def = tableDef(schema, table);
-        assertCrdtField(def, field, "set");
-        assertNoPendingCommitTs(value, "CRDT set values");
-        const current = await read(id);
-        const next = [...validateSetField("set.add", table, id, field, current)];
-        if (!next.some((member) => equals(member, value))) next.push(cloneTree(value));
-        stage(def, id, dataOf(withValueAtPath(current!, field, next)), current!._creationTime, {
-          crdtOnly: true,
-        });
-        crdtOps.push({ table, id, field, kind: "set.add", value: cloneTree(value) });
-      },
-      async delete(
-        table: TableNamesInDataModel<DM>,
-        id: Id<TableNamesInDataModel<DM>>,
-        field: string,
-        value: unknown,
-      ): Promise<void> {
-        if (view === "device")
-          throw new Error("Local functions cannot write replicated CRDT fields.");
-        if (tableFromId(id) !== table) throw new Error(`set.delete: id is not in ${table}`);
-        const def = tableDef(schema, table);
-        assertCrdtField(def, field, "set");
-        assertNoPendingCommitTs(value, "CRDT set values");
-        const current = await read(id);
-        const next = validateSetField("set.delete", table, id, field, current).filter(
-          (member) => !equals(member, value),
-        );
-        stage(def, id, dataOf(withValueAtPath(current!, field, next)), current!._creationTime, {
-          crdtOnly: true,
-        });
-        crdtOps.push({ table, id, field, kind: "set.delete", value: cloneTree(value) });
-      },
+      add: (table, id, field, value) => updateSet("set.add", table, id, field, value),
+      delete: (table, id, field, value) => updateSet("set.delete", table, id, field, value),
     },
     text: {
       async splice(
@@ -733,11 +774,7 @@ export function createWriter<DM extends GenericDataModel>(
         field: string,
         change: { delete: number; index: number; insert: string; base?: string },
       ): Promise<void> {
-        if (view === "device")
-          throw new Error("Local functions cannot write replicated CRDT fields.");
-        if (tableFromId(id) !== table) throw new Error(`text.splice: id is not in ${table}`);
-        const def = tableDef(schema, table);
-        assertCrdtField(def, field, "text");
+        const def = writableCrdtField("text.splice", table, id, field, "text");
         const current = await read(id);
         const source = validateTextSplice(table, id, field, current, change);
         await assertTextBase(table, field, source, change.base);
@@ -750,6 +787,7 @@ export function createWriter<DM extends GenericDataModel>(
           table,
           id,
           field,
+          seed: source,
           kind: "text.splice",
           ...textSpliceIntent(source, change),
         });
@@ -973,7 +1011,7 @@ function assertCrdtInitialValues(def: TableDef, value: Record<string, unknown>):
         Object.keys(initial).length !== 0)
     ) {
       throw new Error(
-        `insert: ${def.name}.${meta.field} initial document projection must be an empty object; initialize causal structure through ctx.db.doc.apply`,
+        `insert: ${def.name}.${meta.field} initial document projection must be an empty object; initialize causal structure through ctx.db.merge.apply`,
       );
     }
   }
