@@ -12,11 +12,64 @@ import {
   openQuerySubscription,
   queryIdentity,
   useQuerySubscription,
-  waitForQuerySubscription,
 } from "../src/subscription";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
+
+type Document = FunctionReturnType<typeof api.documents.read>[number];
+
+function documentWatch() {
+  let callback = () => undefined as void;
+  const state = {
+    value: [] as Document[] | undefined,
+    stops: 0,
+    notify: () => callback(),
+  };
+  const client: EmbeddedQueryClient = {
+    watchQuery<Query extends FunctionReference<"query">>(): EmbeddedQueryWatch<
+      FunctionReturnType<Query>
+    > {
+      return {
+        localQueryResult: () => state.value as FunctionReturnType<Query> | undefined,
+        onUpdate: (next) => {
+          callback = next;
+          return () => {
+            state.stops++;
+          };
+        },
+      };
+    },
+  };
+  return { state, client };
+}
+
+function materializedDocument(id: Id<"documents">, title: string): Document {
+  return {
+    _creationTime: 1,
+    _id: id,
+    slug: "remote",
+    title,
+    updatedAt: 1,
+  };
+}
+
+function openMaterializedDocumentSubscription(
+  client: EmbeddedQueryClient,
+  id: Id<"documents">,
+  onUpdate?: (documents: Document[]) => void,
+) {
+  return openQuerySubscription(
+    client,
+    api.documents.read,
+    { id },
+    {
+      accept: (documents) =>
+        documents[0] !== undefined && documents[0]._id.startsWith("documents|"),
+      onUpdate,
+    },
+  );
+}
 
 void describe("embedded query subscriptions", () => {
   void it("uses Convex semantics instead of generated proxy identity", () => {
@@ -81,181 +134,74 @@ void describe("embedded query subscriptions", () => {
   });
 
   void it("waits through an initial local miss until a remote document is materialized", async () => {
-    type Document = FunctionReturnType<typeof api.documents.read>[number];
-    let callback: () => void = () => undefined;
-    let value: Document[] | undefined = [];
-    let stops = 0;
-    const client: EmbeddedQueryClient = {
-      watchQuery<Query extends FunctionReference<"query">>(): EmbeddedQueryWatch<
-        FunctionReturnType<Query>
-      > {
-        return {
-          localQueryResult: () => value as FunctionReturnType<Query> | undefined,
-          onUpdate: (next) => {
-            callback = next;
-            return () => {
-              stops += 1;
-            };
-          },
-        };
-      },
-    };
+    const { state, client } = documentWatch();
     const id = "documents|remote" as Id<"documents">;
     let resolved = false;
-    const result = waitForQuerySubscription(
-      client,
-      api.documents.read,
-      { id },
-      {
-        accept: (documents) =>
-          documents[0] !== undefined && documents[0]._id.startsWith("documents|"),
-      },
-    ).then((documents) => {
+    const subscription = openMaterializedDocumentSubscription(client, id);
+    const result = subscription.result.then((documents) => {
       resolved = true;
       return documents;
     });
 
     await Promise.resolve();
     assert.equal(resolved, false);
-    value = [
-      {
-        _creationTime: 1,
-        _id: "hosted-remote" as Id<"documents">,
-        slug: "remote",
-        title: "Remote",
-        updatedAt: 1,
-      },
-    ];
-    callback();
+    state.value = [materializedDocument("hosted-remote" as Id<"documents">, "Remote")];
+    state.notify();
 
     await Promise.resolve();
     assert.equal(resolved, false);
-    value = [{ ...value[0]!, _id: id }];
-    callback();
+    state.value = [{ ...state.value[0]!, _id: id }];
+    state.notify();
 
     assert.equal((await result)[0]?.title, "Remote");
-    assert.equal(stops, 1);
+    assert.equal(state.stops, 0);
+    subscription.close();
+    assert.equal(state.stops, 1);
   });
 
   void it("retains a materialized remote document until its owner closes", async () => {
-    type Document = FunctionReturnType<typeof api.documents.read>[number];
-    let callback: () => void = () => undefined;
-    let value: Document[] | undefined = [];
-    let stops = 0;
-    const client: EmbeddedQueryClient = {
-      watchQuery<Query extends FunctionReference<"query">>(): EmbeddedQueryWatch<
-        FunctionReturnType<Query>
-      > {
-        return {
-          localQueryResult: () => value as FunctionReturnType<Query> | undefined,
-          onUpdate: (next) => {
-            callback = next;
-            return () => {
-              stops += 1;
-            };
-          },
-        };
-      },
-    };
+    const { state, client } = documentWatch();
     const id = "documents|remote" as Id<"documents">;
-    const subscription = openQuerySubscription(
-      client,
-      api.documents.read,
-      { id },
-      {
-        accept: (documents) =>
-          documents[0] !== undefined && documents[0]._id.startsWith("documents|"),
-      },
-    );
+    const subscription = openMaterializedDocumentSubscription(client, id);
 
-    value = [
-      {
-        _creationTime: 1,
-        _id: id,
-        slug: "remote",
-        title: "Remote",
-        updatedAt: 1,
-      },
-    ];
-    callback();
+    state.value = [materializedDocument(id, "Remote")];
+    state.notify();
 
     assert.equal((await subscription.result)[0]?.title, "Remote");
-    assert.equal(stops, 0);
+    assert.equal(state.stops, 0);
     subscription.close();
     subscription.close();
-    assert.equal(stops, 1);
+    assert.equal(state.stops, 1);
   });
 
   void it("delivers retained query changes after the first materialized value", async () => {
-    type Document = FunctionReturnType<typeof api.documents.read>[number];
-    let callback: () => void = () => undefined;
-    let value: Document[] | undefined = [];
+    const { state, client } = documentWatch();
     const updates: Document[][] = [];
-    const client: EmbeddedQueryClient = {
-      watchQuery<Query extends FunctionReference<"query">>(): EmbeddedQueryWatch<
-        FunctionReturnType<Query>
-      > {
-        return {
-          localQueryResult: () => value as FunctionReturnType<Query> | undefined,
-          onUpdate: (next) => {
-            callback = next;
-            return () => undefined;
-          },
-        };
-      },
-    };
     const id = "documents|remote" as Id<"documents">;
-    const subscription = openQuerySubscription(
-      client,
-      api.documents.read,
-      { id },
-      {
-        accept: (documents) =>
-          documents[0] !== undefined && documents[0]._id.startsWith("documents|"),
-        onUpdate: (documents) => updates.push(documents),
-      },
+    const subscription = openMaterializedDocumentSubscription(client, id, (documents) =>
+      updates.push(documents),
     );
 
-    value = [
-      {
-        _creationTime: 1,
-        _id: id,
-        slug: "remote",
-        title: "First",
-        updatedAt: 1,
-      },
-    ];
-    callback();
+    state.value = [materializedDocument(id, "First")];
+    state.notify();
     assert.equal((await subscription.result)[0]?.title, "First");
     assert.equal(updates.length, 0);
 
-    value = [{ ...value[0]!, slug: "peer", title: "Peer" }];
-    callback();
+    state.value = [{ ...state.value[0]!, slug: "peer", title: "Peer" }];
+    state.notify();
     assert.equal(updates.at(-1)?.[0]?.title, "Peer");
-    assert.equal(updates.at(-1)?.[0]?.slug, value[0]?.slug);
+    assert.equal(updates.at(-1)?.[0]?.slug, state.value[0]?.slug);
 
-    value = [];
-    callback();
+    state.value = [];
+    state.notify();
     assert.equal(updates.at(-1)?.length, 0);
     subscription.close();
   });
 
   void it("cancels a pending remote materialization subscription", async () => {
-    let stops = 0;
-    const client: EmbeddedQueryClient = {
-      watchQuery<Query extends FunctionReference<"query">>(): EmbeddedQueryWatch<
-        FunctionReturnType<Query>
-      > {
-        return {
-          localQueryResult: () => [] as unknown as FunctionReturnType<Query>,
-          onUpdate: () => () => {
-            stops += 1;
-          },
-        };
-      },
-    };
+    const { state, client } = documentWatch();
     const abort = new AbortController();
-    const result = waitForQuerySubscription(
+    const subscription = openQuerySubscription(
       client,
       api.documents.read,
       { id: "documents|remote" as Id<"documents"> },
@@ -263,7 +209,7 @@ void describe("embedded query subscriptions", () => {
     );
     abort.abort();
 
-    await assert.rejects(result, { name: "AbortError" });
-    assert.equal(stops, 1);
+    await assert.rejects(subscription.result, { name: "AbortError" });
+    assert.equal(state.stops, 1);
   });
 });

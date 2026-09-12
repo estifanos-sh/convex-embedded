@@ -4,12 +4,12 @@ import { withConvexEmbedded } from "@estifanos-sh/convex-embedded/metro";
 import { getDefaultConfig } from "expo/metro-config";
 
 import schema from "../../convex/schema";
-import { embeddedGeneratedPath, embeddedLocalPath, exposeExpoDeployment } from "../../config/index";
+import { requireDeploymentUrl } from "../../config/deployment";
 
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, "../..");
-const localDir = path.join(workspaceRoot, embeddedLocalPath);
-exposeExpoDeployment(workspaceRoot);
+const localDir = path.join(workspaceRoot, "local");
+process.env.EXPO_PUBLIC_CONVEX_URL = requireDeploymentUrl(workspaceRoot);
 const config = getDefaultConfig(projectRoot);
 
 // Expo discovers pnpm workspace packages automatically, but the repository-level Convex and
@@ -20,7 +20,7 @@ config.watchFolders = [
 ];
 
 export default withConvexEmbedded(config, {
-  generatedPath: embeddedGeneratedPath,
+  generatedPath: "embedded.generated.ts",
   local: localDir,
   root: workspaceRoot,
   schema,

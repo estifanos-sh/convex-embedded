@@ -1,20 +1,43 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
+import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/expo";
 import { createTextField, type TextFieldWriter } from "@estifanos-sh/convex-embedded/text";
 import { Redirect, useLocalSearchParams } from "expo-router";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { AppState, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { client } from "@/src/client";
-import { useEmbeddedConnectionState } from "@/src/connection";
+import { client, clientReady } from "@/src/client";
 import { markMaterialized } from "@/src/perf";
 import { openQuerySubscription } from "@/src/subscription";
-import { documentStatus, type DocumentStatusTone } from "@/src/status";
+import { documentStatus, type DocumentSaveState, type DocumentStatusTone } from "@/src/status";
 import { colors } from "@/src/theme";
-import { titleFieldOptions, titleSpliceArgs } from "@/src/title";
-import type { DocumentSaveState, DocumentSnapshot } from "@/src/types";
+
+type DocumentSnapshot = {
+  id: string;
+  title: string;
+};
 
 const materializedIdPrefix = "documents|";
+
+function useConnectionState(): EmbeddedConnectionState {
+  const [state, setState] = useState<EmbeddedConnectionState>(() => client.connectionState());
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = client.subscribeToConnectionState(setState);
+    void clientReady
+      .catch(() => undefined)
+      .then(() => {
+        if (active) setState(client.connectionState());
+      });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  return state;
+}
 
 function documentOpen(
   id: string,
@@ -67,7 +90,7 @@ type DocumentScreenProps = {
 
 export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenProps>(
   function DocumentScreen({ active = true, documentId: id, onClose, onReady }, ref) {
-    const connection = useEmbeddedConnectionState();
+    const connection = useConnectionState();
     const [document, setDocument] = useState<DocumentSnapshot | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
@@ -122,8 +145,6 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
           setTitle(value.title);
           return;
         }
-        // A concurrent title splice arrives as a new authoritative baseline; a local edit that has
-        // not converged yet keeps the input it owns and rebases onto the value that arrived.
         field.adopt(value.title);
         if (field.isDirty) {
           watchSettle();
@@ -229,17 +250,18 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     useEffect(() => {
       if (openedDocumentId === undefined) return;
       const rowId = openedDocumentId as Id<"documents">;
-      const field = createTextField(
-        titleFieldOptions({
-          read: () => documentRef.current?.title ?? "",
-          write: async (splice, base) =>
-            await client.mutation(api.documents.write, titleSpliceArgs(rowId, splice, base)),
-          onWriteStart: () => {
-            setSaveState("saving");
-            setSaveError(null);
-          },
-        }),
-      );
+      const field = createTextField({
+        read: () => documentRef.current?.title ?? "",
+        write: async (splice, base) => {
+          setSaveState("saving");
+          setSaveError(null);
+          return await client.mutation(api.documents.write, {
+            id: rowId,
+            splices: [{ ...splice, base }],
+          });
+        },
+        extract: (result) => result.title,
+      });
       titleFieldRef.current = field;
       return () => {
         field.close();
@@ -349,29 +371,12 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
                 </Text>
               </Pressable>
             ) : null}
-            <View style={styles.card}>
-              <Text selectable style={styles.eyebrow}>
-                Body
-              </Text>
-              <Text selectable style={styles.stateTitle}>
-                Not editable on Expo yet
-              </Text>
-              <Text selectable style={styles.stateCopy}>
-                {bodyUnavailableCopy}
-              </Text>
-            </View>
           </View>
         )}
       </View>
     );
   },
 );
-
-const bodyUnavailableCopy =
-  "documents.body is an e.doc() structural document. Reading or editing it needs a real " +
-  "loro-crdt LoroDoc in the process that owns the embedded client, and this app's JavaScript " +
-  "engine has no WebAssembly, so client.doc(...) cannot open it here. The title above is this " +
-  "row's collaborative e.text() field and its edits are durable.";
 
 function DocumentHeader({
   connection,
@@ -384,7 +389,7 @@ function DocumentHeader({
   state,
   title,
 }: {
-  connection: ReturnType<typeof useEmbeddedConnectionState>;
+  connection: EmbeddedConnectionState;
   editable: boolean;
   onBack: () => void;
   onRetry: () => void;
@@ -580,11 +585,6 @@ const styles = StyleSheet.create({
     color: colors.content.primary,
     fontSize: 22,
     fontWeight: "600",
-  },
-  stateCopy: {
-    color: colors.content.secondary,
-    fontSize: 13,
-    lineHeight: 19,
   },
   errorCopy: {
     color: colors.content.error,

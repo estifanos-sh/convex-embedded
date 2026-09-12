@@ -10,7 +10,7 @@ type MobilePlatform = "android" | "ios";
 /**
  * `IOS_TARGETS`, `ANDROID_TARGETS`, `ANDROID_NDK_VERSION`, and `CARGO_NDK_VERSION` mirror
  * `iosTargetTriples`, `androidAbis`, `androidNdkVersion`, and `cargoNdkVersion` in
- * `config/build.ts` and must stay in sync. This `eas-build-pre-install` hook runs as a bare-node
+ * `config/mobile.ts` and must stay in sync. This `eas-build-pre-install` hook runs as a bare-node
  * CommonJS script before `node_modules` and the ESM `config` package exist, so it cannot import
  * them — including `mobileSlices`, whose `CONVEX_EMBEDDED_MOBILE_SLICES` contract `readSlices`
  * repeats here so the installed Rust targets match the slices `mobile.ts` goes on to build.

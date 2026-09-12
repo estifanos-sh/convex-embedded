@@ -38,9 +38,6 @@ export type EmbeddedQuerySubscription<Value> = {
   result: Promise<Value>;
 };
 
-/**
- * Open a watched query and retain its remote scope until the caller closes the subscription.
- */
 export function openQuerySubscription<Query extends FunctionReference<"query">>(
   client: EmbeddedQueryClient,
   query: Query,
@@ -118,21 +115,6 @@ export function openQuerySubscription<Query extends FunctionReference<"query">>(
   return { close, result };
 }
 
-/**
- * Wait for a watched query value, keeping the subscription alive while an initially absent remote
- * row is pulled into embedded storage.
- */
-export function waitForQuerySubscription<Query extends FunctionReference<"query">>(
-  client: EmbeddedQueryClient,
-  query: Query,
-  args: FunctionArgs<Query>,
-  options: EmbeddedQueryWaitOptions<FunctionReturnType<Query>> = {},
-): Promise<FunctionReturnType<Query>> {
-  const subscription = openQuerySubscription(client, query, args, options);
-  return subscription.result.finally(subscription.close);
-}
-
-/** Identify a query subscription by its Convex function path and argument values. */
 export function queryIdentity<Query extends FunctionReference<"query">>(
   query: Query,
   args: FunctionArgs<Query>,
@@ -157,8 +139,6 @@ export function useQuerySubscription<Query extends FunctionReference<"query">>(
   const identity = queryIdentity(query, args);
   const request = React.useMemo(
     () => ({ args, query }),
-    // Convex API references are fresh proxies on every property access. Their function path and
-    // encoded argument values are the stable subscription identity, matching Convex's useQuery.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [identity],
   );

@@ -1,14 +1,21 @@
 import * as Haptics from "expo-haptics";
 import * as React from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import type { FunctionReturnType } from "convex/server";
 
-import { documentRowIsEqual, type DocumentRowProps } from "./row";
+import type { api } from "$convex/_generated/api";
 import { colors, fontSize, radius, spacing } from "./theme";
 
-export type { DocumentRowProps } from "./row";
+export type DocumentSummary = Omit<FunctionReturnType<typeof api.documents.read>[number], "slug">;
 
-// ICU formatter construction is expensive on device. The app locale is fixed for this process, so
-// one formatter can serve every virtualized row without changing its visible output.
+export type DocumentRowProps = {
+  document: DocumentSummary;
+  opening: boolean;
+  pinned: boolean;
+  onOpen: (id: DocumentSummary["_id"]) => void;
+  onTogglePin: (id: DocumentSummary["_id"]) => void | Promise<void>;
+};
+
 const documentDateFormatter = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   hour: "numeric",
@@ -16,22 +23,16 @@ const documentDateFormatter = new Intl.DateTimeFormat(undefined, {
   month: "short",
 });
 
-/** A memoized document row whose props are limited to its visible state. */
 export const DocumentRow = React.memo(function DocumentRow({
   document,
-  expanded,
   opening,
   pinned,
   onOpen,
-  onToggleExpanded,
   onTogglePin,
 }: DocumentRowProps) {
   const open = React.useCallback(() => {
     onOpen(document._id);
   }, [document._id, onOpen]);
-  const toggleExpanded = React.useCallback(() => {
-    void onToggleExpanded(document._id);
-  }, [document._id, onToggleExpanded]);
   const togglePin = React.useCallback(() => {
     void onTogglePin(document._id);
   }, [document._id, onTogglePin]);
@@ -61,25 +62,7 @@ export const DocumentRow = React.memo(function DocumentRow({
           {document.title || "Untitled"}
         </Text>
         <Text style={styles.rowMeta}>{documentDateFormatter.format(document.updatedAt)}</Text>
-        {expanded ? (
-          <Text numberOfLines={1} style={styles.rowMeta}>
-            /{document.slug}
-          </Text>
-        ) : null}
       </View>
-      <Pressable
-        accessibilityHint="Shows more about this document on this device only"
-        accessibilityLabel={expanded ? "Collapse document details" : "Expand document details"}
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        hitSlop={8}
-        onPress={toggleExpanded}
-        style={({ pressed }) => [styles.pinButton, pressed && styles.rowPressed]}
-      >
-        <Text style={[styles.pinGlyph, expanded && styles.pinGlyphActive]}>
-          {expanded ? "▾" : "▸"}
-        </Text>
-      </Pressable>
       <Pressable
         accessibilityHint="Keeps this document listed on this device only"
         accessibilityLabel={pinned ? "Unpin document" : "Pin document"}
@@ -104,6 +87,18 @@ export const DocumentRow = React.memo(function DocumentRow({
     </Pressable>
   );
 }, documentRowIsEqual);
+
+function documentRowIsEqual(left: DocumentRowProps, right: DocumentRowProps): boolean {
+  return (
+    left.document._id === right.document._id &&
+    left.document.title === right.document.title &&
+    left.document.updatedAt === right.document.updatedAt &&
+    left.opening === right.opening &&
+    left.pinned === right.pinned &&
+    left.onOpen === right.onOpen &&
+    left.onTogglePin === right.onTogglePin
+  );
+}
 
 const styles = StyleSheet.create({
   row: {

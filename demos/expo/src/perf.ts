@@ -35,34 +35,29 @@ function publish(next: PerfSnapshot): void {
   for (const listener of listeners) listener();
 }
 
-/** Record when the root screen first commits a render after JS start. */
 export function markFirstRender(): void {
   if (jsStartToRenderMs !== null) return;
   jsStartToRenderMs = Math.round(performance.now() - jsStartMs);
   publish({ ...snapshot, jsStartToRenderMs });
 }
 
-/** Record the first moment the document list becomes interactive after JS start. */
 export function markListReady(): void {
   if (jsStartToListMs !== null) return;
   jsStartToListMs = Math.round(performance.now() - jsStartMs);
   publish({ ...snapshot, jsStartToListMs });
 }
 
-/** Begin timing a fresh document open triggered by a tap. */
 export function markOpenTap(id: string): void {
   openStartMs = performance.now();
   openId = id;
   openMaterializedMs = null;
 }
 
-/** Record when the tapped document's data is materialized in local storage. */
 export function markMaterialized(id: string): void {
   if (id !== openId) return;
   openMaterializedMs = Math.round(performance.now() - openStartMs);
 }
 
-/** Record when the screen for the tapped document becomes interactive. */
 export function markOpenReady(id: string): void {
   if (id !== openId) return;
   const totalMs = Math.round(performance.now() - openStartMs);

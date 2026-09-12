@@ -18,13 +18,8 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "$local/pins";
-import {
-  expanded as expandedDocumentsQuery,
-  toggleExpanded as toggleExpandedMutation,
-} from "$local/view";
 import { client } from "@/src/client";
-import { DocumentRow, type DocumentRowProps } from "@/src/list";
-import type { DocumentSummary } from "@/src/row";
+import { DocumentRow, type DocumentRowProps, type DocumentSummary } from "@/src/list";
 import {
   markFirstRender,
   markListReady,
@@ -32,11 +27,11 @@ import {
   markOpenTap,
   usePerfSnapshot,
 } from "@/src/perf";
-import { useEmbeddedQuery } from "@/src/query";
+import { useQuerySubscription } from "@/src/subscription";
 import { colors, fontSize, radius, spacing } from "@/src/theme";
 import { DocumentScreen, type DocumentScreenHandle } from "./document/[id]";
 
-type DocumentListItem = Pick<DocumentRowProps, "document" | "expanded" | "opening" | "pinned">;
+type DocumentListItem = Pick<DocumentRowProps, "document" | "opening" | "pinned">;
 
 function documentKey({ document }: DocumentListItem): string {
   return document._id;
@@ -53,9 +48,8 @@ export default function DocumentsScreen() {
     const prefix = search.trim();
     return prefix ? { limit: 40, prefix } : { limit: 40 };
   }, [search]);
-  const query = useEmbeddedQuery(api.documents.read, queryArgs);
+  const query = useQuerySubscription(client, api.documents.read, queryArgs);
   const pinnedDocumentIds = usePinnedDocumentIds();
-  const expandedDocumentIds = useExpandedDocumentIds();
   const [openingDocumentId, setOpeningDocumentId] = React.useState<string | null>(null);
   const [selectedDocumentId, setSelectedDocumentId] = React.useState<string | null>(
     linkedDocumentId ?? null,
@@ -146,15 +140,6 @@ export default function DocumentsScreen() {
     }
   }, []);
 
-  const toggleExpanded = React.useCallback(async (documentId: DocumentSummary["_id"]) => {
-    if (process.env.EXPO_OS === "ios") void Haptics.selectionAsync();
-    try {
-      await client.mutation(toggleExpandedMutation, { documentId });
-    } catch (error: unknown) {
-      setCreateError(error instanceof Error ? error.message : "The row could not be expanded.");
-    }
-  }, []);
-
   React.useEffect(() => {
     if (!editorVisible) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -176,21 +161,15 @@ export default function DocumentsScreen() {
           ];
     return ordered.map((document) => ({
       document,
-      expanded: expandedDocumentIds.has(document._id),
       opening: openingDocumentId === document._id,
       pinned: pinnedDocumentIds.has(document._id),
     }));
-  }, [expandedDocumentIds, openingDocumentId, pinnedDocumentIds, rows]);
+  }, [openingDocumentId, pinnedDocumentIds, rows]);
   const renderDocument = React.useCallback(
     ({ item }: ListRenderItemInfo<DocumentListItem>) => (
-      <DocumentRow
-        {...item}
-        onOpen={openDocument}
-        onToggleExpanded={toggleExpanded}
-        onTogglePin={togglePin}
-      />
+      <DocumentRow {...item} onOpen={openDocument} onTogglePin={togglePin} />
     ),
-    [openDocument, toggleExpanded, togglePin],
+    [openDocument, togglePin],
   );
 
   React.useEffect(() => {
@@ -368,26 +347,6 @@ function usePinnedDocumentIds(): ReadonlySet<string> {
   return pinnedIds;
 }
 
-function useExpandedDocumentIds(): ReadonlySet<string> {
-  const [expandedIds, setExpandedIds] = React.useState<ReadonlySet<string>>(() => new Set());
-
-  React.useEffect(() => {
-    const watch = client.watchQuery(expandedDocumentsQuery, {});
-    const read = () => {
-      try {
-        setExpandedIds(new Set(watch.localQueryResult() ?? []));
-      } catch {
-        setExpandedIds(new Set());
-      }
-    };
-    const unsubscribe = watch.onUpdate(read);
-    read();
-    return unsubscribe;
-  }, []);
-
-  return expandedIds;
-}
-
 function QueryState({
   creating,
   onCreate,
@@ -397,7 +356,7 @@ function QueryState({
   creating: boolean;
   onCreate: () => Promise<void>;
   onRetry: () => void;
-  state: ReturnType<typeof useEmbeddedQuery<typeof api.documents.read>>;
+  state: ReturnType<typeof useQuerySubscription<typeof api.documents.read>>;
 }) {
   if (state.status === "loading") {
     return (

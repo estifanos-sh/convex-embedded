@@ -1,6 +1,5 @@
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/expo";
 
-/** One native store and reactive cache for the lifetime of the application. */
 const scope = globalThis as typeof globalThis & {
   __convexEmbeddedDemoClient?: ConvexEmbeddedClient;
 };
@@ -18,5 +17,4 @@ export const client =
     url: deploymentUrl,
   }));
 
-/** Await before mounting a consumer that issues queries. */
 export const clientReady = client.open();

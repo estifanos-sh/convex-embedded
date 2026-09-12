@@ -1,57 +1,37 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { titleFieldOptions, titleSpliceArgs } from "../src/title";
-import type { TextSplice } from "../src/types";
-
-// The package ships `./text` as an ESM-only subpath, and these tests load as CommonJS.
 const textModule = import("@estifanos-sh/convex-embedded/text");
 
 const rowId = "documents|row";
 
-type WriteArgs = ReturnType<typeof titleSpliceArgs<typeof rowId>>;
+type TextSplice = { delete: number; index: number; insert: string };
+type WriteArgs = { id: typeof rowId; splices: (TextSplice & { base: string })[] };
 
 function applySplice(value: string, splice: TextSplice): string {
   return value.slice(0, splice.index) + splice.insert + value.slice(splice.index + splice.delete);
 }
 
-/**
- * A stand-in for `documents:write`: it records the arguments the demo would send and folds the
- * splice into the live local value the next read observes, as the engine does.
- */
 async function titleWriter(initial: string, fail?: Error) {
   const { createTextField } = await textModule;
   const state = { title: initial };
   const writes: WriteArgs[] = [];
-  const field = createTextField(
-    titleFieldOptions({
-      read: () => state.title,
-      write: async (splice, base) => {
-        writes.push(titleSpliceArgs(rowId, splice, base));
-        if (fail) throw fail;
-        state.title = applySplice(state.title, splice);
-        return await Promise.resolve({ title: state.title });
-      },
-    }),
-  );
+  const field = createTextField({
+    read: () => state.title,
+    write: async (splice, base) => {
+      writes.push({ id: rowId, splices: [{ ...splice, base }] });
+      if (fail) throw fail;
+      state.title = applySplice(state.title, splice);
+      return await Promise.resolve({ title: state.title });
+    },
+    extract: (result) => result.title,
+  });
   return { field, state, writes };
 }
 
 function splices(writes: WriteArgs[]): (TextSplice & { base: string })[] {
   return writes.flatMap((write) => write.splices);
 }
-
-void describe("title splice arguments", () => {
-  void it("never sends title alongside id", () => {
-    const args = titleSpliceArgs(rowId, { index: 0, delete: 0, insert: "Hi" }, "base");
-
-    assert.deepEqual(args, {
-      id: rowId,
-      splices: [{ index: 0, delete: 0, insert: "Hi", base: "base" }],
-    });
-    assert.equal("title" in args, false);
-  });
-});
 
 void describe("collaborative title field", () => {
   void it("writes one guarded splice per authored edit", async () => {
