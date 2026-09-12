@@ -14,7 +14,6 @@ const ID: &str = "id";
 const CREATION_TIME: &str = "creation_time_ms";
 const DATA: &str = "data";
 
-/// Column names every document table owns; user-declared columns may not collide with them.
 pub(crate) const RESERVED: [&str; 4] = [ID, IDENTITY_KEY, CREATION_TIME, DATA];
 
 pub(crate) fn create_doc_table(def: &TableDef) -> String {
@@ -169,28 +168,19 @@ pub(crate) fn doc_watermark(table: &str) -> String {
     )
 }
 
-/// A compiled scan/count plan.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ReadPlan {
     pub sql: String,
-    /// The physical order columns (`index columns…, creation_time_ms, id`). Empty for counts.
     pub columns: Vec<String>,
-    /// Whether the SQL bounds represent the requested bounds exactly. Widened bounds
-    /// over-approximate: fine for scans (callers re-check), disqualifying for counts.
     pub exact: bool,
 }
 
-/// Whether a scan decodes documents or only their keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Projection {
     Docs,
     Keys,
 }
 
-/// Compile a paged scan. `resume` is true when the scan resumes from a cursor/key (the keyset
-/// predicate is appended). User index columns are BLOB order-keys (never SQL NULL) and system
-/// columns are NOT NULL, so the keyset predicate is the textbook lexicographic form with no
-/// null-mask.
 pub(crate) fn compile_page_read(
     spec: &ReadSpec,
     table: &TableDef,
@@ -235,7 +225,6 @@ pub(crate) fn compile_page_read(
     })
 }
 
-/// Compile a count.
 pub(crate) fn compile_count(spec: &CountSpec, table: &TableDef) -> Result<ReadPlan, StorageError> {
     let cols = plan_columns(spec.index.as_deref(), table)?;
     let bounds = bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?;
@@ -257,10 +246,6 @@ pub(crate) fn compile_count(spec: &CountSpec, table: &TableDef) -> Result<ReadPl
     })
 }
 
-/// The bound params for a scan in placeholder order: bounds, cursor key values, page limit.
-/// Mirrors the placeholder order produced by `compile_page_read`. The limit fetches one past the
-/// page so the store can detect a next page and mint its cursor. User index columns bind as
-/// BLOB order-keys; system columns bind native.
 pub(crate) fn read_page_params(
     spec: &ReadSpec,
     table: &TableDef,
@@ -276,7 +261,6 @@ pub(crate) fn read_page_params(
     Ok(params)
 }
 
-/// The bound params for a count.
 pub(crate) fn read_count_params(
     spec: &CountSpec,
     table: &TableDef,
@@ -285,8 +269,6 @@ pub(crate) fn read_count_params(
     Ok(bounds_params(spec.bounds.as_deref().unwrap_or(&[]), &cols))
 }
 
-/// Bind a value for a target order column: user-extracted columns store BLOB order-keys; the
-/// system columns `creation_time_ms` (REAL) and `id` (TEXT) bind native.
 fn bind_col(col: &str, value: &ColValue) -> Value {
     if col == CREATION_TIME || col == ID {
         value.clone().into()
@@ -295,9 +277,6 @@ fn bind_col(col: &str, value: &ColValue) -> Value {
     }
 }
 
-/// The canonical descriptor of a scan's plan shape: table, index, bounds shape AND values, order.
-/// Baked into the cursor and checked on decode, so a cursor minted under one set of bound values
-/// is rejected by a scan with different values of the same structural shape.
 #[must_use]
 pub(crate) fn read_page_shape(spec: &ReadSpec) -> String {
     format!(
@@ -310,10 +289,6 @@ pub(crate) fn read_page_shape(spec: &ReadSpec) -> String {
     )
 }
 
-/// Shape-keyed cache key for a scan plan. Includes order, projection, and whether the scan resumes
-/// from a cursor: each changes the SQL text. The bound-value fingerprint is not in the cache key
-/// — same-shape different-value scans reuse one cached statement (only the binds differ) — but it
-/// IS in the cursor shape so cursors cannot cross value sets.
 #[must_use]
 pub(crate) fn read_page_key(spec: &ReadSpec, projection: Projection, resume: bool) -> String {
     let proj = match projection {
@@ -330,7 +305,6 @@ pub(crate) fn read_page_key(spec: &ReadSpec, projection: Projection, resume: boo
     )
 }
 
-/// A fingerprint of the bound VALUES (order-key bytes, hex) folded into the cursor shape.
 fn bounds_values(bounds: Option<&[Bound]>) -> String {
     let Some(bounds) = bounds else {
         return String::new();
@@ -361,7 +335,6 @@ fn push_value_hex(out: &mut String, value: &ColValue) {
     out.push('.');
 }
 
-/// Shape-keyed cache key for a count plan.
 #[must_use]
 pub(crate) fn read_count_key(spec: &CountSpec) -> String {
     format!(
@@ -540,8 +513,6 @@ pub(crate) fn encode_cursor(shape: &str, values: &[ColValue]) -> String {
                 out.push_str(&n.to_string());
                 out.push(';');
             }
-            // A pending timestamp is never stored or returned as a cursor key. This defensive
-            // projection only matters for an invalid direct binding call before commit.
             ColValue::PendingCommitTs => {
                 out.push('i');
                 out.push_str(&i64::MAX.to_string());
@@ -643,10 +614,6 @@ pub(crate) fn decode_cursor(
     Ok(values)
 }
 
-/// The keyset "strictly after the cursor key" predicate, plus a redundant leading sargable bound
-/// on the first column so the planner seeks the index near the cursor. No null revs: user
-/// columns are BLOB order-keys and system columns are NOT NULL, so no order column is ever SQL
-/// NULL. `cursor_params` mirrors this placeholder order exactly.
 fn cursor_condition(cols: &[String], order: Order) -> Cond {
     let after = |col: &str| -> Cond {
         match order {

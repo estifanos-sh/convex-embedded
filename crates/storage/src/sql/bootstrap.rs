@@ -21,10 +21,6 @@ use super::schedules::{create_schedules, create_schedules_state_index};
 use crate::types::{ColumnDef, TableDef, TablePlacement};
 use std::borrow::Cow;
 
-/// Applied once per connection by the driver, in order. `cache_size` is negative so turso reads it as
-/// a KiB ceiling (page-size independent, identical on native and wasm): turso defaults the page cache
-/// to 2000 pages on native but 100000 (~400 MiB at the 4 KiB page) on wasm, so leaving it unset let a
-/// browser store grow its cache toward that ceiling. `-16384` bounds both platforms at 16 MiB.
 pub(crate) const PRAGMAS: [&str; 5] = [
     "PRAGMA journal_mode = WAL",
     "PRAGMA synchronous = NORMAL",
@@ -33,8 +29,6 @@ pub(crate) const PRAGMAS: [&str; 5] = [
     "PRAGMA locking_mode = EXCLUSIVE",
 ];
 
-/// Lists every table name so startup can distinguish a new store from an incompatible one and
-/// reconcile app-owned tables without touching detached data.
 pub(crate) const LIST_TABLES: &str = "SELECT name FROM sqlite_master WHERE type = 'table'";
 
 pub(crate) const BEGIN_TRANSACTION: &str = "BEGIN";
@@ -47,13 +41,11 @@ pub(crate) const ORIGIN_PAYLOAD: &str = "__embedded_origin_payload";
 pub(crate) const ACTIVE_GENERATION_KEY: &str = "active_generation";
 pub(crate) const NEXT_GENERATION_KEY: &str = "next_generation";
 pub(crate) const ACTIVE_CONTRACT_KEY: &str = "active_contract";
-/// Setup-plan identity is deliberately separate from the durable `StoreContract`.
 pub(crate) const ACTIVE_SETUP_HASH_KEY: &str = "active_setup_hash";
 pub(crate) const CANDIDATE_GENERATION_KEY: &str = "candidate_generation";
 pub(crate) const CANDIDATE_SOURCE_KEY: &str = "candidate_source";
 pub(crate) const CANDIDATE_CONTRACT_KEY: &str = "candidate_contract";
 pub(crate) const CANDIDATE_SETUP_HASH_KEY: &str = "candidate_setup_hash";
-/// Independent durable phases for an unpublished candidate.
 pub(crate) const CANDIDATE_COPY_STATE_KEY: &str = "candidate_copy_state";
 pub(crate) const CANDIDATE_MATERIALIZE_STATE_KEY: &str = "candidate_materialize_state";
 pub(crate) const CANDIDATE_SETUP_STATE_KEY: &str = "candidate_setup_state";
@@ -67,37 +59,9 @@ pub(crate) const DELETED_GENERATIONS_KEY: &str = "deleted_generations";
 pub(crate) const PAYLOAD_CLEANUP_GENERATION_KEY: &str = "payload_cleanup_generation";
 pub(crate) const PAYLOAD_CLEANUP_STATE_KEY: &str = "payload_cleanup_state";
 pub(crate) const PAYLOAD_CLEANUP_CURSOR_KEY: &str = "payload_cleanup_cursor";
-/// Store-global durable floor for device-domain commit timestamps. It intentionally lives in the
-/// frozen bootstrap table so identity rotations and candidate generations share one sequence.
 pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
-/// Private monotonic browser-coordinator leadership fence. It is part of the first public store
-/// contract and remains durable even when a runtime revision does not allocate new terms.
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
-/// Prefix of the per-identity creation-time high-water mark, maintained on commit rather than
-/// recomputed, because the `MAX(creation_time_ms)` it replaces has no leading index and degrades
-/// into an `identity_key`-partition walk on every open. Suffixed with the identity key so the
-/// clock domain stays per-identity exactly as the scan it replaces was.
-///
-/// Deliberately absent from [`bootstrap_layout_manifest`]: the manifest is frozen, so listing a key
-/// changes its fingerprint and rejects every store written before this build. Lazily created
-/// keys (`candidate_delete_state`, `payload_cleanup_*`) are unlisted for the same reason.
 pub(crate) const CREATION_TIME_FLOOR_PREFIX: &str = "creation_time_floor_ms:";
-/// Prefix of the per-identity commit-sequence high-water mark, maintained on commit rather than
-/// recomputed. [`max_commit_seq`] unions four aggregates, and the `embedded_mutations` term is the
-/// expensive one: that table's primary key is `(identity_key, mutation_id)`, so `commit_seq` is a
-/// payload column with no index leading on it and the aggregate must visit every mutation in the
-/// partition. Suffixed with the identity key so the sequence domain stays per-identity exactly as
-/// the scan it replaces was, and to match the per-identity `COMMIT_SEQ_CACHE` it makes durable.
-///
-/// Raise-only. A commit sequence feeds ordering, so an understated mark is a correctness fault —
-/// it would let a later commit claim a sequence an earlier one already holds — while an overstated
-/// one only skips a number. Every transition that cannot understate therefore raises, and the one
-/// transition that legitimately lowers it (`clear`, which deletes the rows in the same
-/// transaction) deletes the key rather than writing a smaller value.
-///
-/// Deliberately absent from [`bootstrap_layout_manifest`], for the same reason
-/// [`CREATION_TIME_FLOOR_PREFIX`] is: the manifest is frozen and hashed into the store contract,
-/// so listing a key rejects every store written before this build.
 pub(crate) const COMMIT_SEQ_HIGH_PREFIX: &str = "commit_seq_high:";
 
 pub(crate) const CREATE_BOOTSTRAP: &str = "\
@@ -134,8 +98,6 @@ ON CONFLICT(generation, identity_key, kind, record_key) DO UPDATE SET \
 flags = excluded.flags, payload = excluded.payload, \
 payload_hash = excluded.payload_hash";
 
-/// Batch originated records so large pull pages do not pay one interpreter/driver crossing per
-/// membership edge. Callers keep chunks bounded to stay below `SQLite`'s parameter limit.
 pub(crate) fn write_origins(count: usize) -> String {
     let values = std::iter::repeat_n("(?, ?, ?, ?, ?, ?, ?)", count)
         .collect::<Vec<_>>()
@@ -152,9 +114,6 @@ pub(crate) fn write_origins(count: usize) -> String {
 pub(crate) const DELETE_ORIGIN: &str = "\
 DELETE FROM __embedded_origin \
 WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?";
-/// Deliberately unscoped by generation. A candidate carries a copy of every source record, and a
-/// deleted generation's records outlive it until its cleanup runs, so a clear that named one
-/// generation would leave the identity's replay source standing in the others.
 pub(crate) const CLEAR_ORIGIN: &str = "DELETE FROM __embedded_origin WHERE identity_key = ?";
 pub(crate) const READ_ORIGIN: &str = "\
 SELECT identity_key, kind, record_key, flags, payload, payload_hash \
@@ -216,7 +175,6 @@ LEFT JOIN temp.__embedded_origin_payload_reachable AS reachable \
 ON reachable.hash = payload.hash \
 WHERE reachable.hash IS NULL LIMIT 1";
 
-/// These tables and bootstrap meanings are frozen and append-only across generation rebuilds.
 pub(crate) fn bootstrap_layout_manifest() -> Vec<String> {
     let mut manifest = vec![
         CREATE_BOOTSTRAP.to_owned(),
@@ -245,7 +203,6 @@ pub(crate) fn bootstrap_layout_manifest() -> Vec<String> {
     manifest
 }
 
-/// Rebuildable, candidate-owned physical layout, realized only in an unpublished generation.
 pub(crate) fn generation_contract_manifest() -> Vec<String> {
     let mut manifest = generation_layout_manifest()
         .into_iter()
@@ -285,7 +242,6 @@ pub(crate) fn generation_contract_manifest() -> Vec<String> {
     manifest
 }
 
-/// Exact DDL executed for every new generation.
 pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
     vec![
         create_commits(),
@@ -320,10 +276,6 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
     ]
 }
 
-/// Applies the selected generation to every mutable table and index identifier.
-///
-/// Token-wise rewriting keeps the hundreds of statement builders generation-agnostic while
-/// ensuring already-qualified identifiers and the three frozen ABI tables remain untouched.
 pub(crate) fn generation_sql(input: &str, generation: i64) -> Cow<'_, str> {
     if generation <= 0 {
         return Cow::Borrowed(input);
@@ -391,9 +343,6 @@ pub(crate) fn generation_identifier(identifier: &str, generation: i64) -> String
     }
 }
 
-/// The generation-scoped CRDT repository tables. Their content is copied from the source
-/// generation once, and origin replay deliberately no-ops on `OriginKind::CrdtEffect`, so a
-/// candidate projection reset that dropped them would lose the state irrecoverably.
 pub(crate) fn crdt_repository_tables(generation: i64) -> [String; 3] {
     [
         generation_identifier(CRDT_MANIFEST, generation),

@@ -315,7 +315,6 @@ static READ_RESULT_STALE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 static DELETE_RESULT: LazyLock<String> = LazyLock::new(|| delete_where(RESULTS, [eq(KEY)]));
-// `RESULTS` spells its identity column `identity`, not `identity_key`, and holds the same value.
 static CLEAR_RESULTS: LazyLock<String> = LazyLock::new(|| delete_where(RESULTS, [eq(IDENTITY)]));
 
 pub(crate) fn create_projections() -> &'static str {
@@ -354,8 +353,6 @@ pub(crate) fn read_membership() -> &'static str {
     &READ_MEMBERSHIP
 }
 
-/// Read one table's arbitrary result-disclosed rows through its server-id index. Grouping by table
-/// avoids the poor VALUES/LEFT JOIN plan used by some `SQLite` runtimes for large projection sets.
 pub(crate) fn read_result_projections(count: usize) -> String {
     let values = std::iter::repeat_n("?", count)
         .collect::<Vec<_>>()
@@ -384,8 +381,6 @@ pub(crate) fn read_table_projections() -> String {
     )
 }
 
-/// Writes a bounded membership chunk in one statement. The subscription snapshot is deleted before
-/// this runs, so a plain insert is sufficient and exposes accidental duplicates as an error.
 pub(crate) fn write_memberships(count: usize) -> String {
     let values = std::iter::repeat_n("(?, ?, ?, ?, NULL, NULL, NULL)", count)
         .collect::<Vec<_>>()

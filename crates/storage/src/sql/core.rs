@@ -140,16 +140,11 @@ pub(super) fn placeholder() -> Expr {
     Expr::val(0)
 }
 
-/// `SeaQuery` 1.0 only exposes literal SELECT limits; scans keep page size as a Turso bind value so
-/// the same statement cache entry works across page sizes.
 pub(super) fn placeholder_limit_sql(sql: &str) -> String {
     sql.strip_suffix(" LIMIT 0")
         .map_or_else(|| sql.to_owned(), |prefix| format!("{prefix} LIMIT ?"))
 }
 
-/// Splice `INDEXED BY <index>` after a single-table `FROM "<from_table>"` clause (SELECT or DELETE).
-/// `from_table` is the unaliased table name `SeaQuery` emits double-quoted; `index` is a bare,
-/// already-validated identifier matching turso's unquoted `INDEXED BY` grammar.
 pub(super) fn pin_index(sql: &str, from_table: &str, index: &str) -> String {
     sql.replacen(
         &format!("FROM \"{from_table}\""),
@@ -158,23 +153,6 @@ pub(super) fn pin_index(sql: &str, from_table: &str, index: &str) -> String {
     )
 }
 
-/// Pin the composite-PK auto-index for a point read/delete keyed on a PK prefix of `table`.
-///
-/// turso 0.7 otherwise mis-costs that auto-index against a FULL (non-partial) secondary index that
-/// shares the PK's leading columns and seeks only the shared prefix, residual-filtering the remaining
-/// PK columns across the whole `identity_key` partition.
-///
-/// `sqlite_autoindex_<table>_1` is `SQLite`'s stable name for the implicit index backing a composite
-/// `PRIMARY KEY` (these tables carry rowids, so the PK is a separate unique index, not the rowid).
-/// Pinning it adds no storage and needs no schema change, so the physical layout is untouched —
-/// every database that ever created these tables already carries the auto-index. This differs from
-/// the doc-table `by_id` fix, which builds an *explicit* index: that one is also reused by
-/// `withIndex("by_id")` and its PK is only two columns, so duplication is cheap and earns its keep;
-/// here an explicit index would duplicate the entire (often 5-column) PK for no extra reach.
-///
-/// The cost is coupling to the auto-index name. A future turso rename would fail `prepare` loudly
-/// rather than silently regressing the plan, and `tests/explain.rs` pins the plan so the rename
-/// surfaces at CI. `read_doc` keeps its own explicit-index pin (different index, different rationale).
 pub(super) fn pin_pk_autoindex(sql: &str, table: &str) -> String {
     pin_index(sql, table, &format!("sqlite_autoindex_{table}_1"))
 }

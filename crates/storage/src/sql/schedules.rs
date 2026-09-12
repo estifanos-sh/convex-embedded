@@ -100,8 +100,6 @@ static SCHEDULE_NEXT_STATE_DUE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Earliest `lease_until_ms` among this identity's rows in one state, the companion to
-/// [`SCHEDULE_NEXT_STATE_DUE`] for leases that must be reclaimed once they expire.
 static SCHEDULE_NEXT_STATE_LEASE: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT MIN(\"{LEASE_UNTIL}\") FROM \"{SCHEDULES}\" WHERE \"{IDENTITY_KEY}\" = ? AND \"{STATE}\" = ?"
