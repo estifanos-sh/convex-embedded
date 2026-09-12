@@ -206,6 +206,12 @@ export interface RunnerDevtoolsSchemaTable {
   name: string;
 }
 
+/** Whether the CRDT effect page behind the tail and local counts was read in full. */
+export type RunnerDevtoolsCrdtEffectRead =
+  | { status: "complete" }
+  | { status: "truncated" }
+  | { status: "unavailable"; error: string };
+
 export interface RunnerDevtoolsCrdtField {
   table: string;
   rowId: string;
@@ -215,11 +221,15 @@ export interface RunnerDevtoolsCrdtField {
   version: number;
   acceptedCursor?: string;
   checkpoint?: { bytes?: number; createdTime?: number; hash: string; throughCursor?: string };
+  /**
+   * When `unavailable` the counts below are zero because the page was never observed, not because
+   * it is empty.
+   */
+  effectRead: RunnerDevtoolsCrdtEffectRead;
   tail: number;
   tailBytes: number;
   pending: number;
   rejected: number;
-  counted: boolean;
 }
 
 export interface RunnerDevtoolsStorage {
@@ -2409,7 +2419,8 @@ export function createRunner(
 
 const DEVTOOLS_CRDT_EFFECT_PAGE = 256;
 
-async function crdtEffectCounts(
+/** @internal */
+export async function crdtEffectCounts(
   service: ServiceStore,
   table: string,
   rowId: string,
@@ -2417,7 +2428,7 @@ async function crdtEffectCounts(
   epoch: number,
   throughCursor: string | undefined,
 ): Promise<
-  Pick<RunnerDevtoolsCrdtField, "counted" | "pending" | "rejected" | "tail" | "tailBytes">
+  Pick<RunnerDevtoolsCrdtField, "effectRead" | "pending" | "rejected" | "tail" | "tailBytes">
 > {
   let page: CrdtEffectPage;
   try {
@@ -2428,8 +2439,14 @@ async function crdtEffectCounts(
       rowId,
       table,
     });
-  } catch {
-    return { counted: false, pending: 0, rejected: 0, tail: 0, tailBytes: 0 };
+  } catch (error) {
+    return {
+      effectRead: { error: errorMessage(error), status: "unavailable" },
+      pending: 0,
+      rejected: 0,
+      tail: 0,
+      tailBytes: 0,
+    };
   }
   let pending = 0;
   let rejected = 0;
@@ -2449,7 +2466,13 @@ async function crdtEffectCounts(
     tail += 1;
     tailBytes += effect.bytes.byteLength;
   }
-  return { counted: page.isDone, pending, rejected, tail, tailBytes };
+  return {
+    effectRead: { status: page.isDone ? "complete" : "truncated" },
+    pending,
+    rejected,
+    tail,
+    tailBytes,
+  };
 }
 
 function manifestFunction(

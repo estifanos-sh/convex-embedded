@@ -11,7 +11,7 @@ export interface EmbeddedDevtoolsCrdtFold {
   fromCursor?: string;
   rowId: string;
   table: string;
-  tailBefore: number;
+  tailBefore?: number;
   toCursor?: string;
 }
 
@@ -32,6 +32,20 @@ export const CRDT_UNAVAILABLE: readonly string[] = Object.freeze([
 
 function fieldKey(field: EmbeddedDevtoolsCrdtField): string {
   return `${field.table}|${field.rowId}|${field.field}`;
+}
+
+/** The tail column's marker: a truncated page is a lower bound and an unreadable one is not a zero. */
+export function crdtTailCell(field: EmbeddedDevtoolsCrdtField): string {
+  if (field.effectRead.status === "unavailable") return "unavailable";
+  return field.effectRead.status === "truncated" ? `${field.tail}+` : String(field.tail);
+}
+
+/** The detail panel's tail depth, naming the failed read instead of swallowing its reason. */
+export function crdtTailDepth(field: EmbeddedDevtoolsCrdtField): string {
+  if (field.effectRead.status === "unavailable") return `unavailable: ${field.effectRead.error}`;
+  return field.effectRead.status === "truncated"
+    ? `${field.tail}+ (page cap reached)`
+    : String(field.tail);
 }
 
 /** @internal */
@@ -55,7 +69,7 @@ export class CrdtLog {
         field: field.field,
         rowId: field.rowId,
         table: field.table,
-        tailBefore: prior.tail,
+        ...(prior.effectRead.status === "unavailable" ? {} : { tailBefore: prior.tail }),
         ...(from === undefined ? {} : { fromCursor: from }),
         toCursor: to,
       });

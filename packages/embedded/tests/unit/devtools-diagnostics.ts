@@ -1,7 +1,14 @@
 import { describe, expect, test } from "vitest";
 
+import {
+  crdtTailCell,
+  crdtTailDepth,
+  type EmbeddedDevtoolsCrdtField,
+} from "../../src/devtools/core/crdt";
 import { ReplicationLog } from "../../src/devtools/core/replication";
 import type { EmbeddedRemoteEvent } from "../../src/runtime/events";
+import { crdtEffectCounts } from "../../src/runtime/runner";
+import type { CrdtEffectPage } from "../../src/storage/types";
 
 type Tick = NonNullable<EmbeddedRemoteEvent["tick"]>;
 type Pending = NonNullable<Tick["pending"]>;
@@ -67,5 +74,95 @@ describe("a queued mutation backlog", () => {
 
     const ordinals = log.read().events.map((event) => event.ordinal);
     expect(new Set(ordinals).size).toBe(ordinals.length);
+  });
+});
+
+function effectPageService(
+  read: () => Promise<CrdtEffectPage>,
+): Parameters<typeof crdtEffectCounts>[0] {
+  return { crdt: { effect: { page: { read } } } } as unknown as Parameters<
+    typeof crdtEffectCounts
+  >[0];
+}
+
+describe("the devtools effect-page read", () => {
+  test("names the failure instead of reporting a truncated page", async () => {
+    const counts = await crdtEffectCounts(
+      effectPageService(() => Promise.reject(new Error("store closed"))),
+      "documents",
+      "row-1",
+      "body",
+      0,
+      undefined,
+    );
+
+    expect(counts.effectRead).toEqual({ status: "unavailable", error: "store closed" });
+  });
+
+  test("flags truncation only when the page cap cut the read short", async () => {
+    const counts = await crdtEffectCounts(
+      effectPageService(() => Promise.resolve({ entries: [], isDone: false })),
+      "documents",
+      "row-1",
+      "body",
+      0,
+      undefined,
+    );
+
+    expect(counts.effectRead).toEqual({ status: "truncated" });
+  });
+
+  test("marks a full read complete", async () => {
+    const counts = await crdtEffectCounts(
+      effectPageService(() => Promise.resolve({ entries: [], isDone: true })),
+      "documents",
+      "row-1",
+      "body",
+      0,
+      undefined,
+    );
+
+    expect(counts.effectRead).toEqual({ status: "complete" });
+  });
+});
+
+function crdtField(overrides: Partial<EmbeddedDevtoolsCrdtField>): EmbeddedDevtoolsCrdtField {
+  return {
+    table: "documents",
+    rowId: "row-1",
+    field: "body",
+    kind: "text",
+    epoch: 0,
+    version: 1,
+    effectRead: { status: "complete" },
+    pending: 3,
+    rejected: 1,
+    tail: 3,
+    tailBytes: 48,
+    ...overrides,
+  };
+}
+
+describe("the CRDT tail readout", () => {
+  test("renders a failed read as unavailable with its reason, not as a truncated count", () => {
+    const field = crdtField({ effectRead: { status: "unavailable", error: "store closed" } });
+
+    expect(crdtTailCell(field)).toBe("unavailable");
+    expect(crdtTailDepth(field)).toBe("unavailable: store closed");
+    expect(crdtTailDepth(field)).not.toContain("page cap reached");
+  });
+
+  test("marks a truncated read with the page-cap lower bound", () => {
+    const field = crdtField({ effectRead: { status: "truncated" } });
+
+    expect(crdtTailCell(field)).toBe("3+");
+    expect(crdtTailDepth(field)).toBe("3+ (page cap reached)");
+  });
+
+  test("renders a complete read as the exact count", () => {
+    const field = crdtField({});
+
+    expect(crdtTailCell(field)).toBe("3");
+    expect(crdtTailDepth(field)).toBe("3");
   });
 });

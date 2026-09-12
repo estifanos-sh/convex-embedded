@@ -2,6 +2,7 @@
 
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
+import { crdtTailCell, crdtTailDepth } from "../../core/crdt";
 import type {
   EmbeddedDevtoolsCrdtField,
   EmbeddedDevtoolsCrdtFold,
@@ -14,6 +15,14 @@ import { createViewSnapshot } from "../signal";
 
 function key(field: EmbeddedDevtoolsCrdtField): string {
   return `${field.table}|${field.rowId}|${field.field}`;
+}
+
+function countText(field: EmbeddedDevtoolsCrdtField, value: number): string {
+  return field.effectRead.status === "unavailable" ? "?" : String(value);
+}
+
+function hasCounts(field: EmbeddedDevtoolsCrdtField): boolean {
+  return field.effectRead.status !== "unavailable";
 }
 
 export function CrdtTab(props: { source: EmbeddedDevtoolsSource }) {
@@ -118,12 +127,15 @@ function CrdtTable(props: {
               <td class={field.checkpoint ? "" : "ce-cell-dim"}>
                 {field.checkpoint?.throughCursor ?? (field.checkpoint ? "(origin)" : "none")}
               </td>
-              <td class={field.tail > 0 ? "ce-cell-warn" : "ce-cell-dim"}>
-                {field.tail}
-                {field.counted ? "" : "+"}
+              <td class={hasCounts(field) && field.tail > 0 ? "ce-cell-warn" : "ce-cell-dim"}>
+                {crdtTailCell(field)}
               </td>
-              <td class={field.pending > 0 ? "ce-cell-warn" : "ce-cell-dim"}>{field.pending}</td>
-              <td class={field.rejected > 0 ? "ce-cell-alarm" : "ce-cell-dim"}>{field.rejected}</td>
+              <td class={hasCounts(field) && field.pending > 0 ? "ce-cell-warn" : "ce-cell-dim"}>
+                {countText(field, field.pending)}
+              </td>
+              <td class={hasCounts(field) && field.rejected > 0 ? "ce-cell-alarm" : "ce-cell-dim"}>
+                {countText(field, field.rejected)}
+              </td>
             </tr>
           )}
         </For>
@@ -140,8 +152,8 @@ function FoldTimeline(props: { folds: readonly EmbeddedDevtoolsCrdtFold[] }) {
         when={props.folds.length > 0}
         fallback={
           <div class="ce-empty">
-            No fold observed yet. A push folds when its tail has grown enough to pay for the
-            rewrite; the checkpoint cursor advances and the tail resets in the same step.
+            No fold observed in this window. A push folds when its tail has grown enough to pay for
+            the rewrite; the checkpoint cursor advances and the tail resets in the same step.
           </div>
         }
       >
@@ -160,7 +172,7 @@ function FoldTimeline(props: { folds: readonly EmbeddedDevtoolsCrdtFold[] }) {
                   <td>{time(fold.at)}</td>
                   <td>{`${fold.table}.${fold.field}`}</td>
                   <td>{fold.epoch}</td>
-                  <td>{fold.tailBefore}</td>
+                  <td>{fold.tailBefore ?? ""}</td>
                   <td class="ce-cell-dim">{fold.fromCursor ?? "(origin)"}</td>
                   <td>{fold.toCursor ?? ""}</td>
                 </tr>
@@ -200,13 +212,15 @@ function CrdtDetail(props: { field: EmbeddedDevtoolsCrdtField; unavailable: read
           <span>checkpoint written</span>
           <span>{time(props.field.checkpoint?.createdTime)}</span>
           <span>tail depth</span>
-          <span>{`${props.field.tail}${props.field.counted ? "" : "+ (page cap reached)"}`}</span>
+          <span>{crdtTailDepth(props.field)}</span>
           <span>tail bytes</span>
-          <span>{size(props.field.tailBytes)}</span>
+          <span>
+            {props.field.effectRead.status === "unavailable" ? "?" : size(props.field.tailBytes)}
+          </span>
           <span>pending local</span>
-          <span>{props.field.pending}</span>
+          <span>{countText(props.field, props.field.pending)}</span>
           <span>rejected</span>
-          <span>{props.field.rejected}</span>
+          <span>{countText(props.field, props.field.rejected)}</span>
         </div>
       </div>
       <div class="ce-section">
