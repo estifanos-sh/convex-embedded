@@ -1,8 +1,0 @@
-{
-  "format": "convex-embedded-mobile-bridge/v1",
-  "surface": {
-    "algorithm": "semantic-source/v2",
-    "digest": "sha256:e1f3bfe2cf9127258f58d9c54e77ca57e98a27438a997c92ea16899ef1e6fdf2"
-  },
-  "rejection": "wrong-or-missing-contract-id-rebuilds-native-app"
-}

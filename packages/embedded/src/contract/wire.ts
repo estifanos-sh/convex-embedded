@@ -18,5 +18,4 @@ export function selectWireContractId(
 }
 
 export const EMBEDDED_PROTOCOL_MISMATCH = WIRE_ERROR_PROTOCOL_MISMATCH;
-export const EMBEDDED_CLIENT_RETIRED = "EMBEDDED_CLIENT_RETIRED";
 export const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY = "unauthenticated";
