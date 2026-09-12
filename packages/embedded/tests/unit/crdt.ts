@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import { readFileSync } from "node:fs";
 
 /**
  * The fake engine reports what it was fed, so a materialization assertion states exactly which
@@ -6,12 +7,12 @@ import { describe, expect, test, vi } from "vitest";
  *
  * These tests are about the component's plumbing — which sources one entry point imports, which
  * budget it folds under, which cursor it appends — not about what a group means. The real engine
- * runs against real `CGRP/v1` frames in `tests/unit/native.ts`.
+ * runs against real canonical group frames in `tests/unit/native.ts`.
  */
 const engines = vi.hoisted(() => {
   const created: string[] = [];
-  function nativeEngine() {
-    created.push("native");
+  function FieldEngine() {
+    created.push("field");
     let sources = 0;
     let bytes = 0;
     return {
@@ -31,13 +32,14 @@ const engines = vi.hoisted(() => {
       materialize: () => ({ sources, bytes }),
     };
   }
-  return { created, nativeEngine };
+  return { created, FieldEngine };
 });
 
-vi.mock("../../src/component/crdt/native", () => ({ nativeEngine: engines.nativeEngine }));
+vi.mock("../../src/component/merge/engine", () => ({ FieldEngine: engines.FieldEngine }));
 
 import { remove } from "../../src/component/crdt";
-import { crdtValue } from "../../src/component/crdt/field";
+import { crdtValue } from "../../src/component/merge/field";
+import { lineageEnsure } from "../../src/component/merge/lineage";
 import {
   create as revisionCreate,
   createReplay as revisionCreateReplay,
@@ -215,7 +217,23 @@ function database(seed: Record<string, Row[]>) {
       },
     }),
   };
-  return { db, deleted, inserted, patched, table: (name: string) => rows(name) };
+  return {
+    db,
+    deleted,
+    inserted,
+    patched,
+    table: (name: string) => rows(name),
+    transaction: async <T>(run: () => Promise<T>): Promise<T> => {
+      const before = structuredClone(tables);
+      try {
+        return await run();
+      } catch (error) {
+        tables.clear();
+        for (const [name, values] of before) tables.set(name, values);
+        throw error;
+      }
+    },
+  };
 }
 
 function blobRow(blob: string | Blob): Row {
@@ -649,7 +667,9 @@ describe("CRDT maintenance", () => {
       { db, meta: transactionMeta(8 * 1024 * 1024) },
       {
         request: {
-          clientId: "client:1",
+          replicaId: "00000000000000000000000000000001",
+          commitSeq: 1n,
+          consumedSeq: 0n,
           replayId: "replay:1",
           fingerprint: "fingerprint:1",
           logicalFingerprint: "logical:1",
@@ -878,6 +898,17 @@ describe("CRDT maintenance", () => {
       { table: "revisions", id: "revisions:1", value: { status: "active" } },
     ]);
     expect(store.inserted).toEqual([
+      {
+        table: "lineages",
+        value: {
+          table: "documents",
+          rowId: "documents:1",
+          field: "body",
+          epoch: 2,
+          key: expect.any(String),
+          finalKey: expect.any(String),
+        },
+      },
       {
         table: "checkpoints",
         value: {
@@ -1132,49 +1163,27 @@ describe("CRDT maintenance", () => {
       appendCursor: `${String(index + 1).padStart(20, "0")}:effect`,
       bytes: new Uint8Array([index % 251]).buffer,
     }));
-    const store = database({
-      fields: [
-        {
-          _id: "field:1",
-          table: "documents",
-          rowId: "documents:1",
-          field: "body",
-          kind: "text",
-          epoch: 1,
-          detached: false,
-        },
-      ],
-      checkpoints: [
-        {
-          _id: "checkpoint:1",
-          fieldId: "field:1",
-          epoch: 1,
-          state: "ready",
-          throughCursor: payloads[lifetime - 4].appendCursor,
-          blobId: "blob:1",
-        },
-      ],
+    const store = materializeStore({
       effects: payloads,
-      blobs: [blobRow("blob:1")],
+      checkpoint: {
+        _id: "checkpoint:1",
+        fieldId: "field:1",
+        epoch: 1,
+        state: "ready",
+        throughCursor: payloads[lifetime - 4].appendCursor,
+        blobId: "blob:1",
+      },
       chunks: [
         { _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7, 7]).buffer },
       ],
     });
 
-    // One checkpoint chunk of two bytes plus the three-effect tail of one byte each.
-    await expect(
-      handler(materialize)(
-        { db: store.db },
-        { rows: [{ table: "documents", rowId: "documents:1", fields: ["body"] }] },
-      ),
-    ).resolves.toEqual([
+    await expect(materializeBody(store)).resolves.toEqual([
       { table: "documents", rowId: "documents:1", values: { body: { sources: 4, bytes: 5 } } },
     ]);
   });
 
   test("imports a checkpoint spanning several chunks as one source, not one import per chunk", async () => {
-    // A chunk is a fixed-width slice of one update, so importing chunks individually fails the
-    // whole-blob checksum as soon as a checkpoint outgrows WIRE_BLOB_CHUNK_BYTES.
     const payloads = Array.from({ length: 3 }, (_, index) => ({
       _id: `payload:${index}`,
       state: "applied",
@@ -1187,23 +1196,15 @@ describe("CRDT maintenance", () => {
       appendCursor: `${String(index + 1).padStart(20, "0")}:effect`,
       bytes: new Uint8Array([index]).buffer,
     }));
-    const store = database({
-      fields: [
-        {
-          _id: "field:1",
-          table: "documents",
-          rowId: "documents:1",
-          field: "body",
-          kind: "text",
-          epoch: 1,
-          detached: false,
-        },
-      ],
-      checkpoints: [
-        { _id: "checkpoint:1", fieldId: "field:1", epoch: 1, state: "ready", blobId: "blob:1" },
-      ],
+    const store = materializeStore({
       effects: payloads,
-      blobs: [blobRow("blob:1")],
+      checkpoint: {
+        _id: "checkpoint:1",
+        fieldId: "field:1",
+        epoch: 1,
+        state: "ready",
+        blobId: "blob:1",
+      },
       chunks: [0, 1, 2].map((ordinal) => ({
         _id: `chunk:${ordinal}`,
         blobId: "blob:1",
@@ -1212,25 +1213,44 @@ describe("CRDT maintenance", () => {
       })),
     });
 
-    // Three two-byte chunks arrive as a single six-byte source, then the three one-byte effects.
-    await expect(
-      handler(materialize)(
-        { db: store.db },
-        { rows: [{ table: "documents", rowId: "documents:1", fields: ["body"] }] },
-      ),
-    ).resolves.toEqual([
+    await expect(materializeBody(store)).resolves.toEqual([
       { table: "documents", rowId: "documents:1", values: { body: { sources: 4, bytes: 9 } } },
     ]);
   });
 });
 
-// The reserved initialization peer; an `initialize` effect must carry it.
-// The actor the store spells SEED_PEER_TEXT, not the reserved u64 peer it replaced.
-const SEED_PEER = "73656564000000000000000000000001";
+function materializeStore(input: { checkpoint: Row; effects: Row[]; chunks: Row[] }) {
+  return database({
+    fields: [
+      {
+        _id: "field:1",
+        table: "documents",
+        rowId: "documents:1",
+        field: "body",
+        kind: "text",
+        epoch: 1,
+        detached: false,
+      },
+    ],
+    checkpoints: [input.checkpoint],
+    effects: input.effects,
+    blobs: [blobRow("blob:1")],
+    chunks: input.chunks,
+  });
+}
+
+function materializeBody(store: ReturnType<typeof database>) {
+  return handler(materialize)(
+    { db: store.db },
+    { rows: [{ table: "documents", rowId: "documents:1", fields: ["body"] }] },
+  );
+}
+
+const SEED_ACTOR = "73656564000000000000000000000001";
 
 type CommitEffect = {
   effectId: string;
-  peerId: string;
+  actorId: string;
   table: string;
   rowId: string;
   field: string;
@@ -1244,13 +1264,13 @@ async function commitEffect(input: {
   effectId: string;
   field: string;
   kind: "text" | "count" | "set" | "doc";
-  peerId: string;
+  actorId: string;
   intent: unknown;
 }): Promise<CommitEffect> {
   const payload = new Uint8Array([1, 2, 3, 4]).buffer;
   return {
     effectId: input.effectId,
-    peerId: input.peerId,
+    actorId: input.actorId,
     table: "documents",
     rowId: "documents:1",
     field: input.field,
@@ -1264,7 +1284,9 @@ async function commitEffect(input: {
 function commitRequest(crdt: CommitEffect[], witnesses: unknown[] = []) {
   return {
     kind: "apply",
-    clientId: "client:1",
+    replicaId: "00000000000000000000000000000001",
+    commitSeq: 1n,
+    consumedSeq: 0n,
     replayId: "replay:1",
     fingerprint: "fingerprint:1",
     logicalFingerprint: "logical:1",
@@ -1305,83 +1327,278 @@ function commitContext() {
   };
 }
 
+async function settleEffects(effects: CommitEffect[]) {
+  engines.created.length = 0;
+  return await handler<{ crdt: Array<{ effectId: string }> }>(commit)(commitContext(), {
+    request: commitRequest(effects),
+  });
+}
+
 describe("CRDT verification engine", () => {
-  test("settles a loro initialize effect through the native engine", async () => {
-    engines.created.length = 0;
-    const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(
-      commitContext(),
-      {
-        request: commitRequest([
-          await commitEffect({
-            effectId: "effect:1",
-            field: "body",
-            kind: "doc",
-            peerId: SEED_PEER,
-            intent: { op: "initialize", value: {} },
-          }),
-        ]),
-      },
+  test("persists derived hosted lineages and reconciles each provisional identity once", async () => {
+    const fixtureBytes = readFileSync(
+      new URL("../../../../protocol/merge/hosted/lineage.json", import.meta.url),
     );
+    const fixture = JSON.parse(fixtureBytes.toString("utf8"));
+    for (const inserted of [false, true]) {
+      const store = database({});
+      const ctx = {
+        db: {
+          ...store.db,
+          vars: { commitTs: commitTsPlaceholder },
+          replace: async () => undefined,
+        },
+        meta: transactionMeta(8 * 1024 * 1024),
+        auth: { getUserIdentity: async () => ({ tokenIdentifier: fixture.tokenIdentifier }) },
+      };
+      const effect = {
+        ...(await commitEffect({
+          effectId: "lineage:first",
+          field: fixture.field,
+          kind: "doc",
+          actorId: SEED_ACTOR,
+          intent: { op: "initialize" },
+        })),
+        table: fixture.table,
+        rowId: fixture.rowId,
+      };
+      const request = {
+        ...commitRequest([effect]),
+        identity: "namespace-not-canonical-authority",
+        settlement: {
+          ...commitRequest([]).settlement,
+          mutationId: fixture.mutationId,
+          inserts: inserted
+            ? [{ ordinal: fixture.insertOrdinal, table: fixture.table, id: fixture.rowId }]
+            : [],
+        },
+      };
+      await store.transaction(() => handler(commit)(ctx, { request }));
+      const [lineage] = store.table("lineages");
+      expect(lineage).toEqual({
+        _id: expect.any(String),
+        _creationTime: expect.any(Number),
+        table: fixture.table,
+        rowId: fixture.rowId,
+        field: fixture.field,
+        key: inserted ? fixture.expected.provisionalKey : fixture.expected.finalKey,
+        finalKey: fixture.expected.finalKey,
+        epoch: 0,
+      });
+      const saved = structuredClone(lineage);
+      const field = store.table("fields")[0]!;
+      await store.db.patch("fields", field._id, { epoch: fixture.restoredEpoch });
+      await store.db.patch("lineages", lineage!._id, { epoch: fixture.restoredEpoch });
+      const next = {
+        ...request,
+        replayId: "lineage:retry",
+        settlement: { ...request.settlement, mutationId: "lineage:next", inserts: [] },
+        crdt: [{ ...effect, effectId: "lineage:next" }],
+      };
+      await store.transaction(() => handler(commit)(ctx, { request: next }));
+      expect(store.table("lineages")).toEqual([{ ...saved, epoch: fixture.restoredEpoch }]);
+      if (inserted) {
+        const before = structuredClone([
+          store.table("lineages"),
+          store.table("fields"),
+          store.table("mutations"),
+        ]);
+        const conflict = {
+          ...request,
+          identity: "different-namespace-same-authenticated-authority",
+          replayId: "lineage:conflict",
+          crdt: [{ ...effect, effectId: "lineage:conflict", rowId: fixture.conflictingRowId }],
+          settlement: {
+            ...request.settlement,
+            inserts: [
+              {
+                ordinal: fixture.insertOrdinal,
+                table: fixture.table,
+                id: fixture.conflictingRowId,
+              },
+            ],
+          },
+        };
+        await expect(
+          store.transaction(() => handler(commit)(ctx, { request: conflict })),
+        ).rejects.toThrow("provisional lineage already resolves");
+        expect([store.table("lineages"), store.table("fields"), store.table("mutations")]).toEqual(
+          before,
+        );
+      }
+      await store.db.patch("fields", field._id, { detached: true });
+      await store.transaction(() =>
+        handler(remove)(ctx, {
+          table: fixture.table,
+          rowId: fixture.rowId,
+          field: fixture.field,
+          expectedEpoch: fixture.restoredEpoch,
+          numItems: 1024,
+        }),
+      );
+      expect(store.table("fields")).toHaveLength(0);
+      expect(store.table("lineages")).toEqual([{ ...saved, epoch: fixture.restoredEpoch + 1 }]);
+      const recreated = {
+        ...next,
+        replayId: "lineage:recreated",
+        settlement: { ...next.settlement, mutationId: "lineage:recreated" },
+        crdt: [{ ...effect, effectId: "lineage:recreated" }],
+      };
+      await store.transaction(() => handler(commit)(ctx, { request: recreated }));
+      expect(store.table("fields")[0]!.epoch).toBe(fixture.restoredEpoch + 1);
+      expect(store.table("lineages")).toEqual([{ ...saved, epoch: fixture.restoredEpoch + 1 }]);
+    }
+  });
+  test("rejects ambiguous or noncanonical settlement insert ordinals atomically", async () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        new URL("../../../../protocol/merge/hosted/lineage.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const effect = {
+      ...(await commitEffect({
+        effectId: "lineage:ambiguous",
+        field: fixture.field,
+        kind: "doc",
+        actorId: SEED_ACTOR,
+        intent: { op: "initialize" },
+      })),
+      table: fixture.table,
+      rowId: fixture.rowId,
+    };
+    for (const invalid of fixture.invalidSettlements) {
+      const store = database({});
+      const ctx = {
+        db: {
+          ...store.db,
+          vars: { commitTs: commitTsPlaceholder },
+          replace: async () => undefined,
+        },
+        meta: transactionMeta(8 * 1024 * 1024),
+        auth: { getUserIdentity: async () => ({ tokenIdentifier: fixture.tokenIdentifier }) },
+      };
+      const request = {
+        ...commitRequest([effect]),
+        replayId: `lineage:ambiguous:${invalid.name}`,
+        settlement: {
+          ...commitRequest([]).settlement,
+          mutationId: fixture.mutationId,
+          inserts: invalid.inserts,
+        },
+      };
+      await expect(
+        store.transaction(() => handler(commit)(ctx, { request })),
+        invalid.name,
+      ).rejects.toThrow(invalid.error);
+      expect([store.table("lineages"), store.table("fields"), store.table("mutations")]).toEqual([
+        [],
+        [],
+        [],
+      ]);
+    }
+  });
+  test("rejects lineage epoch rollback and overflow without patching", async () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        new URL("../../../../protocol/merge/hosted/lineage.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const lineage = {
+      _id: "lineage:1",
+      _creationTime: 1,
+      table: fixture.table,
+      rowId: fixture.rowId,
+      field: fixture.field,
+      key: fixture.expected.provisionalKey,
+      finalKey: fixture.expected.finalKey,
+      epoch: fixture.restoredEpoch,
+    };
+    const store = database({ lineages: [lineage] });
+    const address = { table: fixture.table, rowId: fixture.rowId, field: fixture.field };
+    await expect(
+      lineageEnsure({ db: store.db } as never, address, fixture.restoredEpoch - 1),
+    ).rejects.toThrow("cannot go backwards");
+    await expect(
+      lineageEnsure({ db: store.db } as never, address, Number.MAX_SAFE_INTEGER + 1),
+    ).rejects.toThrow("epoch is invalid");
+    expect(store.table("lineages")).toEqual([lineage]);
+    expect(store.patched).toEqual([]);
+  });
+  test("settles a doc initialize effect through the field engine", async () => {
+    const settlement = await settleEffects([
+      await commitEffect({
+        effectId: "effect:1",
+        field: "body",
+        kind: "doc",
+        actorId: SEED_ACTOR,
+        intent: { op: "initialize", value: {} },
+      }),
+    ]);
     expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1"]);
-    expect(engines.created).toEqual(["native"]);
+    expect(engines.created).toEqual(["field"]);
   });
 
-  test("shares one engine between a loro initialize and a later scalar effect", async () => {
-    engines.created.length = 0;
-    const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(
-      commitContext(),
-      {
-        request: commitRequest([
+  test.each(["7", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "00000000000000000000000000000000"])(
+    "rejects noncanonical CRDT actor ID %s",
+    async (actorId) => {
+      await expect(
+        settleEffects([
           await commitEffect({
-            effectId: "effect:1",
+            effectId: "effect:invalid-actor",
             field: "body",
-            kind: "doc",
-            peerId: SEED_PEER,
-            intent: { op: "initialize", value: {} },
-          }),
-          await commitEffect({
-            effectId: "effect:2",
-            field: "title",
             kind: "text",
-            peerId: "42",
-            intent: { op: "splice", index: 0, delete: 0, insert: "hi" },
+            actorId,
+            intent: { op: "splice", index: 0, delete: 0, insert: "x" },
           }),
         ]),
-      },
-    );
+      ).rejects.toThrow("CRDT actor ID must be a nonzero lowercase 32-hex string");
+    },
+  );
+
+  test("shares one engine between a doc initialize and a later scalar effect", async () => {
+    const settlement = await settleEffects([
+      await commitEffect({
+        effectId: "effect:1",
+        field: "body",
+        kind: "doc",
+        actorId: SEED_ACTOR,
+        intent: { op: "initialize", value: {} },
+      }),
+      await commitEffect({
+        effectId: "effect:2",
+        field: "title",
+        kind: "text",
+        actorId: "00000000000000000000000000000042",
+        intent: { op: "splice", index: 0, delete: 0, insert: "hi" },
+      }),
+    ]);
     expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1", "effect:2"]);
-    // One engine, not one per kind: a native engine is reset before each field's causal base is
-    // imported, so nothing it holds outlives the field it was built for.
-    expect(engines.created).toEqual(["native"]);
+    expect(engines.created).toEqual(["field"]);
   });
 
-  test("settles a loro apply effect through the same engine", async () => {
-    engines.created.length = 0;
-    const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(
-      commitContext(),
-      {
-        request: commitRequest([
-          await commitEffect({
-            effectId: "effect:1",
-            field: "body",
-            kind: "doc",
-            peerId: "42",
-            intent: { op: "apply", updateHash: "update:1" },
-          }),
-        ]),
-      },
-    );
+  test("settles a doc apply effect through the same engine", async () => {
+    const settlement = await settleEffects([
+      await commitEffect({
+        effectId: "effect:1",
+        field: "body",
+        kind: "doc",
+        actorId: "00000000000000000000000000000042",
+        intent: { op: "apply", updateHash: "update:1" },
+      }),
+    ]);
     expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1"]);
-    expect(engines.created).toEqual(["native"]);
+    expect(engines.created).toEqual(["field"]);
   });
 
   test("advances the append cursor for an effect whose ID sorts below the prior one", async () => {
     const ctx = commitContext();
-    const append = async (effectId: string, replay: string, peerId: string, intent: unknown) =>
+    const append = async (effectId: string, replay: string, actorId: string, intent: unknown) =>
       await handler<{ crdt: Array<{ effectId: string; cursor: string }> }>(commit)(ctx, {
         request: {
           ...commitRequest([
-            await commitEffect({ effectId, field: "body", kind: "text", peerId, intent }),
+            await commitEffect({ effectId, field: "body", kind: "text", actorId, intent }),
           ]),
           replayId: replay,
           fingerprint: `fingerprint:${replay}`,
@@ -1397,11 +1614,11 @@ describe("CRDT verification engine", () => {
           },
         },
       });
-    const seeded = await append("effect:b", "replay:1", SEED_PEER, {
+    const seeded = await append("effect:b", "replay:1", SEED_ACTOR, {
       op: "initialize",
       value: "",
     });
-    const spliced = await append("effect:a", "replay:2", "42", {
+    const spliced = await append("effect:a", "replay:2", "00000000000000000000000000000042", {
       op: "splice",
       index: 0,
       delete: 0,
@@ -1430,14 +1647,14 @@ describe("CRDT verification engine", () => {
             effectId: "effect:z",
             field: "body",
             kind: "text",
-            peerId: SEED_PEER,
+            actorId: SEED_ACTOR,
             intent: { op: "initialize", value: "" },
           }),
           await commitEffect({
             effectId: "effect:y",
             field: "body",
             kind: "text",
-            peerId: "42",
+            actorId: "00000000000000000000000000000042",
             intent: { op: "splice", index: 0, delete: 0, insert: "x" },
           }),
         ]),
@@ -1459,7 +1676,7 @@ describe("CRDT verification engine", () => {
   test("accepts a genesis witness whose hosted tail this client authored itself", async () => {
     const ctx = commitContext();
     const commitOne = async (
-      clientId: string,
+      replicaId: string,
       replay: string,
       effect: CommitEffect,
       witnesses: unknown[] = [],
@@ -1467,7 +1684,7 @@ describe("CRDT verification engine", () => {
       await handler<{ crdt: Array<{ effectId: string }> }>(commit)(ctx, {
         request: {
           ...commitRequest([effect], witnesses),
-          clientId,
+          replicaId,
           replayId: replay,
           fingerprint: `fingerprint:${replay}`,
           logicalFingerprint: `logical:${replay}`,
@@ -1486,26 +1703,26 @@ describe("CRDT verification engine", () => {
       { table: "documents", rowId: "documents:1", field: "body", epoch: 0, genesis: true },
     ];
     await commitOne(
-      "client:1",
+      "00000000000000000000000000000001",
       "replay:1",
       await commitEffect({
         effectId: "effect:1",
         field: "body",
         kind: "text",
-        peerId: SEED_PEER,
+        actorId: SEED_ACTOR,
         intent: { op: "initialize", value: "" },
       }),
     );
 
     // The device pushed the seed but has not ingested its settlement, so it still witnesses genesis.
     const spliced = await commitOne(
-      "client:1",
+      "00000000000000000000000000000001",
       "replay:2",
       await commitEffect({
         effectId: "effect:2",
         field: "body",
         kind: "text",
-        peerId: "42",
+        actorId: "00000000000000000000000000000042",
         intent: { op: "splice", index: 0, delete: 0, insert: "x" },
       }),
       genesis,
@@ -1514,13 +1731,13 @@ describe("CRDT verification engine", () => {
 
     // Its own unsettled splice is in the tail too, and is likewise part of the base it read.
     const again = await commitOne(
-      "client:1",
+      "00000000000000000000000000000001",
       "replay:3",
       await commitEffect({
         effectId: "effect:3",
         field: "body",
         kind: "text",
-        peerId: "42",
+        actorId: "00000000000000000000000000000042",
         intent: { op: "splice", index: 0, delete: 0, insert: "y" },
       }),
       genesis,
@@ -1529,25 +1746,25 @@ describe("CRDT verification engine", () => {
 
     // A second device appends without a witness of its own; its effect is foreign to the first.
     await commitOne(
-      "client:2",
+      "00000000000000000000000000000002",
       "replay:4",
       await commitEffect({
         effectId: "effect:4",
         field: "body",
         kind: "text",
-        peerId: "43",
+        actorId: "00000000000000000000000000000043",
         intent: { op: "splice", index: 0, delete: 0, insert: "z" },
       }),
     );
     await expect(
       commitOne(
-        "client:1",
+        "00000000000000000000000000000001",
         "replay:5",
         await commitEffect({
           effectId: "effect:5",
           field: "body",
           kind: "text",
-          peerId: "42",
+          actorId: "00000000000000000000000000000042",
           intent: { op: "splice", index: 0, delete: 0, insert: "w" },
         }),
         genesis,
@@ -1630,7 +1847,6 @@ describe("CRDT push fold", () => {
     };
   }
 
-  // A 2-byte checkpoint under a 3-effect tail of 4 bytes each clears `tailBytes * tail >= 2C`.
   async function fold(links: Row[] = [], options: FoldOptions = {}) {
     const store = database(foldSeed(links, options));
     const ctx = {
@@ -1645,7 +1861,7 @@ describe("CRDT push fold", () => {
               effectId: `effect:${index + 1}`,
               field: "body",
               kind: "doc",
-              peerId: "42",
+              actorId: "00000000000000000000000000000042",
               intent: { op: "apply", updateHash: `update:${index + 1}` },
             }),
           ),
@@ -1675,7 +1891,6 @@ describe("CRDT push fold", () => {
       .filter(Boolean);
     const [chunk] = store.table("chunks").filter((row) => row.blobId === blobId);
 
-    // The fake verifier encodes what it imported: one checkpoint, three tail effects, this effect.
     expect(new Uint8Array(chunk?.bytes as ArrayBuffer)[0]).toBe(5);
   });
 

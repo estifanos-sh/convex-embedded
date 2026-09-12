@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 
-import { replayConsume, replayTokenHash, replayWrite } from "../../src/component/protocol";
+import {
+  progress,
+  replayConsume,
+  replayTokenHash,
+  replayWrite,
+} from "../../src/component/protocol";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { read as readTime } from "../testkit/time";
 
@@ -14,17 +19,24 @@ function memory() {
   const rows = (table: string) => tables.get(table) ?? new Map<string, Record<string, unknown>>();
   const select = (table: string, index: string, values: Record<string, unknown>) => {
     const all = [...rows(table).values()];
-    if (table === "clients") return all.filter((row) => row.clientId === values.clientId);
+    if (table === "replicas" && index === "by_identity_and_replicaid") {
+      return all.filter(
+        (row) => row.identity === values.identity && row.replicaId === values.replicaId,
+      );
+    }
+    if (table === "mutations" && index === "by_identity_and_replica_and_commitseq") {
+      return all
+        .filter(
+          (row) =>
+            row.identity === values.identity &&
+            row.replicaId === values.replicaId &&
+            (values.commitSeq === undefined ||
+              BigInt(row.commitSeq as bigint) <= BigInt(values.commitSeq as bigint)),
+        )
+        .sort((a, b) => Number(BigInt(a.commitSeq as bigint) - BigInt(b.commitSeq as bigint)));
+    }
     if (table === "replays") {
       if (index === "by_tokenhash") return all.filter((row) => row.tokenHash === values.tokenHash);
-      if (index === "by_clientid_and_requestid_and_functionname") {
-        return all.filter(
-          (row) =>
-            row.clientId === values.clientId &&
-            row.requestId === values.requestId &&
-            row.functionName === values.functionName,
-        );
-      }
       if (index === "by_expiresat")
         return all.filter((row) => Number(row.expiresAt) < Number(values.expiresAt));
     }
@@ -64,6 +76,7 @@ function memory() {
         range: (query: {
           eq(field: string, value: unknown): unknown;
           lt(field: string, value: unknown): unknown;
+          lte(field: string, value: unknown): unknown;
         }) => unknown,
       ) => {
         const values: Record<string, unknown> = {};
@@ -73,6 +86,10 @@ function memory() {
             return query;
           },
           lt: (field: string, value: unknown) => {
+            values[field] = value;
+            return query;
+          },
+          lte: (field: string, value: unknown) => {
             values[field] = value;
             return query;
           },
@@ -122,9 +139,9 @@ async function request(
   return {
     tokenHash: await replayTokenHash(requestId, "documents:write"),
     kind: "push" as const,
-    clientId: "client:1",
-    requestId,
-    functionName: "documents:write",
+    replicaId: "0123456789abcdef0123456789abcdef",
+    commitSeq: 1n,
+    consumedSeq: 0n,
     mutationId: replayId,
     replayId,
     fingerprint: replayId,
@@ -162,6 +179,8 @@ describe("replay revision captures", () => {
     expect(state.table("captures")).toHaveLength(1);
 
     await handler<null>(replayWrite)(ctx, input);
+    expect(state.table("replays")).toHaveLength(1);
+    expect(state.table("replicas")).toHaveLength(1);
     expect(state.table("chunks")).toHaveLength(1);
     expect(state.table("captures")).toHaveLength(1);
 
@@ -221,5 +240,197 @@ describe("replay revision captures", () => {
     expect(state.table("captures")).toHaveLength(0);
     expect(state.table("blobs")).toHaveLength(1);
     expect(state.table("chunks")).toHaveLength(1);
+  });
+});
+
+describe("replica settlement progress", () => {
+  async function seed(
+    state: ReturnType<typeof memory>,
+    identity: string,
+    replicaId: string,
+    commitSeq: bigint,
+  ) {
+    await state.db.insert("replicas", { identity, replicaId, seenSeq: commitSeq, consumedSeq: 0n });
+    await state.db.insert("mutations", {
+      identity,
+      replicaId,
+      commitSeq,
+      mutationId: `mutation:${identity}:${commitSeq}`,
+      replayId: `replay:${identity}:${commitSeq}`,
+      fingerprint: "fingerprint",
+      logicalFingerprint: "logical",
+      settlement: { outcome: "applied" },
+    });
+  }
+
+  test("scopes pruning by server identity and replica", async () => {
+    const state = memory();
+    const ctx = { db: state.db };
+    await seed(state, "identity-a", "0123456789abcdef0123456789abcdef", 1n);
+    await seed(state, "identity-b", "0123456789abcdef0123456789abcdef", 1n);
+
+    await handler(progress)(ctx, {
+      identity: "identity-b",
+      replicaId: "0123456789abcdef0123456789abcdef",
+      consumedSeq: 1n,
+    });
+
+    expect(state.table("mutations").map((row) => row.identity)).toEqual(["identity-a"]);
+  });
+
+  test("raises progress monotonically and leaves invalid watermarks unchanged", async () => {
+    const state = memory();
+    const ctx = { db: state.db };
+    await seed(state, "identity", "0123456789abcdef0123456789abcdef", 2n);
+
+    await handler(progress)(ctx, {
+      identity: "identity",
+      replicaId: "0123456789abcdef0123456789abcdef",
+      consumedSeq: 1n,
+    });
+    await handler(progress)(ctx, {
+      identity: "identity",
+      replicaId: "0123456789abcdef0123456789abcdef",
+      consumedSeq: 0n,
+    });
+    expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 2n, consumedSeq: 1n });
+
+    await expect(
+      handler(progress)(ctx, {
+        identity: "identity",
+        replicaId: "0123456789abcdef0123456789abcdef",
+        consumedSeq: -1n,
+      }),
+    ).rejects.toThrow(/non-negative/);
+    expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 2n, consumedSeq: 1n });
+  });
+
+  test("rejects a mutation envelope whose receipt includes itself", async () => {
+    const state = memory();
+    const ctx = { db: state.db };
+
+    await expect(
+      handler(replayWrite)(ctx, {
+        ...(await request("invalid", "request:invalid", readTime() + 60_000)),
+        commitSeq: 3n,
+        consumedSeq: 3n,
+      }),
+    ).rejects.toThrow(/cannot include/);
+    expect(state.table("replicas")).toEqual([]);
+  });
+
+  test("rejects malformed replica identities before recording progress", async () => {
+    const state = memory();
+    const ctx = { db: state.db };
+    for (const replicaId of [
+      "",
+      "0123456789abcdef0123456789abcde",
+      "0123456789ABCDEF0123456789ABCDEF",
+      "00000000000000000000000000000000",
+      "client-1",
+      "123",
+    ]) {
+      await expect(
+        handler(progress)(ctx, { identity: "identity", replicaId, consumedSeq: 0n }),
+      ).rejects.toThrow(/Replica ID/);
+    }
+    expect(state.table("replicas")).toEqual([]);
+  });
+
+  test("clamps idle progress to hosted progress", async () => {
+    const state = memory();
+    const ctx = { db: state.db };
+    const replicaId = "0123456789abcdef0123456789abcdef";
+    const otherReplicaId = "fedcba9876543210fedcba9876543210";
+    for (const [identity, id] of [
+      ["identity-a", replicaId],
+      ["identity-b", otherReplicaId],
+    ] as const) {
+      await state.db.insert("replicas", { identity, replicaId: id, seenSeq: 3n, consumedSeq: 0n });
+      for (const commitSeq of [1n, 2n, 3n]) {
+        await state.db.insert("mutations", {
+          identity,
+          replicaId: id,
+          commitSeq,
+          mutationId: `mutation:${identity}:${commitSeq}`,
+          replayId: `replay:${identity}:${commitSeq}`,
+          fingerprint: "fingerprint",
+          logicalFingerprint: "logical",
+          settlement: { outcome: "applied" },
+        });
+      }
+    }
+
+    await handler(progress)(ctx, { identity: "identity-a", replicaId, consumedSeq: 9n });
+    await handler(progress)(ctx, {
+      identity: "identity-c",
+      replicaId: "abcdef0123456789abcdef0123456789",
+      consumedSeq: 9n,
+    });
+
+    expect(state.table("replicas")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          identity: "identity-a",
+          replicaId,
+          seenSeq: 3n,
+          consumedSeq: 3n,
+        }),
+        expect.objectContaining({
+          identity: "identity-b",
+          replicaId: otherReplicaId,
+          seenSeq: 3n,
+          consumedSeq: 0n,
+        }),
+      ]),
+    );
+    expect(state.table("mutations").map((row) => row.identity)).toEqual([
+      "identity-b",
+      "identity-b",
+      "identity-b",
+    ]);
+    expect(state.table("replicas")).not.toContainEqual(
+      expect.objectContaining({ identity: "identity-c" }),
+    );
+  });
+
+  test("accepts a stale envelope using the stored consumed watermark", async () => {
+    const state = memory();
+    const ctx = { db: state.db };
+    await state.db.insert("replicas", {
+      identity: "identity",
+      replicaId: "0123456789abcdef0123456789abcdef",
+      seenSeq: 80n,
+      consumedSeq: 79n,
+    });
+
+    await handler(replayWrite)(ctx, {
+      ...(await request("stale", "request:stale", readTime() + 60_000)),
+      identity: "identity",
+      commitSeq: 80n,
+      consumedSeq: 0n,
+    });
+
+    expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 80n, consumedSeq: 79n });
+  });
+
+  test("rejects progress outside the supported in-flight window", async () => {
+    const state = memory();
+    const ctx = { db: state.db };
+    await state.db.insert("replicas", {
+      identity: "identity",
+      replicaId: "0123456789abcdef0123456789abcdef",
+      seenSeq: 65n,
+      consumedSeq: 0n,
+    });
+
+    await expect(
+      handler(progress)(ctx, {
+        identity: "identity",
+        replicaId: "0123456789abcdef0123456789abcdef",
+        consumedSeq: 0n,
+      }),
+    ).rejects.toThrow(/in-flight window/);
+    expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 65n, consumedSeq: 0n });
   });
 });

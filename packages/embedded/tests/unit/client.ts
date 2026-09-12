@@ -1,7 +1,7 @@
+import { createEventRunner, emptyRemoteTick } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
-import { EMBEDDED_STORE_EPOCH } from "../../src/storage/abi";
 import { EMBEDDED_ERROR_CODES, EmbeddedError, isEmbeddedError } from "../../src/lib/error";
 import { EmbeddedClient } from "../../src/runtime/client";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
@@ -26,6 +26,49 @@ import { v } from "convex/values";
 
 type PageLocks = NonNullable<Parameters<typeof createBrowserStorageOwnership>[1]>;
 
+test("mutation replica identity requires cryptographic entropy", () => {
+  for (const crypto of [
+    undefined,
+    {},
+    { getRandomValues: (bytes: Uint8Array) => bytes },
+    {
+      getRandomValues: () => {
+        throw new Error("entropy unavailable");
+      },
+    },
+  ]) {
+    vi.stubGlobal("crypto", crypto);
+    try {
+      expect(() => new EmbeddedClient({ runner: createEventRunner().runner })).toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+});
+
+function lifecycleWorker(): WorkerRunner {
+  return {
+    close: async () => undefined,
+    devtools: async () => undefined,
+    handleUpload: async () => ({ storageId: "upload" }),
+    identity: { read: async () => undefined, write: async () => undefined },
+    invalidate: () => undefined,
+    onUpdate: () => () => undefined,
+    remote: {
+      identity: { read: async () => undefined },
+      network: { write: async () => undefined },
+      scope: { write: async () => undefined },
+    },
+    rerunResults: () => undefined,
+    route: async () => ({ execution: "local" }),
+    runAction: async () => undefined,
+    runMutation: async () => undefined,
+    runQuery: async () => undefined,
+    storage: { owner: { write: async () => undefined } },
+    subscribeEvents: () => () => undefined,
+  } as unknown as WorkerRunner;
+}
+
 function identity(storageId: string): RuntimeIdentity {
   return {
     moduleGraphHash: "modules",
@@ -33,12 +76,41 @@ function identity(storageId: string): RuntimeIdentity {
     contractId: CURRENT_WIRE_CONTRACT_ID,
     schemaHash: "schema",
     storageId,
-    storeFormatVersion: EMBEDDED_STORE_EPOCH,
     storageBindingId: CURRENT_STORAGE_BINDING_CONTRACT_ID,
   };
 }
 
+async function remoteClient() {
+  const { runner, emit } = createEventRunner();
+  const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return { client, emit };
+}
+
 describe("browser page lifecycle", () => {
+  test("forwards field opens to the active page worker generation", async () => {
+    const open = vi.fn(async () => ({ epoch: () => 7n }));
+    const runner = Object.assign(lifecycleWorker(), { field: { open } }) as WorkerRunner;
+    const runtime = new BrowserLifecycleRunner(() => ({
+      close: () => undefined,
+      closeNow: () => undefined,
+      eagerRunner: runner,
+      runner,
+    }));
+    const address = {
+      table: "notes",
+      rowId: "note-1",
+      field: "body",
+      kind: "doc",
+    } as const;
+    const apply = vi.fn(async () => undefined);
+
+    await runtime.field.open(address, apply);
+
+    expect(open).toHaveBeenCalledWith(address, apply);
+    await runtime.close();
+  });
+
   test("suspends only when the page can be frozen, never for an ordinary tab switch", () => {
     const listeners = new Map<string, (event: { persisted?: boolean }) => void>();
     const document = {
@@ -63,7 +135,6 @@ describe("browser page lifecycle", () => {
       },
     );
 
-    // A hidden page is still running; discarding its worker here would strand in-memory CRDT state.
     document.visibilityState = "hidden";
     listeners.get("document:visibilitychange")?.({});
     expect(suspends).toBe(0);
@@ -111,31 +182,10 @@ describe("browser page lifecycle", () => {
   test("keeps one worker generation across a tab switch", async () => {
     const opened: string[] = [];
     const closed: string[] = [];
-    const makeRunner = () =>
-      ({
-        close: async () => undefined,
-        devtools: async () => undefined,
-        handleUpload: async () => ({ storageId: "upload" }),
-        identity: { read: async () => undefined, write: async () => undefined },
-        invalidate: () => undefined,
-        onUpdate: () => () => undefined,
-        remote: {
-          identity: { read: async () => undefined },
-          network: { write: async () => undefined },
-          scope: { write: async () => undefined },
-        },
-        rerunResults: () => undefined,
-        route: async () => ({ execution: "local" }),
-        runAction: async () => undefined,
-        runMutation: async () => undefined,
-        runQuery: async () => undefined,
-        storage: { owner: { write: async () => undefined } },
-        subscribeEvents: () => () => undefined,
-      }) as unknown as WorkerRunner;
     const runtime = new BrowserLifecycleRunner(() => {
       const name = `worker-${opened.length}`;
       opened.push(name);
-      const runner = makeRunner();
+      const runner = lifecycleWorker();
       return {
         close: () => {
           closed.push(`${name}:close`);
@@ -184,12 +234,7 @@ describe("browser page lifecycle", () => {
     const closed: string[] = [];
     const opened: WorkerRunner[] = [];
     const makeRunner = (): WorkerRunner => {
-      const runner = {
-        close: async () => undefined,
-        devtools: async () => undefined,
-        handleUpload: async () => ({ storageId: "upload" }),
-        identity: { read: async () => undefined, write: async () => undefined },
-        invalidate: () => undefined,
+      const runner = Object.assign(lifecycleWorker(), {
         onUpdate: (
           _ref: unknown,
           _args: unknown,
@@ -200,19 +245,7 @@ describe("browser page lifecycle", () => {
           watchErrors.push(onError);
           return () => undefined;
         },
-        remote: {
-          identity: { read: async () => undefined },
-          network: { write: async () => undefined },
-          scope: { write: async () => undefined },
-        },
-        rerunResults: () => undefined,
-        route: async () => ({ execution: "local" }),
-        runAction: async () => undefined,
-        runMutation: async () => undefined,
-        runQuery: async () => undefined,
-        storage: { owner: { write: async () => undefined } },
-        subscribeEvents: () => () => undefined,
-      } as unknown as WorkerRunner;
+      }) as WorkerRunner;
       opened.push(runner);
       return runner;
     };
@@ -259,29 +292,12 @@ describe("browser page lifecycle", () => {
   test("keeps a temporary memory store alive while the page is hidden", async () => {
     let emit: ((event: EmbeddedEvent) => void) | undefined;
     let terminated = 0;
-    const runner = {
-      close: async () => undefined,
-      devtools: async () => undefined,
-      handleUpload: async () => ({ storageId: "upload" }),
-      identity: { read: async () => undefined, write: async () => undefined },
-      invalidate: () => undefined,
-      onUpdate: () => () => undefined,
-      remote: {
-        identity: { read: async () => undefined },
-        network: { write: async () => undefined },
-        scope: { write: async () => undefined },
-      },
-      rerunResults: () => undefined,
-      route: async () => ({ execution: "local" }),
-      runAction: async () => undefined,
-      runMutation: async () => undefined,
-      runQuery: async () => undefined,
-      storage: { owner: { write: async () => undefined } },
+    const runner = Object.assign(lifecycleWorker(), {
       subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
         emit = listener;
         return () => undefined;
       },
-    } as unknown as WorkerRunner;
+    }) as WorkerRunner;
     const runtime = new BrowserLifecycleRunner(() => ({
       close: () => undefined,
       closeNow: () => {
@@ -499,7 +515,6 @@ describe("local browser runtime cache", () => {
     const client = new ConvexEmbeddedClient();
     try {
       expect(touches).toEqual([]);
-      // The id is deferred, not dropped: the first `open()` still allocates it for this origin.
       await expect(client.open(stale)).rejects.toThrow("loaded browser module graph");
       expect(touches).toContain("set convex-embedded.storageId=origin");
     } finally {
@@ -698,8 +713,6 @@ describe("browser network lifecycle", () => {
     try {
       const listeners = new Map<string, () => void>();
       const writes: boolean[] = [];
-      // A machine that is fully reachable while `navigator.onLine` reads false: the browser never
-      // fires `online` because it does not believe it transitioned.
       const cleanup = installBrowserNetworkLifecycle(
         "https://deployment.convex.cloud",
         (online) => writes.push(online),
@@ -746,7 +759,6 @@ describe("browser network lifecycle", () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(writes).toEqual([false, true]);
 
-      // Releasing must be one-shot: no further writes flap the reported status.
       await vi.advanceTimersByTimeAsync(120_000);
       expect(writes).toEqual([false, true]);
 
@@ -951,25 +963,8 @@ describe("connection invariants", () => {
   });
 
   test("local readiness never implies remote readiness", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: {
-        read: async () => undefined,
-        write: async () => undefined,
-      },
-      remote: { identity: { read: async () => undefined } },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
-      },
-    } as unknown as Runner;
-    const client = new EmbeddedClient({
-      eagerRunner: runner,
-      remoteConfigured: true,
-      runner,
-    });
+    const { client, emit } = await remoteClient();
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(client.connectionState()).toMatchObject({
         local: { status: "ready" },
         replication: { status: "starting" },
@@ -988,8 +983,7 @@ describe("connection invariants", () => {
         at: 4,
         attempt: 3,
         status: "idle",
-        tick: {
-          changedTables: [],
+        tick: remoteTickEventTick({
           pending: {
             inflight: 0,
             mutations: 0,
@@ -997,21 +991,7 @@ describe("connection invariants", () => {
             settlements: 0,
             uploads: 0,
           },
-          pullAttempted: 0,
-          pushAccepted: 0,
-          pushAttempted: 0,
-          pushConflicts: 0,
-          pushFailed: 0,
-          pushRebases: 0,
-          pushed: 0,
-          received: 0,
-          reconnected: false,
-          retainedRevisions: 0,
-          rowsApplied: 0,
-          sent: 0,
-          receiptsPushed: 0,
-          storeJobs: 0,
-        },
+        }),
         type: "remote",
       });
       expect(client.connectionState().replication).toEqual({ status: "online", sync: "idle" });
@@ -1025,21 +1005,8 @@ describe("connection invariants", () => {
   });
 
   test("progress after an offline transition does not claim convergence", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: {
-        read: async () => undefined,
-        write: async () => undefined,
-      },
-      remote: { identity: { read: async () => undefined } },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
-      },
-    } as unknown as Runner;
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const { client, emit } = await remoteClient();
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0));
       emit?.({ at: 1, attempt: 1, status: "offline", type: "remote" });
       emit?.({ at: 2, attempt: 2, status: "tick", type: "remote" });
       expect(client.connectionState().replication).toEqual({ status: "offline" });
@@ -1049,18 +1016,8 @@ describe("connection invariants", () => {
   });
 
   test("a desync pull diagnostic surfaces its own code as a replication error, not blocked", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: { read: async () => undefined, write: async () => undefined },
-      remote: { identity: { read: async () => undefined } },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
-      },
-    } as unknown as Runner;
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const { client, emit } = await remoteClient();
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0));
       emit?.({
         at: 1,
         attempt: 1,
@@ -1079,7 +1036,6 @@ describe("connection invariants", () => {
           pushRebases: 0,
           pushed: 0,
           received: 0,
-          receiptsPushed: 0,
           reconnected: false,
           retainedRevisions: 0,
           rowsApplied: 0,
@@ -1102,15 +1058,7 @@ describe("connection invariants", () => {
   });
 
   test("a permanent pull diagnostic survives reconnect events until a snapshot succeeds", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: { read: async () => undefined, write: async () => undefined },
-      remote: { identity: { read: async () => undefined } },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
-      },
-    } as unknown as Runner;
+    const { runner, emit } = createEventRunner();
     const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
     const tick = {
       changedTables: [],
@@ -1133,7 +1081,6 @@ describe("connection invariants", () => {
       retainedRevisions: 0,
       rowsApplied: 0,
       sent: 0,
-      receiptsPushed: 0,
       storeJobs: 0,
     };
     try {
@@ -1196,18 +1143,8 @@ describe("connection invariants", () => {
   });
 
   test("a retryable remote diagnostic remains connecting instead of becoming terminal", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: { read: async () => undefined, write: async () => undefined },
-      remote: { identity: { read: async () => undefined } },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
-      },
-    } as unknown as Runner;
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const { client, emit } = await remoteClient();
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0));
       emit?.({
         at: 1,
         attempt: 1,
@@ -1227,18 +1164,8 @@ describe("connection invariants", () => {
   });
 
   test("generation and sequence fences reject stale connection regressions", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: { read: async () => undefined, write: async () => undefined },
-      remote: { identity: { read: async () => undefined } },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
-      },
-    } as unknown as Runner;
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const { client, emit } = await remoteClient();
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0));
       emit?.({
         at: 1,
         attempt: 1,
@@ -1255,8 +1182,6 @@ describe("connection invariants", () => {
       emit?.({ at: 4, attempt: 1, generation: 2, sequence: 2, status: "started", type: "remote" });
       expect(client.connectionState().replication).toEqual({ status: "online", sync: "pending" });
 
-      // An ownership handoff starts a new ordering domain: sequence one is fresh even though the
-      // prior incarnation reached sequence two.
       emit?.({
         at: 5,
         attempt: 1,
@@ -1273,26 +1198,15 @@ describe("connection invariants", () => {
   });
 
   test("idle cannot claim synced while the authoritative actor has pending work", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: { read: async () => undefined, write: async () => undefined },
-      remote: { identity: { read: async () => undefined } },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
-      },
-    } as unknown as Runner;
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const { client, emit } = await remoteClient();
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0));
       emit?.({
         at: 1,
         attempt: 1,
         generation: 1,
         sequence: 1,
         status: "idle",
-        tick: {
-          changedTables: [],
+        tick: remoteTickEventTick({
           pending: {
             inflight: 1,
             mutations: 1,
@@ -1300,21 +1214,7 @@ describe("connection invariants", () => {
             settlements: 0,
             uploads: 0,
           },
-          pullAttempted: 0,
-          pushAccepted: 0,
-          pushAttempted: 0,
-          pushConflicts: 0,
-          pushFailed: 0,
-          pushRebases: 0,
-          pushed: 0,
-          received: 0,
-          reconnected: false,
-          retainedRevisions: 0,
-          rowsApplied: 0,
-          sent: 0,
-          receiptsPushed: 0,
-          storeJobs: 0,
-        },
+        }),
         type: "remote",
       });
       expect(client.connectionState().replication).toEqual({ status: "online", sync: "pending" });
@@ -1324,15 +1224,7 @@ describe("connection invariants", () => {
   });
 
   test("publishes only changed nested connection snapshots and closes terminally", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: { read: async () => undefined, write: async () => undefined },
-      remote: { identity: { read: async () => undefined } },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
-      },
-    } as unknown as Runner;
+    const { runner, emit } = createEventRunner();
     const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
     const states: unknown[] = [];
     const reported: unknown[] = [];
@@ -1356,7 +1248,6 @@ describe("connection invariants", () => {
       });
       const stop = client.subscribeToConnectionState((state) => states.push(state));
 
-      // No initial replay. Two semantic transitions in one turn coalesce to the latest snapshot.
       emit?.({ at: 1, attempt: 1, status: "connected", type: "remote" });
       emit?.({
         at: 2,
@@ -1383,7 +1274,6 @@ describe("connection invariants", () => {
       ]);
       expect(reported).toHaveLength(1);
 
-      // A structural duplicate does not notify, and unsubscription is idempotent.
       emit?.({
         at: 3,
         attempt: 3,
@@ -1463,7 +1353,6 @@ describe("connection invariants", () => {
         }
       ).processRemoteTick.bind(client);
 
-      // Aggregate remote counters and rebases never manufacture a terminal settlement.
       process({ ...emptyRemoteTick(), pushAccepted: 1, pushFailed: 1, pushRebases: 3 }, runner);
       expect(settlements).toEqual([]);
 
@@ -1522,7 +1411,6 @@ describe("connection invariants", () => {
         expect(event.tick === undefined || !("settlements" in event.tick)).toBe(true);
       }
 
-      // Subscriptions are live-only and unsubscribe idempotently.
       const stopLate = client.subscribeToMutationSettlements((settlement) => late.push(settlement));
       expect(late).toEqual([]);
       stop();
@@ -1619,8 +1507,6 @@ describe("connection invariants", () => {
         },
       ] satisfies RemoteMutationSettlement[];
 
-      // The proxy first passes the normal diagnostic event; the paired vector follows only after
-      // that event crossed the generation/sequence fence.
       emitEvent?.(accepted);
       emitSettlements?.(accepted, vector);
       expect(settlements).toEqual([
@@ -1634,8 +1520,6 @@ describe("connection invariants", () => {
       ]);
       expect(diagnostics.filter((event) => event.type === "remote")).toEqual([accepted]);
 
-      // A duplicate and an older generation may carry a vector on the wire, but neither can
-      // replay a previously delivered terminal settlement.
       emitEvent?.(accepted);
       emitSettlements?.(accepted, vector);
       const stale = { ...accepted, generation: 1, sequence: 99 };
@@ -1744,31 +1628,6 @@ describe("connection invariants", () => {
   });
 });
 
-function emptyRemoteTick(): RemoteTick {
-  return {
-    changedResults: [],
-    changedTables: [],
-    pullAttempted: 0,
-    pullChangesApplied: 0,
-    pullDiagnostics: 0,
-    pullSnapshots: 0,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushFailed: 0,
-    pushRebases: 0,
-    pushed: 0,
-    receiptsPushed: 0,
-    received: 0,
-    reconnected: false,
-    retainedRevisions: [],
-    rowsApplied: 0,
-    sent: 0,
-    settlements: [],
-    storeJobs: 0,
-  };
-}
-
 function remoteTickEventTick(
   overrides: Partial<NonNullable<Extract<EmbeddedEvent, { type: "remote" }>["tick"]>>,
 ): NonNullable<Extract<EmbeddedEvent, { type: "remote" }>["tick"]> {
@@ -1785,7 +1644,6 @@ function remoteTickEventTick(
     retainedRevisions: 0,
     rowsApplied: 0,
     sent: 0,
-    receiptsPushed: 0,
     storeJobs: 0,
     ...overrides,
   } as NonNullable<Extract<EmbeddedEvent, { type: "remote" }>["tick"]>;

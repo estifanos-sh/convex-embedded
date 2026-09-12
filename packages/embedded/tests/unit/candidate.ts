@@ -46,8 +46,8 @@ function storeWithCandidate(
         events.push(`prepare:${schema.hash}`);
         return prepared;
       },
-      retire: async (generation) => {
-        events.push(`retire:${generation}`);
+      delete: async (generation) => {
+        events.push(`delete:${generation}`);
         return { done: true, records: 0 };
       },
       unbind: async () => {
@@ -72,7 +72,7 @@ function prepared(overrides: Partial<StoreSetupCandidate> = {}): StoreSetupCandi
     generation: 2,
     required: true,
     resumed: false,
-    retiredGenerations: [],
+    deletedGenerations: [],
     setupComplete: true,
     sourceSchema: source,
     ...overrides,
@@ -80,10 +80,18 @@ function prepared(overrides: Partial<StoreSetupCandidate> = {}): StoreSetupCandi
 }
 
 describe("candidate startup", () => {
+  test("uses delete vocabulary without a retire alias", () => {
+    const store = storeWithCandidate(prepared(), []);
+    expect(store.candidate).toHaveProperty("delete");
+    expect(store.candidate).not.toHaveProperty("retire");
+    expect(prepared()).toHaveProperty("deletedGenerations");
+    expect(prepared()).not.toHaveProperty("retiredGenerations");
+  });
+
   test("publishes an automatic package upgrade without application setup", async () => {
     const events: string[] = [];
     const store = storeWithCandidate(
-      prepared({ retiredGenerations: [0], setupComplete: true }),
+      prepared({ deletedGenerations: [0], setupComplete: true }),
       events,
     );
 
@@ -112,15 +120,15 @@ describe("candidate startup", () => {
       "finalize:target:2",
       "runner:target:active:true",
       "ready",
-      "retire:0",
-      "retire:1",
+      "delete:0",
+      "delete:1",
     ]);
     expect(opened.report).toEqual({
       activeGeneration: 1,
       candidateGeneration: 2,
       required: true,
       resumed: false,
-      retiredGenerations: [0, 1],
+      deletedGenerations: [0, 1],
     });
   });
 
@@ -166,7 +174,7 @@ describe("candidate startup", () => {
       "finalize:target:2",
       "runner:target:active:true",
       "ready",
-      "retire:1",
+      "delete:1",
     ]);
     expect(opened.report.resumed).toBe(true);
   });
@@ -266,11 +274,11 @@ describe("candidate startup", () => {
     expect(events).toEqual(["prepare:target", "setup:target", "runner", "ready"]);
   });
 
-  test("bounded-retires a stale candidate before preparing the requested target", async () => {
+  test("bounded-deletes a stale candidate before preparing the requested target", async () => {
     const events: string[] = [];
     const store = storeWithCandidate(prepared(), events);
     let prepareCalls = 0;
-    let retireCalls = 0;
+    let deleteCalls = 0;
     store.candidate.prepare = async (schema) => {
       events.push(`prepare:${schema.hash}`);
       prepareCalls += 1;
@@ -278,10 +286,10 @@ describe("candidate startup", () => {
         ? prepared({ cleanupGeneration: 7, generation: 7, required: false })
         : prepared({ generation: 8 });
     };
-    store.candidate.retire = async (generation) => {
-      events.push(`retire:${generation}`);
-      retireCalls += 1;
-      return { done: retireCalls !== 1, records: retireCalls === 1 ? 512 : 0 };
+    store.candidate.delete = async (generation) => {
+      events.push(`delete:${generation}`);
+      deleteCalls += 1;
+      return { done: deleteCalls !== 1, records: deleteCalls === 1 ? 512 : 0 };
     };
 
     const opened = await openCandidate(store as unknown as StorageBackend, {
@@ -302,17 +310,17 @@ describe("candidate startup", () => {
       "prepare:target",
       "progress",
       "checkpoint:prepare",
-      "retire:7",
+      "delete:7",
       "progress",
-      "checkpoint:retire",
-      "retire:7",
+      "checkpoint:delete",
+      "delete:7",
       "progress",
-      "checkpoint:retire",
+      "checkpoint:delete",
       "prepare:target",
       "progress",
       "checkpoint:prepare",
     ]);
     expect(opened.report.candidateGeneration).toBe(8);
-    expect(opened.report.retiredGenerations).toEqual([1]);
+    expect(opened.report.deletedGenerations).toEqual([1]);
   });
 });

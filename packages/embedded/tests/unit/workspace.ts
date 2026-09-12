@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { applyQueuedMutationPolicy, validateStoreSetup } from "../../src/storage/migrations";
+import { applyQueuedMutationPolicyStep, validateStoreSetup } from "../../src/storage/migrations";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";
-import type { RuntimeStorage, StoreSchema } from "../../src/storage/types";
+import type { StoreSchema } from "../../src/storage/types";
 
 const source: StoreSchema = {
   hash: "source",
@@ -31,6 +31,27 @@ const target: StoreSchema = {
     },
   ],
 };
+
+function collectingQueuePolicy() {
+  return vi.fn(async (_generation: number, request: string) => {
+    return (JSON.parse(request) as { collectComplete: boolean }).collectComplete;
+  });
+}
+
+function queuedMutationBinding(
+  policy: (generation: number, request: string) => Promise<boolean>,
+  records: unknown[],
+) {
+  return {
+    migrationPrepare: async () => "{}",
+    migrationCutover: async () => undefined,
+    migrationQueuePolicyStateRead: async () =>
+      JSON.stringify({ cursor: null, done: false, state: "collecting" }),
+    migrationQueuePolicyWrite: policy,
+    migrationRecordDispositionWrite: async () => undefined,
+    originPageRead: async () => JSON.stringify({ cursor: null, records }),
+  };
+}
 
 describe("candidate setup workspace", () => {
   test("keeps source projections privately while target semantics own public names", () => {
@@ -97,6 +118,7 @@ describe("candidate setup workspace", () => {
     };
     const store = {
       doc: {
+        read: async () => undefined,
         page: {
           read: async () => ({
             cursor: null,
@@ -104,7 +126,7 @@ describe("candidate setup workspace", () => {
           }),
         },
       },
-    } as unknown as RuntimeStorage;
+    };
 
     await expect(validateStoreSetup(store, targetSchema)).rejects.toThrow(
       'The target schema rejected docs row "docs:1": docs.status must be a string; received a number',
@@ -129,6 +151,7 @@ describe("candidate setup workspace", () => {
     };
     const store = {
       doc: {
+        read: async () => undefined,
         page: {
           read: async () => ({
             cursor: null,
@@ -136,10 +159,10 @@ describe("candidate setup workspace", () => {
           }),
         },
       },
-    } as unknown as RuntimeStorage;
+    };
     const binding = {
-      migrationBegin: async () => "{}",
-      migrationCommit: async () => undefined,
+      migrationPrepare: async () => "{}",
+      migrationCutover: async () => undefined,
       migrationRecordDispositionWrite: async () => undefined,
       originPageRead: async () => JSON.stringify({ cursor: null, records: [] }),
     };
@@ -167,11 +190,11 @@ describe("candidate setup workspace", () => {
         read: async () => undefined,
         page: { read: async () => ({ cursor: null, docs: [] }) },
       },
-    } as unknown as RuntimeStorage;
+    };
     const disposition = vi.fn(async () => undefined);
     const binding = {
-      migrationBegin: async () => "{}",
-      migrationCommit: async () => undefined,
+      migrationPrepare: async () => "{}",
+      migrationCutover: async () => undefined,
       migrationRecordDispositionWrite: disposition,
       originPageRead: async () =>
         JSON.stringify({
@@ -218,9 +241,7 @@ describe("candidate setup workspace", () => {
         },
       ],
     };
-    const policy = vi.fn(async (_generation: number, request: string) => {
-      return (JSON.parse(request) as { collectComplete: boolean }).collectComplete;
-    });
+    const policy = collectingQueuePolicy();
     const envelope = (commitSeq: number, status: unknown) => ({
       afterImages: [
         { content: "value", rowId: `docs:${commitSeq}`, table: "docs", value: { status } },
@@ -228,43 +249,34 @@ describe("candidate setup workspace", () => {
       commitSeq,
       mutationId: `mutation:${commitSeq}`,
     });
-    const binding = {
-      migrationBegin: async () => "{}",
-      migrationCommit: async () => undefined,
-      migrationQueuePolicyStateRead: async () =>
-        JSON.stringify({ cursor: null, done: false, state: "collecting" }),
-      migrationQueuePolicyWrite: policy,
-      migrationRecordDispositionWrite: async () => undefined,
-      originPageRead: async () =>
-        JSON.stringify({
-          cursor: null,
-          records: [
-            {
-              flags: 0,
-              identityKey: "alice",
-              kind: 5,
-              payload: btoa(JSON.stringify(envelope(3, "valid"))),
-              recordKey: btoa("mutation:3"),
-            },
-            {
-              flags: 0,
-              identityKey: "alice",
-              kind: 5,
-              payload: btoa(JSON.stringify(envelope(4, 7))),
-              recordKey: btoa("mutation:4"),
-            },
-            {
-              flags: 0,
-              identityKey: "alice",
-              kind: 5,
-              payload: btoa(JSON.stringify(envelope(5, 8))),
-              recordKey: btoa("mutation:5"),
-            },
-          ],
-        }),
-    };
+    const binding = queuedMutationBinding(policy, [
+      {
+        flags: 0,
+        identityKey: "alice",
+        kind: 5,
+        payload: btoa(JSON.stringify(envelope(3, "valid"))),
+        recordKey: btoa("mutation:3"),
+      },
+      {
+        flags: 0,
+        identityKey: "alice",
+        kind: 5,
+        payload: btoa(JSON.stringify(envelope(4, 7))),
+        recordKey: btoa("mutation:4"),
+      },
+      {
+        flags: 0,
+        identityKey: "alice",
+        kind: 5,
+        payload: btoa(JSON.stringify(envelope(5, 8))),
+        recordKey: btoa("mutation:5"),
+      },
+    ]);
 
-    await applyQueuedMutationPolicy(binding, targetSchema, 9);
+    await expect(applyQueuedMutationPolicyStep(binding, targetSchema, 9)).resolves.toEqual({
+      done: true,
+      records: 3,
+    });
 
     expect(policy).toHaveBeenNthCalledWith(
       1,
@@ -296,46 +308,35 @@ describe("candidate setup workspace", () => {
         },
       ],
     };
-    const policy = vi.fn(async (_generation: number, request: string) => {
-      return (JSON.parse(request) as { collectComplete: boolean }).collectComplete;
-    });
-    const binding = {
-      migrationBegin: async () => "{}",
-      migrationCommit: async () => undefined,
-      migrationQueuePolicyStateRead: async () =>
-        JSON.stringify({ cursor: null, done: false, state: "collecting" }),
-      migrationQueuePolicyWrite: policy,
-      migrationRecordDispositionWrite: async () => undefined,
-      originPageRead: async () =>
-        JSON.stringify({
-          cursor: null,
-          records: [
-            {
-              flags: 0,
-              identityKey: "alice",
-              kind: 5,
-              payload: btoa(
-                JSON.stringify({
-                  commitSeq: 3,
-                  crdt: [
-                    {
-                      field: "body",
-                      kind: "doc",
-                      rowId: "docs:1",
-                      table: "docs",
-                      update: "AQID",
-                    },
-                  ],
-                  mutationId: "mutation:3",
-                }),
-              ),
-              recordKey: btoa("mutation:3"),
-            },
-          ],
-        }),
-    };
+    const policy = collectingQueuePolicy();
+    const binding = queuedMutationBinding(policy, [
+      {
+        flags: 0,
+        identityKey: "alice",
+        kind: 5,
+        payload: btoa(
+          JSON.stringify({
+            commitSeq: 3,
+            crdt: [
+              {
+                field: "body",
+                kind: "doc",
+                rowId: "docs:1",
+                table: "docs",
+                update: "AQID",
+              },
+            ],
+            mutationId: "mutation:3",
+          }),
+        ),
+        recordKey: btoa("mutation:3"),
+      },
+    ]);
 
-    await applyQueuedMutationPolicy(binding, targetSchema, 10);
+    await expect(applyQueuedMutationPolicyStep(binding, targetSchema, 10)).resolves.toEqual({
+      done: true,
+      records: 1,
+    });
 
     expect(policy).toHaveBeenCalledWith(
       10,

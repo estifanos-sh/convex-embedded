@@ -11,7 +11,6 @@ import {
   EmbeddedOfflineError,
   EmbeddedUnsupportedError,
   isEmbeddedError,
-  normalizeStorageError,
   type EmbeddedErrorCode,
   EMBEDDED_SETTLEMENT_CODES,
   type EmbeddedSettlementCode,
@@ -25,12 +24,10 @@ const CONTRACT_CODES: EmbeddedErrorCode[] = [
   "EMBEDDED_OPEN_MISMATCH",
   "EMBEDDED_OFFLINE",
   "EMBEDDED_DEPENDENCY_FAILED",
-  "EMBEDDED_CLIENT_RETIRED",
   "EMBEDDED_PROTOCOL_MISMATCH",
   "EMBEDDED_STORAGE",
   "EMBEDDED_RUNTIME",
   "EMBEDDED_REPLICATION",
-  "EMBEDDED_PRE_BASELINE_STORE",
   "EMBEDDED_DESYNC",
   "EMBEDDED_UNSUPPORTED",
 ];
@@ -91,15 +88,6 @@ describe("embedded error registry", () => {
     expect(isEmbeddedError(new Error("plain"))).toBe(false);
   });
 
-  test("normalizes the stable prebaseline marker shared by Node, WASM, and Expo", () => {
-    const cause = new Error(
-      "[convex-embedded:EMBEDDED_PRE_BASELINE_STORE] store epoch 0 predates baseline 1",
-    );
-    const error = normalizeStorageError(cause);
-    expect(isEmbeddedError(error, "EMBEDDED_PRE_BASELINE_STORE")).toBe(true);
-    expect(error.cause).toBe(cause);
-  });
-
   test("derives every connection code from the registry", () => {
     expectTypeOf<EmbeddedConnectionErrorCode>().toEqualTypeOf<
       (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number]
@@ -126,11 +114,11 @@ describe("embedded error registry", () => {
 
   test("preserves typed embedded codes across the browser worker boundary", () => {
     const source = new EmbeddedError(
-      "EMBEDDED_PRE_BASELINE_STORE",
-      "[convex-embedded:EMBEDDED_PRE_BASELINE_STORE] preserved",
+      "EMBEDDED_STORAGE",
+      "[convex-embedded:EMBEDDED_STORAGE] preserved",
     );
     const roundtrip = deserializeError(serializeError(source));
-    expect(isEmbeddedError(roundtrip, "EMBEDDED_PRE_BASELINE_STORE")).toBe(true);
+    expect(isEmbeddedError(roundtrip, "EMBEDDED_STORAGE")).toBe(true);
     expect(roundtrip.message).toBe(source.message);
   });
 });

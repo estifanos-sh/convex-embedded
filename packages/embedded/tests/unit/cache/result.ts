@@ -1,8 +1,9 @@
+import { resultReader as reader } from "../../testkit/result";
 import { convexToJson, v } from "convex/values";
 import type { Value } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import type { ResultEntry, RuntimeStorageReader, StoredDoc } from "../../../src/storage/types";
+import type { ResultEntry, StoredDoc } from "../../../src/storage/types";
 import {
   decodePaths,
   decodeSkeleton,
@@ -25,11 +26,6 @@ function pathsBytes(
   return new TextEncoder().encode(JSON.stringify({ rows, members }));
 }
 
-/** The blob shape written before the store recorded the membership the entry owns. */
-function legacyPathsBytes(rows: Array<{ path: string; table: string; rowId: string }>): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(rows));
-}
-
 function entry(
   skeleton: unknown,
   rows: Array<{ path: string; table: string; rowId: string }> = [],
@@ -50,7 +46,6 @@ function entry(
 
 describe("retained-result skeleton codec", () => {
   test("decodes an Int64/Bytes transformed result through the value codec (S3 round-trip)", () => {
-    // v.int64 encodes as {$integer}, v.bytes as {$bytes}; both must survive the skeleton codec.
     const value = {
       count: 9_007_199_254_740_993n,
       digest: new Uint8Array([1, 2, 3, 255]).buffer,
@@ -80,7 +75,6 @@ describe("retained-result skeleton codec", () => {
     const rows = [{ path: "/latest", table: "documents", rowId: "j57" }];
     expect(decodePaths(pathsBytes(rows))).toEqual(rows);
     expect(decodePaths(pathsBytes([]))).toEqual([]);
-    expect(decodePaths(legacyPathsBytes(rows))).toEqual(rows);
   });
 
   test("decodePaths splices only the addressed rows, never the entry's ownership edges", () => {
@@ -89,6 +83,29 @@ describe("retained-result skeleton codec", () => {
       JSON.stringify({ rows, members: [{ table: "documents", rowId: "j99" }] }),
     );
     expect(decodePaths(stored)).toEqual(rows);
+  });
+
+  test("decodePaths rejects a result path payload outside the current object shape", () => {
+    const bytes = new TextEncoder().encode(JSON.stringify([]));
+    expect(() => decodePaths(bytes)).toThrow("retained result paths must be an object");
+  });
+
+  test("decodePaths rejects malformed result row fields", () => {
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ rows: [{ path: "/latest", table: "documents", rowId: 1 }], members: [] }),
+    );
+    expect(() => decodePaths(bytes)).toThrow(
+      "retained result paths.rows entry.rowId must be a string",
+    );
+  });
+
+  test("decodePaths rejects malformed member fields", () => {
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ rows: [], members: [{ table: "documents", rowId: 1 }] }),
+    );
+    expect(() => decodePaths(bytes)).toThrow(
+      "retained result paths.members entry.rowId must be a string",
+    );
   });
 
   test("splicePointer follows RFC-6901 escapes and array indices", () => {
@@ -103,48 +120,9 @@ describe("retained-result skeleton codec", () => {
   });
 });
 
-function reader(
-  present: Map<string, StoredDoc>,
-  bases: Map<string, StoredDoc>,
-  mappings: Array<{ localId: string; convexId: string }>,
-): RuntimeStorageReader {
-  return {
-    doc: {
-      read: (_table: string, id: string) => Promise.resolve(present.get(id)),
-      version: { read: () => Promise.resolve(1) },
-      crdt: {
-        read: () => Promise.resolve(undefined),
-        snapshot: { read: () => Promise.resolve([]) },
-      },
-      page: { read: () => Promise.resolve({ cursor: null, docs: [] }) },
-      count: { read: () => Promise.resolve(null) },
-      base: { read: (_table: string, id: string) => Promise.resolve(bases.get(id)) },
-    },
-    key: { page: { read: () => Promise.resolve({ cursor: null, ids: [], creationTimes: [] }) } },
-    id: {
-      write: () => Promise.resolve(),
-      read: () => Promise.resolve(undefined),
-      page: {
-        read: () =>
-          Promise.resolve(
-            mappings.map((m) => ({
-              table: "messages",
-              localId: m.localId,
-              mapping: "mapped" as const,
-              convexId: m.convexId,
-              createdTime: 1,
-              updatedTime: 1,
-            })),
-          ),
-      },
-      delete: () => Promise.resolve(),
-    },
-  } as unknown as RuntimeStorageReader;
-}
-
 const localId = (suffix: string): string => localIdForIndex("messages", Number(suffix));
 
-const [hosted1, hosted2, hosted3, hosted4, hosted5, hosted6, hosted7, hosted8, hosted9, hosted10] =
+const [hosted1, hosted2, hosted3, hosted4, hosted5, hosted6, hosted7, hosted8, hosted9] =
   Array.from({ length: 10 }, hostedId);
 
 const scope = { tables: ["messages"] as const };
@@ -164,8 +142,6 @@ describe("retained-result reconstruction", () => {
     expect(value.total).toBe(5);
   });
 
-  // The retained base is keyed by the local id but carries the HOSTED `_id` in its body
-  // (`crates/remote/src/codec.rs`), so splicing one in without localizing hands the app a wire id.
   test("splices the retained base of a dirty-deleted referenced row under its local id", async () => {
     const base = { _id: hosted2, _creationTime: 1, title: "base" } as StoredDoc;
     const store = reader(new Map(), new Map([[localId("2"), base]]), [
@@ -202,8 +178,6 @@ describe("retained-result reconstruction", () => {
     });
   });
 
-  // A projection the server could not match whole is spliced by nothing, so its `_id` is the only
-  // copy of the row's identity in the entry and arrives as the hosted id.
   test("localizes the `_id` of a projection no resultRow covers", async () => {
     const store = reader(new Map(), new Map(), [{ localId: localId("4"), convexId: hosted4 }]);
     expect(hosted4).toBeHostedId();
@@ -225,7 +199,7 @@ describe("retained-result reconstruction", () => {
     expect(localId("5")).toBeLocalId("messages");
   });
 
-  test("law:desync-disposition — a declared projected id with no local twin names its table", async () => {
+  test("a declared projected id with no local twin names its table", async () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
       reconstruct(
@@ -245,8 +219,6 @@ describe("retained-result reconstruction", () => {
     );
   });
 
-  // The same refusal with the same table, from membership alone: nothing declares the position and
-  // the lookup already scanned every replicated table's id map, so the shipped set is what names it.
   test("a projected id under no `returns` takes its table from the page membership", async () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
@@ -264,10 +236,6 @@ describe("retained-result reconstruction", () => {
     );
   });
 
-  // Same refusal, different claim. Without `_creationTime` the server never weighed the subtree as a
-  // row, so the value may be an id-shaped string the handler authored: no row was disclosed under
-  // it, nothing owes it a twin, and a desync would name a loss that never happened. The entry is
-  // refused all the same — an untranslated hosted id must not reach the application.
   test("an id the seam cannot attribute to a row is refused rather than published", async () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
@@ -275,11 +243,7 @@ describe("retained-result reconstruction", () => {
     ).rejects.toThrow(`retained result carries an id no disclosure names, ${hosted6} at /0/_id`);
   });
 
-  // Only a replicated table has an id map, so a `v.id` naming a system table can never have a local
-  // twin and no pull can mint one. The argument seam already spends the hosted id as the
-  // application's currency (`map_id_paths_to_hosted` passes a value with no `table|` prefix
-  // through), and the read seam is the same value in the other direction.
-  test("law:id-seam-reads — a `v.id` naming a non-replicated table publishes verbatim", async () => {
+  test("a `v.id` naming a non-replicated table publishes verbatim", async () => {
     const store = reader(new Map(), new Map(), []);
     expect(
       await reconstruct(entry({ name: "shot.png", storageId: hosted7 }), store, {
@@ -289,10 +253,7 @@ describe("retained-result reconstruction", () => {
     ).toEqual({ name: "shot.png", storageId: hosted7 });
   });
 
-  // The disposition asks whether the deployment shipped the id, not how the position was named. A
-  // `returns` `v.id` can carry an argument the handler echoed or a foreign key it lifted out of a
-  // document; a pull ships neither, so no twin was ever owed and no desync is claimable.
-  test("law:id-seam-reads — a declared `v.id` the page never shipped is refused without a desync claim", async () => {
+  test("a declared `v.id` the page never shipped is refused without a desync claim", async () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
       reconstruct(entry({ pinned: hosted8 }), store, {
@@ -302,10 +263,7 @@ describe("retained-result reconstruction", () => {
     ).rejects.toThrow(UnattributableIdError);
   });
 
-  // The other direction: nothing declares this position — a bare `_id` with no `_creationTime` is
-  // the weakest signal the walk has — but the page membership names the row, so the deployment did
-  // ship it and its missing twin is a page-commit violation `law:desync-message` can name.
-  test("law:desync-message — a bare `_id` the page shipped names its table from membership", async () => {
+  test("a bare `_id` the page shipped names its table from membership", async () => {
     const store = reader(new Map(), new Map(), []);
     await expect(
       reconstruct(
@@ -316,17 +274,5 @@ describe("retained-result reconstruction", () => {
     ).rejects.toThrow(
       `retained result references unmapped id messages/${hosted9} at /0/_id: storage invariant`,
     );
-  });
-
-  // A blob written before the store recorded ownership carries no membership at all, so every
-  // unresolvable id in it degrades to the silent refusal. The write gate compares the blob bytes
-  // as well as the skeleton hash, so the next pull page for the subscription rewrites it.
-  test("a pre-ownership paths blob claims no membership, so an unresolvable id refuses silently", async () => {
-    const store = reader(new Map(), new Map(), []);
-    const legacy = {
-      ...entry([{ _id: hosted10, _creationTime: 1, title: "server" }]),
-      paths: legacyPathsBytes([]),
-    };
-    await expect(reconstruct(legacy, store, scope)).rejects.toThrow(UnattributableIdError);
   });
 });

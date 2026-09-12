@@ -1,18 +1,16 @@
-import { describe, expect, test } from "vitest";
+import { createEventRunner } from "../testkit/runtime";
+import { describe, expect, test, vi } from "vitest";
 
 import {
   assertSameRuntimeIdentity,
-  createRuntimeIdentity,
   runtimeScope,
   setEmbeddedIdentity,
 } from "../../src/browser/identity";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
-import { EMBEDDED_STORE_EPOCH } from "../../src/storage/abi";
 import { getTimerTime } from "../../src/lib/time";
 import { EmbeddedClient } from "../../src/runtime/client";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import type { Runner } from "../../src/runtime/runner";
 import {
   WorkerCommand,
   WorkerEvent,
@@ -32,6 +30,9 @@ import {
   ControlOp,
   BrowserCoordinationContractId,
   isForeignCoordinationFrame,
+  isControlMessage,
+  isPeerMessage,
+  isWorkerRequest,
   PeerOp,
   RejectCode,
   type BroadcastChannelLike,
@@ -40,7 +41,78 @@ import {
   workerChannelName,
 } from "../../src/browser/coordinator/protocol";
 
+function testLeader(runtime: WorkerState): LeaderRuntime {
+  return new LeaderRuntime({
+    epoch: "leader",
+    fence: "1",
+    identity: identity(),
+    runtime,
+    scope: runtimeScope(identity()),
+    storagePath: "documents.db",
+  });
+}
+
+function testClient(responses: WorkerResponse[]) {
+  return {
+    activeMutations: 0,
+    id: "runner",
+    post: (response: WorkerResponse) => responses.push(response),
+    remoteConfigured: true,
+    watches: new Map(),
+    workerId: "worker",
+  };
+}
+
 describe("browser deployment coordination", () => {
+  test("accepts only runner-addressed coordination frames", () => {
+    const control = {
+      coordinationId: BrowserCoordinationContractId,
+      clientId: "old-runner",
+      identity: identity(),
+      op: ControlOp.SeekLeader,
+      scope: "scope",
+      storagePath: "documents.db",
+      workerId: "worker",
+    };
+    const peer = {
+      coordinationId: BrowserCoordinationContractId,
+      clientId: "old-runner",
+      identity: identity(),
+      leaderEpoch: "leader",
+      leaderFence: "1",
+      op: PeerOp.Attach,
+      scope: "scope",
+      storagePath: "documents.db",
+      workerId: "worker",
+    };
+
+    expect(isControlMessage(control)).toBe(false);
+    expect(isPeerMessage(peer)).toBe(false);
+    expect(isWorkerRequest({ clientId: "old-runner", id: 1, op: WorkerCommand.Close })).toBe(false);
+    expect(isWorkerRequest({ runnerId: "runner", id: 1, op: WorkerCommand.Close })).toBe(true);
+    expect(
+      isPeerMessage({
+        coordinationId: BrowserCoordinationContractId,
+        runnerId: "runner",
+        identity: identity(),
+        leaderEpoch: "leader",
+        leaderFence: "1",
+        op: PeerOp.Attach,
+        remote: {
+          authFetchToken: false,
+          clientId: "legacy-client",
+          contractId: "contract",
+          moduleGraphHash: "modules",
+          schemaHash: "schema",
+          url: "https://example.convex.cloud",
+        },
+        scope: "scope",
+        storagePath: "documents.db",
+        workerId: "worker",
+      }),
+    ).toBe(false);
+  });
+
   test("fails closed for any private coordination operation without this contract", () => {
     for (const op of [...Object.values(ControlOp), ...Object.values(PeerOp)]) {
       expect(isForeignCoordinationFrame({ op })).toBe(true);
@@ -63,7 +135,7 @@ describe("browser deployment coordination", () => {
     let opens = 0;
     const runtime = createCoordinatorRuntime(
       {
-        clientId: "follower",
+        runnerId: "follower",
         id: 1,
         identity: identity(),
         op: WorkerCommand.Init,
@@ -89,7 +161,7 @@ describe("browser deployment coordination", () => {
     const started = runtime.start();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(opens).toBe(0);
-    runtime.handle({ id: 2, op: WorkerCommand.StorageOwnerWrite });
+    runtime.handle({ runnerId: "follower", id: 2, op: WorkerCommand.StorageOwnerWrite });
     await started;
 
     expect(result(responses, 1)).toEqual({ id: 1, op: WorkerEvent.Result });
@@ -99,13 +171,67 @@ describe("browser deployment coordination", () => {
     await runtime.close();
   });
 
+  test("routes native field pending reads through the local coordinator", async () => {
+    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    const responses: WorkerResponse[] = [];
+    const crdtFieldHasPending = vi.fn(async () => false);
+    const worker = {
+      opfs: { closeAll: () => undefined },
+      runner: { subscribeEvents: () => () => undefined },
+      stops: new Map(),
+      store: {
+        close: async () => undefined,
+        leader: { fence: { write: async () => String(++nextLeaderFence) } },
+        nativeField: { crdtFieldHasPending },
+      },
+    } as unknown as WorkerState;
+    const runtime = createCoordinatorRuntime(
+      {
+        runnerId: "owner",
+        id: 1,
+        identity: identity(),
+        op: WorkerCommand.Init,
+        storagePath: "documents.db",
+        storageOwner: true,
+      },
+      {
+        assertCapabilities: () => undefined,
+        channels: { open: () => recordingChannel([]) },
+        closeSelf: () => undefined,
+        locks: { request: async (_name, callback) => await callback() },
+        openRuntime: async () => worker,
+        postLocal: (response) => responses.push(response),
+        randomId: (prefix) => `${prefix}-owner`,
+      },
+    );
+
+    await runtime.start();
+    runtime.handle({
+      runnerId: "owner",
+      field: "body",
+      id: 2,
+      op: WorkerCommand.CrdtFieldHasPending,
+      rowId: "documents:1",
+      table: "documents",
+    });
+
+    await waitUntil(() => result(responses, 2) !== undefined);
+    expect(crdtFieldHasPending).toHaveBeenCalledWith({
+      field: "body",
+      rowId: "documents:1",
+      table: "documents",
+    });
+    expect(result(responses, 2)).toEqual({ id: 2, op: WorkerEvent.Result, result: false });
+    await runtime.close();
+  });
+
   test("cleans an opened runtime when durable fence allocation fails", async () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];
     const runtime = createCoordinatorRuntime(
       {
-        clientId: "owner",
+        runnerId: "owner",
         id: 1,
         identity: identity(),
         op: WorkerCommand.Init,
@@ -147,7 +273,7 @@ describe("browser deployment coordination", () => {
     let workerClosed = false;
     const runtime = createCoordinatorRuntime(
       {
-        clientId: "owner",
+        runnerId: "owner",
         id: 1,
         identity: identity(),
         op: WorkerCommand.Init,
@@ -177,7 +303,7 @@ describe("browser deployment coordination", () => {
     );
 
     await runtime.start();
-    runtime.handle({ id: 2, op: WorkerCommand.Close });
+    runtime.handle({ runnerId: "owner", id: 2, op: WorkerCommand.Close });
     await Promise.resolve();
     expect(result(responses, 2)).toBeUndefined();
     expect(workerClosed).toBe(false);
@@ -206,25 +332,11 @@ describe("browser deployment coordination", () => {
       stops: new Map(),
       store: { close: async () => undefined, remote: { close: async () => undefined } },
     } as unknown as WorkerState;
-    const leader = new LeaderRuntime({
-      epoch: "leader",
-      fence: "1",
-      identity: identity(),
-      runtime,
-      scope: runtimeScope(identity()),
-      storagePath: "documents.db",
-    });
-    const client = {
-      activeMutations: 0,
-      id: "client",
-      post: (response: WorkerResponse) => responses.push(response),
-      remoteConfigured: true,
-      watches: new Map(),
-      workerId: "worker",
-    };
+    const leader = testLeader(runtime);
+    const runner = testClient(responses);
 
-    await leader.handle(client, {
-      clientId: "client",
+    await leader.handle(runner, {
+      runnerId: "runner",
       id: 1,
       op: WorkerCommand.RemoteIdentityRead,
     });
@@ -266,32 +378,24 @@ describe("browser deployment coordination", () => {
       stops: new Map(),
       store: { close: async () => undefined },
     } as unknown as WorkerState;
-    const leader = new LeaderRuntime({
-      epoch: "leader",
-      fence: "1",
-      identity: identity(),
-      runtime,
-      scope: runtimeScope(identity()),
-      storagePath: "documents.db",
-    });
-    const client = {
-      activeMutations: 0,
-      id: "client",
-      post: (response: WorkerResponse) => responses.push(response),
-      remoteConfigured: true,
-      watches: new Map(),
-      workerId: "worker",
-    };
-    leader.addLocalClient(client);
+    const leader = testLeader(runtime);
+    const runner = testClient(responses);
+    leader.addLocalRunner(runner);
 
-    await leader.handle(client, {
+    await leader.handle(runner, {
       args: { prefix: "run" },
       id: 1,
       name: "documents:read",
       op: WorkerCommand.WatchStart,
+      runnerId: "runner",
       watchId: 1,
     });
-    await leader.handle(client, { id: 2, op: WorkerCommand.WatchStop, watchId: 1 });
+    await leader.handle(runner, {
+      id: 2,
+      op: WorkerCommand.WatchStop,
+      runnerId: "runner",
+      watchId: 1,
+    });
 
     expect(scopeAtStop).toBe(true);
     await leader.close();
@@ -306,13 +410,12 @@ describe("browser deployment coordination", () => {
     });
     const runtime = createCoordinatorRuntime(
       {
-        clientId: "client",
+        runnerId: "runner",
         id: 1,
         identity: identity(),
         op: WorkerCommand.Init,
         remote: {
           authFetchToken: false,
-          clientId: "client",
           moduleGraphHash: "modules",
           contractId: CURRENT_WIRE_CONTRACT_ID,
           schemaHash: "schema",
@@ -354,18 +457,6 @@ describe("browser deployment coordination", () => {
     );
   });
 
-  test("runtime identity carries the local store format version", () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
-    expect(EMBEDDED_STORE_EPOCH).toBe(1);
-    expect(createRuntimeIdentity("documents").storeFormatVersion).toBe(1);
-  });
-
-  test("a store format version mismatch surfaces as a runtime identity mismatch", () => {
-    expect(() =>
-      assertSameRuntimeIdentity(identity({ storeFormatVersion: 40 }), identity()),
-    ).toThrow(/store format/);
-  });
-
   test("a setup action mismatch is part of browser runtime ownership", () => {
     const current = identity({ setupGraphHash: "graph-a", setupReference: "local/setup:setup" });
     expect(() =>
@@ -392,13 +483,13 @@ describe("browser deployment coordination", () => {
     expect(() => assertSameRuntimeIdentity(identity(), withSetup)).toThrow(/setup action/);
   });
 
-  test("rejects a different deployment and notifies clients of the existing owner", () => {
+  test("rejects a different deployment and notifies runners of the existing owner", () => {
     const oldIdentity = identity({ moduleGraphHash: "old" });
     const newIdentity = identity({ moduleGraphHash: "new" });
     const ownerMessages: WorkerResponse[] = [];
     const followerMessages: PeerMessage[] = [];
     const leader = {
-      clients: new Map([
+      runners: new Map([
         [
           "owner",
           {
@@ -424,7 +515,7 @@ describe("browser deployment coordination", () => {
     attachFollower(
       leader,
       {
-        clientId: "client-new",
+        runnerId: "runner-new",
         identity: newIdentity,
         leaderEpoch: "leader-old",
         leaderFence: "0",
@@ -486,7 +577,6 @@ describe("browser deployment coordination", () => {
         retainedRevisions: 0,
         rowsApplied: 0,
         sent: 1,
-        receiptsPushed: 0,
         storeJobs: 0,
         pending: {
           inflight: 1,
@@ -509,7 +599,7 @@ describe("browser deployment coordination", () => {
 
     leader.attachFollower(
       {
-        clientId: "client",
+        runnerId: "runner",
         identity: identity(),
         leaderEpoch: "leader-incarnation",
         leaderFence: "1",
@@ -517,7 +607,6 @@ describe("browser deployment coordination", () => {
         coordinationId: BrowserCoordinationContractId,
         remote: {
           authFetchToken: false,
-          clientId: "client",
           moduleGraphHash: "modules",
           contractId: CURRENT_WIRE_CONTRACT_ID,
           schemaHash: "schema",
@@ -586,7 +675,6 @@ describe("browser deployment coordination", () => {
         retainedRevisions: 0,
         rowsApplied: 0,
         sent: 1,
-        receiptsPushed: 1,
         storeJobs: 0,
       },
       type: "remote",
@@ -600,7 +688,7 @@ describe("browser deployment coordination", () => {
       scope: "scope",
       storagePath: "documents.db",
     });
-    const client = (id: string, responses: WorkerResponse[]) => ({
+    const runner = (id: string, responses: WorkerResponse[]) => ({
       activeMutations: 0,
       id,
       post: (response: WorkerResponse) => responses.push(response),
@@ -609,7 +697,7 @@ describe("browser deployment coordination", () => {
       workerId: id,
     });
 
-    leader.addLocalClient(client("first", firstResponses));
+    leader.addLocalRunner(runner("first", firstResponses));
     expect(firstResponses).toHaveLength(1);
     expect("settlements" in firstResponses[0]!).toBe(false);
 
@@ -634,7 +722,7 @@ describe("browser deployment coordination", () => {
       ],
     });
 
-    leader.addLocalClient(client("later", laterResponses));
+    leader.addLocalRunner(runner("later", laterResponses));
     expect(laterResponses).toHaveLength(1);
     expect("settlements" in laterResponses[0]!).toBe(false);
   });
@@ -683,7 +771,7 @@ describe("browser deployment coordination", () => {
 
     second.handle({
       args: {},
-      clientId: "second",
+      runnerId: "second",
       id: 2,
       name: "documents:read",
       op: WorkerCommand.Query,
@@ -696,7 +784,7 @@ describe("browser deployment coordination", () => {
     expect(opened).toEqual(["first"]);
     firstClose.resolve();
     await closeFirst;
-    second.handle({ id: 99, op: WorkerCommand.StorageOwnerWrite });
+    second.handle({ runnerId: "second", id: 99, op: WorkerCommand.StorageOwnerWrite });
     await waitUntil(() => opened.length === 2);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(secondResponses).toContainEqual({
@@ -716,6 +804,70 @@ describe("browser deployment coordination", () => {
 
     await second.close();
     expect(closed).toEqual(["first", "second"]);
+  });
+
+  test("releases a terminal leader lease and promotes a follower with its pending request", async () => {
+    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    const channels = new ChannelBus();
+    const locks = new LockQueue();
+    const opened: string[] = [];
+    const closed: string[] = [];
+    let firstDisposedAtTerminal = false;
+    const firstQuery = deferred<unknown>();
+    let firstQueries = 0;
+    const firstResponses: WorkerResponse[] = [];
+    const secondResponses: WorkerResponse[] = [];
+    const firstRuntime = testRuntime("first", closed, () => {
+      firstQueries += 1;
+      return firstQuery.promise;
+    });
+    const first = coordinator("first-terminal", firstResponses, {
+      channels,
+      closeSelf: () => {
+        firstDisposedAtTerminal = true;
+      },
+      locks,
+      openRuntime: async () => {
+        opened.push("first");
+        return firstRuntime;
+      },
+    });
+    const second = coordinator("second-terminal", secondResponses, {
+      channels,
+      locks,
+      openRuntime: async () => {
+        opened.push("second");
+        return testRuntime("second", closed, async () => "second-result");
+      },
+    });
+
+    await first.start();
+    await second.start();
+    second.handle({
+      args: {},
+      runnerId: "second-terminal",
+      id: 2,
+      name: "documents:read",
+      op: WorkerCommand.Query,
+    });
+    await waitUntil(() => firstQueries === 1);
+
+    firstRuntime.recovery?.reportThreadError();
+    await waitUntil(() => firstResponses.some((response) => response.op === WorkerEvent.Terminal));
+    await waitUntil(() => firstDisposedAtTerminal);
+    second.handle({ runnerId: "second-terminal", id: 99, op: WorkerCommand.StorageOwnerWrite });
+    await waitUntil(() => opened.length === 2);
+    await waitUntil(() => result(secondResponses, 2)?.result === "second-result");
+
+    expect(closed).toEqual([]);
+    firstQuery.resolve("late-first-result");
+    await Promise.resolve();
+    expect(
+      secondResponses.filter((response) => response.op === WorkerEvent.Result && response.id === 2),
+    ).toHaveLength(1);
+
+    await second.close();
+    expect(closed).toEqual(["second"]);
   });
 
   test("accepts sequence one from the new leader incarnation after an owner handoff", async () => {
@@ -770,7 +922,7 @@ describe("browser deployment coordination", () => {
     const oldEvent = remoteEvents(secondResponses).find((event) => event.sequence === 99)!;
 
     await first.close();
-    second.handle({ id: 99, op: WorkerCommand.StorageOwnerWrite });
+    second.handle({ runnerId: "second", id: 99, op: WorkerCommand.StorageOwnerWrite });
     await waitUntil(() => secondRuntime.emit !== undefined);
     await waitUntil(() => handoffOrder.includes("remote"));
     expect(handoffOrder.indexOf("fence")).toBeLessThan(handoffOrder.indexOf("barrier"));
@@ -815,15 +967,7 @@ describe("browser deployment coordination", () => {
     expect(result(secondResponses, 777)).toBeUndefined();
     stalePeer.close();
 
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: { read: async () => undefined, write: async () => undefined },
-      remote: { identity: { read: async () => undefined } },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
-      },
-    } as unknown as Runner;
+    const { runner, emit } = createEventRunner();
     const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
     try {
       await Promise.resolve();
@@ -885,7 +1029,7 @@ describe("browser deployment coordination", () => {
     await second.start();
     second.handle({
       args: {},
-      clientId: "second-action",
+      runnerId: "second-action",
       id: 2,
       kind: "action",
       name: "email:send",
@@ -894,7 +1038,7 @@ describe("browser deployment coordination", () => {
     await waitUntil(() => firstActions === 1);
 
     await first.close();
-    second.handle({ id: 99, op: WorkerCommand.StorageOwnerWrite });
+    second.handle({ runnerId: "second-action", id: 99, op: WorkerCommand.StorageOwnerWrite });
     await waitUntil(() => opened.length === 2);
     await waitUntil(() => result(secondResponses, 2)?.error !== undefined);
     expect(result(secondResponses, 2)?.error?.name).toBe(
@@ -907,6 +1051,111 @@ describe("browser deployment coordination", () => {
     expect(secondActions).toBe(0);
     await second.close();
   });
+
+  test("routes change journal pages through the browser leader", async () => {
+    const responses: WorkerResponse[] = [];
+    const crdtChangeList = vi.fn(async () => ({
+      page: [{ type: "reset", version: "9" }],
+      isDone: true,
+      continueCursor: "",
+    }));
+    const runtime = {
+      opfs: { closeAll: () => undefined },
+      runner: { subscribeEvents: () => () => undefined },
+      stops: new Map(),
+      store: {
+        close: async () => undefined,
+        nativeField: { crdtChangeList },
+      },
+    } as unknown as WorkerState;
+    const leader = new LeaderRuntime({
+      epoch: "leader",
+      fence: "1",
+      identity: identity(),
+      runtime,
+      scope: runtimeScope(identity()),
+      storagePath: "documents.db",
+    });
+    const runner = {
+      activeMutations: 0,
+      id: "runner",
+      post: (response: WorkerResponse) => responses.push(response),
+      remoteConfigured: false,
+      watches: new Map(),
+      workerId: "worker",
+    };
+
+    await leader.handle(runner, {
+      runnerId: "runner",
+      cursor: "sealed-change",
+      field: "body",
+      id: 1,
+      limit: 2,
+      op: WorkerCommand.CrdtFieldChangeList,
+      rowId: "documents:1",
+      table: "documents",
+    });
+
+    expect(crdtChangeList).toHaveBeenCalledWith({
+      cursor: "sealed-change",
+      field: "body",
+      limit: 2,
+      rowId: "documents:1",
+      table: "documents",
+    });
+    expect(result(responses, 1)?.result).toEqual({
+      page: [{ type: "reset", version: "9" }],
+      isDone: true,
+      continueCursor: "",
+    });
+    await leader.close();
+  });
+
+  test("browser field author executes one copied plan without a retained reservation", async () => {
+    const responses: WorkerResponse[] = [];
+    const execute = vi.fn((request, plan) => {
+      expect(request).toEqual({
+        table: "documents",
+        rowId: "documents:1",
+        field: "body",
+        kind: "doc",
+      });
+      expect(plan).toBe('{"commands":[],"result":{"type":"null"}}');
+      return {
+        groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
+        result: { created: { bytes: Uint8Array.of(4), key: "ci_container" } },
+        update: Uint8Array.of(5),
+      };
+    });
+    const runtime = {
+      opfs: { closeAll: () => undefined },
+      runner: { subscribeEvents: () => () => undefined },
+      stops: new Map(),
+      store: { close: async () => undefined, crdtFieldAuthorExecute: execute },
+    } as unknown as WorkerState;
+    const leader = testLeader(runtime);
+    const runner = testClient(responses);
+    leader.addLocalRunner(runner);
+    const plan = '{"commands":[],"result":{"type":"null"}}';
+    await leader.handle(runner, {
+      field: "body",
+      id: 1,
+      kind: "doc",
+      op: WorkerCommand.CrdtFieldAuthorExecute,
+      plan,
+      rowId: "documents:1",
+      runnerId: "runner",
+      table: "documents",
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(execute.mock.calls[0]![1]).toBe(plan);
+    expect(result(responses, 1)?.result).toEqual({
+      groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
+      result: { created: { bytes: Uint8Array.of(4), key: "ci_container" } },
+      update: Uint8Array.of(5),
+    });
+    await leader.close();
+  });
 });
 
 function coordinator(
@@ -914,6 +1163,7 @@ function coordinator(
   responses: WorkerResponse[],
   options: {
     channels: ChannelBus;
+    closeSelf?: () => void;
     locks: LockQueue;
     openRuntime: () => Promise<WorkerState>;
     remote?: boolean;
@@ -921,14 +1171,13 @@ function coordinator(
 ) {
   return createCoordinatorRuntime(
     {
-      clientId: workerId,
+      runnerId: workerId,
       id: 1,
       identity: identity(),
       op: WorkerCommand.Init,
       remote: options.remote
         ? {
             authFetchToken: false,
-            clientId: workerId,
             moduleGraphHash: "modules",
             contractId: CURRENT_WIRE_CONTRACT_ID,
             schemaHash: "schema",
@@ -942,7 +1191,7 @@ function coordinator(
       assertCapabilities: () => undefined,
       channels: { open: (name) => options.channels.open(name) },
       clearTimer: clearTimeout,
-      closeSelf: () => undefined,
+      closeSelf: options.closeSelf ?? (() => undefined),
       locks: options.locks,
       openRuntime: options.openRuntime,
       postLocal: (response) => responses.push(response),
@@ -1159,7 +1408,6 @@ function identity(overrides: Partial<RuntimeIdentity> = {}): RuntimeIdentity {
     contractId: CURRENT_WIRE_CONTRACT_ID,
     schemaHash: "schema",
     storageId: "documents",
-    storeFormatVersion: EMBEDDED_STORE_EPOCH,
     storageBindingId: CURRENT_STORAGE_BINDING_CONTRACT_ID,
     ...overrides,
   };

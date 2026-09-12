@@ -1,11 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import {
-  mutationIdentityMatches,
-  mutationReplayMatches,
-  mutationReplaySettlement,
-} from "../../src/component/compatibility";
-import { isAcknowledged } from "../../src/component/settlement";
+import { isReclaimable } from "../../src/component/settlement";
 import { namespaceBatch, namespaceStore } from "../../src/runtime/components";
 import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
 import type { ScheduledJob, WriteBatch } from "../../src/storage/types";
@@ -64,165 +59,20 @@ describe("namespaceStore", () => {
   });
 });
 
-describe("mutationIdentityMatches", () => {
-  const current = {
-    fingerprint: "prepared-v2",
-    logicalFingerprint: "logical",
-    mutationId: "mutation",
-    replayId: "replay:replacement",
-  };
-
-  test("uses the durable logical fingerprint for modern settlements", () => {
+describe("settlement retention", () => {
+  test("requires the matching replica watermark without a hosted bypass", () => {
+    expect(isReclaimable({ replicaId: "hosted", commitSeq: 3n }, undefined)).toBe(false);
     expect(
-      mutationIdentityMatches(
-        {
-          fingerprint: "prepared-v1",
-          logicalFingerprint: "logical",
-          replayId: "replay:original",
-          outcome: "rejected",
-        },
-        current,
+      isReclaimable(
+        { replicaId: "replica-a", commitSeq: 3n },
+        { replicaId: "replica-b", consumedSeq: 9n },
+      ),
+    ).toBe(false);
+    expect(
+      isReclaimable(
+        { replicaId: "replica-a", commitSeq: 3n },
+        { replicaId: "replica-a", consumedSeq: 3n },
       ),
     ).toBe(true);
-    expect(
-      mutationIdentityMatches(
-        {
-          fingerprint: current.fingerprint,
-          logicalFingerprint: "different",
-          replayId: "replay:original",
-          outcome: "rejected",
-        },
-        current,
-      ),
-    ).toBe(false);
-  });
-});
-
-describe("mutationReplayMatches", () => {
-  const current = {
-    fingerprint: "prepared-v2",
-    logicalFingerprint: "logical",
-    mutationId: "mutation",
-    replayId: "mutation",
-  };
-
-  test("accepts a re-prepared applied mutation with the same durable identity", () => {
-    expect(
-      mutationReplayMatches(
-        {
-          fingerprint: "prepared-v1",
-          logicalFingerprint: current.logicalFingerprint,
-          replayId: current.replayId,
-          outcome: "applied",
-        },
-        current,
-      ),
-    ).toBe(true);
-  });
-
-  test("still rejects a different logical mutation and non-applied re-preparation", () => {
-    expect(
-      mutationReplayMatches(
-        {
-          fingerprint: "prepared-v1",
-          logicalFingerprint: "different",
-          replayId: current.replayId,
-          outcome: "applied",
-        },
-        current,
-      ),
-    ).toBe(false);
-    expect(
-      mutationReplayMatches(
-        {
-          fingerprint: "prepared-v1",
-          logicalFingerprint: current.logicalFingerprint,
-          replayId: current.replayId,
-          outcome: "conflict",
-        },
-        current,
-      ),
-    ).toBe(false);
-  });
-});
-
-describe("mutationReplaySettlement", () => {
-  const current = [
-    {
-      effectId: "effect:1",
-      table: "documents",
-      rowId: "documents|local",
-      field: "body",
-      kind: "text" as const,
-      hash: "hash:1",
-    },
-  ];
-  const settlement = {
-    mutationId: "mutation",
-    outcome: "applied" as const,
-    crdt: [
-      {
-        effectId: "effect:1",
-        table: "documents",
-        rowId: "j57hosted",
-        field: "body",
-        kind: "text" as const,
-        hash: "hash:1",
-        cursor: "00000000000000000001:effect:1",
-      },
-    ],
-  };
-
-  test("rebinds a cached applied acknowledgement to the current prepared row", () => {
-    expect(mutationReplaySettlement(settlement, current).crdt[0]?.rowId).toBe("documents|local");
-  });
-
-  test("keeps the committed append cursor when rebinding a replay acknowledgement", () => {
-    expect(mutationReplaySettlement(settlement, current).crdt[0]).toMatchObject({
-      rowId: "documents|local",
-      cursor: "00000000000000000001:effect:1",
-    });
-  });
-
-  test("does not rewrite an acknowledgement with a different CRDT identity", () => {
-    expect(
-      mutationReplaySettlement(
-        { ...settlement, crdt: [{ ...settlement.crdt[0]!, hash: "different" }] },
-        current,
-      ),
-    ).toEqual({
-      ...settlement,
-      crdt: [{ ...settlement.crdt[0]!, hash: "different" }],
-    });
-  });
-
-  test("does not rewrite an acknowledgement at a different field address", () => {
-    expect(mutationReplaySettlement(settlement, [{ ...current[0]!, field: "summary" }])).toEqual(
-      settlement,
-    );
-  });
-
-  test("does not rewrite an acknowledgement with a different CRDT kind", () => {
-    expect(
-      mutationReplaySettlement(settlement, [{ ...current[0]!, kind: "doc" as const }]),
-    ).toEqual(settlement);
-  });
-
-  test("does not rewrite non-applied settlements", () => {
-    expect(mutationReplaySettlement({ ...settlement, outcome: "conflict" }, current)).toEqual({
-      ...settlement,
-      outcome: "conflict",
-    });
-  });
-});
-
-describe("settlement acknowledgement", () => {
-  test("uses an exact acknowledged row", () => {
-    expect(
-      isAcknowledged({ clientId: "device", acknowledgedAt: undefined }, { retired: false }),
-    ).toBe(false);
-    expect(isAcknowledged({ clientId: "device", acknowledgedAt: 1n }, { retired: false })).toBe(
-      true,
-    );
   });
 });

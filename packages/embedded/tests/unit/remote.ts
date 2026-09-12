@@ -5,7 +5,6 @@ import {
   createRemoteTransport,
   ensureWorkerRemoteStarted,
   observeWorkerRemoteTick,
-  rotateRetiredClient,
   startWorkerRemoteLoop,
   stopWorkerRemote,
   writeWorkerRemoteConnection,
@@ -15,7 +14,7 @@ import {
 import { LaneWork, type StoreRecovery } from "../../src/browser/recovery";
 import type { Runner } from "../../src/runtime/runner";
 import { remotePendingIsEmpty } from "../../src/runtime/rev";
-import type { RemotePending, RemoteTick } from "../../src/storage/types";
+import type { RemotePending, RemoteStartOptions, RemoteTick } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
@@ -46,7 +45,6 @@ const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
   settlements: [],
   rowsApplied: 0,
   sent: 0,
-  receiptsPushed: 0,
   storeJobs: 0,
   ...overrides,
 });
@@ -141,6 +139,15 @@ function createTestTransport(ingress: RecordingIngress) {
     },
   );
   return Object.assign(transport, { disconnected });
+}
+
+function pullRecovery() {
+  const arms: string[] = [];
+  const disarms: string[] = [];
+  const state = workerState({});
+  state.recovery = recoveryDouble({ arms, disarms });
+  state.remotePullWork = new LaneWork(() => state.recovery, "pull");
+  return { state, arms, disarms };
 }
 
 describe("remote transport over a real websocket", () => {
@@ -409,11 +416,7 @@ describe("the resident actor's observer", () => {
   });
 
   test("holds the pull lane only while the actor's own pending owes scope work", () => {
-    const arms: string[] = [];
-    const disarms: string[] = [];
-    const state = workerState({});
-    state.recovery = recoveryDouble({ arms, disarms });
-    state.remotePullWork = new LaneWork(() => state.recovery, "pull");
+    const { state, arms, disarms } = pullRecovery();
 
     observeWorkerRemoteTick(state, tick({ pending: OWED_PENDING, received: 1 }), 0);
     observeWorkerRemoteTick(state, tick({ pending: OWED_PENDING, received: 1 }), 0);
@@ -424,10 +427,7 @@ describe("the resident actor's observer", () => {
   });
 
   test("an idle connected client is never armed for being quiet", () => {
-    const arms: string[] = [];
-    const state = workerState({});
-    state.recovery = recoveryDouble({ arms, disarms: [] });
-    state.remotePullWork = new LaneWork(() => state.recovery, "pull");
+    const { state, arms } = pullRecovery();
 
     observeWorkerRemoteTick(state, tick({ connected: true, pullAttempted: 0 }), 0);
 
@@ -439,10 +439,7 @@ describe("the resident actor's observer", () => {
   // blocked while online owns `pending.mutations` and waits on transport ingress rather than on the
   // loop, so arming for it declares a healthy client wedged once the idle deadline passes.
   test("a blocked replay's own pending never arms the pull lane", () => {
-    const arms: string[] = [];
-    const state = workerState({});
-    state.recovery = recoveryDouble({ arms, disarms: [] });
-    state.remotePullWork = new LaneWork(() => state.recovery, "pull");
+    const { state, arms } = pullRecovery();
 
     observeWorkerRemoteTick(
       state,
@@ -463,10 +460,7 @@ describe("the resident actor's observer", () => {
   // behind a permanent diagnostic it will not re-attempt until the live manifest changes. Only the
   // diagnostic differs across these two ticks, so the arm follows it and not the pending.
   test("a parked pull diagnostic suppresses the arm for scope the actor still owes", () => {
-    const arms: string[] = [];
-    const state = workerState({});
-    state.recovery = recoveryDouble({ arms, disarms: [] });
-    state.remotePullWork = new LaneWork(() => state.recovery, "pull");
+    const { state, arms } = pullRecovery();
 
     observeWorkerRemoteTick(
       state,
@@ -577,12 +571,7 @@ describe("the browser loop over the shared remote schedule", () => {
     });
     state.remoteTransport = { close: async () => void (closes += 1) } as never;
 
-    const stop = startWorkerRemoteLoop(
-      state,
-      () => undefined,
-      () => undefined,
-      7,
-    );
+    const stop = startWorkerRemoteLoop(state, () => undefined, 7);
     await Promise.resolve();
     writeWorkerRemoteNetwork(state, false);
     writeWorkerRemoteNetwork(state, true);
@@ -893,130 +882,6 @@ describe("the browser loop over the shared remote schedule", () => {
     expect(pulls).toBe(2);
   });
 
-  test("rotates a retired client instead of backing off forever", async () => {
-    const events: EmbeddedEvent[] = [];
-    let pulls = 0;
-    let retirements = 0;
-    const state = workerState({
-      emit: (event: EmbeddedEvent) => events.push(event),
-      pull: async () => {
-        pulls += 1;
-        throw new Error(
-          "remote client retired: embedded:push failed: Embedded remote client has been permanently retired.",
-        );
-      },
-    });
-
-    const stop = startWorkerRemoteLoop(state, undefined, () => {
-      retirements += 1;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    stop();
-
-    expect(pulls).toBe(1);
-    expect(retirements).toBe(1);
-    expect(state.remoteWake).toBeUndefined();
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        error: expect.stringContaining("retired"),
-        status: "error",
-        type: "remote",
-      }),
-    );
-  });
-
-  test("rotation mints a fresh author and restarts the actor under it", async () => {
-    const starts: string[] = [];
-    const runs: string[] = [];
-    let activeClient = "";
-    const remoteApi = {
-      close: async () => undefined,
-      identity: async () => undefined,
-      pull: async () => tick({ pullAttempted: 0 }),
-      scope: { write: async () => undefined },
-      start: async (options: { clientId: string }) => {
-        activeClient = options.clientId;
-        starts.push(options.clientId);
-      },
-    };
-    const state = workerState({});
-    state.runner = {
-      invalidate: () => undefined,
-      remote: { scope: { write: async () => undefined } },
-      rerunResults: () => undefined,
-      subscribeEvents: () => () => undefined,
-    } as unknown as Runner;
-    state.store = {
-      remote: remoteApi,
-      remoteIngress: createRecordingIngress(),
-      remoteRun: async () => void runs.push(activeClient),
-    } as never;
-    const remote = {
-      authFetchToken: false,
-      clientId: "client_retired",
-      moduleGraphHash: "modules",
-      contractId: "sha256:test-contract",
-      schemaHash: "schema",
-      url: "wss://example.test",
-    };
-
-    await rotateRetiredClient(state, remote, false, () => undefined);
-    const deadline = getTimerTime() + 1_000;
-    while (runs.length < 1 && getTimerTime() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    state.remoteStop?.();
-
-    expect(remote.clientId).not.toBe("client_retired");
-    expect(starts).toEqual([remote.clientId]);
-    expect(runs).toEqual([remote.clientId]);
-  });
-
-  test("stops rotating after the breaker trips and surfaces the terminal retirement signal", async () => {
-    const events: EmbeddedEvent[] = [];
-    const starts: string[] = [];
-    const remoteApi = {
-      close: async () => undefined,
-      identity: async () => undefined,
-      pull: async () => tick({ pullAttempted: 0 }),
-      scope: { write: async () => undefined },
-      start: async (options: { clientId: string }) => {
-        starts.push(options.clientId);
-      },
-    };
-    const state = workerState({ emit: (event: EmbeddedEvent) => events.push(event) });
-    state.runner = {
-      invalidate: () => undefined,
-      remote: { scope: { write: async () => undefined } },
-      rerunResults: () => undefined,
-      subscribeEvents: () => () => undefined,
-    } as unknown as Runner;
-    state.store = {
-      remote: remoteApi,
-      remoteIngress: createRecordingIngress(),
-      remoteRun: async () => undefined,
-    } as never;
-    const remote = {
-      authFetchToken: false,
-      clientId: "client_0",
-      moduleGraphHash: "modules",
-      contractId: "sha256:test-contract",
-      schemaHash: "schema",
-      url: "wss://example.test",
-    };
-
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      await rotateRetiredClient(state, remote, false, () => undefined);
-    }
-    state.remoteStop?.();
-
-    expect(starts).toHaveLength(3);
-    expect(state.remoteStop).toBeUndefined();
-    expect(events).toContainEqual(
-      expect.objectContaining({ degradation: "retired", type: "runtime" }),
-    );
-  });
-
   test("stops pulling after a deployment mismatch while leaving the local runtime open", async () => {
     const events: EmbeddedEvent[] = [];
     let pulls = 0;
@@ -1088,7 +953,7 @@ test("a socket that opened during an offline hint is replaced once the hint clea
 
 const RESTART_REMOTE = {
   authFetchToken: false,
-  clientId: "client",
+  convexClientHeader: "convex-embedded-test",
   contractId: "sha256:test-contract",
   moduleGraphHash: "modules",
   schemaHash: "schema",
@@ -1096,7 +961,10 @@ const RESTART_REMOTE = {
 };
 
 /** A worker state the real start path can run against, so each incarnation opens its own transport. */
-function restartableState(ingress: RecordingIngress): WorkerState {
+function restartableState(
+  ingress: RecordingIngress,
+  starts: RemoteStartOptions[] = [],
+): WorkerState {
   return {
     emit: () => undefined,
     runner: {
@@ -1113,7 +981,9 @@ function restartableState(ingress: RecordingIngress): WorkerState {
         identity: async () => undefined,
         pull: async () => tick({ pullAttempted: 0 }),
         scope: { write: async () => undefined },
-        start: async () => undefined,
+        start: async (options: RemoteStartOptions) => {
+          starts.push(options);
+        },
       },
     },
   } as unknown as WorkerState;
@@ -1121,10 +991,13 @@ function restartableState(ingress: RecordingIngress): WorkerState {
 
 test("a stopped connection cannot break the socket the next incarnation opens", async () => {
   const ingress = createRecordingIngress();
-  const state = restartableState(ingress);
+  const starts: RemoteStartOptions[] = [];
+  const state = restartableState(ingress, starts);
   const closes = () => ingress.signals.filter((signal) => signal.kind === "closed").length;
 
   await ensureWorkerRemoteStarted(state, RESTART_REMOTE, false, () => undefined);
+  expect(starts[0]).toMatchObject({ convexClientHeader: "convex-embedded-test" });
+  expect(starts[0]).not.toHaveProperty("clientId");
   writeWorkerRemoteNetwork(state, false);
   writeWorkerRemoteConnection(state, true, state.remoteEventGeneration ?? 0);
   await stopWorkerRemote(state);

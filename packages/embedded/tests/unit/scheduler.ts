@@ -3,13 +3,13 @@ import { describe, expect, test } from "vitest";
 import { isEmbeddedError } from "../../src/lib/error";
 import { createSchedulerService } from "../../src/runtime/scheduler";
 import type { RuntimeCalls } from "../../src/runtime/service";
-import type { RuntimeStorageWriter, ScheduledFunctionKind } from "../../src/storage/types";
+import type { ScheduledFunctionKind } from "../../src/storage/types";
 
-function fakeStore(): RuntimeStorageWriter {
+function fakeStore(): Parameters<typeof createSchedulerService>[0] {
   return {
     clock: { read: () => 1 },
-    schedule: { write: async () => undefined },
-  } as unknown as RuntimeStorageWriter;
+    schedule: { write: async () => undefined, cancel: async () => undefined },
+  };
 }
 
 function fakeCalls(kind: ScheduledFunctionKind): RuntimeCalls {

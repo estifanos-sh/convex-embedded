@@ -38,6 +38,23 @@ function fakeWorker(): FakeWorker {
 }
 
 describe("worker runner death surfacing", () => {
+  test("uses one local runner address without forwarding it to remote startup", async () => {
+    const worker = fakeWorker();
+    const runner = new WorkerRunner(worker, {
+      remote: { url: "https://fixture.convex.cloud" },
+      storagePath: "test.db",
+    });
+
+    await Promise.resolve();
+    const request = worker.requests[0] as Record<string, unknown>;
+    expect(request.runnerId).toMatch(/^runner:/);
+    expect(request).not.toHaveProperty("clientId");
+    const remote = request.remote as Record<string, unknown>;
+    expect(remote).not.toHaveProperty("clientId");
+    expect(remote).not.toHaveProperty("runnerId");
+    runner.terminate();
+  });
+
   test("forwards an exact terminal settlement vector only through the private worker transport", () => {
     const worker = fakeWorker();
     const runner = new WorkerRunner(worker);
@@ -69,7 +86,6 @@ describe("worker runner death surfacing", () => {
             retainedRevisions: 0,
             rowsApplied: 0,
             sent: 0,
-            receiptsPushed: 0,
             storeJobs: 0,
           },
           type: "remote",

@@ -16,7 +16,7 @@ import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events"
 import { LeaderRuntime, type LeaderRecoveryHooks } from "../../src/browser/coordinator/leader";
 import { WorkerCommand, WorkerEvent, type WorkerResponse } from "../../src/browser/protocol";
 import {
-  abandonWorkerRemote,
+  stopWorkerRemote,
   createRemoteTransport,
   ensureWorkerRemoteStarted,
   handleWorkerRemoteAuthResult,
@@ -63,6 +63,48 @@ class FakeTimer implements RecoveryTimer {
   get activeIntervals(): number {
     return this.intervals.size;
   }
+}
+
+function runShortTurns(recovery: StoreRecovery, timer: FakeTimer, turns: number[]): void {
+  for (const turn of turns) {
+    const disarmTurn = recovery.arm("pull");
+    timer.advance(turn);
+    disarmTurn();
+  }
+}
+
+function recoveryWorkerState(runner: Partial<WorkerState["runner"]>): WorkerState {
+  return {
+    opfs: { closeAll: () => undefined },
+    runner,
+    stops: new Map(),
+    store: { close: async () => undefined },
+  } as unknown as WorkerState;
+}
+
+function recoveryLeader(runtime: WorkerState): LeaderRuntime {
+  return new LeaderRuntime({
+    epoch: "leader",
+    fence: "1",
+    identity: { storageId: "documents" } as never,
+    runtime,
+    scope: "scope",
+    storagePath: "documents.db",
+  });
+}
+
+async function recoveryAfterShortTurns(): Promise<{
+  calls: string[];
+  recovery: StoreRecovery;
+  timer: FakeTimer;
+}> {
+  const timer = new FakeTimer();
+  const { calls, host } = recordingHost(timer);
+  const recovery = new StoreRecovery(host, { timer, walWriteIdleMs: 10_000_000 });
+  recovery.arm("pull");
+  runShortTurns(recovery, timer, [8_000, 8_000, 4_000]);
+  await drainMicrotasks();
+  return { calls, recovery, timer };
 }
 
 describe("Watchdog", () => {
@@ -320,17 +362,7 @@ describe("StoreRecovery", () => {
   });
 
   test("a lane armed for outstanding work survives repeated short turns and is still supervised", async () => {
-    const timer = new FakeTimer();
-    const { calls, host } = recordingHost(timer);
-    const recovery = new StoreRecovery(host, { timer, walWriteIdleMs: 10_000_000 });
-
-    recovery.arm("pull");
-    for (const turn of [8_000, 8_000, 4_000]) {
-      const disarmTurn = recovery.arm("pull");
-      timer.advance(turn);
-      disarmTurn();
-    }
-    await drainMicrotasks();
+    const { calls, recovery } = await recoveryAfterShortTurns();
 
     expect(calls).toContain("remote-error");
     expect(calls).toContain("close-socket");
@@ -340,24 +372,10 @@ describe("StoreRecovery", () => {
   });
 
   test("the same repeated short turns over a live transport are terminal on the second suspect", async () => {
-    const timer = new FakeTimer();
-    const { calls, host } = recordingHost(timer);
-    const recovery = new StoreRecovery(host, { timer, walWriteIdleMs: 10_000_000 });
-
-    recovery.arm("pull");
-    for (const turn of [8_000, 8_000, 4_000]) {
-      const disarmTurn = recovery.arm("pull");
-      timer.advance(turn);
-      disarmTurn();
-    }
-    await drainMicrotasks();
+    const { calls, recovery, timer } = await recoveryAfterShortTurns();
     expect(calls).not.toContain("dead");
 
-    for (const turn of [8_000, 8_000, 3_000]) {
-      const disarmTurn = recovery.arm("pull");
-      timer.advance(turn);
-      disarmTurn();
-    }
+    runShortTurns(recovery, timer, [8_000, 8_000, 3_000]);
     recovery.transportActive();
     timer.advance(1_000);
     await drainMicrotasks();
@@ -431,7 +449,7 @@ describe("remote transport connect lifecycle", () => {
    * A socket stuck in CONNECTING, kept only so the same bodies also run without a listening server.
    *
    * @remarks
-   * law:fake-parity — every test in this suite runs against this stand-in *and* against a real
+   *  — every test in this suite runs against this stand-in *and* against a real
    * `WebSocket` opened at the scripted loopback server, so the stand-in can never be the more
    * permissive of the two.
    */
@@ -575,7 +593,7 @@ describe("stale-generation start continuation", () => {
     expect(state.remoteStop).toBeUndefined();
   });
 
-  test("an abandoned startup cannot install identity or a remote loop in the next event generation", async () => {
+  test("a stopped startup cannot install identity or a remote loop in the next event generation", async () => {
     const calls: string[] = [];
     const events: unknown[] = [];
     const gate = deferred<void>();
@@ -584,14 +602,14 @@ describe("stale-generation start continuation", () => {
 
     const ready = ensureWorkerRemoteStarted(state, remoteOptions, false, () => undefined);
     expect(state.remoteEventGeneration).toBe(1);
-    abandonWorkerRemote(state);
+    await stopWorkerRemote(state);
     expect(state.remoteEventGeneration).toBe(2);
-    const eventsAfterAbandon = events.length;
+    const eventsAfterStop = events.length;
     gate.resolve();
     await ready;
 
-    expect(calls).toEqual(["start"]);
-    expect(events).toHaveLength(eventsAfterAbandon);
+    expect(calls).toEqual(["start", "close"]);
+    expect(events).toHaveLength(eventsAfterStop);
     expect(state.remoteStop).toBeUndefined();
   });
 
@@ -636,7 +654,7 @@ describe("stale-generation start continuation", () => {
       expect.objectContaining({ error: "network unavailable", status: "error", type: "remote" }),
     );
     expect(state.remoteStartTimer).toBeDefined();
-    abandonWorkerRemote(state);
+    await stopWorkerRemote(state);
   });
 
   test("a retired auth response cannot satisfy the next remote generation", async () => {
@@ -654,7 +672,7 @@ describe("stale-generation start continuation", () => {
     const first = ensureWorkerRemoteStarted(state, options, false, post);
     await Promise.resolve();
     expect(requests).toHaveLength(1);
-    abandonWorkerRemote(state);
+    await stopWorkerRemote(state);
     await first;
 
     const second = ensureWorkerRemoteStarted(state, options, false, post);
@@ -666,6 +684,7 @@ describe("stale-generation start continuation", () => {
       authRequestId: requests[0]!,
       id: 1,
       op: WorkerCommand.AuthTokenResult,
+      runnerId: "runner",
       token: "stale",
     });
     expect(state.remoteAuthPending?.has(requests[1]!)).toBe(true);
@@ -673,12 +692,13 @@ describe("stale-generation start continuation", () => {
       authRequestId: requests[1]!,
       id: 2,
       op: WorkerCommand.AuthTokenResult,
+      runnerId: "runner",
       token: "fresh",
     });
     await second;
 
     expect(tokens).toEqual(["fresh"]);
-    abandonWorkerRemote(state);
+    await stopWorkerRemote(state);
   });
 });
 
@@ -690,30 +710,18 @@ describe("dead-instance fast-fail", () => {
 
   function deadLeader(): { leader: LeaderRuntime; runtime: WorkerState; ran: string[] } {
     const ran: string[] = [];
-    const runtime = {
-      opfs: { closeAll: () => undefined },
-      runner: {
-        runQuery: async () => {
-          ran.push("query");
-          return null;
-        },
-        runMutation: async () => {
-          ran.push("mutation");
-          return null;
-        },
-        subscribeEvents: () => () => undefined,
+    const runtime = recoveryWorkerState({
+      runQuery: async () => {
+        ran.push("query");
+        return null;
       },
-      stops: new Map(),
-      store: { close: async () => undefined },
-    } as unknown as WorkerState;
-    const leader = new LeaderRuntime({
-      epoch: "leader",
-      fence: "1",
-      identity: { storageId: "documents" } as never,
-      runtime,
-      scope: "scope",
-      storagePath: "documents.db",
+      runMutation: async () => {
+        ran.push("mutation");
+        return null;
+      },
+      subscribeEvents: () => () => undefined,
     });
+    const leader = recoveryLeader(runtime);
     const recovery = leader.enableRecovery(idleHooks);
     recovery.reportThreadError();
     return { leader, ran, runtime };
@@ -721,21 +729,9 @@ describe("dead-instance fast-fail", () => {
 
   test("publishes degraded runtime state before asking the page to dispose", async () => {
     const order: string[] = [];
-    const runtime = {
-      opfs: { closeAll: () => undefined },
-      runner: { subscribeEvents: () => () => undefined },
-      stops: new Map(),
-      store: { close: async () => undefined },
-    } as unknown as WorkerState;
-    const leader = new LeaderRuntime({
-      epoch: "leader",
-      fence: "1",
-      identity: { storageId: "documents" } as never,
-      runtime,
-      scope: "scope",
-      storagePath: "documents.db",
-    });
-    leader.addLocalClient({
+    const runtime = recoveryWorkerState({ subscribeEvents: () => () => undefined });
+    const leader = recoveryLeader(runtime);
+    leader.addLocalRunner({
       activeMutations: 0,
       id: "client",
       post: (response) => {
@@ -760,66 +756,42 @@ describe("dead-instance fast-fail", () => {
     await leader.close();
   });
 
-  test("rejects a fresh query promptly with the sticky root error, never running it", async () => {
-    const { leader, ran, runtime } = deadLeader();
-    await drainMicrotasks();
-    expect(runtime.abandoned).toBe(true);
+  test.each([
+    { kind: "query", command: { id: 1, name: "docs:list", op: WorkerCommand.Query } },
+    {
+      kind: "mutation",
+      command: { id: 2, mutationId: "m1", name: "docs:add", op: WorkerCommand.Mutation },
+    },
+  ])(
+    "rejects a fresh $kind promptly with the sticky root error, never running it",
+    async ({ kind, command }) => {
+      const { leader, ran, runtime } = deadLeader();
+      await drainMicrotasks();
+      expect(runtime.abandoned).toBe(true);
 
-    const responses: WorkerResponse[] = [];
-    const client = {
-      activeMutations: 0,
-      id: "client",
-      post: (response: WorkerResponse) => responses.push(response),
-      remoteConfigured: true,
-      watches: new Map(),
-      workerId: "worker",
-    };
-    await leader.handle(client, {
-      args: {},
-      clientId: "client",
-      id: 1,
-      name: "docs:list",
-      op: WorkerCommand.Query,
-    } as never);
+      const responses: WorkerResponse[] = [];
+      const client = {
+        activeMutations: 0,
+        id: "client",
+        post: (response: WorkerResponse) => responses.push(response),
+        remoteConfigured: true,
+        watches: new Map(),
+        workerId: "worker",
+      };
+      await leader.handle(client, {
+        args: {},
+        runnerId: "runner",
+        ...command,
+      } as never);
 
-    const result = responses.find(
-      (response) => response.op === WorkerEvent.Result && response.id === 1,
-    ) as Extract<WorkerResponse, { op: typeof WorkerEvent.Result }> | undefined;
-    expect(result?.error?.message).toBe("embedded store instance wedged on wal-write lane");
-    expect(ran).not.toContain("query");
-    await leader.close();
-  });
-
-  test("rejects a fresh mutation promptly with the sticky root error, never running it", async () => {
-    const { leader, ran, runtime } = deadLeader();
-    await drainMicrotasks();
-    expect(runtime.abandoned).toBe(true);
-
-    const responses: WorkerResponse[] = [];
-    const client = {
-      activeMutations: 0,
-      id: "client",
-      post: (response: WorkerResponse) => responses.push(response),
-      remoteConfigured: true,
-      watches: new Map(),
-      workerId: "worker",
-    };
-    await leader.handle(client, {
-      args: {},
-      clientId: "client",
-      id: 2,
-      mutationId: "m1",
-      name: "docs:add",
-      op: WorkerCommand.Mutation,
-    } as never);
-
-    const result = responses.find(
-      (response) => response.op === WorkerEvent.Result && response.id === 2,
-    ) as Extract<WorkerResponse, { op: typeof WorkerEvent.Result }> | undefined;
-    expect(result?.error?.message).toBe("embedded store instance wedged on wal-write lane");
-    expect(ran).not.toContain("mutation");
-    await leader.close();
-  });
+      const result = responses.find(
+        (response) => response.op === WorkerEvent.Result && response.id === command.id,
+      ) as Extract<WorkerResponse, { op: typeof WorkerEvent.Result }> | undefined;
+      expect(result?.error?.message).toBe("embedded store instance wedged on wal-write lane");
+      expect(ran).not.toContain(kind);
+      await leader.close();
+    },
+  );
 });
 
 async function drainMicrotasks(): Promise<void> {

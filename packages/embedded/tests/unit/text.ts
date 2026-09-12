@@ -5,9 +5,9 @@ import {
   assertTextBase,
   isSpliceRangeError,
   isStaleTextBaseError,
-} from "../../src/crdt/intent";
-import { base, diff } from "../../src/crdt/diff";
-import { createTextField } from "../../src/crdt/text";
+} from "../../src/schema/field";
+import { base, diff } from "../../src/lib/text";
+import { createTextField, type TextFieldOptions } from "../../src/text";
 
 type Splice = { index: number; delete: number; insert: string };
 
@@ -97,6 +97,16 @@ describe("assertTextBase", () => {
   });
 });
 
+function fastField(store: Pick<TextFieldOptions<string>, "read" | "write">) {
+  return createTextField({
+    read: store.read,
+    write: store.write,
+    extract: (result) => result,
+    delayMs: 1,
+    maxLatencyMs: 4,
+  });
+}
+
 function casStore(initial: string) {
   const stale = "text.splice: docs.body changed since this edit was computed; rebase and retry";
   const store = {
@@ -124,13 +134,7 @@ function casStore(initial: string) {
 describe("createTextField", () => {
   test("a clean write adopts the returned body", async () => {
     const store = casStore("hello");
-    const field = createTextField<string>({
-      read: store.read,
-      write: store.write,
-      extract: (result) => result,
-      delayMs: 1,
-      maxLatencyMs: 4,
-    });
+    const field = fastField(store);
     field.queue("hello world");
     field.flush();
     await field.settle();
@@ -143,13 +147,7 @@ describe("createTextField", () => {
   test("a stale-base rejection rebases once and converges without dropping the edit", async () => {
     const store = casStore("hello");
     store.firstAttemptExternal = "hello there";
-    const field = createTextField<string>({
-      read: store.read,
-      write: store.write,
-      extract: (result) => result,
-      delayMs: 1,
-      maxLatencyMs: 4,
-    });
+    const field = fastField(store);
     field.queue("hello world");
     field.flush();
     await field.settle();
@@ -160,13 +158,7 @@ describe("createTextField", () => {
 
   test("adopt resets the baseline to an external value", async () => {
     const store = casStore("hello");
-    const field = createTextField<string>({
-      read: store.read,
-      write: store.write,
-      extract: (result) => result,
-      delayMs: 1,
-      maxLatencyMs: 4,
-    });
+    const field = fastField(store);
     field.queue("hello world");
     field.flush();
     await field.settle();
@@ -207,13 +199,7 @@ describe("createTextField", () => {
   test("a read that arrives after construction is never mistaken for a whole-value delete", async () => {
     const stored = "the body a previous session wrote".repeat(8);
     const store = casStore("");
-    const field = createTextField<string>({
-      read: store.read,
-      write: store.write,
-      extract: (result) => result,
-      delayMs: 1,
-      maxLatencyMs: 4,
-    });
+    const field = fastField(store);
 
     store.value = stored;
 
@@ -231,13 +217,7 @@ describe("createTextField", () => {
 
   test("flush without a queued edit writes nothing even when the read moved", async () => {
     const store = casStore("hello");
-    const field = createTextField<string>({
-      read: store.read,
-      write: store.write,
-      extract: (result) => result,
-      delayMs: 1,
-      maxLatencyMs: 4,
-    });
+    const field = fastField(store);
 
     store.value = "hello, said someone else";
     field.flush();
@@ -252,13 +232,7 @@ describe("createTextField", () => {
 
   test("a queued clear of the whole value still writes", async () => {
     const store = casStore("hello world");
-    const field = createTextField<string>({
-      read: store.read,
-      write: store.write,
-      extract: (result) => result,
-      delayMs: 1,
-      maxLatencyMs: 4,
-    });
+    const field = fastField(store);
 
     field.queue("");
     expect(field.isDirty).toBe(true);
@@ -374,13 +348,7 @@ describe("text field convergence under a concurrent arrival", () => {
 
   test("keeps typed characters when a stale value arrives mid-write", async () => {
     const store = heldStore("Untitled");
-    const field = createTextField<string>({
-      read: store.read,
-      write: store.write,
-      extract: (result) => result,
-      delayMs: 1,
-      maxLatencyMs: 4,
-    });
+    const field = fastField(store);
 
     field.queue("I wish I was happy");
     field.flush();
@@ -399,13 +367,7 @@ describe("text field convergence under a concurrent arrival", () => {
 
   test("does not resurrect a superseded value after the write that replaced it settles", async () => {
     const store = heldStore("Untitled");
-    const field = createTextField<string>({
-      read: store.read,
-      write: store.write,
-      extract: (result) => result,
-      delayMs: 1,
-      maxLatencyMs: 4,
-    });
+    const field = fastField(store);
 
     field.queue("Untitled!");
     field.flush();
@@ -419,13 +381,7 @@ describe("text field convergence under a concurrent arrival", () => {
   });
   test("keeps typed characters when a stale value arrives just after a write settles", async () => {
     const store = heldStore("Untitled");
-    const field = createTextField<string>({
-      read: store.read,
-      write: store.write,
-      extract: (result) => result,
-      delayMs: 1,
-      maxLatencyMs: 4,
-    });
+    const field = fastField(store);
 
     field.queue("I wish I was happy");
     field.flush();

@@ -27,7 +27,6 @@ test("generated contract exports schema-bound local builders without carrying th
         mobileContractId: "sha256:mobile",
         storageContractId: "sha256:storage",
       },
-      format: 1,
       modules: [],
       replicationHash: "manifest-hash",
       schemaHash: "schema-hash",
@@ -53,8 +52,12 @@ test("generated contract exports schema-bound local builders without carrying th
     sourceFiles: ["/repo/convex/documents.ts"],
   });
 
-  expect(source).toContain("embeddedGeneratedFormatVersion = 4");
-  expect(source).toContain("embeddedGeneratedIdentity = {\n  formatVersion: 4,");
+  expect(
+    source.startsWith(
+      '// @estifanos-sh/convex-embedded-generated {"manifestHash":"manifest-hash","schemaSourceHash":"schema-source-hash"}',
+    ),
+  ).toBe(true);
+  expect(source).not.toContain("embeddedGeneratedIdentity");
   expect(source).toContain("embeddedManifest = {\n  documents: {");
   expect(source).toContain(
     'import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";',

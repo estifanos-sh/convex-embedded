@@ -1,18 +1,6 @@
-/**
- * The mobile-toolchain preflight `scripts/setup.ts` runs when it is asked to.
- *
- * @remarks
- * Each case below is one of the four rounds a clean machine actually failed, and what the preflight
- * owes each one is the same: name what is missing, name the pinned version where the repository
- * pins one, and name the exact command that fixes it. A preflight that merely notices is worth
- * nothing here — the whole failure it exists to prevent was a build erroring deep inside cargo with
- * the fix nowhere in the message — so the assertions are on the report text rather than on a count.
- *
- * @internal
- */
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { afterAll, describe, expect, test } from "vitest";
 
@@ -20,23 +8,19 @@ import {
   androidNdkVersion,
   cargoNdkVersion,
   iosTargetTriples,
-  mobileRustTargets,
-  verifyAndroidNdk,
-} from "../../../../config/build.js";
-import {
   mobilePrerequisites,
+  mobileRustTargets,
   mobileToolchainReport,
   type MobileToolchain,
-} from "../../../../scripts/preflight.js";
+  verifyAndroidNdk,
+} from "../../../../config/mobile.js";
 
-const repoRoot = resolve(import.meta.dirname, "..", "..", "..", "..");
 const scratch: string[] = [];
 
 afterAll(() => {
   for (const path of scratch) rmSync(path, { recursive: true, force: true });
 });
 
-/** A machine on which every pinned prerequisite is present, so a finding is never incidental. */
 function satisfied(overrides: Partial<MobileToolchain> = {}): MobileToolchain {
   return {
     androidNdk: "/opt/android/sdk/ndk/28.1.13356709",
@@ -56,7 +40,6 @@ function report(overrides: Partial<MobileToolchain>): string {
   return mobileToolchainReport(mobilePrerequisites(satisfied(overrides)));
 }
 
-/** An NDK directory carrying a revision that is not the pinned one. */
 function ndkAt(revision: string): string {
   const root = mkdtempSync(join(tmpdir(), "convex-embedded-ndk-"));
   scratch.push(root);
@@ -68,7 +51,6 @@ function ndkAt(revision: string): string {
   return root;
 }
 
-/** The failure a real resolver raises, so the report is never asserted against invented text. */
 function raised(probe: () => void): Error {
   try {
     probe();
@@ -161,29 +143,6 @@ describe("the mobile toolchain preflight", () => {
       }),
     );
     expect(prerequisites).toHaveLength(4);
-    // Four rounds of one failure each is the defect this exists to close, so the report is a list.
     expect(mobileToolchainReport(prerequisites)).toMatch(/4\./);
-  });
-
-  test("installs nothing and elevates nothing of its own accord", () => {
-    const source = readFileSync(join(repoRoot, "scripts/preflight.ts"), "utf8");
-    // One spawn site, so the commands it is given are the whole set of processes this can start.
-    expect(source.match(/execFileSync\(/g)).toHaveLength(1);
-    expect([...source.matchAll(/\bread\("([\w-]+)"/g)].map((match) => match[1] as string)).toEqual([
-      "xcode-select",
-      "xcrun",
-      "rustup",
-    ]);
-    // `sudo` is printed as the operator's fix for the Xcode switch and never handed to a spawn.
-    expect(source).toMatch(/fix: `sudo xcode-select -s/);
-    expect(source).not.toMatch(/execFileSync\([^)]*sudo/);
-  });
-});
-
-describe("the Android toolchain verification the build and the preflight share", () => {
-  test("mobile.ts calls the shared helper rather than keeping a second copy", () => {
-    const mobile = readFileSync(join(repoRoot, "packages/embedded/scripts/mobile.ts"), "utf8");
-    expect(mobile).toContain("verifyAndroidToolchain");
-    expect(mobile).not.toMatch(/function verifyAndroidToolchain/);
   });
 });

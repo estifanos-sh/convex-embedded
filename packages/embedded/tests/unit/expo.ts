@@ -1,10 +1,12 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { decodeRequest, decodeResponse, encodeRequest } from "../../src/expo/codec";
+import { decodeResponse, encodeRequest } from "../../src/expo/codec";
+import { decodeRequest } from "../testkit/mobile";
 import { installExpoCrypto } from "../../src/expo/cryptography";
 import { createNativeModuleLoader, type NativeModule } from "../../src/expo/module";
 import type { NativeStoreObject } from "../../src/expo/module";
 import { ExpoStoreBinding } from "../../src/expo/store";
+import { StoreAdapter } from "../../src/storage/binding";
 import {
   CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
   CURRENT_WIRE_CONTRACT_ID,
@@ -14,17 +16,127 @@ import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract"
 vi.mock("../../src/expo/native", () => ({ loadNativeModule: vi.fn() }));
 
 describe("Expo native bridge", () => {
-  test("forwards durable setup completion through the exact-contract native bridge", async () => {
+  test("bridges manifest and materialized root reads without changing request JSON", async () => {
     const requests: ReturnType<typeof decodeRequest>[] = [];
     const native: NativeStoreObject = {
       call: async (bytes) => {
-        requests.push(decodeRequest(bytes));
+        const request = decodeRequest(bytes);
+        requests.push(request);
+        if (request.operation === "crdtManifestRead")
+          return response('{"epoch":{"$integer":"7"},"version":{"$integer":"9"}}', []);
+        if (request.operation === "crdtMaterializedRead") return response('"0"', []);
         return response("null", []);
       },
       clockRead: () => 0,
       close: async () => undefined,
       release: () => undefined,
     };
+    const binding = new ExpoStoreBinding(native);
+    const nativeField = new StoreAdapter(binding).nativeField;
+    expect(nativeField).toBeDefined();
+    const address = { table: "notes", rowId: "note-1", field: "body" };
+    const requestJson = JSON.stringify({
+      address: { kind: "text", ref: null },
+      method: "position.capture",
+      args: { index: "9007199254740993", affinity: "right" },
+    });
+    const visibilityRequestJson = JSON.stringify({
+      address: { kind: "map", ref: null },
+      method: "visibility.get",
+      args: { id: { bytes: [1, 2, 3], key: "cg_group" } },
+    });
+
+    await expect(nativeField!.crdtManifestRead(address)).resolves.toEqual({
+      epoch: 7n,
+      version: 9n,
+    });
+    await expect(
+      nativeField!.crdtMaterializedRead("notes", "note-1", "body", requestJson),
+    ).resolves.toBe("0");
+    await expect(
+      nativeField!.crdtMaterializedRead("notes", "note-1", "body", visibilityRequestJson),
+    ).resolves.toBe("0");
+    expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
+      { operation: "crdtManifestRead", json: `[${JSON.stringify(address)}]` },
+      {
+        operation: "crdtMaterializedRead",
+        json: JSON.stringify(["notes", "note-1", "body", requestJson]),
+      },
+      {
+        operation: "crdtMaterializedRead",
+        json: JSON.stringify(["notes", "note-1", "body", visibilityRequestJson]),
+      },
+    ]);
+  });
+
+  test("field author executes one opaque command plan", async () => {
+    const operations: string[] = [];
+    const native: NativeStoreObject = {
+      call: async (bytes) => {
+        const request = decodeRequest(bytes);
+        operations.push(request.operation);
+        if (request.operation === "crdtFieldAuthorExecute")
+          return response(
+            '{"groupId":{"bytes":{"$buffer":0},"key":"cg_private"},"result":{"id":{"bytes":[9],"key":"ci_write"}},"update":{"$buffer":1}}',
+            [new Uint8Array([3]), new Uint8Array([4, 5])],
+          );
+        return response("null", []);
+      },
+      clockRead: () => 0,
+      close: async () => undefined,
+      release: () => undefined,
+    };
+    const binding = new ExpoStoreBinding(native);
+    const executed = await binding.crdtFieldAuthorExecute(
+      {
+        table: "notes",
+        rowId: "note-1",
+        field: "body",
+        kind: "doc",
+      },
+      '{"commands":[],"result":{"type":"null"}}',
+    );
+    expect(executed).toEqual({
+      groupId: { bytes: new Uint8Array([3]), key: "cg_private" },
+      result: { id: { bytes: [9], key: "ci_write" } },
+      update: new Uint8Array([4, 5]),
+    });
+    expect(operations).toEqual(["crdtFieldAuthorExecute"]);
+  });
+
+  test("visibility encoding returns copied causal tokens and a private frame", async () => {
+    const requests: ReturnType<typeof decodeRequest>[] = [];
+    const native: NativeStoreObject = {
+      call: async (bytes) => {
+        requests.push(decodeRequest(bytes));
+        return response(
+          '{"groupId":{"bytes":{"$buffer":0},"key":"cg_visibility"},"operationId":{"bytes":{"$buffer":1},"key":"ci_visibility"},"update":{"$buffer":2}}',
+          [new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3, 4])],
+        );
+      },
+      clockRead: () => 0,
+      close: async () => undefined,
+      release: () => undefined,
+    };
+    const binding = new ExpoStoreBinding(native);
+    const target = { bytes: new Uint8Array([9]), key: "cg_target" };
+
+    await expect(
+      binding.crdtFieldVisibilityEncode(
+        { table: "notes", rowId: "note-1", field: "body", kind: "doc" },
+        target,
+        false,
+      ),
+    ).resolves.toEqual({
+      groupId: { bytes: new Uint8Array([1]), key: "cg_visibility" },
+      operationId: { bytes: new Uint8Array([2]), key: "ci_visibility" },
+      update: new Uint8Array([3, 4]),
+    });
+    expect(requests[0]?.operation).toBe("crdtFieldVisibilityEncode");
+  });
+
+  test("forwards durable setup completion through the exact-contract native bridge", async () => {
+    const { native, requests } = recordingNative();
     const binding = new ExpoStoreBinding(native);
 
     await binding.migrationSetupComplete?.(7);
@@ -79,16 +191,7 @@ describe("Expo native bridge", () => {
   });
 
   test("passes repository reads as typed causal references", async () => {
-    const requests: ReturnType<typeof decodeRequest>[] = [];
-    const native: NativeStoreObject = {
-      call: async (bytes) => {
-        requests.push(decodeRequest(bytes));
-        return response("null", []);
-      },
-      clockRead: () => 0,
-      close: async () => undefined,
-      release: () => undefined,
-    };
+    const { native, requests } = recordingNative();
     const binding = new ExpoStoreBinding(native);
 
     await binding.crdtEffectPageRead?.({
@@ -106,6 +209,59 @@ describe("Expo native bridge", () => {
         buffers: [],
         json: '[{"table":"documents","rowId":"document-1","field":"body","epoch":2,"cursor":{"createdTime":11,"effectId":"effect-1","cursor":"append-1"},"limit":32}]',
         operation: "crdtEffectPageRead",
+      },
+    ]);
+  });
+
+  test("passes refusal recovery requests as scoped causal references", async () => {
+    const { native, requests } = recordingNative();
+    const binding = new ExpoStoreBinding(native);
+
+    await binding.crdtRefusalGet?.({
+      table: "documents",
+      rowId: "document-1",
+      field: "body",
+      id: { bytes: Uint8Array.of(4), key: "cg_refused" },
+    });
+    await binding.crdtRefusalList?.({
+      table: "documents",
+      rowId: "document-1",
+      field: "body",
+      limit: 1,
+      cursor: "sealed",
+    });
+    await binding.crdtChangeList?.({
+      table: "documents",
+      rowId: "document-1",
+      field: "body",
+      limit: 1,
+      cursor: "sealed-change",
+    });
+    await expect(
+      binding.crdtRefusalRemove?.({
+        table: "documents",
+        rowId: "document-1",
+        field: "body",
+        id: { bytes: Uint8Array.of(4), key: "cg_refused" },
+      }),
+    ).resolves.toBe(true);
+
+    expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
+      {
+        operation: "crdtRefusalGet",
+        json: '[{"table":"documents","rowId":"document-1","field":"body","id":{"bytes":{"$buffer":0},"key":"cg_refused"}}]',
+      },
+      {
+        operation: "crdtRefusalList",
+        json: '[{"table":"documents","rowId":"document-1","field":"body","limit":1,"cursor":"sealed"}]',
+      },
+      {
+        operation: "crdtChangeList",
+        json: '[{"table":"documents","rowId":"document-1","field":"body","limit":1,"cursor":"sealed-change"}]',
+      },
+      {
+        operation: "crdtRefusalRemove",
+        json: '[{"table":"documents","rowId":"document-1","field":"body","id":{"bytes":{"$buffer":0},"key":"cg_refused"}}]',
       },
     ]);
   });
@@ -311,6 +467,27 @@ function module(bridgeContractId: string = CURRENT_MOBILE_BRIDGE_CONTRACT_ID): N
     storageBindingContractId: () => CURRENT_STORAGE_BINDING_CONTRACT_ID,
     wireContractId: () => CURRENT_WIRE_CONTRACT_ID,
     open: vi.fn(),
+  };
+}
+
+function recordingNative(): {
+  native: NativeStoreObject;
+  requests: ReturnType<typeof decodeRequest>[];
+} {
+  const requests: ReturnType<typeof decodeRequest>[] = [];
+  return {
+    native: {
+      call: async (bytes) => {
+        const request = decodeRequest(bytes);
+        requests.push(request);
+        if (request.operation === "crdtRefusalRemove") return response("true", []);
+        return response("null", []);
+      },
+      clockRead: () => 0,
+      close: async () => undefined,
+      release: () => undefined,
+    },
+    requests,
   };
 }
 
