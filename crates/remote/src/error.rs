@@ -22,8 +22,6 @@ pub enum RemoteError {
     StaleCheckpoint,
     #[error("Convex protocol error: {0}")]
     Protocol(String),
-    #[error("remote client retired: {0}")]
-    Retired(String),
     #[error("storage error: {0}")]
     Storage(#[from] storage::StorageError),
     #[error("remote operation timed out: {0}")]
@@ -52,7 +50,6 @@ impl RemoteError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Storage(error) => error.code(),
-            Self::Retired(_) => "EMBEDDED_CLIENT_RETIRED",
             Self::DeploymentMismatch(_) => "EMBEDDED_PROTOCOL_MISMATCH",
             _ => "EMBEDDED_REPLICATION",
         }

@@ -7,9 +7,9 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
     config::RemoteConfig,
     driver::{RemoteCommand, RemoteDocPush, RemoteDriver, RemoteScope},
-    store::RemoteStore,
+    store::{RemoteStore, SystemRemoteClock},
     transport::WebSocketTransport,
-    RemoteError, RemoteResult, RemoteTick, SystemRemoteClock,
+    RemoteError, RemoteResult, RemoteTick,
 };
 
 #[derive(Clone)]

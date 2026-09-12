@@ -41,6 +41,25 @@ pub(crate) struct CrdtEffectPageRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CrdtRefusalRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub id: storage::CrdtToken,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CrdtFieldPageRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub limit: usize,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CrdtEffectCursor {
     pub created_time: i64,
     pub effect_id: String,

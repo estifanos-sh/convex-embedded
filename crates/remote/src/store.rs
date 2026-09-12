@@ -23,6 +23,8 @@ pub trait RemoteStore {
     ) -> Result<(), StorageError> {
         Ok(())
     }
+    fn replica_id(&self) -> Result<[u8; 16], StorageError>;
+    fn remote_consumed_seq(&self) -> Result<i64, StorageError>;
     fn upload_has_pending(&self) -> Result<bool, StorageError>;
     fn upload_lease_write(
         &self,
@@ -73,13 +75,6 @@ pub trait RemoteStore {
         &self,
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError>;
-    fn remote_receipt_read(&self, _num_items: usize) -> Result<Vec<String>, StorageError> {
-        Ok(Vec::new())
-    }
-    fn remote_receipt_delete(&self, _mutation_ids: &[String]) -> Result<(), StorageError> {
-        Ok(())
-    }
-
     fn crdt_manifest_read(
         &self,
         table: &str,
@@ -166,6 +161,12 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
         identity_json: Option<&str>,
     ) -> Result<(), StorageError> {
         storage::EmbeddedStore::identity_write(self, identity_key, identity_json)
+    }
+    fn replica_id(&self) -> Result<[u8; 16], StorageError> {
+        storage::EmbeddedStore::replica_id(self)
+    }
+    fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
+        storage::EmbeddedStore::remote_consumed_seq(self)
     }
     fn upload_has_pending(&self) -> Result<bool, StorageError> {
         storage::EmbeddedStore::upload_has_pending(self)
@@ -256,12 +257,6 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         storage::EmbeddedStore::remote_settlement_write(self, settlement)
     }
-    fn remote_receipt_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        storage::EmbeddedStore::remote_receipt_read(self, num_items)
-    }
-    fn remote_receipt_delete(&self, mutation_ids: &[String]) -> Result<(), StorageError> {
-        storage::EmbeddedStore::remote_receipt_delete(self, mutation_ids)
-    }
     fn crdt_manifest_read(
         &self,
         table: &str,
@@ -321,6 +316,12 @@ impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
         identity_json: Option<&str>,
     ) -> Result<(), StorageError> {
         self.as_ref().identity_write(identity_key, identity_json)
+    }
+    fn replica_id(&self) -> Result<[u8; 16], StorageError> {
+        self.as_ref().replica_id()
+    }
+    fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
+        self.as_ref().remote_consumed_seq()
     }
     fn upload_has_pending(&self) -> Result<bool, StorageError> {
         self.as_ref().upload_has_pending()
@@ -412,12 +413,6 @@ impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         self.as_ref().remote_settlement_write(settlement)
     }
-    fn remote_receipt_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.as_ref().remote_receipt_read(num_items)
-    }
-    fn remote_receipt_delete(&self, mutation_ids: &[String]) -> Result<(), StorageError> {
-        self.as_ref().remote_receipt_delete(mutation_ids)
-    }
     fn crdt_manifest_read(
         &self,
         table: &str,
@@ -486,6 +481,14 @@ mod tests {
         ) -> Result<(), StorageError> {
             self.record("identity_write");
             Ok(())
+        }
+        fn replica_id(&self) -> Result<[u8; 16], StorageError> {
+            self.record("replica_id");
+            Ok([1; 16])
+        }
+        fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
+            self.record("remote_consumed_seq");
+            Ok(0)
         }
         fn upload_has_pending(&self) -> Result<bool, StorageError> {
             self.record("upload_has_pending");
@@ -593,14 +596,6 @@ mod tests {
             self.record("remote_settlement_write");
             Err(Self::unsatisfiable())
         }
-        fn remote_receipt_read(&self, _num_items: usize) -> Result<Vec<String>, StorageError> {
-            self.record("remote_receipt_read");
-            Ok(Vec::new())
-        }
-        fn remote_receipt_delete(&self, _mutation_ids: &[String]) -> Result<(), StorageError> {
-            self.record("remote_receipt_delete");
-            Ok(())
-        }
         fn crdt_manifest_read(
             &self,
             _table: &str,
@@ -639,6 +634,8 @@ mod tests {
         "store_job_count",
         "schema_table_names",
         "identity_write",
+        "replica_id",
+        "remote_consumed_seq",
         "upload_has_pending",
         "upload_lease_write",
         "upload_complete",
@@ -655,8 +652,6 @@ mod tests {
         "remote_push_envelope_read",
         "remote_push_replay_write",
         "remote_settlement_write",
-        "remote_receipt_read",
-        "remote_receipt_delete",
         "crdt_manifest_read",
         "crdt_materialize_read",
         "remote_page_write",
@@ -677,6 +672,8 @@ mod tests {
         let _ = boxed.store_job_count();
         let _ = boxed.schema_table_names();
         let _ = boxed.identity_write("k", None);
+        let _ = boxed.replica_id();
+        let _ = boxed.remote_consumed_seq();
         let _ = boxed.upload_has_pending();
         let _ = boxed.upload_lease_write(UploadLeaseWrite::Claimed {
             local_storage_id: None,
@@ -705,10 +702,9 @@ mod tests {
                 schedules: Vec::new(),
                 targets: Vec::new(),
                 projections: Vec::new(),
+                crdt: None,
             },
         });
-        let _ = boxed.remote_receipt_read(1);
-        let _ = boxed.remote_receipt_delete(&[]);
         let _ = boxed.crdt_manifest_read("t", "i", "f");
         let _ = boxed.crdt_materialize_read("t", "i");
         let _ = boxed
@@ -744,7 +740,7 @@ mod tests {
         let _ = store
             .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
                 effect_id: "seed".to_owned(),
-                peer_id: storage::crdt::SEED_PEER_TEXT.to_owned(),
+                actor_id: storage::crdt::SEED_ACTOR_ID.to_owned(),
                 table: "issues".to_owned(),
                 row_id: "row-1".to_owned(),
                 field: "body".to_owned(),

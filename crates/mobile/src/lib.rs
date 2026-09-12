@@ -41,8 +41,6 @@ enum BridgeError {
     Remote(String),
     #[error("{0}")]
     Storage(String),
-    #[error("{0}")]
-    PreBaseline(String),
     #[error("JSON codec failed: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -55,7 +53,6 @@ impl BridgeError {
             Self::Protocol(_) | Self::Json(_) => "protocol",
             Self::Remote(_) => "remote",
             Self::Storage(_) => "storage",
-            Self::PreBaseline(_) => "EMBEDDED_PRE_BASELINE_STORE",
         }
     }
 
@@ -66,28 +63,7 @@ impl BridgeError {
 
 impl From<storage::StorageError> for BridgeError {
     fn from(error: storage::StorageError) -> Self {
-        if matches!(error, storage::StorageError::PreBaselineStore { .. }) {
-            Self::PreBaseline(error.to_string())
-        } else {
-            Self::Storage(error.to_string())
-        }
-    }
-}
-
-#[cfg(test)]
-mod error_tests {
-    use super::BridgeError;
-
-    #[test]
-    fn prebaseline_storage_error_keeps_its_cross_binding_code() {
-        let error = BridgeError::from(storage::StorageError::PreBaselineStore {
-            found: 46,
-            minimum: 47,
-        });
-        assert_eq!(error.code(), "EMBEDDED_PRE_BASELINE_STORE");
-        assert!(error
-            .marker()
-            .starts_with("[convex-embedded:EMBEDDED_PRE_BASELINE_STORE]"));
+        Self::Storage(error.to_string())
     }
 }
 
@@ -111,7 +87,7 @@ pub(crate) fn request_bytes(handle: u64, bytes: &[u8]) -> Vec<u8> {
     encoded_result((|| {
         let request = wire::decode_request(bytes)?;
         let host = host::read(handle)?;
-        dispatch(&host, &request)
+        dispatch(handle, &host, &request)
     })())
 }
 
@@ -123,18 +99,60 @@ fn encoded_result(result: BridgeResult<Response>) -> Vec<u8> {
     wire::encode_response(&response)
 }
 
-// This deliberately centralizes the stable wire-operation table so an operation name, payload,
-// and storage call can be audited together across the foreign-language boundary.
 #[allow(clippy::too_many_lines)]
-fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
+fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     match request.operation.as_str() {
+        "crdtFieldAuthorExecute" => {
+            let (request, plan): (storage::CrdtFieldAuthorRequest, String) =
+                wire::payload(request)?;
+            let plan = storage::CrdtAuthorPlan::from_json(&plan)?;
+            let executed = host.run(move |store| store.crdt_field_author_execute(request, plan))?;
+            Response::with_buffers(
+                &serde_json::json!({
+                    "groupId": {
+                        "bytes": { "$buffer": 0 },
+                        "key": executed.group_id.key,
+                    },
+                    "result": executed.result,
+                    "update": { "$buffer": 1 },
+                }),
+                vec![executed.group_id.bytes, executed.update],
+            )
+        }
+        "crdtFieldVisibilityEncode" => {
+            let (request, target_group_id, visible): (
+                storage::CrdtFieldAuthorRequest,
+                storage::CrdtToken,
+                bool,
+            ) = wire::payload(request)?;
+            let encoded = host.run(move |store| {
+                store.crdt_field_visibility_encode(request, &target_group_id, visible)
+            })?;
+            let group_id = encoded.group_id.clone();
+            let operation_id = encoded.operation_id.clone();
+            let update = encoded.into_update();
+            Response::with_buffers(
+                &serde_json::json!({
+                    "groupId": {
+                        "bytes": { "$buffer": 0 },
+                        "key": group_id.key,
+                    },
+                    "operationId": {
+                        "bytes": { "$buffer": 1 },
+                        "key": operation_id.key,
+                    },
+                    "update": { "$buffer": 2 },
+                }),
+                vec![group_id.bytes, operation_id.bytes, update],
+            )
+        }
         "setup" => {
             let (schema,): (storage::StoreSchema,) = wire::payload(request)?;
             let schema = convert::schema(schema)?;
             host.run(move |store| store.setup(&schema))?;
             Response::value(&())
         }
-        "migrationBegin" => {
+        "migrationPrepare" => {
             let (schema,): (storage::StoreSchema,) = wire::payload(request)?;
             let schema = convert::schema(schema)?;
             let candidate = host.run(move |store| store.migration_prepare(&schema))?;
@@ -146,7 +164,7 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
                 "setupComplete": candidate.setup_complete,
                 "sourceContractHash": candidate.source_contract_hash,
                 "targetContractHash": candidate.target_contract_hash,
-                "retiredGenerations": candidate.retired_generations,
+                "deletedGenerations": candidate.deleted_generations,
                 "required": candidate.required,
                 "resumed": candidate.resumed,
             }))?)
@@ -159,7 +177,7 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
                 "records": step.records,
             }))?)
         }
-        "migrationBind" => {
+        "migrationBindPrepare" => {
             let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
             let schema = convert::schema(schema)?;
             host.run(move |store| store.migration_bind_prepare(&schema, generation))?;
@@ -235,20 +253,15 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             host.run(move |store| store.migration_finalize_prepare(&schema, generation))?;
             Response::value(&())
         }
-        "migrationCommit" => {
+        "migrationCutover" => {
             let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
             let schema = convert::schema(schema)?;
             host.run(move |store| store.migration_cutover(&schema, generation))?;
             Response::value(&())
         }
-        "migrationRetire" => {
+        "migrationDeleteStep" => {
             let (generation,): (i64,) = wire::payload(request)?;
-            host.run(move |store| store.migration_retire(generation))?;
-            Response::value(&())
-        }
-        "migrationRetireStep" => {
-            let (generation,): (i64,) = wire::payload(request)?;
-            let step = host.run(move |store| store.migration_retire_step(generation))?;
+            let step = host.run(move |store| store.migration_delete_step(generation))?;
             Response::value(&serde_json::to_string(&serde_json::json!({
                 "done": step.done,
                 "records": step.records,
@@ -323,6 +336,21 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             })?;
             manifest_response(manifest)
         }
+        "crdtFieldHasPending" => {
+            let (value,): (model::CrdtFieldRequest,) = wire::payload(request)?;
+            let pending = host.run(move |store| {
+                store.crdt_field_has_pending(&value.table, &value.row_id, &value.field)
+            })?;
+            Response::value(&pending)
+        }
+        "crdtMaterializedRead" => {
+            let (table, row_id, field, request_json): (String, String, String, String) =
+                wire::payload(request)?;
+            let request = storage::CrdtMaterializedReadRequest::from_json(&request_json)?;
+            let result = host
+                .run(move |store| store.crdt_materialized_read(&table, &row_id, &field, request))?;
+            Response::value(&result.map(storage::CrdtMaterializedReadResult::into_json))
+        }
         "crdtCheckpointRead" => {
             let (value,): (model::CrdtCheckpointRequest,) = wire::payload(request)?;
             let checkpoint = host.run(move |store| {
@@ -356,6 +384,53 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             })?;
             effect_page_response(page)
         }
+        "crdtRefusalCount" => {
+            let (value,): (model::CrdtFieldRequest,) = wire::payload(request)?;
+            let count = host.run(move |store| {
+                store.crdt_refusal_count(&value.table, &value.row_id, &value.field)
+            })?;
+            Response::value(&count)
+        }
+        "crdtRefusalGet" => {
+            let (value,): (model::CrdtRefusalRequest,) = wire::payload(request)?;
+            let refusal = host.run(move |store| {
+                store.crdt_refusal_get(&value.table, &value.row_id, &value.field, &value.id)
+            })?;
+            refusal_response(refusal)
+        }
+        "crdtRefusalList" => {
+            let (value,): (model::CrdtFieldPageRequest,) = wire::payload(request)?;
+            let page = host.run(move |store| {
+                store.crdt_refusal_page_read(
+                    &value.table,
+                    &value.row_id,
+                    &value.field,
+                    value.limit,
+                    value.cursor.as_deref(),
+                )
+            })?;
+            refusal_page_response(page)
+        }
+        "crdtRefusalRemove" => {
+            let (value,): (model::CrdtRefusalRequest,) = wire::payload(request)?;
+            let removed = host.run(move |store| {
+                store.crdt_refusal_remove(&value.table, &value.row_id, &value.field, &value.id)
+            })?;
+            Response::value(&removed)
+        }
+        "crdtChangeList" => {
+            let (value,): (model::CrdtFieldPageRequest,) = wire::payload(request)?;
+            let page = host.run(move |store| {
+                store.crdt_tokenized_change_page_read(
+                    &value.table,
+                    &value.row_id,
+                    &value.field,
+                    value.limit,
+                    value.cursor.as_deref(),
+                )
+            })?;
+            Response::value(&page)
+        }
         "crdtMaterializeRead" => {
             let (table, row_id, ops): (String, String, Option<Vec<storage::CrdtOp>>) =
                 wire::payload(request)?;
@@ -374,7 +449,13 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
             let ops = ops.unwrap_or_default();
             let value =
                 host.run(move |store| store.crdt_value_read(&table, &row_id, &field, &ops))?;
-            Response::value(&value.map(|value| value.to_string()))
+            Response::value(&crdt_value_json(value))
+        }
+        "crdtObservationRead" => {
+            let (table, row_id, field): (String, String, String) = wire::payload(request)?;
+            let value =
+                host.run(move |store| store.crdt_observation_read(&table, &row_id, &field))?;
+            Response::value(&crdt_observation_json(value))
         }
         "docPageRead" | "keyPageRead" => {
             let (spec,): (storage::ReadSpec,) = wire::payload(request)?;
@@ -611,6 +692,14 @@ fn dispatch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
     }
 }
 
+fn crdt_value_json(value: Option<storage::CrdtProjectedValue>) -> Option<String> {
+    value.map(storage::CrdtProjectedValue::into_json)
+}
+
+fn crdt_observation_json(value: Option<storage::CrdtObservation>) -> Option<String> {
+    value.map(storage::CrdtObservation::into_json)
+}
+
 fn mutation_record(value: &MutationRecord) -> serde_json::Value {
     serde_json::json!({
         "commitSeq": value.commit_seq,
@@ -633,7 +722,7 @@ fn commit_result(value: CommitResult, include_changes: bool) -> serde_json::Valu
         "commitTs": value.commit_ts.map(|timestamp| timestamp.to_string()),
         "crdtOps": value.crdt_ops.into_iter().map(|op| serde_json::json!({
             "effectId": op.effect_id,
-            "peerId": op.peer_id,
+            "actorId": op.actor_id,
             "table": op.table,
             "rowId": op.row_id,
             "field": op.field,
@@ -712,7 +801,7 @@ fn checkpoint_response(value: Option<storage::CrdtCheckpoint>) -> BridgeResult<R
 fn effect_json(value: &storage::CrdtEffectRecord, buffer: usize) -> serde_json::Value {
     serde_json::json!({
         "effectId": value.effect_id,
-        "peerId": value.peer_id,
+        "actorId": value.actor_id,
         "table": value.table,
         "rowId": value.row_id,
         "field": value.field,
@@ -756,6 +845,46 @@ fn effect_page_response(page: storage::CrdtEffectPage) -> BridgeResult<Response>
                 "cursor": cursor.cursor,
             })),
             "isDone": page.is_done,
+        }),
+        buffers,
+    )
+}
+
+fn refusal_json(value: &storage::CrdtRefusal, id_buffer: usize) -> serde_json::Value {
+    serde_json::json!({
+        "id": {"bytes": {"$buffer": id_buffer}, "key": value.id.key},
+        "code": value.code.as_wire(),
+        "cause": {
+            "code": value.cause.code,
+            "message": value.cause.message,
+        },
+    })
+}
+
+fn refusal_response(value: Option<storage::CrdtRefusal>) -> BridgeResult<Response> {
+    let Some(value) = value else {
+        return Response::value(&Option::<serde_json::Value>::None);
+    };
+    let bytes = value.id.bytes.clone();
+    Response::with_buffers(&refusal_json(&value, 0), vec![bytes])
+}
+
+fn refusal_page_response(page: storage::CrdtRefusalPage) -> BridgeResult<Response> {
+    let mut buffers = Vec::with_capacity(page.page.len());
+    let refusals = page
+        .page
+        .into_iter()
+        .enumerate()
+        .map(|(index, refusal)| {
+            buffers.push(refusal.id.bytes.clone());
+            refusal_json(&refusal, index)
+        })
+        .collect::<Vec<_>>();
+    Response::with_buffers(
+        &serde_json::json!({
+            "page": refusals,
+            "isDone": page.is_done,
+            "continueCursor": page.continue_cursor,
         }),
         buffers,
     )
@@ -882,7 +1011,6 @@ fn origin_page_json(page: &storage::OriginPage) -> BridgeResult<String> {
             "identityKey": record.identity_key,
             "kind": record.kind,
             "recordKey": base64::encode(&record.record_key),
-            "codec": record.codec,
             "flags": record.flags,
             "payload": base64::encode(&record.payload),
             "payloadHash": base64::encode(&record.payload_hash),
@@ -925,6 +1053,51 @@ fn origin_base64_decode(value: &str) -> BridgeResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn deep_tree(depth: usize) -> serde_json::Value {
+        let mut node = None;
+        for level in (0..depth).rev() {
+            let mut fields = serde_json::Map::new();
+            fields.insert(
+                "children".to_owned(),
+                serde_json::Value::Array(node.into_iter().collect()),
+            );
+            fields.insert(
+                "id".to_owned(),
+                serde_json::Value::String(format!("generated:{level}")),
+            );
+            fields.insert(
+                "value".to_owned(),
+                serde_json::Value::String(level.to_string()),
+            );
+            node = Some(serde_json::Value::Object(fields));
+        }
+        serde_json::Value::Array(node.into_iter().collect())
+    }
+
+    #[test]
+    fn mobile_serializes_a_deep_projected_tree_without_recursive_serde() {
+        let encoded = super::crdt_value_json(Some(storage::CrdtProjectedValue::from_json(
+            deep_tree(2048),
+        )))
+        .expect("value exists");
+        assert_eq!(encoded.matches("\"id\":").count(), 2048);
+        assert!(encoded.contains("generated:0"));
+        assert!(encoded.contains("generated:2047"));
+
+        let mut table = serde_json::Map::new();
+        table.insert("generated".to_owned(), deep_tree(2048));
+        let observation = super::crdt_observation_json(Some(storage::CrdtObservation {
+            kind: storage::CrdtFieldKind::Doc,
+            epoch: 7,
+            version: 11,
+            observation: serde_json::Value::Object(table),
+        }))
+        .expect("observation exists");
+        assert_eq!(observation.matches("\"id\":").count(), 2048);
+        assert!(observation.contains("\"epoch\":7"));
+        assert!(observation.contains("\"version\":11"));
+    }
 
     fn request(operation: &str, args: &serde_json::Value, buffers: Vec<Vec<u8>>) -> Vec<u8> {
         wire::encode_request(&wire::Request {
@@ -1094,10 +1267,10 @@ mod tests {
             buffers: vec![],
         };
 
-        let pending = dispatch(&host, &policy(false)).unwrap();
+        let pending = dispatch(handle, &host, &policy(false)).unwrap();
         assert!(pending.ok);
         assert_eq!(pending.json, "false");
-        let complete = dispatch(&host, &policy(true)).unwrap();
+        let complete = dispatch(handle, &host, &policy(true)).unwrap();
         assert!(complete.ok);
         assert_eq!(complete.json, "true");
         close_handle(handle).unwrap();
@@ -1129,18 +1302,28 @@ mod tests {
         })
         .unwrap();
         host.run(|store| {
+            store.id_write(&storage::IdMapping {
+                table: "documents".to_owned(),
+                local_id: "document-1".to_owned(),
+                mapping: storage::IdMappingContent::Mapped {
+                    convex_id: "hosted-document-1".to_owned(),
+                },
+                created_time: 1,
+                updated_time: 1,
+            })?;
             store.crdt_manifest_write(&storage::CrdtFieldManifest {
                 table: "documents".to_owned(),
                 row_id: "document-1".to_owned(),
                 field: "body".to_owned(),
                 kind: storage::CrdtFieldKind::Doc,
-                epoch: 2,
+                epoch: 1,
                 version: 1,
                 frontier: vec![1, 2],
                 accepted_frontier: vec![3, 4],
                 accepted_cursor: None,
                 checkpoint: None,
-            })
+            })?;
+            Ok(())
         })
         .unwrap();
         let request = wire::Request {
@@ -1149,7 +1332,7 @@ mod tests {
             buffers: vec![],
         };
 
-        let response = dispatch(&host, &request).unwrap();
+        let response = dispatch(handle, &host, &request).unwrap();
 
         assert_eq!(response.buffers, vec![vec![1, 2], vec![3, 4]]);
         assert!(response.json.contains(r#""frontier":{"$buffer":0}"#));
@@ -1159,7 +1342,59 @@ mod tests {
                 .to_owned(),
             buffers: vec![],
         };
-        assert!(dispatch(&host, &unknown).is_err());
+        assert!(dispatch(handle, &host, &unknown).is_err());
+        close_handle(handle).unwrap();
+    }
+
+    #[test]
+    fn materialized_read_bridge_returns_absent_documents_and_rejects_malformed_requests() {
+        let path = storage::testkit::tmp_path("mobile-crdt-materialized-read.db");
+        let handle = open_path(path.to_string_lossy().into_owned(), None, None).unwrap();
+        let host = host::read(handle).unwrap();
+        host.run(|store| {
+            store.setup(&storage::StoreSchema {
+                hash: "0".repeat(64),
+                setup_hash: String::new(),
+                tables: vec![storage::TableDef {
+                    name: "documents".to_owned(),
+                    placement: storage::TablePlacement::Replicated,
+                    columns: vec![],
+                    crdt_fields: vec![storage::CrdtFieldDef {
+                        field: "body".to_owned(),
+                        kind: storage::CrdtFieldKind::Doc,
+                        optional: false,
+                    }],
+                    local_fields: vec![],
+                    document: None,
+                    indexes: vec![],
+                }],
+            })
+        })
+        .unwrap();
+        let materialized = wire::Request {
+            operation: "crdtMaterializedRead".to_owned(),
+            json: serde_json::json!([
+                "documents",
+                "document-1",
+                "body",
+                serde_json::json!({
+                    "address": { "kind": "map", "ref": null },
+                    "method": "get",
+                    "args": { "key": "missing" },
+                })
+                .to_string(),
+            ])
+            .to_string(),
+            buffers: vec![],
+        };
+        let materialized = dispatch(handle, &host, &materialized).unwrap();
+        assert_eq!(materialized.json, "null");
+        let malformed = wire::Request {
+            operation: "crdtMaterializedRead".to_owned(),
+            json: r#"["documents","document-1","body","not-json"]"#.to_owned(),
+            buffers: vec![],
+        };
+        assert!(dispatch(handle, &host, &malformed).is_err());
         close_handle(handle).unwrap();
     }
 

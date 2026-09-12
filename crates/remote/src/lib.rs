@@ -3,43 +3,46 @@
 //! This crate owns networking and Convex protocol progress for native runtimes. The durable
 //! local engine remains [`storage`]; this crate depends on it, and storage stays network-free.
 
-pub mod chunk;
+mod chunk;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod client;
+mod client;
 mod codec;
-pub mod config;
+mod config;
 pub mod driver;
-pub mod error;
-pub mod protocol;
+mod error;
+#[cfg(test)]
+mod parity;
+mod protocol;
 /// `pull` and `push` stay private implementation modules.
 mod pull;
 mod push;
-pub mod store;
-pub mod tick;
+mod store;
+mod tick;
 pub mod transport;
 pub mod upload;
 
 use std::collections::BTreeMap;
 
-pub use chunk::{ChunkLimits, TransitionChunkDecoder};
 #[cfg(not(target_arch = "wasm32"))]
 pub use client::RemoteClient;
-pub use config::RemoteFunction;
-pub use config::{ClientId, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming};
+pub use config::{ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming};
 pub use driver::{
     remote_command_channel, RemoteCommands, RemoteCursor, RemoteDriver, RemoteHandle, RemoteScope,
     RemoteSubscription,
 };
 pub use error::RemoteError;
+/// The clock the public [`RemoteDriver`] defaults its `C` parameter to, so it has to be nameable
+/// at the same visibility as the driver itself.
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::SystemRemoteClock;
+#[cfg(target_arch = "wasm32")]
+pub use store::UnavailableRemoteClock;
 pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture};
 pub use tick::{
     RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
 };
 pub use transport::{
-    host_ingress, ConnectRequest, HostIngress, HostIngressReceiver, HostSignal, RemoteTransport,
-    SendRemoteTransport, ServerMessage, TransportEvent,
+    host_ingress, ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
 };
 
 pub type ConvexArgs = BTreeMap<String, convex::Value>;

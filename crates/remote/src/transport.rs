@@ -24,14 +24,14 @@ use tokio_tungstenite::{
 use crate::chunk::TransitionChunkDecoder;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::RemoteError;
-use crate::{config::ClientId, RemoteResult};
+use crate::{config::ConvexClientHeader, RemoteResult};
 
-pub type ServerMessage = convex_sync_types::ServerMessage<ProtocolValue>;
+pub(crate) type ServerMessage = convex_sync_types::ServerMessage<ProtocolValue>;
 
 #[derive(Debug, Clone)]
 pub struct ConnectRequest {
     pub sync_url: String,
-    pub client_id: ClientId,
+    pub convex_client_header: ConvexClientHeader,
     pub session_id: SessionId,
     pub connection_count: u32,
     pub last_close_reason: String,
@@ -89,28 +89,9 @@ pub trait RemoteTransport {
     fn close(&mut self) -> Self::Close<'_>;
 }
 
-pub trait SendRemoteTransport: RemoteTransport + Send + 'static
-where
-    for<'a> Self::Connect<'a>: Send,
-    for<'a> Self::SendMessage<'a>: Send,
-    for<'a> Self::Receive<'a>: Send,
-    for<'a> Self::Close<'a>: Send,
-{
-}
-
-impl<T> SendRemoteTransport for T
-where
-    T: RemoteTransport + Send + 'static,
-    for<'a> T::Connect<'a>: Send,
-    for<'a> T::SendMessage<'a>: Send,
-    for<'a> T::Receive<'a>: Send,
-    for<'a> T::Close<'a>: Send,
-{
-}
-
 /// One item a host puts on a transport's Rust-owned ingress channel.
 #[derive(Debug)]
-pub enum HostSignal {
+pub(crate) enum HostSignal {
     Frame(String),
     Closed(String),
     Wake,
@@ -276,7 +257,7 @@ const INBOUND_CAPACITY: usize = 256;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
-pub struct WebSocketTransport {
+pub(crate) struct WebSocketTransport {
     decoder: TransitionChunkDecoder,
     /// Monotonic connection generation. Frames a superseded reader already queued carry an older
     /// epoch and are discarded unread, so a dropped connection's partial chunks can never splice
@@ -306,7 +287,7 @@ impl Default for WebSocketTransport {
 #[cfg(not(target_arch = "wasm32"))]
 impl WebSocketTransport {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -390,10 +371,12 @@ impl RemoteTransport for WebSocketTransport {
             ws_request.headers_mut().insert(
                 "Convex-Client",
                 request
-                    .client_id
+                    .convex_client_header
                     .as_str()
                     .try_into()
-                    .map_err(|e| RemoteError::InvalidConfig(format!("bad client id: {e}")))?,
+                    .map_err(|e| {
+                        RemoteError::InvalidConfig(format!("bad Convex client header: {e}"))
+                    })?,
             );
             let (mut stream, _) = connect_async(ws_request)
                 .await
@@ -497,7 +480,7 @@ mod tests {
         host_ingress, ConnectRequest, RemoteTransport, ServerMessage, TransportEvent,
         WebSocketTransport,
     };
-    use crate::config::ClientId;
+    use crate::config::ConvexClientHeader;
 
     const RECEIVE: Duration = Duration::from_secs(5);
 
@@ -559,7 +542,7 @@ mod tests {
     fn connect_request(sync_url: String) -> ConnectRequest {
         ConnectRequest {
             sync_url,
-            client_id: ClientId::default(),
+            convex_client_header: ConvexClientHeader::default(),
             session_id: SessionId::new(uuid::Uuid::nil()),
             connection_count: 0,
             last_close_reason: "InitialConnect".to_owned(),

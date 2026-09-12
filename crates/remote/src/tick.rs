@@ -54,7 +54,7 @@ impl RemoteMutationOutcome {
 /// of unbounded length; a device diagnostic must stay small enough to carry on every tick.
 const CAUSE_MESSAGE_MAX: usize = 512;
 
-/// Why one replay was retired, when the failure never produced an `embedded:push` settlement.
+/// Why one replay was rejected before an `embedded:push` settlement.
 ///
 /// This is a bounded, live-only diagnostic. It is deliberately not persisted and never enters the
 /// settlement wire shape, which stays closed to `code` alone (see `push::decode_push_failure`) —
@@ -254,8 +254,6 @@ pub struct RemoteTick {
     /// Ordered terminal mutation settlements produced by durable local transactions this tick.
     pub settlements: Vec<RemoteMutationSettlement>,
     pub sent: usize,
-    /// Durable push receipts the server accepted and the local store removed this tick.
-    pub receipts_pushed: usize,
     pub store_jobs: usize,
     /// `RowChange` events applied from the remote pull stream this tick.
     pub pull_changes_applied: usize,
@@ -265,13 +263,11 @@ pub struct RemoteTick {
     /// checkpoint manifest is incompatible, corrupt, or unsatisfiable, or a hosted cursor boundary
     /// the deployment has evicted. Each is reported once and then held without re-attempt until the
     /// input that produced it changes, so one bad subscription cannot hot-loop the one-shot pull lane
-    /// (V5 "reports a diagnostic, and does not silently choose or delete either").
+    /// (the remote protocol "reports a diagnostic, and does not silently choose or delete either").
     pub pull_diagnostics: usize,
     /// First permanent pull-application failure observed in this merged tick.
     pub pull_error: Option<String>,
-    /// First retired-replay cause observed in this merged tick, as `code: message`. Counted by
-    /// `push_failed`; this is the bounded reason that count exists, so a retirement is not reported
-    /// to the device as a bare `EMBEDDED_REJECTED`.
+    /// First rejected replay cause observed in this merged tick, as `code: message`.
     pub push_error: Option<String>,
     /// Retained-result cache keys whose entry this tick durably rewrote (Cut 7 §5). These watches
     /// are table-invisible by construction — a scalar/aggregate/transformed result changed server-side
@@ -293,7 +289,6 @@ impl RemoteTick {
             || self.pushed > 0
             || !self.retained_revisions.is_empty()
             || !self.settlements.is_empty()
-            || self.receipts_pushed > 0
             || self.pull_changes_applied > 0
             || self.pull_snapshots > 0
             || self.pull_diagnostics > 0
@@ -329,7 +324,6 @@ impl RemoteTick {
         self.retained_revisions.extend(other.retained_revisions);
         self.settlements.extend(other.settlements);
         self.sent += other.sent;
-        self.receipts_pushed += other.receipts_pushed;
         self.store_jobs += other.store_jobs;
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;
@@ -463,11 +457,6 @@ mod tests {
             local_document_id: "documents|local".to_owned(),
             archived_rev_id: "rev:archived".to_owned(),
             server_rev_id: Some("rev:server".to_owned()),
-            server_document_id: Some("documents|server".to_owned()),
-            base_root_id: Some("root:base".to_owned()),
-            base_node_id: Some("node:base".to_owned()),
-            attached_node_id: Some("node:local".to_owned()),
-            current_root_id: Some("root:server".to_owned()),
         };
         let settlement = RemoteMutationSettlementProducer::new(
             "mutation",

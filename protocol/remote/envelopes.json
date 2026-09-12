@@ -1,0 +1,516 @@
+{
+  "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546",
+  "runtime": {
+    "schemaHash": "schema-parity",
+    "moduleGraphHash": "module-parity",
+    "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+  },
+  "requests": {
+    "pull": [
+      {
+        "name": "identity",
+        "json": {
+          "request": {
+            "kind": "identity",
+            "contractIds": [
+              "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+            ]
+          }
+        }
+      },
+      {
+        "name": "live",
+        "json": {
+          "request": {
+            "kind": "live",
+            "functionName": "documents:list",
+            "args": { "owner": "ada" },
+            "runtime": {
+              "schemaHash": "schema-parity",
+              "moduleGraphHash": "module-parity",
+              "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+            }
+          }
+        }
+      },
+      {
+        "name": "checkpoint",
+        "json": {
+          "request": {
+            "kind": "checkpoint",
+            "functionName": "documents:list",
+            "args": { "owner": "ada" },
+            "runtime": {
+              "schemaHash": "schema-parity",
+              "moduleGraphHash": "module-parity",
+              "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+            },
+            "table": "documents",
+            "rowId": "documents:1",
+            "field": "body",
+            "checkpointId": "checkpoint:1",
+            "epoch": 2,
+            "cursor": null
+          }
+        }
+      },
+      {
+        "name": "causal",
+        "json": {
+          "request": {
+            "kind": "causal",
+            "functionName": "documents:list",
+            "args": { "owner": "ada" },
+            "runtime": {
+              "schemaHash": "schema-parity",
+              "moduleGraphHash": "module-parity",
+              "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+            },
+            "table": "documents",
+            "rowId": "documents:1",
+            "field": "body",
+            "epoch": 2,
+            "cursor": "cursor:1"
+          }
+        }
+      },
+      {
+        "name": "cursor",
+        "json": {
+          "request": {
+            "kind": "cursor",
+            "functionName": "documents:list",
+            "args": { "paginationOpts": { "cursor": null, "numItems": 1 } },
+            "runtime": {
+              "schemaHash": "schema-parity",
+              "moduleGraphHash": "module-parity",
+              "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+            },
+            "path": "/paginationOpts/cursor",
+            "boundary": {
+              "rowId": "documents:1",
+              "values": [{ "field": "_id", "value": "documents:1" }]
+            },
+            "cursor": "cursor:1"
+          }
+        }
+      }
+    ],
+    "push": [
+      {
+        "name": "mutation",
+        "envelope": {
+          "mutationId": "mutation:1",
+          "replayId": "replay:1",
+          "logicalFingerprint": "logical:1",
+          "commitSeq": 1,
+          "clientRuntime": {
+            "schemaHash": "schema-parity",
+            "moduleGraphHash": "module-parity",
+            "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+          },
+          "functionName": "documents:write",
+          "args": { "title": "hello", "insertId": "local:1", "scheduleId": "local:schedule:1" },
+          "resultHash": "result:1",
+          "idPaths": ["/insertId", "/scheduleId"],
+          "mutationTime": 42,
+          "randomSeed": "seed:1",
+          "localInserts": ["local:1"],
+          "localSchedules": ["local:schedule:1"],
+          "inserts": [{ "mutationId": "mutation:1", "ordinal": 0, "table": "documents" }],
+          "reads": [
+            {
+              "kind": "point",
+              "table": "documents",
+              "rowId": "documents:1",
+              "plainHash": "plain:1",
+              "crdt": [{ "field": "body", "epoch": 2, "cursor": "cursor:1" }]
+            },
+            {
+              "kind": "range",
+              "table": "documents",
+              "index": "by_owner",
+              "equality": [{ "field": "owner", "value": "ada" }],
+              "limit": 10,
+              "lower": { "field": "title", "value": "a", "inclusive": true },
+              "upper": { "field": "title", "value": "z", "inclusive": false },
+              "order": "asc",
+              "membersHash": "members:1",
+              "members": ["documents:1"],
+              "memberHashes": ["plain:1"]
+            }
+          ],
+          "schedules": [{ "mutationId": "mutation:1", "ordinal": 0 }],
+          "uploads": [{ "mutationId": "mutation:1", "ordinal": 0 }],
+          "afterImages": [
+            {
+              "content": "value",
+              "table": "documents",
+              "rowId": "documents:1",
+              "value": { "title": "hello" },
+              "creationTime": 42
+            },
+            { "content": "deleted", "table": "documents", "rowId": "documents:2" }
+          ],
+          "crdt": [
+            {
+              "effectId": "effect:1",
+              "actorId": "00000000000000000000000000000001",
+              "table": "documents",
+              "rowId": "documents:1",
+              "field": "body",
+              "kind": "text",
+              "epoch": 2,
+              "payload": { "$bytes": "AQID" },
+              "hash": "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+              "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "hello" }
+            }
+          ],
+          "revisionCheckpoints": [
+            {
+              "ordinal": 0,
+              "operation": "create",
+              "table": "documents",
+              "rowId": "documents:1",
+              "snapshots": [
+                {
+                  "field": "body",
+                  "kind": "text",
+                  "bytes": { "$bytes": "BAU=" },
+                  "hash": "snapshot:1"
+                }
+              ]
+            }
+          ]
+        },
+        "json": {
+          "request": {
+            "kind": "mutation",
+            "replicaId": "00000000000000000000000000000001",
+            "commitSeq": 1,
+            "consumedSeq": 0,
+            "functionName": "documents:write",
+            "args": { "title": "hello", "insertId": "local:1", "scheduleId": "local:schedule:1" },
+            "mutationId": "mutation:1",
+            "replayId": "replay:1",
+            "logicalFingerprint": "logical:1",
+            "runtime": {
+              "schemaHash": "schema-parity",
+              "moduleGraphHash": "module-parity",
+              "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+            },
+            "resultHash": "result:1",
+            "inserts": [{ "mutationId": "mutation:1", "ordinal": 0, "table": "documents" }],
+            "reads": [
+              {
+                "kind": "point",
+                "table": "documents",
+                "rowId": "documents:1",
+                "plainHash": "plain:1",
+                "crdt": [{ "field": "body", "epoch": 2, "cursor": "cursor:1" }]
+              },
+              {
+                "kind": "range",
+                "table": "documents",
+                "index": "by_owner",
+                "equality": [{ "field": "owner", "value": "ada" }],
+                "limit": 10,
+                "lower": { "field": "title", "value": "a", "inclusive": true },
+                "upper": { "field": "title", "value": "z", "inclusive": false },
+                "order": "asc",
+                "membersHash": "members:1"
+              }
+            ],
+            "mutationTime": 42,
+            "randomSeed": "seed:1",
+            "schedules": [{ "mutationId": "mutation:1", "ordinal": 0 }],
+            "uploads": [{ "mutationId": "mutation:1", "ordinal": 0 }],
+            "crdt": [
+              {
+                "effectId": "effect:1",
+                "actorId": "00000000000000000000000000000001",
+                "table": "documents",
+                "rowId": "documents:1",
+                "field": "body",
+                "kind": "text",
+                "payload": { "$bytes": "AQID" },
+                "hash": "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+                "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "hello" }
+              }
+            ],
+            "revisionCheckpoints": [
+              {
+                "ordinal": 0,
+                "operation": "create",
+                "table": "documents",
+                "rowId": "documents:1",
+                "snapshots": [
+                  {
+                    "field": "body",
+                    "kind": "text",
+                    "bytes": { "$bytes": "BAU=" },
+                    "hash": "snapshot:1"
+                  }
+                ]
+              }
+            ],
+            "afterImages": [
+              {
+                "content": "value",
+                "table": "documents",
+                "rowId": "documents:1",
+                "value": { "title": "hello" }
+              },
+              { "content": "deleted", "table": "documents", "rowId": "documents:2" }
+            ]
+          }
+        }
+      },
+      {
+        "name": "progress",
+        "json": {
+          "request": {
+            "kind": "progress",
+            "replicaId": "00000000000000000000000000000001",
+            "consumedSeq": 1,
+            "runtime": {
+              "schemaHash": "schema-parity",
+              "moduleGraphHash": "module-parity",
+              "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+            }
+          }
+        }
+      }
+    ],
+    "upload": [
+      {
+        "name": "with-content-type",
+        "json": {
+          "localStorageId": "local:blob",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 3,
+          "contentType": "application/octet-stream",
+          "runtime": {
+            "schemaHash": "schema-parity",
+            "moduleGraphHash": "module-parity",
+            "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+          }
+        }
+      },
+      {
+        "name": "without-content-type",
+        "json": {
+          "localStorageId": "local:blob",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 3,
+          "runtime": {
+            "schemaHash": "schema-parity",
+            "moduleGraphHash": "module-parity",
+            "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+          }
+        }
+      }
+    ]
+  },
+  "responses": {
+    "identity": {
+      "identity": null,
+      "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+    },
+    "pull": {
+      "live": {
+        "members": [{ "table": "documents", "rowId": "documents:1" }],
+        "changes": [
+          {
+            "op": "put",
+            "table": "documents",
+            "rowId": "documents:1",
+            "plainHash": "plain:1",
+            "fields": { "_id": "documents:1", "_creationTime": 1, "title": "hello", "count": 42 }
+          }
+        ],
+        "crdt": [
+          {
+            "table": "documents",
+            "rowId": "documents:1",
+            "field": "body",
+            "kind": "text",
+            "epoch": 2,
+            "checkpoint": {
+              "id": "checkpoint:1",
+              "epoch": 2,
+              "throughCursor": "cursor:0",
+              "bytes": 3,
+              "hash": "checkpoint-hash"
+            },
+            "latestCursor": "cursor:1"
+          }
+        ],
+        "result": { "latest": null, "total": 42 },
+        "resultRows": [{ "path": "/latest", "table": "documents", "rowId": "documents:1" }]
+      },
+      "checkpoint": {
+        "checkpoint": {
+          "id": "checkpoint:1",
+          "epoch": 2,
+          "throughCursor": "cursor:0",
+          "bytes": 3,
+          "hash": "checkpoint-hash"
+        },
+        "chunks": [{ "ordinal": 0, "bytes": { "$bytes": "AQID" }, "hash": "chunk-hash" }],
+        "effects": [
+          {
+            "effectId": "effect:1",
+            "cursor": "cursor:1",
+            "bytes": { "$bytes": "BAU=" },
+            "hash": "effect-hash"
+          }
+        ],
+        "continueCursor": null,
+        "isDone": true
+      },
+      "causal": {
+        "effects": [
+          {
+            "effectId": "effect:2",
+            "cursor": "cursor:2",
+            "bytes": { "$bytes": "Bg==" },
+            "hash": "effect-hash-2"
+          }
+        ],
+        "continueCursor": "cursor:2",
+        "isDone": false
+      },
+      "cursor": { "found": true, "cursor": "cursor:2", "isDone": false },
+      "stale": { "kind": "stale" }
+    },
+    "push": [
+      {
+        "mutationId": "mutation:1",
+        "outcome": "applied",
+        "result": null,
+        "inserts": [{ "ordinal": 0, "table": "documents", "id": "documents:1" }],
+        "schedules": [{ "ordinal": 0, "id": "schedule:1" }],
+        "uploads": [{ "ordinal": 0, "url": "https://upload.example/1" }],
+        "revisions": [{ "table": "documents", "rowId": "documents:1", "revId": "revision:1" }],
+        "crdt": [
+          {
+            "effectId": "effect:1",
+            "table": "documents",
+            "rowId": "documents:1",
+            "field": "body",
+            "kind": "text",
+            "cursor": "cursor:1",
+            "hash": "effect-hash"
+          }
+        ],
+        "authoritative": [
+          {
+            "op": "put",
+            "table": "documents",
+            "rowId": "documents:1",
+            "plainHash": "plain:1",
+            "fields": { "title": "hello" }
+          }
+        ]
+      },
+      {
+        "mutationId": "mutation:1",
+        "outcome": "conflict",
+        "error": { "code": "EMBEDDED_CONFLICT" },
+        "inserts": [],
+        "schedules": [],
+        "uploads": [],
+        "revisions": [],
+        "crdt": [],
+        "authoritative": []
+      },
+      {
+        "mutationId": "mutation:1",
+        "outcome": "rejected",
+        "error": { "code": "EMBEDDED_REJECTED" },
+        "inserts": [],
+        "schedules": [],
+        "uploads": [],
+        "revisions": [],
+        "crdt": [],
+        "authoritative": []
+      },
+      {
+        "mutationId": "mutation:1",
+        "outcome": "rebase",
+        "error": { "code": "EMBEDDED_REBASE" },
+        "inserts": [],
+        "schedules": [],
+        "uploads": [],
+        "revisions": [],
+        "crdt": [],
+        "authoritative": []
+      }
+    ],
+    "upload": { "uploadUrl": "https://upload.example/1" }
+  },
+  "rejections": [
+    {
+      "name": "wrong-contract",
+      "target": "identity",
+      "json": { "identity": null, "contractId": "sha256:wrong" }
+    },
+    {
+      "name": "unknown-pull-field",
+      "target": "pull",
+      "json": { "members": [], "changes": [], "crdt": [], "unexpected": true }
+    },
+    {
+      "name": "unknown-checkpoint-field",
+      "target": "checkpoint",
+      "json": { "kind": "stale", "unexpected": true }
+    },
+    {
+      "name": "unknown-causal-field",
+      "target": "causal",
+      "json": { "kind": "stale", "unexpected": true }
+    },
+    {
+      "name": "unknown-cursor-field",
+      "target": "cursor",
+      "json": { "found": true, "cursor": null, "isDone": true, "unexpected": true }
+    },
+    {
+      "name": "unknown-push-field",
+      "target": "push",
+      "json": {
+        "mutationId": "mutation:1",
+        "outcome": "applied",
+        "result": null,
+        "inserts": [],
+        "schedules": [],
+        "uploads": [],
+        "revisions": [],
+        "crdt": [],
+        "authoritative": [],
+        "unexpected": true
+      }
+    },
+    {
+      "name": "unknown-upload-field",
+      "target": "upload",
+      "json": { "uploadUrl": "https://upload.example/1", "unexpected": true }
+    },
+    {
+      "name": "unsafe-upload-size",
+      "target": "upload-request",
+      "json": {
+        "localStorageId": "local:blob",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 9007199254740992,
+        "runtime": {
+          "schemaHash": "schema-parity",
+          "moduleGraphHash": "module-parity",
+          "contractId": "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546"
+        }
+      }
+    },
+    { "name": "trailing-envelope-json", "target": "envelope", "json": "{} {}" }
+  ]
+}

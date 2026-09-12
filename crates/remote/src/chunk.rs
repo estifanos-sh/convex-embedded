@@ -10,11 +10,11 @@ use crate::{transport::ServerMessage, RemoteError, RemoteResult};
 
 /// Ceilings every inbound frame on a connection must respect.
 #[derive(Debug, Clone, Copy)]
-pub struct ChunkLimits {
+pub(crate) struct ChunkLimits {
     /// Largest raw frame, and largest assembled `Transition`, in bytes.
-    pub message_bytes: usize,
+    pub(crate) message_bytes: usize,
     /// Largest number of parts one `Transition` may be split into.
-    pub total_parts: u32,
+    pub(crate) total_parts: u32,
 }
 
 impl Default for ChunkLimits {
@@ -38,19 +38,19 @@ struct Pending {
 
 /// Joins `TransitionChunk` frames for the lifetime of one WebSocket connection.
 #[derive(Debug, Default)]
-pub struct TransitionChunkDecoder {
+pub(crate) struct TransitionChunkDecoder {
     limits: ChunkLimits,
     pending: Option<Pending>,
 }
 
 impl TransitionChunkDecoder {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    #[must_use]
-    pub fn with_limits(limits: ChunkLimits) -> Self {
+    #[cfg(test)]
+    fn with_limits(limits: ChunkLimits) -> Self {
         Self {
             limits,
             pending: None,
@@ -63,7 +63,7 @@ impl TransitionChunkDecoder {
     /// connection would splice into the next connection's frames and assemble a message the
     /// deployment never sent, so every host must call this on connect, on transport error, and on
     /// close.
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.pending = None;
     }
 
@@ -71,7 +71,7 @@ impl TransitionChunkDecoder {
     ///
     /// Returns `None` while a chunk sequence is still incomplete: the frame was consumed and there
     /// is no message for the actor yet.
-    pub fn accept(&mut self, raw: &str) -> RemoteResult<Option<ServerMessage>> {
+    pub(crate) fn accept(&mut self, raw: &str) -> RemoteResult<Option<ServerMessage>> {
         let decoded = self.decode(raw);
         if decoded.is_err() {
             self.pending = None;

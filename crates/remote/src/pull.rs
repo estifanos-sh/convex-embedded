@@ -132,8 +132,7 @@ pub struct PullPage {
     pub result: Option<PullResult>,
 }
 
-/// Build the retained pull request. The app query runs under normal Convex auth; `clientId` is
-/// operational only and `schemaHash` is generated from the local schema.
+/// Build the retained pull request. The app query runs under normal Convex auth.
 pub fn args(
     runtime: &RuntimeWireIdentity,
     pull_args: &serde_json::Value,
@@ -306,6 +305,14 @@ pub fn decode(value: Value) -> RemoteResult<PullPage> {
             "embedded:pull result must be an object".to_owned(),
         ));
     };
+    if fields
+        .keys()
+        .any(|key| !["members", "changes", "crdt", "result", "resultRows"].contains(&key.as_str()))
+    {
+        return Err(RemoteError::Protocol(
+            "embedded:pull result contains unknown fields".to_owned(),
+        ));
+    }
     let members = decode_members(fields.get("members"))?;
     let Some(Value::Array(rows)) = fields.get("changes") else {
         return Err(RemoteError::Protocol(
@@ -574,7 +581,26 @@ pub fn decode_checkpoint_page(value: Value) -> RemoteResult<CheckpointResult> {
         ));
     };
     if matches!(fields.get("kind"), Some(Value::String(kind)) if kind == "stale") {
-        return Ok(CheckpointResult::Stale);
+        if fields.len() == 1 {
+            return Ok(CheckpointResult::Stale);
+        }
+        return Err(RemoteError::Protocol(
+            "stale checkpoint result contains unknown fields".to_owned(),
+        ));
+    }
+    if fields.keys().any(|key| {
+        ![
+            "checkpoint",
+            "chunks",
+            "effects",
+            "continueCursor",
+            "isDone",
+        ]
+        .contains(&key.as_str())
+    }) {
+        return Err(RemoteError::Protocol(
+            "checkpoint result contains unknown fields".to_owned(),
+        ));
     }
     let checkpoint = decode_checkpoint(fields.get("checkpoint"))?;
     let Some(Value::Array(values)) = fields.get("chunks") else {
@@ -653,7 +679,20 @@ pub fn decode_causal_page(value: Value) -> RemoteResult<CausalResult> {
         ));
     };
     if matches!(fields.get("kind"), Some(Value::String(kind)) if kind == "stale") {
-        return Ok(CausalResult::Stale);
+        if fields.len() == 1 {
+            return Ok(CausalResult::Stale);
+        }
+        return Err(RemoteError::Protocol(
+            "stale causal result contains unknown fields".to_owned(),
+        ));
+    }
+    if fields
+        .keys()
+        .any(|key| !["effects", "continueCursor", "isDone"].contains(&key.as_str()))
+    {
+        return Err(RemoteError::Protocol(
+            "causal result contains unknown fields".to_owned(),
+        ));
     }
     let Some(Value::Array(values)) = fields.get("effects") else {
         return Err(RemoteError::Protocol(
@@ -686,6 +725,14 @@ pub fn decode_cursor(value: Value) -> RemoteResult<CursorPage> {
             "cursor resolution result must be an object".to_owned(),
         ));
     };
+    if fields
+        .keys()
+        .any(|key| !["found", "cursor", "isDone"].contains(&key.as_str()))
+    {
+        return Err(RemoteError::Protocol(
+            "cursor result contains unknown fields".to_owned(),
+        ));
+    }
     let found = match fields.get("found") {
         Some(Value::Boolean(value)) => *value,
         _ => {
@@ -978,7 +1025,6 @@ mod tests {
     #[test]
     fn decode_rejects_a_result_without_membership() {
         let value = Value::try_from(serde_json::json!({
-            "reseed": true,
             "changes": [],
             "crdt": [],
         }))

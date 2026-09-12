@@ -95,7 +95,7 @@ mod tests {
 
     /// Both bindings decode the same files: `crates/node` builds its `Js*` objects from these
     /// payloads and `crates/mobile` deserializes them, so a golden that differs between the two
-    /// sides is recorded drift rather than a formatting accident. `law:fake-parity`.
+    /// sides is recorded drift rather than a formatting accident.
     const SCHEMA: &str = include_str!("../../fixtures/schema.json");
     const SCALAR: &str = include_str!("../../fixtures/scalar.json");
     const READ: &str = include_str!("../../fixtures/read.json");

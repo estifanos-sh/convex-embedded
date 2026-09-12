@@ -15,7 +15,7 @@ use crate::{clock_read, close_handle, open_path, request_bytes, BridgeError};
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_bridgeContractId(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jni::sys::jstring {
     env.new_string(storage::CURRENT_MOBILE_BRIDGE_CONTRACT_ID)
@@ -25,7 +25,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_bridgeContractId(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_wireContractId(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jni::sys::jstring {
     env.new_string(storage::CURRENT_WIRE_CONTRACT_ID)
@@ -35,7 +35,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_wireContractId(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_storageBindingContractId(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass<'_>,
 ) -> jni::sys::jstring {
     env.new_string(storage::CURRENT_STORAGE_BINDING_CONTRACT_ID)

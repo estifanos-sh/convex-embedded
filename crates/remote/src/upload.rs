@@ -106,7 +106,16 @@ impl RemoteUploader for HttpRemoteUploader {
     }
 }
 
-pub(crate) fn args(upload: &PendingUpload, runtime: &RuntimeWireIdentity) -> ConvexArgs {
+pub(crate) fn args(
+    upload: &PendingUpload,
+    runtime: &RuntimeWireIdentity,
+) -> RemoteResult<ConvexArgs> {
+    const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+    if !(0..=MAX_SAFE_INTEGER).contains(&upload.size) {
+        return Err(RemoteError::Protocol(
+            "pending upload size must be a nonnegative safe integer".to_owned(),
+        ));
+    }
     let mut args = BTreeMap::from([
         (
             "localStorageId".to_owned(),
@@ -138,7 +147,7 @@ pub(crate) fn args(upload: &PendingUpload, runtime: &RuntimeWireIdentity) -> Con
             ),
         ])),
     );
-    args
+    Ok(args)
 }
 
 pub(crate) fn decode_upload_url(value: Value) -> RemoteResult<String> {
@@ -147,6 +156,11 @@ pub(crate) fn decode_upload_url(value: Value) -> RemoteResult<String> {
             "embedded:upload result must be an object".to_owned(),
         ));
     };
+    if object.len() != 1 || !object.contains_key("uploadUrl") {
+        return Err(RemoteError::Protocol(
+            "embedded:upload result contains unknown fields".to_owned(),
+        ));
+    }
     let Some(Value::String(upload_url)) = object.remove("uploadUrl") else {
         return Err(RemoteError::Protocol(
             "embedded:upload result missing uploadUrl".to_owned(),

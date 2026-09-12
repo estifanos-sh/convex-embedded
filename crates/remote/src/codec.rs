@@ -58,3 +58,49 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_integral_number_is_exactly_an_exact_integer() {
+        assert_eq!(
+            expect_integral_number(&Value::Int64(-7), "epoch").expect("int64 passes through"),
+            -7
+        );
+        assert_eq!(
+            expect_integral_number(&Value::Float64(42.0), "epoch").expect("integral float admits"),
+            42
+        );
+
+        for (value, why) in [
+            (1.5_f64, "a fractional float is not an integer"),
+            (f64::NAN, "NaN would cast to zero"),
+            (f64::INFINITY, "an infinity has no integer value"),
+            (f64::NEG_INFINITY, "an infinity has no integer value"),
+            (1e300, "a magnitude above i64::MAX would saturate"),
+            (-1e300, "a magnitude below i64::MIN would saturate"),
+        ] {
+            assert!(
+                expect_integral_number(&Value::Float64(value), "epoch").is_err(),
+                "{why}: {value} was admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn a_string_field_refuses_every_other_value() {
+        assert_eq!(
+            expect_string(&Value::String("id".to_owned()), "table").expect("string passes"),
+            "id"
+        );
+        assert!(expect_string(&Value::Int64(1), "table").is_err());
+    }
+
+    #[test]
+    fn hex_pads_every_byte_to_two_digits() {
+        assert_eq!(hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+        assert_eq!(hex(&[]), "");
+    }
+}

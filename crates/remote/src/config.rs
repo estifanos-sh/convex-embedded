@@ -7,7 +7,7 @@ use storage::{RuntimeWireIdentity, CURRENT_WIRE_CONTRACT_ID};
 use crate::{RemoteError, RemoteResult};
 
 /// Reserved local partition key for unauthenticated data; non-hex so it never collides with a `hashValue` digest.
-pub const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
+pub(crate) const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
 
 #[derive(Debug, Clone)]
 pub struct DeploymentUrl {
@@ -24,9 +24,7 @@ impl DeploymentUrl {
                 "deployment url must include a host".to_owned(),
             ));
         };
-        // URL schemes are case-insensitive, and `url::Url::parse` lowercased them before this
-        // hand parser replaced it. Matching case-sensitively here would reject a deployment url
-        // that used to work.
+        // URL schemes are case-insensitive, so normalize before dispatch.
         let scheme = match scheme.to_ascii_lowercase().as_str() {
             "https" => "wss",
             "http" => "ws",
@@ -61,7 +59,7 @@ impl DeploymentUrl {
     }
 
     #[must_use]
-    pub fn sync_url(&self) -> String {
+    pub(crate) fn sync_url(&self) -> String {
         self.sync.clone()
     }
 }
@@ -75,9 +73,9 @@ impl FromStr for DeploymentUrl {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientId(String);
+pub struct ConvexClientHeader(String);
 
-impl ClientId {
+impl ConvexClientHeader {
     pub fn new(value: impl Into<String>) -> RemoteResult<Self> {
         let value = value.into();
         if value.is_empty()
@@ -86,19 +84,20 @@ impl ClientId {
                 .any(|byte| !byte.is_ascii() || byte.is_ascii_control())
         {
             return Err(RemoteError::InvalidConfig(
-                "client id must be non-empty visible ASCII".to_owned(),
+                "Convex client header must be non-empty visible ASCII".to_owned(),
             ));
         }
         Ok(Self(value))
     }
 
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl Default for ClientId {
+impl Default for ConvexClientHeader {
     fn default() -> Self {
         Self("convex-embedded-rust".to_owned())
     }
@@ -128,8 +127,7 @@ pub enum RemoteAuth {
 
 pub struct RemoteConfig {
     pub deployment_url: DeploymentUrl,
-    pub client_id: ClientId,
-    pub author_client_id: ClientId,
+    pub convex_client_header: ConvexClientHeader,
     pub auth: RemoteAuth,
     pub runtime: RuntimeWireIdentity,
     pub timing: RemoteTiming,
@@ -140,8 +138,7 @@ impl RemoteConfig {
     pub fn new(deployment_url: DeploymentUrl) -> Self {
         Self {
             deployment_url,
-            client_id: ClientId::default(),
-            author_client_id: ClientId::default(),
+            convex_client_header: ConvexClientHeader::default(),
             auth: RemoteAuth::None,
             runtime: RuntimeWireIdentity {
                 schema_hash: "local".to_owned(),
@@ -154,10 +151,10 @@ impl RemoteConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteFunction(UdfPath);
+pub(crate) struct RemoteFunction(UdfPath);
 
 impl RemoteFunction {
-    pub fn parse(input: &str) -> RemoteResult<Self> {
+    pub(crate) fn parse(input: &str) -> RemoteResult<Self> {
         input
             .parse()
             .map(Self)
@@ -165,7 +162,7 @@ impl RemoteFunction {
     }
 
     #[must_use]
-    pub fn into_udf_path(self) -> UdfPath {
+    pub(crate) fn into_udf_path(self) -> UdfPath {
         self.0
     }
 }
@@ -188,9 +185,8 @@ mod tests {
             .sync_url()
     }
 
-    /// This grammar is hand-written rather than `url::Url::parse`, which cost ~107 KB of ICU
-    /// tables in the browser artifact. Nothing else pins it, so a silent narrowing here would
-    /// reject a deployment url that used to open and no other test would notice.
+    /// This grammar avoids `url::Url::parse` and its ~107 KB of ICU tables in the browser artifact.
+    /// These cases prevent a silent narrowing of accepted deployment URLs.
     #[test]
     fn parses_the_deployment_url_grammar_the_url_crate_accepted() {
         assert_eq!(

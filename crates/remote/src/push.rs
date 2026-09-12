@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 
 use convex::Value;
 use storage::{
-    ArgRef, AuthoritativeChange, BaseVersion, CrdtEffect, CrdtFieldKind, CrdtReadWitness,
-    InsertRef, Order, PushEnvelope, PushOutcome, PushResponse, PushVerdict, RangeVersion,
-    ReadBound, ReadEquality, RejectionCode, RevisionCandidate, RevisionCheckpoint,
-    RevisionCheckpointOperation, RevisionContent, RuntimeWireIdentity, ScheduleRef, SettledInsert,
-    SettledSchedule, SettledUpload, UploadRef,
+    AuthoritativeChange, BaseVersion, CrdtEffect, CrdtFieldKind, CrdtReadWitness, InsertRef, Order,
+    PushEnvelope, PushOutcome, PushResponse, PushVerdict, RangeVersion, ReadBound, ReadEquality,
+    RejectionCode, RevisionCandidate, RevisionCheckpoint, RevisionCheckpointOperation,
+    RevisionContent, RuntimeWireIdentity, ScheduleRef, SettledInsert, SettledSchedule,
+    SettledUpload, UploadRef,
 };
 
 use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
@@ -16,18 +16,26 @@ use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
 #[allow(clippy::too_many_lines)]
 pub fn mutation_args(
     envelope: &PushEnvelope,
-    client_id: &str,
-    acknowledge_replay_id: Option<&str>,
+    replica_id: &str,
+    consumed_seq: i64,
 ) -> RemoteResult<ConvexArgs> {
+    let replica_id = exact_replica_id(replica_id)?;
+    if envelope.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= envelope.commit_seq {
+        return Err(RemoteError::Protocol(
+            "replica progress does not precede the mutation commit sequence".to_owned(),
+        ));
+    }
     let args = json_to_convex(envelope.args.clone())?;
     if !matches!(args, Value::Object(_)) {
         return Err(RemoteError::Protocol(
             "Embedded mutation arguments must be an object".to_owned(),
         ));
     }
-    let mut request = BTreeMap::from([
+    let request = BTreeMap::from([
         ("kind".to_owned(), Value::String("mutation".to_owned())),
-        ("clientId".to_owned(), Value::String(client_id.to_owned())),
+        ("replicaId".to_owned(), Value::String(replica_id)),
+        ("commitSeq".to_owned(), Value::Int64(envelope.commit_seq)),
+        ("consumedSeq".to_owned(), Value::Int64(consumed_seq)),
         (
             "functionName".to_owned(),
             Value::String(envelope.function.clone()),
@@ -49,10 +57,6 @@ pub fn mutation_args(
         (
             "resultHash".to_owned(),
             Value::String(envelope.result_hash.clone()),
-        ),
-        (
-            "argRefs".to_owned(),
-            Value::Array(envelope.arg_refs.iter().map(encode_arg_ref).collect()),
         ),
         (
             "inserts".to_owned(),
@@ -115,16 +119,57 @@ pub fn mutation_args(
             ),
         ),
     ]);
-    if let Some(replay_id) = acknowledge_replay_id {
-        request.insert(
-            "acknowledgeReplayId".to_owned(),
-            Value::String(replay_id.to_owned()),
-        );
-    }
     Ok(BTreeMap::from([(
         "request".to_owned(),
         Value::Object(request),
     )]))
+}
+
+pub(crate) fn progress_args(
+    replica_id: &str,
+    consumed_seq: i64,
+    runtime: &RuntimeWireIdentity,
+) -> RemoteResult<ConvexArgs> {
+    let replica_id = exact_replica_id(replica_id)?;
+    if consumed_seq < 0 {
+        return Err(RemoteError::Protocol(
+            "replica consumed sequence must be non-negative".to_owned(),
+        ));
+    }
+    let request = BTreeMap::from([
+        ("kind".to_owned(), Value::String("progress".to_owned())),
+        ("replicaId".to_owned(), Value::String(replica_id)),
+        ("consumedSeq".to_owned(), Value::Int64(consumed_seq)),
+        ("runtime".to_owned(), encode_runtime(runtime)),
+    ]);
+    Ok(BTreeMap::from([(
+        "request".to_owned(),
+        Value::Object(request),
+    )]))
+}
+
+pub(crate) fn replica_id_hex(replica_id: [u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(32);
+    for byte in replica_id {
+        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    encoded
+}
+
+fn exact_replica_id(value: &str) -> RemoteResult<String> {
+    let replica = value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && value.bytes().any(|byte| byte != b'0');
+    if !replica {
+        return Err(RemoteError::Protocol(
+            "replicaId must be a nonzero lowercase 32-hex value".to_owned(),
+        ));
+    }
+    Ok(value.to_owned())
 }
 
 fn encode_revision_candidate(candidate: &RevisionCandidate) -> RemoteResult<Value> {
@@ -161,6 +206,7 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
             ),
         ),
         ("table".to_owned(), Value::String(checkpoint.table.clone())),
+        ("rowId".to_owned(), Value::String(checkpoint.row_id.clone())),
         (
             "snapshots".to_owned(),
             Value::Array(
@@ -244,19 +290,6 @@ fn encode_upload_ref(reference: &UploadRef) -> Value {
             Value::Float64(reference.ordinal as f64),
         ),
     ]))
-}
-
-fn encode_arg_ref(reference: &ArgRef) -> Value {
-    match reference {
-        ArgRef::Insert { path, insert } => Value::Object(BTreeMap::from([
-            ("path".to_owned(), Value::String(path.clone())),
-            ("insert".to_owned(), encode_insert_ref(insert)),
-        ])),
-        ArgRef::Schedule { path, schedule } => Value::Object(BTreeMap::from([
-            ("path".to_owned(), Value::String(path.clone())),
-            ("schedule".to_owned(), encode_schedule_ref(schedule)),
-        ])),
-    }
 }
 
 fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
@@ -364,7 +397,7 @@ fn encode_crdt_effect(effect: &CrdtEffect) -> RemoteResult<Value> {
             "effectId".to_owned(),
             Value::String(effect.effect_id.clone()),
         ),
-        ("peerId".to_owned(), Value::String(effect.peer_id.clone())),
+        ("actorId".to_owned(), Value::String(effect.actor_id.clone())),
         ("table".to_owned(), Value::String(effect.table.clone())),
         ("rowId".to_owned(), Value::String(effect.row_id.clone())),
         ("field".to_owned(), Value::String(effect.field.clone())),
@@ -398,6 +431,30 @@ pub fn decode_envelope(json: &str) -> RemoteResult<PushEnvelope> {
     let value: serde_json::Value = serde_json::from_str(json)
         .map_err(|error| RemoteError::Protocol(format!("push envelope was not JSON: {error}")))?;
     let fields = json_object(&value, "push envelope")?;
+    exact_json_fields(
+        fields,
+        &[
+            "mutationId",
+            "commitSeq",
+            "clientRuntime",
+            "functionName",
+            "resultHash",
+            "idPaths",
+            "mutationTime",
+            "randomSeed",
+            "localInserts",
+            "localSchedules",
+            "inserts",
+            "reads",
+            "schedules",
+            "uploads",
+            "afterImages",
+            "crdt",
+            "revisionCheckpoints",
+        ],
+        &["args", "replayId", "logicalFingerprint"],
+        "push envelope",
+    )?;
     let local_inserts = json_string_array(fields.get("localInserts"), "localInserts")?;
     let runtime =
         decode_runtime(fields.get("clientRuntime").ok_or_else(|| {
@@ -434,10 +491,6 @@ pub fn decode_envelope(json: &str) -> RemoteResult<PushEnvelope> {
         inserts: json_array(fields, "inserts")?
             .iter()
             .map(decode_insert_ref)
-            .collect::<RemoteResult<Vec<_>>>()?,
-        arg_refs: json_array(fields, "argRefs")?
-            .iter()
-            .map(decode_arg_ref)
             .collect::<RemoteResult<Vec<_>>>()?,
         read_set: json_array(fields, "reads")?
             .iter()
@@ -593,6 +646,12 @@ fn decode_revision_candidate(value: &serde_json::Value) -> RemoteResult<Revision
 
 fn decode_insert_ref(value: &serde_json::Value) -> RemoteResult<InsertRef> {
     let fields = json_object(value, "insert reference")?;
+    exact_json_fields(
+        fields,
+        &["mutationId", "ordinal", "table"],
+        &[],
+        "insert reference",
+    )?;
     Ok(InsertRef {
         mutation_id: json_string(fields, "mutationId")?,
         ordinal: json_usize(fields, "ordinal")?,
@@ -602,6 +661,12 @@ fn decode_insert_ref(value: &serde_json::Value) -> RemoteResult<InsertRef> {
 
 fn decode_schedule_ref(value: &serde_json::Value) -> RemoteResult<ScheduleRef> {
     let fields = json_object(value, "schedule reference")?;
+    exact_json_fields(
+        fields,
+        &["mutationId", "ordinal"],
+        &[],
+        "schedule reference",
+    )?;
     Ok(ScheduleRef {
         mutation_id: json_string(fields, "mutationId")?,
         ordinal: json_usize(fields, "ordinal")?,
@@ -610,28 +675,11 @@ fn decode_schedule_ref(value: &serde_json::Value) -> RemoteResult<ScheduleRef> {
 
 fn decode_upload_ref(value: &serde_json::Value) -> RemoteResult<UploadRef> {
     let fields = json_object(value, "upload reference")?;
+    exact_json_fields(fields, &["mutationId", "ordinal"], &[], "upload reference")?;
     Ok(UploadRef {
         mutation_id: json_string(fields, "mutationId")?,
         ordinal: json_usize(fields, "ordinal")?,
     })
-}
-
-fn decode_arg_ref(value: &serde_json::Value) -> RemoteResult<ArgRef> {
-    let fields = json_object(value, "argument reference")?;
-    let path = json_string(fields, "path")?;
-    match (fields.get("insert"), fields.get("schedule")) {
-        (Some(insert), None) => Ok(ArgRef::Insert {
-            path,
-            insert: decode_insert_ref(insert)?,
-        }),
-        (None, Some(schedule)) => Ok(ArgRef::Schedule {
-            path,
-            schedule: decode_schedule_ref(schedule)?,
-        }),
-        _ => Err(RemoteError::Protocol(
-            "argument reference must contain exactly one insert or schedule reference".to_owned(),
-        )),
-    }
 }
 
 fn decode_read_witness(value: &serde_json::Value) -> RemoteResult<BaseVersion> {
@@ -786,7 +834,7 @@ fn decode_crdt_effect(value: &serde_json::Value) -> RemoteResult<CrdtEffect> {
     }
     Ok(CrdtEffect {
         effect_id: json_string(fields, "effectId")?,
-        peer_id: exact_peer_id(json_string(fields, "peerId")?)?,
+        actor_id: exact_actor_id(json_string(fields, "actorId")?)?,
         table: json_string(fields, "table")?,
         row_id: json_string(fields, "rowId")?,
         field: json_string(fields, "field")?,
@@ -803,21 +851,15 @@ fn decode_crdt_effect(value: &serde_json::Value) -> RemoteResult<CrdtEffect> {
     })
 }
 
-/// A peer names either a device, spelled as an exact unsigned decimal, or an actor directly,
-/// spelled as thirty-two lowercase hex digits.
-///
-/// The second spelling is what the reserved seed uses, and a row whose collaborative field is
-/// seeded non-empty puts it straight into this envelope. Admitting only the first meant the store
-/// could not push its own initializer.
-fn exact_peer_id(value: String) -> RemoteResult<String> {
-    let decimal = !value.is_empty()
-        && !(value.len() > 1 && value.starts_with('0'))
-        && value.parse::<u64>().is_ok();
-    let actor = value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
-    if !decimal && !actor {
+fn exact_actor_id(value: String) -> RemoteResult<String> {
+    let actor = value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && value.bytes().any(|byte| byte != b'0');
+    if !actor {
         return Err(RemoteError::Protocol(
-            "CRDT effect peerId must be an exact unsigned decimal string or a 32-hex actor"
-                .to_owned(),
+            "CRDT effect actorId must be a nonzero lowercase 32-hex actor".to_owned(),
         ));
     }
     Ok(value)
@@ -1230,9 +1272,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use convex::Value;
-    use storage::{BaseVersion, CrdtReadWitness, PushVerdict, RejectionCode};
+    use storage::{BaseVersion, CrdtReadWitness, PushVerdict, RejectionCode, RuntimeWireIdentity};
 
-    use super::{decode_envelope, decode_push_response, mutation_args, RemoteError};
+    use super::{decode_envelope, decode_push_response, mutation_args, progress_args, RemoteError};
 
     fn envelope_with_after_images(after_images: &serde_json::Value) -> String {
         serde_json::json!({
@@ -1252,7 +1294,6 @@ mod tests {
             "localInserts": [],
             "localSchedules": [],
             "inserts": [],
-            "argRefs": [],
             "reads": [],
             "schedules": [],
             "uploads": [],
@@ -1263,14 +1304,14 @@ mod tests {
         .to_string()
     }
 
-    fn envelope_with_crdt(peer_id: &str) -> String {
+    fn envelope_with_crdt(actor_id: &str) -> String {
         // Empty payload bytes, so the hash is the SHA-256 of nothing and the fixture needs no
         // crypto of its own; the peer id is the only thing under test here.
         let base = envelope_with_after_images(&serde_json::json!([]));
         let mut value: serde_json::Value = serde_json::from_str(&base).expect("parse envelope");
         value["crdt"] = serde_json::json!([{
             "effectId": "e1",
-            "peerId": peer_id,
+            "actorId": actor_id,
             "table": "documents",
             "rowId": "documents|1",
             "field": "body",
@@ -1283,19 +1324,53 @@ mod tests {
         value.to_string()
     }
 
-    /// The reserved seed peer is a 32-hex actor, and a non-empty seeded field puts it straight into
-    /// the push envelope. A gate that admits only decimal cannot carry the store's own initializer.
     #[test]
-    fn the_reserved_seed_peer_survives_a_push_envelope() {
-        decode_envelope(&envelope_with_crdt("7")).expect("a decimal peer decodes");
-        decode_envelope(&envelope_with_crdt(storage::crdt::SEED_PEER_TEXT))
-            .expect("the reserved seed peer decodes");
+    fn canonical_actor_id_survives_a_push_envelope() {
+        decode_envelope(&envelope_with_crdt(storage::crdt::SEED_ACTOR_ID))
+            .expect("the reserved seed actor decodes");
+    }
+
+    #[test]
+    fn numeric_actor_id_is_rejected() {
+        assert!(decode_envelope(&envelope_with_crdt("7")).is_err());
+    }
+
+    #[test]
+    fn uppercase_actor_id_is_rejected() {
+        assert!(decode_envelope(&envelope_with_crdt("AABBCCDDEEFF00112233445566778899")).is_err());
+    }
+
+    #[test]
+    fn zero_actor_id_is_rejected() {
+        assert!(decode_envelope(&envelope_with_crdt("00000000000000000000000000000000")).is_err());
+    }
+
+    #[test]
+    fn retired_peer_id_field_is_rejected() {
+        let mut envelope: serde_json::Value =
+            serde_json::from_str(&envelope_with_crdt("00000000000000000000000000000001"))
+                .expect("parse envelope");
+        let effect = envelope["crdt"][0]
+            .as_object_mut()
+            .expect("CRDT effect object");
+        let actor = effect.remove("actorId").expect("actor id");
+        effect.insert("peerId".to_owned(), actor);
+        assert!(decode_envelope(&envelope.to_string()).is_err());
     }
 
     #[test]
     fn present_after_images_array_decodes() {
         let json = envelope_with_after_images(&serde_json::json!([]));
         assert!(decode_envelope(&json).is_ok());
+    }
+
+    #[test]
+    fn unknown_argument_reference_field_is_rejected() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
+        value["argRefs"] = serde_json::json!([]);
+        let error = decode_envelope(&value.to_string()).unwrap_err();
+        assert!(matches!(error, RemoteError::Protocol(_)), "{error:?}");
     }
 
     #[test]
@@ -1308,7 +1383,7 @@ mod tests {
             "creationTime": 1,
         }]));
         let envelope = decode_envelope(&json).unwrap();
-        let args = mutation_args(&envelope, "client", None).unwrap();
+        let args = mutation_args(&envelope, "00000000000000000000000000000001", 0).unwrap();
         let Value::Object(request) = &args["request"] else {
             panic!("request must be an object");
         };
@@ -1319,6 +1394,76 @@ mod tests {
             panic!("after image must be an object");
         };
         assert!(!after_image.contains_key("creationTime"));
+    }
+
+    #[test]
+    fn mutation_request_carries_only_replica_progress_identity() {
+        let envelope =
+            decode_envelope(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
+        let args = mutation_args(&envelope, "00000000000000000000000000000001", 0).unwrap();
+        let Value::Object(request) = &args["request"] else {
+            panic!("request must be an object");
+        };
+        assert_eq!(
+            request.get("replicaId"),
+            Some(&Value::String(
+                "00000000000000000000000000000001".to_owned()
+            ))
+        );
+        assert_eq!(
+            request.get("commitSeq"),
+            Some(&Value::Int64(envelope.commit_seq))
+        );
+        assert_eq!(request.get("consumedSeq"), Some(&Value::Int64(0)));
+        assert!(!request.contains_key("clientId"));
+        assert!(!request.contains_key("acknowledgeReplayId"));
+    }
+
+    #[test]
+    fn mutation_request_refuses_noncanonical_replica_progress() {
+        let envelope =
+            decode_envelope(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
+        assert!(mutation_args(&envelope, "01", 0).is_err());
+        assert!(mutation_args(&envelope, "00000000000000000000000000000001", -1).is_err());
+        assert!(mutation_args(
+            &envelope,
+            "00000000000000000000000000000001",
+            envelope.commit_seq,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn progress_request_carries_the_current_runtime_contract() {
+        let runtime = RuntimeWireIdentity {
+            schema_hash: "local".to_owned(),
+            module_graph_hash: "local".to_owned(),
+            contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
+        };
+        let args = progress_args("00000000000000000000000000000001", 7, &runtime).unwrap();
+        let Value::Object(request) = &args["request"] else {
+            panic!("request must be an object");
+        };
+        assert_eq!(
+            request.get("kind"),
+            Some(&Value::String("progress".to_owned()))
+        );
+        assert_eq!(request.get("consumedSeq"), Some(&Value::Int64(7)));
+        assert!(!request.contains_key("replayId"));
+        assert_eq!(
+            request.get("runtime"),
+            Some(&Value::Object(BTreeMap::from([
+                ("schemaHash".to_owned(), Value::String("local".to_owned())),
+                (
+                    "moduleGraphHash".to_owned(),
+                    Value::String("local".to_owned()),
+                ),
+                (
+                    "contractId".to_owned(),
+                    Value::String(storage::CURRENT_WIRE_CONTRACT_ID.to_owned()),
+                ),
+            ])))
+        );
     }
 
     #[test]
@@ -1373,7 +1518,7 @@ mod tests {
         assert!(range.equality[0].commit_ts);
         assert!(range.lower.as_ref().unwrap().commit_ts);
 
-        let encoded = mutation_args(&envelope, "client", None).unwrap();
+        let encoded = mutation_args(&envelope, "00000000000000000000000000000001", 0).unwrap();
         let Value::Object(request) = &encoded["request"] else {
             panic!("request must be an object");
         };
@@ -1437,7 +1582,7 @@ mod tests {
             ]
         );
 
-        let encoded = mutation_args(&envelope, "client", None).unwrap();
+        let encoded = mutation_args(&envelope, "00000000000000000000000000000001", 0).unwrap();
         let Value::Object(request) = &encoded["request"] else {
             panic!("request must be an object");
         };

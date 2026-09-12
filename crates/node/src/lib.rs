@@ -50,14 +50,16 @@ use remote::{
 use storage::RemotePageWriteResult;
 use storage::{
     Bound, ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, CrdtCheckpoint,
-    CrdtEffectCursor, CrdtEffectPage, CrdtEffectRecord, CrdtFieldDef, CrdtFieldKind,
-    CrdtFieldManifest, CrdtMaterialization, CrdtOp, CrdtOperation, CrdtRestore, CrdtWireOp,
-    DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite, EmbeddedStore, FileMetadata, FileStore,
-    IdMapping, IdMappingContent, IndexDef, LocalFieldDef, LocalFieldDelete, LocalFieldWrite,
-    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
-    OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, ResultEntry, RowChange, RowHead,
-    RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StorageError, StoreSchema,
-    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
+    CrdtEffectCursor, CrdtEffectPage, CrdtEffectRecord, CrdtFieldAuthorRequest, CrdtFieldDef,
+    CrdtFieldKind, CrdtFieldManifest, CrdtMaterialization, CrdtMaterializedReadRequest,
+    CrdtObservation, CrdtOp, CrdtOperation, CrdtProjectedValue, CrdtRefusal, CrdtRefusalPage,
+    CrdtRestore, CrdtToken, CrdtVisibilityGroup, CrdtWireOp, DeleteIn, DeleteResult,
+    DirtyHeadDebug, DocWrite, EmbeddedStore, FileMetadata, FileStore, IdMapping, IdMappingContent,
+    IndexDef, LocalFieldDef, LocalFieldDelete, LocalFieldWrite, MigrationCandidate, MigrationStep,
+    MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginPage, Page,
+    PendingUpload, ReadSpec, ResultEntry, RowChange, RowHead, RowKey, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, StorageError, StoreSchema, TableDef, TablePlacement, UploadLease,
+    UploadLeaseWrite, WriteBatch,
 };
 
 #[napi(js_name = "bindingContractId")]
@@ -240,6 +242,7 @@ pub struct JsCrdtOp {
     pub table: String,
     pub id: String,
     pub field: String,
+    pub seed_json: Option<String>,
     pub kind: String,
     pub delta: Option<f64>,
     pub update: Option<Uint8Array>,
@@ -280,7 +283,7 @@ pub struct JsCommitResult {
 #[napi(object)]
 pub struct JsCrdtWireOp {
     pub effect_id: String,
-    pub peer_id: String,
+    pub actor_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -361,7 +364,7 @@ pub struct JsCrdtCheckpoint {
 #[napi(object)]
 pub struct JsCrdtEffect {
     pub effect_id: String,
-    pub peer_id: Option<String>,
+    pub actor_id: Option<String>,
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -380,6 +383,50 @@ pub struct JsCrdtEffectPage {
     pub entries: Vec<JsCrdtEffect>,
     pub cursor: Option<JsCrdtEffectCursor>,
     pub is_done: bool,
+}
+
+#[napi(object)]
+pub struct JsCrdtRefusalRef {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub id: JsCrdtToken,
+}
+
+#[napi(object)]
+pub struct JsCrdtFieldPageRead {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub limit: i64,
+    pub cursor: Option<String>,
+}
+
+#[napi(object)]
+pub struct JsCrdtRefusalCause {
+    pub code: Option<String>,
+    pub message: String,
+}
+
+#[napi(object)]
+pub struct JsCrdtRefusal {
+    pub id: JsCrdtToken,
+    pub code: String,
+    pub cause: JsCrdtRefusalCause,
+}
+
+#[napi(object)]
+pub struct JsCrdtRefusalPage {
+    pub page: Vec<JsCrdtRefusal>,
+    pub is_done: bool,
+    pub continue_cursor: String,
+}
+
+#[napi(object)]
+pub struct JsCrdtChangePage {
+    pub page: Vec<serde_json::Value>,
+    pub is_done: bool,
+    pub continue_cursor: String,
 }
 
 #[napi(object)]
@@ -544,7 +591,7 @@ pub struct JsScheduledJob {
 #[napi(object)]
 pub struct JsRemoteStartOptions {
     pub auth: Option<JsFunction>,
-    pub client_id: Option<String>,
+    pub convex_client_header: Option<String>,
     pub module_graph_hash: String,
     pub notify: Option<JsFunction>,
     pub operation_timeout_ms: Option<u32>,
@@ -595,14 +642,9 @@ pub struct JsReroot {
     pub table: String,
     pub id: String,
     pub rev_id: String,
-    pub server_doc_id: Option<String>,
-    pub base_root_id: Option<String>,
-    pub base_node_id: Option<String>,
-    pub attached_node_id: Option<String>,
-    pub current_root_id: Option<String>,
 }
 
-/// Bounded, live-only reason a replay was retired. Never persisted; the durable disposition
+/// Bounded, live-only reason a replay was rejected. Never persisted; the durable disposition
 /// stays the closed settlement `code`.
 #[napi(object)]
 pub struct JsRemoteMutationCause {
@@ -647,7 +689,6 @@ pub struct JsRemoteTick {
     pub retained_revisions: Vec<JsReroot>,
     pub settlements: Vec<JsRemoteMutationSettlement>,
     pub sent: u32,
-    pub receipts_pushed: u32,
     pub store_jobs: u32,
     pub pull_changes_applied: u32,
     pub pull_snapshots: u32,
@@ -660,8 +701,6 @@ pub struct JsRemoteTick {
 
 #[napi(object)]
 pub struct JsRemoteDocPush {
-    pub actor_queue_depth: u32,
-    pub actor_queue_ms: u32,
     pub state: String,
     pub tick: JsRemoteTick,
 }
@@ -691,8 +730,7 @@ struct WasmRemoteHandle {
     state: Arc<Mutex<WasmRemoteState>>,
 }
 
-/// Frames the browser transport queues for the actor before it refuses more, and the bytes those
-/// frames may hold. Mirrors the limits the worker host used to enforce for itself.
+/// Bounds the browser transport's queued actor frames and bytes before it refuses more.
 #[cfg(target_arch = "wasm32")]
 const REMOTE_INGRESS_FRAMES: usize = 128;
 #[cfg(target_arch = "wasm32")]
@@ -806,6 +844,34 @@ pub struct Store {
     inner: Arc<Mutex<Option<Inner>>>,
 }
 
+#[napi(object)]
+pub struct JsCrdtToken {
+    pub bytes: Uint8Array,
+    pub key: String,
+}
+
+#[napi(object)]
+pub struct JsCrdtVisibilityGroup {
+    pub group_id: JsCrdtToken,
+    pub operation_id: JsCrdtToken,
+    pub update: Uint8Array,
+}
+
+#[napi(object)]
+pub struct JsCrdtFieldAuthorRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: String,
+}
+
+#[napi(object)]
+pub struct JsCrdtAuthorExecution {
+    pub group_id: JsCrdtToken,
+    pub result: String,
+    pub update: Uint8Array,
+}
+
 /// The database methods whose two binding surfaces differ only in how the storage job is
 /// awaited: the native form posts it to the dedicated storage thread and awaits the result, the
 /// wasm form runs it inline on the calling worker. Both are emitted from this one body so a
@@ -835,7 +901,7 @@ macro_rules! store_shared_impl {
             }
 
             #[napi]
-            pub $($asyncness)* fn migration_begin(&self, schema: JsSchema) -> napi::Result<String> {
+            pub $($asyncness)* fn migration_prepare(&self, schema: JsSchema) -> napi::Result<String> {
                 let schema = to_schema(schema)?;
                 self.run($($capture)* |store| {
                     let candidate = store.migration_prepare(&schema)?;
@@ -851,7 +917,7 @@ macro_rules! store_shared_impl {
             }
 
             #[napi]
-            pub $($asyncness)* fn migration_bind(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
+            pub $($asyncness)* fn migration_bind_prepare(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
                 let schema = to_schema(schema)?;
                 self.run($($capture)* |store| store.migration_bind_prepare(&schema, generation))
                     $($awaiting)*
@@ -941,21 +1007,15 @@ macro_rules! store_shared_impl {
             }
 
             #[napi]
-            pub $($asyncness)* fn migration_commit(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
+            pub $($asyncness)* fn migration_cutover(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
                 let schema = to_schema(schema)?;
                 self.run($($capture)* |store| store.migration_cutover(&schema, generation))
                     $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn migration_retire_step(&self, generation: i64) -> napi::Result<String> {
-                self.run($($capture)* |store| migration_step_json(store.migration_retire_step(generation)?))
-                    $($awaiting)*
-            }
-
-            #[napi]
-            pub $($asyncness)* fn migration_retire(&self, generation: i64) -> napi::Result<()> {
-                self.run($($capture)* |store| store.migration_retire(generation))
+            pub $($asyncness)* fn migration_delete_step(&self, generation: i64) -> napi::Result<String> {
+                self.run($($capture)* |store| migration_step_json(store.migration_delete_step(generation)?))
                     $($awaiting)*
             }
 
@@ -1056,6 +1116,17 @@ macro_rules! store_shared_impl {
             }
 
             #[napi]
+            pub $($asyncness)* fn crdt_field_has_pending(
+                &self,
+                field: JsCrdtFieldRef,
+            ) -> napi::Result<bool> {
+                self.run($($capture)* |store| {
+                    store.crdt_field_has_pending(&field.table, &field.row_id, &field.field)
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
             pub $($asyncness)* fn crdt_manifest_read(
                 &self,
                 field: JsCrdtFieldRef,
@@ -1118,6 +1189,87 @@ macro_rules! store_shared_impl {
             }
 
             #[napi]
+            pub $($asyncness)* fn crdt_refusal_count(
+                &self,
+                field: JsCrdtFieldRef,
+            ) -> napi::Result<i64> {
+                self.run($($capture)* |store| {
+                    store
+                        .crdt_refusal_count(&field.table, &field.row_id, &field.field)
+                        .and_then(|count| {
+                            i64::try_from(count).map_err(|_| {
+                                StorageError::Unsatisfiable(
+                                    "CRDT refusal count exceeds JavaScript integer range".into(),
+                                )
+                            })
+                        })
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_refusal_get(
+                &self,
+                field: JsCrdtRefusalRef,
+            ) -> napi::Result<Option<JsCrdtRefusal>> {
+                let id = crdt_token(field.id);
+                self.run($($capture)* |store| {
+                    store
+                        .crdt_refusal_get(&field.table, &field.row_id, &field.field, &id)
+                        .map(|value| value.map(js_crdt_refusal))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_refusal_list(
+                &self,
+                request: JsCrdtFieldPageRead,
+            ) -> napi::Result<JsCrdtRefusalPage> {
+                let limit = usize::try_from(request.limit).map_err(|_| {
+                    napi::Error::from_reason("CRDT refusal page limit must be nonnegative")
+                })?;
+                self.run($($capture)* |store| {
+                    store
+                        .crdt_refusal_page_read(
+                            &request.table,
+                            &request.row_id,
+                            &request.field,
+                            limit,
+                            request.cursor.as_deref(),
+                        )
+                        .map(js_crdt_refusal_page)
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_refusal_remove(
+                &self,
+                field: JsCrdtRefusalRef,
+            ) -> napi::Result<bool> {
+                let id = crdt_token(field.id);
+                self.run($($capture)* |store| {
+                    store.crdt_refusal_remove(&field.table, &field.row_id, &field.field, &id)
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_change_list(
+                &self,
+                request: JsCrdtFieldPageRead,
+            ) -> napi::Result<JsCrdtChangePage> {
+                let limit = usize::try_from(request.limit).map_err(|_| napi::Error::from_reason("CRDT change page limit must be nonnegative"))?;
+                self.run($($capture)* |store| {
+                    store.crdt_tokenized_change_page_read(
+                        &request.table, &request.row_id, &request.field, limit, request.cursor.as_deref(),
+                    ).map(js_crdt_change_page)
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
             pub $($asyncness)* fn crdt_materialize_read(
                 &self,
                 table: String,
@@ -1150,6 +1302,64 @@ macro_rules! store_shared_impl {
                 self.run($($capture)* |store| store.crdt_value_read(&table, &row_id, &field, &ops))
                     $($awaiting)*
                     .and_then(crdt_value_json)
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_observation_read(
+                &self,
+                table: String,
+                row_id: String,
+                field: String,
+            ) -> napi::Result<Option<String>> {
+                self.run($($capture)* |store| store.crdt_observation_read(&table, &row_id, &field))
+                    $($awaiting)*
+                    .and_then(crdt_observation_json)
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_materialized_read(
+                &self,
+                table: String,
+                row_id: String,
+                field: String,
+                request_json: String,
+            ) -> napi::Result<Option<String>> {
+                let request = CrdtMaterializedReadRequest::from_json(&request_json).map_err(map_err)?;
+                self.run($($capture)* |store| {
+                    store
+                        .crdt_materialized_read(&table, &row_id, &field, request)
+                        .map(|result| result.map(storage::CrdtMaterializedReadResult::into_json))
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_field_visibility_encode(
+                &self,
+                request: JsCrdtFieldAuthorRequest,
+                target_group: JsCrdtToken,
+                visible: bool,
+            ) -> napi::Result<JsCrdtVisibilityGroup> {
+                let request = crdt_field_author_request(request)?;
+                let target_group = crdt_token(target_group);
+                self.run($($capture)* |store| {
+                    store.crdt_field_visibility_encode(request, &target_group, visible)
+                })
+                $($awaiting)*
+                .map(js_crdt_visibility_group)
+            }
+
+            #[napi]
+            pub $($asyncness)* fn crdt_field_author_execute(
+                &self,
+                request: JsCrdtFieldAuthorRequest,
+                plan: String,
+            ) -> napi::Result<JsCrdtAuthorExecution> {
+                let request = crdt_field_author_request(request)?;
+                let plan = storage::CrdtAuthorPlan::from_json(&plan).map_err(map_err)?;
+                self.run($($capture)* |store| store.crdt_field_author_execute(request, plan))
+                    $($awaiting)*
+                    .map(js_crdt_author_execution)
             }
 
             #[napi]
@@ -1664,7 +1874,7 @@ impl Store {
         remote
             .doc_push()
             .await
-            .map(|pushed| js_remote_doc_push(pushed, 0, 0))
+            .map(js_remote_doc_push)
             .map_err(map_remote_err)
     }
 
@@ -1976,7 +2186,7 @@ impl Store {
                 handle
                     .doc_push()
                     .await
-                    .map(|pushed| js_remote_doc_push(pushed, 0, 0))
+                    .map(js_remote_doc_push)
                     .map_err(map_remote_err)
             }
             .boxed(),
@@ -2217,202 +2427,15 @@ impl NativeRemoteStore {
     }
 }
 
+/// The two lanes differ only in how a job reaches the store — a channel served by the
+/// storage thread, a threadsafe function served by the browser lane — so the `RemoteStore`
+/// surface is written once against whichever lane the target compiles.
 #[cfg(not(target_arch = "wasm32"))]
-impl RemoteStore for NativeRemoteStore {
-    fn store_job_count(&self) -> usize {
-        self.job_count.load(Ordering::Relaxed)
-    }
-
-    fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
-        self.run(|store| Ok(store.schema_table_names()))
-    }
-
-    fn identity_write(
-        &self,
-        identity_key: &str,
-        identity_json: Option<&str>,
-    ) -> Result<(), StorageError> {
-        let identity_key = identity_key.to_owned();
-        let identity_json = identity_json.map(str::to_owned);
-        self.run(move |store| store.identity_write(&identity_key, identity_json.as_deref()))
-    }
-
-    fn upload_has_pending(&self) -> Result<bool, StorageError> {
-        self.run(EmbeddedStore::upload_has_pending)
-    }
-
-    fn upload_lease_write(
-        &self,
-        args: UploadLeaseWrite,
-    ) -> Result<Option<PendingUpload>, StorageError> {
-        self.run(move |store| store.upload_lease_write(args))
-    }
-
-    fn upload_complete(
-        &self,
-        local_storage_id: &str,
-        owner: &str,
-        convex_id: &str,
-        now_ms: i64,
-    ) -> Result<bool, StorageError> {
-        let local_storage_id = local_storage_id.to_owned();
-        let owner = owner.to_owned();
-        let convex_id = convex_id.to_owned();
-        self.run(move |store| store.upload_complete(&local_storage_id, &owner, &convex_id, now_ms))
-    }
-
-    fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let key = key.to_owned();
-        self.run(move |store| store.blob_read(&key))
-    }
-
-    fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
-        let key = key.to_owned();
-        self.run(move |store| store.blob_write(&key, bytes))
-    }
-
-    fn id_read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
-        let table = table.to_owned();
-        let local_id = local_id.to_owned();
-        self.run(move |store| store.id_read(&table, &local_id))
-    }
-
-    fn id_local_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<String>, StorageError> {
-        let table = table.to_owned();
-        let server_document_id = server_document_id.to_owned();
-        self.run(move |store| store.id_local_read(&table, &server_document_id))
-    }
-
-    fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError> {
-        let table = table.to_owned();
-        let local_id = local_id.to_owned();
-        self.run(move |store| store.doc_read(&table, &local_id))
-    }
-
-    fn remote_doc_read(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<storage::RowHead>, StorageError> {
-        let table = table.to_owned();
-        let local_id = local_id.to_owned();
-        self.run(move |store| store.remote_doc_read(&table, &local_id))
-    }
-
-    fn remote_projection_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<storage::RowHead>, StorageError> {
-        let table = table.to_owned();
-        let server_document_id = server_document_id.to_owned();
-        self.run(move |store| store.remote_projection_read(&table, &server_document_id))
-    }
-
-    fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
-        let subscription = subscription.to_owned();
-        self.run(move |store| store.remote_cursor_read(&subscription))
-    }
-
-    fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        self.run(EmbeddedStore::remote_progress_has)
-    }
-
-    fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        self.run(EmbeddedStore::remote_subscription_read)
-    }
-
-    fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-        self.run(EmbeddedStore::remote_pending_read)
-    }
-
-    fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.run(move |store| store.remote_push_envelope_read(num_items))
-    }
-
-    fn remote_push_replay_write(
-        &self,
-        mutation_id: &str,
-        expected_commit_seq: i64,
-        expected_replay_id: &str,
-        replay_id: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        let mutation_id = mutation_id.to_owned();
-        let expected_replay_id = expected_replay_id.to_owned();
-        let replay_id = replay_id.to_owned();
-        self.run(move |store| {
-            store.remote_push_replay_write(
-                &mutation_id,
-                expected_commit_seq,
-                &expected_replay_id,
-                &replay_id,
-                now_ms,
-            )
-        })
-    }
-
-    fn remote_settlement_write(
-        &self,
-        settlement: &storage::RemoteSettlementWrite,
-    ) -> Result<storage::RemoteSettlementWriteResult, StorageError> {
-        let settlement = settlement.clone();
-        self.run(move |store| store.remote_settlement_write(&settlement))
-    }
-
-    fn remote_receipt_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.run(move |store| store.remote_receipt_read(num_items))
-    }
-
-    fn remote_receipt_delete(&self, mutation_ids: &[String]) -> Result<(), StorageError> {
-        let mutation_ids = mutation_ids.to_vec();
-        self.run(move |store| store.remote_receipt_delete(&mutation_ids))
-    }
-
-    fn crdt_manifest_read(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        let field = field.to_owned();
-        self.run(move |store| store.crdt_manifest_read(&table, &id, &field))
-    }
-
-    fn crdt_materialize_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |store| store.crdt_materialize_read(&table, &id, &[]))
-    }
-
-    fn remote_page_write(
-        &self,
-        pull: storage::RemotePageWrite,
-    ) -> remote::RemoteStoreFuture<RemotePageWriteResult> {
-        self.queue(move |store| store.remote_page_write(&pull))
-    }
-
-    fn remote_subscription_delete_queue(
-        &self,
-        subscription: String,
-        now_ms: i64,
-    ) -> remote::RemoteStoreFuture<RemotePageWriteResult> {
-        self.queue(move |store| store.remote_subscription_delete(&subscription, now_ms))
-    }
-}
-
+type NapiRemoteStore = NativeRemoteStore;
 #[cfg(target_arch = "wasm32")]
-impl RemoteStore for WasmRemoteStore {
+type NapiRemoteStore = WasmRemoteStore;
+
+impl RemoteStore for NapiRemoteStore {
     fn store_job_count(&self) -> usize {
         self.job_count.load(Ordering::Relaxed)
     }
@@ -2430,60 +2453,11 @@ impl RemoteStore for WasmRemoteStore {
         let identity_json = identity_json.map(str::to_owned);
         self.run(move |store| store.identity_write(&identity_key, identity_json.as_deref()))
     }
-
-    fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        self.run(EmbeddedStore::remote_progress_has)
+    fn replica_id(&self) -> Result<[u8; 16], StorageError> {
+        self.run(EmbeddedStore::replica_id)
     }
-
-    fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        self.run(EmbeddedStore::remote_subscription_read)
-    }
-
-    fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-        self.run(EmbeddedStore::remote_pending_read)
-    }
-
-    fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.run(move |store| store.remote_push_envelope_read(num_items))
-    }
-
-    fn remote_push_replay_write(
-        &self,
-        mutation_id: &str,
-        expected_commit_seq: i64,
-        expected_replay_id: &str,
-        replay_id: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        let mutation_id = mutation_id.to_owned();
-        let expected_replay_id = expected_replay_id.to_owned();
-        let replay_id = replay_id.to_owned();
-        self.run(move |store| {
-            store.remote_push_replay_write(
-                &mutation_id,
-                expected_commit_seq,
-                &expected_replay_id,
-                &replay_id,
-                now_ms,
-            )
-        })
-    }
-
-    fn remote_settlement_write(
-        &self,
-        settlement: &storage::RemoteSettlementWrite,
-    ) -> Result<storage::RemoteSettlementWriteResult, StorageError> {
-        let settlement = settlement.clone();
-        self.run(move |store| store.remote_settlement_write(&settlement))
-    }
-
-    fn remote_receipt_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.run(move |store| store.remote_receipt_read(num_items))
-    }
-
-    fn remote_receipt_delete(&self, mutation_ids: &[String]) -> Result<(), StorageError> {
-        let mutation_ids = mutation_ids.to_vec();
-        self.run(move |store| store.remote_receipt_delete(&mutation_ids))
+    fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
+        self.run(EmbeddedStore::remote_consumed_seq)
     }
 
     fn upload_has_pending(&self) -> Result<bool, StorageError> {
@@ -2565,6 +2539,52 @@ impl RemoteStore for WasmRemoteStore {
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         let subscription = subscription.to_owned();
         self.run(move |store| store.remote_cursor_read(&subscription))
+    }
+
+    fn remote_progress_has(&self) -> Result<bool, StorageError> {
+        self.run(EmbeddedStore::remote_progress_has)
+    }
+
+    fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
+        self.run(EmbeddedStore::remote_subscription_read)
+    }
+
+    fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
+        self.run(EmbeddedStore::remote_pending_read)
+    }
+
+    fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
+        self.run(move |store| store.remote_push_envelope_read(num_items))
+    }
+
+    fn remote_push_replay_write(
+        &self,
+        mutation_id: &str,
+        expected_commit_seq: i64,
+        expected_replay_id: &str,
+        replay_id: &str,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let mutation_id = mutation_id.to_owned();
+        let expected_replay_id = expected_replay_id.to_owned();
+        let replay_id = replay_id.to_owned();
+        self.run(move |store| {
+            store.remote_push_replay_write(
+                &mutation_id,
+                expected_commit_seq,
+                &expected_replay_id,
+                &replay_id,
+                now_ms,
+            )
+        })
+    }
+
+    fn remote_settlement_write(
+        &self,
+        settlement: &storage::RemoteSettlementWrite,
+    ) -> Result<storage::RemoteSettlementWriteResult, StorageError> {
+        let settlement = settlement.clone();
+        self.run(move |store| store.remote_settlement_write(&settlement))
     }
 
     fn crdt_manifest_read(
@@ -2864,10 +2884,9 @@ async fn close_wasm_remote(remote: WasmRemoteHandle) -> RemoteResult<()> {
 fn remote_config(options: JsRemoteStartOptions) -> napi::Result<RemoteConfig> {
     let deployment_url = DeploymentUrl::parse(&options.url).map_err(map_remote_err)?;
     let mut config = RemoteConfig::new(deployment_url);
-    if let Some(client_id) = options.client_id {
-        let client_id = remote::ClientId::new(client_id).map_err(map_remote_err)?;
-        config.client_id = client_id.clone();
-        config.author_client_id = client_id;
+    if let Some(header) = options.convex_client_header {
+        config.convex_client_header =
+            remote::ConvexClientHeader::new(header).map_err(map_remote_err)?;
     }
     if let Some(auth) = options.auth {
         config.auth = remote_auth_fetcher(&auth)?;
@@ -2937,7 +2956,6 @@ fn js_remote_tick(tick: remote::RemoteTick) -> JsRemoteTick {
             .map(js_remote_mutation_settlement)
             .collect(),
         sent: saturating_u32(tick.sent),
-        receipts_pushed: saturating_u32(tick.receipts_pushed),
         store_jobs: saturating_u32(tick.store_jobs),
         pull_changes_applied: saturating_u32(tick.pull_changes_applied),
         pull_snapshots: saturating_u32(tick.pull_snapshots),
@@ -2960,11 +2978,6 @@ fn js_reroot(reroot: storage::RetainedRevision) -> JsReroot {
         table: reroot.table,
         id: reroot.local_document_id,
         rev_id: reroot.server_rev_id.unwrap_or(reroot.archived_rev_id),
-        server_doc_id: reroot.server_document_id,
-        base_root_id: reroot.base_root_id,
-        base_node_id: reroot.base_node_id,
-        attached_node_id: reroot.attached_node_id,
-        current_root_id: reroot.current_root_id,
     }
 }
 
@@ -2985,14 +2998,8 @@ fn js_remote_mutation_settlement(
     }
 }
 
-fn js_remote_doc_push(
-    pushed: remote::driver::RemoteDocPush,
-    actor_queue_ms: u64,
-    actor_queue_depth: u32,
-) -> JsRemoteDocPush {
+fn js_remote_doc_push(pushed: remote::driver::RemoteDocPush) -> JsRemoteDocPush {
     JsRemoteDocPush {
-        actor_queue_depth,
-        actor_queue_ms: u32::try_from(actor_queue_ms).unwrap_or(u32::MAX),
         state: match pushed.state {
             remote::driver::RemoteDocPushState::Blocked => "blocked",
             remote::driver::RemoteDocPushState::Settled => "settled",
@@ -3010,6 +3017,59 @@ fn saturating_u32(value: usize) -> u32 {
 /// The guarded state is an Option swap; a poisoned guard is safe to recover.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn crdt_field_kind(kind: &str) -> napi::Result<CrdtFieldKind> {
+    match kind {
+        "count" => Ok(CrdtFieldKind::Count),
+        "doc" => Ok(CrdtFieldKind::Doc),
+        "set" => Ok(CrdtFieldKind::Set),
+        "text" => Ok(CrdtFieldKind::Text),
+        _ => Err(napi::Error::from_reason("unknown CRDT field kind")),
+    }
+}
+
+fn crdt_field_author_request(
+    request: JsCrdtFieldAuthorRequest,
+) -> napi::Result<CrdtFieldAuthorRequest> {
+    Ok(CrdtFieldAuthorRequest {
+        table: request.table,
+        row_id: request.row_id,
+        field: request.field,
+        kind: crdt_field_kind(&request.kind)?,
+    })
+}
+
+fn crdt_token(value: JsCrdtToken) -> CrdtToken {
+    CrdtToken {
+        bytes: value.bytes.to_vec(),
+        key: value.key,
+    }
+}
+
+fn js_crdt_token(value: CrdtToken) -> JsCrdtToken {
+    JsCrdtToken {
+        bytes: Uint8Array::from(value.bytes),
+        key: value.key,
+    }
+}
+
+fn js_crdt_author_execution(value: storage::CrdtAuthorExecution) -> JsCrdtAuthorExecution {
+    JsCrdtAuthorExecution {
+        group_id: js_crdt_token(value.group_id),
+        result: value.result.to_string(),
+        update: value.update.into(),
+    }
+}
+
+fn js_crdt_visibility_group(group: CrdtVisibilityGroup) -> JsCrdtVisibilityGroup {
+    let group_id = group.group_id.clone();
+    let operation_id = group.operation_id.clone();
+    JsCrdtVisibilityGroup {
+        group_id: js_crdt_token(group_id),
+        operation_id: js_crdt_token(operation_id),
+        update: group.into_update().into(),
+    }
 }
 
 fn to_schema(schema: JsSchema) -> napi::Result<StoreSchema> {
@@ -3032,7 +3092,7 @@ fn to_schema(schema: JsSchema) -> napi::Result<StoreSchema> {
                 other => {
                     return Err(napi::Error::from_reason(format!(
                         "unknown embedded table placement {other}"
-                    )))
+                    )));
                 }
             },
             columns,
@@ -3075,7 +3135,7 @@ fn migration_candidate_json(candidate: &MigrationCandidate) -> Result<String, St
         "setupComplete": candidate.setup_complete,
         "sourceContractHash": candidate.source_contract_hash,
         "targetContractHash": candidate.target_contract_hash,
-        "retiredGenerations": candidate.retired_generations,
+        "deletedGenerations": candidate.deleted_generations,
         "required": candidate.required,
         "resumed": candidate.resumed,
     }))
@@ -3096,7 +3156,6 @@ fn origin_page_json(page: &OriginPage) -> Result<String, StorageError> {
             "identityKey": record.identity_key,
             "kind": record.kind,
             "recordKey": base64::encode(&record.record_key),
-            "codec": record.codec,
             "flags": record.flags,
             "payload": base64::encode(&record.payload),
             "payloadHash": base64::encode(&record.payload_hash),
@@ -3140,17 +3199,7 @@ fn json_i64(value: &serde_json::Value, field: &str) -> napi::Result<i64> {
 }
 
 fn to_crdt_field(field: JsCrdtField) -> napi::Result<CrdtFieldDef> {
-    let kind = match field.kind.as_str() {
-        "count" => CrdtFieldKind::Count,
-        "doc" => CrdtFieldKind::Doc,
-        "set" => CrdtFieldKind::Set,
-        "text" => CrdtFieldKind::Text,
-        other => {
-            return Err(napi::Error::from_reason(format!(
-                "unknown embedded CRDT field kind {other}"
-            )));
-        }
-    };
+    let kind = crdt_field_kind(&field.kind)?;
     Ok(CrdtFieldDef {
         field: field.field,
         kind,
@@ -3340,10 +3389,10 @@ fn to_crdt_op(op: JsCrdtOp) -> napi::Result<CrdtOp> {
                 .delta
                 .ok_or_else(|| napi::Error::from_reason("count.add CRDT op missing delta"))?,
         },
-        "doc.apply" => CrdtOperation::DocApply {
+        "merge.apply" => CrdtOperation::MergeApply {
             update: op
                 .update
-                .ok_or_else(|| napi::Error::from_reason("doc.apply CRDT op missing update"))?
+                .ok_or_else(|| napi::Error::from_reason("merge.apply CRDT op missing update"))?
                 .to_vec(),
         },
         "set.add" => CrdtOperation::SetAdd {
@@ -3375,6 +3424,13 @@ fn to_crdt_op(op: JsCrdtOp) -> napi::Result<CrdtOp> {
     };
     Ok(CrdtOp {
         field: op.field,
+        seed: op
+            .seed_json
+            .map(|seed| serde_json::from_str(&seed))
+            .transpose()
+            .map_err(|error| {
+                napi::Error::from_reason(format!("invalid CRDT seed JSON: {error}"))
+            })?,
         operation,
         row: RowKey {
             document_id: op.id,
@@ -3609,7 +3665,7 @@ fn js_commit_result(result: CommitResult, include_changes: bool) -> JsCommitResu
 fn js_crdt_wire_op(op: CrdtWireOp) -> JsCrdtWireOp {
     JsCrdtWireOp {
         effect_id: op.effect_id,
-        peer_id: op.peer_id,
+        actor_id: op.actor_id,
         table: op.table,
         row_id: op.row_id,
         field: op.field,
@@ -3658,7 +3714,7 @@ fn js_crdt_checkpoint(value: CrdtCheckpoint) -> JsCrdtCheckpoint {
 fn js_crdt_effect(value: CrdtEffectRecord) -> JsCrdtEffect {
     JsCrdtEffect {
         effect_id: value.effect_id,
-        peer_id: value.peer_id,
+        actor_id: value.actor_id,
         table: value.table,
         row_id: value.row_id,
         field: value.field,
@@ -3697,6 +3753,37 @@ fn js_crdt_effect_page(value: CrdtEffectPage) -> JsCrdtEffectPage {
     }
 }
 
+fn js_crdt_refusal(value: CrdtRefusal) -> JsCrdtRefusal {
+    JsCrdtRefusal {
+        id: js_crdt_token(value.id),
+        code: value.code.as_wire().to_owned(),
+        cause: JsCrdtRefusalCause {
+            code: value.cause.code,
+            message: value.cause.message,
+        },
+    }
+}
+
+fn js_crdt_refusal_page(value: CrdtRefusalPage) -> JsCrdtRefusalPage {
+    JsCrdtRefusalPage {
+        page: value.page.into_iter().map(js_crdt_refusal).collect(),
+        is_done: value.is_done,
+        continue_cursor: value.continue_cursor,
+    }
+}
+
+fn js_crdt_change_page(value: storage::CrdtTokenizedChangePage) -> JsCrdtChangePage {
+    JsCrdtChangePage {
+        page: value
+            .page
+            .into_iter()
+            .map(|item| serde_json::to_value(item).expect("tokenized CRDT change serializes"))
+            .collect(),
+        is_done: value.is_done,
+        continue_cursor: value.continue_cursor,
+    }
+}
+
 fn js_crdt_materialization(value: CrdtMaterialization) -> JsCrdtMaterialization {
     JsCrdtMaterialization {
         field: value.field,
@@ -3706,13 +3793,20 @@ fn js_crdt_materialization(value: CrdtMaterialization) -> JsCrdtMaterialization 
     }
 }
 
-fn crdt_value_json(value: Option<serde_json::Value>) -> napi::Result<Option<String>> {
-    value
-        .map(|value| {
-            serde_json::to_string(&value)
-                .map_err(|error| napi::Error::from_reason(error.to_string()))
-        })
-        .transpose()
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the shared native and wasm method body composes storage results with this converter"
+)]
+fn crdt_value_json(value: Option<CrdtProjectedValue>) -> napi::Result<Option<String>> {
+    Ok(value.map(CrdtProjectedValue::into_json))
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the shared native and wasm method body composes storage results with this converter"
+)]
+fn crdt_observation_json(value: Option<CrdtObservation>) -> napi::Result<Option<String>> {
+    Ok(value.map(CrdtObservation::into_json))
 }
 
 fn js_row_change(change: RowChange) -> JsRowChange {
@@ -3795,7 +3889,7 @@ fn to_id_mapping(mapping: JsIdMapping) -> napi::Result<IdMapping> {
 }
 
 /// The last accepted authoritative row JSON a projection retains (`server_row`), for reconstructing
-/// a locally dirty-deleted referenced row from its base (Cut 7 §4.3 [V5-BASE]).
+/// a locally dirty-deleted referenced row from its base (Cut 7 §4.3).
 fn base_row_of(head: Option<RowHead>) -> Option<String> {
     head.and_then(|state| state.server_row)
 }
@@ -4030,16 +4124,15 @@ fn parse_remote_scope(scope_json: &str) -> napi::Result<RemoteScope> {
                 Some(_) => {
                     return Err(napi::Error::from_reason(
                         "scope subscription cursor must be an object",
-                    ))
+                    ));
                 }
             };
             let result_cache_key = match subscription.get("resultCacheKey") {
-                None | Some(serde_json::Value::Null) => None,
                 Some(serde_json::Value::String(key)) => Some(key.clone()),
-                Some(_) => {
+                _ => {
                     return Err(napi::Error::from_reason(
                         "scope subscription resultCacheKey must be a string",
-                    ))
+                    ));
                 }
             };
             Ok(RemoteSubscription {
@@ -4058,9 +4151,55 @@ mod tests {
     use napi::bindgen_prelude::Uint8Array;
     use storage::{
         AuthoritativeRow, ColValue, ColumnDef, CommitOptions, DocWrite, EmbeddedStore, IndexDef,
-        Order, ReadSpec, RevLifecycle, RowKey, StorageError, StoreSchema, TableDef, TablePlacement,
-        WriteBatch,
+        Order, ReadSpec, RevLifecycle, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
     };
+
+    fn deep_tree(depth: usize) -> serde_json::Value {
+        let mut node = None;
+        for level in (0..depth).rev() {
+            let mut fields = serde_json::Map::new();
+            fields.insert(
+                "children".to_owned(),
+                serde_json::Value::Array(node.into_iter().collect()),
+            );
+            fields.insert(
+                "id".to_owned(),
+                serde_json::Value::String(format!("generated:{level}")),
+            );
+            fields.insert(
+                "value".to_owned(),
+                serde_json::Value::String(level.to_string()),
+            );
+            node = Some(serde_json::Value::Object(fields));
+        }
+        serde_json::Value::Array(node.into_iter().collect())
+    }
+
+    #[test]
+    fn node_serializes_a_deep_projected_tree_without_recursive_serde() {
+        let encoded = super::crdt_value_json(Some(storage::CrdtProjectedValue::from_json(
+            deep_tree(2048),
+        )))
+        .expect("serialization succeeds")
+        .expect("value exists");
+        assert_eq!(encoded.matches("\"id\":").count(), 2048);
+        assert!(encoded.contains("generated:0"));
+        assert!(encoded.contains("generated:2047"));
+
+        let mut table = serde_json::Map::new();
+        table.insert("generated".to_owned(), deep_tree(2048));
+        let observation = super::crdt_observation_json(Some(storage::CrdtObservation {
+            kind: storage::CrdtFieldKind::Doc,
+            epoch: 7,
+            version: 11,
+            observation: serde_json::Value::Object(table),
+        }))
+        .expect("serialization succeeds")
+        .expect("observation exists");
+        assert_eq!(observation.matches("\"id\":").count(), 2048);
+        assert!(observation.contains("\"epoch\":7"));
+        assert!(observation.contains("\"version\":11"));
+    }
 
     /// A `JsWriteBatch` carries `Uint8Array`, whose drop glue references the N-API C ABI, so
     /// merely calling `to_write_batch` from a unit test fails to link against a test binary that
@@ -4093,15 +4232,6 @@ mod tests {
     );
 
     #[test]
-    fn prebaseline_storage_error_keeps_its_cross_binding_marker() {
-        let error = super::map_err(StorageError::PreBaselineStore {
-            found: 46,
-            minimum: 47,
-        });
-        assert!(error.reason.contains("EMBEDDED_PRE_BASELINE_STORE"));
-    }
-
-    #[test]
     fn native_remote_store_reads_a_crdt_manifest_from_storage() {
         use remote::RemoteStore as _;
 
@@ -4124,7 +4254,7 @@ mod tests {
                 store.setup(&storage::testkit::schema())?;
                 let _ = store.crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
                     effect_id: "seed".to_owned(),
-                    peer_id: storage::crdt::SEED_PEER_TEXT.to_owned(),
+                    actor_id: storage::crdt::SEED_ACTOR_ID.to_owned(),
                     table: "issues".to_owned(),
                     row_id: "row-1".to_owned(),
                     field: "body".to_owned(),
@@ -4217,15 +4347,15 @@ mod tests {
         store
             .remote_page_write(&pull(
                 vec![AuthoritativeRow {
-                    current_node_id: Some("node:server-v1".into()),
-                    current_root_id: Some("root:server-v1".into()),
+                    current_node_id: Some("node:server-current".into()),
+                    current_root_id: Some("root:server-current".into()),
                     local_document_id: None,
-                    plain_hash: "plain:server-v1".into(),
-                    projection_hash: "sha256:server-v1".into(),
+                    plain_hash: "plain:server-current".into(),
+                    projection_hash: "sha256:server-current".into(),
                     logical_clock: Some(0.0),
                     received_time: 5,
                     row: Some(format!(
-                        r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"server v1"}}"#
+                        r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"server current"}}"#
                     )),
                     server_document_id: server_id.into(),
                     table: "issues".into(),
@@ -4291,6 +4421,7 @@ mod tests {
                         server_document_id: server_id.into(),
                         table: "issues".into(),
                     }],
+                    crdt: None,
                 },
             })
             .unwrap()
@@ -4326,19 +4457,7 @@ mod tests {
         assert_eq!(mapped.table, produced.table);
         assert_eq!(mapped.id, produced.local_document_id);
         assert_eq!(mapped.rev_id, "rev:server-retained");
-        assert_eq!(mapped.server_doc_id, produced.server_document_id);
-        assert_eq!(mapped.base_root_id, produced.base_root_id);
-        assert_eq!(mapped.base_node_id, produced.base_node_id);
-        assert_eq!(mapped.attached_node_id, produced.attached_node_id);
-        assert_eq!(mapped.current_root_id, produced.current_root_id);
         assert_eq!(mapped.id, local_id);
-        assert_eq!(mapped.server_doc_id.as_deref(), Some(server_id));
-        assert_eq!(
-            mapped.current_root_id.as_deref(),
-            Some("root:server-current")
-        );
-        assert_eq!(mapped.base_root_id.as_deref(), Some("root:server-v1"));
-        assert_eq!(mapped.base_node_id.as_deref(), Some("node:server-v1"));
 
         drop(store);
         std::fs::remove_file(&path).ok();
@@ -4352,11 +4471,6 @@ mod tests {
                 local_document_id: "todos|local".to_owned(),
                 archived_rev_id: "archive:lost".to_owned(),
                 server_rev_id: Some("rev:server".to_owned()),
-                server_document_id: Some("todos|server".to_owned()),
-                base_root_id: Some("root:client".to_owned()),
-                base_node_id: Some("node:client-base".to_owned()),
-                attached_node_id: Some("node:loser".to_owned()),
-                current_root_id: Some("root:server".to_owned()),
             }],
             ..remote::RemoteTick::default()
         };
@@ -4368,11 +4482,6 @@ mod tests {
         assert_eq!(reroot.table, "todos");
         assert_eq!(reroot.id, "todos|local");
         assert_eq!(reroot.rev_id, "rev:server");
-        assert_eq!(reroot.server_doc_id.as_deref(), Some("todos|server"));
-        assert_eq!(reroot.base_root_id.as_deref(), Some("root:client"));
-        assert_eq!(reroot.base_node_id.as_deref(), Some("node:client-base"));
-        assert_eq!(reroot.attached_node_id.as_deref(), Some("node:loser"));
-        assert_eq!(reroot.current_root_id.as_deref(), Some("root:server"));
     }
 
     #[test]
@@ -4385,7 +4494,7 @@ mod tests {
     /// The same files `crates/mobile` deserializes, decoded here into the objects napi hands the
     /// `to_*` converters. Building them from that JSON rather than from a second set of literals is
     /// what makes the two sides comparable at all: one file, two converter families, and every
-    /// `Option` resolved as napi resolves an absent or null JS property. `law:fake-parity`.
+    /// `Option` resolved as napi resolves an absent or null JS property.
     const SCHEMA_FIXTURE: &str = include_str!("../../fixtures/schema.json");
     const SCALAR_FIXTURE: &str = include_str!("../../fixtures/scalar.json");
     const READ_FIXTURE: &str = include_str!("../../fixtures/read.json");
@@ -4572,6 +4681,7 @@ mod tests {
             table: text(value, "table")?,
             id: text(value, "id")?,
             field: text(value, "field")?,
+            seed_json: optional_text(value, "seedJson"),
             kind: text(value, "kind")?,
             delta: optional_real(value, "delta"),
             update: optional_bytes(value, "update"),
@@ -4774,13 +4884,261 @@ mod tests {
     }
 
     fn optional_bytes(value: &serde_json::Value, key: &str) -> Option<Uint8Array> {
-        optional_list(value, key).map(|bytes| {
-            Uint8Array::new(
+        match value.get(key)? {
+            serde_json::Value::Array(bytes) => Some(Uint8Array::new(
                 bytes
                     .iter()
                     .map(|byte| byte.as_u64().expect("byte") as u8)
                     .collect(),
+            )),
+            serde_json::Value::Object(marker) => marker
+                .get("$bytes")
+                .and_then(serde_json::Value::as_str)
+                .map(base64::decode)
+                .transpose()
+                .expect("base64 bytes marker")
+                .map(Uint8Array::new),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn storage_binding_parity_corpus_reaches_the_shared_napi_converters() {
+        let corpus: serde_json::Value =
+            serde_json::from_str(include_str!("../../../protocol/storage/binding.json"))
+                .expect("storage binding corpus parses");
+        assert_eq!(
+            corpus["bindingContractId"],
+            storage::CURRENT_STORAGE_BINDING_CONTRACT_ID
+        );
+        assert_eq!(corpus["wireContractId"], storage::CURRENT_WIRE_CONTRACT_ID);
+        assert_storage_input_converters(&corpus);
+        assert_commit_result_converter(&corpus);
+        assert_manifest_converter(&corpus);
+        assert_effect_converter(&corpus);
+        assert_refusal_and_materialization_converters(&corpus);
+    }
+
+    fn assert_storage_input_converters(corpus: &serde_json::Value) {
+        super::to_schema(js_schema(&corpus["schema"]).expect("schema shape"))
+            .expect("schema reaches binding converter");
+        for scalar in corpus["scalars"].as_array().expect("scalar cases") {
+            super::to_value(js_scalar(&scalar["value"]))
+                .unwrap_or_else(|error| panic!("{}: {error}", scalar["name"]));
+        }
+        super::to_write_batch(
+            js_write_batch(&corpus["commit"]["batch"]).expect("write batch shape"),
+        )
+        .expect("write batch reaches binding converter");
+
+        let decode = |name: &str| {
+            let hex = corpus["encodedColumns"][name]
+                .as_str()
+                .expect("encoded column vector");
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hex"))
+                .collect();
+            super::decode_encoded_col_keys(&Uint8Array::new(bytes))
+        };
+        assert!(decode("valid").is_ok());
+        assert_eq!(
+            decode("trailing")
+                .expect_err("trailing payload rejects")
+                .reason,
+            "encoded column key payload has 1 trailing bytes"
+        );
+        assert_eq!(
+            decode("truncated")
+                .expect_err("truncated payload rejects")
+                .reason,
+            "encoded column key 0 truncated"
+        );
+
+        let mut missing = corpus["commit"]["batch"].clone();
+        missing["docWrites"][0]
+            .as_object_mut()
+            .expect("doc write")
+            .remove("id");
+        assert_eq!(
+            js_write_batch(&missing)
+                .and_then(super::to_write_batch)
+                .expect_err("missing document id rejects")
+                .reason,
+            "Missing field `id`"
+        );
+    }
+
+    fn assert_commit_result_converter(corpus: &serde_json::Value) {
+        let intent = corpus["commit"]["result"]["crdtOps"][0]["intentJson"]
+            .as_str()
+            .expect("intent JSON");
+        let commit = super::js_commit_result(
+            storage::CommitResult {
+                commit_seq: 2,
+                commit_ts: Some(2),
+                changed_tables: vec!["documents".to_owned()],
+                changes: Vec::new(),
+                crdt_ops: vec![storage::CrdtWireOp {
+                    effect_id: "effect:1".to_owned(),
+                    actor_id: "00000000000000000000000000000001".to_owned(),
+                    table: "documents".to_owned(),
+                    row_id: "documents:1".to_owned(),
+                    field: "body".to_owned(),
+                    kind: storage::CrdtFieldKind::Text,
+                    payload: vec![1, 2, 3],
+                    hash: "hash:1".to_owned(),
+                    intent: serde_json::from_str(intent).expect("intent is JSON"),
+                }],
+            },
+            true,
+        );
+        assert_eq!(
+            commit.changed_tables,
+            corpus["commit"]["result"]["changedTables"]
+                .as_array()
+                .expect("changed tables")
+                .iter()
+                .map(|table| table.as_str().expect("table name").to_owned())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(commit.commit_seq, 2);
+        assert_eq!(commit.commit_ts.as_deref(), Some("2"));
+        assert_eq!(commit.crdt_ops[0].kind, "text");
+        assert_eq!(commit.crdt_ops[0].payload, "AQID");
+        assert_eq!(commit.crdt_ops[0].hash, "hash:1");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&commit.crdt_ops[0].intent_json)
+                .expect("native intent JSON"),
+            serde_json::from_str::<serde_json::Value>(intent).expect("fixture intent is JSON")
+        );
+    }
+
+    fn assert_manifest_converter(corpus: &serde_json::Value) {
+        let manifest = super::js_crdt_manifest(storage::CrdtFieldManifest {
+            table: "documents".to_owned(),
+            row_id: "documents:1".to_owned(),
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            epoch: 2,
+            version: 2,
+            frontier: vec![1, 2],
+            accepted_frontier: vec![3],
+            accepted_cursor: None,
+            checkpoint: Some(storage::CrdtCheckpointRef {
+                hash: "checkpoint:1".to_owned(),
+                through_cursor: None,
+            }),
+        });
+        assert_eq!(manifest.table, "documents");
+        assert_eq!(manifest.row_id, "documents:1");
+        assert_eq!(manifest.field, "body");
+        assert_eq!(
+            manifest.kind,
+            corpus["crdt"]["manifest"]["kind"]
+                .as_str()
+                .expect("manifest kind")
+        );
+        assert_eq!(manifest.epoch, 2);
+        assert_eq!(manifest.version, 2);
+        assert_eq!(manifest.frontier.to_vec(), [1, 2]);
+        assert_eq!(manifest.accepted_frontier.to_vec(), [3]);
+        assert_eq!(
+            manifest.checkpoint_hash.as_deref(),
+            corpus["crdt"]["manifest"]["checkpoint"]["hash"].as_str()
+        );
+    }
+
+    fn assert_effect_converter(corpus: &serde_json::Value) {
+        let intent = corpus["crdt"]["effect"]["intentJson"]
+            .as_str()
+            .expect("effect intent JSON");
+        let effect = super::js_crdt_effect(storage::CrdtEffectRecord {
+            effect_id: "effect:1".to_owned(),
+            actor_id: None,
+            table: "documents".to_owned(),
+            row_id: "documents:1".to_owned(),
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            epoch: 2,
+            payload: vec![1, 2, 3],
+            hash: "hash:1".to_owned(),
+            intent: Some(serde_json::from_str(intent).expect("effect intent is JSON")),
+            status: storage::CrdtEffectStatus::Applied,
+            append_cursor: None,
+            created_time: 3,
+        });
+        assert_eq!(effect.table, "documents");
+        assert_eq!(effect.row_id, "documents:1");
+        assert_eq!(effect.field, "body");
+        assert_eq!(effect.actor_id, None);
+        assert_eq!(
+            effect.status,
+            corpus["crdt"]["effect"]["status"]
+                .as_str()
+                .expect("effect status")
+        );
+        assert_eq!(effect.bytes.to_vec(), [1, 2, 3]);
+        assert_eq!(effect.created_time, 3);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(
+                effect
+                    .intent_json
+                    .as_deref()
+                    .expect("native effect intent JSON"),
             )
-        })
+            .expect("native effect intent is JSON"),
+            serde_json::from_str::<serde_json::Value>(intent)
+                .expect("fixture effect intent is JSON")
+        );
+    }
+
+    fn assert_refusal_and_materialization_converters(corpus: &serde_json::Value) {
+        let refusal = super::js_crdt_refusal(storage::CrdtRefusal {
+            id: storage::CrdtToken {
+                bytes: vec![4, 5],
+                key: "group:1".to_owned(),
+            },
+            code: storage::CrdtGroupRejectionCode::StaleEpoch,
+            cause: storage::CrdtRecoveryCause {
+                code: None,
+                message: "stale epoch".to_owned(),
+            },
+        });
+        assert_eq!(refusal.id.bytes.to_vec(), [4, 5]);
+        assert_eq!(refusal.id.key, "group:1");
+        assert_eq!(
+            refusal.code,
+            corpus["crdt"]["refusal"]["code"]
+                .as_str()
+                .expect("refusal code")
+        );
+        assert_eq!(
+            refusal.cause.message,
+            corpus["crdt"]["refusal"]["cause"]["message"]
+                .as_str()
+                .expect("refusal message")
+        );
+
+        let materialized = super::js_crdt_materialization(storage::CrdtMaterialization {
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            bytes: vec![1, 2],
+            hash: "materialized:1".to_owned(),
+        });
+        assert_eq!(materialized.field, "body");
+        assert_eq!(
+            materialized.kind,
+            corpus["crdt"]["materialization"][0]["kind"]
+                .as_str()
+                .expect("materialized kind")
+        );
+        assert_eq!(materialized.bytes.to_vec(), [1, 2]);
+        assert_eq!(
+            materialized.hash,
+            corpus["crdt"]["materialization"][0]["hash"]
+                .as_str()
+                .expect("materialized hash")
+        );
     }
 }

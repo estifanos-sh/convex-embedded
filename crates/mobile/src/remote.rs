@@ -10,8 +10,8 @@ use std::{
 use convex::AuthenticationToken;
 use remote::driver::{RemoteDocPush, RemoteDocPushState};
 use remote::{
-    ClientId, DeploymentUrl, RemoteAuth, RemoteClient, RemoteConfig, RemoteCursor, RemoteScope,
-    RemoteStore, RemoteSubscription, RemoteTick, RemoteTiming,
+    ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteClient, RemoteConfig, RemoteCursor,
+    RemoteScope, RemoteStore, RemoteSubscription, RemoteTick, RemoteTiming,
 };
 use serde::Deserialize;
 use storage::{EmbeddedStore, IdMapping, PendingUpload, StorageError, UploadLeaseWrite};
@@ -25,7 +25,7 @@ const EVENT_CAPACITY: usize = 64;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StartOptions {
     url: String,
-    client_id: Option<String>,
+    convex_client_header: Option<String>,
     module_graph_hash: String,
     operation_timeout_ms: Option<u64>,
     contract_id: String,
@@ -213,10 +213,8 @@ impl RemoteHost {
     pub(crate) fn start(options: StartOptions, jobs: mpsc::Sender<Job>) -> BridgeResult<Self> {
         let deployment_url = DeploymentUrl::parse(&options.url).map_err(remote_error)?;
         let mut config = RemoteConfig::new(deployment_url);
-        if let Some(client_id) = options.client_id {
-            let client_id = ClientId::new(client_id).map_err(remote_error)?;
-            config.client_id = client_id.clone();
-            config.author_client_id = client_id;
+        if let Some(header) = options.convex_client_header {
+            config.convex_client_header = ConvexClientHeader::new(header).map_err(remote_error)?;
         }
         let events = RemoteEvents::new();
         config.auth = events.auth();
@@ -336,7 +334,6 @@ fn tick_value(tick: RemoteTick) -> serde_json::Value {
         "retainedRevisions": tick.retained_revisions.into_iter().map(reroot_value).collect::<Vec<_>>(),
         "settlements": tick.settlements.into_iter().map(settlement_value).collect::<Vec<_>>(),
         "sent": tick.sent,
-        "receiptsPushed": tick.receipts_pushed,
         "storeJobs": tick.store_jobs,
         "pullChangesApplied": tick.pull_changes_applied,
         "pullSnapshots": tick.pull_snapshots,
@@ -482,6 +479,12 @@ impl RemoteStore for MobileRemoteStore {
         let json = json.map(str::to_owned);
         self.run(move |s| s.identity_write(&key, json.as_deref()))
     }
+    fn replica_id(&self) -> Result<[u8; 16], StorageError> {
+        self.run(EmbeddedStore::replica_id)
+    }
+    fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
+        self.run(EmbeddedStore::remote_consumed_seq)
+    }
     fn upload_has_pending(&self) -> Result<bool, StorageError> {
         self.run(EmbeddedStore::upload_has_pending)
     }
@@ -588,13 +591,6 @@ impl RemoteStore for MobileRemoteStore {
     ) -> Result<storage::RemoteSettlementWriteResult, StorageError> {
         let value = value.clone();
         self.run(move |s| s.remote_settlement_write(&value))
-    }
-    fn remote_receipt_read(&self, n: usize) -> Result<Vec<String>, StorageError> {
-        self.run(move |s| s.remote_receipt_read(n))
-    }
-    fn remote_receipt_delete(&self, ids: &[String]) -> Result<(), StorageError> {
-        let ids = ids.to_vec();
-        self.run(move |s| s.remote_receipt_delete(&ids))
     }
     fn crdt_manifest_read(
         &self,
@@ -712,7 +708,7 @@ mod tests {
                 store.setup(&storage::testkit::schema())?;
                 let _ = store.crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
                     effect_id: "seed".to_owned(),
-                    peer_id: storage::crdt::SEED_PEER_TEXT.to_owned(),
+                    actor_id: storage::crdt::SEED_ACTOR_ID.to_owned(),
                     table: "issues".to_owned(),
                     row_id: "row-1".to_owned(),
                     field: "body".to_owned(),

@@ -39,6 +39,5 @@ convex = { version = "=0.10.4", default-features = false, features = [
   "native-client",
   "rustls-tls-webpki-roots",
 ] }
-convex_sync_types = "=0.10.4"
 storage = { path = "../storage", features = ["testkit"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

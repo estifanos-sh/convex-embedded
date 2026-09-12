@@ -35,7 +35,6 @@ use crate::{
 
 const RECEIVE_DRAIN_LIMIT: usize = 4;
 const REPLAY_INFLIGHT_LIMIT: usize = 64;
-const REMOTE_RECEIPT_LIMIT: usize = 64;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
 /// A replica must accept every checkpoint the deployment is entitled to write, so this tracks the
 /// wire ceiling the server's fold clamps its export to and is never set below it. The fold rewrites
@@ -127,6 +126,9 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<St
 }
 
 pub(crate) enum RemoteCommand {
+    /// Only [`crate::RemoteClient`] sends this, and that client is native-only: a browser host has
+    /// no executor to await a convergence pull on, so it drives the actor with `PullReady`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     PullOnce {
         response: oneshot::Sender<RemoteResult<RemoteTick>>,
     },
@@ -175,11 +177,6 @@ pub fn remote_command_channel() -> (RemoteHandle, RemoteCommands) {
 }
 
 impl RemoteHandle {
-    pub async fn pull(&self) -> RemoteResult<RemoteTick> {
-        self.request(|response| RemoteCommand::PullOnce { response })
-            .await
-    }
-
     /// Drain the ingress the host has already signalled, without waiting for convergence.
     pub async fn pull_ready(&self, local_progress: bool) -> RemoteResult<RemoteTick> {
         self.request(|response| RemoteCommand::PullReady {
@@ -196,11 +193,6 @@ impl RemoteHandle {
 
     pub async fn identity(&self) -> RemoteResult<String> {
         self.request(|response| RemoteCommand::Identity { response })
-            .await
-    }
-
-    pub async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
-        self.request(|response| RemoteCommand::ScopeWrite { scope, response })
             .await
     }
 
@@ -295,7 +287,7 @@ pub struct RemoteDriver<
     /// The envelope that already consumed one rebase catch-up. A CRDT read witness reproduces what
     /// the optimistic run read and is never refreshed at push time, so re-dispatching the same
     /// envelope after a second rebase verdict cannot succeed: hosted append cursors only advance.
-    /// The second verdict retires the envelope instead of arming the wait again. This outlives the
+    /// The second verdict rejects the envelope instead of arming the wait again. This outlives the
     /// wait it armed: an unsatisfiable wait releases the lane while the envelope's one catch-up
     /// stays spent, so it cannot ride inside [`ReplayLane::RebaseWait`].
     replay_rebase_retried: Option<(String, i64)>,
@@ -429,10 +421,7 @@ struct InflightRemotePush {
 }
 
 enum InflightRemotePushKind {
-    Mutation {
-        acknowledgements: Vec<String>,
-        envelope: Box<PushEnvelope>,
-    },
+    Mutation { envelope: Box<PushEnvelope> },
 }
 
 struct PullSubscription {
@@ -497,14 +486,14 @@ struct ActiveRemoteWrite {
     pending: PendingRemoteWrite,
 }
 
-struct AcceptedIdentity {
+pub(crate) struct AcceptedIdentity {
     identity_json: Option<String>,
     identity_key: String,
     json: String,
     contract_id: String,
 }
 
-fn parse_identity_response(
+pub(crate) fn parse_identity_response(
     json: &serde_json::Value,
     expected_contract_ids: &[&str],
 ) -> RemoteResult<AcceptedIdentity> {
@@ -532,6 +521,15 @@ fn parse_identity_response(
     let identity_json = if identity.is_null() {
         None
     } else {
+        identity
+            .get("tokenIdentifier")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| value.len() <= 1024)
+            .ok_or_else(|| {
+                RemoteError::Protocol(
+                    "embedded:identity snapshot has invalid tokenIdentifier".to_owned(),
+                )
+            })?;
         Some(serde_json::to_string(identity).map_err(|error| {
             RemoteError::Protocol(format!("embedded:identity snapshot was not JSON: {error}"))
         })?)
@@ -547,44 +545,10 @@ fn parse_identity_response(
     })
 }
 
-fn identity_args(contract_ids: &[&str]) -> ConvexArgs {
-    let mut request = BTreeMap::from([("kind".to_owned(), Value::String("identity".to_owned()))]);
-    request.insert(
-        "contractIds".to_owned(),
-        Value::Array(
-            contract_ids
-                .iter()
-                .map(|id| Value::String((*id).to_owned()))
-                .collect(),
-        ),
-    );
-    ConvexArgs::from([("request".to_owned(), Value::Object(request))])
-}
-
 enum ActorEvent {
     Command(Option<RemoteCommand>),
     RemoteWrite(Result<storage::RemotePageWriteResult, storage::StorageError>),
     Transport(RemoteResult<TransportEvent>),
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl<T: RemoteTransport>
-    RemoteDriver<
-        T,
-        Arc<storage::EmbeddedStore>,
-        crate::SystemRemoteClock,
-        upload::HttpRemoteUploader,
-    >
-{
-    #[must_use]
-    pub fn open(config: RemoteConfig, store: Arc<storage::EmbeddedStore>, transport: T) -> Self {
-        Self::open_with_store(
-            config,
-            store,
-            transport,
-            crate::SystemRemoteClock::default(),
-        )
-    }
 }
 
 impl<T, S, C> RemoteDriver<T, S, C, DefaultRemoteUploader>
@@ -649,11 +613,10 @@ where
         }
     }
 
-    pub async fn pull(&mut self) -> RemoteResult<RemoteTick> {
-        self.pull_interruptible(|| false).await
-    }
-
-    pub async fn pull_interruptible<F>(&mut self, mut should_yield: F) -> RemoteResult<RemoteTick>
+    pub(crate) async fn pull_interruptible<F>(
+        &mut self,
+        mut should_yield: F,
+    ) -> RemoteResult<RemoteTick>
     where
         F: FnMut() -> bool,
     {
@@ -694,7 +657,7 @@ where
             tick.merge(self.drain_uploads().await?);
         }
         if !should_yield() {
-            tick.merge(self.ensure_live_subscription(&tables, false).await?);
+            tick.merge(self.ensure_live_subscription(&tables).await?);
         }
         if should_yield() {
             tick.sent += self.flush_outbound().await?;
@@ -726,13 +689,8 @@ where
 
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
 
-        // Browser pulls are ingress-driven, so there may be no later foreground command after the
-        // final mutation response. A terminal replay writes a durable settlement receipt; clear it
-        // in this same actor turn once replay and checkpoint work are empty. Otherwise the browser
-        // can project the authoritative row successfully while its exact pending snapshot remains
-        // non-empty forever.
         if !should_yield() && !self.has_pending_push()? {
-            tick.merge(self.acknowledge_settlements().await?);
+            tick.merge(self.report_consumed_progress().await?);
         }
 
         tick.sent += self.flush_outbound().await?;
@@ -762,7 +720,7 @@ where
             );
         }
         if !should_yield() {
-            tick.merge(self.ensure_live_subscription(&tables, true).await?);
+            tick.merge(self.ensure_live_subscription(&tables).await?);
         }
         if should_yield() {
             self.record_store_jobs(&mut tick, store_jobs_before);
@@ -870,10 +828,12 @@ where
         Ok(tick)
     }
 
+    /// Reached from the wasm binding, which owns an unclaimed driver directly rather than through
+    /// a [`RemoteHandle`]; a host-target search for callers will not find that call site.
     pub async fn close(&mut self) -> RemoteResult<()> {
         "ClientClose".clone_into(&mut self.last_close_reason);
-        if let Err(error) = self.acknowledge_settlements().await {
-            tracing::debug!(%error, "Embedded settlement acknowledgement did not finish before close");
+        if let Err(error) = self.report_consumed_progress().await {
+            tracing::debug!(%error, "Embedded replica progress did not finish before close");
         }
         self.pull_subscriptions_clear();
         self.flush_outbound().await?;
@@ -881,7 +841,7 @@ where
         self.transport.close().await
     }
 
-    pub fn scope_write(&mut self, scope: RemoteScope) -> RemoteResult<()> {
+    pub(crate) fn scope_write(&mut self, scope: RemoteScope) -> RemoteResult<()> {
         let mut keyed = scope
             .subscriptions
             .into_iter()
@@ -969,12 +929,12 @@ where
         }
     }
 
-    pub async fn identity(&mut self) -> RemoteResult<String> {
+    pub(crate) async fn identity(&mut self) -> RemoteResult<String> {
         self.refresh_auth().await?;
         let result = self
             .query(
                 protocol::pull_function()?,
-                identity_args(&[CURRENT_WIRE_CONTRACT_ID]),
+                protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID]),
             )
             .await?;
         let FunctionResult::Value(value) = result else {
@@ -1291,7 +1251,7 @@ where
     async fn connect_transport(&mut self) -> RemoteResult<()> {
         let request = ConnectRequest {
             sync_url: self.config.deployment_url.sync_url(),
-            client_id: self.config.client_id.clone(),
+            convex_client_header: self.config.convex_client_header.clone(),
             session_id: SessionId::new(Uuid::new_v4()),
             connection_count: self.connection_count,
             last_close_reason: self.last_close_reason.clone(),
@@ -1417,7 +1377,7 @@ where
 
     async fn subscription_ready_write(&mut self) -> RemoteResult<RemoteTick> {
         let tables = self.schema_table_names()?;
-        let mut tick = self.ensure_live_subscription(&tables, false).await?;
+        let mut tick = self.ensure_live_subscription(&tables).await?;
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
         tick.sent += self.flush_outbound().await?;
         Ok(tick)
@@ -1492,50 +1452,22 @@ where
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         match kind {
-            InflightRemotePushKind::Mutation {
-                acknowledgements,
-                envelope,
-            } => self.remote_mutation_settle(&acknowledgements, envelope.as_ref(), result, tick),
+            InflightRemotePushKind::Mutation { envelope } => {
+                self.remote_mutation_settle(envelope.as_ref(), result, tick)
+            }
         }
     }
 
     fn remote_mutation_settle(
         &mut self,
-        acknowledgements: &[String],
         envelope: &PushEnvelope,
         result: &FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        if self.remote_mutation_retire(envelope, result, tick)?
-            || self.remote_mutation_replay_write(envelope, result)?
-        {
+        if self.remote_mutation_replay_write(envelope, result)? {
             return Ok(());
         }
-        self.remote_mutation_complete(envelope, acknowledgements, result, tick)
-    }
-
-    fn remote_mutation_retire(
-        &mut self,
-        envelope: &PushEnvelope,
-        result: &FunctionResult,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<bool> {
-        if !push_function_error_is_terminal(result) {
-            return Ok(false);
-        }
-        // A function that was removed or now rejects this replay cannot become valid by retrying
-        // the same durable envelope. Settle it locally as a closed rejection, retaining its
-        // after-image for recovery. The receipts this invocation carried are deliberately not
-        // deleted: it may not have run the component at all, so they stay durable for the next
-        // acknowledgement batch. Transport failures never reach this branch: they leave the
-        // receiver pending and are retried by the normal actor reconnect path.
-        tick.merge(self.retire_remote_push(
-            envelope,
-            push_function_error_cause(result),
-            RemoteTick::default(),
-        )?);
-        self.replay_lane = self.replay_lane.invalidate_window();
-        Ok(true)
+        self.remote_mutation_complete(envelope, result, tick)
     }
 
     fn remote_mutation_replay_write(
@@ -1570,17 +1502,12 @@ where
     fn remote_mutation_complete(
         &mut self,
         envelope: &PushEnvelope,
-        acknowledgements: &[String],
         result: &FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         let (settlement, outcome) =
             self.complete_remote_push(envelope, result, RemoteTick::default())?;
         tick.merge(settlement);
-        if !acknowledgements.is_empty() {
-            self.store.remote_receipt_delete(acknowledgements)?;
-            tick.receipts_pushed += acknowledgements.len();
-        }
         if self.replay_lane.is_waiting_for_remote_write() {
             // A rebase leaves the current durable envelope at the queue front. Drain the
             // already-sent suffix before pulling and preparing it again; dropping those receivers
@@ -1633,15 +1560,8 @@ where
         Ok(true)
     }
 
-    async fn ensure_live_subscription(
-        &mut self,
-        _tables: &[String],
-        acknowledge: bool,
-    ) -> RemoteResult<RemoteTick> {
+    async fn ensure_live_subscription(&mut self, _tables: &[String]) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if acknowledge && !self.has_pending_push()? {
-            tick.merge(self.acknowledge_settlements().await?);
-        }
         let (added, subscribed) = self.subscribe_missing().await?;
         tick.merge(subscribed);
         tick.merge(self.remove_retired_subscriptions()?);
@@ -1898,64 +1818,17 @@ where
         Ok(!self.inflight_remote_push.is_empty() || self.durable_push_depth()? > 0)
     }
 
-    async fn acknowledge_settlements(&mut self) -> RemoteResult<RemoteTick> {
+    async fn report_consumed_progress(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let replay_ids = self.store.remote_receipt_read(REMOTE_RECEIPT_LIMIT)?;
-        if replay_ids.is_empty() {
-            return Ok(tick);
-        }
-        let request = BTreeMap::from([
-            ("kind".to_owned(), Value::String("acknowledge".to_owned())),
-            (
-                "clientId".to_owned(),
-                Value::String(self.config.client_id.as_str().to_owned()),
-            ),
-            (
-                "replayId".to_owned(),
-                Value::String(
-                    replay_ids
-                        .last()
-                        .expect("a non-empty acknowledgment batch has a final mutation")
-                        .clone(),
-                ),
-            ),
-            (
-                "runtime".to_owned(),
-                Value::Object(BTreeMap::from([
-                    (
-                        "schemaHash".to_owned(),
-                        Value::String(self.config.runtime.schema_hash.clone()),
-                    ),
-                    (
-                        "moduleGraphHash".to_owned(),
-                        Value::String(self.config.runtime.module_graph_hash.clone()),
-                    ),
-                    (
-                        "contractId".to_owned(),
-                        Value::String(self.config.runtime.contract_id.clone()),
-                    ),
-                ])),
-            ),
-        ]);
-        let args = ConvexArgs::from([("request".to_owned(), Value::Object(request))]);
-        let (result, remote_tick) = match self
+        let replica_id = push::replica_id_hex(self.store.replica_id()?);
+        let consumed_seq = self.store.remote_consumed_seq()?;
+        let args = push::progress_args(&replica_id, consumed_seq, &self.config.runtime)?;
+        let (result, remote_tick) = self
             .mutation_with_tick(protocol::push_function()?, args)
-            .await
-        {
-            Ok(pair) => pair,
-            Err(error @ (RemoteError::Retired(_) | RemoteError::DeploymentMismatch(_))) => {
-                return Err(error);
-            }
-            Err(_) => return Ok(tick),
-        };
+            .await?;
         tick.merge(remote_tick);
-        if matches!(result, FunctionResult::Value(Value::Null)) {
-            self.store.remote_receipt_delete(&replay_ids)?;
-            tick.receipts_pushed += replay_ids.len();
-        } else if let error @ (RemoteError::Retired(_) | RemoteError::DeploymentMismatch(_)) =
-            function_result_error(protocol::EMBEDDED_PUSH, &result)
-        {
-            return Err(error);
+        if !matches!(result, FunctionResult::Value(Value::Null)) {
+            return Err(function_result_error(protocol::EMBEDDED_PUSH, &result));
         }
         Ok(tick)
     }
@@ -2002,7 +1875,7 @@ where
         if !self.store.upload_has_pending()? {
             return Ok(tick);
         }
-        let owner = self.upload_owner();
+        let owner = self.upload_owner()?;
         for _ in 0..UPLOAD_DRAIN_LIMIT {
             let now_ms = self.clock.now_ms()?;
             let lease_until_ms =
@@ -2108,14 +1981,14 @@ where
         let (result, result_tick) = self
             .mutation_with_tick(
                 protocol::upload_function()?,
-                upload::args(upload, &self.config.runtime),
+                upload::args(upload, &self.config.runtime)?,
             )
             .await?;
         let FunctionResult::Value(value) = result else {
             return Err(function_result_error(protocol::EMBEDDED_UPLOAD, &result));
         };
         let upload_url = upload::decode_upload_url(value)?;
-        let owner = self.upload_owner();
+        let owner = self.upload_owner()?;
         self.upload_lease_write(upload, &owner)?;
         let receipt = self
             .uploader
@@ -2157,12 +2030,15 @@ where
         }
     }
 
-    fn upload_owner(&self) -> String {
-        format!("remote:{}", self.config.author_client_id.as_str())
+    fn upload_owner(&self) -> RemoteResult<String> {
+        Ok(format!(
+            "remote:{}",
+            push::replica_id_hex(self.store.replica_id()?)
+        ))
     }
 
     /// Submit the dependency-ready durable replay prefix to Convex's ordered mutation queue.
-    pub async fn doc_push(&mut self) -> RemoteResult<RemoteDocPush> {
+    pub(crate) async fn doc_push(&mut self) -> RemoteResult<RemoteDocPush> {
         let mut tick = RemoteTick::default();
         // A browser pull may yield to this foreground request immediately after consuming the
         // rebase settlement, before it queues the changed subscription result. Reconcile that
@@ -2257,24 +2133,19 @@ where
             }
             PushDispatch::Send(ready) => ready,
         };
-        let mut acknowledgements = self.store.remote_receipt_read(REMOTE_RECEIPT_LIMIT)?;
+        let replica_id = push::replica_id_hex(self.store.replica_id()?);
+        let consumed_seq = self.store.remote_consumed_seq()?;
         tick.sent += self.ensure_connected().await?;
         for mut envelope in ready {
             if !self.prepare_pending_envelope(&mut envelope)? {
                 break;
             }
-            let carried_acknowledgements = std::mem::take(&mut acknowledgements);
-            let args = push::mutation_args(
-                &envelope,
-                self.config.author_client_id.as_str(),
-                carried_acknowledgements.last().map(String::as_str),
-            )?;
+            let args = push::mutation_args(&envelope, &replica_id, consumed_seq)?;
             let result = self
                 .base
                 .mutation(protocol::push_function()?.into_udf_path(), args);
             self.inflight_remote_push.push_back(InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: carried_acknowledgements,
                     envelope: Box::new(envelope),
                 },
                 result,
@@ -2515,14 +2386,11 @@ where
             let key = (envelope.mutation_id.clone(), envelope.commit_seq);
             if self.replay_rebase_retried.as_ref() == Some(&key) {
                 self.replay_rebase_retried = None;
-                let retired = self.retire_remote_push(
-                    envelope,
-                    Some(RemoteMutationCause::new(
-                        None,
-                        "Replay was rebased twice against a CRDT witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
-                    )),
-                    result_tick,
-                )?;
+                let cause = RemoteMutationCause::new(
+                    None,
+                    "Replay was rebased twice against a CRDT witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
+                );
+                let retired = self.reject_remote_push(envelope, Some(&cause), result_tick)?;
                 tick.merge(retired);
                 return Ok((tick, PushOutcome::Rejected));
             }
@@ -2617,9 +2485,25 @@ where
                                 table,
                                 local_document_id,
                             }
-                        })
+                    })
                         .collect(),
                     projections,
+                    crdt: (!queued.crdt.is_empty()).then(|| storage::CrdtRejection {
+                        code: if response_outcome == PushOutcome::Conflict {
+                            storage::CrdtGroupRejectionCode::IdentityConflict
+                        } else {
+                            storage::CrdtGroupRejectionCode::BundleRejected
+                        },
+                        cause: storage::CrdtRecoveryCause {
+                            code: None,
+                            message: if response_outcome == PushOutcome::Conflict {
+                                "Hosted mutation rejected the authored CRDT group because its identity conflicted."
+                            } else {
+                                "Hosted mutation rejected the authored CRDT group."
+                            }
+                            .to_owned(),
+                        },
+                    }),
                 }
             }
             PushOutcome::Rebase => {
@@ -2661,7 +2545,7 @@ where
         Ok((tick, response_outcome))
     }
 
-    /// Retire one durable replay whose target function produced a terminal Convex application
+    /// Reject one durable replay whose target function produced a terminal Convex application
     /// error instead of the Embedded settlement envelope. The durable after-image is retained as a
     /// revision so app code can recover it.
     ///
@@ -2670,28 +2554,28 @@ where
     /// shape, which stays closed to `code` alone. It rides only on this tick, bounded by
     /// [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot distinguish the several
     /// conditions that reach here.
-    fn retire_remote_push(
+    fn reject_remote_push(
         &mut self,
         envelope: &PushEnvelope,
-        cause: Option<RemoteMutationCause>,
+        cause: Option<&RemoteMutationCause>,
         result_tick: RemoteTick,
     ) -> RemoteResult<RemoteTick> {
         let queued = self.read_queued_envelope()?.ok_or_else(|| {
-            RemoteError::Protocol("remote push retirement lost its queued envelope".to_owned())
+            RemoteError::Protocol("remote push rejection lost its queued envelope".to_owned())
         })?;
         if queued.mutation_id != envelope.mutation_id || queued.commit_seq != envelope.commit_seq {
             return Err(RemoteError::Protocol(
-                "remote push retirement is not at the durable queue front".to_owned(),
+                "remote push rejection is not at the durable queue front".to_owned(),
             ));
         }
-        let described = cause.as_ref().map(RemoteMutationCause::describe);
+        let described = cause.map(RemoteMutationCause::describe);
         let producer = RemoteMutationSettlementProducer::new(
             &envelope.mutation_id,
             &envelope.function,
             storage::PushVerdict::Rejected(storage::RejectionCode::Rejected),
         )
         .expect("a rejected replay is terminal")
-        .cause(cause);
+        .cause(cause.cloned());
         let settled = self
             .store
             .remote_settlement_write(&storage::RemoteSettlementWrite {
@@ -2713,6 +2597,19 @@ where
                         })
                         .collect(),
                     projections: Vec::new(),
+                    crdt: (!queued.crdt.is_empty()).then(|| storage::CrdtRejection {
+                        code: storage::CrdtGroupRejectionCode::BundleRejected,
+                        cause: storage::CrdtRecoveryCause {
+                            code: cause.and_then(|value| value.code().map(str::to_owned)),
+                            message: cause.map_or_else(
+                                || {
+                                    "Authored CRDT group was rejected before hosted apply."
+                                        .to_owned()
+                                },
+                                |value| value.message().to_owned(),
+                            ),
+                        },
+                    }),
                 },
             })?;
         let mut tick = result_tick;
@@ -4116,7 +4013,6 @@ fn function_result_error(function_name: &str, result: &FunctionResult) -> Remote
             );
             match convex_error_code(&error.data) {
                 Some("EMBEDDED_PROTOCOL_MISMATCH") => RemoteError::DeploymentMismatch(message),
-                Some("EMBEDDED_CLIENT_RETIRED") => RemoteError::Retired(message),
                 _ => RemoteError::Protocol(message),
             }
         }
@@ -4147,39 +4043,6 @@ fn mutation_reuse_prior_outcome(result: &FunctionResult) -> Option<PushOutcome> 
         return None;
     };
     PushOutcome::parse(outcome)
-}
-
-/// A received Convex function failure is distinct from a transport failure: the hosted runtime
-/// executed (or could not resolve) this exact call, so replaying the unchanged envelope cannot
-/// repair it. Keep component-wide retirement and protocol mismatch distinct because those are
-/// deployment state, not an individual application replay verdict.
-/// Recover the bounded reason a terminal push failure was retired. The hosted runtime already
-/// produced this text; discarding it leaves `EMBEDDED_REJECTED` as the only signal, which cannot
-/// tell an application-level reject apart from a component contract violation.
-fn push_function_error_cause(result: &FunctionResult) -> Option<RemoteMutationCause> {
-    match result {
-        FunctionResult::Value(_) => None,
-        FunctionResult::ErrorMessage(message) => Some(RemoteMutationCause::new(None, message)),
-        FunctionResult::ConvexError(error) => Some(RemoteMutationCause::new(
-            convex_error_code(&error.data),
-            &error.message,
-        )),
-    }
-}
-
-fn push_function_error_is_terminal(result: &FunctionResult) -> bool {
-    match result {
-        FunctionResult::ErrorMessage(_) => true,
-        FunctionResult::ConvexError(error) => !matches!(
-            convex_error_code(&error.data),
-            Some(
-                "EMBEDDED_MUTATION_ID_REUSE"
-                    | "EMBEDDED_CLIENT_RETIRED"
-                    | "EMBEDDED_PROTOCOL_MISMATCH"
-            )
-        ),
-        FunctionResult::Value(_) => false,
-    }
 }
 
 fn mutation_push_response(
@@ -4388,13 +4251,13 @@ fn append_causal_effects(
     Ok(())
 }
 
+#[cfg(test)]
 impl<T, C, U> RemoteDriver<T, Arc<storage::EmbeddedStore>, C, U>
 where
     T: RemoteTransport,
     C: RemoteClock,
 {
-    #[must_use]
-    pub fn store(&self) -> &Arc<storage::EmbeddedStore> {
+    fn store(&self) -> &Arc<storage::EmbeddedStore> {
         &self.store
     }
 }
@@ -4560,11 +4423,10 @@ mod tests {
     use tokio::sync::{mpsc, oneshot, Notify};
 
     use super::{
-        function_result_error, parse_identity_response, push_function_error_cause,
-        rejected_target_should_retain, rejected_write_targets, ActiveRemoteWrite,
-        AuthoritativeLocalAddress, InflightRemotePush, InflightRemotePushKind, PendingRemoteWrite,
-        PreparedCrdt, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
-        RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
+        function_result_error, parse_identity_response, rejected_target_should_retain,
+        rejected_write_targets, ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush,
+        InflightRemotePushKind, PendingRemoteWrite, PreparedCrdt, PullSubscription, RemoteCommand,
+        RemoteDriver, RemoteScope, RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
     };
     use crate::{
         config::{RemoteConfig, RemoteFunction},
@@ -4575,6 +4437,36 @@ mod tests {
     };
     use convex::{base_client::FunctionResult, ConvexError, Value};
     use storage::PushOutcome;
+
+    #[test]
+    fn identity_response_preserves_authenticated_provenance_and_refuses_invalid_snapshots() {
+        let corpus: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../protocol/merge/identity/vectors.json"
+        ))
+        .unwrap();
+        let baseline = corpus["identityKeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "baseline")
+            .unwrap();
+        let snapshot = serde_json::json!({"tokenIdentifier": baseline["tokenIdentifier"], "subject": "alpha", "issuer": "https://issuer.example"});
+        let accepted = parse_identity_response(&serde_json::json!({"identity": snapshot, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID}), &[storage::CURRENT_WIRE_CONTRACT_ID]).unwrap();
+        assert_eq!(accepted.identity_key, "existing-namespace");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(accepted.identity_json.as_deref().unwrap())
+                .unwrap(),
+            snapshot
+        );
+        for identity in [
+            serde_json::json!({"identityKey": baseline["rawHex"]}),
+            serde_json::json!({"tokenIdentifier": 1}),
+            serde_json::json!({"tokenIdentifier": "x".repeat(1025)}),
+            serde_json::json!([]),
+        ] {
+            assert!(parse_identity_response(&serde_json::json!({"identity": identity, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID}), &[storage::CURRENT_WIRE_CONTRACT_ID]).is_err());
+        }
+    }
 
     #[test]
     fn identity_response_accepts_only_the_current_contract() {
@@ -4983,7 +4875,6 @@ mod tests {
             "localInserts": [],
             "localSchedules": [],
             "inserts": [],
-            "argRefs": [],
             "reads": [],
             "schedules": [],
             "uploads": [],
@@ -5079,7 +4970,6 @@ mod tests {
             "localInserts": [],
             "localSchedules": [],
             "inserts": [],
-            "argRefs": [],
             "reads": [],
             "schedules": [],
             "uploads": [],
@@ -5092,7 +4982,7 @@ mod tests {
                 "kind": "text",
                 "payload": serde_json::Value::from(Value::Bytes(payload.clone())),
                 "hash": crate::push::sha256_hex(&payload),
-                "peerId": "1",
+                "actorId": "00000000000000000000000000000001",
                 "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "" },
             }],
             "revisionCheckpoints": [],
@@ -5243,21 +5133,6 @@ mod tests {
     }
 
     #[test]
-    fn client_retirement_convex_error_survives_prod_redaction() {
-        let result = FunctionResult::ConvexError(ConvexError {
-            message: "Embedded remote client has been permanently retired.".to_owned(),
-            data: Value::Object(BTreeMap::from([(
-                "code".to_owned(),
-                Value::String("EMBEDDED_CLIENT_RETIRED".to_owned()),
-            )])),
-        });
-
-        let error = function_result_error("embedded:push", &result);
-        assert!(matches!(&error, RemoteError::Retired(_)));
-        assert!(!error.is_transient());
-    }
-
-    #[test]
     fn a_plain_application_error_is_never_retirement() {
         assert!(matches!(
             function_result_error(
@@ -5278,10 +5153,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the fixture keeps mixed document and CRDT rejection targets readable together"
-    )]
     fn rejected_targets_include_crdt_only_rows_and_deduplicate_mixed_rows() {
         let mut envelope = storage::PushEnvelope {
             mutation_id: "mutation".to_owned(),
@@ -5302,7 +5173,6 @@ mod tests {
             id_allocations: Vec::new(),
             local_schedule_ids: Vec::new(),
             inserts: Vec::new(),
-            arg_refs: Vec::new(),
             read_set: Vec::new(),
             schedules: Vec::new(),
             uploads: Vec::new(),
@@ -5323,7 +5193,7 @@ mod tests {
         envelope.crdt.extend([
             storage::CrdtEffect {
                 effect_id: "effect-mixed".to_owned(),
-                peer_id: "1".to_owned(),
+                actor_id: "00000000000000000000000000000001".to_owned(),
                 table: "documents".to_owned(),
                 row_id: "documents|mixed".to_owned(),
                 field: "body".to_owned(),
@@ -5337,7 +5207,7 @@ mod tests {
             },
             storage::CrdtEffect {
                 effect_id: "effect-crdt".to_owned(),
-                peer_id: "1".to_owned(),
+                actor_id: "00000000000000000000000000000001".to_owned(),
                 table: "documents".to_owned(),
                 row_id: "documents|crdt".to_owned(),
                 field: "body".to_owned(),
@@ -5388,6 +5258,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscription() {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
         let transport = TraceTransport {
@@ -5669,100 +5540,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_receipt_propagates_a_terminal_push_result() {
-        let store = test_store("remote-ack-terminal.db");
-        let mut envelope: serde_json::Value =
-            serde_json::from_str(&replay_envelope_json("ack-me", 1)).unwrap();
-        envelope["replayId"] = serde_json::Value::String("replay:ack-me".to_owned());
-        store
-            .remote_push_envelope_write("ack-me", 1, &envelope.to_string(), 1)
-            .unwrap();
-        store
-            .remote_settlement_write(&storage::RemoteSettlementWrite {
-                mutation_id: "ack-me".to_owned(),
-                expected_commit_seq: 1,
-                now_ms: 0,
-                outcome: storage::RemoteSettlementOutcome::Applied {
-                    ids: Vec::new(),
-                    schedules: Vec::new(),
-                    projections: Vec::new(),
-                    crdt: Vec::new(),
-                },
-            })
-            .unwrap();
-        assert_eq!(
-            store.remote_receipt_read(8).unwrap(),
-            vec!["replay:ack-me".to_owned()]
-        );
-
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            auto_respond_to_mutations: true,
-            mutation_settlements: VecDeque::from([FunctionResult::ConvexError(ConvexError {
-                message: "Embedded remote client has been permanently retired.".to_owned(),
-                data: Value::Object(BTreeMap::from([(
-                    "code".to_owned(),
-                    Value::String("EMBEDDED_CLIENT_RETIRED".to_owned()),
-                )])),
-            })]),
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let mut driver = RemoteDriver::open_with_store(
-            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            store,
-            transport,
-            SystemRemoteClock::default(),
-        );
-        driver.connected = true;
-
-        let error = driver.acknowledge_settlements().await.unwrap_err();
-        assert!(matches!(error, RemoteError::Retired(_)), "{error:?}");
-    }
-
-    #[tokio::test]
-    async fn remote_receipt_swallows_a_transient_mutation_failure() {
-        let store = test_store("remote-ack-transient.db");
-        store
-            .remote_push_envelope_write("ack-me", 1, &replay_envelope_json("ack-me", 1), 1)
-            .unwrap();
-        store
-            .remote_settlement_write(&storage::RemoteSettlementWrite {
-                mutation_id: "ack-me".to_owned(),
-                expected_commit_seq: 1,
-                now_ms: 0,
-                outcome: storage::RemoteSettlementOutcome::Applied {
-                    ids: Vec::new(),
-                    schedules: Vec::new(),
-                    projections: Vec::new(),
-                    crdt: Vec::new(),
-                },
-            })
-            .unwrap();
-
-        let trace = Arc::new(Mutex::new(TransportTrace {
-            connect_failures: 1,
-            ..TransportTrace::default()
-        }));
-        let transport = TraceTransport {
-            trace: Arc::clone(&trace),
-        };
-        let mut driver = RemoteDriver::open_with_store(
-            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            store,
-            transport,
-            SystemRemoteClock::default(),
-        );
-        driver.connected = false;
-
-        let tick = driver.acknowledge_settlements().await.unwrap();
-        assert_eq!(tick.receipts_pushed, 0);
-    }
-
-    #[tokio::test]
     async fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
         let trace = Arc::new(Mutex::new(TransportTrace {
+            auto_respond_to_mutations: true,
             query_results: VecDeque::from([Value::try_from(serde_json::json!({
                 "members": [],
                 "changes": [],
@@ -5802,16 +5582,13 @@ mod tests {
         assert_eq!(tick.pending, Some(RemotePending::default()));
     }
 
-    /// A hosted cursor boundary the deployment has already evicted cannot be found by any number of
-    /// scan pages, and it is not coming back. That failure used to leave `resolve_subscription_cursor`
-    /// as an error, propagated by `?` through `pull_subscribe` and `subscribe_missing` out of the
-    /// pull — ahead of the ready-message drain — so one subscription's dead boundary took every other
-    /// subscription, the settlement write, and the whole push lane with it, on every tick forever.
-    /// This pins the neighbours: the surviving subscription still commits its page in the same turn
-    /// the dead one reports itself, and the dead one is not scanned again.
+    /// An evicted hosted cursor boundary settles only its own subscription. Other subscriptions,
+    /// settlement writes, and the push lane continue in the same turn; the evicted cursor is not
+    /// scanned again.
     #[tokio::test]
     async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
         let trace = Arc::new(Mutex::new(TransportTrace {
+            auto_respond_to_mutations: true,
             query_results: VecDeque::from([
                 Value::try_from(serde_json::json!({
                     "members": [],
@@ -5934,6 +5711,7 @@ mod tests {
             })
             .unwrap();
         let trace = Arc::new(Mutex::new(TransportTrace {
+            auto_respond_to_mutations: true,
             state_version: Some(StateVersion::initial()),
             ..TransportTrace::default()
         }));
@@ -5970,6 +5748,7 @@ mod tests {
     #[tokio::test]
     async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed() {
         let trace = Arc::new(Mutex::new(TransportTrace {
+            auto_respond_to_mutations: true,
             query_results: VecDeque::from([Value::try_from(serde_json::json!({
                 "members": [],
                 "changes": [],
@@ -6008,11 +5787,14 @@ mod tests {
 
         handle.close().await.unwrap();
         actor.await.unwrap().unwrap();
-        assert!(matches!(handle.pull().await, Err(RemoteError::Closed)));
+        assert!(matches!(
+            handle.pull_ready(false).await,
+            Err(RemoteError::Closed)
+        ));
     }
 
     #[tokio::test]
-    async fn a_ready_pull_settles_and_acknowledges_the_final_replay() {
+    async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress() {
         let store = test_store("remote-browser-settlement-pending.db");
         store
             .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
@@ -6042,6 +5824,7 @@ mod tests {
                 ..RemotePending::default()
             })
         );
+        assert_eq!(pushed.tick.push_attempted, 1);
 
         let tick = driver
             .pull_ready_interruptible(false, || false)
@@ -6049,8 +5832,18 @@ mod tests {
             .unwrap();
 
         assert_eq!(tick.push_accepted, 1);
-        assert_eq!(tick.receipts_pushed, 1);
         assert_eq!(tick.pending, Some(RemotePending::default()));
+        let request_ids = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .iter()
+            .filter_map(|message| match message {
+                ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(request_ids, vec![0, 1]);
     }
 
     #[tokio::test]
@@ -6179,10 +5972,7 @@ mod tests {
             })
             .unwrap();
         let tables = driver.schema_table_names().unwrap();
-        driver
-            .ensure_live_subscription(&tables, false)
-            .await
-            .unwrap();
+        driver.ensure_live_subscription(&tables).await.unwrap();
         driver
             .drive_remote_write(WriteAdmission::Next)
             .await
@@ -6340,14 +6130,12 @@ mod tests {
         driver.inflight_remote_push.extend([
             InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(first),
                 },
                 result: first_result,
             },
             InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(second),
                 },
                 result: second_result,
@@ -6487,7 +6275,6 @@ mod tests {
         let (second_send, second_result) = oneshot::channel();
         driver.inflight_remote_push.push_back(InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
-                acknowledgements: Vec::new(),
                 envelope: Box::new(second),
             },
             result: second_result,
@@ -6543,7 +6330,6 @@ mod tests {
         let (second_send, second_result) = oneshot::channel::<FunctionResult>();
         driver.inflight_remote_push.push_back(InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
-                acknowledgements: Vec::new(),
                 envelope: Box::new(second),
             },
             result: second_result,
@@ -6815,7 +6601,6 @@ mod tests {
         let (edit_send, edit_result) = oneshot::channel();
         driver.inflight_remote_push.push_back(InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
-                acknowledgements: Vec::new(),
                 envelope: Box::new(staged),
             },
             result: edit_result,
@@ -6860,7 +6645,6 @@ mod tests {
             let (send, result) = oneshot::channel();
             driver.inflight_remote_push.push_back(InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(staged),
                 },
                 result,
@@ -6915,7 +6699,6 @@ mod tests {
         let envelope = crate::push::decode_envelope(&replay_envelope_json("inflight", 1)).unwrap();
         driver.inflight_remote_push.push_back(InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
-                acknowledgements: Vec::new(),
                 envelope: Box::new(envelope),
             },
             result,
@@ -7452,14 +7235,12 @@ mod tests {
         driver.inflight_remote_push.extend([
             InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(edit),
                 },
                 result: edit_result,
             },
             InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(suffix),
                 },
                 result: suffix_result,
@@ -7522,14 +7303,12 @@ mod tests {
         driver.inflight_remote_push.extend([
             InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(first),
                 },
                 result: first_result,
             },
             InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(suffix),
                 },
                 result: suffix_result,
@@ -7566,145 +7345,6 @@ mod tests {
         assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
     }
 
-    #[test]
-    fn terminal_function_error_retires_its_envelope_and_drains_an_independent_suffix() {
-        let trace = Arc::new(Mutex::new(TransportTrace::default()));
-        let store = test_store("remote-terminal-function-error.db");
-        store
-            .remote_push_envelope_write("missing", 1, &replay_envelope_json("missing", 1), 1)
-            .unwrap();
-        store
-            .remote_push_envelope_write(
-                "independent",
-                2,
-                &replay_envelope_json("independent", 2),
-                2,
-            )
-            .unwrap();
-        let mut driver = RemoteDriver::open_with_store(
-            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            Arc::clone(&store),
-            TraceTransport { trace },
-            SystemRemoteClock::default(),
-        );
-        let missing = crate::push::decode_envelope(&replay_envelope_json("missing", 1)).unwrap();
-        let independent =
-            crate::push::decode_envelope(&replay_envelope_json("independent", 2)).unwrap();
-        let (missing_send, missing_result) = oneshot::channel();
-        let (independent_send, independent_result) = oneshot::channel();
-        driver.inflight_remote_push.extend([
-            InflightRemotePush {
-                kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
-                    envelope: Box::new(missing),
-                },
-                result: missing_result,
-            },
-            InflightRemotePush {
-                kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
-                    envelope: Box::new(independent),
-                },
-                result: independent_result,
-            },
-        ]);
-
-        missing_send
-            .send(FunctionResult::ErrorMessage(
-                "Could not find public function documents:write".to_owned(),
-            ))
-            .unwrap();
-        let retired = driver.remote_settlement_write().unwrap();
-        assert_eq!(retired.push_failed, 1);
-        assert_eq!(retired.settlements.len(), 1);
-        assert_eq!(retired.settlements[0].mutation_id(), "missing");
-        assert_eq!(retired.settlements[0].outcome().as_str(), "rejected");
-        assert_eq!(
-            retired.settlements[0].outcome().code(),
-            Some("EMBEDDED_REJECTED")
-        );
-        assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
-        assert!(driver.replay_lane.is_invalidated());
-
-        independent_send
-            .send(applied_push_result("independent"))
-            .unwrap();
-        let settled = driver.remote_settlement_write().unwrap();
-        assert_eq!(settled.push_accepted, 1);
-        assert_eq!(settled.settlements.len(), 1);
-        assert_eq!(settled.settlements[0].mutation_id(), "independent");
-        assert!(driver.inflight_remote_push.is_empty());
-        assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
-    }
-
-    /// A component contract violation and an ordinary application reject both settle as
-    /// `EMBEDDED_REJECTED`. Without the cause, the device cannot tell them apart and a real
-    /// mismatch stays invisible.
-    #[test]
-    fn retired_replay_reports_the_thrown_hosted_error_code_and_message() {
-        let trace = Arc::new(Mutex::new(TransportTrace::default()));
-        let store = test_store("remote-retire-cause.db");
-        store
-            .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
-            .unwrap();
-        let mut driver = RemoteDriver::open_with_store(
-            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            Arc::clone(&store),
-            TraceTransport { trace },
-            SystemRemoteClock::default(),
-        );
-        let envelope = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
-        let (send, result) = oneshot::channel();
-        driver.inflight_remote_push.push_back(InflightRemotePush {
-            kind: InflightRemotePushKind::Mutation {
-                acknowledgements: Vec::new(),
-                envelope: Box::new(envelope),
-            },
-            result,
-        });
-
-        send.send(FunctionResult::ConvexError(ConvexError {
-            message: "CRDT effect intent does not match the application-authorized operation."
-                .to_owned(),
-            data: Value::Object(BTreeMap::from([(
-                "code".to_owned(),
-                Value::String("EMBEDDED_CRDT_EFFECT".to_owned()),
-            )])),
-        }))
-        .unwrap();
-        let retired = driver.remote_settlement_write().unwrap();
-
-        assert_eq!(retired.push_failed, 1);
-        assert_eq!(
-            retired.settlements[0].outcome().code(),
-            Some("EMBEDDED_REJECTED")
-        );
-        let cause = retired.settlements[0]
-            .cause()
-            .expect("a thrown hosted failure carries its cause");
-        assert_eq!(cause.code(), Some("EMBEDDED_CRDT_EFFECT"));
-        assert_eq!(
-            cause.message(),
-            "CRDT effect intent does not match the application-authorized operation."
-        );
-        assert_eq!(
-            retired.push_error.as_deref(),
-            Some(
-                "EMBEDDED_CRDT_EFFECT: CRDT effect intent does not match the application-authorized operation."
-            )
-        );
-    }
-
-    #[test]
-    fn a_retired_cause_message_is_bounded_before_it_leaves_the_driver() {
-        let cause = push_function_error_cause(&FunctionResult::ErrorMessage("é".repeat(600)))
-            .expect("an error message is a cause");
-        assert_eq!(cause.code(), None);
-        assert!(cause.message().ends_with('…'));
-        assert!(cause.message().len() <= 512 + '…'.len_utf8());
-        assert!(cause.message().starts_with("éé"));
-    }
-
     #[tokio::test]
     async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suffix() {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
@@ -7733,14 +7373,12 @@ mod tests {
         driver.inflight_remote_push.extend([
             InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(front),
                 },
                 result: front_result,
             },
             InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(suffix),
                 },
                 result: suffix_result,
@@ -7799,7 +7437,6 @@ mod tests {
         let (send, result) = oneshot::channel();
         driver.inflight_remote_push.push_back(InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
-                acknowledgements: Vec::new(),
                 envelope: Box::new(envelope),
             },
             result,
@@ -8036,7 +7673,6 @@ mod tests {
             "localInserts": [],
             "localSchedules": [],
             "inserts": [],
-            "argRefs": [],
             "reads": [{
                 "kind": "point",
                 "table": "documents",
@@ -8120,7 +7756,8 @@ mod tests {
             ]
         );
 
-        let args = crate::push::mutation_args(prepared, "client", None).unwrap();
+        let args =
+            crate::push::mutation_args(prepared, "00000000000000000000000000000001", 0).unwrap();
         let Value::Object(request) = &args["request"] else {
             panic!("the request is an object");
         };
@@ -8169,7 +7806,6 @@ mod tests {
             "localInserts": [],
             "localSchedules": [],
             "inserts": [],
-            "argRefs": [],
             "reads": [],
             "schedules": [],
             "uploads": [],
@@ -8181,7 +7817,7 @@ mod tests {
                 "field": "body",
                 "kind": "text",
                 "hash": hash,
-                "peerId": "1",
+                "actorId": "00000000000000000000000000000001",
                 "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "" },
             }],
             "revisionCheckpoints": [],
@@ -8344,7 +7980,7 @@ mod tests {
         let pending = store
             .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
                 effect_id: "edit:effect".to_owned(),
-                peer_id: "1".to_owned(),
+                actor_id: "00000000000000000000000000000001".to_owned(),
                 table: "documents".to_owned(),
                 row_id: local_id.clone(),
                 field: "body".to_owned(),
@@ -8368,7 +8004,7 @@ mod tests {
             serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash))
                 .unwrap();
         envelope["crdt"][0]["intent"] = pending.intent.clone().unwrap();
-        envelope["crdt"][0]["peerId"] = pending.peer_id.clone().unwrap().into();
+        envelope["crdt"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
         store
             .remote_push_envelope_write("edit", 1, &envelope.to_string(), 1)
             .unwrap();
@@ -8385,7 +8021,6 @@ mod tests {
         let (edit_send, edit_result) = oneshot::channel();
         driver.inflight_remote_push.push_back(InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
-                acknowledgements: Vec::new(),
                 envelope: Box::new(staged),
             },
             result: edit_result,
@@ -8545,7 +8180,7 @@ mod tests {
         let pending = store
             .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
                 effect_id: "edit:effect".to_owned(),
-                peer_id: "1".to_owned(),
+                actor_id: "00000000000000000000000000000001".to_owned(),
                 table: "documents".to_owned(),
                 row_id: local_id.clone(),
                 field: "body".to_owned(),
@@ -8565,7 +8200,7 @@ mod tests {
             serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash))
                 .unwrap();
         envelope["crdt"][0]["intent"] = pending.intent.clone().unwrap();
-        envelope["crdt"][0]["peerId"] = pending.peer_id.clone().unwrap().into();
+        envelope["crdt"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
         store
             .remote_push_envelope_write("edit", 1, &envelope.to_string(), 1)
             .unwrap();
@@ -8986,7 +8621,7 @@ mod tests {
         store
     }
 
-    /// `law:pull-acceptance` for the CRDT lane. A fresh driver has no `last_result` — the reload
+    /// the rule for the CRDT lane. A fresh driver has no `last_result` — the reload
     /// shape — so acceptance derived from the last wire message is empty there and every already
     /// converged field re-pulled its causal history to rediscover what the local manifest already
     /// said. On a warm store that is the whole reconnect cost: one serial hosted round trip per
@@ -9664,15 +9299,15 @@ mod tests {
             cursor: None,
         });
 
-        let v1 = Value::try_from(serde_json::json!({
+        let initial_result = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "srv1" }],
             "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
             "crdt": [],
             "result": null,
             "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
         })).unwrap();
-        let pull1 = assemble_result_pull(&mut driver, v1.clone());
-        driver.store().remote_page_write(&pull1).unwrap();
+        let initial_pull = assemble_result_pull(&mut driver, initial_result.clone());
+        driver.store().remote_page_write(&initial_pull).unwrap();
         let local_id = driver
             .store()
             .id_local_read("documents", "srv1")
@@ -9683,7 +9318,7 @@ mod tests {
             .iter_mut()
             .find(|active| active.key == key)
         {
-            active.last_result = Some(FunctionResult::Value(v1));
+            active.last_result = Some(FunctionResult::Value(initial_result));
         }
 
         let v2 = Value::try_from(serde_json::json!({
@@ -10250,20 +9885,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_narrower_storage_code_wins_over_the_replication_residual() {
-        let pre_baseline = || storage::StorageError::PreBaselineStore {
-            found: 1,
-            minimum: 2,
-        };
-
-        assert_eq!(
-            RemoteError::Storage(pre_baseline()).describe(),
-            format!("EMBEDDED_PRE_BASELINE_STORE: {}", pre_baseline()),
-            "the inner storage error renders without this type's own `storage error: ` prefix",
-        );
-    }
-
     #[tokio::test]
     async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         let trace = Arc::new(Mutex::new(TransportTrace::default()));
@@ -10288,7 +9909,6 @@ mod tests {
             senders.push(send);
             driver.inflight_remote_push.push_back(InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
-                    acknowledgements: Vec::new(),
                     envelope: Box::new(
                         crate::push::decode_envelope(&replay_envelope_json(&id, seq)).unwrap(),
                     ),
