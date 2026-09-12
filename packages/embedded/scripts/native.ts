@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cargoTargetDir } from "../../../config/build.ts";
+import { cargoTargetDir, nativeTarget } from "../../../config/native.ts";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/generated.ts";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../src/storage/contract.ts";
 
@@ -87,19 +87,4 @@ function loadNativeArtifact(path: string): void {
   } finally {
     unlinkSync(probe);
   }
-}
-
-function nativeTarget(): string {
-  const arch = process.arch;
-  if (process.platform === "darwin") return `darwin-${arch}`;
-  if (process.platform === "win32") return `win32-${arch}`;
-  if (process.platform === "linux") return `linux-${arch}-${hasGlibc() ? "gnu" : "musl"}`;
-  return `${process.platform}-${arch}`;
-}
-
-function hasGlibc(): boolean {
-  const report = process.report?.getReport() as
-    | { header?: { glibcVersionRuntime?: string } }
-    | undefined;
-  return Boolean(report?.header?.glibcVersionRuntime);
 }

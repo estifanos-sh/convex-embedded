@@ -18,11 +18,11 @@ import { fileURLToPath } from "node:url";
 import {
   androidAbis,
   androidNdk,
-  cargoTargetDir,
   iosTargetTriples,
   mobileSlices,
   verifyAndroidToolchain,
-} from "../../../config/build.ts";
+} from "../../../config/mobile.ts";
+import { cargoTargetDir } from "../../../config/native.ts";
 import {
   CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
   CURRENT_WIRE_CONTRACT_ID,
@@ -94,11 +94,6 @@ function buildIos(): void {
   verifyApple();
 }
 
-/**
- * Describe the selected Apple triples as the device and simulator slices `xcodebuild` packages,
- * naming each one the way `-create-xcframework` does so build and verify agree on the layout.
- * Every shipping triple is arm64, so a slice is always one triple and one architecture.
- */
 function appleSlices(): AppleSlice[] {
   return mobileSlices(iosTargetTriples).map((triple) => {
     const architecture = appleArchitectures[triple];
@@ -389,11 +384,6 @@ function assertSymbols(output: string, symbols: readonly string[], artifactName:
   }
 }
 
-/**
- * A native symbol alone proves only that some bridge was packaged. The three literal contract IDs
- * are emitted by the Rust exports and must be present in the exact binary we ship, so a stale
- * XCFramework or JNI library cannot pass verification after the JavaScript or wire ABI changes.
- */
 function assertEmbeddedContractIds(path: string, artifactName: string): void {
   const bytes = readFileSync(path);
   for (const [name, value] of [

@@ -3,6 +3,7 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
+  rmdirSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -26,22 +27,22 @@ const main = defineConfig({
     browser: "src/browser.ts",
     bun: "src/bun.ts",
     "component/crdt": "src/component/crdt.ts",
-    "component/crdt/field": "src/component/crdt/field.ts",
+    "component/merge/engine": "src/component/merge/engine.ts",
+    "component/merge/field": "src/component/merge/field.ts",
+    "component/merge/lineage": "src/component/merge/lineage.ts",
     "component/convex.config": "src/component/convex.config.ts",
     "component/_generated/component": "src/component/_generated/component.ts",
     "component/file": "src/component/file.ts",
     "component/mutation": "src/component/mutation.ts",
     "component/protocol": "src/component/protocol.ts",
-    "component/remote/client": "src/component/remote/client.ts",
     "component/rev": "src/component/rev.ts",
     "component/schema": "src/component/schema.ts",
     "devtools/index": "src/devtools.ts",
     "devtools/testing": "src/devtools/testing.ts",
     "devtools/vite": "src/devtools/vite.ts",
     "expo/index": "src/expo.ts",
-    "internal/client": "src/runtime/client.ts",
     "internal/candidate": "src/storage/candidate.ts",
-    "internal/local": "src/internal/local.ts",
+    "internal/local": "src/local/generated.ts",
     "internal/storage": "src/storage/binding.ts",
     local: "src/local.ts",
     node: "src/node.ts",
@@ -54,33 +55,39 @@ const main = defineConfig({
   },
   format: "esm",
   dts: true,
-  // Clean only the JS/types this config emits plus stale native artifacts from the old root package
-  // layout. `dist/wasm` is produced by the separate wasm script and must survive `vp pack`.
+  // Clean only artifacts this config can replace. `dist/wasm` comes from the separate wasm script
+  // and must survive `vp pack`.
   clean: [
     "dist/*.mjs",
+    "dist/*.js",
     "dist/*.mts",
     "dist/*.d.mts",
     "dist/*.d.ts",
     "dist/*.map",
     "dist/bun/*.mjs",
+    "dist/bun/*.js",
     "dist/bun/*.d.mts",
+    "dist/bun/*.d.ts",
     "dist/bun/*.map",
-    "dist/component/*.mjs",
-    "dist/component/*.js",
-    "dist/component/*.d.mts",
-    "dist/component/*.d.ts",
-    "dist/component/*.map",
-    "dist/component/_generated/*.mjs",
-    "dist/component/_generated/*.d.mts",
-    "dist/component/_generated/*.map",
+    "dist/component/**/*.mjs",
+    "dist/component/**/*.js",
+    "dist/component/**/*.d.mts",
+    "dist/component/**/*.d.ts",
+    "dist/component/**/*.map",
     "dist/devtools/*.mjs",
+    "dist/devtools/*.js",
     "dist/devtools/*.d.mts",
+    "dist/devtools/*.d.ts",
     "dist/devtools/*.map",
     "dist/expo/*.mjs",
+    "dist/expo/*.js",
     "dist/expo/*.d.mts",
+    "dist/expo/*.d.ts",
     "dist/expo/*.map",
     "dist/internal/*.mjs",
+    "dist/internal/*.js",
     "dist/internal/*.d.mts",
+    "dist/internal/*.d.ts",
     "dist/internal/*.map",
   ],
   hooks: {
@@ -90,7 +97,7 @@ const main = defineConfig({
       // were produced for the same release rather than merely packed from the same checkout.
       writeFileSync(
         new URL("./dist/artifact.json", import.meta.url),
-        `${JSON.stringify({ format: 1, packageVersion: version })}\n`,
+        `${JSON.stringify({ packageVersion: version })}\n`,
       );
       const componentConfig = new URL("./dist/component/convex.config.mjs", import.meta.url);
       if (existsSync(componentConfig)) {
@@ -98,6 +105,7 @@ const main = defineConfig({
           componentConfig,
           new URL("./dist/component/convex.config.js", import.meta.url),
         );
+        unlinkSync(componentConfig);
       }
       const componentSchema = new URL("./dist/component/schema.mjs", import.meta.url);
       if (existsSync(componentSchema)) {
@@ -106,11 +114,12 @@ const main = defineConfig({
       }
       const componentModules = [
         "crdt",
-        "crdt/field",
+        "merge/engine",
+        "merge/field",
+        "merge/lineage",
         "file",
         "mutation",
         "protocol",
-        "remote/client",
         "rev",
       ];
       for (const file of componentModules) {
@@ -137,11 +146,12 @@ const main = defineConfig({
         const rewritten = [
           "schema",
           "crdt",
-          "crdt/field",
+          "merge/engine",
+          "merge/field",
+          "merge/lineage",
           "file",
           "mutation",
           "protocol",
-          "remote/client",
           "rev",
         ].reduce(
           (contents, file) =>
@@ -150,12 +160,7 @@ const main = defineConfig({
         );
         if (rewritten !== source) writeFileSync(path, rewritten);
       }
-      for (const file of ["api.mjs", "api.d.mts"]) {
-        const path = new URL(`./dist/component/${file}`, import.meta.url);
-        if (!existsSync(path)) continue;
-        const source = readFileSync(path, "utf8");
-        writeFileSync(path, source.replaceAll("./schema.mjs", "./schema.js"));
-      }
+      pruneEmptyComponentDirectories();
     },
   },
   deps: {
@@ -176,6 +181,22 @@ const main = defineConfig({
     ],
   },
 });
+
+function pruneEmptyComponentDirectories(): void {
+  const root = new URL("./dist/component/", import.meta.url);
+  if (!existsSync(root)) return;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    pruneEmptyDirectory(new URL(`${entry.name}/`, root));
+  }
+}
+
+function pruneEmptyDirectory(directory: URL): void {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isDirectory()) pruneEmptyDirectory(new URL(`${entry.name}/`, directory));
+  }
+  if (readdirSync(directory).length === 0) rmdirSync(directory);
+}
 
 /**
  * The Bun addon entry builds alone, and its emitted JavaScript is replaced by transpiling the

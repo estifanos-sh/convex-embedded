@@ -1,13 +1,14 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cargoTargetDir, skipWasmOpt } from "../../../config/build.ts";
+import { cargoTargetDir, skipWasmOpt } from "../../../config/native.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(packageDir, "../..");
 const artifact = resolve(packageDir, "dist/wasm/index.wasm");
+const memoryMetadata = resolve(packageDir, "dist/wasm/memory.json");
 const debugArtifact = resolve(packageDir, "dist/wasm/index.debug.wasm");
 const generatedTypes = resolve(packageDir, "dist/wasm/index.d.ts");
 const manifest = resolve(repoRoot, "crates/node/Cargo.toml");
@@ -107,5 +108,58 @@ if (skipWasmOpt()) {
 
 rmSync(debugArtifact, { force: true });
 rmSync(generatedTypes, { force: true });
+writeFileSync(
+  memoryMetadata,
+  `${JSON.stringify({ initialMemoryPages: wasmMemoryImportMinimum(readFileSync(artifact)) })}\n`,
+);
 
 console.log(`Built WASM artifact: ${artifact}`);
+
+function wasmMemoryImportMinimum(bytes: Uint8Array): number {
+  let offset = 8;
+  const read = (): number => {
+    let value = 0;
+    let shift = 0;
+    while (true) {
+      const byte = bytes[offset];
+      if (byte === undefined || shift > 28) throw new Error("invalid WASM unsigned LEB");
+      offset += 1;
+      value += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) return value;
+      shift += 7;
+    }
+  };
+  const skipName = () => {
+    const length = read();
+    offset += length;
+  };
+  while (offset < bytes.length) {
+    const section = bytes[offset++];
+    const sectionLength = read();
+    const end = offset + sectionLength;
+    if (section !== 2) {
+      offset = end;
+      continue;
+    }
+    for (let count = read(); count > 0; count -= 1) {
+      skipName();
+      skipName();
+      const kind = bytes[offset++];
+      if (kind === 0) read();
+      else if (kind === 1) {
+        offset += 1;
+        const flags = read();
+        read();
+        if (flags & 1) read();
+      } else if (kind === 2) {
+        const flags = read();
+        const minimum = read();
+        if (flags & 1) read();
+        return minimum;
+      } else if (kind === 3) offset += 2;
+      else throw new Error("unknown WASM import kind");
+    }
+    break;
+  }
+  throw new Error("WASM artifact does not import memory");
+}

@@ -49,11 +49,11 @@ const appleSlices = ["ios-arm64", "ios-arm64-simulator"] as const;
 const readmeContract = [
   "# Embedded",
   `\`${packageName}\``,
-  "## 1. Configure Convex",
-  "## Schema changes and migrations",
-  "## 2. Configure the browser build",
-  "## 3. Create a client",
-  "## Troubleshooting browser builds",
+  "## Install",
+  "## Configure Convex",
+  "## Define data",
+  "## Configure Vite",
+  "## Create a browser client",
 ] as const;
 
 interface PackageJson {
@@ -92,11 +92,7 @@ const dependencySections: DependencySection[] = [
  * distributable JavaScript.
  */
 export function prepareBuildVersion(directory: string, version?: string): PackageJson {
-  const path = resolve(directory, "package.json");
-  const manifest = readPackageJson(path);
-  if (manifest.name !== packageName) {
-    throw new Error(`Refusing to build ${String(manifest.name)}; expected package ${packageName}.`);
-  }
+  const { manifest, path } = embeddedManifest(directory, "build");
   if (version === undefined) return manifest;
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$/.test(version)) {
     throw new Error(`Embedded package build version must be semver; received ${version}.`);
@@ -108,13 +104,7 @@ export function prepareBuildVersion(directory: string, version?: string): Packag
 
 /** Prepare the assembled package copy without changing its public identity. */
 export function preparePackage(directory: string, version?: string): PackageJson {
-  const path = resolve(directory, "package.json");
-  const manifest = readPackageJson(path);
-  if (manifest.name !== packageName) {
-    throw new Error(
-      `Refusing to prepare ${String(manifest.name)}; expected package ${packageName}.`,
-    );
-  }
+  const { manifest, path } = embeddedManifest(directory, "prepare");
 
   if (version !== undefined) manifest.version = version;
   manifest.author = "estifanos-sh";
@@ -334,22 +324,9 @@ export function packPlatformPackages(
   const packed: string[] = [];
   for (const platform of nodePlatforms) {
     const target = resolve(directory, platformPackagesDir, platform.target);
-    const before = new Set(readdirSync(destination));
-    execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", destination], {
-      cwd: target,
-      env: process.env,
-      stdio: "inherit",
-    });
-    const created = readdirSync(destination).filter(
-      (name) => name.endsWith(".tgz") && !before.has(name),
-    );
-    if (created.length !== 1) {
-      throw new Error(
-        `Expected npm pack to create one ${platform.target} tarball, found ${created.length}.`,
-      );
-    }
+    const packedTarball = packTarball(target, destination, platform.target);
     const stable = resolve(destination, `convex-embedded-${platform.target}.tgz`);
-    renameSync(resolve(destination, created[0]!), stable);
+    renameSync(packedTarball, stable);
     packed.push(stable);
     console.log(stable);
   }
@@ -363,6 +340,7 @@ export function requiredPackageFiles(): string[] {
     "LICENSE",
     "README.md",
     "android/build.gradle",
+    "android/src/main/AndroidManifest.xml",
     "android/src/main/java/dev/convex/embedded/mobile/Native.kt",
     "android/src/main/java/expo/modules/convexembedded/ConvexEmbeddedNativeModule.kt",
     "dist/browser-embedded.mjs",
@@ -372,6 +350,7 @@ export function requiredPackageFiles(): string[] {
     "dist/node.mjs",
     "dist/thread/browser-worker.mjs",
     "dist/wasm/index.wasm",
+    "dist/wasm/memory.json",
     "expo-module.config.json",
     "ios/ConvexEmbeddedNativeModule.swift",
     ...androidAbis.map((abi) => `native/android/${abi}/libconvex_embedded_mobile.so`),
@@ -410,6 +389,26 @@ export function verifyPackedFiles(files: ReadonlySet<string>, manifest?: Package
 export function packPackage(directory: string, destination: string, mode: PublishMode): string {
   verifyPackageTree(directory, mode);
   mkdirSync(destination, { recursive: true });
+  const packed = packTarball(directory, destination, "");
+  const stable = resolve(destination, "convex-embedded.tgz");
+  renameSync(packed, stable);
+  verifyTarball(stable, mode);
+  console.log(stable);
+  return stable;
+}
+
+function embeddedManifest(directory: string, action: "build" | "prepare") {
+  const path = resolve(directory, "package.json");
+  const manifest = readPackageJson(path);
+  if (manifest.name !== packageName) {
+    throw new Error(
+      `Refusing to ${action} ${String(manifest.name)}; expected package ${packageName}.`,
+    );
+  }
+  return { manifest, path };
+}
+
+function packTarball(directory: string, destination: string, target: string): string {
   const before = new Set(readdirSync(destination));
   execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", destination], {
     cwd: directory,
@@ -420,14 +419,10 @@ export function packPackage(directory: string, destination: string, mode: Publis
     (name) => name.endsWith(".tgz") && !before.has(name),
   );
   if (created.length !== 1) {
-    throw new Error(`Expected npm pack to create one tarball, found ${created.length}.`);
+    const label = target === "" ? "" : ` ${target}`;
+    throw new Error(`Expected npm pack to create one${label} tarball, found ${created.length}.`);
   }
-  const packed = resolve(destination, created[0]!);
-  const stable = resolve(destination, "convex-embedded.tgz");
-  renameSync(packed, stable);
-  verifyTarball(stable, mode);
-  console.log(stable);
-  return stable;
+  return resolve(destination, created[0]!);
 }
 
 export function verifyTarball(path: string, mode: PublishMode): void {
@@ -513,7 +508,6 @@ function verifyArtifactVersion(artifact: unknown, version: string | undefined): 
     artifact === null ||
     typeof artifact !== "object" ||
     Array.isArray(artifact) ||
-    (artifact as Record<string, unknown>).format !== 1 ||
     (artifact as Record<string, unknown>).packageVersion !== version
   ) {
     throw new Error(
