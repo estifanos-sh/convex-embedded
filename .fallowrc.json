@@ -72,6 +72,7 @@
   "ignorePatterns": ["vendor/**", "dist/**", "**/_generated/**"],
   "ignoreUnresolvedImports": [
     "**/wasm/index.wasm",
+    "**/wasm/memory.json",
     "**/thread/browser-worker.mjs",
     "**/thread/browser-worker.mjs[?]url",
     "**/browser-embedded.mjs",

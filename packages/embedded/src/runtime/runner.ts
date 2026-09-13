@@ -108,8 +108,6 @@ export type {
   RunnerDevtoolsStorage,
   RunnerDevtoolsTable,
 } from "./devtools";
-// fallow-ignore-next-line unused-export -- public runtime source surface
-export { crdtEffectCounts } from "./devtools";
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
