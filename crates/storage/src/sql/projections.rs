@@ -204,18 +204,12 @@ pub(crate) fn read_result_projections(count: usize) -> String {
     )
 }
 
-pub(crate) fn count_table_projections() -> String {
-    format!("SELECT COUNT(*) FROM {PROJECTIONS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ?")
+pub(crate) fn count_table_projections() -> &'static str {
+    "SELECT COUNT(*) FROM __embedded_projections WHERE identity_key = ? AND table_name = ?"
 }
 
-pub(crate) fn read_table_projections() -> String {
-    format!(
-        "SELECT {TABLE_NAME}, {SERVER_DOCUMENT_ID}, {DOCUMENT_ID}, \
-         {CURRENT_REV_ID}, {PROJECTION_HASH}, {REV_ROOT_ID}, {REV_NODE_ID}, \
-         {SERVER_BASE}, {SERVER_ROW}, {LOGICAL_CLOCK}, {UPDATED_TIME} \
-         FROM {PROJECTIONS} WHERE {IDENTITY_KEY} = ? AND {TABLE_NAME} = ? \
-         ORDER BY {SERVER_DOCUMENT_ID}"
-    )
+pub(crate) fn read_table_projections() -> &'static str {
+    "SELECT table_name, server_document_id, document_id, current_rev_id, projection_hash, rev_root_id, rev_node_id, server_base, server_row, logical_clock, updated_time_ms FROM __embedded_projections WHERE identity_key = ? AND table_name = ? ORDER BY server_document_id"
 }
 
 pub(crate) fn write_memberships(count: usize) -> String {

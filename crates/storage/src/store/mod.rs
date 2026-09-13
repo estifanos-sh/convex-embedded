@@ -8073,7 +8073,7 @@ impl EmbeddedStore {
         let total = self
             .driver
             .run_row(
-                &sql::projections::count_table_projections(),
+                sql::projections::count_table_projections(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -8105,7 +8105,7 @@ impl EmbeddedStore {
             .collect::<FxHashSet<_>>();
         let mut found = 0;
         self.driver.run_rows(
-            &sql::projections::read_table_projections(),
+            sql::projections::read_table_projections(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
