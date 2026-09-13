@@ -44,6 +44,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private eventTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingSnapshotRebuild = false;
   private pendingClientRead = false;
+  private clientSnapshotDirty = false;
   private readonly pendingViews = new Set<EmbeddedDevtoolsView>();
   private readonly unsubscribe: () => void;
   private readonly replicationLog = new ReplicationLog();
@@ -68,7 +69,9 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       callbacks = new Set();
       this.listeners.set(view, callbacks);
     }
+    const refreshClient = view === "activity" && callbacks.size === 0 && this.clientSnapshotDirty;
     callbacks.add(callback);
+    if (refreshClient) this.rebuild(true);
     void this.readRuntime();
     let active = true;
     return () => {
@@ -233,6 +236,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   }
 
   private queueView(view: EmbeddedDevtoolsView, readClient = false): void {
+    if (readClient) this.clientSnapshotDirty = true;
     if (!this.hasViewListeners(view)) return;
     this.pendingSnapshotRebuild = true;
     this.pendingClientRead ||= readClient;
@@ -256,6 +260,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private rebuild(readClient = false): void {
     if (readClient || this.clientSnapshot === undefined) {
       this.clientSnapshot = this.bridge.snapshot();
+      this.clientSnapshotDirty = false;
     }
     const replication = this.replicationLog.read();
     this.snapshot = mergeSnapshots(

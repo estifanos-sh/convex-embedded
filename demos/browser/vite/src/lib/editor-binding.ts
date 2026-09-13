@@ -185,6 +185,10 @@ export async function openEditorBinding(
           await refresh(true);
           throw cause;
         } finally {
+          if (localInvalidations > 0) {
+            refreshRequested = true;
+            localInvalidations = 0;
+          }
           localWrites--;
           scheduleRefresh();
         }

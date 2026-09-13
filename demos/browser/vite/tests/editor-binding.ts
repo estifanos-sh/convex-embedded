@@ -145,6 +145,30 @@ test("a text edit refreshes only its causal text binding and keeps the mounted d
   await binding.close();
 });
 
+test("an invalidation during the optimized text reread schedules a committed full refresh", async () => {
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, initial);
+  const transaction = target.editor().prosemirrorState.tr.insertText("é", 4);
+  target.commit(transaction.doc);
+  const readsBefore = model.reads.length;
+  const deferred = model.deferNextTextList();
+
+  const applying = binding.apply(transaction);
+  await deferred.started;
+  model.invalidate();
+  deferred.release();
+  await applying;
+  await binding.flush();
+
+  const reads = model.reads.slice(readsBefore);
+  expect(reads.slice(0, 2)).toEqual(["container.get", "list"]);
+  expect(reads.filter((method) => method === "get")).toHaveLength(1);
+  expect(reads.filter((method) => method === "mark.list")).toHaveLength(3);
+  expect(target.current().textContent).toBe("Aé🧪");
+  await binding.close();
+});
+
 test("committed remote invalidation rereads native state without writing it back", async () => {
   const model = createEditorField();
   const target = port();

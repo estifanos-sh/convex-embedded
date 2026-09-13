@@ -6,6 +6,7 @@ import type { SourceEditorField } from "./testkit/editor";
 interface EditorFieldFixture {
   bind(): SourceEditorField;
   checkpoint(): unknown;
+  deferNextTextList(): { release(): void; started: Promise<void> };
   field: any;
   group: any;
   invalidate(): void;
@@ -23,6 +24,9 @@ export function createEditorField(): EditorFieldFixture {
   const reads: string[] = [];
   let activeMarkReads = 0;
   let maxConcurrentMarkReads = 0;
+  let deferredTextList:
+    | { release: Promise<void>; resolveRelease(): void; resolveStarted(): void }
+    | undefined;
   const handles = new Map<string, any>();
   const stores: { entries: Map<string, any>; nodes: any[]; chars: any[] }[] = [];
   const make = (kind: string) => {
@@ -67,12 +71,19 @@ export function createEditorField(): EditorFieldFixture {
         return result;
       },
       get: async ({ key }: any) => entries.get(key) ?? null,
-      list: async (args: any) =>
-        kind === "map"
+      list: async (args: any) => {
+        if (kind === "text" && deferredTextList) {
+          const deferred = deferredTextList;
+          deferredTextList = undefined;
+          deferred.resolveStarted();
+          await deferred.release;
+        }
+        return kind === "map"
           ? page([...entries.values()])
           : kind === "tree"
             ? page(nodes.filter((node) => node.parentNodeId?.key === args.parentNodeId?.key))
-            : page(chars.map((char) => ({ text: char.value, scalarIds: [char.id] }))),
+            : page(chars.map((char) => ({ text: char.value, scalarIds: [char.id] })));
+      },
       position: {
         capture: (args: any) => ({
           ...id(),
@@ -375,6 +386,14 @@ export function createEditorField(): EditorFieldFixture {
   return {
     ...model,
     bind: () => bindField<CrdtDocScope<EditorProjection>, "map">(backend(), "map"),
+    deferNextTextList: () => {
+      let resolveRelease!: () => void;
+      let resolveStarted!: () => void;
+      const release = new Promise<void>((resolve) => (resolveRelease = resolve));
+      const started = new Promise<void>((resolve) => (resolveStarted = resolve));
+      deferredTextList = { release, resolveRelease, resolveStarted };
+      return { release: resolveRelease, started };
+    },
     maxConcurrentMarkReads: () => maxConcurrentMarkReads,
     publications: () => publications,
     reads,

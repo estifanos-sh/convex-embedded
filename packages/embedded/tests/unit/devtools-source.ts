@@ -2,11 +2,11 @@ import { describe, expect, test, vi } from "vitest";
 
 import { createEmbeddedDevtoolsSource } from "../../src/devtools/core/source";
 import { runtimeFailureRecovery } from "../../src/devtools/core/runtime-failure";
-import { createDevtoolsBridge } from "../../src/runtime/bridge";
+import { createDevtoolsBridge, type DevtoolsClientSnapshot } from "../../src/runtime/bridge";
 import type { EmbeddedClient } from "../../src/runtime/client";
 import type { DiagnosticEvent } from "../../src/runtime/events";
 
-const emptyClient = () => ({
+const emptyClient = (): DevtoolsClientSnapshot => ({
   closed: false,
   operations: [],
   queries: [],
@@ -87,6 +87,48 @@ describe("devtools runtime recovery", () => {
 });
 
 describe("devtools snapshot serialization", () => {
+  test("the first Activity subscription reads operations emitted before it subscribed", async () => {
+    const client = {} as EmbeddedClient;
+    const operation = {
+      args: {},
+      id: 1,
+      kind: "query" as const,
+      name: "documents:list",
+      startedAt: 1,
+      status: "success" as const,
+    };
+    let clientSnapshot = emptyClient();
+    const snapshot = vi.fn(() => clientSnapshot);
+    const bridge = createDevtoolsBridge(client, {
+      canResetLocalStore: () => false,
+      clearActivity: () => undefined,
+      resetLocalStore: async () => undefined,
+      runFunction: async () => undefined,
+      runtime: async () => emptyRuntime(),
+      snapshot,
+    });
+    const source = createEmbeddedDevtoolsSource(client);
+    clientSnapshot = { ...clientSnapshot, operations: [operation] };
+    bridge.emit({ ...operation, at: 1, phase: "finish", type: "operation" });
+    expect(snapshot).toHaveBeenCalledTimes(1);
+
+    const stopActivity = source.subscribe("activity", () => undefined);
+    const stopReplication = source.subscribe("replication", () => undefined);
+    try {
+      expect(source.getSnapshot("activity").activity.operations).toEqual([operation]);
+      expect(snapshot).toHaveBeenCalledTimes(2);
+
+      bridge.emit({ at: 2, id: "runner:1", name: "watch.rerun", phase: "start", type: "span" });
+      bridge.emit({ at: 3, attempt: 1, status: "idle", type: "remote" } as DiagnosticEvent);
+      await waitForInvalidation();
+      expect(snapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      stopActivity();
+      stopReplication();
+      source.dispose();
+    }
+  });
+
   test("reuses unchanged client state across continuous remote diagnostics", async () => {
     const client = {} as EmbeddedClient;
     const snapshot = vi.fn(emptyClient);
