@@ -311,7 +311,7 @@ export function createRunner(
       while (entropySpan) await entropySpan;
     },
   });
-  const runQuery: QueryExecutor["run"] = (...args) => queryExecutor.run(...args);
+  const { run: runQuery }: QueryExecutor = queryExecutor;
 
   const watchRegistry = createWatchRegistry({
     allTables,
@@ -354,7 +354,7 @@ export function createRunner(
     hasEventListeners,
     moduleGraphHash,
     objectUrls,
-    query: (...args) => queryExecutor.run(...args),
+    query: runQuery,
     registry,
     remoteEnabled,
     rootScope,
@@ -370,7 +370,7 @@ export function createRunner(
     watch: watchRegistry,
     withEntropySpan,
   });
-  const runMutationDirect: MutationExecutor["run"] = (...args) => mutationExecutor.run(...args);
+  const { run: runMutationDirect }: MutationExecutor = mutationExecutor;
 
   const runAction = async (
     ref: FunctionReference,

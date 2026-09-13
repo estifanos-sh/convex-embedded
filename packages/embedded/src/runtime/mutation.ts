@@ -76,6 +76,7 @@ export type RunMutationTiming = import("./events").EmbeddedMutationTiming;
 
 export interface MutationExecutor {
   run(
+    this: void,
     ref: FunctionReference,
     args: Record<string, unknown>,
     scope?: RuntimeScope,

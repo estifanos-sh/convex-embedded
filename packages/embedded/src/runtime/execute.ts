@@ -28,6 +28,7 @@ export interface RunOptions {
 
 export interface QueryExecutor {
   run(
+    this: void,
     ref: FunctionReference,
     args: Record<string, unknown>,
     scope?: RuntimeScope,
