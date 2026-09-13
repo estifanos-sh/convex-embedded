@@ -1,0 +1,5502 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use convex_sync_types::{
+    ClientMessage, LogLinesMessage, QuerySetModification, ServerMessage, StateModification,
+    StateVersion,
+};
+use futures_util::{future::BoxFuture, FutureExt};
+use tokio::sync::{mpsc, oneshot, Notify};
+
+use super::{
+    function_result_error, parse_identity_response, rejected_target_should_retain,
+    rejected_write_targets, ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush,
+    InflightRemotePushKind, PendingRemoteWrite, PreparedCrdt, PullSubscription, RemoteCommand,
+    RemoteDriver, RemoteScope, RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
+};
+use crate::{
+    config::{RemoteConfig, RemoteFunction},
+    transport::{
+        host_ingress, ConnectRequest, HostIngressReceiver, RemoteTransport, TransportEvent,
+    },
+    RemoteError, RemotePending, RemoteResult, RemoteTick, SystemRemoteClock,
+};
+use convex::{base_client::FunctionResult, ConvexError, Value};
+use storage::PushOutcome;
+
+#[test]
+fn identity_response_preserves_authenticated_provenance_and_refuses_invalid_snapshots() {
+    let corpus: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../protocol/merge/identity/vectors.json"
+    ))
+    .unwrap();
+    let baseline = corpus["identityKeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "baseline")
+        .unwrap();
+    let snapshot = serde_json::json!({"tokenIdentifier": baseline["tokenIdentifier"], "subject": "alpha", "issuer": "https://issuer.example"});
+    let accepted = parse_identity_response(&serde_json::json!({"identity": snapshot, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID}), &[storage::CURRENT_WIRE_CONTRACT_ID]).unwrap();
+    assert_eq!(accepted.identity_key, "existing-namespace");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(accepted.identity_json.as_deref().unwrap())
+            .unwrap(),
+        snapshot
+    );
+    for identity in [
+        serde_json::json!({"identityKey": baseline["rawHex"]}),
+        serde_json::json!({"tokenIdentifier": 1}),
+        serde_json::json!({"tokenIdentifier": "x".repeat(1025)}),
+        serde_json::json!([]),
+    ] {
+        assert!(parse_identity_response(&serde_json::json!({"identity": identity, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID}), &[storage::CURRENT_WIRE_CONTRACT_ID]).is_err());
+    }
+}
+
+#[test]
+fn identity_response_accepts_only_the_current_contract() {
+    let authenticated = parse_identity_response(
+        &serde_json::json!({
+            "identity": null,
+            "identityKey": "deadbeef",
+            "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+        }),
+        &[storage::CURRENT_WIRE_CONTRACT_ID],
+    )
+    .unwrap();
+    assert_eq!(authenticated.identity_key, "deadbeef");
+    assert_eq!(authenticated.identity_json, None);
+
+    let unauthenticated = parse_identity_response(
+        &serde_json::json!({
+            "identity": null,
+            "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+        }),
+        &[storage::CURRENT_WIRE_CONTRACT_ID],
+    )
+    .unwrap();
+    assert_eq!(
+        unauthenticated.identity_key,
+        crate::config::EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY
+    );
+    assert_eq!(unauthenticated.identity_json, None);
+
+    for response in [
+        serde_json::json!({
+            "identity": null,
+            "identityKey": "deadbeef",
+        }),
+        serde_json::json!({
+            "identity": null,
+            "identityKey": "deadbeef",
+            "contractId": "sha256:unknown-contract",
+        }),
+    ] {
+        assert!(matches!(
+            parse_identity_response(&response, &[storage::CURRENT_WIRE_CONTRACT_ID]),
+            Err(RemoteError::DeploymentMismatch(_))
+        ));
+    }
+}
+
+#[test]
+fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared_envelope() {
+    let store = test_store("remote-authoritative-structural-address.db");
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        TraceTransport { trace },
+        SystemRemoteClock::default(),
+    );
+    let mut queued = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    queued.after_images.push(storage::RevisionCandidate {
+        table: "issues".to_owned(),
+        row_id: "issues|11111111111111111111111111111111".to_owned(),
+        content: storage::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
+    });
+    let mut prepared = queued.clone();
+    prepared.after_images[0].row_id = "j575pnjjhzf95ze91djp5v26b188xreb".to_owned();
+    let response = storage::PushResponse {
+        mutation_id: "edit".to_owned(),
+        verdict: storage::PushVerdict::Applied,
+        inserts: vec![],
+        schedules: vec![],
+        uploads: vec![],
+        revisions: vec![],
+        crdt: vec![],
+        authoritative: vec![],
+    };
+
+    assert_eq!(
+        driver
+            .local_id_for_authoritative(
+                &queued,
+                &prepared,
+                &response,
+                "issues",
+                "j575pnjjhzf95ze91djp5v26b188xreb",
+            )
+            .unwrap(),
+        AuthoritativeLocalAddress::Matched("issues|11111111111111111111111111111111".to_owned())
+    );
+
+    prepared.after_images.clear();
+    assert_eq!(
+        driver
+            .local_id_for_authoritative(
+                &queued,
+                &prepared,
+                &response,
+                "issues",
+                "j575pnjjhzf95ze91djp5v26b188xreb",
+            )
+            .unwrap(),
+        AuthoritativeLocalAddress::SoleDurable(
+            "issues|11111111111111111111111111111111".to_owned()
+        )
+    );
+
+    queued.after_images.clear();
+    assert_eq!(
+        driver
+            .local_id_for_authoritative(
+                &queued,
+                &prepared,
+                &response,
+                "issues",
+                "j575pnjjhzf95ze91djp5v26b188xreb",
+            )
+            .unwrap(),
+        AuthoritativeLocalAddress::AdoptHosted
+    );
+}
+
+#[test]
+fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
+    let store = test_store("remote-authoritative-ambiguous-address.db");
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        TraceTransport { trace },
+        SystemRemoteClock::default(),
+    );
+    let mut queued = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    queued.after_images.push(storage::RevisionCandidate {
+        table: "issues".to_owned(),
+        row_id: "issues|11111111111111111111111111111111".to_owned(),
+        content: storage::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
+    });
+    let mut prepared = queued.clone();
+    prepared.after_images.clear();
+    let response = storage::PushResponse {
+        mutation_id: "edit".to_owned(),
+        verdict: storage::PushVerdict::Applied,
+        inserts: vec![],
+        schedules: vec![],
+        uploads: vec![],
+        revisions: vec![],
+        crdt: vec![],
+        authoritative: [
+            ("j575pnjjhzf95ze91djp5v26b188xreb", "one"),
+            ("k175pnjjhzf95ze91djp5v26b188xreb", "two"),
+        ]
+        .into_iter()
+        .map(|(row_id, title)| storage::AuthoritativeChange::Put {
+            table: "issues".to_owned(),
+            row_id: row_id.to_owned(),
+            fields: serde_json::json!({ "title": title }),
+            plain_hash: format!("plain:{title}"),
+        })
+        .collect(),
+    };
+
+    let error = driver
+        .authoritative_projections(&queued, &prepared, &response, 1)
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("ambiguous durable local address"));
+}
+
+struct WaitingTransport {
+    waited: Arc<Notify>,
+}
+
+#[derive(Default)]
+struct TransportTrace {
+    auto_respond_to_mutations: bool,
+    connect_failures: usize,
+    connects: usize,
+    events: VecDeque<TransportEvent>,
+    mutation_settlements: VecDeque<FunctionResult>,
+    query_results: VecDeque<Value>,
+    sent: Vec<ClientMessage>,
+    state_version: Option<StateVersion>,
+    /// Host waits this transport has issued. A wait is issued when `receive_wait` builds its
+    /// future, so a caller that drops the future without reading it loses the event.
+    waits_issued: usize,
+}
+
+struct TraceTransport {
+    trace: Arc<Mutex<TransportTrace>>,
+}
+
+impl RemoteTransport for TraceTransport {
+    type Connect<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+    type SendMessage<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+    type Receive<'a> = BoxFuture<'a, crate::RemoteResult<TransportEvent>>;
+    type Close<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+
+    fn connect(&mut self, _request: ConnectRequest) -> Self::Connect<'_> {
+        let mut trace = self
+            .trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        trace.connects += 1;
+        if trace.connect_failures > 0 {
+            trace.connect_failures -= 1;
+            return future::ready(Err(RemoteError::Transport(
+                "injected connect failure".to_owned(),
+            )))
+            .boxed();
+        }
+        future::ready(Ok(())).boxed()
+    }
+
+    fn send(&mut self, message: ClientMessage) -> Self::SendMessage<'_> {
+        let mut trace = self
+            .trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let request_id = match &message {
+            ClientMessage::Mutation { request_id, .. } if trace.auto_respond_to_mutations => {
+                Some(*request_id)
+            }
+            _ => None,
+        };
+        let query_set = match &message {
+            ClientMessage::ModifyQuerySet {
+                base_version,
+                modifications,
+                new_version,
+            } => Some((
+                *base_version,
+                *new_version,
+                modifications
+                    .iter()
+                    .filter_map(|modification| match modification {
+                        QuerySetModification::Add(query) => Some(query.query_id),
+                        QuerySetModification::Remove { .. } => None,
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+            _ => None,
+        };
+        trace.sent.push(message);
+        if let Some(request_id) = request_id {
+            let settlement = trace
+                .mutation_settlements
+                .pop_front()
+                .unwrap_or(FunctionResult::Value(Value::Null));
+            let start = trace.state_version.unwrap_or_else(StateVersion::initial);
+            let (events, end) = covering_mutation_events_after(start, request_id, settlement);
+            trace.state_version = Some(end);
+            trace.events.extend(events);
+        }
+        if let Some((base_version, new_version, query_ids)) =
+            query_set.filter(|_| trace.state_version.is_some() || !trace.query_results.is_empty())
+        {
+            let start = trace.state_version.unwrap_or_else(StateVersion::initial);
+            debug_assert_eq!(start.query_set, base_version);
+            let end = StateVersion {
+                query_set: new_version,
+                ts: start.ts.succ().expect("test timestamp should advance"),
+                ..start
+            };
+            let modifications = query_ids
+                .into_iter()
+                .filter_map(|query_id| {
+                    trace
+                        .query_results
+                        .pop_front()
+                        .map(|result| StateModification::QueryUpdated {
+                            query_id,
+                            value: result,
+                            log_lines: LogLinesMessage(Vec::new()),
+                            journal: None,
+                        })
+                })
+                .collect();
+            trace.state_version = Some(end);
+            trace
+                .events
+                .push_back(TransportEvent::ServerMessage(ServerMessage::Transition {
+                    start_version: start,
+                    end_version: end,
+                    modifications,
+                    client_clock_skew: None,
+                    server_ts: None,
+                }));
+        }
+        future::ready(Ok(())).boxed()
+    }
+
+    fn receive(&mut self, _timeout: Duration) -> Self::Receive<'_> {
+        let event = self
+            .trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .events
+            .pop_front()
+            .unwrap_or(TransportEvent::Timeout);
+        future::ready(Ok(event)).boxed()
+    }
+
+    fn receive_wait(&mut self) -> Self::Receive<'_> {
+        let event = {
+            let mut trace = self
+                .trace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            trace.waits_issued += 1;
+            trace.events.pop_front()
+        };
+        match event {
+            Some(event) => future::ready(Ok(event)).boxed(),
+            None => future::pending().boxed(),
+        }
+    }
+
+    /// Wakes immediately rather than after `delay`. An arm is advisory, and the actor arms
+    /// before it waits, so the wake is already queued by the time it looks.
+    fn arm_wake(&mut self, _delay: Duration) {
+        self.trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .events
+            .push_back(TransportEvent::Wake);
+    }
+
+    fn close(&mut self) -> Self::Close<'_> {
+        future::ready(Ok(())).boxed()
+    }
+}
+
+/// The wasm transport's arrangement as a driver-level double: the host offers frames into a
+/// Rust-owned channel, and `receive_wait` is exactly that channel's cancel-safe read.
+struct IngressTransport {
+    signals: HostIngressReceiver,
+}
+
+impl RemoteTransport for IngressTransport {
+    type Connect<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+    type SendMessage<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+    type Receive<'a> = BoxFuture<'a, crate::RemoteResult<TransportEvent>>;
+    type Close<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+
+    fn connect(&mut self, _request: ConnectRequest) -> Self::Connect<'_> {
+        self.signals.reset();
+        future::ready(Ok(())).boxed()
+    }
+
+    fn send(&mut self, _message: ClientMessage) -> Self::SendMessage<'_> {
+        future::ready(Ok(())).boxed()
+    }
+
+    fn receive(&mut self, _timeout: Duration) -> Self::Receive<'_> {
+        let event = self
+            .signals
+            .try_next_event()
+            .unwrap_or(Ok(TransportEvent::Timeout));
+        future::ready(event).boxed()
+    }
+
+    fn receive_wait(&mut self) -> Self::Receive<'_> {
+        async move { self.signals.next_event().await }.boxed()
+    }
+
+    fn close(&mut self) -> Self::Close<'_> {
+        future::ready(Ok(())).boxed()
+    }
+}
+
+fn test_store(name: &str) -> Arc<storage::EmbeddedStore> {
+    let path = storage::testkit::tmp_path(name);
+    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap()).unwrap());
+    store.setup(&storage::testkit::schema()).unwrap();
+    store
+}
+
+fn empty_pull_result() -> storage::RemotePageWriteResult {
+    storage::RemotePageWriteResult {
+        projection: storage::AuthoritativeApplyResult {
+            committed: Vec::new(),
+            reroots: Vec::new(),
+        },
+        projection_deleted: 0,
+        crdt: Vec::new(),
+        result_changed: None,
+    }
+}
+
+fn replay_envelope_json(mutation_id: &str, commit_seq: i64) -> String {
+    serde_json::json!({
+        "mutationId": mutation_id,
+        "commitSeq": commit_seq,
+        "clientRuntime": {
+            "schemaHash": "local",
+            "moduleGraphHash": "local",
+            "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+        },
+        "functionName": "documents:write",
+        "args": {},
+        "resultHash": "result",
+        "idPaths": [],
+        "mutationTime": 1,
+        "randomSeed": "seed",
+        "localInserts": [],
+        "localSchedules": [],
+        "inserts": [],
+        "reads": [],
+        "schedules": [],
+        "uploads": [],
+        "afterImages": [],
+        "crdt": [],
+        "revisionCheckpoints": [],
+    })
+    .to_string()
+}
+
+fn empty_remote_write(subscription: &str) -> RemoteWrite {
+    RemoteWrite::Page(storage::RemotePageWrite {
+        subscription: subscription.to_owned(),
+        members: Vec::new(),
+        projections: Vec::new(),
+        crdt: Vec::new(),
+        blobs: Vec::new(),
+        cursor: None,
+        received_time: 0,
+        result: None,
+    })
+}
+
+fn covering_mutation_events(
+    request_id: convex_sync_types::SessionRequestSeqNumber,
+    result: FunctionResult,
+) -> [TransportEvent; 2] {
+    covering_mutation_events_after(StateVersion::initial(), request_id, result).0
+}
+
+fn covering_mutation_events_after(
+    start: StateVersion,
+    request_id: convex_sync_types::SessionRequestSeqNumber,
+    result: FunctionResult,
+) -> ([TransportEvent; 2], StateVersion) {
+    let end = StateVersion {
+        ts: start.ts.succ().expect("test timestamp should advance"),
+        ..start
+    };
+    (
+        [
+            TransportEvent::ServerMessage(ServerMessage::MutationResponse {
+                request_id,
+                result: result.into(),
+                ts: Some(end.ts),
+                log_lines: LogLinesMessage(Vec::new()),
+            }),
+            TransportEvent::ServerMessage(ServerMessage::Transition {
+                start_version: start,
+                end_version: end,
+                modifications: Vec::new(),
+                client_clock_skew: None,
+                server_ts: None,
+            }),
+        ],
+        end,
+    )
+}
+
+fn applied_push_result(mutation_id: &str) -> FunctionResult {
+    FunctionResult::Value(Value::Object(BTreeMap::from([
+        (
+            "mutationId".to_owned(),
+            Value::String(mutation_id.to_owned()),
+        ),
+        ("outcome".to_owned(), Value::String("applied".to_owned())),
+        ("result".to_owned(), Value::Null),
+        ("inserts".to_owned(), Value::Array(Vec::new())),
+        ("schedules".to_owned(), Value::Array(Vec::new())),
+        ("uploads".to_owned(), Value::Array(Vec::new())),
+        ("revisions".to_owned(), Value::Array(Vec::new())),
+        ("crdt".to_owned(), Value::Array(Vec::new())),
+        ("authoritative".to_owned(), Value::Array(Vec::new())),
+    ])))
+}
+
+fn crdt_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> String {
+    let payload = Vec::new();
+    serde_json::json!({
+        "mutationId": mutation_id,
+        "commitSeq": commit_seq,
+        "clientRuntime": {
+            "schemaHash": "local",
+            "moduleGraphHash": "local",
+            "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+        },
+        "functionName": "documents:write",
+        "args": {},
+        "resultHash": "result",
+        "idPaths": [],
+        "mutationTime": 1,
+        "randomSeed": "seed",
+        "localInserts": [],
+        "localSchedules": [],
+        "inserts": [],
+        "reads": [],
+        "schedules": [],
+        "uploads": [],
+        "afterImages": [],
+        "crdt": [{
+            "effectId": format!("{mutation_id}:effect"),
+            "table": "documents",
+            "rowId": "documents|row",
+            "field": "body",
+            "kind": "text",
+            "payload": serde_json::Value::from(Value::Bytes(payload.clone())),
+            "hash": crate::push::sha256_hex(&payload),
+            "actorId": "00000000000000000000000000000001",
+            "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "" },
+        }],
+        "revisionCheckpoints": [],
+    })
+    .to_string()
+}
+
+fn rebase_push_result(mutation_id: &str) -> FunctionResult {
+    FunctionResult::Value(Value::Object(BTreeMap::from([
+        (
+            "mutationId".to_owned(),
+            Value::String(mutation_id.to_owned()),
+        ),
+        ("outcome".to_owned(), Value::String("rebase".to_owned())),
+        ("error".to_owned(), settlement_error("EMBEDDED_REBASE")),
+        ("inserts".to_owned(), Value::Array(Vec::new())),
+        ("schedules".to_owned(), Value::Array(Vec::new())),
+        ("uploads".to_owned(), Value::Array(Vec::new())),
+        ("revisions".to_owned(), Value::Array(Vec::new())),
+        ("crdt".to_owned(), Value::Array(Vec::new())),
+        ("authoritative".to_owned(), Value::Array(Vec::new())),
+    ])))
+}
+
+fn conflict_push_result(mutation_id: &str) -> FunctionResult {
+    FunctionResult::Value(Value::Object(BTreeMap::from([
+        (
+            "mutationId".to_owned(),
+            Value::String(mutation_id.to_owned()),
+        ),
+        ("outcome".to_owned(), Value::String("conflict".to_owned())),
+        ("error".to_owned(), settlement_error("EMBEDDED_CONFLICT")),
+        ("inserts".to_owned(), Value::Array(Vec::new())),
+        ("schedules".to_owned(), Value::Array(Vec::new())),
+        ("uploads".to_owned(), Value::Array(Vec::new())),
+        ("revisions".to_owned(), Value::Array(Vec::new())),
+        ("crdt".to_owned(), Value::Array(Vec::new())),
+        ("authoritative".to_owned(), Value::Array(Vec::new())),
+    ])))
+}
+
+fn rejected_push_result(mutation_id: &str, code: &str) -> FunctionResult {
+    FunctionResult::Value(Value::Object(BTreeMap::from([
+        (
+            "mutationId".to_owned(),
+            Value::String(mutation_id.to_owned()),
+        ),
+        ("outcome".to_owned(), Value::String("rejected".to_owned())),
+        ("error".to_owned(), settlement_error(code)),
+        ("inserts".to_owned(), Value::Array(Vec::new())),
+        ("schedules".to_owned(), Value::Array(Vec::new())),
+        ("uploads".to_owned(), Value::Array(Vec::new())),
+        ("revisions".to_owned(), Value::Array(Vec::new())),
+        ("crdt".to_owned(), Value::Array(Vec::new())),
+        ("authoritative".to_owned(), Value::Array(Vec::new())),
+    ])))
+}
+
+fn settlement_error(code: &str) -> Value {
+    Value::Object(BTreeMap::from([(
+        "code".to_owned(),
+        Value::String(code.to_owned()),
+    )]))
+}
+
+fn mutation_reuse_result(outcome: &str) -> FunctionResult {
+    FunctionResult::ConvexError(ConvexError {
+        message: "Mutation ID was reused with a different replay fingerprint.".to_owned(),
+        data: Value::Object(BTreeMap::from([
+            (
+                "code".to_owned(),
+                Value::String("EMBEDDED_MUTATION_ID_REUSE".to_owned()),
+            ),
+            ("priorOutcome".to_owned(), Value::String(outcome.to_owned())),
+        ])),
+    })
+}
+
+async fn wait_for_actor_trace(
+    trace: &Arc<Mutex<Vec<&'static str>>>,
+    expected: &[&'static str],
+    message: &'static str,
+) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if trace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_slice()
+                == expected
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect(message);
+}
+
+impl RemoteTransport for WaitingTransport {
+    type Connect<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+    type SendMessage<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+    type Receive<'a> = BoxFuture<'a, crate::RemoteResult<TransportEvent>>;
+    type Close<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
+
+    fn connect(&mut self, _request: ConnectRequest) -> Self::Connect<'_> {
+        async { Ok(()) }.boxed()
+    }
+
+    fn send(&mut self, _message: convex_sync_types::ClientMessage) -> Self::SendMessage<'_> {
+        async { Ok(()) }.boxed()
+    }
+
+    fn receive(&mut self, _timeout: Duration) -> Self::Receive<'_> {
+        async { Ok(TransportEvent::Timeout) }.boxed()
+    }
+
+    fn receive_wait(&mut self) -> Self::Receive<'_> {
+        let waited = Arc::clone(&self.waited);
+        async move {
+            waited.notify_one();
+            future::pending().await
+        }
+        .boxed()
+    }
+
+    fn close(&mut self) -> Self::Close<'_> {
+        async { Ok(()) }.boxed()
+    }
+}
+
+#[test]
+fn protocol_mismatch_application_error_has_a_terminal_category() {
+    let result = FunctionResult::ConvexError(ConvexError {
+        message: "Embedded protocol 5 is not supported.".to_owned(),
+        data: Value::Object(BTreeMap::from([(
+            "code".to_owned(),
+            Value::String("EMBEDDED_PROTOCOL_MISMATCH".to_owned()),
+        )])),
+    });
+
+    assert!(matches!(
+        function_result_error("embedded:pull", &result),
+        RemoteError::DeploymentMismatch(message)
+            if message.contains("Embedded protocol 5 is not supported")
+    ));
+}
+
+#[test]
+fn a_plain_application_error_is_never_retirement() {
+    assert!(matches!(
+        function_result_error(
+            "embedded:push",
+            &FunctionResult::ErrorMessage(
+                "Embedded remote client has been permanently retired.".to_owned(),
+            ),
+        ),
+        RemoteError::Protocol(_)
+    ));
+    assert!(matches!(
+        function_result_error(
+            "embedded:push",
+            &FunctionResult::ErrorMessage("some other failure".to_owned()),
+        ),
+        RemoteError::Protocol(_)
+    ));
+}
+
+#[test]
+fn rejected_targets_include_crdt_only_rows_and_deduplicate_mixed_rows() {
+    let mut envelope = storage::PushEnvelope {
+        mutation_id: "mutation".to_owned(),
+        replay_id: "mutation".to_owned(),
+        logical_fingerprint: "logical".to_owned(),
+        commit_seq: 1,
+        runtime: storage::RuntimeWireIdentity {
+            schema_hash: "schema".to_owned(),
+            module_graph_hash: "modules".to_owned(),
+            contract_id: "sha256:unknown-contract".to_owned(),
+        },
+        function: "documents:write".to_owned(),
+        args: serde_json::Value::Null,
+        result_hash: "result".to_owned(),
+        id_paths: Vec::new(),
+        mutation_time_hlc: 1.0,
+        rng_seed: "seed".to_owned(),
+        id_allocations: Vec::new(),
+        local_schedule_ids: Vec::new(),
+        inserts: Vec::new(),
+        read_set: Vec::new(),
+        schedules: Vec::new(),
+        uploads: Vec::new(),
+        after_images: Vec::new(),
+        crdt: Vec::new(),
+        revision_checkpoints: Vec::new(),
+    };
+    envelope.after_images.push(storage::RevisionCandidate {
+        table: "documents".to_owned(),
+        row_id: "documents|mixed".to_owned(),
+        content: storage::RevisionContent::Value(serde_json::json!({ "title": "mixed" })),
+    });
+    envelope.after_images.push(storage::RevisionCandidate {
+        table: "documents".to_owned(),
+        row_id: "documents|plain".to_owned(),
+        content: storage::RevisionContent::Value(serde_json::json!({ "title": "plain" })),
+    });
+    envelope.crdt.extend([
+        storage::CrdtEffect {
+            effect_id: "effect-mixed".to_owned(),
+            actor_id: "00000000000000000000000000000001".to_owned(),
+            table: "documents".to_owned(),
+            row_id: "documents|mixed".to_owned(),
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            base_seq: 0,
+            projection: serde_json::json!("mixed"),
+            projection_hash: "mixed-hash".to_owned(),
+            payload: vec![1],
+            hash: String::new(),
+            intent: serde_json::json!({}),
+        },
+        storage::CrdtEffect {
+            effect_id: "effect-crdt".to_owned(),
+            actor_id: "00000000000000000000000000000001".to_owned(),
+            table: "documents".to_owned(),
+            row_id: "documents|crdt".to_owned(),
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            base_seq: 0,
+            projection: serde_json::json!("crdt"),
+            projection_hash: "crdt-hash".to_owned(),
+            payload: vec![2],
+            hash: String::new(),
+            intent: serde_json::json!({}),
+        },
+    ]);
+
+    assert_eq!(
+        rejected_write_targets(&envelope),
+        BTreeSet::from([
+            ("documents".to_owned(), "documents|crdt".to_owned()),
+            ("documents".to_owned(), "documents|mixed".to_owned()),
+            ("documents".to_owned(), "documents|plain".to_owned()),
+        ]),
+    );
+    let plain = ("documents".to_owned(), "documents|plain".to_owned());
+    let crdt = ("documents".to_owned(), "documents|crdt".to_owned());
+    assert!(!rejected_target_should_retain(
+        &envelope,
+        &BTreeMap::new(),
+        &plain,
+        false,
+    ));
+    assert!(rejected_target_should_retain(
+        &envelope,
+        &BTreeMap::new(),
+        &crdt,
+        false,
+    ));
+    assert!(rejected_target_should_retain(
+        &envelope,
+        &BTreeMap::from([(plain.clone(), "rev:plain".to_owned())]),
+        &plain,
+        false,
+    ));
+    assert!(rejected_target_should_retain(
+        &envelope,
+        &BTreeMap::new(),
+        &plain,
+        true,
+    ));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscription() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-subscription-order.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let old = RemoteSubscription {
+        pull_fn: "issues:old".to_owned(),
+        pull_args: serde_json::json!({}),
+        result_cache_key: None,
+        cursor: None,
+    };
+    let old_key = super::remote_subscription_key(&old).unwrap();
+    let old_args = crate::pull::args(&driver.config.runtime, &old.pull_args)
+        .expect("old pull args should encode");
+    let old_id = driver.base.subscribe(
+        crate::protocol::pull_function().unwrap().into_udf_path(),
+        old_args,
+    );
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: old_key,
+        subscriber_id: old_id,
+        cursor: None,
+    });
+    driver.scope = RemoteScope {
+        subscriptions: vec![old],
+    };
+    driver.flush_outbound().await.unwrap();
+    trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .clear();
+
+    let new = RemoteSubscription {
+        pull_fn: "issues:new".to_owned(),
+        pull_args: serde_json::json!({}),
+        result_cache_key: None,
+        cursor: None,
+    };
+    let new_key = super::remote_subscription_key(&new).unwrap();
+    driver
+        .scope_write(RemoteScope {
+            subscriptions: vec![new.clone()],
+        })
+        .unwrap();
+    let (added, _) = driver.subscribe_missing().await.unwrap();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].0, new_key);
+    driver.remove_retired_subscriptions().unwrap();
+    driver.start_next_remote_write(WriteAdmission::Next);
+    driver.flush_outbound().await.unwrap();
+
+    assert!(matches!(
+        driver
+            .remote_write_active
+            .as_ref()
+            .map(|active| &active.pending.write),
+        Some(RemoteWrite::SubscriptionDelete { .. })
+    ));
+
+    let operations = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .flat_map(|message| match message {
+            ClientMessage::ModifyQuerySet { modifications, .. } => modifications
+                .iter()
+                .map(|modification| match modification {
+                    QuerySetModification::Add(_) => "add",
+                    QuerySetModification::Remove { .. } => "remove",
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(operations, vec!["add", "remove"]);
+
+    driver
+        .drive_remote_write(WriteAdmission::Next)
+        .await
+        .unwrap();
+
+    trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .clear();
+    let retained = driver.pull_subscriptions[0].subscriber_id;
+    driver.wait_for_rebase_remote_write();
+    driver.flush_outbound().await.unwrap();
+    assert_eq!(driver.pull_subscriptions[0].subscriber_id, retained);
+    assert!(trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .is_empty());
+}
+
+#[tokio::test]
+async fn reconnect_resends_each_query_and_mutation_once() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-reconnect.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let subscriber_id = driver
+        .base
+        .subscribe("issues:read".parse().unwrap(), BTreeMap::new());
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: "issues".to_owned(),
+        subscriber_id,
+        cursor: None,
+    });
+    let _mutation = driver
+        .base
+        .mutation("issues:write".parse().unwrap(), BTreeMap::new());
+    driver.flush_outbound().await.unwrap();
+    {
+        let mut trace = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        trace.sent.clear();
+        trace.connects = 0;
+    }
+
+    assert!(driver.reconnect("test reconnect".to_owned()).await.unwrap());
+    driver.flush_outbound().await.unwrap();
+    let trace = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(driver.pull_subscriptions[0].subscriber_id, subscriber_id);
+    assert_eq!(trace.connects, 1);
+    assert_eq!(
+        trace
+            .sent
+            .iter()
+            .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        trace
+            .sent
+            .iter()
+            .flat_map(|message| match message {
+                ClientMessage::ModifyQuerySet { modifications, .. } => modifications.iter(),
+                _ => [].iter(),
+            })
+            .filter(|modification| matches!(modification, QuerySetModification::Add(_)))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use convex::{base_client::AuthTokenFetcher, AuthenticationToken};
+
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let fetch_ok = Arc::new(AtomicBool::new(true));
+    let fetch_ok_closure = Arc::clone(&fetch_ok);
+    let fetcher: AuthTokenFetcher = Box::new(move |_force_refresh| {
+        let ok = fetch_ok_closure.load(Ordering::SeqCst);
+        async move {
+            if ok {
+                Ok(AuthenticationToken::User("jwt".to_owned()))
+            } else {
+                Err(anyhow::anyhow!("token fetch failed"))
+            }
+        }
+        .boxed()
+    });
+    let mut config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
+    config.auth = crate::config::RemoteAuth::Fetcher(Arc::new(fetcher));
+    let mut driver = RemoteDriver::open_with_store(
+        config,
+        test_store("remote-reconnect-auth.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let subscriber_id = driver
+        .base
+        .subscribe("issues:read".parse().unwrap(), BTreeMap::new());
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: "issues".to_owned(),
+        subscriber_id,
+        cursor: None,
+    });
+    let _mutation = driver
+        .base
+        .mutation("issues:write".parse().unwrap(), BTreeMap::new());
+    driver.flush_outbound().await.unwrap();
+
+    let mutation_count = |trace: &TransportTrace| {
+        trace
+            .sent
+            .iter()
+            .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
+            .count()
+    };
+    let query_add_count = |trace: &TransportTrace| {
+        trace
+            .sent
+            .iter()
+            .flat_map(|message| match message {
+                ClientMessage::ModifyQuerySet { modifications, .. } => modifications.iter(),
+                _ => [].iter(),
+            })
+            .filter(|modification| matches!(modification, QuerySetModification::Add(_)))
+            .count()
+    };
+
+    {
+        let mut trace = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        trace.sent.clear();
+        trace.connects = 0;
+    }
+    fetch_ok.store(false, Ordering::SeqCst);
+    assert!(!driver.reconnect("auth gate".to_owned()).await.unwrap());
+    driver.flush_outbound().await.unwrap();
+    assert!(!driver.connected);
+    {
+        let trace = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(trace.connects, 1);
+        assert_eq!(mutation_count(&trace), 0);
+        assert_eq!(query_add_count(&trace), 0);
+    }
+
+    {
+        let mut trace = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        trace.sent.clear();
+        trace.connects = 0;
+    }
+    fetch_ok.store(true, Ordering::SeqCst);
+    assert!(driver.reconnect("auth gate".to_owned()).await.unwrap());
+    driver.flush_outbound().await.unwrap();
+    assert!(driver.connected);
+    {
+        let trace = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(trace.connects, 1);
+        assert_eq!(mutation_count(&trace), 1);
+        assert_eq!(query_add_count(&trace), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        query_results: VecDeque::from([Value::try_from(serde_json::json!({
+            "members": [],
+            "changes": [],
+            "crdt": [],
+        }))
+        .unwrap()]),
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-browser-initial-pending.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    driver
+        .scope_write(RemoteScope {
+            subscriptions: vec![RemoteSubscription {
+                pull_fn: "documents:read".to_owned(),
+                pull_args: serde_json::json!({}),
+                result_cache_key: None,
+                cursor: None,
+            }],
+        })
+        .unwrap();
+
+    let tick = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+
+    assert_eq!(tick.pull_snapshots, 1);
+    assert_eq!(tick.pending, Some(RemotePending::default()));
+}
+
+/// An evicted hosted cursor boundary settles only its own subscription. Other subscriptions,
+/// settlement writes, and the push lane continue in the same turn; the evicted cursor is not
+/// scanned again.
+#[tokio::test]
+async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        query_results: VecDeque::from([
+            Value::try_from(serde_json::json!({
+                "members": [],
+                "changes": [],
+                "crdt": [],
+            }))
+            .unwrap(),
+            Value::try_from(serde_json::json!({
+                "found": false,
+                "cursor": null,
+                "isDone": true,
+            }))
+            .unwrap(),
+        ]),
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-vanished-cursor-boundary.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let neighbour = RemoteSubscription {
+        pull_fn: "documents:list".to_owned(),
+        pull_args: serde_json::json!({}),
+        result_cache_key: None,
+        cursor: None,
+    };
+    let evicted = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({ "after": null }),
+        result_cache_key: None,
+        cursor: Some(super::RemoteCursor {
+            path: "/after".to_owned(),
+            boundary: serde_json::json!("documents|deadbeef"),
+        }),
+    };
+    let neighbour_key = super::remote_subscription_key(&neighbour).unwrap();
+    let evicted_key = super::remote_subscription_key(&evicted).unwrap();
+    driver
+        .scope_write(RemoteScope {
+            subscriptions: vec![neighbour, evicted],
+        })
+        .unwrap();
+
+    let tick = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .expect("a dead boundary must not fail the turn every other lane shares");
+
+    assert_eq!(
+        tick.pull_snapshots, 1,
+        "the neighbouring subscription still commits its page in the same turn",
+    );
+    assert_eq!(
+        driver
+            .pull_subscriptions
+            .iter()
+            .map(|active| active.key.clone())
+            .collect::<Vec<_>>(),
+        vec![neighbour_key],
+        "only the subscription whose boundary vanished is left unsubscribed",
+    );
+    assert_eq!(tick.pull_diagnostics, 1);
+    let reported = tick.pull_error.expect("the dead boundary reports itself");
+    assert!(
+        reported.starts_with("EMBEDDED_REPLICATION: "),
+        "a replication fault no narrower registered code names settles under the residual: {reported}",
+    );
+    assert!(
+        reported.contains("hosted cursor boundary was not found"),
+        "the reason travels in the message: {reported}",
+    );
+    assert_eq!(
+        tick.pending.as_ref().map(|pending| pending.scope),
+        Some(1),
+        "the unresolved subscription stays owed, and only it",
+    );
+    assert!(driver.cursor_boundary_missing.contains(&evicted_key));
+    let scanned = pull_queries_issued(&trace);
+
+    let second = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        second.pull_diagnostics, 0,
+        "a boundary that is gone is reported once, not on every tick",
+    );
+    assert_eq!(second.pull_error, None);
+    assert_eq!(
+        pull_queries_issued(&trace),
+        scanned,
+        "a held boundary puts no further scan page on the wire",
+    );
+}
+
+/// `local_progress` is the only thing standing between a resident actor's ingress-driven turn and
+/// the upload lane's round trip. `false` must skip [`RemoteDriver::drain_uploads`] outright — not
+/// merely find nothing to do — so the branch is pinned against an upload the lane cannot possibly
+/// complete: entering it is observable, skipping it is silent.
+#[tokio::test]
+async fn a_ready_pull_enters_the_upload_lane_only_on_local_progress() {
+    let store = test_store("remote-ready-pull-upload-lane.db");
+    store
+        .upload_write(&storage::PendingUpload {
+            local_storage_id: "_storage|11111111111111111111111111111111".to_owned(),
+            sha256: "0".repeat(64),
+            size: 4,
+            content_type: None,
+            lease: storage::UploadLease::Pending,
+            created_time: 0,
+            updated_time: 0,
+        })
+        .unwrap();
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        TraceTransport { trace },
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let skipped = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .expect("no local progress means the upload lane is never entered");
+    assert_eq!(
+        skipped.pending.as_ref().map(|pending| pending.uploads),
+        Some(1),
+        "the queued upload is still owed, untouched",
+    );
+
+    let error = driver
+        .pull_ready_interruptible(true, || false)
+        .await
+        .expect_err("local progress enters the lane, which reaches this upload's missing bytes");
+    assert!(
+        error.to_string().contains("missing local blob bytes"),
+        "the lane got as far as reading the blob: {error}",
+    );
+}
+
+#[tokio::test]
+async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed() {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        query_results: VecDeque::from([Value::try_from(serde_json::json!({
+            "members": [],
+            "changes": [],
+            "crdt": [],
+        }))
+        .unwrap()]),
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-resident-handle.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let (handle, commands) = super::remote_command_channel();
+    let actor = tokio::spawn(driver.run(commands, |_| {}));
+
+    handle
+        .queue_scope_write(RemoteScope {
+            subscriptions: vec![RemoteSubscription {
+                pull_fn: "documents:read".to_owned(),
+                pull_args: serde_json::json!({}),
+                result_cache_key: None,
+                cursor: None,
+            }],
+        })
+        .unwrap();
+    let tick = handle.pull_ready(false).await.unwrap();
+    assert_eq!(tick.pull_snapshots, 1);
+    assert_eq!(tick.pending, Some(RemotePending::default()));
+
+    handle.close().await.unwrap();
+    actor.await.unwrap().unwrap();
+    assert!(matches!(
+        handle.pull_ready(false).await,
+        Err(RemoteError::Closed)
+    ));
+}
+
+#[tokio::test]
+async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress() {
+    let store = test_store("remote-browser-settlement-pending.db");
+    store
+        .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
+        .unwrap();
+
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        mutation_settlements: VecDeque::from([applied_push_result("settled")]),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let pushed = driver.doc_push().await.unwrap();
+    assert_eq!(
+        pushed.tick.pending,
+        Some(RemotePending {
+            inflight: 1,
+            mutations: 1,
+            ..RemotePending::default()
+        })
+    );
+    assert_eq!(pushed.tick.push_attempted, 1);
+
+    let tick = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+
+    assert_eq!(tick.push_accepted, 1);
+    assert_eq!(tick.pending, Some(RemotePending::default()));
+    let request_ids = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .filter_map(|message| match message {
+            ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(request_ids, vec![0, 1]);
+}
+
+#[tokio::test]
+async fn replay_lane_dispatches_ready_prefix_before_any_response() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-replay-lane.db");
+    store
+        .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+        .unwrap();
+    store
+        .remote_push_envelope_write("second", 2, &replay_envelope_json("second", 2), 2)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let pushed = driver.doc_push().await.unwrap();
+
+    assert_eq!(pushed.tick.push_attempted, 2);
+    assert_eq!(
+        pushed.tick.pending,
+        Some(RemotePending {
+            inflight: 2,
+            mutations: 2,
+            ..RemotePending::default()
+        })
+    );
+    assert_eq!(driver.inflight_remote_push.len(), 2);
+    let request_ids = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .filter_map(|message| match message {
+            ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(request_ids, vec![0, 1]);
+}
+
+#[tokio::test]
+async fn a_queued_command_stops_the_push_phase_before_it_dispatches() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let store = test_store("remote-push-yield.db");
+    store
+        .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let yielded = driver
+        .push_after_remote_write_interruptible(&mut || true)
+        .await
+        .unwrap();
+
+    assert_eq!(yielded.push_attempted, 0);
+    assert!(driver.inflight_remote_push.is_empty());
+
+    let resumed = driver
+        .push_after_remote_write_interruptible(&mut || false)
+        .await
+        .unwrap();
+
+    assert_eq!(resumed.push_attempted, 1);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_rebase() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = documents_crdt_store("remote-rebase-yield.db");
+    let first = Value::try_from(serde_json::json!({
+        "members": [{ "table": "documents", "rowId": "srv1" }],
+        "changes": [{
+            "op": "put",
+            "table": "documents",
+            "rowId": "srv1",
+            "plainHash": "plain:first",
+            "fields": { "title": "first" },
+        }],
+        "crdt": [],
+    }))
+    .unwrap();
+    {
+        let mut state = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.query_results.push_back(first);
+        state.state_version = Some(StateVersion::initial());
+    }
+    store
+        .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    driver
+        .scope_write(RemoteScope {
+            subscriptions: vec![RemoteSubscription {
+                pull_fn: "documents:read".to_owned(),
+                pull_args: serde_json::json!({}),
+                result_cache_key: None,
+                cursor: None,
+            }],
+        })
+        .unwrap();
+    let tables = driver.schema_table_names().unwrap();
+    driver.ensure_live_subscription(&tables).await.unwrap();
+    driver
+        .drive_remote_write(WriteAdmission::Next)
+        .await
+        .unwrap();
+
+    let initial = driver.doc_push().await.unwrap();
+    assert_eq!(initial.tick.push_attempted, 1);
+
+    let second = Value::try_from(serde_json::json!({
+        "members": [{ "table": "documents", "rowId": "srv1" }],
+        "changes": [{
+            "op": "put",
+            "table": "documents",
+            "rowId": "srv1",
+            "plainHash": "plain:second",
+            "fields": { "title": "authoritative" },
+        }],
+        "crdt": [],
+    }))
+    .unwrap();
+    let (request_id, query_id, start_version) = {
+        let state = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let request_id = state
+            .sent
+            .iter()
+            .find_map(|message| match message {
+                ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+                _ => None,
+            })
+            .expect("the first replay emitted a mutation");
+        let query_id = state
+            .sent
+            .iter()
+            .find_map(|message| match message {
+                ClientMessage::ModifyQuerySet { modifications, .. } => modifications
+                    .iter()
+                    .find_map(|modification| match modification {
+                        QuerySetModification::Add(query) => Some(query.query_id),
+                        QuerySetModification::Remove { .. } => None,
+                    }),
+                _ => None,
+            })
+            .expect("the scope emitted a live query");
+        (
+            request_id,
+            query_id,
+            state
+                .state_version
+                .expect("the initial query transition has a version"),
+        )
+    };
+    let end_version = StateVersion {
+        ts: start_version
+            .ts
+            .succ()
+            .expect("the test timestamp should advance"),
+        ..start_version
+    };
+    {
+        let mut state = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.events.extend([
+            TransportEvent::ServerMessage(ServerMessage::MutationResponse {
+                request_id,
+                result: rebase_push_result("edit").into(),
+                ts: Some(end_version.ts),
+                log_lines: LogLinesMessage(Vec::new()),
+            }),
+            TransportEvent::ServerMessage(ServerMessage::Transition {
+                start_version,
+                end_version,
+                modifications: vec![StateModification::QueryUpdated {
+                    query_id,
+                    value: second,
+                    log_lines: LogLinesMessage(Vec::new()),
+                    journal: None,
+                }],
+                client_clock_skew: None,
+                server_ts: None,
+            }),
+        ]);
+        state.state_version = Some(end_version);
+    }
+
+    driver
+        .receive_once_with_timeout(Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(
+        !driver.replay_lane.is_waiting_for_remote_write(),
+        "Convex settles the mutation only after the covering transition"
+    );
+    driver
+        .receive_once_with_timeout(Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    assert!(
+        driver.remote_write_pending.is_empty(),
+        "the actor yield happens after ingress but before the changed result is queued"
+    );
+
+    let pushed = driver.doc_push().await.unwrap();
+
+    assert_eq!(pushed.tick.push_attempted, 1);
+    assert!(!driver.replay_lane.is_waiting_for_remote_write());
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+    let page = store
+        .doc_page_read(&storage::ReadSpec {
+            table: "documents".to_owned(),
+            ..storage::ReadSpec::default()
+        })
+        .unwrap();
+    assert_eq!(
+        storage::testkit::parse_docs(&page)[0]["title"],
+        "authoritative",
+        "the changed subscription is durably projected before replay resumes"
+    );
+    assert_eq!(
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .iter()
+            .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let store = test_store("remote-replay-reverse-response.db");
+    store
+        .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+        .unwrap();
+    store
+        .remote_push_envelope_write("second", 2, &replay_envelope_json("second", 2), 2)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    let first = crate::push::decode_envelope(&replay_envelope_json("first", 1)).unwrap();
+    let second = crate::push::decode_envelope(&replay_envelope_json("second", 2)).unwrap();
+    let (first_send, first_result) = oneshot::channel();
+    let (second_send, second_result) = oneshot::channel();
+    driver.inflight_remote_push.extend([
+        InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(first),
+            },
+            result: first_result,
+        },
+        InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(second),
+            },
+            result: second_result,
+        },
+    ]);
+
+    second_send.send(applied_push_result("second")).unwrap();
+    let tick = driver.remote_settlement_write().unwrap();
+
+    assert!(!tick.has_observable_progress());
+    assert_eq!(driver.inflight_remote_push.len(), 2);
+    let queued = store.remote_push_envelope_read(2).unwrap();
+    assert_eq!(queued.len(), 2);
+    assert_eq!(
+        crate::push::decode_envelope(&queued[0])
+            .unwrap()
+            .mutation_id,
+        "first"
+    );
+    first_send.send(applied_push_result("first")).unwrap();
+
+    let settled = driver.remote_settlement_write().unwrap();
+    assert_eq!(
+        settled
+            .settlements
+            .iter()
+            .map(crate::tick::RemoteMutationSettlement::mutation_id)
+            .collect::<Vec<_>>(),
+        ["first", "second"],
+        "the front-only durable drain preserves settlement order",
+    );
+}
+
+#[test]
+fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let store = test_store("remote-terminal-settlement-rollback.db");
+    store
+        .remote_push_envelope_write("applied", 1, &replay_envelope_json("applied", 1), 1)
+        .unwrap();
+    let envelope = crate::push::decode_envelope(&replay_envelope_json("applied", 1)).unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        TraceTransport { trace },
+        SystemRemoteClock::default(),
+    );
+
+    storage::testkit::fail_next_commit();
+    assert!(matches!(
+        driver.complete_remote_push(
+            &envelope,
+            &applied_push_result("applied"),
+            RemoteTick::default()
+        ),
+        Err(RemoteError::Storage(_))
+    ));
+    assert_eq!(
+        store.remote_push_envelope_read(1).unwrap().len(),
+        1,
+        "a rollback retains the envelope and emits no tick settlement",
+    );
+
+    let (tick, outcome) = driver
+        .complete_remote_push(
+            &envelope,
+            &applied_push_result("applied"),
+            RemoteTick::default(),
+        )
+        .unwrap();
+    assert_eq!(outcome, PushOutcome::Applied);
+    assert_eq!(tick.settlements.len(), 1);
+    let settlement = &tick.settlements[0];
+    assert_eq!(settlement.mutation_id(), "applied");
+    assert_eq!(settlement.function(), "documents:write");
+    assert_eq!(settlement.outcome().as_str(), "applied");
+    assert_eq!(settlement.outcome().code(), None);
+    assert!(settlement.retained_revisions().is_empty());
+}
+
+#[test]
+fn rejected_settlement_keeps_only_its_closed_code() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let store = test_store("remote-terminal-settlement-rejected.db");
+    store
+        .remote_push_envelope_write("rejected", 1, &replay_envelope_json("rejected", 1), 1)
+        .unwrap();
+    let envelope = crate::push::decode_envelope(&replay_envelope_json("rejected", 1)).unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        TraceTransport { trace },
+        SystemRemoteClock::default(),
+    );
+
+    let (tick, outcome) = driver
+        .complete_remote_push(
+            &envelope,
+            &rejected_push_result("rejected", "EMBEDDED_DIVERGENCE"),
+            RemoteTick::default(),
+        )
+        .unwrap();
+    assert_eq!(outcome, PushOutcome::Rejected);
+    assert_eq!(tick.settlements.len(), 1);
+    let settlement = &tick.settlements[0];
+    assert_eq!(settlement.mutation_id(), "rejected");
+    assert_eq!(settlement.function(), "documents:write");
+    assert_eq!(settlement.outcome().as_str(), "rejected");
+    assert_eq!(settlement.outcome().code(), Some("EMBEDDED_DIVERGENCE"));
+    assert!(settlement.retained_revisions().is_empty());
+}
+
+#[tokio::test]
+async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-live-prefix-change.db");
+    store
+        .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+        .unwrap();
+    store
+        .remote_push_envelope_write("second", 2, &replay_envelope_json("second", 2), 2)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    // `second` models the window sent before a same-sequence insertion changed the
+    // durable prefix to `first, second`.
+    let second = crate::push::decode_envelope(&replay_envelope_json("second", 2)).unwrap();
+    let (second_send, second_result) = oneshot::channel();
+    driver.inflight_remote_push.push_back(InflightRemotePush {
+        kind: InflightRemotePushKind::Mutation {
+            envelope: Box::new(second),
+        },
+        result: second_result,
+    });
+
+    let changed = driver.dispatch_ready_remote_pushes().await.unwrap();
+    assert_eq!(changed.push_attempted, 0);
+    assert!(driver.replay_lane.is_discarding());
+    assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 2);
+
+    second_send.send(applied_push_result("second")).unwrap();
+    let discarded = driver.remote_settlement_write().unwrap();
+    assert!(!discarded.has_observable_progress());
+    assert!(!driver.replay_lane.is_discarding());
+    assert!(driver.inflight_remote_push.is_empty());
+    assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 2);
+
+    let replayed = driver.dispatch_ready_remote_pushes().await.unwrap();
+    assert_eq!(replayed.push_attempted, 2);
+    assert_eq!(driver.inflight_remote_push.len(), 2);
+    let replay_ids = driver
+        .inflight_remote_push
+        .iter()
+        .map(|inflight| match &inflight.kind {
+            InflightRemotePushKind::Mutation { envelope, .. } => envelope.replay_id.as_str(),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(replay_ids, ["first", "second"]);
+}
+
+#[tokio::test]
+async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-live-prefix-closed.db");
+    store
+        .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+        .unwrap();
+    store
+        .remote_push_envelope_write("second", 2, &replay_envelope_json("second", 2), 2)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let second = crate::push::decode_envelope(&replay_envelope_json("second", 2)).unwrap();
+    let (second_send, second_result) = oneshot::channel::<FunctionResult>();
+    driver.inflight_remote_push.push_back(InflightRemotePush {
+        kind: InflightRemotePushKind::Mutation {
+            envelope: Box::new(second),
+        },
+        result: second_result,
+    });
+
+    driver.dispatch_ready_remote_pushes().await.unwrap();
+    assert!(driver.replay_lane.is_discarding());
+
+    drop(second_send);
+    let drained = driver.remote_settlement_write().unwrap();
+    assert_eq!(drained, RemoteTick::default());
+    assert!(!driver.replay_lane.is_discarding());
+    assert!(driver.inflight_remote_push.is_empty());
+    assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 2);
+
+    let replayed = driver.dispatch_ready_remote_pushes().await.unwrap();
+    assert_eq!(replayed.push_attempted, 2);
+    assert_eq!(driver.inflight_remote_push.len(), 2);
+}
+
+#[tokio::test]
+async fn pull_command_rescans_durable_pushes_after_an_idle_turn() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-pull-rescans-pushes.db");
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    driver.dispatch_ready_remote_pushes().await.unwrap();
+    assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
+
+    store
+        .remote_push_envelope_write("after-idle", 1, &replay_envelope_json("after-idle", 1), 1)
+        .unwrap();
+
+    let (_commands, receiver) = mpsc::channel(1);
+    let (response, completed) = oneshot::channel();
+    driver
+        .run_command(RemoteCommand::PullOnce { response }, &receiver)
+        .await
+        .unwrap();
+    let tick = completed.await.unwrap().unwrap();
+
+    assert_eq!(tick.push_attempted, 1);
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .iter()
+            .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_ready_pull_rescans_durable_pushes_without_a_foreground_push() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-ready-pull-rescans-pushes.db");
+    store
+        .remote_push_envelope_write(
+            "ready-rescan",
+            1,
+            &replay_envelope_json("ready-rescan", 1),
+            1,
+        )
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let tick = driver
+        .pull_ready_interruptible(true, || false)
+        .await
+        .unwrap();
+
+    assert_eq!(tick.push_attempted, 1);
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .iter()
+            .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-write-coalesce.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.remote_write_active = Some(ActiveRemoteWrite {
+        future: Box::pin(future::pending()),
+        pending: PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::String("active".to_owned()))),
+            subscription: "watch".to_owned(),
+            write: empty_remote_write("watch"),
+        },
+    });
+    for value in ["older", "newest"] {
+        driver.stage_remote_write(PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::String(value.to_owned()))),
+            subscription: "watch".to_owned(),
+            write: empty_remote_write("watch"),
+        });
+    }
+
+    assert_eq!(
+        driver.remote_write_order,
+        VecDeque::from(["watch".to_owned()])
+    );
+    assert_eq!(
+        driver
+            .remote_write_pending
+            .get("watch")
+            .and_then(|pending| pending.result.as_ref()),
+        Some(&FunctionResult::Value(Value::String("newest".to_owned())))
+    );
+}
+
+#[test]
+fn changed_page_batch_is_staged_before_remote_write_starts() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-write-batch.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    for subscription in ["first", "second"] {
+        driver.stage_remote_write(PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::String(
+                subscription.to_owned(),
+            ))),
+            subscription: subscription.to_owned(),
+            write: empty_remote_write(subscription),
+        });
+    }
+
+    assert!(driver.remote_write_active.is_none());
+    assert_eq!(
+        driver.remote_write_order,
+        VecDeque::from(["first".to_owned(), "second".to_owned()])
+    );
+
+    driver.start_next_remote_write(WriteAdmission::Next);
+    assert_eq!(
+        driver
+            .remote_write_active
+            .as_ref()
+            .map(|active| active.pending.subscription.as_str()),
+        Some("first")
+    );
+    assert!(driver.remote_write_pending.contains_key("second"));
+}
+
+/// The driver only ever invalidates a `Ready` window, only ever discards under a wait through
+/// the rebase settlement, and only ever releases a wait it armed. Those arms are unreachable
+/// from the driver, so the closed match is the only thing that states what they mean.
+#[test]
+fn a_lane_that_already_forbids_more_absorbs_a_weaker_request() {
+    for lane in [
+        ReplayLane::Discarding,
+        ReplayLane::RebaseWait,
+        ReplayLane::RebaseWaitDiscarding,
+    ] {
+        assert_eq!(lane.invalidate_window(), lane);
+    }
+    assert_eq!(
+        ReplayLane::Invalidated.discard_window(),
+        ReplayLane::Discarding
+    );
+    assert_eq!(
+        ReplayLane::Discarding.wait_for_remote_write(),
+        ReplayLane::RebaseWaitDiscarding
+    );
+    for lane in [ReplayLane::Invalidated, ReplayLane::Discarding] {
+        assert_eq!(
+            lane.release_remote_write_wait(),
+            lane,
+            "releasing a wait that was never armed leaves the window disposition alone"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rebase_barrier_clears_only_after_a_page_write_completes() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-rebase-write-barrier.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.replay_lane = ReplayLane::RebaseWait;
+    driver.stage_remote_write(PendingRemoteWrite {
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "watch".to_owned(),
+        write: empty_remote_write("watch"),
+    });
+
+    driver.start_next_remote_write(WriteAdmission::Next);
+    assert!(driver.remote_write_active.is_some());
+    assert!(
+        driver.replay_lane.is_waiting_for_remote_write(),
+        "starting storage work is not proof that the authoritative page committed"
+    );
+
+    driver
+        .drive_remote_write(WriteAdmission::Next)
+        .await
+        .unwrap();
+    assert!(driver.remote_write_active.is_none());
+    assert!(
+        !driver.replay_lane.is_waiting_for_remote_write(),
+        "a successfully committed page write releases the retained replay"
+    );
+}
+
+#[tokio::test]
+async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lane() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-rebase-wait-releases.db");
+    store
+        .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let (edit_send, edit_result) = oneshot::channel();
+    driver.inflight_remote_push.push_back(InflightRemotePush {
+        kind: InflightRemotePushKind::Mutation {
+            envelope: Box::new(staged),
+        },
+        result: edit_result,
+    });
+    edit_send.send(rebase_push_result("edit")).unwrap();
+    assert_eq!(driver.remote_settlement_write().unwrap().push_rebases, 1);
+    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    assert!(
+        driver.remote_write_pending.is_empty() && driver.remote_write_active.is_none(),
+        "hosted state stopped moving, so no page write is or can be queued"
+    );
+
+    let pushed = driver.doc_push().await.unwrap();
+
+    assert!(
+        !driver.replay_lane.is_waiting_for_remote_write(),
+        "an unsatisfiable rebase wait releases instead of pinning the push lane"
+    );
+    assert_eq!(pushed.tick.push_attempted, 1);
+    assert_eq!(sent_mutation_frames(&trace), 1);
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+}
+
+#[tokio::test]
+async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_again() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let store = test_store("remote-rebase-second-verdict.db");
+    store
+        .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    for attempt in 0..2 {
+        let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+        let (send, result) = oneshot::channel();
+        driver.inflight_remote_push.push_back(InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(staged),
+            },
+            result,
+        });
+        send.send(rebase_push_result("edit")).unwrap();
+        let tick = driver.remote_settlement_write().unwrap();
+        assert_eq!(tick.push_rebases, 1);
+        if attempt == 0 {
+            assert!(
+                tick.settlements.is_empty(),
+                "the first rebase is not terminal"
+            );
+            assert!(driver.replay_lane.is_waiting_for_remote_write());
+            driver.release_unsatisfiable_rebase_wait();
+        } else {
+            assert_eq!(tick.push_failed, 1);
+            assert_eq!(tick.settlements.len(), 1);
+            assert_eq!(tick.settlements[0].mutation_id(), "edit");
+            assert_eq!(tick.settlements[0].outcome().as_str(), "rejected");
+            // This rejection shares `EMBEDDED_REJECTED` with a thrown hosted failure, so the
+            // cause is the only thing that tells the two apart on the device.
+            let cause = tick.settlements[0]
+                .cause()
+                .expect("a rebase retirement states why it stopped retrying");
+            assert_eq!(cause.code(), None);
+            assert!(cause.message().contains("rebased twice"));
+            assert_eq!(tick.push_error.as_deref(), Some(cause.message()));
+            assert!(
+                !driver.replay_lane.is_waiting_for_remote_write(),
+                "a repeat rebase never arms the wait again"
+            );
+        }
+    }
+
+    assert!(
+        store.remote_push_envelope_read(10).unwrap().is_empty(),
+        "the unrepairable envelope leaves the durable queue instead of staying pinned"
+    );
+}
+
+#[test]
+fn retained_replay_pauses_the_remote_write_lane() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-write-replay.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    let (_result_sender, result) = oneshot::channel();
+    let envelope = crate::push::decode_envelope(&replay_envelope_json("inflight", 1)).unwrap();
+    driver.inflight_remote_push.push_back(InflightRemotePush {
+        kind: InflightRemotePushKind::Mutation {
+            envelope: Box::new(envelope),
+        },
+        result,
+    });
+    driver.stage_remote_write(PendingRemoteWrite {
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "watch".to_owned(),
+        write: empty_remote_write("watch"),
+    });
+    driver.start_next_remote_write(WriteAdmission::Next);
+
+    assert!(driver.remote_write_active.is_none());
+    assert!(driver.remote_write_pending.contains_key("watch"));
+}
+
+#[tokio::test]
+async fn foreground_replay_finishes_only_the_active_remote_write() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-write-priority.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.remote_write_active = Some(ActiveRemoteWrite {
+        future: Box::pin(future::ready(Ok(empty_pull_result()))),
+        pending: PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::Null)),
+            subscription: "active".to_owned(),
+            write: empty_remote_write("active"),
+        },
+    });
+    driver.stage_remote_write(PendingRemoteWrite {
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "queued".to_owned(),
+        write: empty_remote_write("queued"),
+    });
+
+    driver
+        .finish_active_remote_write_before_replay()
+        .await
+        .unwrap();
+
+    assert!(driver.remote_write_active.is_none());
+    assert!(driver.remote_write_pending.contains_key("queued"));
+}
+
+#[tokio::test]
+async fn native_actor_accepts_scope_and_close_while_a_remote_write_is_active() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-write-command.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let remote_write_release = Arc::new(Notify::new());
+    let release = Arc::clone(&remote_write_release);
+    driver.remote_write_active = Some(ActiveRemoteWrite {
+        future: Box::pin(async move {
+            release.notified().await;
+            Ok(empty_pull_result())
+        }),
+        pending: PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::Null)),
+            subscription: "active".to_owned(),
+            write: empty_remote_write("active"),
+        },
+    });
+
+    let (commands, receiver) = mpsc::channel(2);
+    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    let (response, completed) = oneshot::channel();
+    commands
+        .send(RemoteCommand::ScopeWrite {
+            scope: RemoteScope::default(),
+            response,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_millis(100), completed)
+        .await
+        .expect("scope update was hidden by active remote-write work")
+        .unwrap()
+        .unwrap();
+    let (response, closed) = oneshot::channel();
+    commands
+        .send(RemoteCommand::Close { response })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_millis(100), closed)
+        .await
+        .expect("close was hidden by active remote-write work")
+        .unwrap()
+        .unwrap();
+    task.await.unwrap().unwrap();
+    remote_write_release.notify_one();
+}
+
+#[tokio::test]
+async fn failed_reconnect_keeps_the_actor_alive_until_transport_recovers() {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        connect_failures: 1,
+        events: VecDeque::from([TransportEvent::Closed("offline".to_owned())]),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-reconnect-retry.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let observed_ticks = Arc::clone(&observed);
+    let (commands, receiver) = mpsc::channel(2);
+    let task = tokio::spawn(driver.run_with_observer(receiver, move |tick| {
+        observed_ticks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(tick);
+    }));
+
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if observed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|tick| tick.reconnected)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("actor did not recover after a transient reconnect failure");
+
+    let (response, closed) = oneshot::channel();
+    commands
+        .send(RemoteCommand::Close { response })
+        .await
+        .unwrap();
+    closed.await.unwrap().unwrap();
+    task.await.unwrap().unwrap();
+    let observed = observed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(observed.iter().any(|tick| tick.connected == Some(false)));
+    assert!(observed.iter().any(|tick| tick.connected == Some(true)));
+    assert_eq!(
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .connects,
+        2
+    );
+}
+
+#[tokio::test]
+async fn native_actor_waits_for_socket_without_a_pull_command() {
+    let path = std::env::temp_dir().join(format!("embedded-remote-{}.db", uuid::Uuid::new_v4()));
+    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap()).unwrap());
+    let waited = Arc::new(Notify::new());
+    let transport = WaitingTransport {
+        waited: Arc::clone(&waited),
+    };
+    let config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
+    let mut driver =
+        RemoteDriver::open_with_store(config, store, transport, SystemRemoteClock::default());
+    driver.connected = true;
+
+    let (commands, receiver) = mpsc::channel(1);
+    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    tokio::time::timeout(Duration::from_secs(1), waited.notified())
+        .await
+        .expect("native actor did not wait for socket ingress");
+
+    let (response, completed) = oneshot::channel();
+    commands
+        .send(RemoteCommand::Close { response })
+        .await
+        .expect("native actor dropped its command receiver");
+    completed
+        .await
+        .expect("native actor dropped the close response")
+        .expect("native actor failed to close");
+    task.await
+        .expect("native actor task panicked")
+        .expect("native actor exited with an error");
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::remove_file(path.with_file_name(format!(
+            "{}{}",
+            path.file_name().unwrap().to_string_lossy(),
+            suffix
+        )))
+        .ok();
+    }
+}
+
+#[tokio::test]
+async fn deferred_foreground_doc_push_runs_before_the_next_queued_remote_write() {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        mutation_settlements: VecDeque::from([applied_push_result("foreground")]),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-foreground-priority.db");
+    store
+        .remote_push_envelope_write("foreground", 1, &replay_envelope_json("foreground", 1), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let actor_trace = Arc::clone(&driver.actor_trace);
+
+    let remote_write_release = Arc::new(Notify::new());
+    let release = Arc::clone(&remote_write_release);
+    driver.remote_write_active = Some(ActiveRemoteWrite {
+        future: Box::pin(async move {
+            release.notified().await;
+            Ok(empty_pull_result())
+        }),
+        pending: PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::Null)),
+            subscription: "active".to_owned(),
+            write: empty_remote_write("active"),
+        },
+    });
+    driver.stage_remote_write(PendingRemoteWrite {
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "queued".to_owned(),
+        write: empty_remote_write("queued"),
+    });
+
+    let (commands, receiver) = mpsc::channel(2);
+    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+
+    let (doc_response, doc_completed) = oneshot::channel();
+    commands
+        .send(RemoteCommand::DocPush {
+            response: doc_response,
+        })
+        .await
+        .unwrap();
+    let (scope_response, scope_acked) = oneshot::channel();
+    commands
+        .send(RemoteCommand::ScopeWrite {
+            scope: RemoteScope::default(),
+            response: scope_response,
+        })
+        .await
+        .unwrap();
+    scope_acked.await.unwrap().unwrap();
+
+    remote_write_release.notify_one();
+
+    wait_for_actor_trace(
+        &actor_trace,
+        &[
+            "remote_write",
+            "mutation_response",
+            "transition",
+            "settlement",
+            "remote_write",
+        ],
+        "the deferred foreground DocPush did not settle before the next queued remote write",
+    )
+    .await;
+
+    doc_completed.await.unwrap().unwrap();
+    assert_eq!(sent_mutation_frames(&trace), 1);
+
+    let (response, closed) = oneshot::channel();
+    commands
+        .send(RemoteCommand::Close { response })
+        .await
+        .unwrap();
+    closed.await.unwrap().unwrap();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_actor_re_enters_owed_pull_work_without_socket_ingress() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-self-drive.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let actor_trace = Arc::clone(&driver.actor_trace);
+    for subscription in ["first", "second"] {
+        driver.stage_remote_write(PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::Null)),
+            subscription: subscription.to_owned(),
+            write: empty_remote_write(subscription),
+        });
+    }
+
+    let (commands, receiver) = mpsc::channel(1);
+    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+
+    // The transport has no queued event, so `receive_wait` pends forever: nothing but the
+    // driver's own owed work can produce either of these steps.
+    wait_for_actor_trace(
+        &actor_trace,
+        &["remote_write", "remote_write"],
+        "the actor did not re-enter its owed pull work without socket ingress",
+    )
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        actor_trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        &["remote_write", "remote_write"],
+        "the actor kept self-driving after its owed pull work was drained"
+    );
+
+    let (response, closed) = oneshot::channel();
+    commands
+        .send(RemoteCommand::Close { response })
+        .await
+        .unwrap();
+    closed.await.unwrap().unwrap();
+    task.await.unwrap().unwrap();
+}
+
+/// A host wait is issued when `receive_wait` builds its future: the frame leaves the queue
+/// there, so an actor that abandons that future in favour of a command has silently eaten it.
+/// The storm keeps a command ready at every turn, so every turn is a race the frame must win.
+#[tokio::test]
+async fn every_issued_transport_wait_is_consumed_by_the_turn_that_issued_it() {
+    const FRAMES: usize = 16;
+
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        events: (0..FRAMES)
+            .map(|_| TransportEvent::ServerMessage(ServerMessage::Ping))
+            .collect(),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-cancel-safety.db"),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let actor_trace = Arc::clone(&driver.actor_trace);
+
+    let (commands, receiver) = mpsc::channel(FRAMES + 1);
+    let mut acknowledgements = Vec::new();
+    for _ in 0..FRAMES {
+        let (response, acked) = oneshot::channel();
+        acknowledgements.push(acked);
+        commands
+            .send(RemoteCommand::ScopeWrite {
+                scope: RemoteScope::default(),
+                response,
+            })
+            .await
+            .unwrap();
+    }
+    let (response, closed) = oneshot::channel();
+    commands
+        .send(RemoteCommand::Close { response })
+        .await
+        .unwrap();
+
+    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    closed.await.unwrap().unwrap();
+    task.await.unwrap().unwrap();
+
+    let delivered = actor_trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|step| **step == "ingress")
+        .count();
+    let issued = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .waits_issued;
+    assert_eq!(
+        delivered,
+        FRAMES,
+        "{issued} host waits issued, {delivered} reached `receive_event`, \
+         {} dropped with a frame in hand",
+        FRAMES - delivered
+    );
+}
+
+/// The same property over the ingress channel the browser transport owns.
+///
+/// Owed pull work is polled ahead of ingress, so a write that is already complete when the
+/// turn begins takes the turn and abandons the wait that turn just issued. Every frame is on
+/// the channel before any of that starts, and the command storm keeps a command ready behind
+/// them, so a poll abandoned by either winner has to lose nothing.
+#[tokio::test]
+async fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
+    const FRAMES: usize = 16;
+
+    let (host, signals) = host_ingress(FRAMES, 1 << 20);
+    for _ in 0..FRAMES {
+        assert!(
+            host.frame(r#"{"type":"Ping"}"#.to_owned()),
+            "the ingress channel refused a frame it had budget for"
+        );
+    }
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-ingress-cancel-safety.db"),
+        IngressTransport { signals },
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let actor_trace = Arc::clone(&driver.actor_trace);
+
+    for index in 0..FRAMES {
+        let subscription = format!("owed-{index}");
+        driver.stage_remote_write(PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::Null)),
+            subscription: subscription.clone(),
+            write: empty_remote_write(&subscription),
+        });
+        driver.start_next_remote_write(WriteAdmission::Next);
+        // The browser store answers a write inline on the worker thread, so by the time the
+        // turn that races ingress begins, the write it is racing is already complete.
+        driver
+            .remote_write_active
+            .as_mut()
+            .expect("the staged write is active")
+            .future = Box::pin(future::ready(Ok(empty_pull_result())));
+        driver
+            .drive_remote_write(WriteAdmission::Next)
+            .await
+            .unwrap();
+    }
+
+    let (commands, receiver) = mpsc::channel(FRAMES + 1);
+    let mut acknowledgements = Vec::new();
+    for _ in 0..FRAMES {
+        let (response, acked) = oneshot::channel();
+        acknowledgements.push(acked);
+        commands
+            .send(RemoteCommand::ScopeWrite {
+                scope: RemoteScope::default(),
+                response,
+            })
+            .await
+            .unwrap();
+    }
+    let (response, closed) = oneshot::channel();
+    commands
+        .send(RemoteCommand::Close { response })
+        .await
+        .unwrap();
+
+    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    closed.await.unwrap().unwrap();
+    task.await.unwrap().unwrap();
+
+    let delivered = actor_trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|step| **step == "ingress")
+        .count();
+    assert_eq!(
+        delivered,
+        FRAMES,
+        "{delivered} of {FRAMES} host frames reached `receive_event`, \
+         {} were dropped by a turn that abandoned its wait",
+        FRAMES - delivered
+    );
+}
+
+#[test]
+fn crdt_rebase_retains_the_durable_envelope_without_early_acceptance() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let store = test_store("remote-crdt-rebase.db");
+    store
+        .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
+        .unwrap();
+    store
+        .remote_push_envelope_write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+
+    let edit = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let suffix = crate::push::decode_envelope(&replay_envelope_json("suffix", 2)).unwrap();
+    let (edit_send, edit_result) = oneshot::channel();
+    let (suffix_send, suffix_result) = oneshot::channel();
+    driver.inflight_remote_push.extend([
+        InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(edit),
+            },
+            result: edit_result,
+        },
+        InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(suffix),
+            },
+            result: suffix_result,
+        },
+    ]);
+
+    edit_send.send(rebase_push_result("edit")).unwrap();
+    let tick = driver.remote_settlement_write().unwrap();
+
+    assert_eq!(tick.push_rebases, 1);
+    assert_eq!(tick.push_accepted, 0);
+    assert_eq!(tick.pushed, 0);
+    assert!(tick.settlements.is_empty(), "rebase is not terminal");
+
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert!(driver.replay_lane.is_discarding());
+    assert!(driver.replay_lane.is_waiting_for_remote_write());
+
+    suffix_send.send(rebase_push_result("suffix")).unwrap();
+    let drained = driver.remote_settlement_write().unwrap();
+    assert_eq!(drained, RemoteTick::default());
+    assert!(driver.inflight_remote_push.is_empty());
+    assert!(!driver.replay_lane.is_discarding());
+
+    let durable = store.remote_push_envelope_read(10).unwrap();
+    assert_eq!(durable.len(), 2);
+    let front = crate::push::decode_envelope(&durable[0]).unwrap();
+    assert_eq!(front.mutation_id, "edit");
+    assert_eq!(front.commit_seq, 1);
+}
+
+#[tokio::test]
+async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_again() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-conflict-invalidates-window.db");
+    store
+        .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+        .unwrap();
+    store
+        .remote_push_envelope_write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let first = crate::push::decode_envelope(&replay_envelope_json("first", 1)).unwrap();
+    // This suffix models the already-sent CRDT request whose speculative base depended on
+    // the front mutation. Its durable form remains authoritative and is intentionally not
+    // rewritten while the original response is still in flight.
+    let suffix = crate::push::decode_envelope(&crdt_envelope_json("suffix", 2, 1)).unwrap();
+    let (first_send, first_result) = oneshot::channel();
+    let (suffix_send, suffix_result) = oneshot::channel();
+    driver.inflight_remote_push.extend([
+        InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(first),
+            },
+            result: first_result,
+        },
+        InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(suffix),
+            },
+            result: suffix_result,
+        },
+    ]);
+
+    first_send.send(conflict_push_result("first")).unwrap();
+    let conflict = driver.remote_settlement_write().unwrap();
+
+    assert_eq!(conflict.push_conflicts, 1);
+    assert_eq!(conflict.settlements.len(), 1);
+    let settlement = &conflict.settlements[0];
+    assert_eq!(settlement.mutation_id(), "first");
+    assert_eq!(settlement.function(), "documents:write");
+    assert_eq!(settlement.outcome().as_str(), "conflict");
+    assert_eq!(settlement.outcome().code(), Some("EMBEDDED_CONFLICT"));
+    assert!(settlement.retained_revisions().is_empty());
+    assert!(driver.replay_lane.is_invalidated());
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
+
+    let dispatched = driver.dispatch_ready_remote_pushes().await.unwrap();
+    assert_eq!(dispatched.push_attempted, 0);
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(sent_mutation_frames(&trace), 0);
+
+    suffix_send.send(rebase_push_result("suffix")).unwrap();
+    let rebase = driver.remote_settlement_write().unwrap();
+    assert_eq!(rebase.push_rebases, 1);
+    assert!(rebase.settlements.is_empty(), "rebase is not terminal");
+    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    assert!(!driver.replay_lane.is_invalidated());
+    assert!(driver.inflight_remote_push.is_empty());
+    assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_the_suffix() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-replay-attempt-rotation.db");
+    let front_json = replay_envelope_json("edit", 1);
+    store
+        .remote_push_envelope_write("edit", 1, &front_json, 1)
+        .unwrap();
+    store
+        .remote_push_envelope_write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
+        .unwrap();
+    let front = crate::push::decode_envelope(&front_json).unwrap();
+    let logical_fingerprint = front.logical_fingerprint.clone();
+    let suffix = crate::push::decode_envelope(&replay_envelope_json("suffix", 2)).unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    let (front_send, front_result) = oneshot::channel();
+    let (suffix_send, suffix_result) = oneshot::channel();
+    driver.inflight_remote_push.extend([
+        InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(front),
+            },
+            result: front_result,
+        },
+        InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(suffix),
+            },
+            result: suffix_result,
+        },
+    ]);
+
+    front_send.send(mutation_reuse_result("rejected")).unwrap();
+    let rotated = driver.remote_settlement_write().unwrap();
+    assert_eq!(rotated, RemoteTick::default());
+    assert!(!driver.replay_lane.is_waiting_for_remote_write());
+    assert!(driver.replay_lane.is_discarding());
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+
+    let durable = store.remote_push_envelope_read(10).unwrap();
+    assert_eq!(durable.len(), 2);
+    let rotated_front = crate::push::decode_envelope(&durable[0]).unwrap();
+    assert_eq!(rotated_front.mutation_id, "edit");
+    assert_ne!(rotated_front.replay_id, "edit");
+    assert!(rotated_front.replay_id.starts_with("replay:"));
+    assert_eq!(rotated_front.logical_fingerprint, logical_fingerprint);
+
+    suffix_send.send(rebase_push_result("suffix")).unwrap();
+    driver.remote_settlement_write().unwrap();
+    assert!(driver.inflight_remote_push.is_empty());
+    assert!(!driver.replay_lane.is_discarding());
+    assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 2);
+
+    driver.connected = true;
+    let dispatched = driver.dispatch_ready_remote_pushes().await.unwrap();
+    assert_eq!(dispatched.push_attempted, 2);
+    assert_eq!(driver.inflight_remote_push.len(), 2);
+    assert_eq!(sent_mutation_frames(&trace), 2);
+
+    let InflightRemotePushKind::Mutation { envelope, .. } = &driver.inflight_remote_push[0].kind;
+    assert_eq!(envelope.mutation_id, "edit");
+    assert_eq!(envelope.replay_id, rotated_front.replay_id);
+}
+
+#[test]
+fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let store = test_store("remote-applied-replay-reuse.db");
+    let envelope_json = replay_envelope_json("edit", 1);
+    store
+        .remote_push_envelope_write("edit", 1, &envelope_json, 1)
+        .unwrap();
+    let envelope = crate::push::decode_envelope(&envelope_json).unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    let (send, result) = oneshot::channel();
+    driver.inflight_remote_push.push_back(InflightRemotePush {
+        kind: InflightRemotePushKind::Mutation {
+            envelope: Box::new(envelope),
+        },
+        result,
+    });
+
+    send.send(mutation_reuse_result("applied")).unwrap();
+    assert!(matches!(
+        driver.remote_settlement_write(),
+        Err(RemoteError::Protocol(message)) if message.contains("Mutation ID was reused")
+    ));
+    let durable = store.remote_push_envelope_read(1).unwrap();
+    assert_eq!(
+        crate::push::decode_envelope(&durable[0]).unwrap().replay_id,
+        "edit"
+    );
+}
+
+fn documents_crdt_schema() -> storage::StoreSchema {
+    storage::StoreSchema {
+        hash: "0".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![storage::TableDef {
+            name: "documents".to_owned(),
+            placement: storage::TablePlacement::Replicated,
+            local_fields: Vec::new(),
+            columns: Vec::new(),
+            crdt_fields: vec![storage::CrdtFieldDef {
+                field: "body".to_owned(),
+                kind: storage::CrdtFieldKind::Text,
+                optional: false,
+            }],
+            document: None,
+            indexes: Vec::new(),
+        }],
+    }
+}
+
+fn documents_crdt_store(name: &str) -> Arc<storage::EmbeddedStore> {
+    let path = storage::testkit::tmp_path(name);
+    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap()).unwrap());
+    store.setup(&documents_crdt_schema()).unwrap();
+    store
+}
+
+fn documents_page_write(server_id: &str) -> storage::RemotePageWrite {
+    storage::RemotePageWrite {
+        subscription: "documents:read:{}".to_owned(),
+        members: vec![storage::RemoteMember {
+            table: "documents".to_owned(),
+            server_document_id: server_id.to_owned(),
+        }],
+        projections: vec![storage::AuthoritativeRow {
+            current_node_id: None,
+            current_root_id: None,
+            local_document_id: None,
+            plain_hash: format!("plain:{server_id}"),
+            projection_hash: format!("wire:{server_id}"),
+            logical_clock: Some(1.0),
+            received_time: 5,
+            row: Some(format!(r#"{{"_id":"{server_id}","_creationTime":1}}"#)),
+            server_document_id: server_id.to_owned(),
+            table: "documents".to_owned(),
+        }],
+        crdt: Vec::new(),
+        blobs: Vec::new(),
+        cursor: Some("documents:1".to_owned()),
+        received_time: 5,
+        result: None,
+    }
+}
+
+fn documents_crdt_effect_pull(
+    server_id: &str,
+    effects: Vec<storage::RemoteCrdtEffect>,
+) -> storage::RemotePageWrite {
+    storage::RemotePageWrite {
+        subscription: "documents:read:{}".to_owned(),
+        members: vec![storage::RemoteMember {
+            table: "documents".to_owned(),
+            server_document_id: server_id.to_owned(),
+        }],
+        projections: Vec::new(),
+        crdt: vec![storage::RemoteCrdtChange {
+            table: "documents".to_owned(),
+            document_id: server_id.to_owned(),
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            epoch: 0,
+            checkpoint: None,
+            accepted_cursor: effects.last().map(|effect| effect.cursor.clone()),
+            effects,
+        }],
+        blobs: Vec::new(),
+        cursor: Some("documents:2".to_owned()),
+        received_time: 6,
+        result: None,
+    }
+}
+
+fn remote_effect(effect_id: &str, cursor: &str, payload: Vec<u8>) -> storage::RemoteCrdtEffect {
+    storage::RemoteCrdtEffect {
+        effect_id: effect_id.to_owned(),
+        hash: crate::push::sha256_hex(&payload),
+        cursor: cursor.to_owned(),
+        payload,
+    }
+}
+
+#[test]
+fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
+    let first = crate::pull::PullEffect {
+        effect_id: "effect-1".to_owned(),
+        cursor: "cursor-1".to_owned(),
+        bytes: vec![1],
+        hash: crate::push::sha256_hex(&[1]),
+    };
+    let mut effects = Vec::new();
+    super::append_causal_effects(vec![first.clone()], &mut effects).unwrap();
+    let reordered = crate::pull::PullEffect {
+        cursor: "cursor-0".to_owned(),
+        ..first.clone()
+    };
+    assert!(super::append_causal_effects(vec![reordered], &mut effects).is_err());
+    let duplicate = crate::pull::PullEffect {
+        cursor: "cursor-2".to_owned(),
+        ..first
+    };
+    assert!(super::append_causal_effects(vec![duplicate], &mut effects).is_err());
+}
+
+fn checkpoint_chunks(bytes: &[u8], ordinal: usize) -> Vec<crate::pull::CheckpointChunk> {
+    bytes
+        .iter()
+        .enumerate()
+        .map(|(offset, byte)| crate::pull::CheckpointChunk {
+            ordinal: ordinal + offset,
+            bytes: vec![*byte],
+            hash: super::sha256_hex(&[*byte]),
+        })
+        .collect()
+}
+
+#[test]
+fn checkpoint_chunks_span_17_33_and_hosted_maximum_boundaries() {
+    let expected = (0..super::MAX_CHECKPOINT_CHUNKS as u8).collect::<Vec<_>>();
+    let mut assembled = Vec::new();
+    let mut ordinal = 0;
+    let mut chunk_count = 0;
+
+    super::append_checkpoint_chunks(
+        checkpoint_chunks(&expected[..17], 0),
+        &mut assembled,
+        &mut ordinal,
+        &mut chunk_count,
+    )
+    .unwrap();
+    assert_eq!(ordinal, 17);
+
+    super::append_checkpoint_chunks(
+        checkpoint_chunks(&expected[17..33], 17),
+        &mut assembled,
+        &mut ordinal,
+        &mut chunk_count,
+    )
+    .unwrap();
+    assert_eq!(ordinal, 33);
+
+    super::append_checkpoint_chunks(
+        checkpoint_chunks(&expected[33..], 33),
+        &mut assembled,
+        &mut ordinal,
+        &mut chunk_count,
+    )
+    .unwrap();
+    assert_eq!(ordinal, super::MAX_CHECKPOINT_CHUNKS);
+    assert_eq!(assembled, expected);
+
+    let mut overflow_bytes = Vec::new();
+    let mut overflow_ordinal = 0;
+    let mut overflow_count = 0;
+    assert!(super::append_checkpoint_chunks(
+        checkpoint_chunks(
+            &(0..=super::MAX_CHECKPOINT_CHUNKS as u8).collect::<Vec<_>>(),
+            0,
+        ),
+        &mut overflow_bytes,
+        &mut overflow_ordinal,
+        &mut overflow_count,
+    )
+    .is_err());
+}
+
+#[test]
+fn checkpoint_chunks_accept_the_full_hosted_compaction_limit() {
+    let mut remaining = super::MAX_CHECKPOINT_BYTES;
+    let chunks = (0..super::MAX_CHECKPOINT_CHUNKS)
+        .map(|ordinal| {
+            let size = remaining.min(super::MAX_CHECKPOINT_CHUNK_BYTES);
+            remaining -= size;
+            let bytes = vec![ordinal as u8; size];
+            crate::pull::CheckpointChunk {
+                ordinal,
+                hash: super::sha256_hex(&bytes),
+                bytes,
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(remaining, 0);
+
+    let mut assembled = Vec::new();
+    let mut ordinal = 0;
+    let mut chunk_count = 0;
+    super::append_checkpoint_chunks(chunks, &mut assembled, &mut ordinal, &mut chunk_count)
+        .unwrap();
+    assert_eq!(ordinal, super::MAX_CHECKPOINT_CHUNKS);
+    assert_eq!(assembled.len(), super::MAX_CHECKPOINT_BYTES);
+}
+
+fn crdt_witness_envelope_json(row_id: &str, witnesses: &serde_json::Value) -> String {
+    serde_json::json!({
+        "mutationId": "witness",
+        "commitSeq": 1,
+        "clientRuntime": {
+            "schemaHash": "local",
+            "moduleGraphHash": "local",
+            "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+        },
+        "functionName": "documents:write",
+        "args": {},
+        "resultHash": "result",
+        "idPaths": [],
+        "mutationTime": 1,
+        "randomSeed": "seed",
+        "localInserts": [],
+        "localSchedules": [],
+        "inserts": [],
+        "reads": [{
+            "kind": "point",
+            "table": "documents",
+            "rowId": row_id,
+            "plainHash": "plain:srv1",
+            "crdt": witnesses,
+        }],
+        "schedules": [],
+        "uploads": [],
+        "afterImages": [],
+        "crdt": [],
+        "revisionCheckpoints": [],
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn a_dispatched_push_carries_the_queued_crdt_read_witness_to_the_hosted_wire() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = documents_crdt_store("remote-crdt-read-witness.db");
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let local_id = storage::testkit::parse_docs(
+        &store
+            .doc_page_read(&storage::ReadSpec {
+                table: "documents".to_owned(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap(),
+    )[0]["_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    store
+        .remote_push_envelope_write(
+            "witness",
+            1,
+            &crdt_witness_envelope_json(
+                &local_id,
+                &serde_json::json!([
+                    { "field": "body", "epoch": 4, "cursor": "cursor-7" },
+                    { "field": "title", "epoch": 0 },
+                ]),
+            ),
+            1,
+        )
+        .unwrap();
+
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    driver.dispatch_ready_remote_pushes().await.unwrap();
+    let InflightRemotePushKind::Mutation {
+        envelope: prepared, ..
+    } = &driver.inflight_remote_push[0].kind;
+    let storage::BaseVersion::Point { id, crdt, .. } = &prepared.read_set[0] else {
+        panic!("the queued witness is a point read");
+    };
+    assert_eq!(id, "srv1", "the point witness is remapped to its hosted id");
+    assert_eq!(
+        crdt,
+        &[
+            storage::CrdtReadWitness {
+                field: "body".to_owned(),
+                epoch: 4,
+                cursor: Some("cursor-7".to_owned()),
+            },
+            storage::CrdtReadWitness {
+                field: "title".to_owned(),
+                epoch: 0,
+                cursor: None,
+            },
+        ]
+    );
+
+    let args = crate::push::mutation_args(prepared, "00000000000000000000000000000001", 0).unwrap();
+    let Value::Object(request) = &args["request"] else {
+        panic!("the request is an object");
+    };
+    let Value::Array(reads) = &request["reads"] else {
+        panic!("reads is an array");
+    };
+    let Value::Object(point) = &reads[0] else {
+        panic!("the point witness is an object");
+    };
+    assert_eq!(
+        point["crdt"],
+        Value::Array(vec![
+            Value::Object(BTreeMap::from([
+                ("field".to_owned(), Value::String("body".to_owned())),
+                ("epoch".to_owned(), Value::Float64(4.0)),
+                ("cursor".to_owned(), Value::String("cursor-7".to_owned())),
+            ])),
+            Value::Object(BTreeMap::from([
+                ("field".to_owned(), Value::String("title".to_owned())),
+                ("epoch".to_owned(), Value::Float64(0.0)),
+            ])),
+        ])
+    );
+}
+
+fn crdt_row_envelope_json(mutation_id: &str, commit_seq: i64, row_id: &str, hash: &str) -> String {
+    serde_json::json!({
+        "mutationId": mutation_id,
+        "commitSeq": commit_seq,
+        "clientRuntime": {
+            "schemaHash": "local",
+            "moduleGraphHash": "local",
+            "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+        },
+        "functionName": "documents:write",
+        "args": {},
+        "resultHash": "result",
+        "idPaths": [],
+        "mutationTime": 1,
+        "randomSeed": "seed",
+        "localInserts": [],
+        "localSchedules": [],
+        "inserts": [],
+        "reads": [],
+        "schedules": [],
+        "uploads": [],
+        "afterImages": [],
+        "crdt": [{
+            "effectId": format!("{mutation_id}:effect"),
+            "table": "documents",
+            "rowId": row_id,
+            "field": "body",
+            "kind": "text",
+            "hash": hash,
+            "actorId": "00000000000000000000000000000001",
+            "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "" },
+        }],
+        "revisionCheckpoints": [],
+    })
+    .to_string()
+}
+
+fn applied_push_result_with_crdt(
+    mutation_id: &str,
+    row_id: &str,
+    effect_id: &str,
+    cursor: &str,
+    hash: &str,
+) -> FunctionResult {
+    FunctionResult::Value(Value::Object(BTreeMap::from([
+        (
+            "mutationId".to_owned(),
+            Value::String(mutation_id.to_owned()),
+        ),
+        ("outcome".to_owned(), Value::String("applied".to_owned())),
+        ("result".to_owned(), Value::Null),
+        ("inserts".to_owned(), Value::Array(Vec::new())),
+        ("schedules".to_owned(), Value::Array(Vec::new())),
+        ("uploads".to_owned(), Value::Array(Vec::new())),
+        ("revisions".to_owned(), Value::Array(Vec::new())),
+        (
+            "crdt".to_owned(),
+            Value::Array(vec![Value::Object(BTreeMap::from([
+                ("table".to_owned(), Value::String("documents".to_owned())),
+                ("rowId".to_owned(), Value::String(row_id.to_owned())),
+                ("field".to_owned(), Value::String("body".to_owned())),
+                ("kind".to_owned(), Value::String("text".to_owned())),
+                ("effectId".to_owned(), Value::String(effect_id.to_owned())),
+                ("cursor".to_owned(), Value::String(cursor.to_owned())),
+                ("hash".to_owned(), Value::String(hash.to_owned())),
+            ]))]),
+        ),
+        ("authoritative".to_owned(), Value::Array(Vec::new())),
+    ])))
+}
+
+fn sent_mutation_frames(trace: &Arc<Mutex<TransportTrace>>) -> usize {
+    trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn an_envelope_from_an_earlier_release_is_sent_under_the_current_runtime() {
+    for (name, schema_hash, module_graph_hash) in [
+        ("schema", "prior-schema", "local"),
+        ("modules", "local", "prior-modules"),
+    ] {
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let transport = TraceTransport {
+            trace: Arc::clone(&trace),
+        };
+        let store = test_store(&format!("remote-prior-release-envelope-{name}.db"));
+        let mut queued: serde_json::Value =
+            serde_json::from_str(&replay_envelope_json("queued", 1)).unwrap();
+        queued["clientRuntime"]["schemaHash"] = serde_json::Value::String(schema_hash.to_owned());
+        queued["clientRuntime"]["moduleGraphHash"] =
+            serde_json::Value::String(module_graph_hash.to_owned());
+        store
+            .remote_push_envelope_write("queued", 1, &queued.to_string(), 1)
+            .unwrap();
+        let mut driver = RemoteDriver::open_with_store(
+            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+            Arc::clone(&store),
+            transport,
+            SystemRemoteClock::default(),
+        );
+        driver.connected = true;
+
+        driver.dispatch_ready_remote_pushes().await.unwrap();
+
+        assert_eq!(sent_mutation_frames(&trace), 1);
+        assert!(!driver.inflight_remote_push.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_envelope_with_an_unknown_contract_is_preserved_and_not_sent() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-newer-protocol-envelope.db");
+    let mut queued: serde_json::Value =
+        serde_json::from_str(&replay_envelope_json("queued", 1)).unwrap();
+    queued["clientRuntime"]["contractId"] = serde_json::json!("sha256:unknown-contract");
+    store
+        .remote_push_envelope_write("queued", 1, &queued.to_string(), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let error = driver.dispatch_ready_remote_pushes().await.unwrap_err();
+
+    assert!(matches!(
+        error,
+        RemoteError::DeploymentMismatch(message) if message.contains("update the app")
+    ));
+    assert_eq!(sent_mutation_frames(&trace), 0);
+    assert_eq!(
+        store.remote_push_envelope_read(1).unwrap(),
+        vec![queued.to_string()]
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = documents_crdt_store("remote-crdt-rebase-retry.db");
+
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let page = store
+        .doc_page_read(&storage::ReadSpec {
+            table: "documents".to_owned(),
+            ..storage::ReadSpec::default()
+        })
+        .unwrap();
+    let local_id = storage::testkit::parse_docs(&page)[0]["_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mint = documents_crdt_store("remote-crdt-rebase-mint.db");
+    let initial_payload = mint
+        .crdt_field_intent_write(
+            "documents",
+            "seed",
+            "body",
+            storage::CrdtFieldKind::Text,
+            &storage::CrdtOperation::TextSplice {
+                index: 0,
+                delete: 0,
+                insert: "hi".to_owned(),
+            },
+            1,
+        )
+        .unwrap();
+    let pending = store
+        .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+            effect_id: "edit:effect".to_owned(),
+            actor_id: "00000000000000000000000000000001".to_owned(),
+            table: "documents".to_owned(),
+            row_id: local_id.clone(),
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            // A splice that inserts nothing and retracts nothing contributes no operation, so
+            // there is no group to author and no effect to retry. The rebase this test drives
+            // needs a real pending edit.
+            intent: storage::CrdtRepositoryIntentKind::Operation(
+                storage::CrdtOperation::TextSplice {
+                    index: 0,
+                    delete: 0,
+                    insert: "z".to_owned(),
+                },
+            ),
+            created_time: 2,
+        })
+        .unwrap()
+        .expect("the splice authors a pending effect");
+
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash)).unwrap();
+    envelope["crdt"][0]["intent"] = pending.intent.clone().unwrap();
+    envelope["crdt"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
+    store
+        .remote_push_envelope_write("edit", 1, &envelope.to_string(), 1)
+        .unwrap();
+
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+
+    let staged =
+        crate::push::decode_envelope(&store.remote_push_envelope_read(1).unwrap()[0]).unwrap();
+    let (edit_send, edit_result) = oneshot::channel();
+    driver.inflight_remote_push.push_back(InflightRemotePush {
+        kind: InflightRemotePushKind::Mutation {
+            envelope: Box::new(staged),
+        },
+        result: edit_result,
+    });
+    edit_send.send(rebase_push_result("edit")).unwrap();
+    let rebase = driver.remote_settlement_write().unwrap();
+    assert_eq!(rebase.push_rebases, 1);
+    assert!(driver.inflight_remote_push.is_empty());
+    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
+
+    driver.stage_remote_write(PendingRemoteWrite {
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "documents:read:{}".to_owned(),
+        write: RemoteWrite::Page(documents_crdt_effect_pull(
+            "srv1",
+            vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
+        )),
+    });
+    driver.start_next_remote_write(WriteAdmission::Next);
+    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    driver
+        .drive_remote_write(WriteAdmission::Next)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .crdt_manifest_read("documents", &local_id, "body")
+            .unwrap()
+            .and_then(|manifest| manifest.accepted_cursor),
+        Some("cursor-1".to_owned()),
+        "the authoritative pull advances the accepted append cursor"
+    );
+    assert!(!driver.replay_lane.is_waiting_for_remote_write());
+    driver.connected = true;
+
+    driver.dispatch_ready_remote_pushes().await.unwrap();
+
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+    let InflightRemotePushKind::Mutation {
+        envelope: prepared, ..
+    } = &driver.inflight_remote_push[0].kind;
+    assert_eq!(prepared.mutation_id, "edit");
+    assert_eq!(prepared.commit_seq, 1);
+    assert_eq!(prepared.crdt.len(), 1);
+    let prepared_hash = prepared.crdt[0].hash.clone();
+    let prepared_row_id = prepared.crdt[0].row_id.clone();
+    let prepared_effect_id = prepared.crdt[0].effect_id.clone();
+    assert_eq!(
+        sent_mutation_frames(&trace),
+        1,
+        "re-dispatch sends exactly one mutation frame for the retained envelope"
+    );
+
+    let request_id = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .find_map(|message| match message {
+            ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+            _ => None,
+        })
+        .expect("re-dispatch emits a mutation frame");
+    trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .events
+        .extend(covering_mutation_events(
+            request_id,
+            applied_push_result_with_crdt(
+                "edit",
+                &prepared_row_id,
+                &prepared_effect_id,
+                "cursor-2",
+                &prepared_hash,
+            ),
+        ));
+
+    driver
+        .receive_once_with_timeout(Duration::ZERO)
+        .await
+        .unwrap();
+    driver
+        .receive_once_with_timeout(Duration::ZERO)
+        .await
+        .unwrap();
+
+    assert!(
+        driver.inflight_remote_push.is_empty(),
+        "the applied settlement drains the retained envelope from the inflight window"
+    );
+    assert!(
+        store.remote_push_envelope_read(10).unwrap().is_empty(),
+        "the durable envelope is removed once the retry settles applied"
+    );
+    assert_eq!(
+        store
+            .crdt_manifest_read("documents", &local_id, "body")
+            .unwrap()
+            .and_then(|manifest| manifest.accepted_cursor),
+        Some("cursor-2".to_owned()),
+        "the accepted append cursor advances only at settlement"
+    );
+    assert_eq!(
+        sent_mutation_frames(&trace),
+        1,
+        "no duplicate mutation frame is sent beyond the single legitimate re-dispatch"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn applied_crdt_replay_drains_after_pull_already_observed_the_accepted_head() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = documents_crdt_store("remote-crdt-applied-replay-observed.db");
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let local_id = storage::testkit::parse_docs(
+        &store
+            .doc_page_read(&storage::ReadSpec {
+                table: "documents".to_owned(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap(),
+    )[0]["_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mint = documents_crdt_store("remote-crdt-applied-replay-mint.db");
+    let initial_payload = mint
+        .crdt_field_intent_write(
+            "documents",
+            "seed",
+            "body",
+            storage::CrdtFieldKind::Text,
+            &storage::CrdtOperation::TextSplice {
+                index: 0,
+                delete: 0,
+                insert: "hi".to_owned(),
+            },
+            1,
+        )
+        .unwrap();
+    store
+        .remote_page_write(&documents_crdt_effect_pull(
+            "srv1",
+            vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
+        ))
+        .unwrap();
+    let pending = store
+        .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+            effect_id: "edit:effect".to_owned(),
+            actor_id: "00000000000000000000000000000001".to_owned(),
+            table: "documents".to_owned(),
+            row_id: local_id.clone(),
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            intent: storage::CrdtRepositoryIntentKind::Operation(
+                storage::CrdtOperation::TextSplice {
+                    index: 2,
+                    delete: 0,
+                    insert: "!".to_owned(),
+                },
+            ),
+            created_time: 2,
+        })
+        .unwrap()
+        .expect("the splice authors a pending effect");
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash)).unwrap();
+    envelope["crdt"][0]["intent"] = pending.intent.clone().unwrap();
+    envelope["crdt"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
+    store
+        .remote_push_envelope_write("edit", 1, &envelope.to_string(), 1)
+        .unwrap();
+    store
+        .remote_page_write(&documents_crdt_effect_pull(
+            "srv1",
+            vec![remote_effect("edit:effect", "cursor-2", pending.payload)],
+        ))
+        .unwrap();
+
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    driver.dispatch_ready_remote_pushes().await.unwrap();
+    let InflightRemotePushKind::Mutation {
+        envelope: prepared, ..
+    } = &driver.inflight_remote_push[0].kind;
+    let row_id = prepared.crdt[0].row_id.clone();
+    let effect_id = prepared.crdt[0].effect_id.clone();
+    let request_id = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .find_map(|message| match message {
+            ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+            _ => None,
+        })
+        .expect("dispatch emits one mutation frame");
+    trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .events
+        .extend(covering_mutation_events(
+            request_id,
+            applied_push_result_with_crdt(
+                "edit",
+                &row_id,
+                &effect_id,
+                "cursor-2",
+                &prepared.crdt[0].hash,
+            ),
+        ));
+
+    driver
+        .receive_once_with_timeout(Duration::ZERO)
+        .await
+        .unwrap();
+    driver
+        .receive_once_with_timeout(Duration::ZERO)
+        .await
+        .unwrap();
+
+    assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
+    assert_eq!(
+        store
+            .crdt_manifest_read("documents", &local_id, "body")
+            .unwrap()
+            .and_then(|manifest| manifest.accepted_cursor),
+        Some("cursor-2".to_owned()),
+        "settling after a pull is an exact no-op"
+    );
+}
+
+fn documents_checkpoint_result(
+    server_id: &str,
+    checkpoint_id: &str,
+    epoch: i64,
+    checkpoint: &[u8],
+    through_cursor: Option<&str>,
+) -> Value {
+    Value::try_from(serde_json::json!({
+            "members": [{ "table": "documents", "rowId": server_id }],
+            "changes": [],
+            "crdt": [{
+                "table": "documents",
+                "rowId": server_id,
+                "field": "body",
+                "kind": "text",
+                "epoch": epoch,
+                "checkpoint": {
+                    "id": checkpoint_id,
+                    "epoch": epoch,
+                    "throughCursor": through_cursor,
+                    "bytes": checkpoint.len(),
+                    "hash": super::sha256_hex(checkpoint),
+                },
+                "latestCursor": through_cursor,
+            }],
+    }))
+    .unwrap()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fixture mirrors one complete causal checkpoint page"
+)]
+fn checkpoint_page(
+    checkpoint_id: &str,
+    epoch: i64,
+    checkpoint: &[u8],
+    through_cursor: Option<&str>,
+    chunks: &serde_json::Value,
+    effects: &serde_json::Value,
+    continue_cursor: Option<&str>,
+    is_done: bool,
+) -> Value {
+    Value::try_from(serde_json::json!({
+            "checkpoint": {
+                "id": checkpoint_id,
+                "epoch": epoch,
+                "throughCursor": through_cursor,
+                "bytes": checkpoint.len(),
+                "hash": super::sha256_hex(checkpoint),
+            },
+            "chunks": chunks,
+            "effects": effects,
+            "continueCursor": continue_cursor,
+            "isDone": is_done,
+    }))
+    .unwrap()
+}
+
+/// Two resumed chunks of checkpoint A, the stale outcome its deleted tail produces, and the one
+/// complete page of the live checkpoint C the client must restart from.
+fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
+    VecDeque::from([
+        checkpoint_page(
+            "checkpoint-a",
+            0,
+            a,
+            None,
+            &serde_json::json!([{
+                "ordinal": 0,
+                "bytes": { "$bytes": "AQI=" },
+                "hash": super::sha256_hex(&a[..2]),
+            }]),
+            &serde_json::json!([]),
+            Some("chunk:0"),
+            false,
+        ),
+        checkpoint_page(
+            "checkpoint-a",
+            0,
+            a,
+            None,
+            &serde_json::json!([{
+                "ordinal": 1,
+                "bytes": { "$bytes": "AwQ=" },
+                "hash": super::sha256_hex(&a[2..]),
+            }]),
+            &serde_json::json!([]),
+            Some("chunk:1"),
+            false,
+        ),
+        Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap(),
+        checkpoint_page(
+            "checkpoint-c",
+            0,
+            c,
+            None,
+            &serde_json::json!([{
+                "ordinal": 0,
+                "bytes": { "$bytes": "BQYH" },
+                "hash": super::sha256_hex(c),
+            }]),
+            &serde_json::json!([]),
+            None,
+            true,
+        ),
+    ])
+}
+
+/// Once payload deletion has advanced A through B to C, resuming A may observe that its immutable tail
+/// is gone. The stale outcome must discard only A's partial bytes, refresh the live query, and
+/// stage C; it must not enter `last_failed_result` or repeatedly request A.
+#[tokio::test]
+async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
+    let a = [1u8, 2, 3, 4];
+    let c = [5u8, 6, 7];
+    let result_a = documents_checkpoint_result("srv1", "checkpoint-a", 0, &a, None);
+    let result_c = documents_checkpoint_result("srv1", "checkpoint-c", 0, &c, None);
+    let mut query_results = stale_checkpoint_pages(&a, &c);
+    query_results.push_front(result_c.clone());
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        query_results,
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport { trace };
+    let store = documents_crdt_store("remote-stale-checkpoint-restart.db");
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let descriptor = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({}),
+        result_cache_key: None,
+        cursor: None,
+    };
+    let key = super::remote_subscription_key(&descriptor).unwrap();
+    let subscriber_id = driver.base.subscribe(
+        RemoteFunction::parse(&descriptor.pull_fn)
+            .unwrap()
+            .into_udf_path(),
+        crate::pull::args(&driver.config.runtime, &descriptor.pull_args).unwrap(),
+    );
+    driver.scope.subscriptions.push(descriptor.clone());
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: key.clone(),
+        subscriber_id,
+        cursor: None,
+    });
+
+    let tick = driver
+        .enqueue_pull_result(FunctionResult::Value(result_a), &key)
+        .await
+        .unwrap();
+    assert_eq!(tick.pull_diagnostics, 0);
+    assert!(
+        driver.pull_subscriptions[0].last_failed_result.is_none(),
+        "a stale retained prefix is a restart signal, not a quarantined manifest"
+    );
+    let staged = driver
+        .remote_write_pending
+        .get(&key)
+        .expect("the refreshed C manifest should be staged");
+    assert_eq!(
+        staged.result.as_ref(),
+        Some(&FunctionResult::Value(result_c))
+    );
+    let RemoteWrite::Page(write) = &staged.write else {
+        panic!("expected a staged page write");
+    };
+    assert_eq!(write.crdt[0].epoch, 0);
+}
+
+/// Every one-shot pull query the driver put on the wire.
+fn pull_queries_issued(trace: &Arc<Mutex<TransportTrace>>) -> usize {
+    trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .flat_map(|message| match message {
+            ClientMessage::ModifyQuerySet { modifications, .. } => modifications.iter(),
+            _ => [].iter(),
+        })
+        .filter(|modification| matches!(modification, QuerySetModification::Add(_)))
+        .count()
+}
+
+/// A retained live manifest whose CRDT prefix the client can never reconcile — the production
+/// shape after the component tables were wiped, where the live manifest still names a checkpoint
+/// whose history no longer exists, so the checkpoint pull comes back stale and refreshing the
+/// live query returns the very same manifest — must be reported once and then held, not
+/// re-attempted on every pull tick. The pre-fix driver returned this permanent failure straight
+/// out of `pull()`, so each tick re-issued a fresh one-shot checkpoint pull (~9 `embedded:pull`
+/// per second in prod) that never converged. This pins the terminal-diagnostic gate.
+#[tokio::test]
+async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() {
+    let checkpoint = [1u8, 2, 3];
+    let manifest = documents_checkpoint_result("srv1", "checkpoint-wiped", 0, &checkpoint, None);
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        query_results: VecDeque::from([
+            manifest.clone(),
+            Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap(),
+            manifest.clone(),
+        ]),
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = documents_crdt_store("remote-unsatisfiable-manifest.db");
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let subscription = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({}),
+        result_cache_key: None,
+        cursor: None,
+    };
+    let key = super::remote_subscription_key(&subscription).unwrap();
+    let subscriber_id = driver.base.subscribe(
+        crate::protocol::pull_function().unwrap().into_udf_path(),
+        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+    );
+    driver.scope = RemoteScope {
+        subscriptions: vec![subscription],
+    };
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: key.clone(),
+        subscriber_id,
+        cursor: None,
+    });
+
+    let result = FunctionResult::Value(manifest);
+
+    let first = driver
+        .enqueue_pull_result(result.clone(), &key)
+        .await
+        .expect("a permanent apply failure must not surface as a driver error");
+    assert_eq!(
+        first.pull_diagnostics, 1,
+        "the first unsatisfiable manifest is reported exactly once",
+    );
+    assert!(
+        driver.remote_write_pending.is_empty(),
+        "a failed manifest stages no projection and retains prior accepted state",
+    );
+    assert_eq!(
+        driver.pull_subscriptions[0].last_failed_result.as_ref(),
+        Some(&result),
+        "the unsatisfiable manifest is quarantined against re-delivery",
+    );
+    assert!(
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .query_results
+            .is_empty(),
+        "the manifest was genuinely attempted: a stale checkpoint pull and one live refresh",
+    );
+    let attempted = pull_queries_issued(&trace);
+
+    let second = driver
+        .enqueue_pull_result(result.clone(), &key)
+        .await
+        .expect("re-delivery of the same manifest must stay a no-op");
+    assert_eq!(
+        second.pull_diagnostics, 0,
+        "an unchanged failed manifest is held, not re-attempted every tick",
+    );
+    assert_eq!(
+        second,
+        crate::RemoteTick::default(),
+        "no work repeats on re-delivery"
+    );
+    assert_eq!(
+        pull_queries_issued(&trace),
+        attempted,
+        "a held manifest puts no further pull query on the wire",
+    );
+}
+
+/// A live manifest naming the exact epoch and cursor the store has already accepted.
+fn documents_converged_result(server_id: &str, cursor: &str) -> Value {
+    Value::try_from(serde_json::json!({
+            "members": [{ "table": "documents", "rowId": server_id }],
+            "changes": [],
+            "crdt": [{
+                "table": "documents",
+                "rowId": server_id,
+                "field": "body",
+                "kind": "text",
+                "epoch": 0,
+                "latestCursor": cursor,
+            }],
+    }))
+    .unwrap()
+}
+
+/// A store holding `srv1` with its `body` field accepted through `cursor-1` at epoch 0 — the
+/// warm, fully converged shape a reload opens onto.
+fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
+    let store = documents_crdt_store(name);
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let mint = documents_crdt_store(&format!("{name}-mint"));
+    let payload = mint
+        .crdt_field_intent_write(
+            "documents",
+            "seed",
+            "body",
+            storage::CrdtFieldKind::Text,
+            &storage::CrdtOperation::TextSplice {
+                index: 0,
+                delete: 0,
+                insert: "hi".to_owned(),
+            },
+            1,
+        )
+        .unwrap();
+    store
+        .remote_page_write(&documents_crdt_effect_pull(
+            "srv1",
+            vec![remote_effect("remote:initial", "cursor-1", payload)],
+        ))
+        .unwrap();
+    store
+}
+
+/// the rule for the CRDT lane. A fresh driver has no `last_result` — the reload
+/// shape — so acceptance derived from the last wire message is empty there and every already
+/// converged field re-pulled its causal history to rediscover what the local manifest already
+/// said. On a warm store that is the whole reconnect cost: one serial hosted round trip per
+/// field, none of which can change anything. The local manifest read must settle it instead.
+#[tokio::test]
+async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
+    let store = converged_documents_store("remote-converged-crdt-fresh-driver.db");
+    let local_id = store.id_local_read("documents", "srv1").unwrap().unwrap();
+    let manifest = store
+        .crdt_manifest_read("documents", &local_id, "body")
+        .unwrap()
+        .expect("the seeded field has a durable manifest");
+    assert_eq!(manifest.epoch, 0);
+    assert_eq!(manifest.accepted_cursor, Some("cursor-1".to_owned()));
+
+    // A query with no queued result loops to `wait_for_query_result_with_tick`'s deadline, so a
+    // regression here would show up as a 30s hang rather than as this test's count assertion.
+    // Every follow-up the driver could ask for is queued to keep the failure an assertion.
+    let empty_causal_page = Value::try_from(serde_json::json!({
+        "effects": [],
+        "continueCursor": null,
+        "isDone": true,
+    }))
+    .unwrap();
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        query_results: VecDeque::from([
+            empty_causal_page.clone(),
+            empty_causal_page.clone(),
+            empty_causal_page.clone(),
+            empty_causal_page,
+        ]),
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let descriptor = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({}),
+        result_cache_key: None,
+        cursor: None,
+    };
+    let key = super::remote_subscription_key(&descriptor).unwrap();
+    let subscriber_id = driver.base.subscribe(
+        crate::protocol::pull_function().unwrap().into_udf_path(),
+        crate::pull::args(&driver.config.runtime, &descriptor.pull_args).unwrap(),
+    );
+    driver.scope.subscriptions.push(descriptor.clone());
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: key.clone(),
+        subscriber_id,
+        cursor: None,
+    });
+
+    let tick = driver
+        .enqueue_pull_result(
+            FunctionResult::Value(documents_converged_result("srv1", "cursor-1")),
+            &key,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(tick.pull_diagnostics, 0);
+    assert_eq!(
+        pull_queries_issued(&trace),
+        0,
+        "a field the durable manifest already accepted costs no hosted round trip",
+    );
+    let staged = driver
+        .remote_write_pending
+        .get(&key)
+        .expect("the converged page still stages its membership");
+    let RemoteWrite::Page(page) = &staged.write else {
+        panic!("the converged result stages a page write");
+    };
+    assert!(
+        page.crdt.is_empty(),
+        "a converged field stages no CRDT change",
+    );
+}
+
+/// A live manifest naming `fields` distinct rows, each with one unconverged `body` field, so
+/// every one of them needs its own hosted causal history request.
+fn documents_many_crdt_result(fields: usize) -> Value {
+    Value::try_from(serde_json::json!({
+        "members": (0..fields)
+            .map(|index| serde_json::json!({
+                "table": "documents",
+                "rowId": format!("srv{index}"),
+            }))
+            .collect::<Vec<_>>(),
+        "changes": [],
+        "crdt": (0..fields)
+            .map(|index| serde_json::json!({
+                "table": "documents",
+                "rowId": format!("srv{index}"),
+                "field": "body",
+                "kind": "text",
+                "epoch": 0,
+                "latestCursor": format!("cursor-{index}"),
+            }))
+            .collect::<Vec<_>>(),
+    }))
+    .unwrap()
+}
+
+fn causal_page(continue_cursor: Option<&str>, is_done: bool) -> Value {
+    Value::try_from(serde_json::json!({
+        "effects": [],
+        "continueCursor": continue_cursor,
+        "isDone": is_done,
+    }))
+    .unwrap()
+}
+
+fn prefetch_driver(
+    name: &str,
+    query_results: VecDeque<Value>,
+) -> (
+    RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock>,
+    Arc<Mutex<TransportTrace>>,
+) {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        query_results,
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        documents_crdt_store(name),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    (driver, trace)
+}
+
+fn prefetch_descriptor() -> RemoteSubscription {
+    RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({}),
+        result_cache_key: None,
+        cursor: None,
+    }
+}
+
+/// Every `QuerySetModification` the driver put on the wire, by kind.
+fn query_set_modifications(trace: &Arc<Mutex<TransportTrace>>) -> (usize, usize) {
+    let mut added = 0;
+    let mut removed = 0;
+    for message in &trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+    {
+        let ClientMessage::ModifyQuerySet { modifications, .. } = message else {
+            continue;
+        };
+        for modification in modifications {
+            match modification {
+                QuerySetModification::Add(_) => added += 1,
+                QuerySetModification::Remove { .. } => removed += 1,
+            }
+        }
+    }
+    (added, removed)
+}
+
+/// A page's CRDT history was fetched one field at a time, so a fresh replica's first pull cost
+/// one hosted round trip per field in series — 40 fields at the observed ~0.78s each is longer
+/// than every budget in play, and no tick ever arrived. The window keeps at most
+/// `MAX_CONCURRENT_HISTORY_REQUESTS` requests outstanding and refills as each one lands, so the
+/// same page costs that many waves instead. The cap is the load contract the hosted deployment
+/// is owed, and it must hold across a field that pages more than once and across the abort a
+/// failing field forces.
+#[tokio::test]
+async fn eight_concurrent_history_requests_stay_capped() {
+    // `wait_for_query_result_with_tick` loops to its deadline when no result is queued, so a
+    // starved request fails this test by a 30s hang rather than by assertion. The schedule is
+    // exact: eight requests open, then one refill per landed page, continuations first.
+    let mut query_results = (0..41).map(|_| causal_page(None, true)).collect::<Vec<_>>();
+    query_results[3] = causal_page(Some("continue-3"), false);
+    query_results[21] = Value::try_from(serde_json::json!({
+        "effects": [],
+        "continueCursor": null,
+        "isDone": "not a boolean",
+    }))
+    .unwrap();
+    let (mut driver, trace) = prefetch_driver(
+        "remote-prefetch-window-cap.db",
+        VecDeque::from(query_results),
+    );
+
+    let Err(error) = driver
+        .prepare_pull_result(
+            FunctionResult::Value(documents_many_crdt_result(40)),
+            "documents:read:{}",
+            &prefetch_descriptor(),
+        )
+        .await
+    else {
+        panic!("the malformed history page must abort the page");
+    };
+    assert!(
+        matches!(error, RemoteError::Protocol(_)),
+        "the failing field's decode error propagates: {error}",
+    );
+
+    assert!(
+        !driver.prefetch_window_trace.is_empty(),
+        "the window ran at least one refill round",
+    );
+    for (window, queued) in &driver.prefetch_window_trace {
+        assert!(
+            *window <= super::MAX_CONCURRENT_HISTORY_REQUESTS,
+            "the window never exceeds its cap: {window} outstanding",
+        );
+        assert_eq!(
+            *window,
+            (window + queued).min(super::MAX_CONCURRENT_HISTORY_REQUESTS),
+            "the window refills to the cap while any field is still queued",
+        );
+    }
+    assert_eq!(
+        driver
+            .prefetch_window_trace
+            .iter()
+            .map(|(window, _)| *window)
+            .max(),
+        Some(super::MAX_CONCURRENT_HISTORY_REQUESTS),
+        "the window reached its cap rather than merely staying under it",
+    );
+    let (added, removed) = query_set_modifications(&trace);
+    assert_eq!(
+        added, 29,
+        "eight requests opened the page and one refilled behind each of the 21 pages that \
+         landed before the failing one was harvested",
+    );
+    assert_eq!(
+        added, removed,
+        "the 22 harvested requests and the 7 the abort retired balance the window to zero",
+    );
+    assert!(
+        driver.prefetch_inflight.is_empty(),
+        "the abort retired the whole window",
+    );
+}
+
+/// The window is driver-owned so that every exit path retires it. A field that fails mid-window
+/// leaves seven hosted subscriptions open; leaking them would keep the deployment computing
+/// results nothing will ever read, and would leave the driver's next page counting against a
+/// window it cannot see.
+#[tokio::test]
+async fn a_prefetch_error_unsubscribes_every_outstanding_request() {
+    let mut query_results = (0..8).map(|_| causal_page(None, true)).collect::<Vec<_>>();
+    query_results[2] = Value::try_from(serde_json::json!({
+        "effects": [],
+        "continueCursor": null,
+        "isDone": "not a boolean",
+    }))
+    .unwrap();
+    let (mut driver, trace) = prefetch_driver(
+        "remote-prefetch-error-drains.db",
+        VecDeque::from(query_results),
+    );
+
+    let Err(error) = driver
+        .prepare_pull_result(
+            FunctionResult::Value(documents_many_crdt_result(8)),
+            "documents:read:{}",
+            &prefetch_descriptor(),
+        )
+        .await
+    else {
+        panic!("the third field's malformed page must abort the page");
+    };
+    assert!(
+        matches!(error, RemoteError::Protocol(_)),
+        "the failure propagates once, as itself: {error}",
+    );
+
+    let (added, removed) = query_set_modifications(&trace);
+    assert_eq!(added, 8, "the whole page opened one request per field");
+    assert_eq!(
+        removed, 8,
+        "five outstanding requests were retired alongside the three that landed",
+    );
+    assert!(
+        driver.prefetch_inflight.is_empty(),
+        "no subscriber id outlives the aborted window",
+    );
+}
+
+/// A page's history costs one round trip per field against a membership the app query recomputes
+/// on each one, so a page of the newest N rows loses its Nth row to any concurrent insert —
+/// including the puller's own. That row's causal read answers `stale`, and the page must restart
+/// against the membership that now holds. The checkpoint branch already had this; a field with
+/// no checkpoint reaches the same restart through the same signal, and without it one evicted
+/// row fails the whole pull and strands every other row the page carried.
+#[tokio::test]
+async fn a_stale_causal_field_restarts_from_the_live_membership() {
+    let mut query_results = (0..4)
+        .map(|_| causal_page(None, true))
+        .collect::<VecDeque<_>>();
+    query_results[3] = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
+    let refreshed = documents_many_crdt_result(3);
+    query_results.push_back(refreshed.clone());
+    query_results.extend((0..3).map(|_| causal_page(None, true)));
+    let (mut driver, _trace) = prefetch_driver("remote-stale-causal-restart.db", query_results);
+
+    let (page, prepared, result) = driver
+        .prepare_pull_result(
+            FunctionResult::Value(documents_many_crdt_result(4)),
+            "documents:read:{}",
+            &prefetch_descriptor(),
+        )
+        .await
+        .expect("an evicted row is a restart signal, not a pull failure");
+
+    assert_eq!(result, FunctionResult::Value(refreshed));
+    assert_eq!(
+        page.members.len(),
+        3,
+        "the restart adopts the live membership"
+    );
+    assert_eq!(
+        prepared.len(),
+        3,
+        "every field of the refreshed page resolved after the restart",
+    );
+}
+
+/// The turn that waits for a page's CRDT history is pumping the same socket every mutation
+/// response arrives on, so a durable replay can settle inside that wait. The settlement is
+/// committed before the wait returns and its tick is the only carrier for the verdict the
+/// application is waiting on, the tables it changed, and the counters it produced — and the
+/// prefetch loop has no tick of its own to return it on. Dropping it loses all of that
+/// permanently, because nothing re-derives a settlement that already committed.
+#[tokio::test]
+async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_next_tick() {
+    let store = documents_crdt_store("remote-carried-settlement.db");
+    store
+        .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
+        .unwrap();
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        mutation_settlements: VecDeque::from([applied_push_result("settled")]),
+        query_results: (0..2).map(|_| causal_page(None, true)).collect(),
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let pushed = driver.doc_push().await.unwrap();
+    assert_eq!(pushed.tick.push_attempted, 1, "the replay is inflight");
+    assert_eq!(
+        pushed.tick.push_accepted, 0,
+        "its response has not been read yet",
+    );
+
+    driver
+        .prepare_pull_result(
+            FunctionResult::Value(documents_many_crdt_result(2)),
+            "documents:read:{}",
+            &prefetch_descriptor(),
+        )
+        .await
+        .expect("the page resolves every field");
+
+    let mut tick = RemoteTick::default();
+    driver.tick_release(&mut tick).unwrap();
+    assert_eq!(
+        tick.push_accepted, 1,
+        "the settlement the window took off the socket is reported",
+    );
+    assert_eq!(
+        tick.settlements.len(),
+        1,
+        "and the verdict the application waits on rides with it",
+    );
+
+    let mut again = RemoteTick::default();
+    driver.tick_release(&mut again).unwrap();
+    assert_eq!(again.push_accepted, 0, "carried work is reported once");
+    assert!(again.settlements.is_empty(), "and its settlement once");
+}
+
+fn result_driver(
+    name: &str,
+) -> RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock> {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store(name),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.scope = RemoteScope {
+        subscriptions: vec![RemoteSubscription {
+            pull_fn: "stats:list".to_owned(),
+            pull_args: serde_json::json!({ "owner": "a" }),
+            result_cache_key: Some("ts-authoritative-stats-key".to_owned()),
+            cursor: None,
+        }],
+    };
+    driver
+}
+
+fn live_result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> Value {
+    Value::try_from(serde_json::json!({
+        "members": [],
+        "changes": [],
+        "crdt": [],
+        "result": skeleton,
+        "resultRows": rows,
+    }))
+    .unwrap()
+}
+
+fn assemble_result_pull(
+    driver: &mut RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock>,
+    value: Value,
+) -> storage::RemotePageWrite {
+    let key = super::remote_subscription_key(&driver.scope.subscriptions[0]).unwrap();
+    let page = crate::pull::decode(value.clone()).unwrap();
+    let prepared = driver
+        .prepare_remote_write(&page, Vec::new(), FunctionResult::Value(value), &key)
+        .unwrap();
+    let RemoteWrite::Page(pull) = prepared.write else {
+        panic!("a live pull prepares a page write");
+    };
+    pull
+}
+
+#[tokio::test]
+async fn a_live_pull_result_writes_a_retained_entry_inside_the_page_transaction() {
+    let mut driver = result_driver("remote-result-write.db");
+    let pull = assemble_result_pull(
+        &mut driver,
+        live_result_value(
+            &serde_json::json!({ "latest": null, "total": 42 }),
+            &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j57" }]),
+        ),
+    );
+    let entry = *pull
+        .result
+        .clone()
+        .expect("the page carries a result entry");
+    driver.store().remote_page_write(&pull).unwrap();
+
+    let stored = driver.store().result_read(&entry.key).unwrap().unwrap();
+    // The page transaction owns the entry's edges, so the stored blob carries the page
+    // membership beside the addresses the driver assembled.
+    assert_eq!(
+        stored,
+        storage::ResultEntry {
+            paths:
+                br#"{"rows":[{"path":"/latest","rowId":"j57","table":"documents"}],"members":[]}"#
+                    .to_vec(),
+            ..entry.clone()
+        }
+    );
+    assert_eq!(
+        stored.key, "ts-authoritative-stats-key",
+        "the TS-authoritative cache key is stored verbatim, not re-derived Rust-side",
+    );
+    assert_eq!(stored.function, "stats:list");
+    let skeleton: serde_json::Value = serde_json::from_slice(&stored.skeleton).unwrap();
+    assert_eq!(
+        skeleton,
+        serde_json::json!({ "latest": null, "total": 42.0 })
+    );
+    let paths: serde_json::Value = serde_json::from_slice(&stored.paths).unwrap();
+    assert_eq!(
+        paths,
+        serde_json::json!({
+            "rows": [{ "path": "/latest", "rowId": "j57", "table": "documents" }],
+            "members": [],
+        })
+    );
+}
+
+#[tokio::test]
+async fn re_delivering_the_same_skeleton_hash_is_a_zero_write_skip() {
+    let mut driver = result_driver("remote-result-skip.db");
+    let value = live_result_value(
+        &serde_json::json!({ "latest": null, "total": 42 }),
+        &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j57" }]),
+    );
+    let pull = assemble_result_pull(&mut driver, value.clone());
+    let entry = *pull.result.clone().unwrap();
+    driver.store().remote_page_write(&pull).unwrap();
+
+    let mut replay = pull.clone();
+    let mut later = entry.clone();
+    later.clock = 999.0;
+    replay.result = Some(Box::new(later));
+    driver.store().remote_page_write(&replay).unwrap();
+
+    let stored = driver.store().result_read(&entry.key).unwrap().unwrap();
+    assert_eq!(
+        stored.skeleton_hash, entry.skeleton_hash,
+        "a matching skeleton hash skips the write, leaving the original clock intact",
+    );
+    assert!((stored.clock - entry.clock).abs() < f64::EPSILON);
+}
+
+#[tokio::test]
+async fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
+    let mut driver = result_driver("remote-result-paths-only.db");
+    let first = assemble_result_pull(
+        &mut driver,
+        live_result_value(
+            &serde_json::json!({ "latest": null, "total": 42 }),
+            &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j57" }]),
+        ),
+    );
+    let first_entry = *first.result.clone().unwrap();
+    driver.store().remote_page_write(&first).unwrap();
+
+    let second = assemble_result_pull(
+        &mut driver,
+        live_result_value(
+            &serde_json::json!({ "latest": null, "total": 42 }),
+            &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j99" }]),
+        ),
+    );
+    let second_entry = *second.result.clone().unwrap();
+    assert_eq!(
+        first_entry.key, second_entry.key,
+        "the same subscription keys the same entry",
+    );
+    assert_eq!(
+        first_entry.skeleton, second_entry.skeleton,
+        "the skeleton bytes are identical across the two pulls",
+    );
+    assert_ne!(
+        first_entry.skeleton_hash, second_entry.skeleton_hash,
+        "a paths-only change moves the skeleton hash",
+    );
+    driver.store().remote_page_write(&second).unwrap();
+
+    let stored = driver
+        .store()
+        .result_read(&first_entry.key)
+        .unwrap()
+        .unwrap();
+    let paths: serde_json::Value = serde_json::from_slice(&stored.paths).unwrap();
+    assert_eq!(
+        paths,
+        serde_json::json!({
+            "rows": [{ "path": "/latest", "rowId": "j99", "table": "documents" }],
+            "members": [],
+        }),
+        "the paths-only change is durably applied, not skipped",
+    );
+}
+
+#[tokio::test]
+async fn a_plain_only_pull_writes_no_results_row() {
+    let mut driver = result_driver("remote-result-plain-only.db");
+    let value = Value::try_from(serde_json::json!({
+        "members": [],
+        "changes": [],
+        "crdt": [],
+    }))
+    .unwrap();
+    let pull = assemble_result_pull(&mut driver, value);
+    assert!(
+        pull.result.is_none(),
+        "a plain-only pull assembles no entry"
+    );
+
+    let key = driver.scope.subscriptions[0]
+        .result_cache_key
+        .clone()
+        .unwrap();
+    driver.store().remote_page_write(&pull).unwrap();
+    assert_eq!(driver.store().result_read(&key).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_page_rollback_strands_no_results_row() {
+    let mut driver = result_driver("remote-result-rollback.db");
+    let pull = assemble_result_pull(
+        &mut driver,
+        live_result_value(
+            &serde_json::json!({ "latest": null, "total": 42 }),
+            &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j57" }]),
+        ),
+    );
+    let entry = *pull.result.clone().unwrap();
+
+    storage::testkit::fail_next_commit();
+    assert!(driver.store().remote_page_write(&pull).is_err());
+    assert_eq!(
+        driver.store().result_read(&entry.key).unwrap(),
+        None,
+        "the rolled-back page leaves no retained entry",
+    );
+}
+
+fn point_get_page(server_id: &str, with_member: bool) -> Value {
+    let members = if with_member {
+        serde_json::json!([{ "table": "documents", "rowId": server_id }])
+    } else {
+        serde_json::json!([])
+    };
+    Value::try_from(serde_json::json!({
+        "members": members,
+        "changes": [{
+            "op": "put",
+            "table": "documents",
+            "rowId": server_id,
+            "plainHash": format!("plain:{server_id}"),
+            "fields": { "body": "hello" },
+        }],
+        "crdt": [],
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
+    let store = documents_crdt_store("remote-point-get-observe.db");
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let subscription = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({ "id": "srv1" }),
+        result_cache_key: Some("documents:read:srv1".to_owned()),
+        cursor: None,
+    };
+    let key = super::remote_subscription_key(&subscription).unwrap();
+    let subscriber_id = driver.base.subscribe(
+        crate::protocol::pull_function().unwrap().into_udf_path(),
+        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+    );
+    driver.scope = RemoteScope {
+        subscriptions: vec![subscription],
+    };
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: key.clone(),
+        subscriber_id,
+        cursor: None,
+    });
+
+    let initial_result = Value::try_from(serde_json::json!({
+        "members": [{ "table": "documents", "rowId": "srv1" }],
+        "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
+        "crdt": [],
+        "result": null,
+        "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
+    })).unwrap();
+    let initial_pull = assemble_result_pull(&mut driver, initial_result.clone());
+    driver.store().remote_page_write(&initial_pull).unwrap();
+    let local_id = driver
+        .store()
+        .id_local_read("documents", "srv1")
+        .unwrap()
+        .expect("the first pull materializes the disclosed row");
+    if let Some(active) = driver
+        .pull_subscriptions
+        .iter_mut()
+        .find(|active| active.key == key)
+    {
+        active.last_result = Some(FunctionResult::Value(initial_result));
+    }
+
+    let v2 = Value::try_from(serde_json::json!({
+        "members": [],
+        "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
+        "crdt": [],
+        "result": null,
+        "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
+    })).unwrap();
+    let pull2 = assemble_result_pull(&mut driver, v2);
+    assert!(
+        pull2.members.is_empty(),
+        "the re-pull discloses the row only through the result channel",
+    );
+    driver.store().remote_page_write(&pull2).unwrap();
+
+    let page = driver
+        .store()
+        .doc_page_read(&storage::ReadSpec {
+            table: "documents".to_owned(),
+            ..storage::ReadSpec::default()
+        })
+        .unwrap();
+    let docs = storage::testkit::parse_docs(&page);
+    assert!(
+        docs.iter()
+            .any(|doc| doc["_id"].as_str() == Some(&local_id)),
+        "a result-channel-only re-pull must retain the disclosed row instead of deleting it",
+    );
+}
+
+#[tokio::test]
+async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted() {
+    let store = documents_crdt_store("remote-emptied-store-reaccept.db");
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let subscription = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({ "id": "srv1" }),
+        result_cache_key: Some("documents:read:srv1".to_owned()),
+        cursor: None,
+    };
+    let key = super::remote_subscription_key(&subscription).unwrap();
+    let subscriber_id = driver.base.subscribe(
+        crate::protocol::pull_function().unwrap().into_udf_path(),
+        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+    );
+    driver.scope = RemoteScope {
+        subscriptions: vec![subscription],
+    };
+
+    let disclosed = Value::try_from(serde_json::json!({
+        "members": [{ "table": "documents", "rowId": "srv1" }],
+        "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
+        "crdt": [],
+        "result": null,
+        "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
+    })).unwrap();
+    // The device applied this page, then its store was emptied underneath the live driver — a
+    // devtools reset, browser storage clearing, OPFS eviction. Convex delivers only transitions,
+    // so the driver is never woken to notice its acceptance now describes data nothing holds.
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: Some(FunctionResult::Value(disclosed)),
+        last_failed_result: None,
+        key,
+        subscriber_id,
+        cursor: None,
+    });
+
+    let repull = Value::try_from(serde_json::json!({
+        "members": [],
+        "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
+        "crdt": [],
+        "result": null,
+        "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
+    })).unwrap();
+    let pull = assemble_result_pull(&mut driver, repull.clone());
+    assert_eq!(
+        pull.projections.len(),
+        1,
+        "an emptied store must re-accept a delivered change its memory still calls accepted",
+    );
+
+    driver.store().remote_page_write(&pull).unwrap();
+    let local_id = driver
+        .store()
+        .id_local_read("documents", "srv1")
+        .unwrap()
+        .expect("the re-accepted change restores the server id mapping");
+    assert!(
+        driver
+            .store()
+            .doc_read("documents", &local_id)
+            .unwrap()
+            .is_some(),
+        "the re-accepted change rematerializes the row the result channel discloses",
+    );
+
+    let steady = assemble_result_pull(&mut driver, repull);
+    assert_eq!(
+        steady.projections.len(),
+        0,
+        "acceptance derived from the store still skips a change the store already holds",
+    );
+}
+
+fn undisclosed_member_driver(
+    name: &str,
+) -> (
+    RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock>,
+    String,
+) {
+    let store = documents_crdt_store(name);
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let subscription = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({ "id": "srv1" }),
+        result_cache_key: Some("documents:read:srv1".to_owned()),
+        cursor: None,
+    };
+    let key = super::remote_subscription_key(&subscription).unwrap();
+    let subscriber_id = driver.base.subscribe(
+        crate::protocol::pull_function().unwrap().into_udf_path(),
+        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+    );
+    driver.scope = RemoteScope {
+        subscriptions: vec![subscription],
+    };
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: key.clone(),
+        subscriber_id,
+        cursor: None,
+    });
+    (driver, key)
+}
+
+/// A page whose deployment discloses a member the page carries nothing for.
+fn undisclosed_member_page() -> Value {
+    Value::try_from(serde_json::json!({
+        "members": [{ "table": "documents", "rowId": "srv1" }],
+        "changes": [],
+        "crdt": [],
+        "result": null,
+        "resultRows": [],
+    }))
+    .unwrap()
+}
+
+fn desync_error() -> storage::StorageError {
+    storage::StorageError::Desync {
+        table: "documents".to_owned(),
+        row_id: "srv1".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_cannot_resolve_its_own_disclosure_fails_at_the_write_site() {
+    let (mut driver, _key) = undisclosed_member_driver("remote-page-commit-invariant.db");
+    let pull = assemble_result_pull(&mut driver, undisclosed_member_page());
+    let error = driver.store().remote_page_write(&pull).unwrap_err();
+    assert!(
+        matches!(error, storage::StorageError::Desync { .. }),
+        "an unresolvable disclosure is its own failure, not a generic storage fault: {error}",
+    );
+    assert_eq!(error.code(), "EMBEDDED_DESYNC");
+    let message = error.to_string();
+    assert!(
+        message.contains("documents") && message.contains("srv1"),
+        "the violation names the table and row id it was created for: {message}",
+    );
+    assert!(
+        driver
+            .store()
+            .id_local_read("documents", "srv1")
+            .unwrap()
+            .is_none(),
+        "the violating page rolled back instead of committing a replica it cannot read",
+    );
+}
+
+#[tokio::test]
+async fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_state() {
+    let (mut driver, key) = undisclosed_member_driver("remote-page-commit-desync.db");
+    let value = undisclosed_member_page();
+    let page = crate::pull::decode(value.clone()).unwrap();
+    let pending = driver
+        .prepare_remote_write(&page, Vec::new(), FunctionResult::Value(value), &key)
+        .unwrap();
+    driver.remote_write_active = Some(ActiveRemoteWrite {
+        future: Box::pin(async { Ok(empty_pull_result()) }),
+        pending,
+    });
+    let first = driver
+        .complete_remote_write(Err(desync_error()))
+        .await
+        .unwrap();
+    assert_eq!(
+        first.pull_error, None,
+        "a first violation recovers instead of reporting a failure state",
+    );
+    assert!(
+        driver.remote_write_pending.contains_key(&key),
+        "recovery reprocesses the delivered result against the store",
+    );
+    assert!(
+        driver
+            .pull_subscriptions
+            .iter()
+            .all(|active| active.last_result.is_none()),
+        "recovery drops the in-memory acceptance the reprocess must not consult",
+    );
+
+    let pending = driver.remote_write_pending.remove(&key).unwrap();
+    driver.remote_write_active = Some(ActiveRemoteWrite {
+        future: Box::pin(async { Ok(empty_pull_result()) }),
+        pending,
+    });
+    let repeat = driver
+        .complete_remote_write(Err(desync_error()))
+        .await
+        .unwrap();
+    assert_eq!(repeat.pull_diagnostics, 1);
+    assert_eq!(
+        repeat.pull_error.as_deref(),
+        Some(format!("EMBEDDED_DESYNC: {}", desync_error()).as_str()),
+        "a repeat violation is carried on the tick as the pull lane's first failure",
+    );
+}
+
+#[tokio::test]
+async fn a_membership_exit_is_not_reported_as_a_push() {
+    let (mut driver, key) = undisclosed_member_driver("remote-exit-is-not-a-push.db");
+    let value = undisclosed_member_page();
+    let page = crate::pull::decode(value.clone()).unwrap();
+    let pending = driver
+        .prepare_remote_write(&page, Vec::new(), FunctionResult::Value(value), &key)
+        .unwrap();
+    driver.remote_write_active = Some(ActiveRemoteWrite {
+        future: Box::pin(async { Ok(empty_pull_result()) }),
+        pending,
+    });
+
+    let tick = driver
+        .complete_remote_write(Ok(storage::RemotePageWriteResult {
+            projection_deleted: 3,
+            ..empty_pull_result()
+        }))
+        .await
+        .unwrap();
+
+    assert_eq!(tick.pull_snapshots, 1);
+    assert_eq!(tick.push_accepted, 0);
+    assert_eq!(
+        tick.pushed, 0,
+        "projections swept out of a narrowed membership set are pull work, not pushes",
+    );
+}
+
+#[tokio::test]
+async fn crdt_rows_a_page_applied_are_not_reported_as_received_messages() {
+    let (mut driver, key) = undisclosed_member_driver("remote-crdt-is-not-ingress.db");
+    let value = undisclosed_member_page();
+    let page = crate::pull::decode(value.clone()).unwrap();
+    let crdt = vec![PreparedCrdt {
+        change: Some(storage::RemoteCrdtChange {
+            table: "documents".to_owned(),
+            document_id: "srv1".to_owned(),
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            epoch: 0,
+            checkpoint: None,
+            effects: Vec::new(),
+            accepted_cursor: Some("cursor-1".to_owned()),
+        }),
+    }];
+    let pending = driver
+        .prepare_remote_write(&page, crdt, FunctionResult::Value(value), &key)
+        .unwrap();
+    driver.remote_write_active = Some(ActiveRemoteWrite {
+        future: Box::pin(async { Ok(empty_pull_result()) }),
+        pending,
+    });
+
+    let tick = driver
+        .complete_remote_write(Ok(empty_pull_result()))
+        .await
+        .unwrap();
+
+    assert_eq!(tick.pull_snapshots, 1);
+    assert_eq!(
+        tick.received, 0,
+        "CRDT rows a page write applied are not transport frames the driver received",
+    );
+}
+
+#[tokio::test]
+async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skeleton() {
+    let store = documents_crdt_store("remote-point-get-first-pull.db");
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let subscription = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({ "id": "srv1" }),
+        result_cache_key: Some("documents:read:srv1".to_owned()),
+        cursor: None,
+    };
+    driver.scope = RemoteScope {
+        subscriptions: vec![subscription],
+    };
+
+    let value = Value::try_from(serde_json::json!({
+        "members": [{ "table": "documents", "rowId": "srv1" }],
+        "changes": [{
+            "op": "put",
+            "table": "documents",
+            "rowId": "srv1",
+            "plainHash": "plain:srv1",
+            "fields": { "title": "t", "body": "seed" },
+        }],
+        "crdt": [],
+        "result": null,
+        "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
+    }))
+    .unwrap();
+
+    let pull = assemble_result_pull(&mut driver, value);
+    assert_eq!(pull.members.len(), 1);
+    assert_eq!(
+        pull.projections.len(),
+        1,
+        "first pull discloses the member row"
+    );
+    driver.store().remote_page_write(&pull).unwrap();
+    assert!(
+        driver
+            .store()
+            .id_local_read("documents", "srv1")
+            .unwrap()
+            .is_some(),
+        "the point member materializes on the first pull",
+    );
+}
+
+#[tokio::test]
+async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_accepted_hash()
+{
+    let store = documents_crdt_store("remote-member-filtered-projection.db");
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport { trace };
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let subscription = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({ "id": "srv1" }),
+        result_cache_key: None,
+        cursor: None,
+    };
+    let key = super::remote_subscription_key(&subscription).unwrap();
+    let subscriber_id = driver.base.subscribe(
+        crate::protocol::pull_function().unwrap().into_udf_path(),
+        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+    );
+    driver.scope = RemoteScope {
+        subscriptions: vec![subscription],
+    };
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: Some(FunctionResult::Value(point_get_page("srv1", false))),
+        last_failed_result: None,
+        key,
+        subscriber_id,
+        cursor: None,
+    });
+
+    let pull = assemble_result_pull(&mut driver, point_get_page("srv1", true));
+    assert_eq!(pull.members.len(), 1, "the page discloses the point member");
+    assert_eq!(
+        pull.projections.len(),
+        1,
+        "a member edge keeps its projection even when the change repeats the accepted plain hash",
+    );
+
+    driver.store().remote_page_write(&pull).unwrap();
+    assert!(
+        driver
+            .store()
+            .id_local_read("documents", "srv1")
+            .unwrap()
+            .is_some(),
+        "the disclosed member materializes locally instead of wedging the page",
+    );
+
+    let steady = assemble_result_pull(&mut driver, point_get_page("srv1", true));
+    assert_eq!(
+        steady.projections.len(),
+        0,
+        "once the member is disclosed locally the unchanged projection stays filtered",
+    );
+
+    let local_id = driver
+        .store()
+        .id_local_read("documents", "srv1")
+        .unwrap()
+        .expect("the member keeps its local id mapping");
+    driver
+        .store()
+        .commit(
+            storage::WriteBatch {
+                deletes: vec![storage::DeleteIn {
+                    table: "documents".to_owned(),
+                    id: local_id.clone(),
+                }],
+                ..storage::WriteBatch::default()
+            },
+            &storage::CommitOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        driver.store().doc_read("documents", &local_id).unwrap(),
+        None
+    );
+    assert_eq!(
+        driver.store().id_local_read("documents", "srv1").unwrap(),
+        Some(local_id),
+        "an optimistic local deletion keeps the server id mapping until settlement",
+    );
+
+    let after_local_delete = assemble_result_pull(&mut driver, point_get_page("srv1", true));
+    assert_eq!(
+        after_local_delete.projections.len(),
+        1,
+        "a still-authoritative member must restore its missing projection so a co-delivered CRDT state can apply",
+    );
+}
+
+/// A clock that fails every read with one permanent storage fault, so a pull that has already
+/// decoded its page still fails inside `prepare_remote_write`.
+struct FailingClock(fn() -> storage::StorageError);
+
+impl crate::RemoteClock for FailingClock {
+    fn monotonic_ms(&self) -> u64 {
+        0
+    }
+
+    fn now_ms(&self) -> RemoteResult<i64> {
+        Err(RemoteError::Storage((self.0)()))
+    }
+}
+
+fn pull_lane_driver<C: crate::RemoteClock>(
+    name: &str,
+    clock: C,
+) -> (
+    RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, C>,
+    String,
+) {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        documents_crdt_store(name),
+        TraceTransport { trace },
+        clock,
+    );
+    driver.connected = true;
+    let subscription = RemoteSubscription {
+        pull_fn: "documents:read".to_owned(),
+        pull_args: serde_json::json!({ "id": "srv1" }),
+        result_cache_key: Some("documents:read:srv1".to_owned()),
+        cursor: None,
+    };
+    let key = super::remote_subscription_key(&subscription).unwrap();
+    let subscriber_id = driver.base.subscribe(
+        crate::protocol::pull_function().unwrap().into_udf_path(),
+        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+    );
+    driver.scope = RemoteScope {
+        subscriptions: vec![subscription],
+    };
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: key.clone(),
+        subscriber_id,
+        cursor: None,
+    });
+    (driver, key)
+}
+
+fn empty_pull_page() -> Value {
+    Value::try_from(serde_json::json!({
+        "members": [],
+        "changes": [],
+        "crdt": [],
+        "result": null,
+        "resultRows": [],
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_permanent_storage_pull_failure_reports_the_stores_own_code() {
+    let (mut driver, key) = pull_lane_driver(
+        "remote-pull-storage-code.db",
+        FailingClock(|| storage::StorageError::Clock),
+    );
+
+    let tick = driver
+        .enqueue_pull_result(FunctionResult::Value(empty_pull_page()), &key)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        tick.pull_error.as_deref(),
+        Some(format!("EMBEDDED_STORAGE: {}", storage::StorageError::Clock).as_str()),
+    );
+}
+
+#[tokio::test]
+async fn a_permanent_pull_function_failure_settles_under_the_replication_residual() {
+    let (mut driver, key) =
+        pull_lane_driver("remote-pull-residual-code.db", SystemRemoteClock::default());
+
+    let tick = driver
+        .enqueue_pull_result(FunctionResult::ErrorMessage("boom".to_owned()), &key)
+        .await
+        .unwrap();
+
+    assert!(
+        tick.pull_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("EMBEDDED_REPLICATION: ")),
+        "{:?}",
+        tick.pull_error,
+    );
+}
+
+#[tokio::test]
+async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let store = test_store("remote-window-full.db");
+    // A durable front that does not match the hosted window: without the capacity check this
+    // prefix would read as diverged and retire the window.
+    store
+        .remote_push_envelope_write("front", 0, &replay_envelope_json("front", 0), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        TraceTransport { trace },
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let mut senders = Vec::new();
+    for index in 0..super::REPLAY_INFLIGHT_LIMIT {
+        let id = format!("hosted-{index}");
+        let seq = index as i64 + 1;
+        let (send, result) = oneshot::channel();
+        senders.push(send);
+        driver.inflight_remote_push.push_back(InflightRemotePush {
+            kind: InflightRemotePushKind::Mutation {
+                envelope: Box::new(
+                    crate::push::decode_envelope(&replay_envelope_json(&id, seq)).unwrap(),
+                ),
+            },
+            result,
+        });
+    }
+
+    let tick = driver.dispatch_ready_remote_pushes().await.unwrap();
+
+    assert_eq!(tick.push_attempted, 0);
+    assert!(
+        !driver.replay_lane.is_discarding(),
+        "a full window holds its place instead of reading a prefix it has no room for",
+    );
+}
