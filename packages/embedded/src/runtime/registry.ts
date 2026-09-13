@@ -60,10 +60,10 @@ export interface FunctionRegistry {
   loadModule(scope: RuntimeScope, file: string): Promise<ModuleExports>;
 }
 
-export function createFunctionRegistry(
-  storeSchema: StoreSchema,
-  options: { localModules?: LocalModuleMap; mode: RunnerMode },
-): FunctionRegistry {
+export function createFunctionRegistry(options: {
+  localModules?: LocalModuleMap;
+  mode: RunnerMode;
+}): FunctionRegistry {
   const moduleCache = new Map<string, Promise<ModuleExports>>();
   const functionCache = new Map<string, Promise<RunnableFunction>>();
   const localFunctions = new Map<string, RunnableFunction>();

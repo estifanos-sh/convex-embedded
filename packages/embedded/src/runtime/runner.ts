@@ -205,7 +205,7 @@ export function createRunner(
   const replicatedTables = storeSchema.tables
     .filter((table) => table.placement === "replicated")
     .map((table) => table.name);
-  const registry = createFunctionRegistry(storeSchema, {
+  const registry = createFunctionRegistry({
     localModules: options.localModules,
     mode: runnerMode,
   });

@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { StoreSchema } from "../../src/storage/types";
 import { createFunctionRegistry, type RuntimeScope } from "../../src/runtime/registry";
 
 describe("runner function registry", () => {
   it("retries a module load after a transient rejection", async () => {
     let attempts = 0;
-    const registry = createFunctionRegistry({ tables: [] } as unknown as StoreSchema, {
-      mode: "active",
-    });
+    const registry = createFunctionRegistry({ mode: "active" });
     const scope = {
       instancePath: "root",
       modules: {
