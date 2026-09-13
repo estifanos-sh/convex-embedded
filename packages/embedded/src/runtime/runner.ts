@@ -26,7 +26,7 @@ import { createSchedulerPump, createSchedulerService, type SchedulerPump } from 
 import { createStorageService, type UploadUrl } from "./file";
 import type { RuntimeCalls } from "./service";
 import {
-  LOCAL_FUNCTION_PREFIX,
+  LOCAL_FUNCTION_PREFIX as REGISTRY_LOCAL_FUNCTION_PREFIX,
   admitArgs,
   createFunctionRegistry,
   createRootScope,
@@ -56,18 +56,24 @@ import {
   type StopOnUpdate,
 } from "./watch";
 
-export type { LocalModuleMap, ModuleEntry, ModuleMap, RuntimeFunctionManifest } from "./registry";
-export { LOCAL_FUNCTION_PREFIX, LOCAL_UNCONFIGURED_ERROR } from "./registry";
+export type { LocalModuleMap, ModuleMap, RuntimeFunctionManifest } from "./registry";
+// fallow-ignore-next-line unused-type -- public runtime source surface
+export type { ModuleEntry } from "./registry";
+export { LOCAL_UNCONFIGURED_ERROR } from "./registry";
+export const LOCAL_FUNCTION_PREFIX = REGISTRY_LOCAL_FUNCTION_PREFIX;
 
+// fallow-ignore-next-line unused-type -- public runtime source surface
+export type { InvalidationKey } from "./watch";
 export type {
-  InvalidationKey,
   OnUpdateCallback,
   OnUpdateErrorCallback,
   StopOnUpdate,
   WatchUpdateInfo,
 } from "./watch";
 
-export type { RunMutationOptions, RunMutationPushCall, RunMutationTiming } from "./mutation";
+export type { RunMutationOptions, RunMutationTiming } from "./mutation";
+// fallow-ignore-next-line unused-type -- public runtime source surface
+export type { RunMutationPushCall } from "./mutation";
 
 export type { RunOptions } from "./execute";
 
@@ -82,21 +88,23 @@ export interface RunnerOptions {
   remote?: boolean;
 }
 
+// fallow-ignore-next-line unused-type -- public runtime source surface
+export type { RunnerDevtoolsCrdtEffectRead } from "./devtools";
+// fallow-ignore-next-line unused-type -- public runtime source surface
+export type { RunnerDevtoolsFunctionArg } from "./devtools";
+// fallow-ignore-next-line unused-type -- public runtime source surface
+export type { RunnerDevtoolsRuntime } from "./devtools";
 export type {
-  RunnerDevtoolsCrdtEffectRead,
   RunnerDevtoolsCrdtField,
   RunnerDevtoolsFunction,
-  RunnerDevtoolsFunctionArg,
   RunnerDevtoolsRequest,
   RunnerDevtoolsRows,
-  RunnerDevtoolsRuntime,
   RunnerDevtoolsScheduler,
   RunnerDevtoolsSchemaTable,
   RunnerDevtoolsSnapshot,
   RunnerDevtoolsStorage,
   RunnerDevtoolsTable,
 } from "./devtools";
-export { crdtEffectCounts } from "./devtools";
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
