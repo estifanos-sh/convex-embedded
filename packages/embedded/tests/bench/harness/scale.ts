@@ -1,12 +1,12 @@
 import { getTimerTime } from "../../../src/lib/time.js";
-import { installBrowserScalePage } from "../../browser/harness/page.js";
-import { summarizeBenchSamples } from "./hosted.js";
+import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import { installBrowserScalePage } from "./page.js";
+import { summarizeBenchSamples } from "./stats.js";
 import { browserSeedPath } from "./paths.js";
 import type {
   BrowserScaleBenchOptions,
   BrowserScaleBenchReport,
   BrowserScalePageState,
-  PlaywrightCommandContext,
 } from "./types.js";
 
 export async function runBrowserScaleBenchmark(

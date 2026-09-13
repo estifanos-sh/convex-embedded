@@ -7,6 +7,7 @@ import { convexEmbedded } from "../../src/bundler/vite.js";
 import { browserAliases, browserConvexDir, browserLocalDir, localEntryPath } from "./paths.js";
 import { browserCommands } from "../browser/harness/commands.js";
 import { browserRuntimeLog } from "../browser/harness/log.js";
+import { browserBenchCommands } from "../bench/harness/browserCommands.js";
 import schema from "../fixture/convex/schema.js";
 
 const bench = browserBench();
@@ -63,7 +64,7 @@ function createProject(benchmark: boolean) {
     },
     test: {
       browser: {
-        commands: browserCommands,
+        commands: benchmark ? browserBenchCommands : browserCommands,
         enabled: true,
         headless: true,
         instances: [{ browser: "chromium" }],

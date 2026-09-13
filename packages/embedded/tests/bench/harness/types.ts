@@ -1,12 +1,5 @@
-/**
- * The playwright provider's `BrowserCommandContext` augmentation, stated locally. pnpm resolves
- * two peer variants of the test runner in this workspace, so the augmentation can land on the
- * other variant's interface; commands cast to this shape instead of depending on it.
- */
-export interface PlaywrightCommandContext {
-  context: import("playwright").BrowserContext;
-  page: import("playwright").Page;
-}
+import type { HostedRemoteTickTotals } from "../../testkit/browser/hostedPage.js";
+import type { BenchStats } from "./stats.js";
 
 export interface BrowserLatencyBenchOptions {
   iterations: number;
@@ -266,18 +259,6 @@ export interface HostedReconnectVolumeBenchReport {
   };
 }
 
-export type HostedRemoteTickTotals = HostedScaleBenchReport["remoteTicks"];
-
-export class HostedWaitError extends Error {
-  constructor(
-    label: string,
-    readonly lastState: unknown,
-  ) {
-    super(JSON.stringify({ label, lastState }));
-    this.name = "HostedWaitError";
-  }
-}
-
 export interface BrowserScalePageState {
   readonly latestTitle: string | null;
   readonly updateCount: number;
@@ -287,142 +268,4 @@ export interface BrowserScalePageState {
     writeMs: BrowserScaleBenchSample;
   }>;
   waitForTitle(title: string): Promise<void>;
-}
-
-export interface HostedDocumentsSyncOptions {
-  remoteUrl: string;
-  timeoutMs?: number;
-}
-
-export interface HostedDocumentsSyncResult {
-  conflictObserved: boolean;
-  createIdStable: boolean;
-  deviceCount: number;
-  finalTitle: string;
-  restoredTitle: string;
-  runId: string;
-  snapshotTitle: string;
-}
-
-export interface HostedDocument {
-  _creationTime: number;
-  _id: string;
-  slug: string;
-  title: string;
-  updatedAt: number;
-}
-
-export interface HostedRevEntry {
-  doc: HostedDocument | null;
-  rev: {
-    crdt: Array<{ field: string; hash: string; kind: string }>;
-    deleted: boolean;
-    groupId: string;
-    origin: string;
-    parentRevId?: string;
-    rowId: string;
-    revId: string;
-    status: string;
-    table: string;
-    updatedTime: number;
-  };
-}
-
-export interface HostedEventSummary {
-  conflicts?: unknown[];
-  degradation?: string;
-  detail?: unknown;
-  durationMs?: number;
-  error?: string;
-  name?: string;
-  phase?: string;
-  status?: string;
-  tick?: {
-    changedTables?: string[];
-    pullAttempted?: number;
-    pushAccepted?: number;
-    pushAttempted?: number;
-    pushConflicts?: number;
-    pushRebases?: number;
-    pushFailed?: number;
-    pushed?: number;
-    received?: number;
-    reconnected?: boolean;
-    retainedRevisions?: number;
-    rowsApplied?: number;
-    sent?: number;
-    storeJobs?: number;
-    pending?: {
-      inflight: number;
-      mutations: number;
-      scope: number;
-      settlements: number;
-      uploads: number;
-    };
-  };
-  type?: string;
-}
-
-export interface HostedDeviceStatus {
-  allDevtoolsRows: HostedDocument[];
-  crdtFields: Array<Record<string, unknown>>;
-  devtoolsRows: HostedDocument[];
-  dirtyHeads: Array<Record<string, unknown>>;
-  errors: string[];
-  events: HostedEventSummary[];
-  idMappings: Array<Record<string, unknown>>;
-  projections: Array<Record<string, unknown>>;
-  remoteTickTotals: HostedRemoteTickTotals;
-  revs: Record<string, HostedRevEntry["rev"][] | { error: string }>;
-  rows: HostedDocument[];
-  firstRemoteEventAfterLastOpenMs: number | null;
-  storageId: string;
-}
-
-export interface HostedDeviceState {
-  close(): Promise<void>;
-  create(title: string): Promise<string>;
-  allDevtoolsRows(): Promise<HostedDocument[]>;
-  crdtFields(): Promise<Array<Record<string, unknown>>>;
-  devtoolsRows(): Promise<HostedDocument[]>;
-  dirtyHeads(): Promise<Array<Record<string, unknown>>>;
-  idMappings(): Promise<Array<Record<string, unknown>>>;
-  projections(): Promise<Array<Record<string, unknown>>>;
-  readBody(id: string): Promise<string>;
-  reopenBody(id: string): Promise<void>;
-  errors: string[];
-  events: HostedEventSummary[];
-  getSnapshot(id: string, revId: string): Promise<HostedRevEntry | null>;
-  one(): Promise<HostedDocument>;
-  open(remoteEnabled: boolean): Promise<void>;
-  openTimed(remoteEnabled: boolean): Promise<HostedOpenTiming>;
-  remoteTickTotals: HostedRemoteTickTotals;
-  restoreSnapshot(id: string, revId: string): Promise<HostedRevEntry | null>;
-  revs(id: string): Promise<HostedRevEntry["rev"][]>;
-  rows(): Promise<HostedDocument[]>;
-  snapshot(id: string): Promise<HostedRevEntry | null>;
-  firstRemoteEventAfterLastOpenMs(): number | null;
-  setWatchDocument(id: string | null): Promise<void>;
-  storageId: string;
-  writeBody(id: string, body: { delete: number; index: number; insert: string }): Promise<void>;
-  writeDraft(id: string, title: string): Promise<void>;
-}
-
-export type HostedWatchTarget =
-  | { kind: "document"; id: string }
-  | { kind: "list" }
-  | { kind: "none" };
-
-export interface HostedOpenTiming {
-  firstLocalQueryMs: number;
-  localRowCount: number;
-  localTitle: string | null;
-}
-
-export interface BenchStats {
-  max: number;
-  mean: number;
-  min: number;
-  p50: number;
-  p90: number;
 }

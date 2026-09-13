@@ -1,11 +1,11 @@
-import { installBrowserBenchPage } from "../../browser/harness/page.js";
+import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import { installBrowserBenchPage } from "./page.js";
 import { browserLatencyScenarios } from "./options.js";
 import type {
   BrowserLatencyBenchOptions,
   BrowserLatencyBenchReport,
   BrowserLatencyBenchResult,
   BrowserLatencyBenchScenario,
-  PlaywrightCommandContext,
 } from "./types.js";
 
 export async function runBrowserLatencyBenchmark(

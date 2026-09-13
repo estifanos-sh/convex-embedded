@@ -1,12 +1,12 @@
 import { getTimerTime } from "../../../src/lib/time.js";
+import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import type { BenchStats } from "./stats.js";
 import type {
-  BenchStats,
   BrowserStartupBenchOptions,
   BrowserStartupBenchReport,
   BrowserStartupBenchResult,
   BrowserStartupBenchSample,
   BrowserStartupPhaseTimings,
-  PlaywrightCommandContext,
 } from "./types.js";
 
 export async function runBrowserStartupBenchmark(

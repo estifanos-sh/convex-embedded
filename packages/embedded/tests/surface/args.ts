@@ -414,7 +414,6 @@ const skippedReasons = [
 
 const EXCLUDED = [
   "bench/harness/hosted.ts rev:get — no module namespace this file declares, mounts, or imports",
-  "bench/harness/paths.ts documents:read — no module namespace this file declares, mounts, or imports",
   "bench/runtime.bench.ts — the target is not a string literal",
   "bench/scale.ts — the target is not a string literal",
   "browser/demo.setup.ts embedded:pull — no module namespace this file declares, mounts, or imports",
@@ -427,6 +426,7 @@ const EXCLUDED = [
   "runtime/scope.ts messages:missing — no module namespace this file declares, mounts, or imports",
   "server/surface.ts documents:child — no module namespace this file declares, mounts, or imports",
   "server/surface.ts remote:forged — no module namespace this file declares, mounts, or imports",
+  "testkit/browser/functions.ts documents:read — no module namespace this file declares, mounts, or imports",
   "testkit/remote.ts contract:read — no module namespace this file declares, mounts, or imports",
   "unit/auth.ts auth:read — no module namespace this file declares, mounts, or imports",
   "unit/client.ts preferences:save — no module namespace this file declares, mounts, or imports",

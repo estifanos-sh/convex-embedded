@@ -5,6 +5,7 @@ import type { TestProjectInlineConfiguration } from "vitest/config";
 import { hostedBench } from "./bench-options.js";
 import { convexEmbedded } from "../../src/bundler/vite.js";
 import { hostedCommands } from "../bench/harness/commands.js";
+import { replicationCommands } from "../replication/harness/commands.js";
 import { browserAliases, hostedDeployment, hostedConvexDir } from "./paths.js";
 import { browserRuntimeLog } from "../browser/harness/log.js";
 import schema from "../fixture/hosted/schema.js";
@@ -15,7 +16,7 @@ function createProject(benchmark: boolean) {
   return {
     test: {
       browser: {
-        commands: hostedCommands,
+        commands: benchmark ? hostedCommands : replicationCommands,
         enabled: true,
         headless: true,
         instances: [{ browser: "chromium" }],

@@ -1,41 +1,27 @@
-import { browserDistPath } from "../../config/paths.js";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
-
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { getTimerTime } from "../../../src/lib/time.js";
-import { runBrowserLatencyBenchmark } from "../../bench/harness/latency.js";
+import { browserDistPath } from "../../config/paths.js";
 import {
-  readBrowserLatencyBenchOptions,
-  readBrowserScaleBenchOptions,
-  readBrowserStartupBenchOptions,
-  resolveBenchOutPath,
-} from "../../bench/harness/options.js";
-import {
-  browserScaleBenchOutPath,
-  browserStartupBenchOutPath,
-  listRootDocuments,
-} from "../../bench/harness/paths.js";
-import { runBrowserScaleBenchmark } from "../../bench/harness/scale.js";
-import { runBrowserStartupBenchmark } from "../../bench/harness/startup.js";
-import type {
-  BrowserLatencyBenchOptions,
-  BrowserScaleBenchOptions,
-  BrowserStartupBenchOptions,
-  HostedDeviceState,
-  PlaywrightCommandContext,
-} from "../../bench/harness/types.js";
+  openDurableContext,
+  poll,
+  REMOTE_STATE_DEADLINE_MS,
+  waitForRemoteInvalidation,
+  waitForRemoteStatus,
+} from "../../testkit/browser/context.js";
+import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import { listRootDocuments } from "../../testkit/browser/functions.js";
+import { installHostedDevicePage } from "../../testkit/browser/hostedPage.js";
+import type { HostedDeviceState } from "../../testkit/browser/hostedPage.js";
 import {
   assertNoPageFailures,
   installEmbeddedPage,
-  installHostedDevicePage,
   observePageFailures,
   sendPageMessage,
   waitForPageBodies,
-} from "./page.js";
-import type { EmbeddedPageState } from "./page.js";
+} from "../../testkit/browser/page.js";
+import type { EmbeddedPageState } from "../../testkit/browser/page.js";
 
 export const browserCommands = {
   embeddedOfflineConflictReconnect: async (
@@ -321,15 +307,6 @@ export const browserCommands = {
         "independent browser to pull authority and conflict history",
       );
       const conflictStatuses = await readRemoteStatuses(page, conflictEventStart);
-      const reconnectTimings = {
-        authorityMs: conflictAuthorityMs,
-        connectedMs: conflictConnectedMs,
-        idleMs: conflictIdleMs,
-        startingMs: conflictStartingMs,
-      };
-      const timingPath = path.resolve(process.cwd(), "tests/bench/.out/reconnect.json");
-      mkdirSync(path.dirname(timingPath), { recursive: true });
-      writeFileSync(timingPath, `${JSON.stringify(reconnectTimings, null, 2)}\n`, "utf8");
       await assertNoPageFailures([page, observerPage], failures);
       return {
         ...converged,
@@ -682,36 +659,6 @@ export const browserCommands = {
       if (ownsContext) await context.close().catch(() => undefined);
     }
   },
-  embeddedBrowserLatencyBenchmark: async (
-    commandContext: unknown,
-    options: BrowserLatencyBenchOptions,
-  ) => {
-    const context = commandContext as PlaywrightCommandContext;
-    const benchOptions = readBrowserLatencyBenchOptions(options);
-    const { browserUrl, pageUrl } = browserBenchmarkUrls(context, "bench");
-    const report = await runBrowserLatencyBenchmark(context, pageUrl, browserUrl, benchOptions);
-    return writeBenchmarkReport(benchOptions.out, undefined, report);
-  },
-  embeddedBrowserStartupBenchmark: async (
-    commandContext: unknown,
-    options: BrowserStartupBenchOptions,
-  ) => {
-    const context = commandContext as PlaywrightCommandContext;
-    const benchOptions = readBrowserStartupBenchOptions(options);
-    const { browserUrl, pageUrl } = browserBenchmarkUrls(context, "bench");
-    const report = await runBrowserStartupBenchmark(context, pageUrl, browserUrl, benchOptions);
-    return writeBenchmarkReport(benchOptions.out, browserStartupBenchOutPath, report);
-  },
-  embeddedBrowserScaleBenchmark: async (
-    commandContext: unknown,
-    options: BrowserScaleBenchOptions,
-  ) => {
-    const context = commandContext as PlaywrightCommandContext;
-    const benchOptions = readBrowserScaleBenchOptions(options);
-    const { browserUrl, pageUrl } = browserBenchmarkUrls(context, "scale");
-    const report = await runBrowserScaleBenchmark(context, pageUrl, browserUrl, benchOptions);
-    return writeBenchmarkReport(benchOptions.out, browserScaleBenchOutPath, report);
-  },
   embeddedMultiPage: async (commandContext: unknown, channel: string) => {
     const context = commandContext as PlaywrightCommandContext;
     const { browserUrl, pageUrl } = embeddedPageUrls(context);
@@ -891,21 +838,6 @@ function embeddedPageUrls(context: PlaywrightCommandContext): {
   };
 }
 
-function browserBenchmarkUrls(
-  context: PlaywrightCommandContext,
-  kind: "bench" | "scale",
-): { browserUrl: string; pageUrl: string } {
-  const { browserUrl, pageUrl } = embeddedPageUrls(context);
-  return { browserUrl: `${browserUrl}?${kind}=${getTimerTime()}`, pageUrl };
-}
-
-function writeBenchmarkReport<T>(out: string | undefined, fallback: string | undefined, report: T) {
-  const outPath = resolveBenchOutPath(out, fallback);
-  mkdirSync(path.dirname(outPath), { recursive: true });
-  writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-  return { outPath, report };
-}
-
 /**
  * Takes one page off replication without touching the context it shares with another page.
  *
@@ -969,102 +901,3 @@ async function writePageNetwork(page: import("playwright").Page, online: boolean
     globalThis.dispatchEvent(new Event(value ? "online" : "offline"));
   }, online);
 }
-
-/**
- * A context whose pages open the real OPFS store, and whether this command owns it.
- *
- * Playwright's WebKit gives a context built with `browser.newContext()` no OPFS at all: every page
- * and worker in it rejects `navigator.storage.getDirectory()` with `UnknownError`, while the
- * provider's own context serves it. A page denied OPFS opens a private `:memory:` store and reports
- * `temporary-storage`, so pages that are supposed to share one durable store hold one each — and
- * the second page's promotion then tears the incumbent's runtime down with nothing to hand over,
- * which is not a handoff any of this can observe. The capability is probed rather than the engine
- * named, because either engine may move.
- */
-async function openDurableContext(
-  command: PlaywrightCommandContext,
-  pageUrl: string,
-): Promise<{ context: import("playwright").BrowserContext; ownsContext: boolean }> {
-  const browser = command.context.browser();
-  if (!browser) return { context: command.context, ownsContext: false };
-  const candidate = await browser.newContext();
-  const probe = await candidate.newPage();
-  let durable = false;
-  try {
-    await probe.goto(pageUrl);
-    durable = await probe.evaluate(async () => {
-      try {
-        await navigator.storage.getDirectory();
-        return true;
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    durable = false;
-  }
-  await probe.close().catch(() => undefined);
-  if (durable) return { context: candidate, ownsContext: true };
-  await candidate.close().catch(() => undefined);
-  return { context: command.context, ownsContext: false };
-}
-
-async function poll<T>(
-  read: () => Promise<T | undefined>,
-  label: string,
-  diagnose?: () => Promise<unknown>,
-): Promise<T> {
-  const deadline = getTimerTime() + 30_000;
-  while (getTimerTime() < deadline) {
-    const value = await read();
-    if (value !== undefined && value !== false) return value as T;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  const diagnostic = diagnose ? `\n${JSON.stringify(await diagnose(), null, 2)}` : "";
-  throw new Error(`Timed out waiting for ${label}.${diagnostic}`);
-}
-
-async function waitForRemoteInvalidation(
-  page: import("playwright").Page,
-  eventStart: number,
-): Promise<void> {
-  await page.waitForFunction(
-    (start) => {
-      const events = (
-        globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
-      ).__embeddedHostedState?.events;
-      return events
-        ?.slice(start)
-        .some(
-          (event) =>
-            event.type === "remote" && (event.status === "starting" || event.status === "offline"),
-        );
-    },
-    eventStart,
-    { timeout: STATUS_HINT_DEADLINE_MS },
-  );
-}
-
-async function waitForRemoteStatus(
-  page: import("playwright").Page,
-  eventStart: number,
-  status: string,
-  timeout: number = STATUS_HINT_DEADLINE_MS,
-): Promise<void> {
-  await page.waitForFunction(
-    ({ start, target }) => {
-      const events = (
-        globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
-      ).__embeddedHostedState?.events;
-      return events
-        ?.slice(start)
-        .some((event) => event.type === "remote" && event.status === target);
-    },
-    { start: eventStart, target: status },
-    { timeout },
-  );
-}
-
-const STATUS_HINT_DEADLINE_MS = 1_500;
-/** A socket reconnect and the tick that drains behind it are round trips, not local hints. */
-const REMOTE_STATE_DEADLINE_MS = 30_000;

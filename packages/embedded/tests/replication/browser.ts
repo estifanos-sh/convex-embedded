@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { commands } from "vitest/browser";
+import type {
+  HostedDocumentsSyncCommandResult,
+  HostedDocumentsSyncOptions,
+} from "../testkit/browser/hostedSync.js";
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;
 
@@ -7,7 +11,7 @@ const remoteUrl = hostedRemoteUrl();
 
 describe("browser replication", () => {
   test("converges document edits, conflicts, and snapshots across five browser devices", async () => {
-    const response = await hostedCommands().embeddedHostedDocumentsSync({
+    const response = await replicationCommands().embeddedHostedDocumentsSync({
       remoteUrl,
       timeoutMs: 60_000,
     });
@@ -33,7 +37,7 @@ function hostedRemoteUrl(): string {
   return url;
 }
 
-function hostedCommands(): {
+function replicationCommands(): {
   embeddedHostedDocumentsSync(
     options: HostedDocumentsSyncOptions,
   ): Promise<HostedDocumentsSyncCommandResult>;
@@ -44,25 +48,3 @@ function hostedCommands(): {
     ): Promise<HostedDocumentsSyncCommandResult>;
   };
 }
-
-interface HostedDocumentsSyncOptions {
-  remoteUrl: string;
-  timeoutMs?: number;
-}
-
-interface HostedDocumentsSyncResult {
-  conflictObserved: boolean;
-  createIdStable: boolean;
-  deviceCount: number;
-  finalTitle: string;
-  restoredTitle: string;
-  runId: string;
-  snapshotTitle: string;
-}
-
-type HostedDocumentsSyncCommandResult =
-  | { ok: true; result: HostedDocumentsSyncResult }
-  | {
-      error: { lastState?: unknown; message: string; name: string };
-      ok: false;
-    };

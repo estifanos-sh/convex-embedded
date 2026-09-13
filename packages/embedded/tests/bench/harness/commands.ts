@@ -1,27 +1,18 @@
-import { browserDistPath } from "../../config/paths.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { getTimerTime } from "../../../src/lib/time.js";
-import {
-  runHostedDocumentsSync,
-  runHostedReconnectVolumeBenchmark,
-  runHostedScaleBenchmark,
-} from "./hosted.js";
+import { browserDistPath } from "../../config/paths.js";
+import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import { HostedWaitError } from "../../testkit/browser/hostedHarness.js";
+import { runHostedReconnectVolumeBenchmark, runHostedScaleBenchmark } from "./hosted.js";
 import {
   readHostedReconnectVolumeBenchOptions,
   readHostedScaleBenchOptions,
   resolveBenchOutPath,
 } from "./options.js";
 import { hostedReconnectVolumeBenchOutPath, hostedScaleBenchOutPath } from "./paths.js";
-import { HostedWaitError } from "./types.js";
-import type {
-  HostedDocumentsSyncOptions,
-  HostedDocumentsSyncResult,
-  HostedReconnectVolumeBenchOptions,
-  HostedScaleBenchOptions,
-  PlaywrightCommandContext,
-} from "./types.js";
+import type { HostedReconnectVolumeBenchOptions, HostedScaleBenchOptions } from "./types.js";
 
 export const hostedCommands = {
   embeddedHostedScaleBenchmark: async (commandContext: unknown, options: HostedScaleBenchOptions) =>
@@ -47,37 +38,7 @@ export const hostedCommands = {
       "hosted-reconnect-volume-failure",
       runHostedReconnectVolumeBenchmark,
     ),
-  embeddedHostedDocumentsSync: async (
-    commandContext: unknown,
-    options: HostedDocumentsSyncOptions,
-  ): Promise<HostedDocumentsSyncCommandResult> => {
-    const context = commandContext as PlaywrightCommandContext;
-    const browserUrl = `/@fs${browserDistPath}?hosted=${getTimerTime()}`;
-    const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();
-    try {
-      return {
-        ok: true,
-        result: await runHostedDocumentsSync(context, pageUrl, browserUrl, options),
-      };
-    } catch (error) {
-      return {
-        error: {
-          message: error instanceof Error ? error.message : String(error),
-          name: error instanceof Error ? error.name : "Error",
-          ...(error instanceof HostedWaitError ? { lastState: error.lastState } : {}),
-        },
-        ok: false,
-      };
-    }
-  },
 };
-
-export type HostedDocumentsSyncCommandResult =
-  | { ok: true; result: HostedDocumentsSyncResult }
-  | {
-      error: { lastState?: unknown; message: string; name: string };
-      ok: false;
-    };
 
 async function runHostedBenchmark<Options extends { out?: string }, Report>(
   commandContext: unknown,

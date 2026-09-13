@@ -5,9 +5,20 @@ import {
   readBrowserLatencyBenchOptions,
   readBrowserStartupBenchOptions,
 } from "../bench/harness/options";
+import { summarizeBenchSamples } from "../bench/harness/stats.js";
 import { median, trialAggregate, trialRead } from "../bench/harness/trials.js";
 
 describe("benchmark trials", () => {
+  test("summarizes browser benchmark samples from the statistics module", () => {
+    expect(summarizeBenchSamples([1, 2, 3])).toMatchObject({
+      max: 3,
+      mean: 2,
+      min: 1,
+      p50: 2,
+      samples: 3,
+    });
+  });
+
   test("uses the conventional midpoint and rejects an empty sample set", () => {
     expect(median([3, 1, 2])).toBe(2);
     expect(median([4, 1, 2, 3])).toBe(2.5);
