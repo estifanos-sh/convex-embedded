@@ -8,7 +8,7 @@ import {
 } from "../../src/devtools/core/crdt";
 import { ReplicationLog } from "../../src/devtools/core/replication";
 import type { EmbeddedRemoteEvent } from "../../src/runtime/events";
-import { crdtEffectCounts } from "../../src/runtime/devtools";
+import { crdtEffectCounts } from "../../src/runtime/runner";
 import type { CrdtEffectPage } from "../../src/storage/types";
 
 type Tick = NonNullable<EmbeddedRemoteEvent["tick"]>;

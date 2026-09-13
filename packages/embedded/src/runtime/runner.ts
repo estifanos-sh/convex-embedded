@@ -60,6 +60,8 @@ import {
 export type { LocalModuleMap, ModuleMap, RuntimeFunctionManifest } from "./registry";
 // fallow-ignore-next-line unused-type -- public runtime source surface
 export type { ModuleEntry } from "./registry";
+// fallow-ignore-next-line unused-type -- public runtime source surface
+export type { ModuleExports } from "./registry";
 export { LOCAL_UNCONFIGURED_ERROR } from "./registry";
 export const LOCAL_FUNCTION_PREFIX = REGISTRY_LOCAL_FUNCTION_PREFIX;
 
@@ -106,6 +108,8 @@ export type {
   RunnerDevtoolsStorage,
   RunnerDevtoolsTable,
 } from "./devtools";
+// fallow-ignore-next-line unused-export -- public runtime source surface
+export { crdtEffectCounts } from "./devtools";
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
