@@ -20,7 +20,7 @@ use crate::types::{
     WriteBatch,
 };
 
-use super::{DirtyHead, TableRuntime, PATH_LOCKS};
+use super::{documents::TableRuntime, DirtyHead, PATH_LOCKS};
 
 fn finite_clock(clock: f64) -> f64 {
     if clock.is_finite() {

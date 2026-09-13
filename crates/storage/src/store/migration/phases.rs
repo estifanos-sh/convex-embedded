@@ -13,6 +13,7 @@ use crate::sql::bootstrap::{
     PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY, ROLLBACK,
 };
 use crate::sql::core::drop_table;
+use crate::store::documents::TableRuntime;
 use crate::store::*;
 
 impl EmbeddedStore {

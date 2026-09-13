@@ -1,3 +1,7 @@
+#[cfg(any(test, feature = "testkit"))]
+use super::combine_rollback;
+use super::{blob_at, lock, real_at, sql, text_at, text_value, EmbeddedStore, OriginKind, Value};
+
 use rustc_hash::FxHashSet;
 
 use crate::error::StorageError;
@@ -118,4 +122,189 @@ pub(super) fn result_paths_encode(
         index: 0,
         got: error.to_string(),
     })
+}
+
+impl EmbeddedStore {
+    /// Test-only: write a retained-result entry inside an explicit transaction, mirroring the
+    /// pull-page envelope S3 will call `result_write_unlocked` within, so rollback and the
+    /// atomic-ride property can be exercised (with [`crate::testkit::fail_next_commit`]).
+    #[cfg(any(test, feature = "testkit"))]
+    #[doc(hidden)]
+    pub fn result_write_in_page_for_test(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_begin_unlocked()?;
+        match self.result_write_unlocked(entry) {
+            Ok(written) => match self.transaction_commit_unlocked() {
+                Ok(()) => Ok(written),
+                Err(error) => {
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                    self.remote_subscription_state_cache_clear_unlocked();
+                    Err(combine_rollback(error, rolled))
+                }
+            },
+            Err(error) => {
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                self.remote_subscription_state_cache_clear_unlocked();
+                Err(combine_rollback(error, rolled))
+            }
+        }
+    }
+
+    /// Point-read one retained authored-result entry by its `ResultKey` hash. The key is global,
+    /// so no partition filter is required.
+    pub fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.result_read_unlocked(key)
+    }
+
+    pub(super) fn result_read_unlocked(
+        &self,
+        key: &str,
+    ) -> Result<Option<ResultEntry>, StorageError> {
+        self.driver.run_row(
+            sql::projections::read_result(),
+            vec![text_value(key.to_owned())],
+            |row| {
+                Ok(ResultEntry {
+                    key: key.to_owned(),
+                    function: text_at(row, 0)?,
+                    args: text_at(row, 1)?,
+                    schema_hash: text_at(row, 2)?,
+                    module_hash: text_at(row, 3)?,
+                    skeleton: blob_at(row, 4)?,
+                    paths: blob_at(row, 5)?,
+                    skeleton_hash: text_at(row, 6)?,
+                    clock: real_at(row, 7)?,
+                })
+            },
+        )
+    }
+
+    /// Write (`doc_write`) one retained authored-result entry, returning `true` iff a durable write
+    /// occurred: the zero-write fast path skips when the stored `skeleton_hash` already
+    /// equals the incoming one. The unlocked variant lets S3 call it inside the pull-page transaction.
+    pub fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| self.result_write_unlocked(entry))
+    }
+
+    pub(crate) fn result_write_unlocked(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
+        let stored = self.driver.run_row(
+            sql::projections::read_result_write_gate(),
+            vec![text_value(entry.key.clone())],
+            |row| Ok((text_at(row, 0)?, blob_at(row, 1)?)),
+        )?;
+        // The runtime hashes only the skeleton and the addressed rows, so an entry whose ownership
+        // widened without changing either would otherwise keep the blob it was written with.
+        let stored_gate = stored
+            .as_ref()
+            .map(|(hash, paths)| (hash.as_str(), paths.as_slice()));
+        if stored_gate == Some((entry.skeleton_hash.as_str(), entry.paths.as_slice())) {
+            // `skeleton_hash` is the runtime's durable no-op key. Preserve the complete stored
+            // value in both planes: the incoming entry may carry different bytes or a newer clock
+            // even though this write is intentionally skipped.
+            let stored = self.result_read_unlocked(&entry.key)?.ok_or_else(|| {
+                StorageError::IncompatibleStore(format!(
+                    "retained result {} vanished during its no-op write",
+                    entry.key
+                ))
+            })?;
+            self.origin_remote_result_write_unlocked(&stored)?;
+            return Ok(false);
+        }
+        self.driver.execute(
+            sql::projections::write_result(),
+            vec![
+                text_value(entry.key.clone()),
+                text_value(entry.function.clone()),
+                text_value(entry.args.clone()),
+                text_value(self.identity_key.clone()),
+                text_value(entry.schema_hash.clone()),
+                text_value(entry.module_hash.clone()),
+                Value::Blob(entry.skeleton.clone()),
+                Value::Blob(entry.paths.clone()),
+                text_value(entry.skeleton_hash.clone()),
+                Value::from_f64(entry.clock),
+            ],
+        )?;
+        self.origin_remote_result_write_unlocked(entry)?;
+        Ok(true)
+    }
+
+    /// Delete one retained authored-result entry by key.
+    pub fn result_delete(&self, key: &str) -> Result<(), StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| self.result_delete_unlocked(key))
+    }
+
+    pub(crate) fn result_delete_unlocked(&self, key: &str) -> Result<(), StorageError> {
+        self.driver.execute(
+            sql::projections::delete_result(),
+            vec![text_value(key.to_owned())],
+        )?;
+        self.origin_delete_unlocked(OriginKind::RemoteResult, key.as_bytes())
+    }
+
+    /// Delete the identity's retained-result entries, returning the count deleted: an entry goes
+    /// if its key is absent from the live-watch `keep` set (edge-orphan) OR its runtime identity no
+    /// longer matches the current `schema_hash`/`module_hash` (release rotation).
+    pub fn result_stale_delete(
+        &self,
+        keep: &FxHashSet<String>,
+        schema_hash: &str,
+        module_hash: &str,
+    ) -> Result<usize, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        let mut stale = Vec::new();
+        self.driver.run_rows(
+            sql::projections::result_stale_read(),
+            vec![text_value(self.identity_key.clone())],
+            |row| {
+                let key = text_at(row, 0)?;
+                let entry_schema = text_at(row, 1)?;
+                let entry_module = text_at(row, 2)?;
+                if !keep.contains(&key)
+                    || entry_schema != schema_hash
+                    || entry_module != module_hash
+                {
+                    stale.push(key);
+                }
+                Ok(())
+            },
+        )?;
+        self.transaction_unlocked(|| {
+            for key in &stale {
+                self.result_delete_unlocked(key)?;
+            }
+            Ok(())
+        })?;
+        Ok(stale.len())
+    }
+
+    /// Rows disclosed by other retained authored results. Result disclosures are durable ownership
+    /// edges just like subscription membership: one subscription can observe a deletion before a
+    /// point-result subscription receives its corresponding `null` result. Read the union once per
+    /// membership page so releasing many rows does not rescan every retained result for every row.
+    /// Ignore the result currently being replaced because its incoming paths are represented by
+    /// `retained`; otherwise its stale stored paths would keep the row alive forever.
+    pub(super) fn result_edges_read_unlocked(
+        &self,
+        replacing_result_key: Option<&str>,
+    ) -> Result<FxHashSet<RemoteMember>, StorageError> {
+        let mut edges = FxHashSet::default();
+        self.driver.run_rows(
+            sql::projections::read_result_paths(),
+            vec![text_value(self.identity_key.clone())],
+            |row| {
+                let key = text_at(row, 0)?;
+                if replacing_result_key == Some(key.as_str()) {
+                    return Ok(());
+                }
+                let paths = blob_at(row, 1)?;
+                edges.extend(result_disclosed_rows_from_paths(&paths)?);
+                Ok(())
+            },
+        )?;
+        Ok(edges)
+    }
 }
