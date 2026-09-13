@@ -6,6 +6,7 @@ import type {
   ScheduledFunctionKind,
   StoreSchema,
 } from "../storage/types";
+import { callSafely } from "./call";
 import { openNativeFieldBackend, type OpenCrdtFieldBackend } from "./field";
 import type {
   DiagnosticEvent,
@@ -686,10 +687,4 @@ function runQueuedTask<T>(task: () => Promise<T>): Promise<T> {
   } catch (error) {
     return Promise.reject(error);
   }
-}
-
-function callSafely(call: () => void): void {
-  try {
-    call();
-  } catch {}
 }

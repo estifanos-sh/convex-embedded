@@ -11,6 +11,7 @@ import type {
   ScheduledJob,
   StoreSchema,
 } from "../storage/types";
+import { callSafely } from "./call";
 import { decode, decodeError, encode, encodeError, equals } from "./codec";
 import { namespaceStore } from "./components";
 import type { DatabaseReader } from "./database";
@@ -708,10 +709,4 @@ async function revisionCurrent(
 function documentValue(document: Record<string, unknown>): Record<string, unknown> {
   const { _id, _creationTime, ...value } = document;
   return value;
-}
-
-function callSafely(call: () => void): void {
-  try {
-    call();
-  } catch {}
 }

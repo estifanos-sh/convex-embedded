@@ -22,6 +22,7 @@ import {
   type CrdtFieldsByTable,
   type ReadAuthority,
 } from "./cache";
+import { callSafely } from "./call";
 import { equals, normalizeCopy } from "./codec";
 import { invalidationKey } from "./components";
 import type { DiagnosticEvent } from "./events";
@@ -586,10 +587,4 @@ export function scopedTracker(
     point: (base) => tracker.point?.(base),
     ...(tracker.authority === undefined ? {} : { authority: tracker.authority }),
   };
-}
-
-function callSafely(call: () => void): void {
-  try {
-    call();
-  } catch {}
 }
