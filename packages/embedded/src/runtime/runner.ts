@@ -24,12 +24,11 @@ import { withEntropy } from "../lib/entropy";
 import { decode, decodeError, encode, encodeError, equals, normalizeCopy } from "./codec";
 import { hasPendingCommitTs, pendingCommitTsRead } from "./pending";
 import type { CrdtFieldsByTable } from "./cache";
-import { createReader, type DatabaseReader } from "./database";
+import type { DatabaseReader } from "./database";
 import { invalidationKey, namespaceStore, ROOT_INSTANCE } from "./components";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { createLedgerReader } from "./ledger";
 import type { RunnerMode } from "../storage/candidate";
-import type { ReadTracker } from "./query";
 import { emitCommit } from "./emit";
 import {
   createSchedulerPump,
@@ -37,12 +36,7 @@ import {
   type SchedulerPump,
   type SchedulerService,
 } from "./scheduler";
-import {
-  createStorageService,
-  type StorageReaderService,
-  type StorageWriterService,
-  type UploadUrl,
-} from "./file";
+import { createStorageService, type StorageWriterService, type UploadUrl } from "./file";
 import type { RuntimeCalls } from "./service";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import {
@@ -77,9 +71,9 @@ import {
   type ScopedMutationTransaction,
 } from "./transaction";
 import { createDevtoolsInspector, type RunnerDevtoolsRequest } from "./devtools";
+import { authService, createQueryExecutor, type QueryExecutor, type RunOptions } from "./execute";
 import {
   createWatchRegistry,
-  scopedTracker,
   type InvalidationKey,
   type OnUpdateCallback,
   type OnUpdateErrorCallback,
@@ -130,12 +124,7 @@ export interface RunMutationPushCall {
 
 export type RunMutationTiming = EmbeddedMutationTiming;
 
-export interface RunOptions {
-  allowInternal?: boolean;
-  auth?: UserIdentity | null;
-  callerPlacement?: FunctionPlacement;
-  remoteScope?: boolean | (() => boolean);
-}
+export type { RunOptions } from "./execute";
 
 export interface RunnerOptions {
   deferNotify?(this: void, run: () => void): void;
@@ -353,63 +342,18 @@ export function createRunner(
   const resolveFunction = (scope: RuntimeScope, name: string): Promise<RunnableFunction> =>
     registry.resolve(scope, name);
 
-  const runQuery = async (
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    scope = rootScope,
-    tracker?: ReadTracker,
-    db?: DatabaseReader<GenericDataModel>,
-    tx?: ScopedMutationTransaction,
-    options: RunOptions = {},
-  ): Promise<unknown> => {
-    while (tx === undefined && entropySpan) await entropySpan;
-    const resolved = resolveFunctionAddress(ref, scope);
-    const scopeStore = namespaceStore(store, resolved.scope.instancePath);
-    const fn = await resolveFunction(resolved.scope, resolved.name);
-    if (fn.kind !== "query") throw kindMismatch(fn, ref, "query");
-    ensureVisible(fn, ref, options);
-    ensureSamePlacement(fn, ref, options.callerPlacement);
-    const txDb = tx?.writer(resolved.scope).db;
-    const activeDb =
-      txDb ??
-      (db && resolved.scope.instancePath === scope.instancePath
-        ? db
-        : createReader<GenericDataModel>(
-            scopeStore,
-            resolved.scope.schema,
-            scopedTracker(resolved.scope, tracker),
-            fn.placement === "local" ? "device" : "replicated",
-          ));
-    const checked = await admitArgs(scopeStore, fn, args);
-    let storageService: StorageReaderService | undefined;
-    const result = await fn.handler(
-      {
-        auth: authService(options.auth ?? null),
-        db: activeDb,
-        meta: {},
-        runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-          runQuery(childRef, childArgs, resolved.scope, tracker, activeDb, tx, {
-            ...options,
-            allowInternal: true,
-            callerPlacement: fn.placement,
-          }),
-        get storage(): StorageReaderService {
-          if (fn.placement === "local") {
-            throw new Error("Local functions cannot access file storage.");
-          }
-          return (storageService ??= createStorageService(
-            namespaceStore(store, resolved.scope.instancePath),
-            uploadUrls,
-            objectUrls,
-            "reader",
-            emit,
-          ));
-        },
-      },
-      checked,
-    );
-    return validateReturn(fn, result, tx !== undefined);
-  };
+  const queryExecutor = createQueryExecutor({
+    emit,
+    objectUrls,
+    registry,
+    rootScope,
+    store,
+    uploadUrls,
+    async waitForEntropy() {
+      while (entropySpan) await entropySpan;
+    },
+  });
+  const runQuery: QueryExecutor["run"] = (...args) => queryExecutor.run(...args);
 
   const watchRegistry = createWatchRegistry({
     allTables,
@@ -1297,16 +1241,6 @@ export function createRunner(
     },
     onUpdate(ref, args, callback, onError, options = {}) {
       return watchRegistry.onUpdate(ref, args, callback, onError, options);
-    },
-  };
-}
-
-function authService(auth: UserIdentity | null): {
-  getUserIdentity(): Promise<UserIdentity | null>;
-} {
-  return {
-    async getUserIdentity() {
-      return auth;
     },
   };
 }
