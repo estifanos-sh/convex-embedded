@@ -1,6 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { actorFromId, FieldEngine } from "../../src/component/merge/engine";
+import { ContextClock } from "../../src/merge/context";
 import { encodeGroup } from "../../src/merge/author";
 import { contextRoot, type ClockEntry } from "../../src/merge/clock";
 import type { AuthoredOperation } from "../../src/merge/operation";
@@ -441,6 +442,30 @@ describe("native CRDT materialization", () => {
       expect(await engine.materialize("text")).toBe("aXbc");
     },
   );
+
+  test("advances the causal clock once per newly imported group", async () => {
+    const frames = await Promise.all(
+      Array.from({ length: 128 }, (_, index) =>
+        frame(actor, BigInt(index), [
+          textInsert(index === 0 ? null : scalarId(actor, BigInt(index - 1), 0, 0), "x"),
+        ]),
+      ),
+    );
+    const advance = vi.spyOn(ContextClock.prototype, "advance");
+    try {
+      const checkpointEngine = new FieldEngine();
+      checkpointEngine.import(buffer(checkpoint(...frames)));
+      expect(advance).toHaveBeenCalledTimes(frames.length);
+
+      advance.mockClear();
+      const directEngine = new FieldEngine();
+      for (const group of frames) directEngine.import(buffer(group));
+      expect(advance).toHaveBeenCalledTimes(frames.length);
+      expect(directEngine.materialize("text")).toBe("x".repeat(frames.length));
+    } finally {
+      advance.mockRestore();
+    }
+  });
 
   test("sums a count exactly and reads a set and a map", async () => {
     const counts = new FieldEngine();

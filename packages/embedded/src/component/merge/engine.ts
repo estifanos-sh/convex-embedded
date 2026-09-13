@@ -14,7 +14,7 @@ import { operationKind, type AuthoredOperation } from "../../merge/operation.js"
 import { materialize as materializeScenario } from "../../merge/materialize.js";
 import { type Scenario } from "../../merge/state.js";
 import { Refusal, valuesEqual, type CrdtValue } from "../../merge/value.js";
-import { contextClock, type ClockGroup, type ContextClock } from "../../merge/context.js";
+import { ContextClock } from "../../merge/context.js";
 import { decodeFrame, ROOT, scalarBytes, type DecodedFrame } from "../../merge/frame.js";
 
 export type CrdtKind = "text" | "count" | "doc" | "set";
@@ -251,20 +251,13 @@ export class FieldEngine {
   #frames: Uint8Array[] = [];
   #groups: Group[] = [];
   #delivery = new Map<string, Uint8Array>();
-  /**
-   * Each group's author-context root, in delivery order.
-   *
-   * Kept beside the groups rather than on them because the merge engine's readable group carries
-   * no root — it is causal placement, not an operation — while the clock needs one per group to
-   * derive that group's height.
-   */
-  #contextRoots: string[] = [];
+  #clock = new ContextClock(0n);
 
   reset(): void {
     this.#frames = [];
     this.#groups = [];
     this.#delivery = new Map();
-    this.#contextRoots = [];
+    this.#clock = new ContextClock(0n);
   }
 
   import(bytes: ArrayBuffer): void {
@@ -456,15 +449,17 @@ export class FieldEngine {
       return;
     }
     const retained = frame.slice();
-    const dependencies = this.#clock().dependencies.get(decoded.contextRootHex);
-    const group = {
-      ...decoded.group,
-      dependencyGroupIds: dependencies ?? decoded.group.dependencyGroupIds,
-    };
-    this.#delivery.set(group.id, retained);
-    this.#groups.push(group);
+    if (this.#groups.length === 0 && decoded.group.epoch !== "0") {
+      this.#clock = new ContextClock(BigInt(decoded.group.epoch));
+    }
+    const dependencies = this.#clock.advance(decoded.group, decoded.contextRootHex);
+    if (dependencies !== undefined) {
+      (decoded.group as { dependencyGroupIds: readonly string[] }).dependencyGroupIds =
+        dependencies;
+    }
+    this.#delivery.set(decoded.group.id, retained);
+    this.#groups.push(decoded.group);
     this.#frames.push(retained);
-    this.#contextRoots.push(decoded.contextRootHex);
   }
 
   #preflight(frames: readonly Uint8Array[]): void {
@@ -508,25 +503,8 @@ export class FieldEngine {
     copy.#frames = [...this.#frames];
     copy.#groups = [...this.#groups];
     copy.#delivery = new Map(this.#delivery);
-    copy.#contextRoots = [...this.#contextRoots];
+    copy.#clock = this.#clock.copy();
     return copy;
-  }
-
-  /**
-   * This field's clock: every author-context root it has passed through, and its current one.
-   *
-   * Derived from the groups on demand rather than carried alongside them, for the reason nothing
-   * materialized is stored either — a clock kept beside the groups could disagree with them, and
-   * this one is what decides whether a group is admitted at all.
-   */
-  #clock(): ContextClock {
-    const groups: ClockGroup[] = this.#groups.map((group, index) => ({
-      id: group.id,
-      actorId: group.actorId,
-      counter: group.counter,
-      contextRootHex: this.#contextRoots[index]!,
-    }));
-    return contextClock(BigInt(this.#epoch()), groups);
   }
 
   /**
@@ -539,8 +517,7 @@ export class FieldEngine {
    */
   #recognizes(root: string): boolean {
     if (this.#groups.length === 0 && root === "0".repeat(64)) return true;
-    const clock = this.#clock();
-    return clock.usable && clock.known.has(root);
+    return this.#clock.usable && this.#clock.recognizes(root);
   }
 
   /** Author one group into this working copy, so what follows stands on it. */
@@ -548,7 +525,7 @@ export class FieldEngine {
     // The client's seed commits to the root its own engine derived, so a working copy that seeded
     // against a zero root would reach a different clock than the author did and refuse every group
     // standing on the seed.
-    const { root } = this.#clock();
+    const { root } = this.#clock;
     this.#admit(
       encodeGroup(
         {
