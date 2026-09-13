@@ -3,7 +3,11 @@ import { makeFunctionReference } from "convex/server";
 
 import { getTimerTime } from "../../../src/lib/time.js";
 import { observePageFailures } from "../../testkit/browser/page.js";
-import type { HostedDeviceStatus, HostedEventSummary } from "../../testkit/browser/hostedPage.js";
+import type {
+  HostedDeviceState,
+  HostedDeviceStatus,
+  HostedEventSummary,
+} from "../../testkit/browser/hostedPage.js";
 import {
   assertHostedRemoteReachable,
   assertHostedStatus,
@@ -13,7 +17,6 @@ import {
   hostedCreate,
   hostedDraftWrite,
   hostedOne,
-  hostedOpenTimed,
   hostedRevs,
   hostedSnapshot,
   hostedStatus,
@@ -383,6 +386,7 @@ export async function runHostedReconnectVolumeBenchmark(
     const observerFinalTitle = singleHostedRow(observerStatus.rows)?.title ?? null;
     const clientFinalTitles = statuses.map((status) => singleHostedRow(status.rows)?.title ?? null);
     const finalConvergenceCorrect = clientFinalTitles.every((title) => title === foregroundTitle);
+    const firstRemoteEventAfterOpenMs = await hostedFirstRemoteEventAfterOpen(observer);
     const remoteTicks = {
       observer: subtractHostedRemoteTicks(
         observerStatus.remoteTickTotals,
@@ -432,9 +436,7 @@ export async function runHostedReconnectVolumeBenchmark(
         offlineRevCreateMs: summarizeBenchSamples([offlineRevCreateMs]),
         offlineWriteMs: summarizeBenchSamples([offlineWriteMs]),
         reconnectStartToFirstRemoteEventMs: summarizeBenchSamples(
-          observerStatus.firstRemoteEventAfterLastOpenMs === null
-            ? []
-            : [observerStatus.firstRemoteEventAfterLastOpenMs],
+          firstRemoteEventAfterOpenMs === null ? [] : [firstRemoteEventAfterOpenMs],
         ),
         reconnectStartToConvergenceMs: summarizeBenchSamples([reconnectStartToConvergenceMs]),
         remotePullMs: summarizeHostedRemotePhase(
@@ -455,6 +457,75 @@ export async function runHostedReconnectVolumeBenchmark(
   } finally {
     await closeHostedPages(installedPages, pages, contexts);
   }
+}
+
+interface HostedOpenTiming {
+  firstLocalQueryMs: number;
+  localRowCount: number;
+  localTitle: string | null;
+}
+
+interface HostedOpenMeasurement {
+  firstRemoteEventAfterOpenMs: number | null;
+}
+
+async function hostedOpenTimed(
+  page: import("playwright").Page,
+  remoteEnabled: boolean,
+): Promise<HostedOpenTiming> {
+  return await page.evaluate(async (remoteEnabled) => {
+    const state = (
+      globalThis as typeof globalThis & {
+        __embeddedHostedState: HostedDeviceState;
+      }
+    ).__embeddedHostedState;
+    await state.close();
+    const startedAt = performance.now();
+    const measurement: HostedOpenMeasurement = { firstRemoteEventAfterOpenMs: null };
+    const push = state.events.push.bind(state.events);
+    state.events.push = (...events) => {
+      if (
+        measurement.firstRemoteEventAfterOpenMs === null &&
+        events.some((event) => event.type === "remote")
+      ) {
+        measurement.firstRemoteEventAfterOpenMs = performance.now() - startedAt;
+        state.events.push = push;
+      }
+      return push(...events);
+    };
+    (
+      globalThis as typeof globalThis & {
+        __embeddedHostedOpenMeasurement?: HostedOpenMeasurement;
+      }
+    ).__embeddedHostedOpenMeasurement = measurement;
+    try {
+      await state.open(remoteEnabled);
+      const initialRows = await state.rows();
+      return {
+        firstLocalQueryMs: performance.now() - startedAt,
+        localRowCount: initialRows.length,
+        localTitle:
+          initialRows.length === 1 ? initialRows[0]!.title : (initialRows.at(-1)?.title ?? null),
+      };
+    } catch (error) {
+      state.events.push = push;
+      throw error;
+    }
+  }, remoteEnabled);
+}
+
+async function hostedFirstRemoteEventAfterOpen(
+  page: import("playwright").Page,
+): Promise<number | null> {
+  return await page.evaluate(() => {
+    return (
+      (
+        globalThis as typeof globalThis & {
+          __embeddedHostedOpenMeasurement?: HostedOpenMeasurement;
+        }
+      ).__embeddedHostedOpenMeasurement?.firstRemoteEventAfterOpenMs ?? null
+    );
+  });
 }
 
 function summarizeHostedRemoteTicks(

@@ -6,7 +6,6 @@ import type {
   HostedDeviceState,
   HostedDeviceStatus,
   HostedDocument,
-  HostedOpenTiming,
   HostedRemoteTickTotals,
   HostedRevEntry,
 } from "./hostedPage.js";
@@ -80,20 +79,6 @@ export async function hostedOpen(
       }
     ).__embeddedHostedState;
     await state.open(remoteEnabled);
-  }, remoteEnabled);
-}
-
-export async function hostedOpenTimed(
-  page: import("playwright").Page,
-  remoteEnabled: boolean,
-): Promise<HostedOpenTiming> {
-  return await page.evaluate(async (remoteEnabled) => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedHostedState: HostedDeviceState;
-      }
-    ).__embeddedHostedState;
-    return await state.openTimed(remoteEnabled);
   }, remoteEnabled);
 }
 
@@ -282,7 +267,6 @@ export async function hostedStatus(
       remoteTickTotals: { ...state.remoteTickTotals },
       revs,
       rows,
-      firstRemoteEventAfterLastOpenMs: state.firstRemoteEventAfterLastOpenMs(),
       storageId: state.storageId,
     };
   }, skipRevList);

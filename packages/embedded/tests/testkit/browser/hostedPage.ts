@@ -109,12 +109,6 @@ export interface HostedRemoteTickTotals {
   storeJobs: number;
 }
 
-export interface HostedOpenTiming {
-  firstLocalQueryMs: number;
-  localRowCount: number;
-  localTitle: string | null;
-}
-
 export interface HostedDeviceState {
   close(): Promise<void>;
   create(title: string): Promise<string>;
@@ -131,13 +125,11 @@ export interface HostedDeviceState {
   getSnapshot(id: string, revId: string): Promise<HostedRevEntry | null>;
   one(): Promise<HostedDocument>;
   open(remoteEnabled: boolean): Promise<void>;
-  openTimed(remoteEnabled: boolean): Promise<HostedOpenTiming>;
   remoteTickTotals: HostedRemoteTickTotals;
   restoreSnapshot(id: string, revId: string): Promise<HostedRevEntry | null>;
   revs(id: string): Promise<HostedRevEntry["rev"][]>;
   rows(): Promise<HostedDocument[]>;
   snapshot(id: string): Promise<HostedRevEntry | null>;
-  firstRemoteEventAfterLastOpenMs(): number | null;
   setWatchDocument(id: string | null): Promise<void>;
   storageId: string;
   writeBody(id: string, body: { delete: number; index: number; insert: string }): Promise<void>;
@@ -156,7 +148,6 @@ export interface HostedDeviceStatus {
   remoteTickTotals: HostedRemoteTickTotals;
   revs: Record<string, HostedRevEntry["rev"][] | { error: string }>;
   rows: HostedDocument[];
-  firstRemoteEventAfterLastOpenMs: number | null;
   storageId: string;
 }
 
@@ -266,8 +257,6 @@ export async function installHostedDevicePage(
         initialWatch === "none" ? { kind: "none" } : { kind: "list" };
       const errors: string[] = [];
       const events: HostedEventSummary[] = [];
-      let lastOpenStartedAt: number | null = null;
-      let firstRemoteEventAfterLastOpenMs: number | null = null;
       const remoteTickTotals: HostedRemoteTickTotals = {
         pullAttempted: 0,
         pushAccepted: 0,
@@ -282,13 +271,6 @@ export async function installHostedDevicePage(
         storeJobs: 0,
       };
       const pushEvent = (event: HostedEventSummary) => {
-        if (
-          event.type === "remote" &&
-          lastOpenStartedAt !== null &&
-          firstRemoteEventAfterLastOpenMs === null
-        ) {
-          firstRemoteEventAfterLastOpenMs = performance.now() - lastOpenStartedAt;
-        }
         if (event.type === "remote" && event.tick !== undefined) {
           remoteTickTotals.pullAttempted += event.tick.pullAttempted ?? 0;
           remoteTickTotals.pushAccepted += event.tick.pushAccepted ?? 0;
@@ -594,11 +576,7 @@ export async function installHostedDevicePage(
         await closing?.close();
         await delay(1_300);
       };
-      const openTimed = async (remoteEnabled: boolean): Promise<HostedOpenTiming> => {
-        await close();
-        const startedAt = performance.now();
-        lastOpenStartedAt = startedAt;
-        firstRemoteEventAfterLastOpenMs = null;
+      const open = async (remoteEnabled: boolean) => {
         const created = new ConvexEmbeddedClient(
           remoteEnabled ? { url: remoteUrl } : {},
         ) as BrowserClient;
@@ -610,16 +588,6 @@ export async function installHostedDevicePage(
         });
         await created.open();
         startWatch();
-        const initialRows = await rows();
-        return {
-          firstLocalQueryMs: performance.now() - startedAt,
-          localRowCount: initialRows.length,
-          localTitle:
-            initialRows.length === 1 ? initialRows[0]!.title : (initialRows.at(-1)?.title ?? null),
-        };
-      };
-      const open = async (remoteEnabled: boolean) => {
-        await openTimed(remoteEnabled);
       };
       const state: HostedDeviceState & {
         connectionState(): {
@@ -727,8 +695,6 @@ export async function installHostedDevicePage(
           return current[0]!;
         },
         open,
-        openTimed,
-        firstRemoteEventAfterLastOpenMs: () => firstRemoteEventAfterLastOpenMs,
         idMappings,
         projections,
         remoteTickTotals,
