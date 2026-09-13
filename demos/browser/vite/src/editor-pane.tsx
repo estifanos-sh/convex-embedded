@@ -67,13 +67,22 @@ interface EditorPaneProps {
 const EditorPane = memo(
   forwardRef<EditorPaneHandle, EditorPaneProps>(function EditorPane(props, ref): ReactElement {
     const body = useBodyDocument(props.documentId, props.reopenNonce, props.reportError);
-    const { binding, close, flush, flushCommits, pending: bodyPending, status } = body;
+    const {
+      binding,
+      close,
+      error: bodyError,
+      flush,
+      flushCommits,
+      pending: bodyPending,
+      retry: retryBody,
+      status,
+    } = body;
     useEffect(() => props.onStatusChange(status), [props.onStatusChange, status]);
     const editorFocusedRef = useRef(false);
     const uploadInputRef = useRef<HTMLInputElement | null>(null);
     const pendingUploadBlockRef = useRef<PendingUploadBlock | null>(null);
     const slashFrameRef = useRef<number | undefined>(undefined);
-    const bodyKey = binding ? `${binding.documentId}:${binding.generation}` : "unbound";
+    const bodyKey = binding?.key ?? "unbound";
     const editor = useCreateBlockNote(
       {
         disableExtensions: binding ? binding.extension.disableExtensions : undefined,
@@ -114,8 +123,8 @@ const EditorPane = memo(
     );
 
     useEffect(() => {
-      editor.isEditable = binding !== null && !bodyPending;
-    }, [binding, bodyPending, editor]);
+      editor.isEditable = binding !== null && !bodyPending && bodyError === null;
+    }, [binding, bodyError, bodyPending, editor]);
 
     useEffect(() => {
       const onFocusIn = (event: FocusEvent): void => {
@@ -127,14 +136,15 @@ const EditorPane = memo(
     }, []);
 
     useEffect(() => {
-      if (binding === null || bodyPending || !editorFocusedRef.current) return;
+      if (binding === null || bodyError !== null || bodyPending || !editorFocusedRef.current)
+        return;
       const restore = window.setTimeout(() => {
         const last = editor.document.at(-1);
         if (last) editor.setTextCursorPosition(last, "end");
         editor.focus();
       }, 0);
       return () => window.clearTimeout(restore);
-    }, [binding, bodyPending, editor]);
+    }, [binding, bodyError, bodyPending, editor]);
 
     const updateSlashPalette = useCallback(
       (currentEditor: typeof editor) => {
@@ -338,18 +348,28 @@ const EditorPane = memo(
           </div>
         ) : null}
         <div className="editor-shell documentEnter" aria-busy={bodyPending} key={bodyKey}>
-          <BlockNoteView
-            editor={editor}
-            data-theming-css-demo
-            emojiPicker={false}
-            filePanel={false}
-            formattingToolbar={false}
-            linkToolbar={false}
-            sideMenu={false}
-            slashMenu={false}
-            tableHandles={false}
-            theme="dark"
-          />
+          {bodyError === null ? (
+            <BlockNoteView
+              editor={editor}
+              data-theming-css-demo
+              emojiPicker={false}
+              filePanel={false}
+              formattingToolbar={false}
+              linkToolbar={false}
+              sideMenu={false}
+              slashMenu={false}
+              tableHandles={false}
+              theme="dark"
+            />
+          ) : (
+            <div className="editorLoadError" role="alert">
+              <strong>This document could not be opened.</strong>
+              <span>{bodyError}</span>
+              <button className="textButton" type="button" onClick={retryBody}>
+                Retry opening
+              </button>
+            </div>
+          )}
         </div>
       </>
     );

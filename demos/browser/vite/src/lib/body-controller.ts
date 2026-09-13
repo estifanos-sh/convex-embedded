@@ -10,6 +10,17 @@ type EditorBinding = Pick<
   "apply" | "close" | "flush" | "flushCommits" | "status" | "subscribe"
 >;
 
+export type BodyOpenPhase = "failed" | "pending" | "ready";
+
+export function bodyOpenPhase(state: {
+  failedKey: string | null;
+  openedKey: string | null;
+  sessionKey: string;
+}): BodyOpenPhase {
+  if (state.openedKey === state.sessionKey) return "ready";
+  return state.failedKey === state.sessionKey ? "failed" : "pending";
+}
+
 export interface BodyController {
   apply(transaction: Transaction): Promise<void>;
   close(): Promise<void>;
@@ -74,7 +85,7 @@ export function openBodyController(options: {
       closed = true;
       closing = (async () => {
         try {
-          await opening;
+          await opening?.catch(() => undefined);
           await binding?.close();
         } finally {
           stopStatus?.();

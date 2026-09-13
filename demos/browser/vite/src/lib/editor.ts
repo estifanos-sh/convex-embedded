@@ -46,6 +46,7 @@ export type EditorState = {
 
 const affinity = { start: "fixed", end: "fixed" } as const;
 const marks = new Set([...Object.keys(defaultStyleSpecs), "link"]);
+const markReadConcurrency = 16;
 
 function checkedMark(key: string, value: unknown): string | boolean {
   if (!marks.has(key) || (key === "link" && typeof value !== "string"))
@@ -103,6 +104,25 @@ async function pages<T>(
     if (cursor === page.continueCursor) throw new Error("Editor read did not advance");
     cursor = page.continueCursor;
   }
+}
+
+async function concurrentMap<T, R>(
+  values: readonly T[],
+  concurrency: number,
+  run: (value: T) => Promise<R>,
+): Promise<R[]> {
+  const result: R[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, values.length) }, async () => {
+      for (;;) {
+        const index = next++;
+        if (index >= values.length) return;
+        result[index] = await run(values[index]!);
+      }
+    }),
+  );
+  return result;
 }
 
 function scalar(write: { id: PlanScalar["operationId"] }, offset: number): PlanScalar {
@@ -223,33 +243,39 @@ async function readInline(field: EditorField, value: unknown, key: string, state
   const runs = await pages<any>((paginationOpts) => text.list({ paginationOpts }));
   const scalars = runs.flatMap((run) => [...run.scalarIds]) as Scalar[];
   state.texts.set(key, { ref: ref.id, scalars });
+  const characters = runs.flatMap((run) =>
+    Array.from(run.text, (character, offset) => ({
+      character,
+      scalarId: run.scalarIds[offset],
+    })),
+  );
+  const marksByCharacter = await concurrentMap(characters, markReadConcurrency, ({ scalarId }) =>
+    pages<any>((paginationOpts) => text.mark.list({ scalarId, paginationOpts })),
+  );
   const content: Inline = [];
-  for (const run of runs) {
-    for (const [offset, character] of Array.from(run.text).entries()) {
-      const entries = await pages<any>((paginationOpts) =>
-        text.mark.list({ scalarId: run.scalarIds[offset], paginationOpts }),
-      );
-      const styles = Object.fromEntries(
-        entries.filter((entry) => entry.key !== "link").map((entry) => [entry.key, entry.value]),
-      );
-      const link = entries.find((entry) => entry.key === "link");
-      const item = { type: "text" as const, text: character as string, styles };
-      const previous = content.at(-1);
-      const same = (other: Record<string, unknown>) =>
-        Object.keys(other).length === Object.keys(styles).length &&
-        Object.entries(styles).every(([name, style]) => other[name] === style);
-      if (link) {
-        if (typeof link.value !== "string") throw new Error("Invalid native link mark");
-        if (
-          previous?.type === "link" &&
-          previous.href === link.value &&
-          same(previous.content.at(-1)!.styles)
-        )
-          previous.content.at(-1)!.text += character;
-        else content.push({ type: "link", href: link.value, content: [item] });
-      } else if (previous?.type === "text" && same(previous.styles)) previous.text += character;
-      else content.push(item);
-    }
+  for (const [{ character }, entries] of characters.map(
+    (entry, index) => [entry, marksByCharacter[index]!] as const,
+  )) {
+    const styles = Object.fromEntries(
+      entries.filter((entry) => entry.key !== "link").map((entry) => [entry.key, entry.value]),
+    );
+    const link = entries.find((entry) => entry.key === "link");
+    const item = { type: "text" as const, text: character as string, styles };
+    const previous = content.at(-1);
+    const same = (other: Record<string, unknown>) =>
+      Object.keys(other).length === Object.keys(styles).length &&
+      Object.entries(styles).every(([name, style]) => other[name] === style);
+    if (link) {
+      if (typeof link.value !== "string") throw new Error("Invalid native link mark");
+      if (
+        previous?.type === "link" &&
+        previous.href === link.value &&
+        same(previous.content.at(-1)!.styles)
+      )
+        previous.content.at(-1)!.text += character;
+      else content.push({ type: "link", href: link.value, content: [item] });
+    } else if (previous?.type === "text" && same(previous.styles)) previous.text += character;
+    else content.push(item);
   }
   return content;
 }
@@ -405,6 +431,56 @@ function inlineScalars(content: Inline | undefined) {
         });
   }
   return result;
+}
+
+export function editorTransactionTextTargets(
+  state: EditorState,
+  transaction: Transaction,
+): string[] | null {
+  const before = flatten(docToBlocks(transaction.before) as Block[]);
+  const after = flatten(docToBlocks(transaction.doc) as Block[]);
+  if (before.size !== after.size) return null;
+  const targets: string[] = [];
+  for (const [id, next] of after) {
+    const prior = before.get(id);
+    if (
+      !prior ||
+      !state.blocks.has(id) ||
+      prior.parent !== next.parent ||
+      prior.index !== next.index
+    )
+      return null;
+    const oldContent = prior.block.content;
+    const newContent = next.block.content;
+    if (Array.isArray(oldContent) && Array.isArray(newContent)) {
+      const oldText = inlineScalars(oldContent)
+        .map(({ value }) => value)
+        .join("");
+      const newText = inlineScalars(newContent)
+        .map(({ value }) => value)
+        .join("");
+      if (oldText !== newText) targets.push(id);
+    } else if (JSON.stringify(oldContent) !== JSON.stringify(newContent)) return null;
+  }
+  return targets;
+}
+
+export async function refreshEditorTextBindings(
+  field: EditorField,
+  state: EditorState,
+  keys: readonly string[],
+): Promise<void> {
+  await Promise.all(
+    keys.map(async (key) => {
+      const binding = required(state.texts, key);
+      const text = await handle(field, { id: binding.ref, kind: "text" }, "text");
+      const runs = await pages<any>((paginationOpts) => text.list({ paginationOpts }));
+      state.texts.set(key, {
+        ref: binding.ref,
+        scalars: runs.flatMap((run) => [...run.scalarIds]) as Scalar[],
+      });
+    }),
+  );
 }
 
 function updateText<RootSetMember>(

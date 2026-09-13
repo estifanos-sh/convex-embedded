@@ -10,7 +10,9 @@ interface EditorFieldFixture {
   group: any;
   invalidate(): void;
   logs: { method: string; args: any }[];
+  maxConcurrentMarkReads(): number;
   publications(): number;
+  reads: string[];
   restore(saved: unknown): void;
 }
 
@@ -18,6 +20,9 @@ export function createEditorField(): EditorFieldFixture {
   let ordinal = 0;
   const id = () => ({ key: String(++ordinal), bytes: new ArrayBuffer(77) });
   const logs: { method: string; args: any }[] = [];
+  const reads: string[] = [];
+  let activeMarkReads = 0;
+  let maxConcurrentMarkReads = 0;
   const handles = new Map<string, any>();
   const stores: { entries: Map<string, any>; nodes: any[]; chars: any[] }[] = [];
   const make = (kind: string) => {
@@ -147,7 +152,16 @@ export function createEditorField(): EditorFieldFixture {
           for (const scalar of args.scalarIds) charFor(scalar).marks.delete(args.key);
           return result;
         },
-        list: async ({ scalarId }: any) => page([...charFor(scalarId).marks.values()]),
+        list: async ({ scalarId }: any) => {
+          activeMarkReads++;
+          maxConcurrentMarkReads = Math.max(maxConcurrentMarkReads, activeMarkReads);
+          try {
+            await Promise.resolve();
+            return page([...charFor(scalarId).marks.values()]);
+          } finally {
+            activeMarkReads--;
+          }
+        },
       },
     };
     return handle;
@@ -334,10 +348,14 @@ export function createEditorField(): EditorFieldFixture {
     epoch: () => 1n,
     execute,
     read: ({ address, method, args }) => {
+      reads.push(method);
       const handle = target(address);
       return method.startsWith("mark.") ? handle.mark[method.slice(5)](args) : handle[method](args);
     },
-    container: async (ref) => (handles.has(ref.id.key) ? "active" : null),
+    container: async (ref) => {
+      reads.push("container.get");
+      return handles.has(ref.id.key) ? "active" : null;
+    },
     status: () => ({ lifecycle: "ready", dirty: false, error: null, refused: 0 }),
     subscribe: (listener) => {
       listeners.add(listener);
@@ -357,7 +375,9 @@ export function createEditorField(): EditorFieldFixture {
   return {
     ...model,
     bind: () => bindField<CrdtDocScope<EditorProjection>, "map">(backend(), "map"),
+    maxConcurrentMarkReads: () => maxConcurrentMarkReads,
     publications: () => publications,
+    reads,
     invalidate: () => {
       for (const listener of listeners) listener({ type: "change" });
     },

@@ -113,17 +113,34 @@ test("local Unicode transactions publish once and remote refresh never authors",
   await binding.close();
 });
 
-test("a text edit authors only text operations and keeps the mounted document", async () => {
+test("text marks are read with bounded concurrency instead of in a character waterfall", async () => {
+  const model = createEditorField();
+  const text = "x".repeat(32);
+  const binding = await openEditorBinding(model.bind(), port(), [
+    {
+      ...initial[0],
+      content: [{ type: "text", text, styles: {} }],
+    },
+  ]);
+
+  expect(model.reads.filter((method) => method === "mark.list")).toHaveLength(text.length);
+  expect(model.maxConcurrentMarkReads()).toBe(16);
+  await binding.close();
+});
+
+test("a text edit refreshes only its causal text binding and keeps the mounted document", async () => {
   const model = createEditorField();
   const target = port();
   const binding = await openEditorBinding(model.bind(), target, initial);
   const before = model.logs.length;
+  const readsBefore = model.reads.length;
   const transaction = target.editor().prosemirrorState.tr.insertText("é", 4);
   target.commit(transaction.doc);
   await binding.apply(transaction);
   await binding.flush();
 
   expect(model.logs.slice(before).map(({ method }) => method)).toEqual(["text.insert"]);
+  expect(model.reads.slice(readsBefore)).toEqual(["container.get", "list"]);
   expect(target.replacements()).toBe(1);
   await binding.close();
 });

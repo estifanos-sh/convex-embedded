@@ -835,6 +835,28 @@
     color: var(--color-content-primary);
   }
 
+  .editorLoadError {
+    display: grid;
+    width: min(520px, calc(100% - 40px));
+    gap: 10px;
+    margin: clamp(2rem, 8vh, 5rem) auto;
+    border: 1px solid rgb(255 202 193 / 28%);
+    border-radius: 10px;
+    background: var(--color-background-secondary);
+    padding: 20px;
+  }
+
+  .editorLoadError span {
+    color: var(--color-content-secondary);
+    font-size: 13px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .editorLoadError .textButton {
+    width: fit-content;
+  }
+
   .editor-shell .bn-container {
     height: 100%;
     min-height: 100%;

@@ -1,10 +1,12 @@
-import type { Block } from "@blocknote/core";
+import { docToBlocks, type Block } from "@blocknote/core";
 import type { Node } from "prosemirror-model";
 import type { Transaction } from "prosemirror-state";
 import {
   authorEditorTransaction,
+  editorTransactionTextTargets,
   initializeEditor,
   readEditor,
+  refreshEditorTextBindings,
   type EditorField,
   type EditorState,
   type EditorStatus,
@@ -28,6 +30,7 @@ export async function openEditorBinding(
   let generation = 0;
   let queued = 0;
   let localWrites = 0;
+  let localInvalidations = 0;
   let refreshRequested = false;
   let refreshQueued = false;
   let initialized = false;
@@ -70,7 +73,7 @@ export async function openEditorBinding(
     notify();
     return result;
   };
-  const refresh = async () => {
+  const refresh = async (forceReplace = false) => {
     const current = revision;
     const snapshot = await readEditor(field);
     if (closed) return;
@@ -79,6 +82,7 @@ export async function openEditorBinding(
       return;
     }
     state = snapshot.state;
+    if (!forceReplace && localWrites > 1) return;
     if (port.matches?.(snapshot.document)) {
       const current = port.current?.();
       if (current) {
@@ -109,7 +113,8 @@ export async function openEditorBinding(
   };
   const stopChanges = field.change.subscribe({
     listener: () => {
-      refreshRequested = true;
+      if (localWrites > 0) localInvalidations++;
+      else refreshRequested = true;
       scheduleRefresh();
     },
   });
@@ -120,6 +125,7 @@ export async function openEditorBinding(
         initializeEditor(group as never, initialDocument);
         return null;
       });
+    refreshRequested = false;
     await refresh();
     initialized = true;
     scheduleRefresh();
@@ -150,17 +156,33 @@ export async function openEditorBinding(
         try {
           if (acceptedGeneration !== generation)
             throw new Error("Editor transaction was invalidated by a failed group");
+          if (localInvalidations > 0) {
+            refreshRequested = true;
+            localInvalidations = 0;
+          }
+          const textTargets = editorTransactionTextTargets(state, transaction);
           await field.group.create((group) => {
             authorEditorTransaction(group as never, state, transaction);
             return null;
           });
-          await refresh();
+          if (localInvalidations > 1) refreshRequested = true;
+          localInvalidations = 0;
+          if (textTargets === null || refreshRequested) {
+            refreshRequested = false;
+            await refresh();
+          } else {
+            await refreshEditorTextBindings(field, state, textTargets);
+            const current = port.current?.();
+            if (document?.eq(transaction.doc) && (!current || !current.eq(transaction.doc))) {
+              replace(docToBlocks(transaction.doc) as Block[]);
+            }
+          }
           error = null;
         } catch (cause) {
           generation++;
           revision++;
           report(cause);
-          await refresh();
+          await refresh(true);
           throw cause;
         } finally {
           localWrites--;

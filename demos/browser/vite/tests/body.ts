@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 
 import { createEditorField } from "./editor.fixture";
-import type { BodyController } from "../src/lib/body-controller";
+import { bodyOpenPhase, type BodyController } from "../src/lib/body-controller";
 import { openBodyController } from "./testkit/editor";
 
 const initial: Parameters<typeof openBodyController>[0]["initial"] = [
@@ -76,6 +76,33 @@ test("body controller forwards ready editor operations", async () => {
   expect(apply).toHaveBeenCalledWith(transaction);
   expect(flush).toHaveBeenCalledOnce();
   expect(flushCommits).toHaveBeenCalledOnce();
+});
+
+test("a failed field open is terminal for its attempt without remaining busy", async () => {
+  const open = vi.fn(async () => {
+    throw new Error("Authorized CRDT field has no initialized lineage");
+  });
+  const controller = openBodyController({
+    initial,
+    open,
+    replace: () => ({}) as never,
+  });
+
+  const first = controller.open();
+  const second = controller.open();
+  expect(first).toBe(second);
+  const firstFailure = expect(first).rejects.toThrow("no initialized lineage");
+  const secondFailure = expect(second).rejects.toThrow("no initialized lineage");
+  await Promise.all([firstFailure, secondFailure]);
+  expect(open).toHaveBeenCalledOnce();
+  expect(
+    bodyOpenPhase({
+      failedKey: "document:0",
+      openedKey: null,
+      sessionKey: "document:0",
+    }),
+  ).toBe("failed");
+  await controller.close();
 });
 
 test("body controller closes a field that resolves after release begins", async () => {

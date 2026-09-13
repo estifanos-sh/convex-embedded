@@ -6,7 +6,7 @@ import { api } from "../../../../../convex/_generated/api";
 import type { Id } from "../../../../../convex/_generated/dataModel";
 
 import { client } from "./client";
-import { openBodyController, type BodyController } from "./body-controller";
+import { bodyOpenPhase, openBodyController, type BodyController } from "./body-controller";
 import type { EditorField } from "./editor";
 import {
   nativeEditorDocument,
@@ -33,11 +33,13 @@ const noSubscription = () => {};
 function createBodySession(
   documentId: Id<"documents">,
   reopenNonce: number,
+  retryNonce: number,
   reportError: (message: string) => void,
   view: ViewPort,
   onOpened: (key: string) => void,
+  onFailed: (key: string, message: string) => void,
 ): BodySession {
-  const key = `${documentId}:${reopenNonce}`;
+  const key = `${documentId}:${reopenNonce}:${retryNonce}`;
   const controller = openBodyController({
     initial: emptyBlocks,
     open: async () =>
@@ -78,7 +80,10 @@ function createBodySession(
           if (!released) onOpened(key);
         })
         .catch((cause) => {
-          if (!released) reportError(cause instanceof Error ? cause.message : String(cause));
+          if (released) return;
+          const message = cause instanceof Error ? cause.message : String(cause);
+          onFailed(key, message);
+          reportError(message);
         });
       return () => {
         released = true;
@@ -104,16 +109,37 @@ export function useBodyDocument(
     if (view.current === mounted) view.current = null;
   }, []);
   const [openedKey, setOpenedKey] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const onOpened = useCallback((key: string) => {
+    setOpenedKey(key);
+    setFailure((current) => (current?.key === key ? null : current));
+  }, []);
+  const onFailed = useCallback((key: string, message: string) => {
+    setFailure({ key, message });
+  }, []);
   const session = useMemo<BodySession | null>(() => {
     if (documentId === null) return null;
     return createBodySession(
       documentId,
       reopenNonce,
+      retryNonce,
       reportError,
       { clear: clearView, read: readView, set: setView },
-      setOpenedKey,
+      onOpened,
+      onFailed,
     );
-  }, [clearView, documentId, readView, reopenNonce, reportError, setView]);
+  }, [
+    clearView,
+    documentId,
+    onFailed,
+    onOpened,
+    readView,
+    reopenNonce,
+    reportError,
+    retryNonce,
+    setView,
+  ]);
   useEffect(
     () => () => {
       void session?.controller.close();
@@ -130,13 +156,24 @@ export function useBodyDocument(
   const close = useCallback(async () => await session?.controller.close(), [session]);
   const flush = useCallback(async () => await session?.controller.flush(), [session]);
   const flushCommits = useCallback(async () => await session?.controller.flushCommits(), [session]);
+  const retry = useCallback(() => setRetryNonce((current) => current + 1), []);
+  const phase =
+    session === null
+      ? "ready"
+      : bodyOpenPhase({
+          failedKey: failure?.key ?? null,
+          openedKey,
+          sessionKey: session.key,
+        });
 
   return {
     binding: session,
     close,
+    error: phase === "failed" ? (failure?.message ?? "The document failed to open.") : null,
     flush,
     flushCommits,
-    pending: session !== null && openedKey !== session.key,
+    pending: phase === "pending",
+    retry,
     status,
   };
 }
