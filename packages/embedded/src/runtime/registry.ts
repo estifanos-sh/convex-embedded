@@ -5,7 +5,6 @@ import { EmbeddedUnsupportedError } from "../lib/error";
 import { isLocalFunction, stampLocal } from "../local/internal";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdValue } from "../schema/id";
 import type { RuntimeStorageWriter, StoreSchema, WriteBatch } from "../storage/types";
-import type { RunnerMode } from "../storage/candidate";
 import { assertNoPendingCommitTs, pendingCommitTsRead } from "./pending";
 import { assertValueWalk, cloneTree, normalizeCopy } from "./codec";
 import { hostedToLocal, toSchema, type Schema } from "./database";
@@ -62,14 +61,13 @@ export interface FunctionRegistry {
 
 export function createFunctionRegistry(options: {
   localModules?: LocalModuleMap;
-  mode: RunnerMode;
 }): FunctionRegistry {
   const moduleCache = new Map<string, Promise<ModuleExports>>();
   const functionCache = new Map<string, Promise<RunnableFunction>>();
   const localFunctions = new Map<string, RunnableFunction>();
   const localConfigured = Object.keys(options.localModules ?? {}).length > 0;
   const localReady = options.localModules
-    ? ingestLocalModules(options.localModules, localFunctions, options.mode)
+    ? ingestLocalModules(options.localModules, localFunctions)
     : undefined;
   if (localReady) void localReady.catch(() => undefined);
   return {
@@ -391,7 +389,6 @@ export function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void
 async function ingestLocalModules(
   localModules: LocalModuleMap,
   table: Map<string, RunnableFunction>,
-  _mode: RunnerMode,
 ): Promise<void> {
   await Promise.all(
     Object.entries(localModules).map(async ([moduleId, load]) => {

@@ -207,7 +207,6 @@ export function createRunner(
     .map((table) => table.name);
   const registry = createFunctionRegistry({
     localModules: options.localModules,
-    mode: runnerMode,
   });
   const { localConfigured, localReady } = registry;
   const uploadUrls = new Map<string, UploadUrl>();
