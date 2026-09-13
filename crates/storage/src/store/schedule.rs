@@ -339,7 +339,7 @@ impl EmbeddedStore {
         Ok(None)
     }
 
-    pub(super) fn schedule_state(
+    fn schedule_state(
         &self,
         job_id: &str,
         expected: &str,
@@ -356,7 +356,7 @@ impl EmbeddedStore {
         })
     }
 
-    pub(super) fn schedule_state_unlocked(
+    fn schedule_state_unlocked(
         &self,
         job_id: &str,
         expected: &str,

@@ -9,8 +9,7 @@ use sea_query::{ConditionalStatement, Expr, ExprTrait, Index, Query, SqliteQuery
 use std::sync::LazyLock;
 
 const COMMITS: &str = "__embedded_commits";
-const META: &str = "__embedded_meta";
-pub(crate) const META_TABLE: &str = META;
+pub(crate) const META: &str = "__embedded_meta";
 const MUTATIONS: &str = "__embedded_mutations";
 const BLOBS: &str = "__embedded_blobs";
 const MUTATION_ID: &str = "mutation_id";

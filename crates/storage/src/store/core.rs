@@ -131,10 +131,8 @@ impl EmbeddedStore {
         let tables = store.read_tables()?;
         crate::log_open_phase("read_tables", listed);
         let cached = Instant::now();
-        let meta_table = sql::bootstrap::generation_identifier(
-            sql::ledger::META_TABLE,
-            store.driver.generation(),
-        );
+        let meta_table =
+            sql::bootstrap::generation_identifier(sql::ledger::META, store.driver.generation());
         if tables.iter().any(|table| table == &meta_table) {
             if let Some(state) =
                 store.read_meta_for_identity_unlocked(selector_key, IDENTITY_STATE_META)?
@@ -230,7 +228,7 @@ impl EmbeddedStore {
         result
     }
 
-    pub(super) fn setup_inner(&self, schema: &StoreSchema) -> Result<(), StorageError> {
+    fn setup_inner(&self, schema: &StoreSchema) -> Result<(), StorageError> {
         validate_store_schema(schema)?;
         let current_signature = schema.hash.clone();
         let schema_manifest = serde_json::to_string(schema)
@@ -746,10 +744,7 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    pub(super) fn read_doc_columns_unlocked(
-        &self,
-        table: &str,
-    ) -> Result<FxHashSet<String>, StorageError> {
+    fn read_doc_columns_unlocked(&self, table: &str) -> Result<FxHashSet<String>, StorageError> {
         let mut columns = FxHashSet::default();
         self.driver.run_rows(
             &sql::documents::read_doc_columns(table)?,
@@ -762,7 +757,7 @@ impl EmbeddedStore {
         Ok(columns)
     }
 
-    pub(super) fn read_doc_indexes_unlocked(
+    fn read_doc_indexes_unlocked(
         &self,
         table: &TableDef,
     ) -> Result<FxHashMap<String, Vec<String>>, StorageError> {
@@ -866,7 +861,7 @@ impl EmbeddedStore {
         })
     }
 
-    pub(super) fn creation_time_floor_key(&self) -> String {
+    fn creation_time_floor_key(&self) -> String {
         format!(
             "{}{}",
             sql::bootstrap::CREATION_TIME_FLOOR_PREFIX,
@@ -874,7 +869,7 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn creation_time_floor_read_unlocked(&self) -> Result<Option<f64>, StorageError> {
+    fn creation_time_floor_read_unlocked(&self) -> Result<Option<f64>, StorageError> {
         let key = self.creation_time_floor_key();
         self.bootstrap_read_unlocked(&key)?
             .map(|bytes| {
@@ -945,7 +940,7 @@ impl EmbeddedStore {
         Ok(scanned)
     }
 
-    pub(super) fn commit_seq_high_key(&self) -> String {
+    fn commit_seq_high_key(&self) -> String {
         format!(
             "{}{}",
             sql::bootstrap::COMMIT_SEQ_HIGH_PREFIX,
@@ -953,7 +948,7 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn commit_seq_high_read_unlocked(&self) -> Result<Option<i64>, StorageError> {
+    fn commit_seq_high_read_unlocked(&self) -> Result<Option<i64>, StorageError> {
         let key = self.commit_seq_high_key();
         self.bootstrap_read_unlocked(&key)?
             .map(|bytes| {
