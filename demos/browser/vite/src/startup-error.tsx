@@ -5,6 +5,13 @@ type FatalFailure = { message: string };
 let failure: FatalFailure | null = null;
 const listeners = new Set<() => void>();
 const pageTeardownMessage = "ConvexEmbeddedClient worker was terminated during page teardown.";
+const artifactContractMismatch = /storage artifact (?:binding|wire) contract mismatch at /i;
+
+export function startupFailureGuidance(message: string): string | null {
+  return artifactContractMismatch.test(message)
+    ? "Rebuild the browser WASM storage artifact, restart the development build if needed, then reload this page. Deleting local data will not update stale code."
+    : null;
+}
 
 export function isPageTeardownFailure(error: unknown): boolean {
   return error instanceof Error && error.message === pageTeardownMessage;
@@ -53,9 +60,11 @@ export class DemoErrorBoundary extends Component<
 }
 
 function FatalStartupError(props: FatalFailure): ReactElement {
+  const guidance = startupFailureGuidance(props.message);
   return (
     <main className="fatalStartupError" role="alert">
       <h1>Convex Embedded could not start</h1>
+      {guidance === null ? null : <p>{guidance}</p>}
       <p>{props.message}</p>
     </main>
   );

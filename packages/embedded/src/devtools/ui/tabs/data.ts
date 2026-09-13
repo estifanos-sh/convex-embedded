@@ -2,6 +2,7 @@
 
 import { onCleanup, onMount } from "solid-js";
 
+import { runtimeFailureRecovery } from "../../core/runtime-failure";
 import type {
   EmbeddedDevtoolsSchemaTable,
   EmbeddedDevtoolsSource,
@@ -150,13 +151,16 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       return;
     }
     if (snapshot.runtime.status === "error") {
+      const recovery = runtimeFailureRecovery(snapshot.runtime.error);
       list.append(
         errorState(
-          "Runtime unavailable",
-          "The local runtime could not provide a snapshot.",
+          recovery.title,
+          recovery.summary,
           snapshot.runtime.error,
-          () => void refreshRuntimeRows(),
-          source.canResetFailedLocalStore() ? () => void resetFailedLocalStore() : undefined,
+          recovery.retry ? () => void refreshRuntimeRows() : undefined,
+          recovery.reset && source.canResetFailedLocalStore()
+            ? () => void resetFailedLocalStore()
+            : undefined,
           resetPending,
           true,
         ),
@@ -193,13 +197,16 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       if (snapshot.runtime.status === "loading") {
         main.append(empty("Loading tables..."));
       } else if (snapshot.runtime.status === "error") {
+        const recovery = runtimeFailureRecovery(snapshot.runtime.error);
         main.append(
           errorState(
-            "Runtime unavailable",
-            "The local runtime could not provide a snapshot.",
+            recovery.title,
+            recovery.summary,
             snapshot.runtime.error,
-            () => void refreshRuntimeRows(),
-            source.canResetFailedLocalStore() ? () => void resetFailedLocalStore() : undefined,
+            recovery.retry ? () => void refreshRuntimeRows() : undefined,
+            recovery.reset && source.canResetFailedLocalStore()
+              ? () => void resetFailedLocalStore()
+              : undefined,
             resetPending,
           ),
         );
@@ -231,13 +238,16 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       ),
     );
     if (snapshot.runtime.status === "error") {
+      const recovery = runtimeFailureRecovery(snapshot.runtime.error);
       main.append(
         errorState(
-          "Runtime unavailable",
-          "The local runtime could not provide a snapshot.",
+          recovery.title,
+          recovery.summary,
           snapshot.runtime.error,
-          () => void refreshRuntimeRows(),
-          source.canResetFailedLocalStore() ? () => void resetFailedLocalStore() : undefined,
+          recovery.retry ? () => void refreshRuntimeRows() : undefined,
+          recovery.reset && source.canResetFailedLocalStore()
+            ? () => void resetFailedLocalStore()
+            : undefined,
           resetPending,
         ),
       );
@@ -655,7 +665,7 @@ function errorState(
   title: string,
   summary: string,
   message: string | null,
-  retry: () => void,
+  retry?: () => void,
   reset?: () => void,
   resetPending = false,
   compact = false,
@@ -673,19 +683,21 @@ function errorState(
           el("summary", { text: "Show error details" }),
           el("pre", { className: "ce-state-detail", text: message }),
         ),
-    el(
-      "div",
-      { className: "ce-state-actions" },
-      button("Retry", retry, "", resetPending),
-      reset
-        ? button(
-            resetPending ? "Reopening local store…" : "Delete local store and reopen",
-            reset,
-            "ce-button-danger",
-            resetPending,
-          )
-        : null,
-    ),
+    retry || reset
+      ? el(
+          "div",
+          { className: "ce-state-actions" },
+          retry ? button("Retry", retry, "", resetPending) : null,
+          reset
+            ? button(
+                resetPending ? "Reopening local store…" : "Delete local store and reopen",
+                reset,
+                "ce-button-danger",
+                resetPending,
+              )
+            : null,
+        )
+      : null,
   );
 }
 

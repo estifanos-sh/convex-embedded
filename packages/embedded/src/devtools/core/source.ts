@@ -1,7 +1,11 @@
 import { errorMessage, reportListenerError } from "../../lib/error";
 import type { EmbeddedClient } from "../../runtime/client";
 import type { DiagnosticEvent } from "../../runtime/events";
-import { readDevtoolsBridge, type DevtoolsBridge } from "../../runtime/bridge";
+import {
+  readDevtoolsBridge,
+  type DevtoolsBridge,
+  type DevtoolsClientSnapshot,
+} from "../../runtime/bridge";
 import type { RunnerDevtoolsRows, RunnerDevtoolsSnapshot } from "../../runtime/runner";
 import type {
   EmbeddedDevtoolsCrdt,
@@ -14,6 +18,7 @@ import type {
 import { emptyCrdt, emptySnapshot, mergeSnapshots } from "./types";
 import { crdtView } from "./crdt";
 import { ReplicationLog } from "./replication";
+import { runtimeFailureRecovery } from "./runtime-failure";
 
 /**
  * Creates a live devtools source for an open embedded client.
@@ -31,12 +36,14 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private runtimeError: string | null = null;
   private runtimeStatus: EmbeddedDevtoolsRuntime["status"] = "loading";
   private snapshot: EmbeddedDevtoolsSnapshot = emptySnapshot();
+  private clientSnapshot: DevtoolsClientSnapshot | undefined;
   private disposed = false;
   private refreshPromise: Promise<void> | undefined;
   private refreshRequestId = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private eventTimer: ReturnType<typeof setTimeout> | undefined;
-  private pendingClientRebuild = false;
+  private pendingSnapshotRebuild = false;
+  private pendingClientRead = false;
   private readonly pendingViews = new Set<EmbeddedDevtoolsView>();
   private readonly unsubscribe: () => void;
   private readonly replicationLog = new ReplicationLog();
@@ -112,7 +119,9 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
 
   async resetFailedLocalStore(): Promise<void> {
     if (!this.canResetFailedLocalStore()) {
-      throw new Error("Local-store reset is available only after a runtime snapshot failure.");
+      throw new Error(
+        "Local-store reset is available only after a recoverable local-store failure.",
+      );
     }
     try {
       await this.bridge.resetLocalStore();
@@ -129,14 +138,18 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   }
 
   canResetFailedLocalStore(): boolean {
-    return this.runtimeStatus === "error" && this.bridge.canResetLocalStore();
+    return (
+      this.runtimeStatus === "error" &&
+      runtimeFailureRecovery(this.runtimeError).reset &&
+      this.bridge.canResetLocalStore()
+    );
   }
 
   clearActivity(): void {
     this.bridge.clearActivity();
     this.replicationLog.clear();
     this.crdt = emptyCrdt();
-    this.rebuild();
+    this.rebuild(true);
     this.emit("activity");
     this.emit("replication");
     this.emit("crdt");
@@ -219,29 +232,34 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     }, 0);
   }
 
-  private queueView(view: EmbeddedDevtoolsView): void {
+  private queueView(view: EmbeddedDevtoolsView, readClient = false): void {
     if (!this.hasViewListeners(view)) return;
-    this.pendingClientRebuild = true;
+    this.pendingSnapshotRebuild = true;
+    this.pendingClientRead ||= readClient;
     this.pendingViews.add(view);
     this.scheduleInvalidation();
   }
 
   private flushInvalidations(): void {
     if (this.disposed) return;
-    if (this.pendingClientRebuild) {
-      this.pendingClientRebuild = false;
-      this.rebuild();
+    if (this.pendingSnapshotRebuild) {
+      this.pendingSnapshotRebuild = false;
+      const readClient = this.pendingClientRead;
+      this.pendingClientRead = false;
+      this.rebuild(readClient);
     }
     const views = [...this.pendingViews];
     this.pendingViews.clear();
     for (const view of views) this.emit(view);
   }
 
-  private rebuild(): void {
-    const client = this.bridge.snapshot();
+  private rebuild(readClient = false): void {
+    if (readClient || this.clientSnapshot === undefined) {
+      this.clientSnapshot = this.bridge.snapshot();
+    }
     const replication = this.replicationLog.read();
     this.snapshot = mergeSnapshots(
-      client,
+      this.clientSnapshot,
       this.runtime,
       this.crdt,
       replication,
@@ -265,9 +283,11 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   }
 
   private queueDiagnostic(event: DiagnosticEvent): void {
-    if (event.type === "operation" || event.type === "span") this.queueView("activity");
+    if (event.type === "operation") this.queueView("activity", true);
+    if (event.type === "span") this.queueView("activity");
     if (event.type === "operation" && event.kind === "upload") this.queueView("storage");
     if (event.type === "data") {
+      this.queueView("activity", true);
       this.queueView("data");
       if (this.hasViewListeners("data")) this.scheduleRuntimeRefresh();
     }
