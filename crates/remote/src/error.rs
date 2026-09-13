@@ -63,7 +63,7 @@ impl RemoteError {
     /// code and the text the device parses.
     ///
     /// The message is bounded like a mutation cause. A pull failure is not always driver-authored:
-    /// `function_result_error(EMBEDDED_PULL, …)` interpolates a hosted `ConvexError`'s message
+    /// `function_result_error(WIRE_ENDPOINT_PULL, …)` interpolates a hosted `ConvexError`'s message
     /// and data into [`Self::Protocol`], so untrusted application text of any length can reach
     /// this lane exactly as it can reach `push_error`.
     #[must_use]

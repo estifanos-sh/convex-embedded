@@ -1107,10 +1107,6 @@ mod tests {
         })
     }
 
-    fn response(bytes: &[u8]) -> wire::Response {
-        decode_response(bytes)
-    }
-
     fn decode_response(bytes: &[u8]) -> wire::Response {
         // The full response decoder lives in TypeScript. Tests only need the fields below, so
         // decode them through the same tiny MessagePack grammar by checking round-trip behavior.
@@ -1147,14 +1143,14 @@ mod tests {
                 "indexes": [{"name": "by_status", "fields": ["status"], "columns": ["status"]}],
             }],
         }]);
-        assert!(response(&request_bytes(handle, &request("setup", &schema, vec![]))).ok);
+        assert!(decode_response(&request_bytes(handle, &request("setup", &schema, vec![]))).ok);
         let write = request(
             "blobWrite",
             &serde_json::json!(["key", {"$buffer": 0}]),
             vec![vec![1, 2, 3]],
         );
-        assert!(response(&request_bytes(handle, &write)).ok);
-        let read = response(&request_bytes(
+        assert!(decode_response(&request_bytes(handle, &write)).ok);
+        let read = decode_response(&request_bytes(
             handle,
             &request("blobRead", &serde_json::json!(["key"]), vec![]),
         ));
@@ -1172,9 +1168,9 @@ mod tests {
             "freshIds": [{"table": "issues", "id": "issues|local"}],
             "dataOnlyIds": [],
         }, {"source": "local", "includeChanges": false}]);
-        assert!(response(&request_bytes(handle, &request("commit", &commit, vec![]))).ok);
+        assert!(decode_response(&request_bytes(handle, &request("commit", &commit, vec![]))).ok);
         assert!(
-            response(&request_bytes(
+            decode_response(&request_bytes(
                 handle,
                 &request(
                     "docRead",
@@ -1195,9 +1191,9 @@ mod tests {
             }],
             "localFieldDeletes": [],
         }, {"source": "device", "includeChanges": false}]);
-        assert!(response(&request_bytes(handle, &request("commit", &overlay, vec![]))).ok);
+        assert!(decode_response(&request_bytes(handle, &request("commit", &overlay, vec![]))).ok);
         assert!(
-            response(&request_bytes(
+            decode_response(&request_bytes(
                 handle,
                 &request(
                     "localFieldsRead",
@@ -1208,7 +1204,7 @@ mod tests {
             .ok
         );
         assert!(
-            response(&request_bytes(
+            decode_response(&request_bytes(
                 handle,
                 &request(
                     "docPageRead",
@@ -1421,7 +1417,7 @@ mod tests {
                 "indexes": [{"name": "by_status", "fields": ["status"], "columns": ["status"]}],
             }],
         }]);
-        assert!(response(&request_bytes(handle, &request("setup", &schema, vec![]))).ok);
+        assert!(decode_response(&request_bytes(handle, &request("setup", &schema, vec![]))).ok);
         for index in 0..40 {
             let commit = serde_json::json!([{
                 "docWrites": [{
@@ -1435,7 +1431,9 @@ mod tests {
                 "freshIds": [{"table": "issues", "id": format!("issues|{index:03}")}],
                 "dataOnlyIds": [],
             }, {"source": "local", "includeChanges": false}]);
-            assert!(response(&request_bytes(handle, &request("commit", &commit, vec![]))).ok);
+            assert!(
+                decode_response(&request_bytes(handle, &request("commit", &commit, vec![]))).ok
+            );
         }
         let wal = format!("{path_string}-wal");
         let before = std::fs::metadata(&wal).map_or(0, |meta| meta.len());

@@ -16,7 +16,8 @@ use convex_sync_types::SessionId;
 use sha2::{Digest, Sha256};
 use storage::{
     AuthoritativeRow, IdMappingContent, PendingUpload, PushEnvelope, PushOutcome, PushResponse,
-    UploadLeaseWrite, CURRENT_WIRE_CONTRACT_ID,
+    UploadLeaseWrite, CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH,
+    WIRE_ENDPOINT_UPLOAD,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -231,15 +232,13 @@ impl RemoteHandle {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 type DefaultRemoteStore = Arc<storage::EmbeddedStore>;
+
 #[cfg(not(target_arch = "wasm32"))]
 type DefaultRemoteClock = crate::store::SystemRemoteClock;
 #[cfg(not(target_arch = "wasm32"))]
 type DefaultRemoteUploader = upload::HttpRemoteUploader;
 
-#[cfg(target_arch = "wasm32")]
-type DefaultRemoteStore = Arc<storage::EmbeddedStore>;
 #[cfg(target_arch = "wasm32")]
 type DefaultRemoteClock = crate::store::UnavailableRemoteClock;
 #[cfg(target_arch = "wasm32")]
@@ -938,7 +937,7 @@ where
             )
             .await?;
         let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(protocol::EMBEDDED_PULL, &result));
+            return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
         };
         let accepted =
             parse_identity_response(&serde_json::Value::from(value), &[CURRENT_WIRE_CONTRACT_ID])?;
@@ -1479,7 +1478,7 @@ where
             return Ok(false);
         };
         if prior_outcome == PushOutcome::Applied || envelope.replay_id != envelope.mutation_id {
-            return Err(function_result_error(protocol::EMBEDDED_PUSH, result));
+            return Err(function_result_error(WIRE_ENDPOINT_PUSH, result));
         }
         let replay_id = format!("replay:{}", Uuid::new_v4());
         self.store.remote_push_replay_write(
@@ -1750,7 +1749,7 @@ where
                     .await?;
                 tick.merge(queried);
                 let FunctionResult::Value(value) = result else {
-                    return Err(function_result_error(protocol::EMBEDDED_PULL, &result));
+                    return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
                 };
                 let page = pull::decode_cursor(value)?;
                 if page.found {
@@ -1828,7 +1827,7 @@ where
             .await?;
         tick.merge(remote_tick);
         if !matches!(result, FunctionResult::Value(Value::Null)) {
-            return Err(function_result_error(protocol::EMBEDDED_PUSH, &result));
+            return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
         }
         Ok(tick)
     }
@@ -1985,7 +1984,7 @@ where
             )
             .await?;
         let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(protocol::EMBEDDED_UPLOAD, &result));
+            return Err(function_result_error(WIRE_ENDPOINT_UPLOAD, &result));
         };
         let upload_url = upload::decode_upload_url(value)?;
         let owner = self.upload_owner()?;
@@ -3051,7 +3050,7 @@ where
         let mut stale_restarts = 0usize;
         'manifest: loop {
             let FunctionResult::Value(value) = result.clone() else {
-                return Err(function_result_error(protocol::EMBEDDED_PULL, &result));
+                return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
             };
             let page = pull::decode(value)?;
             let prepared_crdt = match self.prepare_page_crdt(descriptor, &page.crdt).await {
@@ -4096,7 +4095,7 @@ fn crdt_request_key(crdt: &pull::PullCrdt, fetch: &CrdtFetch) -> CrdtRequestKey 
 /// Fold one history page into its fetch, reporting whether the field's transfer is complete.
 fn apply_crdt_history_page(fetch: &mut CrdtFetch, result: FunctionResult) -> RemoteResult<bool> {
     let FunctionResult::Value(value) = result else {
-        return Err(function_result_error(protocol::EMBEDDED_PULL, &result));
+        return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
     };
     let CrdtFetch {
         checkpoint,
@@ -4249,17 +4248,6 @@ fn append_causal_effects(
         });
     }
     Ok(())
-}
-
-#[cfg(test)]
-impl<T, C, U> RemoteDriver<T, Arc<storage::EmbeddedStore>, C, U>
-where
-    T: RemoteTransport,
-    C: RemoteClock,
-{
-    fn store(&self) -> &Arc<storage::EmbeddedStore> {
-        &self.store
-    }
 }
 
 fn cached_first_token_fetcher(
