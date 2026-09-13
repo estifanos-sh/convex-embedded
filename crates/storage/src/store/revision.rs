@@ -14,7 +14,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// All revs (histories) of a single application document, including archives and forks.
     pub fn rev_read(&self, row: &RowKey) -> Result<Vec<RevState>, StorageError> {
         let mut out = Vec::new();
         let table = row.table.clone();
@@ -56,11 +55,6 @@ impl EmbeddedStore {
         Ok(out)
     }
 
-    /// Persist a rev. An empty log is always a full-snapshot checkpoint (every insert and every
-    /// checkpoint commit), taking the fast path with no append-detection probes. A non-empty log that
-    /// extends an existing `main` rev is appended O(change) — the checkpoint snapshot on disk is left
-    /// untouched, only the advanced frontier and the new tail deltas are written. Everything else
-    /// (forks, archives, imports, log resets) rewrites the full snapshot via the checkpoint path.
     pub(super) fn rev_checkpoint_write_unlocked(
         &self,
         state: &RevState,
@@ -100,11 +94,6 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    /// Copy the current rev to a new content-addressed archived rev (status=Archived,
-    /// origin=Reset, parent=current) so a server re-root never destroys the local edit. Idempotent.
-    ///
-    /// `server_ids.server_rev_id` is the hosted revision receipt returned for this exact row.
-    /// `base_root_id`/`base_node_id` retain the dirty base metadata when present.
     pub(super) fn archive_current_rev_unlocked(
         &self,
         table: &str,
@@ -178,8 +167,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Delete remap records that do not adopt: rows left under ids the mapping just detached
-    /// are deleted (the same stale deletes an adopting record's batch carries).
     pub(super) fn delete_stale_projection_rows_unlocked(
         &self,
         table: &str,
@@ -226,8 +213,6 @@ impl EmbeddedStore {
         Ok(Some(commit))
     }
 
-    /// True if the row has an un-pushed local edit. Such rows are dirty and must never be
-    /// `projection_deleted`.
     pub(super) fn row_has_pending_edit_unlocked(
         &self,
         table: &str,
@@ -258,8 +243,6 @@ impl EmbeddedStore {
         }))
     }
 
-    /// Tombstone a server-deleted document: drop the current rev and projection,
-    /// but KEEP archived/fork revs (inspectable until GC). Rev-scoped (BUG-3).
     pub(super) fn rev_delete_current_unlocked(
         &self,
         table: &str,

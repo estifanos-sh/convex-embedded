@@ -4,15 +4,8 @@ use super::{
 };
 
 impl EmbeddedStore {
-    /// Delete ledger rows at or below `up_to_seq`, a consumer watermark. The newest commit row
-    /// is always retained so `commit_seq` stays monotonic across deletion; mutations that never
-    /// committed (accepted/failed) are never touched. Remote delivery can pass its delivered
-    /// watermark as `up_to_seq`; this method remains a generic consumer-watermark deletion.
     pub fn ledger_delete(&self, up_to_seq: i64) -> Result<DeleteResult, StorageError> {
         let _guard = lock(&self.operation_lock);
-        // Deliberately the live aggregate rather than the durable mark: the bound exists to retain
-        // the newest row that exists, and the mark can legitimately stand above it — it also
-        // covers allocations that never wrote a commit row and rows a later generation replaced.
         let max_seq = self.max_commit_seq_unlocked()?;
         let bound = up_to_seq.min(max_seq - 1);
         if bound < 1 {

@@ -1,4 +1,3 @@
-//! Schema, commit-source, and CRDT record validation.
 #![allow(clippy::wildcard_imports)]
 
 use super::*;
@@ -80,10 +79,6 @@ pub(super) fn validate_replicated_doc_data(
     Ok(())
 }
 
-/// Replace the public Convex JSON representation of `db.vars.commitTs` with the ordinary int64
-/// representation before any durable document, extracted column, or mutation result is written.
-/// This runs only after the typed `CommitOptions::commit_ts` fast-path bit was set by the JS
-/// normalizer; ordinary commits do no JSON parse or recursive walk here.
 pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageError> {
     if schema.hash.len() != 64 || !schema.hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(StorageError::Unsatisfiable(
@@ -247,9 +242,6 @@ pub(super) fn validate_crdt_checkpoint(
     checkpoint: &crate::types::CrdtCheckpoint,
 ) -> Result<(), StorageError> {
     validate_crdt_repository_key(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?;
-    // Empty bytes are a checkpoint of a field that held nothing, which a revision taken right
-    // after an empty seed legitimately is. The hash below is what checks integrity; emptiness on
-    // its own says only that there were no groups to fold.
     if checkpoint.epoch < 0
         || checkpoint.created_time < 0
         || !is_sha256_hex(&checkpoint.hash)
@@ -304,8 +296,6 @@ pub(super) fn validate_crdt_effect(
     Ok(())
 }
 
-/// Two checkpoints name the same fold when their kind, cursor, and bytes agree. Install time is
-/// deliberately excluded so a repeated install is idempotent rather than a rewrite.
 pub(super) fn crdt_checkpoint_content_matches(
     existing: &crate::types::CrdtCheckpoint,
     incoming: &crate::types::CrdtCheckpoint,
@@ -316,9 +306,6 @@ pub(super) fn crdt_checkpoint_content_matches(
         && existing.bytes == incoming.bytes
 }
 
-/// A fold advances when it covers strictly more of the append log than the checkpoint it replaces.
-/// A checkpoint with no cursor covers nothing, so any cursor advances it; nothing advances past a
-/// cursor to no cursor.
 pub(super) fn crdt_checkpoint_fold_advances(
     existing: Option<&str>,
     incoming: Option<&str>,

@@ -1,9 +1,7 @@
-//! Origin-record, hash, identity, and JSON encoding and decoding.
 #![allow(clippy::wildcard_imports)]
 
 use super::*;
 
-/// The decoded body of an origin record: its JSON plus an optional payload reference.
 type OriginDisposition = (serde_json::Value, Option<Vec<u8>>);
 
 pub(super) fn resolve_pending_commit_ts(
@@ -203,8 +201,6 @@ pub(super) fn origin_payload_references(
             payload: payload.to_vec(),
             payload_hash: Vec::new(),
         };
-        // Payload reachability lacks the identity/key columns needed to verify the prior semantic
-        // hash. Decode the independent envelope here; full verification occurs during copy/read.
         let disposition: serde_json::Value = serde_json::from_slice(&record.payload)
             .map_err(|error| json_decode(&error.to_string()))?;
         decode_base64_field(&disposition, "priorPayload")?
@@ -266,9 +262,6 @@ pub(super) fn origin_hash(
     hash.finalize().to_vec()
 }
 
-/// Canonical identity of every retained-result field a cursor can depend on. Length-prefixing
-/// prevents ambiguity between adjacent textual and binary fields, and hashes the floating clock by
-/// its exact IEEE representation so migration checks preserve the stored value byte-for-byte.
 pub(super) fn remote_result_content_hash(entry: &ResultEntry) -> Vec<u8> {
     let mut hash = Sha256::new();
     for bytes in [
@@ -613,8 +606,6 @@ fn crdt_intent_json(
     Ok(intent)
 }
 
-/// `got` names the JSON field that was absent or ill-typed. This helper is shared by every JSON
-/// accessor below, so the label must stay generic rather than naming one record shape.
 pub(super) fn json_decode(got: &str) -> StorageError {
     StorageError::Decode {
         expected: "decodable JSON field",
@@ -643,8 +634,6 @@ pub(super) fn json_array_values<'a>(
     }
 }
 
-/// Mutable counterpart of [`json_array_values`]: an absent field is an empty array, but a field
-/// that is present and not an array is still a decode failure.
 pub(super) fn json_array_values_mut<'a>(
     value: &'a mut serde_json::Value,
     field: &str,
@@ -722,8 +711,6 @@ pub(super) fn json_bytes(
     base64::decode(encoded).map_err(|error| json_decode(&error.to_string()))
 }
 
-/// Encode committed CRDT effects as envelope references. The causal bytes stay owned by the effect
-/// repository and are resolved again only while a push request is being prepared.
 pub(super) fn crdt_effect_reference_encode(ops: &[crate::types::CrdtWireOp]) -> serde_json::Value {
     serde_json::Value::Array(
         ops.iter()

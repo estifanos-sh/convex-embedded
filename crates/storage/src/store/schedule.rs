@@ -46,19 +46,6 @@ impl EmbeddedStore {
         Ok(out)
     }
 
-    /// The next instant the scheduler pump has anything to do: the earliest `due_time` still
-    /// pending, or the earliest expiring lease of a running job, whichever comes first. `None`
-    /// means no job is actionable and the pump can park.
-    ///
-    /// This exists so the pump stops reading the whole table to learn one timestamp. Terminal rows
-    /// are never removed — they are durable status the devtools scheduler view and the remote
-    /// completion path both read — so the table only grows, and a full read made every pump cycle
-    /// cost the store's whole scheduling history while holding the global operation lock.
-    /// Both statements seek `ix__embedded_schedules__by_state_due`, so the cost tracks the
-    /// actionable set rather than the lifetime job count.
-    ///
-    /// A running lease answers one millisecond after it expires, matching `schedule_lease_read`,
-    /// which reclaims a lease only once `lease_until_ms` is strictly behind the clock.
     pub fn schedule_wake_read(&self) -> Result<Option<i64>, StorageError> {
         let _guard = lock(&self.operation_lock);
         let pending = self.schedule_next_bound_unlocked(

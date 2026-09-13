@@ -480,7 +480,6 @@ impl EmbeddedStore {
             .transpose()
     }
 
-    /// Reads the setup-plan identity without conflating it with the durable layout contract.
     pub(super) fn setup_hash_read_unlocked(&self, key: &str) -> Result<String, StorageError> {
         if let Some(bytes) = self.bootstrap_read_unlocked(key)? {
             return String::from_utf8(bytes).map_err(|error| {
@@ -558,8 +557,6 @@ impl EmbeddedStore {
         generation: i64,
     ) -> Result<(), StorageError> {
         let prefix = format!("g{generation}__");
-        // The CRDT repository is copied from the source generation, not rebuilt from origins, so
-        // the reset must leave it standing or the target projection loses every CRDT field value.
         let repository = sql::bootstrap::crdt_repository_tables(generation);
         let replicas = sql::bootstrap::replica_table(generation);
         for table in self.read_tables()? {
@@ -574,12 +571,6 @@ impl EmbeddedStore {
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.write_meta_unlocked(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
         self.write_meta_unlocked(SCHEMA_MANIFEST_KEY, &manifest)?;
-        // A completed copy is only a claim about tables that still exist. Rewinding it here keeps
-        // the claim honest across every reset, including one that inherits a generation whose
-        // repository an earlier release dropped. A replayed copy must therefore rewrite a
-        // repository that survived, so every copy write is idempotent: manifests and checkpoints
-        // upsert, and effects transplant through `crdt_effect_copy_unlocked` rather than through the
-        // append whose primary key would reject the surviving rows.
         self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"pending")?;
         self.driver.execute(
             sql::bootstrap::DELETE_BOOTSTRAP,
@@ -647,16 +638,11 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    /// The next monotonic creation time. Mirrors `clock.read()`.
-    /// Calling this consumes a clock tick immediately, even if no commit follows.
     pub fn clock_read(&self) -> Result<f64, StorageError> {
         let wall = wall_ms()?;
         Ok(lock(&self.clock).now(wall))
     }
 
-    /// Advance the private browser-coordinator leadership fence and return its exact decimal
-    /// representation. The counter is a string at the binding boundary so JavaScript never rounds
-    /// values above `Number.MAX_SAFE_INTEGER`.
     pub fn leader_fence_write(&self) -> Result<String, StorageError> {
         let _guard = lock(&self.operation_lock);
         let active = self
@@ -693,9 +679,6 @@ impl EmbeddedStore {
             .execute("PRAGMA synchronous = NORMAL", Vec::new());
         match advanced {
             Ok(value) => {
-                // The fence transaction has already published this term. Restoring the connection
-                // performance mode cannot change ownership, so it must not turn a successful claim
-                // into an apparent failure.
                 drop(restored);
                 Ok(value)
             }
@@ -706,7 +689,6 @@ impl EmbeddedStore {
         }
     }
 
-    /// Lists every table name so setup can distinguish a new store from an incompatible one.
     pub(super) fn read_tables(&self) -> Result<Vec<String>, StorageError> {
         let mut names = Vec::new();
         self.driver
@@ -894,10 +876,6 @@ impl EmbeddedStore {
             .transpose()
     }
 
-    /// Raise the durable floor to `value`, writing only when it actually advances. `f64`'s
-    /// `Display` is the shortest form that parses back to the same bits, so the stored decimal
-    /// recovers the exact tick — an understated floor would let the clock re-mint a
-    /// `creation_time_ms` a live row already holds.
     pub(super) fn creation_time_floor_raise_unlocked(
         &self,
         value: f64,
@@ -915,8 +893,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Note a `creation_time_ms` about to be bound into a document row. Held in memory until the
-    /// enclosing transaction commits.
     pub(super) fn creation_time_note_unlocked(&self, value: f64) {
         if !value.is_finite() {
             return;
@@ -927,10 +903,6 @@ impl EmbeddedStore {
         }
     }
 
-    /// The clock floor to seed on open. Reads the durable watermark; a store written before this
-    /// build has no watermark yet, so it pays the old partition walk exactly once and persists the
-    /// result. An empty scan is left unpersisted so an unpublished candidate generation, whose doc
-    /// tables are still empty, cannot pin the floor below the published generation's rows.
     pub(super) fn creation_time_high_unlocked(&self) -> Result<f64, StorageError> {
         if let Some(floor) = self.creation_time_floor_read_unlocked()? {
             return Ok(floor);
@@ -966,9 +938,6 @@ impl EmbeddedStore {
             .transpose()
     }
 
-    /// Raise the durable mark to `value`, writing only when it actually advances. Raise-only in
-    /// both directions of the comparison: a caller holding a stale or candidate-local view can
-    /// never lower a mark the published rows already justify.
     pub(super) fn commit_seq_high_raise_unlocked(&self, value: i64) -> Result<(), StorageError> {
         if value <= 0 {
             return Ok(());
@@ -979,8 +948,6 @@ impl EmbeddedStore {
         self.write_bootstrap_unlocked(&self.commit_seq_high_key(), value.to_string().as_bytes())
     }
 
-    /// Note a commit sequence that has been allocated, or is about to be bound into a ledger row.
-    /// Held in memory until the enclosing transaction commits.
     pub(super) fn commit_seq_note_unlocked(&self, value: i64) {
         let mut pending = lock(&self.commit_seq_pending);
         if value > *pending {
@@ -988,12 +955,6 @@ impl EmbeddedStore {
         }
     }
 
-    /// The commit sequence to seed the process cache with. Reads the durable mark; a store written
-    /// before this build has none yet, so it pays the old four-way aggregate exactly once and
-    /// persists the result. A zero scan is left unpersisted, so an unpublished candidate
-    /// generation whose ledger tables are still empty cannot pin the mark below the published
-    /// generation's rows — and, because the mark only ever raises, neither can a candidate whose
-    /// replay is merely incomplete.
     pub(super) fn commit_seq_high_unlocked(&self) -> Result<i64, StorageError> {
         if let Some(high) = self.commit_seq_high_read_unlocked()? {
             return Ok(high);
@@ -1003,9 +964,6 @@ impl EmbeddedStore {
         Ok(scanned)
     }
 
-    /// The `MAX(commit_seq)` union the durable mark replaced. Still the answer to "what is the
-    /// highest sequence a row currently holds", which is a different question from "what is the
-    /// highest sequence this store has handed out" and is what [`Self::ledger_delete`] needs.
     pub(super) fn max_commit_seq_unlocked(&self) -> Result<i64, StorageError> {
         Ok(self
             .driver
@@ -1024,10 +982,6 @@ impl EmbeddedStore {
             .execute(sql::bootstrap::BEGIN_TRANSACTION, Vec::new())
     }
 
-    /// Flush the creation-time floor and the commit-sequence mark into the open transaction, then
-    /// commit. Each mark and the rows it covers are made durable atomically: a crash between them
-    /// would leave a store whose clock re-mints times its own rows already hold, or whose next
-    /// commit claims a sequence an existing commit already carries.
     pub(super) fn transaction_commit_unlocked(&self) -> Result<(), StorageError> {
         let creation_time = *lock(&self.creation_time_pending);
         self.creation_time_floor_raise_unlocked(creation_time)?;
@@ -1061,11 +1015,6 @@ impl EmbeddedStore {
     pub fn clear(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         let identity_key = self.identity_key.clone();
-        // Every surface below the origin ledger is generation-scoped and so is cleared only in the
-        // bound generation, while the ledger is store-global. Under a bound candidate the two
-        // disagree: the published generation would keep its rows and lose the origins they are
-        // rebuilt from, which the next migration turns into silent loss of data the user never
-        // asked to clear.
         if self.bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             != Some(self.driver.generation())
         {
@@ -1113,9 +1062,6 @@ impl EmbeddedStore {
                     .execute(sql, vec![text_value(self.identity_key.clone())])?;
             }
             self.origin_payload_orphan_delete_unlocked()?;
-            // The one place the durable mark may fall. Every row it stood for is deleted in this
-            // same transaction, so dropping the key cannot understate anything: a later open finds
-            // no key, scans an empty ledger, and gets the zero the in-memory reset already assumes.
             self.driver.execute(
                 sql::bootstrap::DELETE_BOOTSTRAP,
                 vec![text_value(self.commit_seq_high_key())],
@@ -1144,14 +1090,11 @@ impl EmbeddedStore {
         }
     }
 
-    /// Fold the WAL into the main database file and truncate it, so the next open replays nothing.
     pub fn wal_write(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.driver.wal_write()
     }
 
-    /// Run a `PRAGMA` and return its first integer column, for the memory harness to read back the
-    /// tuned page-cache bound and to model the wasm ceiling on native hardware.
     #[cfg(any(test, feature = "testkit"))]
     pub fn pragma_read(&self, sql: &str) -> Result<Option<i64>, StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -1169,7 +1112,6 @@ impl EmbeddedStore {
             .ok_or_else(|| StorageError::IncompatibleStore("active contract is missing".to_owned()))
     }
 
-    /// Reads the published setup-plan identity without exposing bootstrap internals to bindings.
     #[cfg(any(test, feature = "testkit"))]
     pub fn active_setup_hash_debug_read(&self) -> Result<String, StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -1194,7 +1136,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Removes the active contract so tests can prove it is never fabricated from the target.
     #[cfg(any(test, feature = "testkit"))]
     pub fn active_contract_debug_delete(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -1204,8 +1145,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Removes the durable creation-time watermark, reproducing a store written before the
-    /// watermark existed so tests can prove the one-time recovery scan still floors the clock.
     #[cfg(any(test, feature = "testkit"))]
     pub fn creation_time_floor_debug_delete(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -1221,16 +1160,12 @@ impl EmbeddedStore {
         self.creation_time_floor_read_unlocked()
     }
 
-    /// The `MAX(creation_time_ms)` partition walk the durable watermark replaced, kept as the
-    /// oracle tests compare the watermark against.
     #[cfg(any(test, feature = "testkit"))]
     pub fn max_creation_time_debug_scan(&self) -> Result<f64, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.max_creation_time_unlocked()
     }
 
-    /// Removes the durable commit-sequence mark, reproducing a store written before the mark
-    /// existed so tests can prove the one-time recovery aggregate still seeds the sequence.
     #[cfg(any(test, feature = "testkit"))]
     pub fn commit_seq_high_debug_delete(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -1246,25 +1181,17 @@ impl EmbeddedStore {
         self.commit_seq_high_read_unlocked()
     }
 
-    /// The four-way `MAX(commit_seq)` union the durable mark replaced on the open path, kept as
-    /// the oracle tests compare the mark against.
     #[cfg(any(test, feature = "testkit"))]
     pub fn max_commit_seq_debug_scan(&self) -> Result<i64, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.max_commit_seq_unlocked()
     }
 
-    /// The SQL every statement prepared since the last statement-cache clear, so a test can assert
-    /// what a code path issued rather than how long it took.
     #[cfg(any(test, feature = "testkit"))]
     pub fn statement_sql_debug(&self) -> Vec<String> {
         self.driver.statement_sql_debug()
     }
 
-    /// The sole allocator of a commit sequence. Every sequence it hands out is noted, so the
-    /// durable mark covers what was allocated rather than only what reached a row: an allocation
-    /// whose commit row is suppressed (`CommitOptions::is_local`) still names a position the
-    /// dirty head and any later ledger row refer to.
     pub(super) fn reserve_commit_seq_unlocked(&self) -> Result<i64, StorageError> {
         let key = self.commit_seq_key.clone();
         let next = if let Some(max_seq) = lock(&COMMIT_SEQ_CACHE).get_mut(&key) {

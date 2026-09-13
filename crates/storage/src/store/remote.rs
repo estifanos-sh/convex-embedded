@@ -88,8 +88,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Move one checkpoint's inline snapshot bytes into local blob storage and leave a `blobKey`
-    /// reference behind, so the durable envelope never carries a second copy of causal bytes.
     pub(super) fn revision_checkpoint_blob_write_unlocked(
         &self,
         mutation_id: &str,
@@ -204,8 +202,6 @@ impl EmbeddedStore {
         self.remote_member_read(subscription)
     }
 
-    /// Inject a queued envelope for protocol tests that need a server-authored or malformed state.
-    /// Production callers can enqueue only through [`Self::commit`].
     #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
     pub fn remote_push_envelope_write(
@@ -236,7 +232,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Pending push envelope JSON in local commit order, bounded by `num_items`.
     pub fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
         if num_items == 0 {
             return Ok(Vec::new());
@@ -321,8 +316,6 @@ impl EmbeddedStore {
         Ok(envelopes)
     }
 
-    /// Rebuild a queued envelope into the transient, byte-carrying form the push request needs.
-    /// The durable row keeps references only; the resolved bytes never go back to storage.
     pub(super) fn hydrate_push_envelope_unlocked(
         &self,
         envelope_json: &str,
@@ -367,8 +360,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Read one staged revision-checkpoint snapshot back out of local blob storage, rejecting a
-    /// queued snapshot that kept its bytes and a blob that no longer matches its reference hash.
     pub(super) fn revision_checkpoint_blob_read_unlocked(
         &self,
         snapshot: &serde_json::Map<String, serde_json::Value>,
@@ -401,11 +392,6 @@ impl EmbeddedStore {
         Ok(bytes)
     }
 
-    /// Atomically rotate only the hosted replay-attempt id for an exact queued mutation.
-    ///
-    /// The logical mutation id, commit sequence, CRDT payloads, and every local document row stay
-    /// unchanged. This is intentionally compare-and-swap shaped so a crashed recovery retries the
-    /// already-persisted attempt instead of creating another one.
     pub fn remote_push_replay_write(
         &self,
         mutation_id: &str,
@@ -510,7 +496,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Exact durable work counts used by the remote actor's convergence snapshot.
     pub fn remote_pending_read(&self) -> Result<RemotePending, StorageError> {
         let _guard = lock(&self.operation_lock);
         let range = |start: &str, end: &str| {
@@ -543,7 +528,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Apply every local consequence of one terminal hosted push verdict in one transaction.
     pub fn remote_settlement_write(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -865,8 +849,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Read a subscription's stored index-range descriptor for range-coverage checks. All
-    /// of a subscription's edges carry the same descriptor, so the first row answers.
     pub fn membership_range_read(
         &self,
         subscription: &str,
@@ -898,9 +880,6 @@ impl EmbeddedStore {
         self.remote_doc_read_unlocked(table, local_document_id)
     }
 
-    /// Point-read one durable projection by the server id the deployment discloses. Acceptance of a
-    /// delivered pull change is a statement about what this store currently holds, never about the
-    /// last wire message a driver saw, so the decision must resolve through this read.
     pub fn remote_projection_read(
         &self,
         table: &str,
@@ -1140,10 +1119,6 @@ impl EmbeddedStore {
             } else {
                 record_order(record, existing_projection.as_ref())
             };
-            // Membership exit deliberately retains the authoritative projection metadata while
-            // removing the materialized document. If the same row later re-enters a subscription,
-            // an equal projection hash is not a zero-write duplicate: the document must be
-            // materialized again. Treat `Known` as a no-op only while its physical row exists.
             let order = if matches!(order, RecordOrder::Known)
                 && record.row.is_some()
                 && self.doc_read_unlocked(&record.table, &local_id)?.is_none()
@@ -1334,9 +1309,6 @@ impl EmbeddedStore {
         Ok(AuthoritativeApplyResult { committed, reroots })
     }
 
-    /// Cold pulls contain no local conflicts, retained revisions, or prior ID choices. Treat the
-    /// page as one logical remote commit and batch its physical rows, while the general per-record
-    /// path above remains responsible for merges and re-roots.
     pub(super) fn remote_doc_page_seed_unlocked(
         &self,
         records: &[AuthoritativeRow],
@@ -1460,11 +1432,6 @@ impl EmbeddedStore {
                 let mut params = Vec::with_capacity(chunk.len() * width);
                 for &index in chunk {
                     let doc = &prepared[index].doc;
-                    // The batched cold-pull seed is still an ordinary durable row write. An
-                    // authoritative row carries a CRDT field's plain projection, never its causal
-                    // state, so it must be stripped here exactly as `doc_write_unlocked` does;
-                    // leaving it behind lets a read surface a value the field's Doc doc does not
-                    // contain. `durable_doc_data` validates the row on the way through.
                     let data = durable_doc_data(&table.def, &doc.data, &[])?;
                     self.creation_time_note_unlocked(doc.creation_time);
                     params.extend([
@@ -1733,10 +1700,6 @@ impl EmbeddedStore {
             .is_some())
     }
 
-    /// Content identity of every row a pull cursor authorizes. A cursor is carried only with this
-    /// digest, and candidate materialization recomputes it after projections and membership edges
-    /// have been restored. This makes "old cursor + empty projection" an invalid state rather than
-    /// a possible partial migration outcome.
     pub(super) fn remote_subscription_state_hash_unlocked(
         &self,
         subscription: &str,
@@ -2072,11 +2035,6 @@ impl EmbeddedStore {
                 ));
             }
         }
-        // A retained result discloses its rows by address rather than by membership, and the page
-        // retains them exactly as it retains members. A projection for one of those rows is
-        // therefore in scope: without it a result-channel-only page could never rematerialize the
-        // very row its own skeleton splices back, and every read of that row would resolve against
-        // server ids the local store does not hold.
         let disclosed = result_disclosed_rows(pull.result.as_deref())?
             .into_iter()
             .map(|member| (member.table, member.server_document_id))
@@ -2237,8 +2195,6 @@ impl EmbeddedStore {
                         .to_owned(),
                 ));
             }
-            // One mutation may batch several effects into one field; the server appends them in
-            // request order, so their cursors must strictly increase within that field.
             if field_cursors
                 .insert(
                     (
@@ -2449,18 +2405,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// The page-commit invariant: every row this page disclosed resolves locally once the page
-    /// commits. A row resolves when its server id maps to a local id and that local id carries a
-    /// projection, or when the client itself holds an unpushed local edit for it.
-    ///
-    /// The disclosed set is the page's membership plus the rows it wrote projections for — which,
-    /// through [`Self::validate_remote_pull_unlocked`], is exactly the result-addressed rows this
-    /// page also carried. A result received before its first cursor stays cache-only and claims no
-    /// projection dependency, so a retained address the page carried nothing for is not disclosure.
-    ///
-    /// This runs inside the page transaction, so a violation rolls the page back and is
-    /// attributable to the write that created it rather than surfacing layers later as a document
-    /// missing under a server id. It is bounded by the page's own row count.
     pub(super) fn remote_page_disclosure_verify_unlocked(
         &self,
         pull: &RemotePageWrite,
@@ -2486,8 +2430,6 @@ impl EmbeddedStore {
             if self.remote_doc_read_unlocked(table, &local_id)?.is_none() {
                 return Err(desync());
             }
-            // A row the client itself deleted and has not pushed yet is resolved: reads answer from
-            // its retained base until the push settles.
             if self.doc_read_unlocked(table, &local_id)?.is_none()
                 && self
                     .read_pending_local_edit_unlocked(table, &local_id)?
@@ -2640,13 +2582,6 @@ impl EmbeddedStore {
         now_ms: i64,
     ) -> Result<Option<RowChange>, StorageError> {
         let definition = self.def(&change.table)?;
-        // A page's CRDT disclosure is computed from the deployment's schema, and the pull scope is
-        // bounded by table rather than by field, so a device whose bundle dropped a field — or has
-        // not yet added one the deployment gained — is handed state it has nowhere to put. That
-        // state stays dormant per the rule, exactly as the candidate copy leaves
-        // it and as the hosted query already answers `stale` for it. Skipping the change keeps the
-        // page: refusing it would roll back every other row's projection, membership, and cursor,
-        // and `record_pull_failure` would then hold the subscription until the manifest moved.
         let Some(field) = definition
             .crdt_fields
             .iter()

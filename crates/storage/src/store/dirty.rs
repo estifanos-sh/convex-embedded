@@ -94,10 +94,6 @@ impl EmbeddedStore {
         logical_clock: f64,
         fresh: bool,
     ) -> Result<(), StorageError> {
-        // The single funnel for both dirty-head statements, and the only writer of
-        // `updated_commit_seq` — the term `max_commit_seq` takes from this table. Origin replay
-        // reaches it with a sequence the allocator never handed out, so the note belongs here
-        // rather than being inferred from the allocator.
         self.commit_seq_note_unlocked(commit_seq);
         if fresh {
             let result = self.driver.execute(
@@ -271,7 +267,6 @@ impl EmbeddedStore {
         self.doc_read_unlocked(&row.table, &row.document_id)
     }
 
-    /// Build an application row at the read boundary from ordinary row fields and causal bytes.
     pub(super) fn materialize_crdt_row_unlocked(
         &self,
         table: &TableDef,
@@ -294,9 +289,6 @@ impl EmbeddedStore {
             let Some(value) =
                 self.crdt_repository_value_unlocked(&table.name, id, &field.field, field.kind)?
             else {
-                // A required field with no causal state reads as its kind's empty value. A value
-                // already at the path is the retained plain seed the rule leaves
-                // behind, and overwriting it would lose the value the first local edit seeds from.
                 let object = row.as_json().as_object().expect("row was checked");
                 if !field.optional && map_json_path(object, &field.field).is_none() {
                     let empty = crate::crdt::crdt_doc_value(&CrdtField::default(), field.kind)?;

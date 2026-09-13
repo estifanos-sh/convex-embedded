@@ -79,9 +79,6 @@ const REMOTE_CURSOR_PREFIX: &str = "pull:";
 const ORIGIN_FLAGS_NONE: i64 = 0;
 const REMOTE_SEED_MIN_BATCH: usize = 64;
 const REMOTE_SEED_PARAMETER_BUDGET: usize = 900;
-/// Bounds a field's whole causal base — its checkpoint plus the effects after it. It tracks the
-/// wire checkpoint ceiling because the driver accepts a checkpoint that large: a lower bound here
-/// would let a checkpoint land durably that no later read of the field could hydrate.
 const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
 
 struct CrdtWriterState {
@@ -590,11 +587,6 @@ fn contract_matches_current_layout(contract: &StoreContract) -> bool {
     contract.has_exact_current_layout()
 }
 
-/// How long a claimed scheduled job holds its lease before another worker may reclaim it. A worker
-/// that claims a job stamps `lease_until_ms = now_ms + SCHEDULE_LEASE_MS`; if it dies before
-/// completing/failing/canceling, the job stays `Running` but becomes reclaimable once the lease
-/// expires. Reclaim re-runs the job (at-least-once, matching Convex scheduler semantics) since the
-/// prior attempt's outcome is unknown — scheduled functions must be idempotent.
 pub const SCHEDULE_LEASE_MS: i64 = 60_000;
 
 struct ProjectionRemoteIdMapping {
@@ -610,11 +602,6 @@ struct InitialCrdtValue {
     value: serde_json::Value,
 }
 
-/// Server rev identity stamped onto an archived conflict rev by `archive_current_rev_unlocked`.
-/// `Default` (all `None`) is what the pull dirty-archive and stale-detach callers pass; the push
-/// CAS-reject caller fills it from the values it already gathers for the `RetainedRevision`.
-/// The shared `_id` postfix mirrors the `RetainedRevision`/`RevState` field names this struct carries
-/// verbatim; renaming for the lint would break that one-to-one mapping.
 #[allow(clippy::struct_field_names)]
 #[derive(Default)]
 struct ArchiveServerIds {
@@ -690,31 +677,15 @@ pub struct EmbeddedStore {
     tables: Mutex<FxHashMap<String, Arc<documents::TableRuntime>>>,
     plans: Mutex<FxHashMap<String, Arc<ReadPlan>>>,
     clock: Mutex<Clock>,
-    /// Highest `creation_time_ms` bound into a document row since the open transaction began.
-    /// Reset by [`Self::transaction_begin_unlocked`] and flushed to the durable floor by
-    /// [`Self::transaction_commit_unlocked`], so a rolled-back batch can never raise the floor.
     creation_time_pending: Mutex<f64>,
-    /// Highest commit sequence allocated or bound into a ledger row since the open transaction
-    /// began. Reset by [`Self::transaction_begin_unlocked`] and flushed to the durable mark by
-    /// [`Self::transaction_commit_unlocked`], so a rejected pull cannot pin the sequence above
-    /// every value it will ever hand out — the same reason authoritative results are observed
-    /// after commit rather than during.
     commit_seq_pending: Mutex<i64>,
     replica_id: Mutex<Option<[u8; 16]>>,
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
     hydrated_field_cache: Mutex<crate::crdt::HydratedFieldCache<CrdtField>>,
-    /// Set only while a candidate materialization page is being written, and read only by
-    /// [`Self::candidate_seed_keep_unlocked`].
     candidate_seed_source: Mutex<Option<Arc<StoreSchema>>>,
 }
 
-/// Remove CRDT values from a document before it crosses a durable ordinary-row boundary.
-/// Materialized values are intentionally reconstructed only by `materialize_crdt_row_unlocked`.
-///
-/// `keep` names the field paths this one write must leave in place: the plain seed of a field the
-/// target generation newly declares CRDT, on a row whose causal state does not exist yet. Only
-/// candidate materialization supplies it, through [`EmbeddedStore::candidate_seed_keep_unlocked`].
 fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<String, StorageError> {
     validate_replicated_doc_data(table, data)?;
     if table.crdt_fields.is_empty() {
@@ -739,7 +710,6 @@ fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<Str
     })
 }
 
-/// Read a (possibly dotted) field path out of a materialized row's JSON, or `None` if absent.
 fn read_json_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
     let mut current = value;
     for segment in path.split('.') {
@@ -748,7 +718,6 @@ fn read_json_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a se
     Some(current)
 }
 
-/// [`read_json_path`] rooted at a row's field map rather than at a whole JSON value.
 fn map_json_path<'a>(
     object: &'a serde_json::Map<String, serde_json::Value>,
     path: &str,

@@ -10,7 +10,6 @@ use super::{
 };
 
 impl EmbeddedStore {
-    /// Read one CRDT field's merged materialized value, or `None` when the field has no ops yet.
     pub fn crdt_field_value(
         &self,
         table: &str,
@@ -23,7 +22,6 @@ impl EmbeddedStore {
             .map(|value| value.map(crate::types::CrdtProjectedValue::from_json))
     }
 
-    /// Persist byte-free metadata for one causal field repository.
     pub fn crdt_manifest_write(
         &self,
         manifest: &crate::types::CrdtFieldManifest,
@@ -114,7 +112,6 @@ impl EmbeddedStore {
         Ok(true)
     }
 
-    /// Read one causal field manifest without loading its payload bytes.
     pub fn crdt_manifest_read(
         &self,
         table: &str,
@@ -195,12 +192,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Persist one checkpoint payload before a manifest may reference it.
-    ///
-    /// A checkpoint is identified by `(epoch, through_cursor)`, matching the host, where an
-    /// in-push fold rewrites a field's checkpoint within one epoch and reads resolve the highest
-    /// cursor. A same-epoch checkpoint whose fold advances replaces the stored one; a cursor
-    /// regression, a rewrite at an unchanged cursor, or a kind change is still refused.
     pub fn crdt_checkpoint_write(
         &self,
         checkpoint: &crate::types::CrdtCheckpoint,
@@ -227,8 +218,6 @@ impl EmbeddedStore {
             &checkpoint.field,
             checkpoint.epoch,
         )? {
-            // Install time is not part of a checkpoint's identity: two pulls that resolve the same
-            // fold carry different `created_time`, and re-installing that fold is a no-op.
             if crdt_checkpoint_content_matches(&existing, checkpoint) {
                 return Ok(false);
             }
@@ -257,8 +246,6 @@ impl EmbeddedStore {
                         "CRDT checkpoint kind does not match its manifest epoch".to_owned(),
                     ));
                 }
-                // The caller must re-point the manifest in this same transaction; a manifest write
-                // and hydration both refuse a reference that no longer names the stored checkpoint.
                 if let Some(reference) = manifest.checkpoint {
                     if (reference.hash != checkpoint.hash
                         || reference.through_cursor != checkpoint.through_cursor)
@@ -295,7 +282,6 @@ impl EmbeddedStore {
         Ok(true)
     }
 
-    /// Read one checkpoint payload by its manifest epoch.
     pub fn crdt_checkpoint_read(
         &self,
         table: &str,
@@ -347,9 +333,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Export causal fields from their repository state without persisting an active projection.
-    /// Optional operations are applied only to the fork so a revision captured inside a mutation
-    /// observes that mutation's in-flight CRDT writes.
     pub fn crdt_materialize_read(
         &self,
         table: &str,
@@ -377,10 +360,6 @@ impl EmbeddedStore {
         Ok(values)
     }
 
-    /// Materialize one CRDT field's projection as JSON without persisting anything. Optional
-    /// operations are applied only to the fork, so a mutation that has staged but not committed a
-    /// CRDT write reads the value that write will produce. Returns `None` when the field has
-    /// neither repository state nor a pending operation.
     pub fn crdt_value_read(
         &self,
         table: &str,
@@ -554,7 +533,6 @@ impl EmbeddedStore {
         Ok(key)
     }
 
-    /// Fork one CRDT field's repository doc and apply this row's pending operations to the fork.
     pub(super) fn crdt_forked_field_unlocked(
         &self,
         table: &str,
@@ -608,8 +586,6 @@ impl EmbeddedStore {
             } else {
                 crate::types::CrdtRepositoryIntentKind::Operation(op.operation.clone())
             };
-            // The fork keeps the merged document, not the group bytes: nothing durable is written
-            // here, so an intent that authored nothing still leaves a materializable fork.
             let _ = crate::crdt::apply_repository_intent(
                 &mut doc,
                 field.kind,
@@ -671,7 +647,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Hydrate one field from its repository-owned checkpoint and effect bytes.
     #[cfg(any(test, feature = "testkit"))]
     pub fn crdt_field_hydrate(
         &self,

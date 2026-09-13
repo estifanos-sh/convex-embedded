@@ -9,7 +9,6 @@ use super::{
 use super::{origin_payload_references, FxHashSet};
 
 impl EmbeddedStore {
-    /// Writes one originated semantic record in the caller's transaction.
     pub(super) fn origin_write_unlocked(
         &self,
         kind: OriginKind,
@@ -80,7 +79,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Bounded frozen-ledger read used by the dedicated migration runner.
     pub fn origin_page_read(
         &self,
         generation: i64,
@@ -284,9 +282,6 @@ impl EmbeddedStore {
         now_ms: i64,
     ) -> Result<(), StorageError> {
         let state_hash = self.remote_subscription_state_hash_unlocked(subscription)?;
-        // A result received before its first cursor is only a cache entry. Its paths may describe
-        // null skeleton positions and therefore need not have local projection rows yet. It cannot
-        // authorize a carried projection state until a concrete cursor publishes both together.
         let result_key = cursor.and(result_key);
         let result_hash = result_key
             .map(|key| {
@@ -527,7 +522,6 @@ impl EmbeddedStore {
         Ok(hash)
     }
 
-    /// Counts immutable originated payloads for reachability-cleanup tests.
     #[cfg(any(test, feature = "testkit"))]
     pub fn origin_payload_count_debug_read(&self) -> Result<i64, StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -541,8 +535,6 @@ impl EmbeddedStore {
             .unwrap_or(0))
     }
 
-    /// Validates every content-addressed payload referenced by the active originated ledger and
-    /// returns the number of distinct references.
     #[cfg(any(test, feature = "testkit"))]
     pub fn origin_payload_references_debug_validate(&self) -> Result<usize, StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -575,7 +567,6 @@ impl EmbeddedStore {
         Ok(references.len())
     }
 
-    /// Corrupts one immutable payload row without changing its content address.
     #[cfg(any(test, feature = "testkit"))]
     pub fn origin_payload_corrupt_debug_write(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -586,9 +577,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Replaces one originated payload while keeping its checksum internally consistent. This is
-    /// intentionally testkit-only: candidate tests use it to prove cross-record dependency guards
-    /// reject semantically inconsistent, individually valid records.
     #[cfg(any(test, feature = "testkit"))]
     pub fn origin_payload_debug_write(
         &self,

@@ -4,8 +4,6 @@ use super::{
 };
 
 impl EmbeddedStore {
-    /// Resolve one queued CRDT reference back to the causal bytes owned by the effect repository,
-    /// rejecting any reference whose metadata disagrees with that repository entry.
     pub(super) fn crdt_effect_payload_read_unlocked(
         &self,
         effect: &serde_json::Map<String, serde_json::Value>,
@@ -49,7 +47,6 @@ impl EmbeddedStore {
         Ok(record.payload)
     }
 
-    /// Append one immutable causal entry to the effect repository.
     pub fn crdt_effect_append(
         &self,
         effect: &crate::types::CrdtEffectRecord,
@@ -108,11 +105,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Transplant one effect into a candidate generation. Unlike an append, this is replayed: a
-    /// candidate projection reset deliberately leaves the CRDT repository standing and rewinds the
-    /// copy that produced it, so the identical entry must land as a no-op rather than as a
-    /// primary-key violation. An effect is immutable, so the same id under different causal bytes is
-    /// a different effect and stays refused.
     pub(super) fn crdt_effect_copy_unlocked(
         &self,
         effect: &crate::types::CrdtEffectRecord,
@@ -159,8 +151,6 @@ impl EmbeddedStore {
         Ok(effect)
     }
 
-    /// Read one stored effect by its own epoch, without consulting the field manifest. The manifest
-    /// names only the field's current epoch, so a superseded epoch is unreachable through it.
     pub(super) fn crdt_effect_row_read_unlocked(
         &self,
         table: &str,
@@ -224,8 +214,6 @@ impl EmbeddedStore {
         self.crdt_effect_read_unlocked(table, row_id, field, effect_id)
     }
 
-    /// Read the immutable causal entries for one field in append order. This bounded repository
-    /// API is intentionally separate from the current field-state implementation during slice 1.
     pub fn crdt_effect_page_read(
         &self,
         table: &str,
@@ -238,7 +226,6 @@ impl EmbeddedStore {
             .entries)
     }
 
-    /// Read one bounded page of server-appended effects after an append cursor.
     pub fn crdt_effect_page_read_after(
         &self,
         table: &str,

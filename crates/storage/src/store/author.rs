@@ -10,7 +10,6 @@ use super::{
 use super::{CrdtGroupPublication, CrdtGroupRequest, CrdtPublishedGroup};
 
 impl EmbeddedStore {
-    /// Apply one local CRDT intent and return its immutable causal bytes.
     pub fn crdt_field_intent_write(
         &self,
         table: &str,
@@ -85,8 +84,6 @@ impl EmbeddedStore {
             self.crdt_repository_intent_apply_unlocked(&request, reservation.as_ref())
         })?;
         lock(&self.hydrated_field_cache).insert(crdt_hydrated_field_key(&manifest), doc, bytes);
-        // This path carries an operation, and an operation the caller asked for that contributes
-        // nothing — an empty splice — is the caller's own no-op rather than a write to report.
         let effect = effect.ok_or_else(|| {
             StorageError::Unsatisfiable(
                 "CRDT repository intent produced an empty update".to_owned(),
@@ -95,8 +92,6 @@ impl EmbeddedStore {
         Ok(effect.payload)
     }
 
-    /// The runtime supplies the pre-operation value for each authored operation. The durable read
-    /// is retained for direct storage callers that do not carry a seed.
     pub(super) fn pre_capture_crdt_seeds_unlocked(
         &self,
         batch: &WriteBatch,
@@ -127,8 +122,6 @@ impl EmbeddedStore {
                 seeds.insert(key, value);
                 continue;
             }
-            // A row created in this same batch has no PRE-batch durable value; its staged
-            // document carries the only initial value the seed can come from.
             if let Some(write) = batch
                 .doc_writes
                 .iter()
@@ -221,8 +214,6 @@ impl EmbeddedStore {
                     None,
                 )?
                 .0;
-            // A seed that is already the kind's empty value authors nothing, so the field's
-            // manifest is the whole of this initializer and the push carries no wire op for it.
             if let Some(effect) = effect {
                 out.push(crdt_wire_op(effect)?);
             }
@@ -230,8 +221,6 @@ impl EmbeddedStore {
         Ok(out)
     }
 
-    /// Read the row's current plain value for a (possibly nested) field from the durable
-    /// `doc__<table>.data` column, used to deterministically seed a CRDT field's first Doc op.
     pub(super) fn read_plain_field_value_unlocked(
         &self,
         table: &str,
@@ -245,8 +234,6 @@ impl EmbeddedStore {
         Ok(read_json_path(&value, field).cloned())
     }
 
-    /// Resolve a declared CRDT field's kind from the table schema, or `None` when the field is not a
-    /// collaborative field.
     pub(super) fn crdt_kind_unlocked(
         &self,
         table: &str,
@@ -260,9 +247,6 @@ impl EmbeddedStore {
             .map(|declared| declared.kind))
     }
 
-    /// Apply this batch's CRDT intents to their per-field docs and collect the update deltas the
-    /// push carries. Runs inside the commit transaction so a field's Doc state and its
-    /// wire delta commit atomically with the row.
     pub(super) fn capture_crdt_wire_ops_unlocked(
         &self,
         batch: &WriteBatch,
@@ -766,10 +750,6 @@ impl EmbeddedStore {
         ))
     }
 
-    /// Apply exactly one canonical intent through the immutable repository.
-    ///
-    /// The effect is `None` when the intent authored no operations. The manifest is still written,
-    /// because the field is collaborative from that point on; there is simply no group to record.
     pub fn crdt_repository_intent_apply(
         &self,
         request: &crate::types::CrdtRepositoryIntent,
@@ -836,9 +816,6 @@ impl EmbeddedStore {
             reservation.map(|value| value.counter),
             &request.intent,
         )?;
-        // Nothing was authored, so there is no effect and the manifest describes the same state it
-        // did before. Advancing its version would invalidate every hydration cached against it and
-        // claim a transition that did not happen.
         let Some(payload) = payload else {
             return Ok((None, manifest, doc, prior_bytes));
         };

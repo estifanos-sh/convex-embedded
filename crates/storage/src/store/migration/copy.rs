@@ -1,4 +1,3 @@
-//! Bounded candidate copy: the originated-ledger cursor pages and the CRDT candidate copy.
 #![allow(clippy::wildcard_imports)]
 
 use crate::store::*;
@@ -46,16 +45,6 @@ fn candidate_crdt_manifest_cursor(
     }
 }
 
-/// Refuse to carry one field's causal state into a generation whose schema declares a different
-/// kind for it. Kind is part of a CRDT field's durable identity: a `text` history is a text container
-/// at the reserved value container, a `doc` history is whatever containers the application
-/// authored, and neither can be read as the other. Copying the state forward would hand the target
-/// generation a manifest its own schema contradicts, so the store refuses here — before anything is
-/// published or discarded — instead of at the first read, where the failure is unrecoverable.
-///
-/// A field the target no longer declares as a CRDT field is left alone: its state stays dormant in
-/// the generation, exactly as an incompatible `OriginKind::LocalField` does, so a later release can
-/// declare it again and reclaim it.
 fn candidate_crdt_kind_assert(
     target: &StoreSchema,
     manifest: &crate::types::CrdtFieldManifest,

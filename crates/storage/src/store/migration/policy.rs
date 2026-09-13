@@ -1,4 +1,3 @@
-//! Queued-mutation policy phases and per-record disposition.
 #![allow(clippy::wildcard_imports)]
 
 use crate::store::*;
@@ -6,8 +5,6 @@ use crate::store::*;
 #[derive(Default)]
 struct QueuePolicyCursor {
     origin: OriginCursor,
-    /// Next derived association within `origin` to write. `None` means the origin itself is fully
-    /// processed and the following page starts after it.
     association_offset: Option<usize>,
 }
 
@@ -96,14 +93,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Advances one bounded page of the durable queued-mutation policy.
-    ///
-    /// JavaScript first contributes validator-derived causal thresholds in bounded pages, then
-    /// marks collection complete. Storage persists those thresholds as temporary candidate origin
-    /// records and advances association, disposition, and cleanup phases with a durable cursor.
-    /// Every transaction writes at most 256 threshold or association records. Association fanout
-    /// within one envelope has its own durable offset, so even an unusually large mutation cannot
-    /// create an unbounded write transaction.
     pub fn migration_queue_policy_write(
         &self,
         generation: i64,
@@ -206,7 +195,6 @@ impl EmbeddedStore {
         }
     }
 
-    /// Read the durable queue-policy phase and validator-collection cursor.
     pub fn migration_queue_policy_state_read(
         &self,
         generation: i64,

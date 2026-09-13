@@ -46,14 +46,11 @@ impl TableRuntime {
 }
 
 impl EmbeddedStore {
-    /// Read one document by id, as one materialized JSON object text
-    /// (`{"_id":…,"_creationTime":…,…fields}`).
     pub fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.doc_read_unlocked(table, id)
     }
 
-    /// Test-only inspection of an ordinary row before the CRDT read boundary materializes it.
     #[cfg(any(test, feature = "testkit"))]
     pub fn doc_data_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -90,10 +87,6 @@ impl EmbeddedStore {
             .transpose()
     }
 
-    /// The adoption version of one row (the point-read counterpart of the page
-    /// `versions` sidecar): the projection's `logical_clock`, i.e. the pull `seq`
-    /// the local replica last adopted the row at. `None` makes the push read-set
-    /// re-read the row authoritatively.
     pub fn doc_version_read(&self, table: &str, id: &str) -> Result<Option<i64>, StorageError> {
         validate_ident(table)?;
         let _guard = lock(&self.operation_lock);
@@ -105,21 +98,14 @@ impl EmbeddedStore {
         }))
     }
 
-    /// One page of documents as a single JSON array text. Scans are total: any bounds the SQL
-    /// layer cannot represent exactly were widened at compile time, so callers re-check exact
-    /// order/bounds.
     pub fn doc_page_read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
         self.read_page(spec, Projection::Docs)
     }
 
-    /// One page of document keys as `{"ids":[…],"cts":[…]}`; the `data` payload never leaves
-    /// `SQLite`.
     pub fn key_page_read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
         self.read_page(spec, Projection::Keys)
     }
 
-    /// Count documents. `None` means the bounds were widened (a widened count would over-count),
-    /// so the caller must count through `key_page_read` with its exact re-check instead.
     pub fn doc_count_read(&self, spec: &CountSpec) -> Result<Option<i64>, StorageError> {
         let table = self.def(&spec.table)?;
         let plan = self.plan(read_count_key(spec), || compile_count(spec, &table))?;
@@ -275,8 +261,6 @@ impl EmbeddedStore {
         Ok(fields)
     }
 
-    /// Read the device-only overlay for one replicated row. The base document is deliberately not
-    /// merged here so replicated execution cannot accidentally observe device state.
     pub fn local_fields_read(
         &self,
         table: &str,
@@ -320,8 +304,6 @@ impl EmbeddedStore {
         Ok(fields)
     }
 
-    /// The per-row adoption version sidecar maps each local ID to the pull sequence recorded in
-    /// its projection row's `logical_clock`.
     pub(super) fn page_versions(
         &self,
         table: &str,
@@ -349,12 +331,6 @@ impl EmbeddedStore {
     ) -> Result<CommitResult, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.transaction_begin_unlocked()?;
-        // The bootstrap floor is deliberately the first write in the same SQLite transaction as
-        // every document/index/result mutation. It is store-global, so identity changes and an
-        // unpublished candidate generation cannot fork the device timestamp domain.
-        // Keep the ordinary commit path allocation- and parse-free. `options.commit_ts` is set
-        // by the normalized TS batch bit, so only an actual `db.vars.commitTs` mutation pays for
-        // cloning exact commit metadata and walking the affected JSON trees.
         let written = (|| {
             let requires_commit_ts = options.commit_ts
                 || options.mutation_result_commit_ts
@@ -457,9 +433,6 @@ impl EmbeddedStore {
         }
     }
 
-    /// Allocate a monotonic signed-i64 device timestamp in the already-open `SQLite` transaction.
-    /// `synchronous=NORMAL` retains its normal `SQLite` durability envelope: a committed return is
-    /// atomic in the database, while a power loss may still lose the most recent WAL frames.
     pub(super) fn commit_ts_allocate_unlocked(&self) -> Result<i64, StorageError> {
         let floor = self
             .bootstrap_i64_read_unlocked(sql::bootstrap::COMMIT_TS_FLOOR_KEY)?
@@ -885,9 +858,6 @@ impl EmbeddedStore {
                 let replica_id = self.ensure_replica_id_unlocked()?;
                 result.crdt_ops =
                     self.capture_initial_crdt_wire_ops_unlocked(&initial_crdt, result.commit_seq)?;
-                // The ordinal an effect id is derived from is the initializer's position in
-                // `initial_crdt`, not its position in the ops that survived, so an initializer
-                // that authored nothing must not slide the operations behind it onto its ordinal.
                 let offset = initial_crdt.len();
                 result.crdt_ops.extend(self.capture_crdt_wire_ops_unlocked(
                     batch,
@@ -1119,10 +1089,6 @@ impl EmbeddedStore {
         )
     }
 
-    /// Walk every row's rev set and panic if a universal structural invariant (≤1 `Current`,
-    /// acyclic parents) is violated. Debug-only (compiled out of release) and unlocked — callers
-    /// hold `operation_lock`. Best-effort: a read error here must not mask the real operation, so it
-    /// returns quietly rather than reporting a false failure.
     #[cfg(debug_assertions)]
     pub(super) fn debug_assert_rev_invariants(&self) {
         let mut rows: Vec<RowKey> = Vec::new();

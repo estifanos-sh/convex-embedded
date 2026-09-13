@@ -1,4 +1,3 @@
-//! Replay of the frozen originated ledger into a candidate generation.
 #![allow(clippy::wildcard_imports)]
 
 use crate::store::*;
@@ -85,8 +84,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// The schema the generation this candidate was created from publishes, read while the
-    /// candidate generation is bound.
     fn candidate_source_schema_unlocked(
         &self,
         generation: i64,
@@ -105,13 +102,6 @@ impl EmbeddedStore {
         Ok(schema?.map(Arc::new))
     }
 
-    /// The CRDT field paths this materialization must leave in the durable row instead of stripping.
-    ///
-    /// A field the target declares CRDT, the source generation declared plain, and the candidate
-    /// repository holds no causal state for is a seeded conversion in progress: the envelope's
-    /// after-image carries the plain value and nothing else does. Leaving it lands the row in the
-    /// state a row predating the change already occupies, which `crdt_forked_field_unlocked` reads
-    /// as the seed for the first local edit. Stripping it instead loses the value outright.
     pub(in crate::store) fn candidate_seed_keep_unlocked(
         &self,
         table: &TableDef,
@@ -264,10 +254,6 @@ impl EmbeddedStore {
                 let table_name = json_str(value, "table")?;
                 let field = json_str(value, "field")?;
                 let table = lock(&self.tables).get(table_name).cloned();
-                // A local overlay is authoritative device state, but it is only a projection when
-                // the target still declares that exact replicated field. Keep incompatible
-                // origins dormant in the generation instead of making a removed table or field
-                // impossible to open. A later release can declare the field again and reclaim it.
                 let Some(table) = table else {
                     return Ok(());
                 };

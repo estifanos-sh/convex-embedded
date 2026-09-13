@@ -1,4 +1,3 @@
-//! Migration phase entry points.
 #![allow(clippy::wildcard_imports)]
 
 use crate::sql::bootstrap::{
@@ -17,7 +16,6 @@ use crate::store::documents::TableRuntime;
 use crate::store::*;
 
 impl EmbeddedStore {
-    /// Create or resume an isolated generation carrying the active originated ledger.
     #[allow(clippy::too_many_lines)]
     pub fn migration_prepare(
         &self,
@@ -31,9 +29,6 @@ impl EmbeddedStore {
         let guard = lock(&self.operation_lock);
         let existing_tables = self.read_tables()?;
         if existing_tables.is_empty() {
-            // A first-install setup action still needs an unpublished generation: seed an empty
-            // active base contract, then re-enter normal candidate creation below. The action can
-            // therefore fail or be interrupted without ever publishing partial seed data.
             let mut base_schema = schema.clone();
             let has_setup = !base_schema.setup_hash.is_empty();
             if has_setup {
@@ -164,11 +159,6 @@ impl EmbeddedStore {
                     != Some(b"authorized")
             });
         if let Some((candidate_generation, _)) = resume {
-            // A process can die while finalization is rebuilding the candidate projection. Origins
-            // remain authoritative for everything they can rebuild, so discard those unpublished
-            // generation tables and recreate an empty target projection before the next bind.
-            // Resetting only the cursor would replay non-idempotent system records (notably
-            // mutations) over their partial prior copies.
             if self
                 .bootstrap_read_unlocked(CANDIDATE_FINALIZE_STATE_KEY)?
                 .as_deref()
@@ -318,11 +308,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Bind ordinary store reads and commits to a prepared candidate generation.
-    ///
-    /// The caller must unbind before committing or abandoning the candidate. This is deliberately
-    /// a store phase, rather than a second raw-record API: a setup runner sees the usual document
-    /// store and every one of its transactions is written into the unpublished generation.
     pub fn migration_bind_prepare(
         &self,
         schema: &StoreSchema,
@@ -356,7 +341,6 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    /// Restore ordinary store reads and commits to the published generation after setup work.
     pub fn migration_unbind(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         let bound_generation = self.driver.generation();
@@ -383,9 +367,6 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    /// Durably records that the app setup action returned successfully for this candidate.
-    /// A crash before this transition reruns the idempotent action; a crash after it resumes at
-    /// target finalization without repeating already-completed application work.
     pub fn migration_setup_complete(&self, generation: i64) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.ensure_candidate_unlocked(generation)?;
@@ -399,7 +380,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Copy at most one ledger page into an unpublished candidate.
     pub fn migration_copy_step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.ensure_candidate_unlocked(generation)?;
@@ -430,8 +410,6 @@ impl EmbeddedStore {
         self.candidate_origin_copy_step_unlocked(source_generation, generation)
     }
 
-    /// Reset the unpublished projection to the exact target schema in one durable transaction.
-    /// Production callers then bind the target and advance bounded materialization steps.
     pub fn migration_finalize_prepare(
         &self,
         schema: &StoreSchema,
@@ -521,9 +499,6 @@ impl EmbeddedStore {
             })
             .collect();
         self.driver.generation_write(generation);
-        // Setup may have used source-only tables. Resetting, the materialization cursor, and the
-        // running marker commit together, so a killed process observes either the workspace or a
-        // clean target projection and never a half-reset generation.
         let reset = self.transaction_unlocked(|| {
             self.reset_candidate_projection_unlocked(schema, generation)?;
             self.write_bootstrap_unlocked(CANDIDATE_FINALIZE_STATE_KEY, b"running")
@@ -533,7 +508,6 @@ impl EmbeddedStore {
         reset
     }
 
-    /// Atomically publish a fully materialized and validated target generation.
     #[allow(clippy::too_many_lines)]
     pub fn migration_cutover(
         &self,
@@ -617,9 +591,6 @@ impl EmbeddedStore {
             *lock(&self.tables) = previous_tables;
             return Err(error);
         }
-        // Capture every fallible activation read while the candidate is still unpublished. Once
-        // the pointer transaction commits, this function must return published semantics rather
-        // than an ordinary error that could be mistaken for "the old generation is still active".
         let candidate_activation = (|| {
             Ok::<_, StorageError>((
                 self.commit_seq_high_unlocked()?,
@@ -696,8 +667,6 @@ impl EmbeddedStore {
             *lock(&self.tables) = previous_tables;
             return Err(error);
         }
-        // Durability was already provided by the FULL cutover transaction. Restoring the
-        // connection's performance mode is best-effort and cannot roll publication back.
         drop(normal);
         self.driver.generation_write(generation);
         *lock(&self.tables) = candidate_tables;
@@ -709,7 +678,6 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    /// Materialize at most one originated-record page into the bound candidate generation.
     pub fn migration_materialize_step(
         &self,
         generation: i64,
@@ -724,7 +692,6 @@ impl EmbeddedStore {
         self.materialize_candidate_step_unlocked(generation)
     }
 
-    /// Remove a deleted generation after a later active generation has opened successfully.
     pub fn migration_delete_step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
         let _guard = lock(&self.operation_lock);
         if self.bootstrap_i64_read_unlocked(ACTIVE_GENERATION_KEY)? == Some(generation) {

@@ -312,7 +312,6 @@ impl EmbeddedStore {
         field: &str,
         record: &LineageRecord,
     ) -> Result<(), StorageError> {
-        // Bootstrap records survive projection generation replacement and field tombstones.
         self.write_bootstrap_unlocked(
             &self.lineage_resolved_key("crdt_lineage:", table, row_id, field)?,
             &record.encode(),

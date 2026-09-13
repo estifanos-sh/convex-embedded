@@ -1,5 +1,3 @@
-//! Stateless free functions supporting `EmbeddedStore`.
-
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,21 +39,13 @@ pub(crate) fn projection_logical_clock(
         .unwrap_or(0.0)
 }
 
-/// Stable across generations: op ids append `:{generation}` and change sets `:{generation}:{index}`,
-/// so any generation of one pending batch shares this prefix.
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordOrder {
-    /// Covers both a clock win and a server verdict: token-less `Verdict`-channel records adopt too.
     Adopt,
     Known,
     Stale,
 }
 
-/// A record may only move a document forward in LWW order. The comparison is against the
-/// last-accepted authoritative base, which `existing` carries even while a local edit is dirty (a
-/// local commit never rewrites the projection head's `server_base`/`logical_clock`). Retaining the
-/// displaced dirty state before an [`RecordOrder::Adopt`] is the caller's job; `record_order` never
-/// suppresses an authoritative row merely because the local row is dirty.
 #[allow(
     clippy::float_cmp,
     reason = "logical clocks are persisted protocol values and equality identifies the same clock"
@@ -113,7 +103,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Guarded state is coherent at every release point, so a poisoned guard is safe to recover.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -328,8 +317,6 @@ pub(crate) fn is_local_document_id_for_table(table: &str, document_id: &str) -> 
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The row positions of the physical order columns, given the SELECT layout: documents are
-/// `id, creation_time_ms, data, extras…`; keys are `id, creation_time_ms, extras…`.
 pub(crate) fn key_positions(order_cols: &[String], projection: Projection) -> Vec<usize> {
     let mut next = match projection {
         Projection::Docs => 3,
@@ -404,9 +391,6 @@ pub(crate) fn text_value(value: String) -> Value {
     Value::Text(Text::new(value))
 }
 
-/// Splice one materialized document object onto `buf` straight from the row: `{"_id":<id>,
-/// "_creationTime":<ct>,<data body>`. The stored `data` column is trusted compact JSON object
-/// text (see `DocWrite::data`), so it is sliced past its leading `{` — never parsed.
 pub(crate) fn append_doc(buf: &mut String, row: &Row) -> Result<(), StorageError> {
     let id = text_ref_at(row, 0)?;
     let creation_time = real_at(row, 1)?;
@@ -448,8 +432,6 @@ pub(crate) fn append_json_string(buf: &mut String, value: &str) {
     buf.push('"');
 }
 
-/// Rust `Display` for f64 is shortest-round-trip and never uses exponent or `.0` forms, so the
-/// text is JSON-grammar valid and `JSON.parse` (correctly rounded) reads back the same double.
 pub(crate) fn append_f64(buf: &mut String, value: f64) -> Result<(), StorageError> {
     if !value.is_finite() {
         return Err(StorageError::Decode {
@@ -615,9 +597,6 @@ pub(crate) fn row_to_dirty_head(row: &Row) -> Result<DirtyHead, StorageError> {
     })
 }
 
-/// Bind values for `schedule_lease_read`, matching its predicate placeholder order: `identity_key`,
-/// then the Pending-due branch (state, `due_time`) and the Running-expired branch (state,
-/// `lease_until`). Both time comparisons use the same `now_ms`.
 pub(crate) fn schedule_lease_params(identity_key: &str, now_ms: i64) -> Vec<Value> {
     vec![
         text_value(identity_key.to_owned()),
@@ -663,9 +642,6 @@ pub(crate) fn row_to_scheduled_job(row: &Row) -> Result<ScheduledJob, StorageErr
     })
 }
 
-/// Read one physical order column back as a `ColValue` for cursor minting: user-extracted columns
-/// hold a BLOB order key (decoded via [`ColValue::decode_key`]); the system columns
-/// `creation_time_ms`/`id` are native.
 pub(crate) fn order_col_value_at(row: &Row, i: usize, col: &str) -> Result<ColValue, StorageError> {
     if col == "creation_time_ms" || col == "id" {
         col_value_at(row, i)
@@ -679,7 +655,6 @@ pub(crate) fn order_col_value_at(row: &Row, i: usize, col: &str) -> Result<ColVa
     }
 }
 
-/// Combine a root-cause error with a failed ROLLBACK so a stuck transaction is never silent.
 pub(crate) fn combine_rollback(
     cause: StorageError,
     rollback: Result<(), StorageError>,

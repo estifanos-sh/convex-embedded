@@ -245,12 +245,6 @@ impl EmbeddedStore {
         })
     }
 
-    /// Reclaim the content-addressed payloads a `clear` left with no origin record referencing
-    /// them. Reachability is not expressible in SQL — a reference lives encoded inside a record —
-    /// so the surviving records are decoded into the same temp table the deleted-generation sweep
-    /// marks into, unbounded rather than resumable because it runs inside the clear transaction.
-    /// The sentinel is deliberately left unwritten: a deletion sweep interrupted by this reads its
-    /// absence as the connection restart it already rewinds marking for.
     pub(in crate::store) fn origin_payload_orphan_delete_unlocked(
         &self,
     ) -> Result<(), StorageError> {
