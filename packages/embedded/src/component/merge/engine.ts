@@ -456,8 +456,13 @@ export class FieldEngine {
       return;
     }
     const retained = frame.slice();
-    this.#delivery.set(decoded.group.id, retained);
-    this.#groups.push(decoded.group);
+    const dependencies = this.#clock().dependencies.get(decoded.contextRootHex);
+    const group = {
+      ...decoded.group,
+      dependencyGroupIds: dependencies ?? decoded.group.dependencyGroupIds,
+    };
+    this.#delivery.set(group.id, retained);
+    this.#groups.push(group);
     this.#frames.push(retained);
     this.#contextRoots.push(decoded.contextRootHex);
   }
@@ -516,6 +521,7 @@ export class FieldEngine {
    */
   #clock(): ContextClock {
     const groups: ClockGroup[] = this.#groups.map((group, index) => ({
+      id: group.id,
       actorId: group.actorId,
       counter: group.counter,
       contextRootHex: this.#contextRoots[index]!,

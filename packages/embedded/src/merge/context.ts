@@ -13,6 +13,7 @@ const LINEAGE = new Uint8Array(32);
 
 /** One group as the clock reads it: who wrote it, its counter, and the context it claims. */
 export type ClockGroup = {
+  readonly id: string;
   readonly actorId: string;
   readonly counter: string;
   readonly contextRootHex: string;
@@ -21,6 +22,8 @@ export type ClockGroup = {
 export type ContextClock = {
   /** Every root this field has passed through, and the greatest height each one proves. */
   readonly known: ReadonlyMap<string, bigint>;
+  /** The causal frontier named by each root this field has passed through. */
+  readonly dependencies: ReadonlyMap<string, readonly string[]>;
   /** The root a group authored against this field's current state commits to. */
   readonly root: string;
   /**
@@ -64,21 +67,23 @@ const rootOf = (epoch: bigint, leaves: ReadonlyMap<string, ClockEntry>): string 
  * safe — a later root claiming a context that includes it cannot resolve either.
  */
 export const contextClock = (epoch: bigint, groups: readonly ClockGroup[]): ContextClock => {
-  const leaves = new Map<string, ClockEntry>();
+  const leaves = new Map<string, ClockEntry & { groupId: string }>();
   const known = new Map<string, bigint>();
+  const dependencies = new Map<string, readonly string[]>([[ZERO_CONTEXT_ROOT, []]]);
   let root = rootOf(epoch, leaves);
   known.set(root, 0n);
+  dependencies.set(root, []);
   for (const group of groups) {
     const actor = actorBytes(group.actorId);
     const counter = counterOf(group.counter);
-    if (actor === null || counter === null) return { known, root, usable: false };
+    if (actor === null || counter === null) return { known, dependencies, root, usable: false };
     const proven =
       group.contextRootHex === ZERO_CONTEXT_ROOT ? -1n : known.get(group.contextRootHex);
     if (proven === undefined) continue;
     const height = proven + 1n;
     const held = leaves.get(group.actorId);
     if (held === undefined || counter >= held.counter) {
-      leaves.set(group.actorId, { actor, counter, height });
+      leaves.set(group.actorId, { actor, counter, height, groupId: group.id });
     }
     root = rootOf(epoch, leaves);
     let maximum = 0n;
@@ -86,7 +91,13 @@ export const contextClock = (epoch: bigint, groups: readonly ClockGroup[]): Cont
     // The earliest set that produced this clock keeps the mapping: a clock summarises an actor by
     // its greatest counter, so a delivery that skipped one can reach a clock it has already been
     // at, and the smaller set is the one every replica agrees on.
-    if (!known.has(root)) known.set(root, maximum);
+    if (!known.has(root)) {
+      known.set(root, maximum);
+      dependencies.set(
+        root,
+        [...leaves.values()].map((leaf) => leaf.groupId),
+      );
+    }
   }
-  return { known, root, usable: true };
+  return { known, dependencies, root, usable: true };
 };

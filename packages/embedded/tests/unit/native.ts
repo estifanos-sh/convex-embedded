@@ -425,6 +425,23 @@ describe("native CRDT materialization", () => {
     expect(await engine.materialize("text")).toBe("hey");
   });
 
+  test.each(["00000000000000000000000000000009", "ffffffffffffffffffffffffffffffff"])(
+    "places a first remote edit at its authored position for actor %s",
+    async (actorId) => {
+      const engine = new FieldEngine();
+      const editActor = fromHex(actorId);
+      engine.import(buffer(await frame(SEED_ACTOR, 0n, [textInsert(null, "abc")])));
+      engine.import(
+        buffer(
+          await frame(editActor, 0n, [textInsert(scalarId(SEED_ACTOR, 0n, 0, 0), "X")], 0n, [
+            { actor: SEED_ACTOR, counter: 0n, height: 1n },
+          ]),
+        ),
+      );
+      expect(await engine.materialize("text")).toBe("aXbc");
+    },
+  );
+
   test("sums a count exactly and reads a set and a map", async () => {
     const counts = new FieldEngine();
     counts.import(buffer(await frame(actor, 0n, [{ type: "countAdd", address: null, delta: 5n }])));
