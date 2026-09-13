@@ -1,6 +1,14 @@
 const disallowedBrowserRuntimeError =
   /leader became unresponsive|worker request|timed out|document write failed/i;
 
+export async function disposeBrowserPages(
+  pages: readonly import("playwright").Page[],
+  dispose: (page: import("playwright").Page) => Promise<unknown>,
+): Promise<void> {
+  await Promise.all(pages.map((page) => dispose(page).catch(() => undefined)));
+  await Promise.all(pages.map((page) => page.close().catch(() => undefined)));
+}
+
 export interface EmbeddedPageState {
   channel: string;
   client: {

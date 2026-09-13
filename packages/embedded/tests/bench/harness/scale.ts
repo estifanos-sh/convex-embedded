@@ -1,6 +1,7 @@
 import { getTimerTime } from "../../../src/lib/time.js";
 import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
-import { disposeBrowserPages, installBrowserScalePage } from "./page.js";
+import { disposeBrowserPages } from "../../testkit/browser/page.js";
+import { installBrowserScalePage } from "./page.js";
 import { summarizeBenchSamples } from "./stats.js";
 import { browserSeedPath } from "./paths.js";
 import type {

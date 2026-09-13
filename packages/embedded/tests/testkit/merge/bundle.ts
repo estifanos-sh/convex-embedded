@@ -11,8 +11,7 @@ import * as domain from "./domain.js";
 import { decodeGroupPrelude, GROUP_PRELUDE_BYTES } from "../../../src/merge/codec.js";
 import { readAuthored } from "../../../src/merge/operation.js";
 import { ByteReader, Refusal, refuse } from "../../../src/merge/value.js";
-import { lineageKeyBytes } from "../../../src/merge/identity.js";
-import { hexFromBytes } from "../bytes.js";
+import { hex, lineageKeyBytes } from "../../../src/merge/identity.js";
 
 const LINEAGE_FINAL = 0x00;
 const LINEAGE_PROVISIONAL = 0x01;
@@ -126,7 +125,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
     for (let index = 0; index < memberCount; index += 1) {
       const lineage = readLineage(reader);
       const lineageKey = await lineageKeyBytes(lineage.kind, lineage.body);
-      const lineageKeyHex = hexFromBytes(lineageKey);
+      const lineageKeyHex = hex(lineageKey);
       lineages.add(lineageKeyHex);
       if (lineages.size > MAX_FIELD_LINEAGES) refuse("limitExceeded");
 
@@ -155,7 +154,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
 
       const epoch = groupBytes.subarray(GROUP_PRELUDE_BYTES - 42, GROUP_PRELUDE_BYTES - 34);
       const identity = `${lineageKeyHex}:${prelude.groupIdHex}`;
-      const bytesHex = hexFromBytes(groupBytes);
+      const bytesHex = hex(groupBytes);
       const previous = seen.get(identity);
       if (previous !== undefined)
         refuse(previous === bytesHex ? "duplicateMember" : "identityConflict");
@@ -163,7 +162,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
 
       members.push({
         lineageKeyHex,
-        scopeHex: `${lineageKeyHex}${hexFromBytes(epoch)}`,
+        scopeHex: `${lineageKeyHex}${hex(epoch)}`,
         groupIdHex: prelude.groupIdHex,
         groupBytes: groupBytesLength,
         operations: prelude.operationCount,
@@ -172,7 +171,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
     if (!reader.exhausted) refuse("trailingBytes");
 
     const fingerprint = await digest(concat(domain.BUNDLE_FINGERPRINT, u32(frame.length), frame));
-    return { status: "valid", fingerprintHex: hexFromBytes(fingerprint), members };
+    return { status: "valid", fingerprintHex: hex(fingerprint), members };
   } catch (error) {
     if (error instanceof Refusal) return { status: "rejected", code: error.code };
     throw error;

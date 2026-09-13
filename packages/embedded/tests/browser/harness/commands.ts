@@ -16,6 +16,7 @@ import { installHostedDevicePage } from "../../testkit/browser/hostedPage.js";
 import type { HostedDeviceState } from "../../testkit/browser/hostedPage.js";
 import {
   assertNoPageFailures,
+  disposeBrowserPages,
   installEmbeddedPage,
   observePageFailures,
   sendPageMessage,
@@ -29,7 +30,9 @@ export const browserCommands = {
     remoteUrl: string,
     runId: string,
   ) => {
-    const { context, ownsContext, pageUrl } = await durableCommandContext(commandContext);
+    const command = commandContext as PlaywrightCommandContext;
+    const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
+    const { context, ownsContext } = await openDurableContext(command, pageUrl);
     const page = await context.newPage();
     const failures: string[] = [];
     observePageFailures(page, failures);
@@ -342,7 +345,9 @@ export const browserCommands = {
     }
   },
   embeddedOwnerHandoff: async (commandContext: unknown, remoteUrl: string, runId: string) => {
-    const { context, ownsContext, pageUrl } = await durableCommandContext(commandContext);
+    const command = commandContext as PlaywrightCommandContext;
+    const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
+    const { context, ownsContext } = await openDurableContext(command, pageUrl);
     const owner = await context.newPage();
     const follower = await context.newPage();
     const lateFollower = await context.newPage();
@@ -640,18 +645,13 @@ export const browserCommands = {
       };
     } finally {
       if (remoteId) await hosted.mutation(remove, { id: remoteId }).catch(() => undefined);
-      await Promise.all(
-        pages.map((page) =>
-          page
-            .evaluate(async () => {
-              await (
-                globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
-              ).__embeddedHostedState?.close();
-            })
-            .catch(() => undefined),
-        ),
+      await disposeBrowserPages(pages, async (page) =>
+        page.evaluate(async () => {
+          await (
+            globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
+          ).__embeddedHostedState?.close();
+        }),
       );
-      await Promise.all(pages.map((page) => page.close().catch(() => undefined)));
       if (ownsContext) await context.close().catch(() => undefined);
     }
   },
@@ -823,12 +823,6 @@ export const browserCommands = {
     }
   },
 };
-
-async function durableCommandContext(commandContext: unknown) {
-  const command = commandContext as PlaywrightCommandContext;
-  const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
-  return { ...(await openDurableContext(command, pageUrl)), pageUrl };
-}
 
 function embeddedPageUrls(context: PlaywrightCommandContext): {
   browserUrl: string;

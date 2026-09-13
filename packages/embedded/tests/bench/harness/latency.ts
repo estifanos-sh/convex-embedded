@@ -1,5 +1,6 @@
 import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
-import { disposeBrowserPages, installBrowserBenchPage } from "./page.js";
+import { disposeBrowserPages } from "../../testkit/browser/page.js";
+import { installBrowserBenchPage } from "./page.js";
 import { browserLatencyScenarios } from "./options.js";
 import type {
   BrowserLatencyBenchOptions,

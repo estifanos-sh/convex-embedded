@@ -1,6 +1,6 @@
 import { getTimerTime } from "../../../src/lib/time.js";
 import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
-import { summarizeBenchStats } from "./stats.js";
+import { summarizeBenchStats as summarize } from "./stats.js";
 import type {
   BrowserStartupBenchOptions,
   BrowserStartupBenchReport,
@@ -35,29 +35,21 @@ export async function runBrowserStartupBenchmark(
     operation,
     samples,
     summaries: {
-      closeMs: summarizeBenchStats(samples.map((sample) => sample.closeMs)),
-      constructMs: summarizeBenchStats(samples.map((sample) => sample.constructMs)),
-      firstQueryMs: summarizeBenchStats(samples.map((sample) => sample.firstQueryMs)),
-      importMs: summarizeBenchStats(samples.map((sample) => sample.importMs)),
-      opfsRegisterMs: summarizeBenchStats(
-        samples.map((sample) => sample.phaseMs.opfsRegisterMs ?? 0),
-      ),
-      openSetupMs: summarizeBenchStats(samples.map((sample) => sample.phaseMs.openSetupMs)),
-      readyQueryMs: summarizeBenchStats(samples.map((sample) => sample.readyQueryMs)),
-      storeWalWriteMs: summarizeBenchStats(
-        samples.map((sample) => sample.phaseMs.storeWalWriteMs ?? 0),
-      ),
-      storeOpenMs: summarizeBenchStats(samples.map((sample) => sample.phaseMs.storeOpenMs ?? 0)),
-      storeSetupMs: summarizeBenchStats(samples.map((sample) => sample.phaseMs.storeSetupMs ?? 0)),
-      totalMs: summarizeBenchStats(samples.map((sample) => sample.totalMs)),
-      wasmBeforeInitMs: summarizeBenchStats(
-        samples.map((sample) => sample.phaseMs.wasmBeforeInitMs ?? 0),
-      ),
-      wasmFetchMs: summarizeBenchStats(samples.map((sample) => sample.phaseMs.wasmFetchMs ?? 0)),
-      wasmInstantiateMs: summarizeBenchStats(
-        samples.map((sample) => sample.phaseMs.wasmInstantiateMs ?? 0),
-      ),
-      wasmLoadMs: summarizeBenchStats(samples.map((sample) => sample.phaseMs.wasmLoadMs ?? 0)),
+      closeMs: summarize(samples.map((sample) => sample.closeMs)),
+      constructMs: summarize(samples.map((sample) => sample.constructMs)),
+      firstQueryMs: summarize(samples.map((sample) => sample.firstQueryMs)),
+      importMs: summarize(samples.map((sample) => sample.importMs)),
+      opfsRegisterMs: summarize(samples.map((sample) => sample.phaseMs.opfsRegisterMs ?? 0)),
+      openSetupMs: summarize(samples.map((sample) => sample.phaseMs.openSetupMs)),
+      readyQueryMs: summarize(samples.map((sample) => sample.readyQueryMs)),
+      storeWalWriteMs: summarize(samples.map((sample) => sample.phaseMs.storeWalWriteMs ?? 0)),
+      storeOpenMs: summarize(samples.map((sample) => sample.phaseMs.storeOpenMs ?? 0)),
+      storeSetupMs: summarize(samples.map((sample) => sample.phaseMs.storeSetupMs ?? 0)),
+      totalMs: summarize(samples.map((sample) => sample.totalMs)),
+      wasmBeforeInitMs: summarize(samples.map((sample) => sample.phaseMs.wasmBeforeInitMs ?? 0)),
+      wasmFetchMs: summarize(samples.map((sample) => sample.phaseMs.wasmFetchMs ?? 0)),
+      wasmInstantiateMs: summarize(samples.map((sample) => sample.phaseMs.wasmInstantiateMs ?? 0)),
+      wasmLoadMs: summarize(samples.map((sample) => sample.phaseMs.wasmLoadMs ?? 0)),
     },
   });
   const timeClient = async (
@@ -293,7 +285,7 @@ export async function runBrowserStartupBenchmark(
       results: [
         summarizeSamples("cold", coldSamples),
         summarizeSamples("reopen", reopenSamples),
-        summarizeSamples("attach", attachSamples, summarizeBenchStats(leaderReadySamples).p90),
+        summarizeSamples("attach", attachSamples, summarize(leaderReadySamples).p90),
       ],
     };
     return {

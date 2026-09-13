@@ -5,7 +5,7 @@ import { encodeGroup } from "../../src/merge/author";
 import { contextRoot, type ClockEntry } from "../../src/merge/clock";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { bytesHash } from "../../src/lib/hash";
-import { hexFromBytes } from "../testkit/bytes";
+import { hex } from "../../src/merge/identity";
 
 /**
  * The reserved seed actor, spelled here rather than imported.
@@ -715,7 +715,7 @@ describe("native CRDT nested containers", () => {
   test("projects a doc field's nested containers as values, as the Rust reader does", async () => {
     // The encoding is asserted first: a drift here would leave the Rust fixture reading a history
     // this reader no longer produces, and the parity claim would quietly stop being tested.
-    expect(hexFromBytes(await nested())).toBe(NESTED_DOC_FRAME);
+    expect(hex(await nested())).toBe(NESTED_DOC_FRAME);
 
     const engine = new FieldEngine();
     engine.import(buffer(await nested()));

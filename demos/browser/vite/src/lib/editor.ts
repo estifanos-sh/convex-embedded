@@ -193,22 +193,6 @@ function writeTable<RootSetMember>(
   }
 }
 
-function writeBlockContent<RootSetMember>(
-  group: MapPlanGroup<RootSetMember>,
-  map: Target<"map">,
-  content: Block["content"],
-): boolean {
-  if (Array.isArray(content)) {
-    const text = group.container.create("text");
-    group.map.assign({ target: map, key: "content", value: text });
-    writeInline(group, text, content);
-    return true;
-  }
-  if (content?.type !== "tableContent") return false;
-  writeTable(group, map, content);
-  return true;
-}
-
 function writeBlock<RootSetMember>(
   group: MapPlanGroup<RootSetMember>,
   tree: Target<"tree">,
@@ -226,7 +210,11 @@ function writeBlock<RootSetMember>(
   group.map.assign({ target: map, key: "type", value: block.type });
   for (const [key, value] of Object.entries(block.props ?? {}))
     if (value !== undefined) group.map.assign({ target: map, key: `prop:${key}`, value });
-  writeBlockContent(group, map, block.content);
+  if (Array.isArray(block.content)) {
+    const text = group.container.create("text");
+    group.map.assign({ target: map, key: "content", value: text });
+    writeInline(group, text, block.content);
+  } else if (block.content?.type === "tableContent") writeTable(group, map, block.content);
   for (const child of block.children ?? [])
     writeBlock(group, tree, node.id, { type: "end" }, child, planned);
   return node;
@@ -592,9 +580,12 @@ function replaceContent<RootSetMember>(
   map: Token,
   block: Block,
 ) {
-  if (!writeBlockContent(group, map, block.content)) {
-    group.map.retract({ target: map, key: "content" });
-  }
+  if (Array.isArray(block.content)) {
+    const text = group.container.create("text");
+    group.map.assign({ target: map, key: "content", value: text });
+    writeInline(group, text, block.content);
+  } else if (block.content?.type === "tableContent") writeTable(group, map, block.content);
+  else group.map.retract({ target: map, key: "content" });
 }
 
 function inlineCell(cell: Cell) {
