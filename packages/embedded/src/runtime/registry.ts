@@ -1,0 +1,487 @@
+import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
+import { embeddedComponentModules } from "../component/local";
+import { embeddedComponentStoreSchema } from "../schema/define";
+import { EmbeddedUnsupportedError } from "../lib/error";
+import { isLocalFunction, stampLocal } from "../local/internal";
+import { validatorIdReferences, validatorIdValues, type ValidatorIdValue } from "../schema/id";
+import type { RuntimeStorageWriter, StoreSchema, WriteBatch } from "../storage/types";
+import type { RunnerMode } from "../storage/candidate";
+import { assertNoPendingCommitTs, pendingCommitTsRead } from "./pending";
+import { assertValueWalk, cloneTree, normalizeCopy } from "./codec";
+import { hostedToLocal, toSchema, type Schema } from "./database";
+import { ROOT_INSTANCE, type ComponentInstancePath } from "./components";
+import type { FunctionPlacement, FunctionReference, RegisteredFunction } from "./functions";
+import { functionName } from "./service";
+import { jsonPointerSlot } from "./subscription";
+import { validateFields, validateJson, validateValue } from "./validate";
+
+export type ModuleMap = Record<string, ModuleEntry>;
+export type ModuleExports = Record<string, unknown>;
+export type ModuleEntry = ModuleExports | (() => Promise<ModuleExports>);
+export type LocalModuleMap = Record<string, () => Promise<unknown>>;
+
+export const LOCAL_FUNCTION_PREFIX = "local/";
+export const LOCAL_UNCONFIGURED_ERROR =
+  "No local directory is configured; pass the local option to the bundler adapter.";
+
+export type RuntimeFunctionManifest = Record<
+  string,
+  Record<
+    string,
+    {
+      kind: "query" | "mutation" | "action";
+      placement: "replicated" | "remote";
+      visibility: "public" | "internal";
+    }
+  >
+>;
+
+export interface RuntimeScope {
+  instancePath: ComponentInstancePath;
+  modules: ModuleMap;
+  schema: Schema;
+}
+
+export interface RunnableFunction {
+  kind: "query" | "mutation" | "action";
+  placement: FunctionPlacement;
+  args?: PropertyValidators;
+  returns?: GenericValidator;
+  argsJson?: ValidatorJSON;
+  returnsJson?: ValidatorJSON | null;
+  visibility: "public" | "internal";
+  handler: (ctx: unknown, args: Record<string, unknown>) => unknown;
+}
+
+export interface FunctionRegistry {
+  readonly localConfigured: boolean;
+  readonly localReady?: Promise<void>;
+  resolve(scope: RuntimeScope, name: string): Promise<RunnableFunction>;
+  loadModule(scope: RuntimeScope, file: string): Promise<ModuleExports>;
+}
+
+export function createFunctionRegistry(
+  storeSchema: StoreSchema,
+  options: { localModules?: LocalModuleMap; mode: RunnerMode },
+): FunctionRegistry {
+  const moduleCache = new Map<string, Promise<ModuleExports>>();
+  const functionCache = new Map<string, Promise<RunnableFunction>>();
+  const localFunctions = new Map<string, RunnableFunction>();
+  const localConfigured = Object.keys(options.localModules ?? {}).length > 0;
+  const localReady = options.localModules
+    ? ingestLocalModules(options.localModules, localFunctions, options.mode)
+    : undefined;
+  if (localReady) void localReady.catch(() => undefined);
+  return {
+    localConfigured,
+    localReady,
+    async resolve(scope, name) {
+      if (!name.startsWith(LOCAL_FUNCTION_PREFIX) || scope.instancePath !== ROOT_INSTANCE) {
+        return await loadFunction(
+          scope.modules,
+          moduleCache,
+          functionCache,
+          scope.instancePath,
+          name,
+        );
+      }
+      if (localReady) await localReady;
+      const local = localFunctions.get(name);
+      if (!local) {
+        throw new Error(
+          localConfigured
+            ? `${name} is not registered under the configured local directories.`
+            : LOCAL_UNCONFIGURED_ERROR,
+        );
+      }
+      return local;
+    },
+    loadModule(scope, file) {
+      return loadModule(scope.modules, moduleCache, scope.instancePath, file);
+    },
+  };
+}
+
+export function createRootScope(modules: ModuleMap, storeSchema: StoreSchema): RuntimeScope {
+  return {
+    instancePath: ROOT_INSTANCE,
+    modules,
+    schema: toSchema({
+      ...storeSchema,
+      tables: storeSchema.tables.filter((table) => !table.name.startsWith("__e_")),
+    }),
+  };
+}
+
+export function resolveFunctionAddress(
+  ref: FunctionReference,
+  currentScope: RuntimeScope,
+): { name: string; scope: RuntimeScope } {
+  const referencePath = extractReferencePath(ref);
+  if (!referencePath) return { name: functionName(ref), scope: currentScope };
+  const prefix = "_reference/childComponent/";
+  if (!referencePath.startsWith(prefix)) {
+    throw new Error(`Unsupported component function reference: ${referencePath}`);
+  }
+  if (currentScope.instancePath !== ROOT_INSTANCE) {
+    throw new Error("Nested component calls are not supported by the local runtime.");
+  }
+  const [instance, ...functionPath] = referencePath.slice(prefix.length).split("/");
+  if (instance !== "embedded" || functionPath.length < 2) {
+    throw new Error(`Unsupported component function reference: ${referencePath}`);
+  }
+  const name = functionPath.pop()!;
+  return {
+    name: `${functionPath.join("/")}:${name}`,
+    scope: {
+      instancePath: instance,
+      modules: embeddedComponentModules,
+      schema: toSchema(embeddedComponentStoreSchema()),
+    },
+  };
+}
+
+export function describeRef(ref: FunctionReference): string {
+  try {
+    return functionName(ref);
+  } catch {
+    return JSON.stringify(ref);
+  }
+}
+
+export function embeddedComponentReference(path: string): FunctionReference {
+  return {
+    [TO_REFERENCE_PATH]: `_reference/childComponent/embedded/${path}`,
+  } as unknown as FunctionReference;
+}
+
+const TO_REFERENCE_PATH = Symbol.for("toReferencePath");
+
+export function extractReferencePath(ref: FunctionReference): string | null {
+  if (typeof ref !== "object" || ref === null) return null;
+  const value = (ref as Record<PropertyKey, unknown>)[TO_REFERENCE_PATH];
+  return typeof value === "string" ? value : null;
+}
+
+export function isSystemModuleId(moduleId: string): boolean {
+  return (
+    moduleId === "convex.config" ||
+    moduleId === "auth.config" ||
+    moduleId === "crons" ||
+    moduleId === "http"
+  );
+}
+
+export function toRunnable(
+  value: unknown,
+  builtInPlacement?: FunctionPlacement,
+): RunnableFunction | undefined {
+  if (typeof value === "object" && value !== null && "kind" in value) {
+    const candidate = value as RegisteredFunction;
+    if (
+      candidate.kind === "query" ||
+      candidate.kind === "mutation" ||
+      candidate.kind === "action"
+    ) {
+      return {
+        kind: candidate.kind,
+        placement: candidate.placement,
+        args: candidate.args,
+        returns: candidate.returns,
+        visibility: candidate.visibility ?? "public",
+        handler: candidate.handler as RunnableFunction["handler"],
+      };
+    }
+  }
+  if (typeof value !== "function") return undefined;
+  const record = value as unknown as Record<string, unknown>;
+  const handler = record.__embeddedHandler ?? record._handler;
+  if (typeof handler !== "function") return undefined;
+  const kind =
+    record.isQuery === true
+      ? "query"
+      : record.isMutation === true
+        ? "mutation"
+        : record.isAction === true
+          ? "action"
+          : undefined;
+  if (!kind) return undefined;
+  return {
+    kind,
+    placement: embeddedPlacement(record, builtInPlacement),
+    handler: handler as RunnableFunction["handler"],
+    visibility: record.isInternal === true ? "internal" : "public",
+    argsJson: exportedValidator(record.exportArgs),
+    returnsJson: exportedReturns(record.exportReturns),
+  };
+}
+
+export function ensureSamePlacement(
+  fn: RunnableFunction,
+  ref: FunctionReference,
+  callerPlacement: FunctionPlacement | undefined,
+): void {
+  if (callerPlacement === undefined || callerPlacement === fn.placement) return;
+  throw new Error(
+    `Embedded ${callerPlacement} functions cannot call ${fn.placement} function ${describeRef(ref)}.`,
+  );
+}
+
+export function ensureVisible(
+  fn: RunnableFunction,
+  ref: FunctionReference,
+  options: { allowInternal?: boolean },
+): void {
+  if (fn.visibility !== "internal" || options.allowInternal) return;
+  if (fn.placement === "local") {
+    throw new Error("Internal local functions are only callable from other local functions.");
+  }
+  throw new Error(`${describeRef(ref)} is internal and cannot be called from the public client.`);
+}
+
+export function kindMismatch(
+  fn: RunnableFunction,
+  ref: FunctionReference,
+  kind: "query" | "mutation",
+): Error {
+  return fn.placement === "local"
+    ? new Error(`${functionName(ref)} is a local ${fn.kind} and cannot be called as a ${kind}.`)
+    : new Error(`${describeRef(ref)} is not a ${kind}`);
+}
+
+export function manifestFunction(
+  manifest: RuntimeFunctionManifest | undefined,
+  fullName: string,
+): RuntimeFunctionManifest[string][string] | undefined {
+  if (!manifest) return undefined;
+  const separator = fullName.indexOf(":");
+  const moduleId = separator < 0 ? fullName : fullName.slice(0, separator);
+  const exportName = separator < 0 ? "default" : fullName.slice(separator + 1);
+  return manifest[moduleId]?.[exportName];
+}
+
+export function idPathsForArgs(fn: RunnableFunction, args: Record<string, unknown>): string[] {
+  const references = validatorIdReferences(fn.args ?? fn.argsJson, args);
+  return [...new Set(references.map((reference) => reference.path))].sort();
+}
+
+export async function mapHostedArguments(
+  store: RuntimeStorageWriter,
+  value: Record<string, unknown>,
+): Promise<Record<string, unknown> | undefined> {
+  const mapped = await mapHostedValue(store, value);
+  return mapped === blockedHostedValue ? undefined : (mapped as Record<string, unknown>);
+}
+
+const blockedHostedValue = Symbol("blockedHostedValue");
+
+async function mapHostedValue(store: RuntimeStorageWriter, value: unknown): Promise<unknown> {
+  if (typeof value === "string") {
+    const table = tableFromId(value);
+    if (!table) return value;
+    const mapping = await store.id.read(table, value);
+    if (!mapping) return value;
+    if (mapping.mapping === "mapped") return mapping.convexId;
+    if (mapping.mapping === "deleted" && mapping.convexId !== undefined) return mapping.convexId;
+    return blockedHostedValue;
+  }
+  if (Array.isArray(value)) {
+    const mapped = await Promise.all(value.map((item) => mapHostedValue(store, item)));
+    return mapped.includes(blockedHostedValue) ? blockedHostedValue : mapped;
+  }
+  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
+  const entries = await Promise.all(
+    Object.entries(value).map(
+      async ([key, child]) => [key, await mapHostedValue(store, child)] as const,
+    ),
+  );
+  if (entries.some(([, child]) => child === blockedHostedValue)) return blockedHostedValue;
+  return Object.fromEntries(entries);
+}
+
+import { isLocalIdShape, tableFromId } from "./doc";
+
+export function validateArgs(
+  fn: RunnableFunction,
+  args: Record<string, unknown>,
+  argsAreNormalized = false,
+  allowPending = false,
+): Record<string, unknown> {
+  const checked = argsAreNormalized ? args : (normalizeCopy(args) as Record<string, unknown>);
+  if (!allowPending) assertNoPendingCommitTs(checked, "function arguments");
+  if (fn.args) validateFields(checked, fn.args, "args");
+  else if (fn.argsJson) validateJson(checked, fn.argsJson, "args");
+  else assertValueWalk(checked, "args");
+  return checked;
+}
+
+function hostedIdArgs(fn: RunnableFunction, args: Record<string, unknown>): ValidatorIdValue[] {
+  return validatorIdValues(fn.args ?? fn.argsJson, args).filter((ref) => !isLocalIdShape(ref.id));
+}
+
+function placeholderLocalId(table: string): string {
+  return `${table}|${"0".repeat(32)}`;
+}
+
+export async function admitArgs(
+  store: RuntimeStorageWriter,
+  fn: RunnableFunction,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (store.remote === undefined) return validateArgs(fn, args);
+  const hosted = hostedIdArgs(fn, args);
+  if (hosted.length === 0) return validateArgs(fn, args);
+  const handlerArgs = cloneTree(args) as Record<string, unknown>;
+  const validationArgs = cloneTree(args) as Record<string, unknown>;
+  for (const ref of hosted) {
+    const localId = await hostedToLocal(store, ref.table, ref.id);
+    if (localId !== undefined) {
+      jsonPointerSlot(handlerArgs, ref.path)?.write(localId);
+      jsonPointerSlot(validationArgs, ref.path)?.write(localId);
+    } else {
+      jsonPointerSlot(validationArgs, ref.path)?.write(placeholderLocalId(ref.table));
+    }
+  }
+  validateArgs(fn, validationArgs);
+  return handlerArgs;
+}
+
+export async function resolveMutationArgs(
+  store: RuntimeStorageWriter,
+  fn: RunnableFunction,
+  args: Record<string, unknown>,
+  argsAreNormalized: boolean,
+  allowPending = false,
+): Promise<Record<string, unknown>> {
+  if (store.remote === undefined) return validateArgs(fn, args, argsAreNormalized, allowPending);
+  const hosted = hostedIdArgs(fn, args);
+  if (hosted.length === 0) return validateArgs(fn, args, argsAreNormalized, allowPending);
+  const resolved = cloneTree(args) as Record<string, unknown>;
+  for (const ref of hosted) {
+    const localId = await hostedToLocal(store, ref.table, ref.id);
+    if (localId === undefined) {
+      throw new EmbeddedUnsupportedError(
+        `mutation argument at ${ref.path} references a hosted ${ref.table} id that is not disclosed locally`,
+      );
+    }
+    jsonPointerSlot(resolved, ref.path)?.write(localId);
+  }
+  return validateArgs(fn, resolved, false, allowPending);
+}
+
+export function validateReturn(
+  fn: RunnableFunction,
+  value: unknown,
+  allowPending = false,
+): unknown {
+  const normalized = normalizeCopy(value);
+  if (!allowPending) assertNoPendingCommitTs(normalized, "function return value");
+  if (fn.returns) validateValue(normalized, fn.returns, "return value");
+  else if (fn.returnsJson) validateJson(normalized, fn.returnsJson, "return value");
+  return normalized;
+}
+
+export function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
+  for (const write of batch.docWrites) write.data = pendingCommitTsRead(write.data, timestamp);
+  for (const write of batch.localFieldWrites ?? []) {
+    write.value = pendingCommitTsRead(write.value, timestamp);
+  }
+}
+
+async function ingestLocalModules(
+  localModules: LocalModuleMap,
+  table: Map<string, RunnableFunction>,
+  _mode: RunnerMode,
+): Promise<void> {
+  await Promise.all(
+    Object.entries(localModules).map(async ([moduleId, load]) => {
+      const exports = (await load()) as Record<string, unknown>;
+      stampLocal(moduleId, exports);
+      for (const [exportName, value] of Object.entries(exports)) {
+        if (!isLocalFunction(value)) continue;
+        const registration = toRunnable(value);
+        if (registration) table.set(`${moduleId}:${exportName}`, registration);
+      }
+    }),
+  );
+}
+
+async function loadFunction(
+  modules: ModuleMap,
+  moduleCache: Map<string, Promise<ModuleExports>>,
+  functionCache: Map<string, Promise<RunnableFunction>>,
+  instancePath: ComponentInstancePath,
+  fullName: string,
+): Promise<RunnableFunction> {
+  const functionCacheKey = `${instancePath}\0${fullName}`;
+  const cached = functionCache.get(functionCacheKey);
+  if (cached) return cached;
+  const loading = loadFunctionUncached(modules, moduleCache, instancePath, fullName).catch(
+    (error) => {
+      functionCache.delete(functionCacheKey);
+      throw error;
+    },
+  );
+  functionCache.set(functionCacheKey, loading);
+  return loading;
+}
+
+async function loadFunctionUncached(
+  modules: ModuleMap,
+  moduleCache: Map<string, Promise<ModuleExports>>,
+  instancePath: ComponentInstancePath,
+  fullName: string,
+): Promise<RunnableFunction> {
+  const sep = fullName.indexOf(":");
+  const file = sep < 0 ? fullName : fullName.slice(0, sep);
+  const name = sep < 0 ? "default" : fullName.slice(sep + 1);
+  const module = await loadModule(modules, moduleCache, instancePath, file);
+  const registered = toRunnable(
+    module[name],
+    instancePath === "embedded" ? "replicated" : undefined,
+  );
+  if (!registered) throw new Error(`not a registered function: ${fullName}`);
+  return registered;
+}
+
+function loadModule(
+  modules: ModuleMap,
+  moduleCache: Map<string, Promise<ModuleExports>>,
+  instancePath: ComponentInstancePath,
+  file: string,
+): Promise<ModuleExports> {
+  const cacheKey = `${instancePath}\0${file}`;
+  const cached = moduleCache.get(cacheKey);
+  if (cached) return cached;
+  const entry = modules[file];
+  if (!entry) throw new Error(`unknown module: ${file}`);
+  const loading = typeof entry === "function" ? entry() : Promise.resolve(entry);
+  const cachedLoading = loading.catch((error) => {
+    moduleCache.delete(cacheKey);
+    throw error;
+  });
+  moduleCache.set(cacheKey, cachedLoading);
+  return cachedLoading;
+}
+
+function embeddedPlacement(
+  record: Record<string, unknown>,
+  builtInPlacement?: FunctionPlacement,
+): FunctionPlacement {
+  const placement = record.__embeddedPlacement;
+  if (placement === "replicated" || placement === "remote" || placement === "local") {
+    return placement;
+  }
+  if (builtInPlacement !== undefined) return builtInPlacement;
+  throw new Error("Embedded function registration is missing explicit placement metadata.");
+}
+
+function exportedValidator(value: unknown): ValidatorJSON | undefined {
+  if (typeof value !== "function") return undefined;
+  return JSON.parse(value() as string) as ValidatorJSON;
+}
+
+function exportedReturns(value: unknown): ValidatorJSON | null | undefined {
+  if (typeof value !== "function") return undefined;
+  return JSON.parse(value() as string) as ValidatorJSON | null;
+}

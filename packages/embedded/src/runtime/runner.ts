@@ -1,13 +1,9 @@
-import { readPointer } from "../lib/pointer";
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
-import type { GenericValidator, PropertyValidators, Value, ValidatorJSON } from "convex/values";
+import type { Value } from "convex/values";
 import type {
   CommitOptions,
-  CrdtEffectPage,
   CrdtRevisionSnapshot,
-  DirtyHeadDebug,
-  OneDocWriteCommit,
   RemoteIdentity,
   RemoteMutationSettlement,
   RemoteScope,
@@ -16,8 +12,6 @@ import type {
   ScheduledFunctionKind,
   ScheduledJob,
   StoreSchema,
-  TableDef,
-  WriteBatch,
 } from "../storage/types";
 import { openNativeFieldBackend, type OpenCrdtFieldBackend } from "./field";
 import type {
@@ -29,31 +23,11 @@ import type {
 } from "./events";
 import { getElapsedTime, getTimerTime } from "../lib/time";
 import { withEntropy } from "../lib/entropy";
-import { canonicalJson, hashValue, resultCacheKey } from "../lib/hash";
-import {
-  validatorIdReferences,
-  validatorIdValues,
-  type ValidatorIdReference,
-  type ValidatorIdValue,
-} from "../schema/id";
-import { EmbeddedUnsupportedError, errorMessage } from "../lib/error";
-import { isLocalFunction, stampLocal } from "../local/internal";
-import { normalizeMutationResult } from "../contract/result";
-import { embeddedComponentModules } from "../component/local";
-import { embeddedComponentStoreSchema } from "../schema/define";
-import { isLocalIdShape, tableFromId } from "./doc";
-import {
-  assertValueWalk,
-  cloneTree,
-  decode,
-  decodeError,
-  encode,
-  encodeError,
-  equals,
-  normalizeCopy,
-} from "./codec";
-import { assertNoPendingCommitTs, hasPendingCommitTs, pendingCommitTsRead } from "./pending";
-import { compareSubscription, hostedPullArgs, jsonPointerSlot } from "./subscription";
+import { canonicalJson, resultCacheKey } from "../lib/hash";
+import { errorMessage } from "../lib/error";
+import { decode, decodeError, encode, encodeError, equals, normalizeCopy } from "./codec";
+import { hasPendingCommitTs, pendingCommitTsRead } from "./pending";
+import { compareSubscription, hostedPullArgs } from "./subscription";
 import {
   createReadAuthority,
   gateDesyncReport,
@@ -65,28 +39,13 @@ import {
   type CrdtFieldsByTable,
   type ReadAuthority,
 } from "./cache";
-import {
-  createReader,
-  createWriter,
-  hostedToLocal,
-  toSchema,
-  type DatabaseReader,
-  type Schema,
-} from "./database";
-import {
-  batchInvalidationKeys,
-  invalidationKey,
-  namespaceBatch,
-  namespaceStore,
-  ROOT_INSTANCE,
-  type ComponentInstancePath,
-} from "./components";
-import type { FunctionPlacement, FunctionReference, RegisteredFunction } from "./functions";
+import { createReader, type DatabaseReader } from "./database";
+import { invalidationKey, namespaceStore, ROOT_INSTANCE } from "./components";
+import type { FunctionPlacement, FunctionReference } from "./functions";
 import { createLedgerReader } from "./ledger";
 import type { RunnerMode } from "../storage/candidate";
-import type { BaseVersion, ReadBound, ReadTracker } from "./query";
-import { validateFields, validateJson, validateValue } from "./validate";
-import { emitCommit, emitDeletes } from "./emit";
+import type { ReadTracker } from "./query";
+import { emitCommit } from "./emit";
 import {
   createSchedulerPump,
   createSchedulerService,
@@ -99,21 +58,43 @@ import {
   type StorageWriterService,
   type UploadUrl,
 } from "./file";
-import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
+import { functionName, type RuntimeCalls } from "./service";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
+import {
+  LOCAL_FUNCTION_PREFIX,
+  admitArgs,
+  createFunctionRegistry,
+  createRootScope,
+  describeRef,
+  embeddedComponentReference,
+  ensureSamePlacement,
+  ensureVisible,
+  extractReferencePath,
+  idPathsForArgs,
+  kindMismatch,
+  manifestFunction,
+  mapHostedArguments,
+  resolveBatchCommitTs,
+  resolveFunctionAddress,
+  resolveMutationArgs,
+  validateArgs,
+  validateReturn,
+  type LocalModuleMap,
+  type ModuleMap,
+  type RunnableFunction,
+  type RuntimeFunctionManifest,
+  type RuntimeScope,
+} from "./registry";
+import { afterImages, createReadSetCollector, readWitness, resultHash } from "./push-envelope";
+import {
+  createMutationTransaction,
+  type RevisionRestoreExpectation,
+  type ScopedMutationTransaction,
+} from "./transaction";
+import { createDevtoolsInspector, type RunnerDevtoolsRequest } from "./devtools";
 
-export type ModuleMap = Record<string, ModuleEntry>;
-
-export type ModuleExports = Record<string, unknown>;
-
-export type ModuleEntry = ModuleExports | (() => Promise<ModuleExports>);
-
-export type LocalModuleMap = Record<string, () => Promise<unknown>>;
-
-export const LOCAL_FUNCTION_PREFIX = "local/";
-
-export const LOCAL_UNCONFIGURED_ERROR =
-  "No local directory is configured; pass the local option to the bundler adapter.";
+export type { LocalModuleMap, ModuleEntry, ModuleMap, RuntimeFunctionManifest } from "./registry";
+export { LOCAL_FUNCTION_PREFIX, LOCAL_UNCONFIGURED_ERROR } from "./registry";
 
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
 
@@ -176,115 +157,21 @@ export interface RunnerOptions {
   remote?: boolean;
 }
 
-export type RuntimeFunctionManifest = Record<
-  string,
-  Record<
-    string,
-    {
-      kind: "query" | "mutation" | "action";
-      placement: "replicated" | "remote";
-      visibility: "public" | "internal";
-    }
-  >
->;
-
-export interface RunnerDevtoolsTable {
-  name: string;
-  rowCount: number;
-  system: boolean;
-}
-
-export interface RunnerDevtoolsRows {
-  cursor: string | null;
-  isDone: boolean;
-  rows: Record<string, unknown>[];
-  table: string;
-}
-
-export interface RunnerDevtoolsSchemaTable {
-  indexes: Array<{ fields: string[]; name: string }>;
-  name: string;
-}
-
-/** Whether the CRDT effect page behind the tail and local counts was read in full. */
-export type RunnerDevtoolsCrdtEffectRead =
-  | { status: "complete" }
-  | { status: "truncated" }
-  | { status: "unavailable"; error: string };
-
-export interface RunnerDevtoolsCrdtField {
-  table: string;
-  rowId: string;
-  field: string;
-  kind: "text" | "count" | "doc" | "set";
-  epoch: number;
-  version: number;
-  acceptedCursor?: string;
-  checkpoint?: { bytes?: number; createdTime?: number; hash: string; throughCursor?: string };
-  /**
-   * When `unavailable` the counts below are zero because the page was never observed, not because
-   * it is empty.
-   */
-  effectRead: RunnerDevtoolsCrdtEffectRead;
-  tail: number;
-  tailBytes: number;
-  pending: number;
-  rejected: number;
-}
-
-export interface RunnerDevtoolsStorage {
-  dirtyHeads: DirtyHeadDebug[];
-  files: Record<string, unknown>[];
-  idMappings: Record<string, unknown>[];
-  projections: Record<string, unknown>[];
-  uploads: Record<string, unknown>[];
-}
-
-export interface RunnerDevtoolsScheduler {
-  jobs: ScheduledJob[];
-}
-
-export interface RunnerDevtoolsFunctionArg {
-  name: string;
-  optional: boolean;
-  placeholder: unknown;
-  type: string;
-}
-
-export interface RunnerDevtoolsFunction {
-  args: RunnerDevtoolsFunctionArg[];
-  kind: "query" | "mutation" | "action";
-  module: string;
-  name: string;
-  path: string;
-  visibility: "public" | "internal";
-}
-
-export interface RunnerDevtoolsRuntime {
-  role: string;
-  tableCount: number;
-  cacheEntries?: number;
-  cacheServes?: number;
-  cacheMisses?: number;
-  foreignEvaluations?: number;
-}
-
-export interface RunnerDevtoolsSnapshot {
-  crdt: RunnerDevtoolsCrdtField[];
-  data: RunnerDevtoolsTable[];
-  functions: RunnerDevtoolsFunction[];
-  runtime: RunnerDevtoolsRuntime;
-  scheduler: RunnerDevtoolsScheduler;
-  schema: RunnerDevtoolsSchemaTable[];
-  storage: RunnerDevtoolsStorage;
-}
-
-export type RunnerDevtoolsRequest =
-  | { kind: "snapshot" }
-  | { cursor?: string | null; kind: "listRows"; limit?: number; table: string }
-  | { fields: Record<string, unknown>; id: string; kind: "patchDocument"; table: string }
-  | { id: string; kind: "deleteDocument"; table: string }
-  | { kind: "clearData" };
+export type {
+  RunnerDevtoolsCrdtEffectRead,
+  RunnerDevtoolsCrdtField,
+  RunnerDevtoolsFunction,
+  RunnerDevtoolsFunctionArg,
+  RunnerDevtoolsRequest,
+  RunnerDevtoolsRows,
+  RunnerDevtoolsRuntime,
+  RunnerDevtoolsScheduler,
+  RunnerDevtoolsSchemaTable,
+  RunnerDevtoolsSnapshot,
+  RunnerDevtoolsStorage,
+  RunnerDevtoolsTable,
+} from "./devtools";
+export { crdtEffectCounts } from "./devtools";
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
@@ -362,202 +249,9 @@ function watchKey(name: string, args: Record<string, unknown>): string {
 
 export type InvalidationKey = string;
 
-interface RuntimeScope {
-  instancePath: ComponentInstancePath;
-  modules: ModuleMap;
-  schema: Schema;
-}
-
-interface ScopedMutationTransaction {
-  oneDocWrite(): OneDocWriteCommit | undefined;
-  revisionRestore(expectation: RevisionRestoreExpectation): void;
-  restore(snapshot: ScopedMutationSnapshot): void;
-  snapshot(): ScopedMutationSnapshot;
-  toBatch(watching?: boolean): ScopedMutationBatch;
-  validateRevisionRestores(): Promise<void>;
-  writer(scope: RuntimeScope): ReturnType<typeof createWriter>;
-}
-
-interface RevisionRestoreExpectation {
-  deleted: boolean;
-  rowId: string;
-  table: string;
-  value?: Record<string, unknown>;
-}
-
-interface ScopedMutationBatch {
-  batch: WriteBatch;
-  dataOnlyDocIds?: Map<InvalidationKey, Set<string>>;
-  rootBatch: WriteBatch;
-  touchedKeys: string[];
-}
-
-interface ScopedMutationSnapshot {
-  revisionRestores: number;
-  writers: Map<ComponentInstancePath, ReturnType<ReturnType<typeof createWriter>["snapshot"]>>;
-}
-
 interface PendingNotification {
   dataOnlyDocIds: Map<InvalidationKey, Set<string>>;
   tables: Set<InvalidationKey>;
-}
-
-type ReadWitness =
-  | {
-      kind: "point";
-      table: string;
-      rowId: string;
-      plainHash: string;
-      crdt: Extract<BaseVersion, { id: string }>["crdt"];
-    }
-  | {
-      kind: "range";
-      table: string;
-      index: string;
-      equality: Extract<BaseVersion, { index: string }>["equality"];
-      limit?: number;
-      lower?: ReadBound;
-      upper?: ReadBound;
-      order: "asc" | "desc";
-      membersHash: string;
-      members: string[];
-      memberHashes: string[];
-    };
-
-function readWitness(base: BaseVersion): ReadWitness {
-  if ("id" in base) {
-    return {
-      kind: "point",
-      table: base.table,
-      rowId: base.id,
-      plainHash: base.contentHash,
-      crdt: base.crdt,
-    };
-  }
-  return {
-    kind: "range",
-    table: base.table,
-    index: base.index,
-    equality: base.equality,
-    limit: base.limit,
-    lower: base.lower,
-    upper: base.upper,
-    order: base.order,
-    membersHash: base.membersHash,
-    members: base.members,
-    memberHashes: base.memberHashes,
-  };
-}
-
-async function resultHash(
-  store: RuntimeStorageWriter,
-  fn: RunnableFunction,
-  args: unknown,
-  value: unknown,
-  mutationId: string,
-  freshIds: Array<{ table: string; id: string }>,
-  schedules: string[],
-  uploads: string[],
-  crdtFields: ReadonlyMap<string, ReadonlySet<string>>,
-): Promise<string> {
-  const inserts = freshIds.map((fresh, ordinal) => ({ ...fresh, ordinal }));
-  const inserted = new Set(freshIds.map((fresh) => fresh.id));
-  const references = validatorIdReferences(fn.returns ?? fn.returnsJson, value);
-  const hostedIds: Record<string, string> = {};
-  for (const reference of references) {
-    const id = pointerRead(value, reference);
-    if (id === undefined || inserted.has(id)) continue;
-    const mapping = await store.id.read(reference.table, id);
-    if (mapping?.mapping === "mapped") hostedIds[reference.path] = mapping.convexId;
-  }
-  return await hashValue(
-    normalizeMutationResult(
-      value,
-      mutationId,
-      inserts,
-      schedules,
-      uploads,
-      references,
-      hostedIds,
-      crdtFields,
-      validatorIdValues(fn.args ?? fn.argsJson, args),
-    ),
-  );
-}
-
-function pointerRead(value: unknown, reference: ValidatorIdReference): string | undefined {
-  const current = readPointer(value, reference.path);
-  return typeof current === "string" ? current : undefined;
-}
-
-function wireAfterImage(table: TableDef | undefined, data: Record<string, unknown>): unknown {
-  const omitted = [
-    ...(table?.crdtFields ?? []).map(({ field }) => field),
-    ...(table?.localFields ?? []).map(({ field }) => field),
-  ];
-  if (omitted.length === 0) return convexToJson(data as Value);
-  const projected = { ...data };
-  for (const field of omitted) deleteFieldPath(projected, field.split("."));
-  return convexToJson(projected as Value);
-}
-
-function deleteFieldPath(value: Record<string, unknown>, [head, ...tail]: readonly string[]): void {
-  if (head === undefined) return;
-  if (tail.length === 0) {
-    delete value[head];
-    return;
-  }
-  const child = value[head];
-  if (typeof child === "object" && child !== null && !Array.isArray(child)) {
-    const branch = { ...(child as Record<string, unknown>) };
-    deleteFieldPath(branch, tail);
-    value[head] = branch;
-  }
-}
-
-function afterImages(
-  batch: WriteBatch,
-  tables: ReadonlyMap<string, TableDef>,
-): Array<
-  | {
-      content: "value";
-      table: string;
-      rowId: string;
-      value: unknown;
-      creationTime: number;
-    }
-  | { content: "deleted"; table: string; rowId: string }
-> {
-  const candidates = new Map<
-    string,
-    | {
-        content: "value";
-        table: string;
-        rowId: string;
-        value: unknown;
-        creationTime: number;
-      }
-    | { content: "deleted"; table: string; rowId: string }
-  >();
-  const crdtOnly = new Set((batch.crdtOnlyIds ?? []).map((row) => `${row.table}\u0000${row.id}`));
-  for (const docWrite of batch.docWrites) {
-    if (crdtOnly.has(`${docWrite.table}\u0000${docWrite.id}`)) continue;
-    candidates.set(`${docWrite.table}\u0000${docWrite.id}`, {
-      content: "value",
-      table: docWrite.table,
-      rowId: docWrite.id,
-      value: wireAfterImage(tables.get(docWrite.table), docWrite.data),
-      creationTime: docWrite.creationTime,
-    });
-  }
-  for (const deleted of batch.deletes) {
-    candidates.set(`${deleted.table}\u0000${deleted.id}`, {
-      content: "deleted",
-      table: deleted.table,
-      rowId: deleted.id,
-    });
-  }
-  return Array.from(candidates.values());
 }
 
 export function createRunner(
@@ -584,14 +278,11 @@ export function createRunner(
   const replicatedTables = storeSchema.tables
     .filter((table) => table.placement === "replicated")
     .map((table) => table.name);
-  const moduleCache = new Map<string, Promise<ModuleExports>>();
-  const functionCache = new Map<string, Promise<RunnableFunction>>();
-  const localFunctions = new Map<string, RunnableFunction>();
-  const localConfigured = Object.keys(options.localModules ?? {}).length > 0;
-  const localReady = options.localModules
-    ? ingestLocalModules(options.localModules, localFunctions, runnerMode)
-    : undefined;
-  if (localReady) void localReady.catch(() => undefined);
+  const registry = createFunctionRegistry(storeSchema, {
+    localModules: options.localModules,
+    mode: runnerMode,
+  });
+  const { localConfigured, localReady } = registry;
   const watchers = new Map<string, Watcher>();
   const uploadUrls = new Map<string, UploadUrl>();
   const objectUrls = new Map<string, string>();
@@ -669,27 +360,25 @@ export function createRunner(
     }
   };
 
-  const resolveFunction = async (scope: RuntimeScope, name: string): Promise<RunnableFunction> => {
-    if (!name.startsWith(LOCAL_FUNCTION_PREFIX) || scope.instancePath !== ROOT_INSTANCE) {
-      return await loadFunction(
-        scope.modules,
-        moduleCache,
-        functionCache,
-        scope.instancePath,
-        name,
-      );
-    }
-    if (localReady) await localReady;
-    const local = localFunctions.get(name);
-    if (!local) {
-      throw new Error(
-        localConfigured
-          ? `${name} is not registered under the configured local directories.`
-          : LOCAL_UNCONFIGURED_ERROR,
-      );
-    }
-    return local;
-  };
+  const devtoolsInspector = createDevtoolsInspector({
+    allTables,
+    cacheCounters,
+    emit,
+    emitCommitEvent(commit, batch) {
+      if (hasEventListeners()) emitCommit(emit, commit, batch, "local");
+    },
+    notify(tables) {
+      scheduleNotify({ dataOnlyDocIds: new Map(), tables: new Set(tables) });
+    },
+    registry,
+    rootScope,
+    runSpan,
+    store,
+    storeSchema,
+  });
+
+  const resolveFunction = (scope: RuntimeScope, name: string): Promise<RunnableFunction> =>
+    registry.resolve(scope, name);
 
   const runQuery = async (
     ref: FunctionReference,
@@ -749,134 +438,6 @@ export function createRunner(
     return validateReturn(fn, result, tx !== undefined);
   };
 
-  const createMutationTransaction = (
-    placement: "replicated" | "local",
-    readSetTracker?: ReadTracker,
-  ): ScopedMutationTransaction => {
-    const writers = new Map<ComponentInstancePath, ReturnType<typeof createWriter>>();
-    const revisionRestores: RevisionRestoreExpectation[] = [];
-    const writer = (scope: RuntimeScope): ReturnType<typeof createWriter> => {
-      let existing = writers.get(scope.instancePath);
-      if (!existing) {
-        existing = createWriter<GenericDataModel>(
-          namespaceStore(store, scope.instancePath),
-          scope.schema,
-          scope.instancePath === ROOT_INSTANCE ? readSetTracker : undefined,
-          placement === "local" ? "device" : "replicated",
-        );
-        writers.set(scope.instancePath, existing);
-      }
-      return existing;
-    };
-    return {
-      oneDocWrite() {
-        if (writers.size !== 1) return undefined;
-        return writers.get(ROOT_INSTANCE)?.oneDocWrite();
-      },
-      revisionRestore(expectation) {
-        revisionRestores.push(expectation);
-      },
-      restore(snapshot) {
-        for (const instancePath of writers.keys()) {
-          if (!snapshot.writers.has(instancePath)) writers.delete(instancePath);
-        }
-        for (const [instancePath, writerSnapshot] of snapshot.writers) {
-          writers.get(instancePath)?.restore(writerSnapshot);
-        }
-        revisionRestores.length = snapshot.revisionRestores;
-      },
-      snapshot() {
-        return {
-          revisionRestores: revisionRestores.length,
-          writers: new Map([...writers].map(([instancePath, w]) => [instancePath, w.snapshot()])),
-        };
-      },
-      toBatch(watching = false) {
-        if (writers.size === 1) {
-          const rootWriter = writers.get(ROOT_INSTANCE);
-          if (rootWriter) {
-            const batch = rootWriter.toBatch();
-            return {
-              batch,
-              dataOnlyDocIds: watching ? rootBatchDataOnlyDocIds(batch) : undefined,
-              rootBatch: batch,
-              touchedKeys: watching ? rootBatchInvalidationKeys(batch) : [],
-            };
-          }
-        }
-        const touchedKeys = new Set<string>();
-        const crdtOps: NonNullable<WriteBatch["crdtOps"]> = [];
-        const crdtOnlyIds: NonNullable<WriteBatch["crdtOnlyIds"]> = [];
-        const crdtRestores: NonNullable<WriteBatch["crdtRestores"]> = [];
-        const docWrites: WriteBatch["docWrites"] = [];
-        const deletes: WriteBatch["deletes"] = [];
-        const freshIds: NonNullable<WriteBatch["freshIds"]> = [];
-        const dataOnlyIds: NonNullable<WriteBatch["dataOnlyIds"]> = [];
-        const idMappings: NonNullable<WriteBatch["idMappings"]> = [];
-        const localFieldWrites: NonNullable<WriteBatch["localFieldWrites"]> = [];
-        const localFieldDeletes: NonNullable<WriteBatch["localFieldDeletes"]> = [];
-        let pendingCommitTs = false;
-        let rootBatch: WriteBatch = { deletes: [], docWrites: [] };
-        for (const [instancePath, w] of writers) {
-          const batch = w.toBatch();
-          pendingCommitTs ||= batch.pendingCommitTs === true;
-          if (instancePath === ROOT_INSTANCE) rootBatch = batch;
-          if (watching) {
-            for (const key of batchInvalidationKeys(instancePath, batch)) touchedKeys.add(key);
-          }
-          const namespaced = namespaceBatch(instancePath, batch);
-          docWrites.push(...namespaced.docWrites);
-          deletes.push(...namespaced.deletes);
-          crdtOps.push(...(namespaced.crdtOps ?? []));
-          crdtOnlyIds.push(...(namespaced.crdtOnlyIds ?? []));
-          crdtRestores.push(...(namespaced.crdtRestores ?? []));
-          freshIds.push(...(namespaced.freshIds ?? []));
-          dataOnlyIds.push(...(namespaced.dataOnlyIds ?? []));
-          idMappings.push(...(namespaced.idMappings ?? []));
-          localFieldWrites.push(...(namespaced.localFieldWrites ?? []));
-          localFieldDeletes.push(...(namespaced.localFieldDeletes ?? []));
-        }
-        return {
-          batch: {
-            crdtOnlyIds,
-            crdtOps,
-            crdtRestores,
-            dataOnlyIds,
-            deletes,
-            freshIds,
-            idMappings,
-            localFieldWrites,
-            localFieldDeletes,
-            docWrites,
-            pendingCommitTs,
-          },
-          rootBatch,
-          touchedKeys: watching ? [...touchedKeys] : [],
-        };
-      },
-      async validateRevisionRestores() {
-        if (revisionRestores.length === 0) return;
-        const db = writer(rootScope).db;
-        for (const expectation of revisionRestores) {
-          const current = (await db.get(
-            expectation.table as never,
-            expectation.rowId as never,
-          )) as Record<string, unknown> | null;
-          if (expectation.deleted) {
-            if (current !== null) {
-              throw new Error("rev.restore must be followed by the matching document delete.");
-            }
-            continue;
-          }
-          if (current === null || !equals(documentValue(current), expectation.value)) {
-            throw new Error("rev.restore must be followed by the matching document replace.");
-          }
-        }
-      },
-      writer,
-    };
-  };
-
   const withEntropySpan = async <T>(
     time: number,
     seed: string,
@@ -932,6 +493,8 @@ export function createRunner(
     const root =
       tx ??
       createMutationTransaction(
+        store,
+        rootScope,
         fn.placement === "local" ? "local" : "replicated",
         readSetCollector?.tracker,
       );
@@ -1450,7 +1013,7 @@ export function createRunner(
     const ledger = createLedgerReader(
       store,
       () => ledgerOpen && runnerMode === "setup",
-      deleteDoc,
+      (table, id) => devtoolsInspector.deleteDocument(table, id),
       (table) => rootScope.schema.get(table)?.placement === "device",
     );
     try {
@@ -1956,7 +1519,9 @@ export function createRunner(
       });
     },
     async devtools(request) {
-      return enqueueMutation(() => runSpan("runtime.devtools", () => handleDevtools(request)));
+      return enqueueMutation(() =>
+        runSpan("runtime.devtools", () => devtoolsInspector.handle(request)),
+      );
     },
     doc: {
       read: async (table, id, field) => {
@@ -2076,433 +1641,6 @@ export function createRunner(
       await store.result.delete(key);
     } catch {}
   }
-
-  async function handleDevtools(request: RunnerDevtoolsRequest): Promise<unknown> {
-    switch (request.kind) {
-      case "snapshot":
-        return devtoolsSnapshot();
-      case "listRows":
-        return devtoolsRows(request.table, request.cursor ?? null, request.limit);
-      case "patchDocument":
-        return devtoolsPatch(request.table, request.id, request.fields);
-      case "deleteDocument":
-        return devtoolsDelete(request.table, request.id);
-      case "clearData":
-        return devtoolsClear();
-    }
-  }
-
-  async function devtoolsSnapshot(): Promise<RunnerDevtoolsSnapshot> {
-    const service = fullStore(store);
-    const [tables, storage, jobs, functions, crdt] = await Promise.all([
-      Promise.all(
-        storeSchema.tables.map(async (table) => ({
-          name: table.name,
-          rowCount: await tableRowCount(table.name),
-          system: false,
-        })),
-      ),
-      devtoolsStorage(),
-      service.schedule?.read() ?? Promise.resolve([]),
-      devtoolsFunctions(),
-      devtoolsCrdt(),
-    ]);
-    return {
-      crdt,
-      data: [
-        ...tables,
-        { name: "_storage", rowCount: storage.files.length, system: true },
-        { name: "_id_mappings", rowCount: storage.idMappings.length, system: true },
-        { name: "_pending_uploads", rowCount: storage.uploads.length, system: true },
-        { name: "_scheduled_jobs", rowCount: jobs.length, system: true },
-      ],
-      functions,
-      runtime: {
-        role: "runtime",
-        tableCount: storeSchema.tables.length,
-        cacheEntries: cacheCounters.cacheEntries.size,
-        cacheServes: cacheCounters.cacheServes,
-        cacheMisses: cacheCounters.cacheMisses,
-        foreignEvaluations: cacheCounters.foreignEvaluations,
-      },
-      scheduler: { jobs },
-      schema: storeSchema.tables.map((table) => ({
-        indexes: table.indexes.map((index) => ({ fields: [...index.fields], name: index.name })),
-        name: table.name,
-      })),
-      storage,
-    };
-  }
-
-  async function devtoolsFunctions(): Promise<RunnerDevtoolsFunction[]> {
-    const entries = await Promise.all(
-      Object.keys(modules).flatMap((moduleId) => {
-        if (isSystemModuleId(moduleId)) return [];
-        return [
-          (async () => {
-            const module = await loadModule(modules, moduleCache, ROOT_INSTANCE, moduleId);
-            return Object.entries(module).flatMap(([name, value]) => {
-              const fn = toRunnable(value);
-              if (!fn) return [];
-              return [
-                {
-                  args: devtoolsFunctionArgs(fn),
-                  kind: fn.kind,
-                  module: moduleId,
-                  name,
-                  path: name === "default" ? moduleId : `${moduleId}:${name}`,
-                  visibility: fn.visibility,
-                },
-              ];
-            });
-          })(),
-        ];
-      }),
-    );
-    return entries.flat().sort((left, right) => left.path.localeCompare(right.path));
-  }
-
-  function devtoolsFunctionArgs(fn: RunnableFunction): RunnerDevtoolsFunctionArg[] {
-    if (fn.args) {
-      return Object.entries(fn.args).map(([name, validator]) => {
-        const meta = validator as unknown as {
-          isOptional?: string;
-          json?: ValidatorJSON;
-          kind?: string;
-        };
-        const json = meta.json ?? ({ type: meta.kind ?? "unknown" } as ValidatorJSON);
-        return {
-          name,
-          optional: meta.isOptional === "optional",
-          placeholder: placeholderForValidator(json),
-          type: formatValidator(json),
-        };
-      });
-    }
-    return argsFromJson(fn.argsJson);
-  }
-
-  function argsFromJson(args: ValidatorJSON | undefined): RunnerDevtoolsFunctionArg[] {
-    const record = asRecord(args);
-    if (record?.type !== "object") return [];
-    const fields = asRecord(record.value);
-    if (!fields) return [];
-    return Object.entries(fields).flatMap(([name, field]) => {
-      const fieldRecord = asRecord(field);
-      const fieldType = fieldRecord?.fieldType as ValidatorJSON | undefined;
-      if (!fieldRecord || !fieldType) return [];
-      return [
-        {
-          name,
-          optional: fieldRecord.optional === true,
-          placeholder: placeholderForValidator(fieldType),
-          type: formatValidator(fieldType),
-        },
-      ];
-    });
-  }
-
-  async function devtoolsRows(
-    table: string,
-    cursor: string | null,
-    limit: number | undefined,
-  ): Promise<RunnerDevtoolsRows> {
-    const pageSize = clampPageSize(limit);
-    if (rootScope.schema.has(table)) {
-      const page = await store.doc.page.read({
-        cursor: cursor ?? undefined,
-        order: "asc",
-        pageSize,
-        table,
-      });
-      return {
-        cursor: page.cursor,
-        isDone: page.cursor === null,
-        rows: page.docs.map((doc) => normalizeCopy(doc) as Record<string, unknown>),
-        table,
-      };
-    }
-    const snapshot = await devtoolsSnapshot();
-    const rows =
-      table === "_storage"
-        ? snapshot.storage.files
-        : table === "_id_mappings"
-          ? snapshot.storage.idMappings
-          : table === "_pending_uploads"
-            ? snapshot.storage.uploads
-            : table === "_scheduled_jobs"
-              ? snapshot.scheduler.jobs.map((job) => normalizeCopy(job) as Record<string, unknown>)
-              : undefined;
-    if (!rows) throw new Error(`unknown table: ${table}`);
-    return pageRows(table, rows, cursor, pageSize);
-  }
-
-  async function devtoolsPatch(
-    table: string,
-    id: string,
-    fields: Record<string, unknown>,
-  ): Promise<void> {
-    if (!rootScope.schema.has(table))
-      throw new Error(`devtools patch only supports app table rows: ${table}`);
-    if ("_id" in fields || "_creationTime" in fields) {
-      throw new Error("devtools patch cannot change system fields.");
-    }
-    const root = createWriter<GenericDataModel>(
-      store,
-      rootScope.schema,
-      undefined,
-      rootScope.schema.get(table)?.placement === "device" ? "device" : "replicated",
-    );
-    await root.db.patch(table as never, id as never, normalizeCopy(fields) as never);
-    await commitDirectWrite(table, root.toBatch());
-  }
-
-  async function devtoolsDelete(table: string, id: string): Promise<void> {
-    if (!rootScope.schema.has(table)) {
-      throw new Error(`devtools delete only supports app table rows: ${table}`);
-    }
-    await deleteDoc(table, id);
-  }
-
-  async function deleteDoc(table: string, id: string): Promise<void> {
-    if (!rootScope.schema.has(table)) {
-      throw new Error(`document delete only supports app table rows: ${table}`);
-    }
-    const root = createWriter<GenericDataModel>(
-      store,
-      rootScope.schema,
-      undefined,
-      rootScope.schema.get(table)?.placement === "device" ? "device" : "replicated",
-    );
-    if ((await root.db.get(table as never, id as never)) === null) return;
-    await root.db.delete(table as never, id as never);
-    await commitDirectWrite(table, root.toBatch());
-  }
-
-  async function commitDirectWrite(table: string, batch: WriteBatch): Promise<void> {
-    const commit = await runSpan("storage.commit", () =>
-      store.commit(
-        batch,
-        rootScope.schema.get(table)?.placement === "device"
-          ? { changes: "omit", source: "device" }
-          : { changes: "omit", mutation: "none", source: "local" },
-      ),
-    );
-    if (hasEventListeners()) emitCommit(emit, commit, batch, "local");
-    scheduleNotify({ dataOnlyDocIds: new Map(), tables: new Set(commit.changedTables) });
-  }
-
-  async function devtoolsClear(): Promise<void> {
-    const service = fullStore(store);
-    if (!service.clear) {
-      throw new Error("Convex embedded runtime storage backend does not support clearing data.");
-    }
-    const deletes = await clearDeletes(store, storeSchema);
-    await service.clear();
-    emitDeletes(emit, deletes, "local");
-    scheduleNotify({ dataOnlyDocIds: new Map(), tables: allTables });
-  }
-
-  async function tableRowCount(table: string): Promise<number> {
-    const exact = await store.doc.count.read({ table });
-    if (exact !== null) return exact;
-    let cursor: string | undefined;
-    let count = 0;
-    do {
-      const page = await store.key.page.read({ cursor, order: "asc", pageSize: 1024, table });
-      count += page.ids.length;
-      cursor = page.cursor ?? undefined;
-    } while (cursor);
-    return count;
-  }
-
-  async function devtoolsStorage(): Promise<RunnerDevtoolsStorage> {
-    const service = fullStore(store);
-    const idMappings: Record<string, unknown>[] = [];
-    const mapped = storeSchema.tables
-      .filter((def) => def.placement === "replicated")
-      .map((def) => def.name);
-    for (const table of [...mapped, "_storage"]) {
-      for (const mapping of await service.id.page.read(table)) {
-        idMappings.push(normalizeCopy(mapping) as Record<string, unknown>);
-      }
-    }
-    const uploads = service.upload
-      ? (await service.upload.read()).map(
-          (upload) => normalizeCopy(upload) as Record<string, unknown>,
-        )
-      : [];
-    const dirtyHeads = service.dirtyHeadsDebugRead ? await service.dirtyHeadsDebugRead() : [];
-    const projections: Record<string, unknown>[] = [];
-    if (service.remoteDocDebugRead) {
-      for (const mapping of idMappings) {
-        if (typeof mapping.table !== "string" || typeof mapping.localId !== "string") continue;
-        const projection = await service.remoteDocDebugRead(mapping.table, mapping.localId);
-        if (projection) projections.push(normalizeCopy(projection) as Record<string, unknown>);
-      }
-    }
-    const storageIds = new Set<string>();
-    for (const mapping of idMappings) {
-      if (mapping.table === "_storage" && typeof mapping.localId === "string") {
-        storageIds.add(mapping.localId);
-      }
-    }
-    for (const upload of uploads) {
-      if (typeof upload.localStorageId === "string") storageIds.add(upload.localStorageId);
-    }
-    const files: Record<string, unknown>[] = [];
-    if (service.file) {
-      for (const storageId of storageIds) {
-        const metadata = await service.file.read(storageId);
-        if (metadata) files.push(normalizeCopy(metadata) as Record<string, unknown>);
-      }
-    }
-    return { dirtyHeads, files, idMappings, projections, uploads };
-  }
-
-  async function devtoolsCrdt(): Promise<RunnerDevtoolsCrdtField[]> {
-    const service = fullStore(store);
-    const fields: RunnerDevtoolsCrdtField[] = [];
-    for (const table of storeSchema.tables) {
-      const declared = table.crdtFields ?? [];
-      if (!declared.length || table.placement !== "replicated") continue;
-      for (const mapping of await service.id.page.read(table.name)) {
-        const rowId = mapping.localId;
-        for (const declaration of declared) {
-          const manifest = await service.crdt.manifest.read(table.name, rowId, declaration.field);
-          if (!manifest) continue;
-          const checkpoint = await service.crdt.checkpoint
-            .read(table.name, rowId, declaration.field, manifest.epoch)
-            .catch(() => undefined);
-          const counts = await crdtEffectCounts(
-            service,
-            table.name,
-            rowId,
-            declaration.field,
-            manifest.epoch,
-            manifest.checkpoint?.throughCursor ?? checkpoint?.throughCursor,
-          );
-          fields.push({
-            table: table.name,
-            rowId,
-            field: declaration.field,
-            kind: manifest.kind === "doc" ? ("doc" as const) : manifest.kind,
-            epoch: manifest.epoch,
-            version: manifest.version,
-            ...(manifest.acceptedCursor === undefined
-              ? {}
-              : { acceptedCursor: manifest.acceptedCursor }),
-            ...(manifest.checkpoint === undefined
-              ? {}
-              : {
-                  checkpoint: {
-                    hash: manifest.checkpoint.hash,
-                    ...(manifest.checkpoint.throughCursor === undefined
-                      ? {}
-                      : { throughCursor: manifest.checkpoint.throughCursor }),
-                    ...(checkpoint === undefined
-                      ? {}
-                      : {
-                          bytes: checkpoint.bytes.byteLength,
-                          createdTime: checkpoint.createdTime,
-                        }),
-                  },
-                }),
-            ...counts,
-          });
-        }
-      }
-    }
-    return fields;
-  }
-}
-
-const DEVTOOLS_CRDT_EFFECT_PAGE = 256;
-
-/** @internal */
-export async function crdtEffectCounts(
-  service: ServiceStore,
-  table: string,
-  rowId: string,
-  field: string,
-  epoch: number,
-  throughCursor: string | undefined,
-): Promise<
-  Pick<RunnerDevtoolsCrdtField, "effectRead" | "pending" | "rejected" | "tail" | "tailBytes">
-> {
-  let page: CrdtEffectPage;
-  try {
-    page = await service.crdt.effect.page.read({
-      epoch,
-      field,
-      limit: DEVTOOLS_CRDT_EFFECT_PAGE,
-      rowId,
-      table,
-    });
-  } catch (error) {
-    return {
-      effectRead: { error: errorMessage(error), status: "unavailable" },
-      pending: 0,
-      rejected: 0,
-      tail: 0,
-      tailBytes: 0,
-    };
-  }
-  let pending = 0;
-  let rejected = 0;
-  let tail = 0;
-  let tailBytes = 0;
-  for (const effect of page.entries) {
-    if (effect.status === "pending") {
-      pending += 1;
-      continue;
-    }
-    if (effect.status === "rejected") {
-      rejected += 1;
-      continue;
-    }
-    if (effect.cursor === undefined) continue;
-    if (throughCursor !== undefined && effect.cursor <= throughCursor) continue;
-    tail += 1;
-    tailBytes += effect.bytes.byteLength;
-  }
-  return {
-    effectRead: { status: page.isDone ? "complete" : "truncated" },
-    pending,
-    rejected,
-    tail,
-    tailBytes,
-  };
-}
-
-function manifestFunction(
-  manifest: RuntimeFunctionManifest | undefined,
-  fullName: string,
-): RuntimeFunctionManifest[string][string] | undefined {
-  if (!manifest) return undefined;
-  const separator = fullName.indexOf(":");
-  const moduleId = separator < 0 ? fullName : fullName.slice(0, separator);
-  const exportName = separator < 0 ? "default" : fullName.slice(separator + 1);
-  return manifest[moduleId]?.[exportName];
-}
-
-function clampPageSize(limit: number | undefined): number {
-  if (limit === undefined || !Number.isFinite(limit)) return 100;
-  return Math.max(1, Math.min(250, Math.floor(limit)));
-}
-
-function pageRows(
-  table: string,
-  rows: Record<string, unknown>[],
-  cursor: string | null,
-  limit: number,
-): RunnerDevtoolsRows {
-  const offset = cursor === null ? 0 : Number.parseInt(cursor, 10);
-  const start = Number.isFinite(offset) && offset >= 0 ? offset : 0;
-  const next = start + limit;
-  const page = rows.slice(start, next);
-  const nextCursor = next < rows.length ? String(next) : null;
-  return { cursor: nextCursor, isDone: nextCursor === null, rows: page, table };
 }
 
 function authService(auth: UserIdentity | null): {
@@ -2543,88 +1681,6 @@ function remoteScopePredicate(
 ): () => boolean {
   if (typeof remoteScope === "function") return remoteScope;
   return () => remoteScope ?? hosted;
-}
-
-async function clearDeletes(
-  store: RuntimeStorageWriter,
-  schema: StoreSchema,
-): Promise<{ id: string; table: string }[]> {
-  const deletes: { id: string; table: string }[] = [];
-  for (const table of schema.tables) {
-    let cursor: string | undefined;
-    do {
-      const page = await store.key.page.read({
-        cursor,
-        order: "asc",
-        pageSize: 1024,
-        table: table.name,
-      });
-      deletes.push(...page.ids.map((id) => ({ id, table: table.name })));
-      cursor = page.cursor ?? undefined;
-    } while (cursor);
-  }
-
-  const service = fullStore(store);
-  const storageIds = new Set<string>();
-  for (const mapping of await service.id.page.read("_storage")) {
-    storageIds.add(mapping.localId);
-    deletes.push({ id: `_storage|${mapping.localId}`, table: "_id_mappings" });
-  }
-  if (service.upload) {
-    for (const upload of await service.upload.read()) {
-      storageIds.add(upload.localStorageId);
-      deletes.push({ id: upload.localStorageId, table: "_pending_uploads" });
-    }
-  }
-  if (service.file) {
-    for (const storageId of storageIds) {
-      const metadata = await service.file.read(storageId);
-      if (metadata) deletes.push({ id: storageId, table: "_storage" });
-    }
-  }
-  if (service.schedule) {
-    for (const job of await service.schedule.read()) {
-      deletes.push({ id: job.jobId, table: "_scheduled_jobs" });
-    }
-  }
-  return deletes;
-}
-
-function rootBatchInvalidationKeys(batch: WriteBatch): string[] {
-  const keys: string[] = [];
-  const seen = new Set<string>();
-  const add = (table: string): void => {
-    if (seen.has(table)) return;
-    seen.add(table);
-    keys.push(table);
-  };
-  for (const docWrite of batch.docWrites) add(docWrite.table);
-  for (const deleted of batch.deletes) add(deleted.table);
-  for (const write of batch.localFieldWrites ?? []) add(write.table);
-  for (const deleted of batch.localFieldDeletes ?? []) add(deleted.table);
-  return keys;
-}
-
-function rootBatchDataOnlyDocIds(batch: WriteBatch): Map<InvalidationKey, Set<string>> | undefined {
-  if (batch.docWrites.length === 0 || batch.deletes.length > 0) return undefined;
-  if ((batch.crdtOps?.length ?? 0) > 0) return undefined;
-  if ((batch.freshIds?.length ?? 0) > 0) return undefined;
-  if ((batch.localFieldWrites?.length ?? 0) > 0) return undefined;
-  if ((batch.localFieldDeletes?.length ?? 0) > 0) return undefined;
-  const dataOnlyIds = batch.dataOnlyIds ?? [];
-  if (dataOnlyIds.length !== batch.docWrites.length) return undefined;
-  const marked = new Set(dataOnlyIds.map((row) => `${row.table}\0${row.id}`));
-  const byTable = new Map<InvalidationKey, Set<string>>();
-  for (const docWrite of batch.docWrites) {
-    if (!marked.has(`${docWrite.table}\0${docWrite.id}`)) return undefined;
-    let ids = byTable.get(docWrite.table);
-    if (!ids) {
-      ids = new Set<string>();
-      byTable.set(docWrite.table, ids);
-    }
-    ids.add(docWrite.id);
-  }
-  return byTable;
 }
 
 function emptyPendingNotification(): PendingNotification {
@@ -2688,17 +1744,6 @@ function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return false;
 }
 
-function createRootScope(modules: ModuleMap, storeSchema: StoreSchema): RuntimeScope {
-  return {
-    instancePath: ROOT_INSTANCE,
-    modules,
-    schema: toSchema({
-      ...storeSchema,
-      tables: storeSchema.tables.filter((table) => !table.name.startsWith("__e_")),
-    }),
-  };
-}
-
 function scopedTracker(
   scope: RuntimeScope,
   tracker: ReadTracker | undefined,
@@ -2714,94 +1759,10 @@ function scopedTracker(
   };
 }
 
-function createReadSetCollector(): { tracker: ReadTracker; readSet(): BaseVersion[] } {
-  const points = new Map<string, Extract<BaseVersion, { id: string }>>();
-  const ranges: Extract<BaseVersion, { members: string[] }>[] = [];
-  return {
-    tracker: {
-      table: () => {},
-      point: (base) => {
-        const key = `${base.table}\u0000${base.id}`;
-        const prior = points.get(key);
-        if (prior === undefined || base.version > prior.version) points.set(key, base);
-      },
-      range: (range, members, memberHashes, membersHash, version) => {
-        ranges.push({ ...range, members, memberHashes, membersHash, version });
-      },
-    },
-    readSet: () => [...points.values(), ...ranges],
-  };
-}
-
-function idPathsForArgs(fn: RunnableFunction, args: Record<string, unknown>): string[] {
-  const references = validatorIdReferences(fn.args ?? fn.argsJson, args);
-  return [...new Set(references.map((reference) => reference.path))].sort();
-}
-
 function callSafely(call: () => void): void {
   try {
     call();
   } catch {}
-}
-
-interface RunnableFunction {
-  kind: "query" | "mutation" | "action";
-  placement: FunctionPlacement;
-  args?: PropertyValidators;
-  returns?: GenericValidator;
-  argsJson?: ValidatorJSON;
-  returnsJson?: ValidatorJSON | null;
-  visibility: "public" | "internal";
-  handler: (ctx: unknown, args: Record<string, unknown>) => unknown;
-}
-
-function ensureSamePlacement(
-  fn: RunnableFunction,
-  ref: FunctionReference,
-  callerPlacement: FunctionPlacement | undefined,
-): void {
-  if (callerPlacement === undefined || callerPlacement === fn.placement) return;
-  throw new Error(
-    `Embedded ${callerPlacement} functions cannot call ${fn.placement} function ${describeRef(ref)}.`,
-  );
-}
-
-function ensureVisible(fn: RunnableFunction, ref: FunctionReference, options: RunOptions): void {
-  if (fn.visibility !== "internal" || options.allowInternal) return;
-  if (fn.placement === "local") {
-    throw new Error("Internal local functions are only callable from other local functions.");
-  }
-  throw new Error(`${describeRef(ref)} is internal and cannot be called from the public client.`);
-}
-
-function kindMismatch(
-  fn: RunnableFunction,
-  ref: FunctionReference,
-  kind: "query" | "mutation",
-): Error {
-  return fn.placement === "local"
-    ? new Error(`${functionName(ref)} is a local ${fn.kind} and cannot be called as a ${kind}.`)
-    : new Error(`${describeRef(ref)} is not a ${kind}`);
-}
-
-async function ingestLocalModules(
-  localModules: LocalModuleMap,
-  table: Map<string, RunnableFunction>,
-  _mode: RunnerMode,
-): Promise<void> {
-  await Promise.all(
-    Object.entries(localModules).map(async ([moduleId, load]) => {
-      const exports = (await load()) as Record<string, unknown>;
-      stampLocal(moduleId, exports);
-      for (const [exportName, value] of Object.entries(exports)) {
-        if (!isLocalFunction(value)) continue;
-        const name = `${moduleId}:${exportName}`;
-        const registration = toRunnable(value);
-        if (!registration) continue;
-        table.set(name, registration);
-      }
-    }),
-  );
 }
 
 function runQueuedTask<T>(task: () => Promise<T>): Promise<T> {
@@ -2809,101 +1770,6 @@ function runQueuedTask<T>(task: () => Promise<T>): Promise<T> {
     return task();
   } catch (error) {
     return Promise.reject(error);
-  }
-}
-
-async function loadFunction(
-  modules: ModuleMap,
-  moduleCache: Map<string, Promise<ModuleExports>>,
-  functionCache: Map<string, Promise<RunnableFunction>>,
-  instancePath: ComponentInstancePath,
-  fullName: string,
-): Promise<RunnableFunction> {
-  const functionCacheKey = `${instancePath}\0${fullName}`;
-  const cached = functionCache.get(functionCacheKey);
-  if (cached) return cached;
-  const loading = loadFunctionUncached(modules, moduleCache, instancePath, fullName).catch(
-    (error) => {
-      functionCache.delete(functionCacheKey);
-      throw error;
-    },
-  );
-  functionCache.set(functionCacheKey, loading);
-  return loading;
-}
-
-async function loadFunctionUncached(
-  modules: ModuleMap,
-  moduleCache: Map<string, Promise<ModuleExports>>,
-  instancePath: ComponentInstancePath,
-  fullName: string,
-): Promise<RunnableFunction> {
-  const sep = fullName.indexOf(":");
-  const file = sep < 0 ? fullName : fullName.slice(0, sep);
-  const name = sep < 0 ? "default" : fullName.slice(sep + 1);
-  const module = await loadModule(modules, moduleCache, instancePath, file);
-  const fn = module[name];
-  const registered = toRunnable(fn, instancePath === "embedded" ? "replicated" : undefined);
-  if (!registered) throw new Error(`not a registered function: ${fullName}`);
-  return registered;
-}
-
-function resolveFunctionAddress(
-  ref: FunctionReference,
-  currentScope: RuntimeScope,
-): { name: string; scope: RuntimeScope } {
-  const referencePath = extractReferencePath(ref);
-  if (!referencePath) return { name: functionName(ref), scope: currentScope };
-  const prefix = "_reference/childComponent/";
-  if (!referencePath.startsWith(prefix)) {
-    throw new Error(`Unsupported component function reference: ${referencePath}`);
-  }
-  if (currentScope.instancePath !== ROOT_INSTANCE) {
-    throw new Error("Nested component calls are not supported by the local runtime.");
-  }
-  const [instance, ...functionPath] = referencePath.slice(prefix.length).split("/");
-  if (instance !== "embedded" || functionPath.length < 2) {
-    throw new Error(`Unsupported component function reference: ${referencePath}`);
-  }
-  const name = functionPath.pop()!;
-  return {
-    name: `${functionPath.join("/")}:${name}`,
-    scope: {
-      instancePath: instance,
-      modules: embeddedComponentModules,
-      schema: toSchema(embeddedComponentStoreSchema()),
-    },
-  };
-}
-
-function loadModule(
-  modules: ModuleMap,
-  moduleCache: Map<string, Promise<ModuleExports>>,
-  instancePath: ComponentInstancePath,
-  file: string,
-): Promise<ModuleExports> {
-  const cacheKey = `${instancePath}\0${file}`;
-  const cached = moduleCache.get(cacheKey);
-  if (cached) return cached;
-
-  const entry = modules[file];
-  if (!entry) throw new Error(`unknown module: ${file}`);
-
-  const loading = typeof entry === "function" ? entry() : Promise.resolve(entry);
-  const cachedLoading = loading.catch((error) => {
-    moduleCache.delete(file);
-    moduleCache.delete(cacheKey);
-    throw error;
-  });
-  moduleCache.set(cacheKey, cachedLoading);
-  return cachedLoading;
-}
-
-function describeRef(ref: FunctionReference): string {
-  try {
-    return functionName(ref);
-  } catch {
-    return JSON.stringify(ref);
   }
 }
 
@@ -2941,277 +1807,6 @@ async function revisionCurrent(
 function documentValue(document: Record<string, unknown>): Record<string, unknown> {
   const { _id, _creationTime, ...value } = document;
   return value;
-}
-
-function embeddedComponentReference(path: string): FunctionReference {
-  return {
-    [TO_REFERENCE_PATH]: `_reference/childComponent/embedded/${path}`,
-  } as unknown as FunctionReference;
-}
-
-const TO_REFERENCE_PATH = Symbol.for("toReferencePath");
-
-function extractReferencePath(ref: FunctionReference): string | null {
-  if (typeof ref !== "object" || ref === null) return null;
-  const value = (ref as Record<PropertyKey, unknown>)[TO_REFERENCE_PATH];
-  return typeof value === "string" ? value : null;
-}
-
-function isSystemModuleId(moduleId: string): boolean {
-  return (
-    moduleId === "convex.config" ||
-    moduleId === "auth.config" ||
-    moduleId === "crons" ||
-    moduleId === "http"
-  );
-}
-
-function toRunnable(
-  value: unknown,
-  builtInPlacement?: FunctionPlacement,
-): RunnableFunction | undefined {
-  if (typeof value === "object" && value !== null && "kind" in value) {
-    const candidate = value as RegisteredFunction;
-    if (
-      candidate.kind === "query" ||
-      candidate.kind === "mutation" ||
-      candidate.kind === "action"
-    ) {
-      return {
-        kind: candidate.kind,
-        placement: candidate.placement,
-        args: candidate.args,
-        returns: candidate.returns,
-        visibility: candidate.visibility ?? "public",
-        handler: candidate.handler as RunnableFunction["handler"],
-      };
-    }
-  }
-  if (typeof value !== "function") return undefined;
-  const record = value as unknown as Record<string, unknown>;
-  const handler = record.__embeddedHandler ?? record._handler;
-  if (typeof handler !== "function") return undefined;
-  const kind =
-    record.isQuery === true
-      ? "query"
-      : record.isMutation === true
-        ? "mutation"
-        : record.isAction === true
-          ? "action"
-          : undefined;
-  if (!kind) return undefined;
-  return {
-    kind,
-    placement: embeddedPlacement(record, builtInPlacement),
-    handler: handler as RunnableFunction["handler"],
-    visibility: record.isInternal === true ? "internal" : "public",
-    argsJson: exportedValidator(record.exportArgs),
-    returnsJson: exportedReturns(record.exportReturns),
-  };
-}
-
-function embeddedPlacement(
-  record: Record<string, unknown>,
-  builtInPlacement?: FunctionPlacement,
-): FunctionPlacement {
-  const placement = record.__embeddedPlacement;
-  if (placement === "replicated" || placement === "remote" || placement === "local") {
-    return placement;
-  }
-  if (builtInPlacement !== undefined) return builtInPlacement;
-  throw new Error("Embedded function registration is missing explicit placement metadata.");
-}
-
-async function mapHostedArguments(
-  store: RuntimeStorageWriter,
-  value: Record<string, unknown>,
-): Promise<Record<string, unknown> | undefined> {
-  const mapped = await mapHostedValue(store, value);
-  return mapped === blockedHostedValue ? undefined : (mapped as Record<string, unknown>);
-}
-
-const blockedHostedValue = Symbol("blockedHostedValue");
-
-async function mapHostedValue(store: RuntimeStorageWriter, value: unknown): Promise<unknown> {
-  if (typeof value === "string") {
-    const table = tableFromId(value);
-    if (!table) return value;
-    const mapping = await store.id.read(table, value);
-    if (!mapping) return value;
-    if (mapping.mapping === "mapped") return mapping.convexId;
-    if (mapping.mapping === "deleted" && mapping.convexId !== undefined) return mapping.convexId;
-    return blockedHostedValue;
-  }
-  if (Array.isArray(value)) {
-    const mapped = await Promise.all(value.map((item) => mapHostedValue(store, item)));
-    return mapped.includes(blockedHostedValue) ? blockedHostedValue : mapped;
-  }
-  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
-  const entries = await Promise.all(
-    Object.entries(value).map(
-      async ([key, child]) => [key, await mapHostedValue(store, child)] as const,
-    ),
-  );
-  if (entries.some(([, child]) => child === blockedHostedValue)) return blockedHostedValue;
-  return Object.fromEntries(entries);
-}
-
-function exportedValidator(value: unknown): ValidatorJSON | undefined {
-  if (typeof value !== "function") return undefined;
-  return JSON.parse(value() as string) as ValidatorJSON;
-}
-
-function exportedReturns(value: unknown): ValidatorJSON | null | undefined {
-  if (typeof value !== "function") return undefined;
-  return JSON.parse(value() as string) as ValidatorJSON | null;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function formatValidator(validator: ValidatorJSON | undefined): string {
-  const record = asRecord(validator);
-  if (!record) return "unknown";
-  const type = typeof record.type === "string" ? record.type : "unknown";
-  if (type === "array") return `${formatValidator(record.value as ValidatorJSON)}[]`;
-  if (type === "id" && typeof record.tableName === "string") return `Id<${record.tableName}>`;
-  if (type === "literal") return JSON.stringify(record.value);
-  if (type === "union") {
-    const value = Array.isArray(record.value) ? record.value : [];
-    return value.map((entry) => formatValidator(entry as ValidatorJSON)).join(" | ");
-  }
-  return type;
-}
-
-function placeholderForValidator(validator: ValidatorJSON | undefined): unknown {
-  const record = asRecord(validator);
-  if (!record) return null;
-  switch (record.type) {
-    case "string":
-      return "";
-    case "number":
-    case "float64":
-      return 0;
-    case "int64":
-      return "0";
-    case "boolean":
-      return false;
-    case "null":
-      return null;
-    case "bytes":
-      return "";
-    case "id":
-      return typeof record.tableName === "string" ? `${record.tableName}|...` : "";
-    case "array":
-      return [];
-    case "object": {
-      const fields = asRecord(record.value);
-      if (!fields) return {};
-      return Object.fromEntries(
-        Object.entries(fields).flatMap(([name, field]) => {
-          const fieldRecord = asRecord(field);
-          if (fieldRecord?.optional === true) return [];
-          return [[name, placeholderForValidator(fieldRecord?.fieldType as ValidatorJSON)]];
-        }),
-      );
-    }
-    case "literal":
-      return record.value;
-    default:
-      return null;
-  }
-}
-
-function validateArgs(
-  fn: RunnableFunction,
-  args: Record<string, unknown>,
-  argsAreNormalized = false,
-  allowPending = false,
-): Record<string, unknown> {
-  const checked = argsAreNormalized ? args : (normalizeCopy(args) as Record<string, unknown>);
-  if (!allowPending) assertNoPendingCommitTs(checked, "function arguments");
-  if (fn.args) {
-    validateFields(checked, fn.args, "args");
-  } else if (fn.argsJson) {
-    validateJson(checked, fn.argsJson, "args");
-  } else {
-    assertValueWalk(checked, "args");
-  }
-  return checked;
-}
-
-function hostedIdArgs(fn: RunnableFunction, args: Record<string, unknown>): ValidatorIdValue[] {
-  return validatorIdValues(fn.args ?? fn.argsJson, args).filter((ref) => !isLocalIdShape(ref.id));
-}
-
-function placeholderLocalId(table: string): string {
-  return `${table}|${"0".repeat(32)}`;
-}
-
-async function admitArgs(
-  store: RuntimeStorageWriter,
-  fn: RunnableFunction,
-  args: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  if (store.remote === undefined) return validateArgs(fn, args);
-  const hosted = hostedIdArgs(fn, args);
-  if (hosted.length === 0) return validateArgs(fn, args);
-  const handlerArgs = cloneTree(args) as Record<string, unknown>;
-  const validationArgs = cloneTree(args) as Record<string, unknown>;
-  for (const ref of hosted) {
-    const localId = await hostedToLocal(store, ref.table, ref.id);
-    if (localId !== undefined) {
-      jsonPointerSlot(handlerArgs, ref.path)?.write(localId);
-      jsonPointerSlot(validationArgs, ref.path)?.write(localId);
-    } else {
-      jsonPointerSlot(validationArgs, ref.path)?.write(placeholderLocalId(ref.table));
-    }
-  }
-  validateArgs(fn, validationArgs);
-  return handlerArgs;
-}
-
-async function resolveMutationArgs(
-  store: RuntimeStorageWriter,
-  fn: RunnableFunction,
-  args: Record<string, unknown>,
-  argsAreNormalized: boolean,
-  allowPending = false,
-): Promise<Record<string, unknown>> {
-  if (store.remote === undefined) return validateArgs(fn, args, argsAreNormalized, allowPending);
-  const hosted = hostedIdArgs(fn, args);
-  if (hosted.length === 0) return validateArgs(fn, args, argsAreNormalized, allowPending);
-  const resolved = cloneTree(args) as Record<string, unknown>;
-  for (const ref of hosted) {
-    const localId = await hostedToLocal(store, ref.table, ref.id);
-    if (localId === undefined) {
-      throw new EmbeddedUnsupportedError(
-        `mutation argument at ${ref.path} references a hosted ${ref.table} id that is not disclosed locally`,
-      );
-    }
-    jsonPointerSlot(resolved, ref.path)?.write(localId);
-  }
-  return validateArgs(fn, resolved, false, allowPending);
-}
-
-function validateReturn(fn: RunnableFunction, value: unknown, allowPending = false): unknown {
-  const normalized = normalizeCopy(value);
-  if (!allowPending) assertNoPendingCommitTs(normalized, "function return value");
-  if (fn.returns) validateValue(normalized, fn.returns, "return value");
-  else if (fn.returnsJson) validateJson(normalized, fn.returnsJson, "return value");
-  return normalized;
-}
-
-function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
-  for (const write of batch.docWrites) {
-    write.data = pendingCommitTsRead(write.data, timestamp);
-  }
-  for (const write of batch.localFieldWrites ?? []) {
-    write.value = pendingCommitTsRead(write.value, timestamp);
-  }
 }
 
 function collectVisibleDocIds(value: unknown): Set<string> {
