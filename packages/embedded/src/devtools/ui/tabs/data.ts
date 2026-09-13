@@ -107,6 +107,21 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     { root: main, rootMargin: "220px" },
   );
 
+  const runtimeErrorState = (error: string | null, compact = false): HTMLElement => {
+    const recovery = runtimeFailureRecovery(error);
+    return errorState(
+      recovery.title,
+      recovery.summary,
+      error,
+      recovery.retry ? () => void refreshRuntimeRows() : undefined,
+      recovery.reset && source.canResetFailedLocalStore()
+        ? () => void resetFailedLocalStore()
+        : undefined,
+      resetPending,
+      compact,
+    );
+  };
+
   const renderList = () => {
     const snapshot = source.getSnapshot("data");
     const tables = snapshot.data;
@@ -151,20 +166,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       return;
     }
     if (snapshot.runtime.status === "error") {
-      const recovery = runtimeFailureRecovery(snapshot.runtime.error);
-      list.append(
-        errorState(
-          recovery.title,
-          recovery.summary,
-          snapshot.runtime.error,
-          recovery.retry ? () => void refreshRuntimeRows() : undefined,
-          recovery.reset && source.canResetFailedLocalStore()
-            ? () => void resetFailedLocalStore()
-            : undefined,
-          resetPending,
-          true,
-        ),
-      );
+      list.append(runtimeErrorState(snapshot.runtime.error, true));
       return;
     }
     list.append(empty("No tables."));
@@ -197,19 +199,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       if (snapshot.runtime.status === "loading") {
         main.append(empty("Loading tables..."));
       } else if (snapshot.runtime.status === "error") {
-        const recovery = runtimeFailureRecovery(snapshot.runtime.error);
-        main.append(
-          errorState(
-            recovery.title,
-            recovery.summary,
-            snapshot.runtime.error,
-            recovery.retry ? () => void refreshRuntimeRows() : undefined,
-            recovery.reset && source.canResetFailedLocalStore()
-              ? () => void resetFailedLocalStore()
-              : undefined,
-            resetPending,
-          ),
-        );
+        main.append(runtimeErrorState(snapshot.runtime.error));
       } else {
         main.append(empty("No tables."));
       }
@@ -238,19 +228,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       ),
     );
     if (snapshot.runtime.status === "error") {
-      const recovery = runtimeFailureRecovery(snapshot.runtime.error);
-      main.append(
-        errorState(
-          recovery.title,
-          recovery.summary,
-          snapshot.runtime.error,
-          recovery.retry ? () => void refreshRuntimeRows() : undefined,
-          recovery.reset && source.canResetFailedLocalStore()
-            ? () => void resetFailedLocalStore()
-            : undefined,
-          resetPending,
-        ),
-      );
+      main.append(runtimeErrorState(snapshot.runtime.error));
       if (!state.rows.length && state.loadedTable !== state.table) return;
     }
     const schema = snapshot.schema.find((entry) => entry.name === state.table);

@@ -1,5 +1,6 @@
 import { decodeValue, decodeOperation } from "../../testkit/merge/codec.js";
-import { readFileSync } from "node:fs";
+import { readMergeFixture } from "../../testkit/merge/fixture.js";
+import { bytesFromHex as bytes } from "../../testkit/bytes.js";
 
 import { describe, expect, it } from "vitest";
 
@@ -14,12 +15,7 @@ import { valuesEqual } from "../../../src/merge/value.js";
  * order in which two faults are reported for bytes carrying both, so this executes every case
  * rather than sampling.
  */
-const corpus = JSON.parse(
-  readFileSync(
-    new URL("../../../../../protocol/merge/production-codec/prelude.json", import.meta.url),
-    "utf8",
-  ),
-) as {
+const corpus = readMergeFixture<{
   preludeBytes: number;
   cases: {
     name: string;
@@ -27,10 +23,7 @@ const corpus = JSON.parse(
     enclosingFrameBytes: number;
     expected: Record<string, unknown>;
   }[];
-};
-
-const bytes = (hex: string): Uint8Array =>
-  Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
+}>("production-codec/prelude.json");
 
 describe("group group prelude", () => {
   it("agrees with the corpus on the prelude's width", () => {
@@ -48,15 +41,10 @@ describe("group group prelude", () => {
   });
 });
 
-const values = JSON.parse(
-  readFileSync(
-    new URL("../../../../../protocol/merge/production-codec/value.json", import.meta.url),
-    "utf8",
-  ),
-) as {
+const values = readMergeFixture<{
   cases: { name: string; inputHex: string; expected: Record<string, unknown> }[];
   equality: { name: string; leftHex: string; rightHex: string; equal: boolean }[];
-};
+}>("production-codec/value.json");
 
 describe("production value body codec", () => {
   it("decodes or refuses every corpus case, with its exact key or code", () => {
@@ -84,12 +72,9 @@ describe("production value body codec", () => {
   });
 });
 
-const operations = JSON.parse(
-  readFileSync(
-    new URL("../../../../../protocol/merge/production-codec/operation.json", import.meta.url),
-    "utf8",
-  ),
-) as { cases: { name: string; inputHex: string; expected: Record<string, unknown> }[] };
+const operations = readMergeFixture<{
+  cases: { name: string; inputHex: string; expected: Record<string, unknown> }[];
+}>("production-codec/operation.json");
 
 describe("production operation codec", () => {
   it("decodes or refuses every corpus case, with its exact type or code", () => {
@@ -100,12 +85,7 @@ describe("production operation codec", () => {
   });
 });
 
-const bundles = JSON.parse(
-  readFileSync(
-    new URL("../../../../../protocol/merge/production-codec/bundle.json", import.meta.url),
-    "utf8",
-  ),
-) as {
+const bundles = readMergeFixture<{
   valid: {
     name: string;
     frameHex: string;
@@ -119,7 +99,7 @@ const bundles = JSON.parse(
     groupBytes: number;
     expected: Record<string, unknown>;
   }[];
-};
+}>("production-codec/bundle.json");
 
 /**
  * Builds the frame a per-group boundary case describes.

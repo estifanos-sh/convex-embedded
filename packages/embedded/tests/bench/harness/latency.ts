@@ -1,5 +1,5 @@
 import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
-import { installBrowserBenchPage } from "./page.js";
+import { disposeBrowserPages, installBrowserBenchPage } from "./page.js";
 import { browserLatencyScenarios } from "./options.js";
 import type {
   BrowserLatencyBenchOptions,
@@ -56,20 +56,15 @@ export async function runBrowserLatencyBenchmark(
         ),
       );
     } finally {
-      await Promise.all(
-        pages.map((page) =>
-          page
-            .evaluate(async () => {
-              await (
-                globalThis as typeof globalThis & {
-                  __embeddedBrowserBenchDispose?: () => Promise<void>;
-                }
-              ).__embeddedBrowserBenchDispose?.();
-            })
-            .catch(() => undefined),
-        ),
+      await disposeBrowserPages(pages, async (page) =>
+        page.evaluate(async () => {
+          await (
+            globalThis as typeof globalThis & {
+              __embeddedBrowserBenchDispose?: () => Promise<void>;
+            }
+          ).__embeddedBrowserBenchDispose?.();
+        }),
       );
-      await Promise.all(pages.map((page) => page.close().catch(() => undefined)));
       if (scenarioContext !== commandContext.context) await scenarioContext.close();
     }
   }

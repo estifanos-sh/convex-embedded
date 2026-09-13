@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { runWorker } from "../testkit/browser/worker";
 
 interface StressResult {
   coldMs: number;
@@ -10,8 +11,6 @@ interface StressResult {
   settledKiB: number;
   warmMs: number;
 }
-
-type WorkerMessage = { error: string; ok: false } | { ok: true; result: StressResult };
 
 describe("release WASM candidate stress", () => {
   test("preserves 1k and 10k rows across cold candidate and warm reopen", async () => {
@@ -45,26 +44,17 @@ describe("release WASM candidate stress", () => {
 async function measure(rows: number): Promise<StressResult> {
   const worker = new Worker(new URL("./memoryworker.ts", import.meta.url), { type: "module" });
   try {
-    return await new Promise<StressResult>((resolve, reject) => {
-      const timeout = setTimeout(
-        () => reject(new Error(`${rows}-row candidate stress timed out`)),
-        150_000,
-      );
-      worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
-        clearTimeout(timeout);
-        if (event.data.ok) resolve(event.data.result);
-        else reject(new Error(event.data.error));
-      };
-      worker.onerror = (event) => {
-        clearTimeout(timeout);
-        reject(new Error(event.message || `${rows}-row candidate worker failed`));
-      };
-      worker.postMessage({
+    return await runWorker<StressResult>(
+      worker,
+      {
         op: "candidate",
         rows,
         storageId: `candidate-${rows}-${crypto.randomUUID()}`,
-      });
-    });
+      },
+      150_000,
+      `${rows}-row candidate stress timed out`,
+      `${rows}-row candidate worker failed`,
+    );
   } finally {
     worker.terminate();
   }

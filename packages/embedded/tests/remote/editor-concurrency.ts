@@ -11,7 +11,7 @@ import { api } from "../fixture/convex/_generated/api";
 import * as documents from "../fixture/convex/documents";
 import schema from "../../../../convex/schema";
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
-import { fixtureRemoteUrl } from "../testkit/remote";
+import { fixtureRemoteUrl, openFixtureRemoteClient } from "../testkit/remote";
 import { waitUntil } from "../testkit/runtime";
 import { read as readTime } from "../testkit/time";
 import {
@@ -33,14 +33,7 @@ const { BlockNoteEditor } = await import(
 );
 
 async function openRemoteClient(directory: string): Promise<ConvexEmbeddedClient> {
-  const client = new ConvexEmbeddedClient({
-    modules: { documents },
-    path: join(directory, "embedded.sqlite3"),
-    schema,
-    url: remoteUrl,
-  });
-  await client.open();
-  return client;
+  return openFixtureRemoteClient(ConvexEmbeddedClient, directory, { documents }, schema);
 }
 
 function text(document: Awaited<ReturnType<typeof readEditor>>["document"]): string {

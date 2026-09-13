@@ -18,6 +18,7 @@ import {
 } from "./harness/fixture";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { getTimerTime } from "../../src/lib/time";
+import { summarizeBenchSamples } from "./harness/stats";
 
 interface ScaleOptions {
   clients: number;
@@ -300,22 +301,17 @@ function assertWithinRunBudget(runStartedAt: number): void {
 }
 
 function summarize(values: number[]): ScaleSample {
-  const sorted = [...values].sort((a, b) => a - b);
-  const sum = sorted.reduce((total, value) => total + value, 0);
+  const summary = summarizeBenchSamples(values);
   return {
-    maxMs: sorted[sorted.length - 1] ?? 0,
-    meanMs: sum / Math.max(1, sorted.length),
-    minMs: sorted[0] ?? 0,
-    p50Ms: percentile(sorted, 0.5),
-    p90Ms: percentile(sorted, 0.9),
-    p95Ms: percentile(sorted, 0.95),
-    p99Ms: percentile(sorted, 0.99),
-    samples: values.length,
+    maxMs: summary.max,
+    meanMs: summary.mean,
+    minMs: summary.min,
+    p50Ms: summary.p50,
+    p90Ms: summary.p90,
+    p95Ms: summary.p95,
+    p99Ms: summary.p99,
+    samples: summary.samples,
   };
-}
-
-function percentile(sorted: number[], percent: number): number {
-  return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * percent) - 1)] ?? 0;
 }
 
 function writeReport(out: string, report: ScaleReport): void {

@@ -19,12 +19,11 @@ import {
   type MemorySample,
   type MemoryScenario,
 } from "../bench/harness/memory";
+import { runWorker } from "../testkit/browser/worker";
 
 interface MemoryResult extends MemorySample {
   rows: number;
 }
-
-type WorkerMessage<T = MemoryResult> = { error: string; ok: false } | { ok: true; result: T };
 
 const baseline = readMemoryBaseline(memoryBudget);
 const RUNS = 3;
@@ -90,21 +89,13 @@ async function sampleMemory(
   const storageId = `memory-${scenario}-${run}-${crypto.randomUUID()}`;
   try {
     if (scenario === "boot") await seedBootStore(storageId);
-    return await new Promise<MemoryResult>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error(`${scenario} release-WASM memory sample timed out`));
-      }, 120_000);
-      worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
-        clearTimeout(timeout);
-        if (event.data.ok) resolve(event.data.result);
-        else reject(new Error(event.data.error));
-      };
-      worker.onerror = (event) => {
-        clearTimeout(timeout);
-        reject(new Error(event.message || `${scenario} memory worker failed`));
-      };
-      worker.postMessage({ op: "memory", rows, scenario, storageId });
-    });
+    return await runWorker<MemoryResult>(
+      worker,
+      { op: "memory", rows, scenario, storageId },
+      120_000,
+      `${scenario} release-WASM memory sample timed out`,
+      `${scenario} memory worker failed`,
+    );
   } finally {
     worker.terminate();
   }
@@ -113,19 +104,13 @@ async function sampleMemory(
 async function seedBootStore(storageId: string): Promise<void> {
   const worker = new Worker(new URL("./memoryworker.ts", import.meta.url), { type: "module" });
   try {
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("boot memory fixture timed out")), 80_000);
-      worker.onmessage = (event: MessageEvent<WorkerMessage<unknown>>) => {
-        clearTimeout(timeout);
-        if (event.data.ok) resolve();
-        else reject(new Error(event.data.error));
-      };
-      worker.onerror = (event) => {
-        clearTimeout(timeout);
-        reject(new Error(event.message || "boot memory fixture worker failed"));
-      };
-      worker.postMessage({ op: "seed", rows: BOOT_ROWS, storageId });
-    });
+    await runWorker(
+      worker,
+      { op: "seed", rows: BOOT_ROWS, storageId },
+      80_000,
+      "boot memory fixture timed out",
+      "boot memory fixture worker failed",
+    );
   } finally {
     worker.terminate();
   }

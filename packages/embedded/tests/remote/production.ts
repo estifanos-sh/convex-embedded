@@ -12,7 +12,7 @@ import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
-import { fixtureAdminKey, fixtureRemoteUrl } from "../testkit/remote";
+import { fixtureAdminKey, fixtureRemoteUrl, pullLive } from "../testkit/remote";
 import { waitUntil } from "../testkit/runtime";
 import * as documents from "../fixture/convex/documents";
 
@@ -54,11 +54,7 @@ interface DocumentPage {
 }
 
 async function pull(client: ConvexHttpClient, args: Omit<PullArgs, "kind">): Promise<PullResult> {
-  const result = await client.query(api.embedded.pull, {
-    request: { kind: "live", ...args },
-  });
-  if (!("members" in result)) throw new Error("Pull did not return a live result.");
-  return result;
+  return pullLive<PullResult>(client, args);
 }
 
 describe("production pull contract", () => {

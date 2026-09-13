@@ -1,5 +1,6 @@
 import { decodeValue } from "../../testkit/merge/codec.js";
-import { readFileSync } from "node:fs";
+import { readMergeFixture } from "../../testkit/merge/fixture.js";
+import { bytesFromHex } from "../../testkit/bytes.js";
 
 import { describe, expect, it } from "vitest";
 
@@ -19,36 +20,34 @@ import {
 } from "../../../src/merge/operation.js";
 import { ByteReader } from "../../../src/merge/value.js";
 
-const protocol = new URL("../../../../../protocol/merge/", import.meta.url);
-const readJson = (path: string): any => JSON.parse(readFileSync(new URL(path, protocol), "utf8"));
-
-const operations = readJson("production-codec/operation.json") as {
+const operations = readMergeFixture<{
   cases: { name: string; inputHex: string; expected: { status: string; type?: string } }[];
-};
-const values = readJson("production-codec/value.json") as {
+}>("production-codec/operation.json");
+const values = readMergeFixture<{
   cases: { name: string; inputHex: string; expected: { status: string } }[];
-};
-const groupCapture = readJson("binding/behavior.json").position.groupCapture as {
-  fresh: { kind: "sequence" | "text" | "tree"; index: string; affinity: "left" | "right" }[];
-  repeated: {
-    source: "frozen" | "earlierOrdinals";
-    affinity: "left" | "right";
-    expectedPredecessors: string[];
-  }[];
-};
-
-const bytes = (text: string): Uint8Array =>
-  Uint8Array.from(text.match(/../gu) ?? [], (pair) => Number.parseInt(pair, 16));
+}>("production-codec/value.json");
+const groupCapture = readMergeFixture<{
+  position: {
+    groupCapture: {
+      fresh: { kind: "sequence" | "text" | "tree"; index: string; affinity: "left" | "right" }[];
+      repeated: {
+        source: "frozen" | "earlierOrdinals";
+        affinity: "left" | "right";
+        expectedPredecessors: string[];
+      }[];
+    };
+  };
+}>("binding/behavior.json").position.groupCapture;
 
 const valid = <T extends { expected: { status: string } }>(all: T[]): T[] =>
   all.filter((each) => each.expected.status === "valid");
 
 describe("stateful native-compatible authoring", () => {
-  const vector = readJson("observation/cases.json").cases.find(
+  const vector = readMergeFixture<any>("observation/cases.json").cases.find(
     (entry: any) => entry.scenario === "cases/container/editor-observation.json",
   );
-  const scenario = readJson(vector.scenario);
-  const expected = bytes(vector.expectedGroupHex);
+  const scenario = readMergeFixture<any>(vector.scenario);
+  const expected = bytesFromHex(vector.expectedGroupHex);
   const header = {
     groupId: expected.slice(4, 28),
     epoch: BigInt(vector.epoch),
@@ -300,7 +299,7 @@ describe("stateful native-compatible authoring", () => {
 describe("the operation encoder is the decoder's own grammar", () => {
   for (const scenario of valid(operations.cases)) {
     it(`re-encodes ${scenario.name} byte for byte`, () => {
-      const decoded = readAuthored(new ByteReader(bytes(scenario.inputHex)));
+      const decoded = readAuthored(new ByteReader(bytesFromHex(scenario.inputHex)));
       expect(decoded.type).toBe(scenario.expected.type);
       expect(hex(encodeOperation(decoded))).toBe(scenario.inputHex);
     });
@@ -321,7 +320,7 @@ describe("the operation encoder is the decoder's own grammar", () => {
 describe("the value encoder is the decoder's own grammar", () => {
   for (const scenario of valid(values.cases)) {
     it(`re-encodes ${scenario.name} byte for byte`, () => {
-      const decoded = decodeValue(bytes(scenario.inputHex));
+      const decoded = decodeValue(bytesFromHex(scenario.inputHex));
       expect(decoded.status).toBe("valid");
       if (decoded.status !== "valid") return;
       expect(hex(encodeValue(decoded.value))).toBe(scenario.inputHex);

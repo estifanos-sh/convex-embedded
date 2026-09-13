@@ -1,6 +1,6 @@
 import { getTimerTime } from "../../../src/lib/time.js";
 import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
-import { installBrowserScalePage } from "./page.js";
+import { disposeBrowserPages, installBrowserScalePage } from "./page.js";
 import { summarizeBenchSamples } from "./stats.js";
 import { browserSeedPath } from "./paths.js";
 import type {
@@ -98,20 +98,15 @@ export async function runBrowserScaleBenchmark(
       },
     };
   } finally {
-    await Promise.all(
-      pages.map((page) =>
-        page
-          .evaluate(async () => {
-            await (
-              globalThis as typeof globalThis & {
-                __embeddedBrowserScaleDispose?: () => Promise<void>;
-              }
-            ).__embeddedBrowserScaleDispose?.();
-          })
-          .catch(() => undefined),
-      ),
+    await disposeBrowserPages(pages, async (page) =>
+      page.evaluate(async () => {
+        await (
+          globalThis as typeof globalThis & {
+            __embeddedBrowserScaleDispose?: () => Promise<void>;
+          }
+        ).__embeddedBrowserScaleDispose?.();
+      }),
     );
-    await Promise.all(pages.map((page) => page.close().catch(() => undefined)));
     if (scenarioContext !== commandContext.context) await scenarioContext.close();
   }
 }

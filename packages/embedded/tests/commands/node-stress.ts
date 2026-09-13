@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { identityRowPartitions } from "../testkit/stress.ts";
 
 process.env.CONVEX_EMBEDDED_NATIVE = new URL(
   `../../dist/native/${nativeTarget()}/convex-embedded.node`,
@@ -46,13 +47,7 @@ async function measure(rows: number): Promise<unknown> {
   const seeded = await raw(path);
   try {
     await seeded.setup(source);
-    const first = Math.floor(rows / 3);
-    const second = Math.floor((rows * 2) / 3);
-    for (const [identity, from, to] of [
-      ["unauthenticated", 0, first],
-      ["stress:a", first, second],
-      ["stress:b", second, rows],
-    ] as const) {
+    for (const { identity, from, to } of identityRowPartitions(rows)) {
       await seeded.identity.write(identity);
       for (let start = from; start < to; start += 1_000) {
         const end = Math.min(to, start + 1_000);
@@ -134,16 +129,11 @@ async function measure(rows: number): Promise<unknown> {
 }
 
 async function partitionRows(store: any, rows: number): Promise<number> {
-  const first = Math.floor(rows / 3);
-  const second = Math.floor((rows * 2) / 3);
   let total = 0;
-  for (const [identity, expected] of [
-    ["unauthenticated", first],
-    ["stress:a", second - first],
-    ["stress:b", rows - second],
-  ] as const) {
+  for (const { identity, from, to } of identityRowPartitions(rows)) {
     await store.identity.write(identity);
     const count = await store.doc.count.read({ table: "documents" });
+    const expected = to - from;
     if (count !== expected) {
       throw new Error(`${identity} retained ${String(count)}/${expected} rows`);
     }

@@ -155,6 +155,32 @@ async function openRankedCache(path: string): Promise<StoreAdapter> {
   return store;
 }
 
+async function commitRoot(store: StoreAdapter, rowId: string, convexId: string): Promise<void> {
+  await store.commit({
+    deletes: [],
+    docWrites: [
+      {
+        table: "roots",
+        id: rowId,
+        data: { count: 0, doc: {}, set: [], text: "" },
+        cols: {},
+        creationTime: 1,
+      },
+    ],
+    freshIds: [{ table: "roots", id: rowId }],
+    idMappings: [
+      {
+        table: "roots",
+        localId: rowId,
+        convexId,
+        mapping: "mapped",
+        createdTime: 1,
+        updatedTime: 1,
+      },
+    ],
+  });
+}
+
 /** Drives the adapter over a partial binding: each test supplies only the methods it exercises. */
 function wrapBinding(inner: unknown): StoreAdapter {
   return new StoreAdapter(inner as StoreBinding);
@@ -243,29 +269,7 @@ describe("native storage details", () => {
     const store = await open(tmp("native_root_merge_apply.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000001";
-    await store.commit({
-      deletes: [],
-      docWrites: [
-        {
-          table: "roots",
-          id: rowId,
-          data: { count: 0, doc: {}, set: [], text: "" },
-          cols: {},
-          creationTime: 1,
-        },
-      ],
-      freshIds: [{ table: "roots", id: rowId }],
-      idMappings: [
-        {
-          table: "roots",
-          localId: rowId,
-          convexId: "roots:server",
-          mapping: "mapped",
-          createdTime: 1,
-          updatedTime: 1,
-        },
-      ],
-    });
+    await commitRoot(store, rowId, "roots:server");
 
     const openField = async (kind: "doc" | "text" | "count" | "set", field: string) => {
       const published: ArrayBuffer[] = [];
@@ -353,29 +357,7 @@ describe("native storage details", () => {
     const store = await open(tmp("native_field_observation_reopen.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000004";
-    await store.commit({
-      deletes: [],
-      docWrites: [
-        {
-          table: "roots",
-          id: rowId,
-          data: { count: 0, doc: {}, set: [], text: "" },
-          cols: {},
-          creationTime: 1,
-        },
-      ],
-      freshIds: [{ table: "roots", id: rowId }],
-      idMappings: [
-        {
-          table: "roots",
-          localId: rowId,
-          convexId: "roots:observation",
-          mapping: "mapped",
-          createdTime: 1,
-          updatedTime: 1,
-        },
-      ],
-    });
+    await commitRoot(store, rowId, "roots:observation");
 
     const apply = async (update: ArrayBuffer) => {
       const writer = createWriter(store, toSchema(rootSchema));
@@ -458,29 +440,7 @@ describe("native storage details", () => {
     const store = await open(tmp("native_dynamic_text_round_trip.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000002";
-    await store.commit({
-      deletes: [],
-      docWrites: [
-        {
-          table: "roots",
-          id: rowId,
-          data: { count: 0, doc: {}, set: [], text: "" },
-          cols: {},
-          creationTime: 1,
-        },
-      ],
-      freshIds: [{ table: "roots", id: rowId }],
-      idMappings: [
-        {
-          table: "roots",
-          localId: rowId,
-          convexId: "roots:dynamic-text",
-          mapping: "mapped",
-          createdTime: 1,
-          updatedTime: 1,
-        },
-      ],
-    });
+    await commitRoot(store, rowId, "roots:dynamic-text");
 
     const published: ArrayBuffer[] = [];
     const committed: string[] = [];
@@ -570,29 +530,7 @@ describe("native storage details", () => {
     const rowId = "roots|00000000000040008000000000000005";
     let store = await open(path);
     await store.setup(rootSchema);
-    await store.commit({
-      deletes: [],
-      docWrites: [
-        {
-          table: "roots",
-          id: rowId,
-          data: { count: 0, doc: {}, set: [], text: "" },
-          cols: {},
-          creationTime: 1,
-        },
-      ],
-      freshIds: [{ table: "roots", id: rowId }],
-      idMappings: [
-        {
-          table: "roots",
-          localId: rowId,
-          convexId: "roots:dynamic-matrix",
-          mapping: "mapped",
-          createdTime: 1,
-          updatedTime: 1,
-        },
-      ],
-    });
+    await commitRoot(store, rowId, "roots:dynamic-matrix");
 
     const published: ArrayBuffer[] = [];
     const committed: string[] = [];
@@ -822,29 +760,7 @@ describe("native storage details", () => {
     const store = await open(tmp("native_group_visibility_read.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000003";
-    await store.commit({
-      deletes: [],
-      docWrites: [
-        {
-          table: "roots",
-          id: rowId,
-          data: { count: 0, doc: {}, set: [], text: "" },
-          cols: {},
-          creationTime: 1,
-        },
-      ],
-      freshIds: [{ table: "roots", id: rowId }],
-      idMappings: [
-        {
-          table: "roots",
-          localId: rowId,
-          convexId: "roots:visibility",
-          mapping: "mapped",
-          createdTime: 1,
-          updatedTime: 1,
-        },
-      ],
-    });
+    await commitRoot(store, rowId, "roots:visibility");
 
     const openField = async (kind: "doc" | "text", field: "doc" | "text") =>
       openNativeFieldBackend(

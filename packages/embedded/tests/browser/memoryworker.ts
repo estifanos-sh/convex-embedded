@@ -4,6 +4,7 @@ import type { WasmSource } from "../../src/browser/artifact";
 import { initRuntime, type WorkerState } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";
 import { localIdForIndex } from "../testkit/id";
+import { identityRowPartitions } from "../testkit/stress";
 
 interface SeedRequest {
   op: "seed";
@@ -103,13 +104,7 @@ async function writeCandidateRows(
   rows: number,
   sample: () => void,
 ): Promise<void> {
-  const first = Math.floor(rows / 3);
-  const second = Math.floor((rows * 2) / 3);
-  for (const [identity, from, to] of [
-    ["unauthenticated", 0, first],
-    ["stress:a", first, second],
-    ["stress:b", second, rows],
-  ] as const) {
+  for (const { identity, from, to } of identityRowPartitions(rows)) {
     await state.store.identity?.write(identity);
     for (let start = from; start < to; start += 1_000) {
       const end = Math.min(to, start + 1_000);
@@ -162,16 +157,11 @@ function candidateTargetSchema(storeSchema: StoreSchema): StoreSchema {
 }
 
 async function candidateRows(state: WorkerState, rows: number): Promise<number> {
-  const first = Math.floor(rows / 3);
-  const second = Math.floor((rows * 2) / 3);
   let total = 0;
-  for (const [identity, expected] of [
-    ["unauthenticated", first],
-    ["stress:a", second - first],
-    ["stress:b", rows - second],
-  ] as const) {
+  for (const { identity, from, to } of identityRowPartitions(rows)) {
     await state.store.identity?.write(identity);
     const count = (await state.store.doc.count.read({ table: "pins" })) ?? 0;
+    const expected = to - from;
     if (count !== expected) {
       throw new Error(`${identity} candidate partition retained ${count}/${expected} pin rows`);
     }

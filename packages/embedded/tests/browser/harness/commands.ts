@@ -29,9 +29,7 @@ export const browserCommands = {
     remoteUrl: string,
     runId: string,
   ) => {
-    const command = commandContext as PlaywrightCommandContext;
-    const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
-    const { context, ownsContext } = await openDurableContext(command, pageUrl);
+    const { context, ownsContext, pageUrl } = await durableCommandContext(commandContext);
     const page = await context.newPage();
     const failures: string[] = [];
     observePageFailures(page, failures);
@@ -344,9 +342,7 @@ export const browserCommands = {
     }
   },
   embeddedOwnerHandoff: async (commandContext: unknown, remoteUrl: string, runId: string) => {
-    const command = commandContext as PlaywrightCommandContext;
-    const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
-    const { context, ownsContext } = await openDurableContext(command, pageUrl);
+    const { context, ownsContext, pageUrl } = await durableCommandContext(commandContext);
     const owner = await context.newPage();
     const follower = await context.newPage();
     const lateFollower = await context.newPage();
@@ -827,6 +823,12 @@ export const browserCommands = {
     }
   },
 };
+
+async function durableCommandContext(commandContext: unknown) {
+  const command = commandContext as PlaywrightCommandContext;
+  const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
+  return { ...(await openDurableContext(command, pageUrl)), pageUrl };
+}
 
 function embeddedPageUrls(context: PlaywrightCommandContext): {
   browserUrl: string;

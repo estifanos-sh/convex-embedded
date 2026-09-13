@@ -12,6 +12,7 @@ import { decodeGroupPrelude, GROUP_PRELUDE_BYTES } from "../../../src/merge/code
 import { readAuthored } from "../../../src/merge/operation.js";
 import { ByteReader, Refusal, refuse } from "../../../src/merge/value.js";
 import { lineageKeyBytes } from "../../../src/merge/identity.js";
+import { hexFromBytes } from "../bytes.js";
 
 const LINEAGE_FINAL = 0x00;
 const LINEAGE_PROVISIONAL = 0x01;
@@ -43,9 +44,6 @@ export type BundleResult =
       readonly members: readonly BundleMember[];
     }
   | { readonly status: "rejected"; readonly code: string };
-
-const hex = (bytes: Uint8Array): string =>
-  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 const u32 = (value: number): Uint8Array =>
   Uint8Array.of((value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff);
@@ -128,7 +126,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
     for (let index = 0; index < memberCount; index += 1) {
       const lineage = readLineage(reader);
       const lineageKey = await lineageKeyBytes(lineage.kind, lineage.body);
-      const lineageKeyHex = hex(lineageKey);
+      const lineageKeyHex = hexFromBytes(lineageKey);
       lineages.add(lineageKeyHex);
       if (lineages.size > MAX_FIELD_LINEAGES) refuse("limitExceeded");
 
@@ -157,7 +155,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
 
       const epoch = groupBytes.subarray(GROUP_PRELUDE_BYTES - 42, GROUP_PRELUDE_BYTES - 34);
       const identity = `${lineageKeyHex}:${prelude.groupIdHex}`;
-      const bytesHex = hex(groupBytes);
+      const bytesHex = hexFromBytes(groupBytes);
       const previous = seen.get(identity);
       if (previous !== undefined)
         refuse(previous === bytesHex ? "duplicateMember" : "identityConflict");
@@ -165,7 +163,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
 
       members.push({
         lineageKeyHex,
-        scopeHex: `${lineageKeyHex}${hex(epoch)}`,
+        scopeHex: `${lineageKeyHex}${hexFromBytes(epoch)}`,
         groupIdHex: prelude.groupIdHex,
         groupBytes: groupBytesLength,
         operations: prelude.operationCount,
@@ -174,7 +172,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
     if (!reader.exhausted) refuse("trailingBytes");
 
     const fingerprint = await digest(concat(domain.BUNDLE_FINGERPRINT, u32(frame.length), frame));
-    return { status: "valid", fingerprintHex: hex(fingerprint), members };
+    return { status: "valid", fingerprintHex: hexFromBytes(fingerprint), members };
   } catch (error) {
     if (error instanceof Refusal) return { status: "rejected", code: error.code };
     throw error;

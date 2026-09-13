@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, it } from "vitest";
 
 import { decodeFrame } from "../../../src/merge/frame.js";
@@ -7,6 +5,8 @@ import { type Operation } from "../../../src/merge/engine.js";
 import { validate } from "../../testkit/merge/validate.js";
 import type { Scenario } from "../../../src/merge/state.js";
 import { Refusal } from "../../../src/merge/value.js";
+import { readMergeFixture } from "../../testkit/merge/fixture.js";
+import { bytesFromHex as bytes } from "../../testkit/bytes.js";
 
 /**
  * Drives the bridge between one complete `group` frame and the readable model the merge engine
@@ -17,12 +17,7 @@ import { Refusal } from "../../../src/merge/value.js";
  * operation suffix past the declared count, and the container owner the frame never carries and the
  * decoder has to derive from the one publication of that reference.
  */
-const corpus = JSON.parse(
-  readFileSync(
-    new URL("../../../../../protocol/merge/production-codec/operation.json", import.meta.url),
-    "utf8",
-  ),
-) as {
+const corpus = readMergeFixture<{
   groupCases: {
     name: string;
     fullHex: string;
@@ -34,17 +29,11 @@ const corpus = JSON.parse(
     fullHex: string;
     expected: { status: string; code?: string; cause?: string };
   }[];
-};
+}>("production-codec/operation.json");
 
-const observationCorpus = JSON.parse(
-  readFileSync(
-    new URL("../../../../../protocol/merge/observation/cases.json", import.meta.url),
-    "utf8",
-  ),
-) as { cases: { name: string; expectedGroupHex: string }[] };
-
-const bytes = (hex: string): Uint8Array =>
-  Uint8Array.from(hex.match(/../gu) ?? [], (pair) => Number.parseInt(pair, 16));
+const observationCorpus = readMergeFixture<{
+  cases: { name: string; expectedGroupHex: string }[];
+}>("observation/cases.json");
 
 const read = (hex: string): { status: string; code?: string } => {
   try {

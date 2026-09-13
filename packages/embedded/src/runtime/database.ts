@@ -284,6 +284,36 @@ async function completePointRead(
   return { ...stored, ...fields };
 }
 
+function normalizeLocalId<T extends string>(table: T, id: string): Id<T> | null {
+  return isLocalIdForTable(table, id) ? (id as Id<T>) : null;
+}
+
+function createTableQuery<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
+  store: RuntimeStorageReader,
+  schema: Schema,
+  table: T,
+  tracker: ReadTracker | undefined,
+  view: "replicated" | "device",
+  overlay?: () => QueryOverlay,
+): Query<DM, T> {
+  const def = tableDef(schema, table);
+  assertViewTable(def, view);
+  return new QueryBuilder<DM, T>(store, def, overlay, tracker, {}, view);
+}
+
+function createReaderTable<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
+  reader: DatabaseReader<DM>,
+  schema: Schema,
+  table: T,
+  view: "replicated" | "device",
+) {
+  assertViewTable(tableDef(schema, table), view);
+  return {
+    get: (id: Id<T>) => reader.get(table, id),
+    query: () => reader.query(table),
+  };
+}
+
 export function createReader<DM extends GenericDataModel>(
   store: RuntimeStorageReader & Partial<{ file: FileSurface }>,
   schema: Schema,
@@ -328,24 +358,14 @@ export function createReader<DM extends GenericDataModel>(
       tracker?.authority?.readPoint(false);
       return null;
     },
-    normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return isLocalIdForTable(table, id) ? (id as Id<T>) : null;
-    },
-    query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
-      const def = tableDef(schema, table);
-      assertViewTable(def, view);
-      return new QueryBuilder<DM, T>(store, def, undefined, tracker, {}, view);
-    },
+    normalizeId: normalizeLocalId,
+    query: <T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> =>
+      createTableQuery(store, schema, table, tracker, view),
     get system(): DatabaseReader<DM> {
       return systemReader<DM>(store);
     },
-    table<T extends TableNamesInDataModel<DM>>(table: T) {
-      assertViewTable(tableDef(schema, table), view);
-      return {
-        get: (id: Id<T>) => reader.get(table, id),
-        query: () => reader.query(table),
-      };
-    },
+    table: <T extends TableNamesInDataModel<DM>>(table: T) =>
+      createReaderTable(reader, schema, table, view),
   } satisfies DatabaseReader<DM>;
   return reader;
 }
@@ -619,26 +639,19 @@ export function createWriter<DM extends GenericDataModel>(
       }
       return null;
     },
-    normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return isLocalIdForTable(table, id) ? (id as Id<T>) : null;
-    },
-    query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
-      const def = tableDef(schema, table);
-      assertViewTable(def, view);
-      return new QueryBuilder<DM, T>(store, def, () => overlayFor(table), tracker, {}, view);
-    },
+    normalizeId: normalizeLocalId,
+    query: <T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> =>
+      createTableQuery(store, schema, table, tracker, view, () => overlayFor(table)),
     get system(): DatabaseReader<DM> {
       return systemReader<DM>(store);
     },
     table<T extends TableNamesInDataModel<DM>>(table: T) {
-      assertViewTable(tableDef(schema, table), view);
       return {
+        ...createReaderTable(db, schema, table, view),
         delete: (id: Id<T>) => db.delete(table, id),
-        get: (id: Id<T>) => db.get(table, id),
         insert: (value: WithoutSystemFields<Doc<DM, T>>) => db.insert(table, value),
         patch: (id: Id<T>, partial: Partial<WithoutSystemFields<Doc<DM, T>>>) =>
           db.patch(table, id, partial),
-        query: () => db.query(table),
         replace: (id: Id<T>, value: WithoutSystemFields<Doc<DM, T>>) =>
           db.replace(table, id, value),
       };

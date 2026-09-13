@@ -13,7 +13,7 @@ import { ConvexEmbeddedClient } from "../../src/node/client";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
-import { fixtureRemoteUrl } from "../testkit/remote";
+import { fixtureRemoteUrl, openFixtureRemoteClient, pullLive } from "../testkit/remote";
 import { waitUntil } from "../testkit/runtime";
 import { read as readTime } from "../testkit/time";
 
@@ -36,14 +36,7 @@ async function createHostedText(prefix: string) {
 }
 
 async function openRemoteClient(directory: string): Promise<ConvexEmbeddedClient> {
-  const client = new ConvexEmbeddedClient({
-    modules: { documents },
-    path: join(directory, "embedded.sqlite3"),
-    schema,
-    url: remoteUrl,
-  });
-  await client.open();
-  return client;
+  return openFixtureRemoteClient(ConvexEmbeddedClient, directory, { documents }, schema);
 }
 
 type PushArgs = {
@@ -92,14 +85,7 @@ async function runPull(
   client: ConvexHttpClient,
   args: Omit<PullArgs, "kind">,
 ): Promise<PullResult> {
-  const result = await client.query(api.embedded.pull, {
-    request: {
-      kind: "live",
-      ...args,
-    },
-  });
-  if (!("members" in result)) throw new Error("Pull did not return a live result.");
-  return result;
+  return pullLive<PullResult>(client, args);
 }
 
 async function waitForLocalDocument(

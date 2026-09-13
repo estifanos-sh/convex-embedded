@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, it } from "vitest";
 
 import { encodeGroup } from "../../../src/merge/author.js";
@@ -8,9 +6,7 @@ import { CONTAINER_KINDS, type AuthoredOperation } from "../../../src/merge/oper
 import type { CrdtValue } from "../../../src/merge/value.js";
 import { StoreAdapter, type StoreBinding } from "../../../src/storage/binding.js";
 import type { CrdtSurface } from "../../../src/storage/types.js";
-
-const protocol = new URL("../../../../../protocol/merge/", import.meta.url);
-const readJson = (path: string): any => JSON.parse(readFileSync(new URL(path, protocol), "utf8"));
+import { readMergeFixture } from "../../testkit/merge/fixture.js";
 const encoder = new TextEncoder();
 
 type ObservationCase = {
@@ -28,7 +24,7 @@ type ObservationCorpus = {
   readonly cases: readonly ObservationCase[];
 };
 
-const corpus = readJson("observation/cases.json") as ObservationCorpus;
+const corpus = readMergeFixture<ObservationCorpus>("observation/cases.json");
 
 const u64 = (value: bigint): Uint8Array => {
   const bytes = new Uint8Array(8);
@@ -170,7 +166,7 @@ const remapObservation = (value: unknown, actorHex: string): unknown => {
 };
 
 const producer = (vector: ObservationCase) => {
-  const scenario = readJson(vector.scenario);
+  const scenario = readMergeFixture<any>(vector.scenario);
   const group = scenario.groups.find((candidate: any) => candidate.id === vector.group);
   if (group === undefined) throw new Error(`${vector.scenario} has no group ${vector.group}`);
   const actor = fromHex(vector.actorHex);

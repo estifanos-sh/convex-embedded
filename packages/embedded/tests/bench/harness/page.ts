@@ -8,6 +8,14 @@ import type {
   BrowserScalePageState,
 } from "./types.js";
 
+export async function disposeBrowserPages(
+  pages: readonly import("playwright").Page[],
+  dispose: (page: import("playwright").Page) => Promise<unknown>,
+): Promise<void> {
+  await Promise.all(pages.map((page) => dispose(page).catch(() => undefined)));
+  await Promise.all(pages.map((page) => page.close().catch(() => undefined)));
+}
+
 export async function installBrowserScalePage(
   page: import("playwright").Page,
   url: string,

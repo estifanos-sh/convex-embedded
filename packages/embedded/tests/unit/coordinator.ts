@@ -18,6 +18,7 @@ import {
   type WorkerResponse,
 } from "../../src/browser/protocol";
 import { createCoordinatorRuntime } from "../../src/browser/coordinator/runtime";
+import type { CoordinatorEnv } from "../../src/browser/coordinator/env";
 import {
   attachFollower,
   LeaderRuntime,
@@ -61,6 +62,32 @@ function testClient(responses: WorkerResponse[]) {
     watches: new Map(),
     workerId: "worker",
   };
+}
+
+function ownerCoordinatorRuntime(
+  responses: WorkerResponse[],
+  openRuntime: CoordinatorEnv["openRuntime"],
+  closeSelf: () => void = () => undefined,
+) {
+  return createCoordinatorRuntime(
+    {
+      runnerId: "owner",
+      id: 1,
+      identity: identity(),
+      op: WorkerCommand.Init,
+      storagePath: "documents.db",
+      storageOwner: true,
+    },
+    {
+      assertCapabilities: () => undefined,
+      channels: { open: () => recordingChannel([]) },
+      closeSelf,
+      locks: { request: async (_name, callback) => await callback() },
+      openRuntime,
+      postLocal: (response) => responses.push(response),
+      randomId: (prefix) => `${prefix}-owner`,
+    },
+  );
 }
 
 describe("browser deployment coordination", () => {
@@ -185,25 +212,7 @@ describe("browser deployment coordination", () => {
         nativeField: { crdtFieldHasPending },
       },
     } as unknown as WorkerState;
-    const runtime = createCoordinatorRuntime(
-      {
-        runnerId: "owner",
-        id: 1,
-        identity: identity(),
-        op: WorkerCommand.Init,
-        storagePath: "documents.db",
-        storageOwner: true,
-      },
-      {
-        assertCapabilities: () => undefined,
-        channels: { open: () => recordingChannel([]) },
-        closeSelf: () => undefined,
-        locks: { request: async (_name, callback) => await callback() },
-        openRuntime: async () => worker,
-        postLocal: (response) => responses.push(response),
-        randomId: (prefix) => `${prefix}-owner`,
-      },
-    );
+    const runtime = ownerCoordinatorRuntime(responses, async () => worker);
 
     await runtime.start();
     runtime.handle({
@@ -229,34 +238,19 @@ describe("browser deployment coordination", () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];
-    const runtime = createCoordinatorRuntime(
-      {
-        runnerId: "owner",
-        id: 1,
-        identity: identity(),
-        op: WorkerCommand.Init,
-        storagePath: "documents.db",
-        storageOwner: true,
-      },
-      {
-        assertCapabilities: () => undefined,
-        channels: { open: () => recordingChannel([]) },
-        closeSelf: () => undefined,
-        locks: { request: async (_name, callback) => await callback() },
-        openRuntime: async () =>
-          ({
-            opfs: { closeAll: () => closed.push("opfs") },
-            pthreads: { terminateAll: () => closed.push("pthreads") },
-            runner: { subscribeEvents: () => () => undefined },
-            stops: new Map(),
-            store: {
-              close: async () => closed.push("store"),
-              remote: { close: async () => closed.push("remote") },
-            },
-          }) as unknown as WorkerState,
-        postLocal: (response) => responses.push(response),
-        randomId: (prefix) => `${prefix}-owner`,
-      },
+    const runtime = ownerCoordinatorRuntime(
+      responses,
+      async () =>
+        ({
+          opfs: { closeAll: () => closed.push("opfs") },
+          pthreads: { terminateAll: () => closed.push("pthreads") },
+          runner: { subscribeEvents: () => () => undefined },
+          stops: new Map(),
+          store: {
+            close: async () => closed.push("store"),
+            remote: { close: async () => closed.push("remote") },
+          },
+        }) as unknown as WorkerState,
     );
 
     await runtime.start();
@@ -271,34 +265,18 @@ describe("browser deployment coordination", () => {
     const closed: string[] = [];
     const closeReady = deferred<void>();
     let workerClosed = false;
-    const runtime = createCoordinatorRuntime(
-      {
-        runnerId: "owner",
-        id: 1,
-        identity: identity(),
-        op: WorkerCommand.Init,
-        storagePath: "documents.db",
-        storageOwner: true,
-      },
-      {
-        assertCapabilities: () => undefined,
-        channels: { open: () => recordingChannel([]) },
-        closeSelf: () => {
-          workerClosed = true;
-        },
-        locks: {
-          request: async (_name, callback) => await callback(),
-        },
-        openRuntime: async () =>
-          testRuntime(
-            "owner",
-            closed,
-            async () => undefined,
-            async () => undefined,
-            closeReady.promise,
-          ),
-        postLocal: (response) => responses.push(response),
-        randomId: (prefix) => `${prefix}-owner`,
+    const runtime = ownerCoordinatorRuntime(
+      responses,
+      async () =>
+        testRuntime(
+          "owner",
+          closed,
+          async () => undefined,
+          async () => undefined,
+          closeReady.promise,
+        ),
+      () => {
+        workerClosed = true;
       },
     );
 

@@ -1655,7 +1655,7 @@ class WriteCapture {
     const initial = this.initialCrdt.get(`${table}\u0000${id}`);
     if (!initial) return row;
     const merged = { ...row };
-    for (const [field, value] of initial) writeFieldPath(merged, field, value);
+    for (const [field, value] of initial) assignFieldPath(merged, field, value);
     return merged;
   }
 
@@ -1901,7 +1901,7 @@ class WriteCapture {
     const fields = this.crdtFields.get(table);
     if (!fields || fields.size === 0) return value;
     const plain = { ...(value as Record<string, unknown>) };
-    for (const field of fields.keys()) deleteFieldPath(plain, field);
+    for (const field of fields.keys()) assignFieldPath(plain, field, DELETE_FIELD);
     return plain;
   }
 
@@ -2697,34 +2697,29 @@ function readField(value: unknown, path: string): unknown {
   return current;
 }
 
-function writeFieldPath(value: Record<string, unknown>, path: string, written: unknown): void {
-  const parts = path.split(".");
-  const last = parts.pop();
-  if (!last) return;
-  let current: Record<string, unknown> = value;
-  for (const part of parts) {
-    const child = current[part];
-    const next =
-      child === null || typeof child !== "object" || Array.isArray(child)
-        ? {}
-        : { ...(child as Record<string, unknown>) };
-    current[part] = next;
-    current = next;
-  }
-  current[last] = written;
-}
+const DELETE_FIELD = Symbol("delete field");
 
-function deleteFieldPath(value: Record<string, unknown>, path: string): void {
+function assignFieldPath(value: Record<string, unknown>, path: string, written: unknown): void {
   const parts = path.split(".");
   const last = parts.pop();
   if (!last) return;
   let current: Record<string, unknown> = value;
   for (const part of parts) {
     const child = current[part];
-    if (child === null || typeof child !== "object" || Array.isArray(child)) return;
-    current = child as Record<string, unknown>;
+    if (written === DELETE_FIELD) {
+      if (child === null || typeof child !== "object" || Array.isArray(child)) return;
+      current = child as Record<string, unknown>;
+    } else {
+      const next =
+        child === null || typeof child !== "object" || Array.isArray(child)
+          ? {}
+          : { ...(child as Record<string, unknown>) };
+      current[part] = next;
+      current = next;
+    }
   }
-  delete current[last];
+  if (written === DELETE_FIELD) delete current[last];
+  else current[last] = written;
 }
 
 function assertExpectedInserts(
