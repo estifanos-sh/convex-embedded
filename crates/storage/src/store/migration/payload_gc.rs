@@ -1,4 +1,3 @@
-//! Mark-and-sweep collection of immutable origin payloads no longer referenced by any generation.
 #![allow(clippy::wildcard_imports)]
 
 use crate::store::*;
@@ -17,9 +16,6 @@ struct OriginPayloadMarkPage {
 }
 
 impl EmbeddedStore {
-    /// Mark or delete one bounded unit of immutable-payload cleanup. Reachability lives in a temp
-    /// table for speed; a sentinel proves it belongs to this connection. After a process restart
-    /// the missing sentinel durably rewinds marking before any delete can run.
     pub(super) fn origin_payload_cleanup_step_unlocked(
         &self,
         generation: i64,
