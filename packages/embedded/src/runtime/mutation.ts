@@ -1,4 +1,4 @@
-import type { GenericDataModel } from "convex/server";
+import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import type { Value } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -16,9 +16,9 @@ import { decode, decodeError, encode, encodeError, equals } from "./codec";
 import { namespaceStore } from "./components";
 import type { DatabaseReader } from "./database";
 import { emitCommit } from "./emit";
-import { authService, type QueryExecutor, type RunOptions } from "./execute";
+import { authService, type QueryExecutor } from "./execute";
 import { createStorageService, type StorageWriterService, type UploadUrl } from "./file";
-import type { FunctionReference } from "./functions";
+import type { FunctionPlacement, FunctionReference } from "./functions";
 import { hasPendingCommitTs, pendingCommitTsRead } from "./pending";
 import { afterImages, createReadSetCollector, readWitness, resultHash } from "./push-envelope";
 import {
@@ -63,7 +63,10 @@ export interface RunMutationPushCall {
   rngSeed: string;
 }
 
-export interface RunMutationOptions extends RunOptions {
+export interface RunMutationOptions {
+  allowInternal?: boolean;
+  auth?: UserIdentity | null;
+  callerPlacement?: FunctionPlacement;
   mutationIsFresh?: boolean;
   mutationId?: string;
   onAccepted?(this: void, mutationId: string): void;
