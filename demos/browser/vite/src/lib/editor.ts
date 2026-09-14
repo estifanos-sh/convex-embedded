@@ -320,7 +320,7 @@ export async function readEditor(
       )
         throw new Error("Invalid editor block metadata");
       const id = data.id;
-      if (state.blocks.has(id)) throw new Error("Duplicate editor block ID");
+      if (state.blocks.has(id)) continue;
       order.push(id);
       state.blocks.set(id, {
         id: node.id,

@@ -2,6 +2,7 @@ import { BlockNoteEditor } from "@blocknote/core";
 import { expect, test } from "vitest";
 import { createEditorField } from "./editor.fixture";
 import { openEditorBinding, readEditor } from "./testkit/editor";
+import { initializeEditor } from "../src/lib/editor";
 import { nativeEditorDocument } from "../src/lib/editor-extension";
 function port() {
   let editor: any;
@@ -55,6 +56,20 @@ test("typed editor text survives close and reopening the same field", async () =
   expect(model.publications()).toBe(2);
   expect(target.editor().document[0].content[0].text).toBe("A durable🧪");
   await reopened.close();
+});
+
+test("reopens malformed causal state without rendering a block identity twice", async () => {
+  const model = createEditorField();
+  await model.bind().group.create((group) => {
+    initializeEditor(group as never, [initial[0], initial[0]]);
+    return null;
+  });
+
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, []);
+
+  expect(target.editor().document.map((block: { id: string }) => block.id)).toEqual(["p"]);
+  await binding.close();
 });
 
 test("multiple BlockNote blocks reopen from causal state without the empty initializer", async () => {

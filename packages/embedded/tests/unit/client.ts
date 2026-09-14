@@ -289,66 +289,37 @@ describe("browser page lifecycle", () => {
     expect(closed).toEqual(["worker-0:terminate", "worker-1:close"]);
   });
 
-  test("replaces one failed durable worker after releasing its storage ownership", async () => {
-    const callbacks: Array<(value: unknown) => void> = [];
-    const eventListeners: Array<(event: EmbeddedEvent) => void> = [];
-    const closed: string[] = [];
-    let releaseFailedWorker: () => void = () => undefined;
-    const failedWorkerClosed = new Promise<void>((resolve) => {
-      releaseFailedWorker = resolve;
-    });
-    let generation = 0;
+  test("forwards a terminal degradation without replacing the worker behind open handles", async () => {
+    let emit: ((event: EmbeddedEvent) => void) | undefined;
+    let opened = 0;
+    const runner = Object.assign(lifecycleWorker(), {
+      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
+        emit = listener;
+        return () => undefined;
+      },
+    }) as WorkerRunner;
     const runtime = new BrowserLifecycleRunner(() => {
-      const name = `worker-${generation++}`;
-      const runner = Object.assign(lifecycleWorker(), {
-        onUpdate: (_ref: unknown, _args: unknown, callback: (value: unknown) => void) => {
-          callbacks.push(callback);
-          return () => undefined;
-        },
-        subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-          eventListeners.push(listener);
-          return () => undefined;
-        },
-      }) as WorkerRunner;
+      opened++;
       return {
         close: () => undefined,
-        closeNow: () => {
-          closed.push(name);
-          return name === "worker-0" ? failedWorkerClosed : undefined;
-        },
+        closeNow: () => undefined,
         eagerRunner: runner,
         runner,
       };
     });
-    const values: unknown[] = [];
-    runtime.onUpdate("documents:read" as never, {}, (value) => values.push(value));
+    const events: EmbeddedEvent[] = [];
+    runtime.subscribeEvents((event) => events.push(event));
 
-    eventListeners[0]?.({
+    emit?.({
       at: 1,
       degradation: "failed",
       error: "embedded store instance wedged on pull lane",
       type: "runtime",
     });
-    const query = runtime.runQuery("documents:read" as never);
-    await Promise.resolve();
-    expect(generation).toBe(1);
-    releaseFailedWorker();
-    await query;
-    callbacks[1]?.("recovered");
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(generation).toBe(2);
-    expect(closed).toEqual(["worker-0"]);
-    expect(values).toEqual(["recovered"]);
-
-    eventListeners[1]?.({
-      at: 2,
-      degradation: "failed",
-      error: "embedded store instance wedged on pull lane",
-      type: "runtime",
-    });
-    await Promise.resolve();
-    expect(generation).toBe(2);
-
+    expect(opened).toBe(1);
+    expect(events.at(-1)).toMatchObject({ degradation: "failed", type: "runtime" });
     await runtime.close();
   });
 
