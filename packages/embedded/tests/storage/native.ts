@@ -265,6 +265,54 @@ describe("native storage details", () => {
     await store.close();
   });
 
+  test("a remotely discovered required empty field opens before its first causal operation", async () => {
+    const store = await open(tmp("native_remote_empty_field.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000005";
+    await store.commit(
+      {
+        deletes: [],
+        docWrites: [
+          {
+            table: "roots",
+            id: rowId,
+            data: {},
+            cols: {},
+            creationTime: 1,
+          },
+        ],
+        idMappings: [
+          {
+            table: "roots",
+            localId: rowId,
+            convexId: "roots:remote-empty",
+            mapping: "mapped",
+            createdTime: 1,
+            updatedTime: 1,
+          },
+        ],
+      },
+      { changes: "omit", source: "remote" },
+    );
+    await expect(store.crdt.manifest.read("roots", rowId, "doc")).resolves.toBeUndefined();
+
+    const field = bindField(
+      await openNativeFieldBackend(
+        store.nativeField!,
+        { table: "roots", rowId, field: "doc", kind: "doc" },
+        async () => undefined,
+      ),
+      "map",
+    );
+    await expect(field.root.get({ key: "title" })).resolves.toBeNull();
+    await expect(store.crdt.manifest.read("roots", rowId, "doc")).resolves.toMatchObject({
+      epoch: 0,
+      kind: "doc",
+    });
+    await field.close();
+    await store.close();
+  });
+
   test("native authors carry every root's sealed bytes through merge.apply into storage", async () => {
     const store = await open(tmp("native_root_merge_apply.db"));
     await store.setup(rootSchema);

@@ -716,6 +716,32 @@ export const browserCommands = {
     const rows = await client.query(listRootDocuments, { prefix: slug });
     return rows.some((row) => row.slug === slug);
   },
+  embeddedRemoteDocumentDeleteBySlug: async (
+    _commandContext: unknown,
+    url: string,
+    slug: string,
+  ) => {
+    const client = new ConvexHttpClient(url);
+    const remove = makeFunctionReference<"mutation">("documents:del");
+    const rows = await client.query(listRootDocuments, { limit: 8, prefix: slug });
+    const failures: string[] = [];
+    let removed = 0;
+    for (const row of rows) {
+      if (row.slug !== slug) continue;
+      try {
+        await client.mutation(remove, { id: row._id });
+        removed += 1;
+      } catch (error) {
+        failures.push(`${row._id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (failures.length > 0) {
+      throw new Error(
+        `hosted fixture cleanup could not delete every row for ${slug}: ${failures.join("; ")}`,
+      );
+    }
+    return removed;
+  },
   embeddedMultiPageStress: async (commandContext: unknown, channel: string) => {
     const context = commandContext as PlaywrightCommandContext;
     const { browserUrl, pageUrl } = embeddedPageUrls(context);

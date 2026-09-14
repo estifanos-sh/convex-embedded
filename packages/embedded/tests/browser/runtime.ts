@@ -142,12 +142,20 @@ interface DebugEvent {
 
 const clients = new Set<RuntimeClient>();
 const debugEvents: DebugEvent[] = [];
+const hostedFixtures = new Map<string, string>();
 
 afterEach(async () => {
   delete debugGlobal().__CONVEX_EMBEDDED_DEBUG_LOG__;
   debugEvents.length = 0;
-  await Promise.all([...clients].map((client) => client.close()));
+  const openClients = [...clients];
   clients.clear();
+  try {
+    await Promise.all(openClients.map((client) => client.close()));
+  } finally {
+    const fixtures = [...hostedFixtures];
+    hostedFixtures.clear();
+    await Promise.all(fixtures.map(([slug, remoteUrl]) => removeHostedFixture(remoteUrl, slug)));
+  }
 });
 
 interface AutoDrainResult {
@@ -810,6 +818,7 @@ describe("browser runtime", () => {
       "browser package import",
     );
     const text = `browser-remote-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+    hostedFixtures.set(text, remoteUrl);
     const convex = await openClient(
       new ConvexEmbeddedClient({
         url: remoteUrl,
@@ -885,6 +894,7 @@ describe("browser runtime", () => {
       "browser package import",
     );
     const text = `browser-remote-first-edit-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+    hostedFixtures.set(text, remoteUrl);
     useIsolatedBrowserStorage("remote-first-edit-author");
     const author = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
     await author.mutation(createDocument, { slug: text, title: "abc", updatedAt: readTime() });
@@ -1763,6 +1773,7 @@ function debugGlobal(): typeof globalThis & {
 function browserCommands(): {
   embeddedMultiPage(channel: string): Promise<void>;
   embeddedMultiPageStress(channel: string): Promise<void>;
+  embeddedRemoteDocumentDeleteBySlug(url: string, slug: string): Promise<number>;
   embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
   embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
   embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
@@ -1770,10 +1781,27 @@ function browserCommands(): {
   return commands as unknown as {
     embeddedMultiPage(channel: string): Promise<void>;
     embeddedMultiPageStress(channel: string): Promise<void>;
+    embeddedRemoteDocumentDeleteBySlug(url: string, slug: string): Promise<number>;
     embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
     embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
     embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
   };
+}
+
+async function removeHostedFixture(remoteUrl: string, slug: string): Promise<void> {
+  try {
+    const removed = await withTimeout(
+      browserCommands().embeddedRemoteDocumentDeleteBySlug(remoteUrl, slug),
+      "hosted fixture cleanup",
+      5_000,
+    );
+    await mark("hosted fixture cleanup", { removed, slug });
+  } catch (error) {
+    await mark("hosted fixture cleanup failed", {
+      error: error instanceof Error ? error.message : String(error),
+      slug,
+    });
+  }
 }
 
 async function settle<T>(

@@ -823,6 +823,46 @@ fn a_required_crdt_field_without_causal_state_materializes_its_empty_value() {
 }
 
 #[test]
+fn reading_a_required_empty_crdt_field_establishes_its_final_lineage() {
+    let store =
+        EmbeddedStore::open(tmp_path("rs_crdt_empty_lineage.db").to_str().unwrap()).unwrap();
+    store
+        .setup(&crdt_note_schema('1', false, CrdtFieldKind::Doc))
+        .unwrap();
+    commit(&store, note_write(&store, r#"{"title":"draft"}"#));
+    store
+        .id_write(&IdMapping {
+            table: "notes".into(),
+            local_id: "n1".into(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: "hosted-n1".into(),
+            },
+            created_time: 1,
+            updated_time: 1,
+        })
+        .unwrap();
+    assert!(store
+        .crdt_manifest_read("notes", "n1", "body")
+        .unwrap()
+        .is_none());
+
+    let request = CrdtMaterializedReadRequest::from_json(
+        r#"{"address":{"kind":"map","ref":null},"method":"get","args":{"key":"title"}}"#,
+    )
+    .unwrap();
+    assert!(store
+        .crdt_materialized_read("notes", "n1", "body", request)
+        .unwrap()
+        .is_some());
+    let manifest = store
+        .crdt_manifest_read("notes", "n1", "body")
+        .unwrap()
+        .expect("required empty field lineage");
+    assert_eq!(manifest.kind, CrdtFieldKind::Doc);
+    assert_eq!(manifest.epoch, 0);
+}
+
+#[test]
 fn an_optional_crdt_field_without_causal_state_stays_absent() {
     let store = EmbeddedStore::open(tmp_path("rs_crdt_optional.db").to_str().unwrap()).unwrap();
     store
@@ -832,6 +872,10 @@ fn an_optional_crdt_field_without_causal_state_stays_absent() {
 
     let row = read_doc(&store, "notes", "n1").expect("row");
     assert!(row.get("body").is_none(), "optional field materialized");
+    assert!(store
+        .crdt_manifest_read("notes", "n1", "body")
+        .unwrap()
+        .is_none());
 }
 
 /// the rule leaves the plain value of a newly collaborative field in the durable row
@@ -889,4 +933,8 @@ fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
 
     let row = read_doc(&store, "notes", "n1").expect("row survives the conversion");
     assert_eq!(row["body"], "seed");
+    assert!(store
+        .crdt_manifest_read("notes", "n1", "body")
+        .unwrap()
+        .is_none());
 }

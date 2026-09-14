@@ -3,10 +3,10 @@ use super::FAIL_NEXT_CRDT_PUBLISH;
 use super::{
     blob_at, crdt_checkpoint_content_matches, crdt_checkpoint_fold_advances,
     crdt_hydrated_field_key, crdt_hydration_effects, hex, int_at, json_decode, lock,
-    optional_text_at, sql, text_at, text_value, validate_crdt_checkpoint, validate_crdt_effect,
-    validate_crdt_manifest, validate_crdt_repository_key, wall_ms, CrdtField, CrdtOp, Digest,
-    EmbeddedStore, Sha256, StorageError, Value, CRDT_MATERIALIZED_CURSOR_KEY, READ_CAP,
-    REPOSITORY_HYDRATE_MAX_BYTES,
+    optional_text_at, parse_json_row, read_json_path, sql, text_at, text_value,
+    validate_crdt_checkpoint, validate_crdt_effect, validate_crdt_manifest,
+    validate_crdt_repository_key, wall_ms, CrdtField, CrdtOp, Digest, EmbeddedStore, Sha256,
+    StorageError, Value, CRDT_MATERIALIZED_CURSOR_KEY, READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
 };
 
 impl EmbeddedStore {
@@ -466,9 +466,23 @@ impl EmbeddedStore {
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(format!("{table}.{field} is not a CRDT field"))
                 })?;
-            let Some(manifest) = self.crdt_manifest_read_unlocked(table, row_id, field)? else {
-                return Ok(None);
-            };
+            let manifest =
+                if let Some(manifest) = self.crdt_manifest_read_unlocked(table, row_id, field)? {
+                    manifest
+                } else {
+                    if definition.optional {
+                        return Ok(None);
+                    }
+                    let Some(stored) = self.doc_data_read_unlocked(table, row_id)? else {
+                        return Ok(None);
+                    };
+                    let row = parse_json_row(&stored)?;
+                    if read_json_path(&row, field).is_some() {
+                        return Ok(None);
+                    }
+                    self.crdt_lineage_ensure_unlocked(table, row_id, field)?;
+                    self.ensure_crdt_manifest_for_unlocked(table, row_id, field, definition.kind)?
+                };
             if manifest.kind != definition.kind {
                 return Err(StorageError::Unsatisfiable(
                     "CRDT field kind does not match its manifest".to_owned(),

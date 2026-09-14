@@ -54,6 +54,14 @@ impl EmbeddedStore {
     #[cfg(any(test, feature = "testkit"))]
     pub fn doc_data_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         let _guard = lock(&self.operation_lock);
+        self.doc_data_read_unlocked(table, id)
+    }
+
+    pub(super) fn doc_data_read_unlocked(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<String>, StorageError> {
         let table = self.runtime(table)?;
         self.driver.run_row(
             &table.read_sql,

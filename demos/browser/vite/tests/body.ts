@@ -80,7 +80,7 @@ test("body controller forwards ready editor operations", async () => {
 
 test("a failed field open is terminal for its attempt without remaining busy", async () => {
   const open = vi.fn(async () => {
-    throw new Error("Authorized CRDT field has no initialized lineage");
+    throw new Error("Field open failed");
   });
   const controller = openBodyController({
     initial,
@@ -91,8 +91,8 @@ test("a failed field open is terminal for its attempt without remaining busy", a
   const first = controller.open();
   const second = controller.open();
   expect(first).toBe(second);
-  const firstFailure = expect(first).rejects.toThrow("no initialized lineage");
-  const secondFailure = expect(second).rejects.toThrow("no initialized lineage");
+  const firstFailure = expect(first).rejects.toThrow("Field open failed");
+  const secondFailure = expect(second).rejects.toThrow("Field open failed");
   await Promise.all([firstFailure, secondFailure]);
   expect(open).toHaveBeenCalledOnce();
   expect(

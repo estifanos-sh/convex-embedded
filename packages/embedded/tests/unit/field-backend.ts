@@ -71,6 +71,27 @@ test("document fields apply an authored group through the replicated mutation bo
   await field.close();
 });
 
+test("an authorized field opens at epoch zero before its first causal operation", async () => {
+  const backend = await openNativeFieldBackend(
+    {
+      crdtManifestRead: vi.fn(async () => undefined),
+      crdtMaterializedRead: vi.fn(async () => JSON.stringify({ type: "null" })),
+    } as never,
+    address,
+    async () => undefined,
+  );
+
+  expect(backend.epoch()).toBe(0n);
+  await expect(
+    backend.read({
+      address: { kind: "map", ref: null },
+      args: { key: "title" },
+      method: "get",
+    } as never),
+  ).resolves.toBe(null);
+  await backend.close();
+});
+
 test("native field status stays dirty until its durable group settles", async () => {
   let pending = true;
   const backend = await openNativeFieldBackend(

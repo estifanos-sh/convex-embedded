@@ -391,14 +391,13 @@ export async function openNativeFieldBackend(
     rowId: address.rowId,
     field: address.field,
   });
-  if (manifest === null || manifest === undefined)
-    throw new Error("Authorized CRDT field has no initialized lineage");
+  const manifestEpoch = manifest?.epoch ?? 0;
   if (
-    typeof manifest.epoch === "number" &&
-    (!Number.isSafeInteger(manifest.epoch) || manifest.epoch < 0)
+    typeof manifestEpoch === "number" &&
+    (!Number.isSafeInteger(manifestEpoch) || manifestEpoch < 0)
   )
     throw new Error("Authorized CRDT field has an invalid epoch");
-  const epoch = typeof manifest.epoch === "bigint" ? manifest.epoch : BigInt(manifest.epoch);
+  const epoch = typeof manifestEpoch === "bigint" ? manifestEpoch : BigInt(manifestEpoch);
   if (epoch < 0n || epoch > 0xffffffffffffffffn)
     throw new Error("Authorized CRDT field has an invalid epoch");
   let currentEpoch = epoch;
@@ -413,7 +412,10 @@ export async function openNativeFieldBackend(
     if (version < 0n) throw new Error("Authorized CRDT field has an invalid version");
     return version;
   };
-  let committedStamp = { epoch, version: manifestVersion(manifest) };
+  let committedStamp = {
+    epoch,
+    version: manifest === null || manifest === undefined ? undefined : manifestVersion(manifest),
+  };
   const listeners = new Set<Parameters<FieldBackend["subscribe"]>[0]>();
   const publications = new Set<Promise<unknown>>();
   let status: FieldStatus = {
