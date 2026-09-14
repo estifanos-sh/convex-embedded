@@ -44,6 +44,7 @@ const lane = demoLaneContext();
 const deployment = requireDemoDeployment();
 const runId = `demo${readWallTime().toString(36)}`;
 const createdIds: string[] = [];
+const openBrowsers: Browser[] = [];
 const openContexts: BrowserContext[] = [];
 
 let browser: Browser;
@@ -80,6 +81,7 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
+  await Promise.all(openBrowsers.splice(0).map((openBrowser) => openBrowser.close()));
   await browser?.close();
   await host?.close();
   for (const id of createdIds.splice(0)) {
@@ -177,11 +179,14 @@ describe("browser demo durability", () => {
     await expectNoLoss(reader, id);
   }, 300_000);
 
-  test("propagates body edits in both directions between two clients", async () => {
+  test("propagates body edits in both directions between two WebKit clients", async () => {
     const title = titleFor("body-converge");
-    const first = await openPage();
+    const webkit = await startDemoBrowser("webkit");
+    openBrowsers.push(webkit);
+    const context = await newContext(webkit);
+    const first = await openDemoPage(context, host);
     const id = await create(first, title);
-    const second = await openPage();
+    const second = await openDemoPage(context, host);
     await selectDemoDocument(second, title);
     const firstText = `${runId} first-to-second`;
     const secondText = `${runId} second-to-first`;
@@ -244,8 +249,8 @@ function titleFor(scope: string): string {
   return `${runId} ${scope}`;
 }
 
-async function newContext(): Promise<BrowserContext> {
-  const context = await browser.newContext();
+async function newContext(target = browser): Promise<BrowserContext> {
+  const context = await target.newContext();
   openContexts.push(context);
   return context;
 }
@@ -297,6 +302,9 @@ async function expectNoLoss(target: Page, id: string): Promise<void> {
   expect(probe.clients).toBe(1);
   expect(pageFailures(target)).toEqual([]);
   expect(retained).toEqual([]);
+  expect(await target.locator(".syncStatus").getAttribute("aria-label")).not.toMatch(
+    /^Save failed/,
+  );
   expectNoFault(target, probe);
 }
 

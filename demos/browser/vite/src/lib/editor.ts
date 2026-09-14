@@ -36,6 +36,8 @@ type BlockBinding = {
 type CellBinding = { id: Token; positionId: Token; map: Token; text: TextBinding };
 type RowBinding = { id: Token; positionId: Token; map: Token; tree: Token; cells: CellBinding[] };
 type TableBinding = { ref: Token; rows: RowBinding[] };
+export type EditorTransaction = Pick<Transaction, "before" | "doc" | "docChanged">;
+
 export type EditorState = {
   tree: Token;
   blocks: Map<string, BlockBinding>;
@@ -435,7 +437,7 @@ function inlineScalars(content: Inline | undefined) {
 
 export function editorTransactionTextTargets(
   state: EditorState,
-  transaction: Transaction,
+  transaction: EditorTransaction,
 ): string[] | null {
   const before = flatten(docToBlocks(transaction.before) as Block[]);
   const after = flatten(docToBlocks(transaction.doc) as Block[]);
@@ -760,7 +762,7 @@ function updateTable<RootSetMember>(
 export function authorEditorTransaction<RootSetMember>(
   group: MapPlanGroup<RootSetMember>,
   state: EditorState,
-  transaction: Transaction,
+  transaction: EditorTransaction,
 ) {
   if (!transaction.docChanged) return;
   const before = flatten(docToBlocks(transaction.before) as Block[]);

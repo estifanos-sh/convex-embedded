@@ -177,7 +177,7 @@ function defaultBrowserRuntime(
   if (remote === undefined) {
     return cachedLocalBrowserRuntime(identity, storagePath, setup);
   }
-  const { runner, ownership, stopTemporaryStorage } = ownedBrowserWorker({
+  const { runner, ownership } = ownedBrowserWorker({
     identity,
     remote,
     remoteAuth: async (args) => (await authState.fetchToken?.(args)) ?? null,
@@ -187,12 +187,10 @@ function defaultBrowserRuntime(
   void runner.initialized().catch(() => runner.terminate());
   return {
     close: async () => {
-      stopTemporaryStorage();
       await runner.close();
       ownership.close();
     },
     closeNow: () => {
-      stopTemporaryStorage();
       runner.terminate();
       ownership.close();
     },
@@ -209,20 +207,13 @@ function ownedBrowserWorker(init: WorkerRunnerInit & { identity: RuntimeIdentity
     onDispose: (error) => ownership.close(error),
     storageOwner: ownership.initial,
   });
-  let stopTemporaryStorage: (() => void) | undefined;
-  stopTemporaryStorage = runner.subscribeEvents((event) => {
-    if (event.type !== "runtime" || event.degradation !== "temporary-storage") return;
-    ownership.close();
-    stopTemporaryStorage?.();
-    stopTemporaryStorage = undefined;
-  });
   ownership.bind(
     () => {
       void runner.storage.owner.write().catch(() => runner.terminate());
     },
     () => runner.terminate(),
   );
-  return { runner, ownership, stopTemporaryStorage: () => stopTemporaryStorage?.() };
+  return { runner, ownership };
 }
 
 interface PageLockManager {

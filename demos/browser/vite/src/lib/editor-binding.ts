@@ -10,7 +10,19 @@ import {
   type EditorField,
   type EditorState,
   type EditorStatus,
+  type EditorTransaction,
 } from "./editor";
+
+const transactionBatchDelayMs = 150;
+
+type TransactionBatch = {
+  generation: number;
+  promise: Promise<void>;
+  reject(error: unknown): void;
+  resolve(): void;
+  timer: ReturnType<typeof setTimeout>;
+  transaction: EditorTransaction;
+};
 
 export async function openEditorBinding(
   field: EditorField,
@@ -24,6 +36,7 @@ export async function openEditorBinding(
   let state: EditorState;
   let document: Node | undefined;
   let pending = Promise.resolve();
+  let transactionBatch: TransactionBatch | undefined;
   let closed = false;
   let replacing = false;
   let revision = 0;
@@ -37,11 +50,14 @@ export async function openEditorBinding(
   let error: Error | null = null;
   let closing: Promise<void> | undefined;
   const listeners = new Set<(status: EditorStatus) => void>();
-  const status = (): EditorStatus => ({
-    ...field.status.get(),
-    dirty: queued > 0 || field.status.get().dirty,
-    error: error ? { message: error.message } : field.status.get().error,
-  });
+  const status = (): EditorStatus => {
+    const fieldStatus = field.status.get();
+    return {
+      ...fieldStatus,
+      dirty: localWrites > 0 || queued > 0 || fieldStatus.dirty,
+      error: error ? { message: error.message } : fieldStatus.error,
+    };
+  };
   const notify = () => {
     const snapshot = Array.from(listeners);
     for (const listener of snapshot) {
@@ -135,11 +151,64 @@ export async function openEditorBinding(
     await field.close();
     throw cause;
   }
+  const commit = async (transaction: EditorTransaction, acceptedGeneration: number) => {
+    try {
+      if (acceptedGeneration !== generation)
+        throw new Error("Editor transaction was invalidated by a failed group");
+      if (localInvalidations > 0) {
+        refreshRequested = true;
+        localInvalidations = 0;
+      }
+      const textTargets = editorTransactionTextTargets(state, transaction);
+      await field.group.create((group) => {
+        authorEditorTransaction(group as never, state, transaction);
+        return null;
+      });
+      if (localInvalidations > 1) refreshRequested = true;
+      localInvalidations = 0;
+      if (textTargets === null || refreshRequested) {
+        refreshRequested = false;
+        await refresh();
+      } else {
+        await refreshEditorTextBindings(field, state, textTargets);
+        const current = port.current?.();
+        if (document?.eq(transaction.doc) && (!current || !current.eq(transaction.doc))) {
+          replace(docToBlocks(transaction.doc) as Block[]);
+        }
+      }
+      error = null;
+    } catch (cause) {
+      generation++;
+      revision++;
+      report(cause);
+      await refresh(true);
+      throw cause;
+    } finally {
+      if (localInvalidations > 0) {
+        refreshRequested = true;
+        localInvalidations = 0;
+      }
+      localWrites--;
+      scheduleRefresh();
+    }
+  };
+  const submitTransactionBatch = () => {
+    const batch = transactionBatch;
+    if (!batch) return;
+    transactionBatch = undefined;
+    clearTimeout(batch.timer);
+    void enqueue(() => commit(batch.transaction, batch.generation)).then(
+      () => batch.resolve(),
+      (cause) => batch.reject(cause),
+    );
+  };
   const flushCommits = async () => {
+    submitTransactionBatch();
     while (true) {
       const current = pending;
       await current;
-      if (current === pending) return;
+      if (!transactionBatch && current === pending) return;
+      submitTransactionBatch();
     }
   };
   return {
@@ -150,49 +219,33 @@ export async function openEditorBinding(
         return Promise.reject(new Error("Editor transaction is based on a replaced document"));
       document = transaction.doc;
       revision++;
-      localWrites++;
-      const acceptedGeneration = generation;
-      return enqueue(async () => {
-        try {
-          if (acceptedGeneration !== generation)
-            throw new Error("Editor transaction was invalidated by a failed group");
-          if (localInvalidations > 0) {
-            refreshRequested = true;
-            localInvalidations = 0;
-          }
-          const textTargets = editorTransactionTextTargets(state, transaction);
-          await field.group.create((group) => {
-            authorEditorTransaction(group as never, state, transaction);
-            return null;
-          });
-          if (localInvalidations > 1) refreshRequested = true;
-          localInvalidations = 0;
-          if (textTargets === null || refreshRequested) {
-            refreshRequested = false;
-            await refresh();
-          } else {
-            await refreshEditorTextBindings(field, state, textTargets);
-            const current = port.current?.();
-            if (document?.eq(transaction.doc) && (!current || !current.eq(transaction.doc))) {
-              replace(docToBlocks(transaction.doc) as Block[]);
-            }
-          }
-          error = null;
-        } catch (cause) {
-          generation++;
-          revision++;
-          report(cause);
-          await refresh(true);
-          throw cause;
-        } finally {
-          if (localInvalidations > 0) {
-            refreshRequested = true;
-            localInvalidations = 0;
-          }
-          localWrites--;
-          scheduleRefresh();
-        }
+      if (transactionBatch) {
+        transactionBatch.transaction = {
+          before: transactionBatch.transaction.before,
+          doc: transaction.doc,
+          docChanged: true,
+        };
+        clearTimeout(transactionBatch.timer);
+        transactionBatch.timer = setTimeout(submitTransactionBatch, transactionBatchDelayMs);
+        return transactionBatch.promise;
+      }
+      let resolve!: () => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<void>((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
       });
+      localWrites++;
+      transactionBatch = {
+        generation,
+        promise,
+        reject,
+        resolve,
+        timer: setTimeout(submitTransactionBatch, transactionBatchDelayMs),
+        transaction,
+      };
+      notify();
+      return promise;
     },
     status,
     subscribe(listener: (status: EditorStatus) => void) {

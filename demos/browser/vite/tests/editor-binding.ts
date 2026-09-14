@@ -136,7 +136,9 @@ test("a text edit refreshes only its causal text binding and keeps the mounted d
   const readsBefore = model.reads.length;
   const transaction = target.editor().prosemirrorState.tr.insertText("é", 4);
   target.commit(transaction.doc);
-  await binding.apply(transaction);
+  const applying = binding.apply(transaction);
+  await binding.flushCommits();
+  await applying;
   await binding.flush();
 
   expect(model.logs.slice(before).map(({ method }) => method)).toEqual(["text.insert"]);
@@ -155,10 +157,12 @@ test("an invalidation during the optimized text reread schedules a committed ful
   const deferred = model.deferNextTextList();
 
   const applying = binding.apply(transaction);
+  const flushing = binding.flushCommits();
   await deferred.started;
   model.invalidate();
   deferred.release();
   await applying;
+  await flushing;
   await binding.flush();
 
   const reads = model.reads.slice(readsBefore);
@@ -211,7 +215,7 @@ test("a transaction callback failure restores committed content and reports the 
   await binding.close();
 });
 
-test("remote refresh waits for accepted local transactions and close drains them", async () => {
+test("remote refresh waits for a local transaction burst and close drains it", async () => {
   const model = createEditorField();
   const target = port();
   const binding = await openEditorBinding(model.bind(), target, initial);
@@ -224,7 +228,7 @@ test("remote refresh waits for accepted local transactions and close drains them
   const { flush } = binding;
   await flush();
   expect(target.editor().document[0].content[0].text).toBe("A12🧪");
-  expect(model.publications()).toBe(3);
+  expect(model.publications()).toBe(2);
   const { close } = binding;
   const closing = close();
   expect(close()).toBe(closing);
@@ -232,7 +236,7 @@ test("remote refresh waits for accepted local transactions and close drains them
   expect(binding.status().lifecycle).toBe("closed");
 });
 
-test("status-listener edits remain ordered after the transaction that triggered them", async () => {
+test("status-listener edits join the pending transaction burst", async () => {
   const model = createEditorField();
   const target = port();
   const binding = await openEditorBinding(model.bind(), target, initial);
@@ -251,6 +255,6 @@ test("status-listener edits remain ordered after the transaction that triggered 
   model.invalidate();
   await binding.flush();
   expect(target.editor().document[0].content[0].text).toBe("A12🧪");
-  expect(model.publications()).toBe(3);
+  expect(model.publications()).toBe(2);
   await binding.close();
 });

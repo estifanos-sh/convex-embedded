@@ -17,7 +17,7 @@ import { createServer } from "node:http";
 import { extname, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import type { Browser, BrowserContext, Page } from "playwright";
 
 import { hostedRemoteUrl } from "../../config/environment.js";
@@ -207,8 +207,10 @@ async function serve(
   }
 }
 
-export async function startDemoBrowser(): Promise<Browser> {
-  return await chromium.launch({ headless: true });
+export async function startDemoBrowser(
+  engine: "chromium" | "webkit" = "chromium",
+): Promise<Browser> {
+  return await (engine === "webkit" ? webkit : chromium).launch({ headless: true });
 }
 
 /**
@@ -445,8 +447,13 @@ export async function waitForSettlements(
     timeoutMs,
   );
   if (settlements.length < count) {
+    const [body, probe, status] = await Promise.all([
+      readDemoBody(page).catch(() => "<unavailable>"),
+      readDemoProbe(page),
+      page.locator(".syncStatus").getAttribute("aria-label"),
+    ]);
     throw new Error(
-      `Timed out waiting for ${count} ${functionName} settlement(s); observed ${settlements.length}.`,
+      `Timed out waiting for ${count} ${functionName} settlement(s); observed ${settlements.length}: ${JSON.stringify({ body, probe, status })}`,
     );
   }
   return settlements;
