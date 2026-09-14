@@ -35,7 +35,7 @@ use crate::{
 };
 
 const RECEIVE_DRAIN_LIMIT: usize = 4;
-const REPLAY_INFLIGHT_LIMIT: usize = 64;
+const REPLAY_INFLIGHT_LIMIT: usize = RECEIVE_DRAIN_LIMIT;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
 /// A replica must accept every checkpoint the deployment is entitled to write, so this tracks the
 /// wire ceiling the server's fold clamps its export to and is never set below it. The fold rewrites

@@ -2,10 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use turso_core::Value;
 
-use super::{
-    blob_at, int_at, lock, optional_text_at, text_at, text_value, validate_crdt_effect,
-    EmbeddedStore,
-};
+use super::{blob_at, int_at, lock, optional_text_at, text_at, text_value, EmbeddedStore};
 use crate::crdt::{
     self, CrdtGroupRejectionCode, CrdtRecoveryCause, CrdtRefusal, CrdtRefusalPage, CrdtRejection,
     CrdtToken, REFUSAL_CAUSE_MESSAGE_MAX_SCALARS, REFUSAL_PAGE_MAX_ITEMS,
@@ -24,68 +21,6 @@ struct StoredCrdtRefusal {
 }
 
 impl EmbeddedStore {
-    fn crdt_effects_for_manifest_unlocked(
-        &self,
-        manifest: &crate::types::CrdtFieldManifest,
-    ) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
-        let mut effects = Vec::new();
-        self.driver.run_rows(
-            crate::sql::crdt_state::read_crdt_effects(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(manifest.table.clone()),
-                text_value(manifest.row_id.clone()),
-                text_value(manifest.field.clone()),
-                Value::from_i64(manifest.epoch),
-                Value::from_i64(i64::MIN),
-                Value::from_i64(i64::MIN),
-                text_value(String::new()),
-                Value::from_i64(i64::try_from(READ_CAP.saturating_add(1)).unwrap_or(i64::MAX)),
-            ],
-            |row| {
-                if effects.len() == READ_CAP {
-                    return Err(StorageError::Unsatisfiable(
-                        "CRDT refusal recovery exceeds its effect bound".into(),
-                    ));
-                }
-                let kind = crate::types::CrdtFieldKind::parse_wire(&text_at(row, 2)?).ok_or_else(
-                    || StorageError::Unsatisfiable("invalid CRDT effect kind".into()),
-                )?;
-                let status = crate::types::CrdtEffectStatus::parse_wire(&text_at(row, 5)?)
-                    .ok_or_else(|| {
-                        StorageError::Unsatisfiable("invalid CRDT effect status".into())
-                    })?;
-                let effect = crate::types::CrdtEffectRecord {
-                    effect_id: text_at(row, 0)?,
-                    actor_id: optional_text_at(row, 1)?,
-                    table: manifest.table.clone(),
-                    row_id: manifest.row_id.clone(),
-                    field: manifest.field.clone(),
-                    kind,
-                    epoch: manifest.epoch,
-                    hash: text_at(row, 3)?,
-                    intent: optional_text_at(row, 4)?
-                        .map(|intent| {
-                            serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
-                                expected: "CRDT effect intent JSON",
-                                index: 4,
-                                got: error.to_string(),
-                            })
-                        })
-                        .transpose()?,
-                    status,
-                    append_cursor: optional_text_at(row, 6)?,
-                    payload: blob_at(row, 7)?,
-                    created_time: int_at(row, 8)?,
-                };
-                validate_crdt_effect(&effect)?;
-                effects.push(effect);
-                Ok(())
-            },
-        )?;
-        Ok(effects)
-    }
-
     pub(super) fn crdt_refusal_retain_unlocked(
         &self,
         table: &str,
@@ -105,7 +40,7 @@ impl EmbeddedStore {
                 "refused CRDT scope does not match its manifest".into(),
             ));
         }
-        let (field_state, _) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+        let (field_state, _) = self.crdt_repository_hydrate_refusal_unlocked(&manifest)?;
         let root = self
             .crdt_effect_read_unlocked(table, row_id, field, root_effect_id)?
             .ok_or_else(|| StorageError::Unsatisfiable("refused CRDT effect is missing".into()))?;

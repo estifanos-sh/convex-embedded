@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { createEmbeddedDevtoolsSource } from "../../src/devtools/core/source";
 import { runtimeFailureRecovery } from "../../src/devtools/core/runtime-failure";
+import { time } from "../../src/devtools/ui/dom";
 import { deferred } from "../../src/lib/promise";
 import { createDevtoolsBridge, type DevtoolsClientSnapshot } from "../../src/runtime/bridge";
 import type { EmbeddedClient } from "../../src/runtime/client";
@@ -26,6 +27,11 @@ const emptyRuntime = () => ({
 });
 
 const waitForInvalidation = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+test("formats monotonic event time without treating it as Unix epoch time", () => {
+  expect(time(65_432)).toBe("T+1:05.432");
+  expect(time(undefined)).toBe("");
+});
 
 describe("devtools runtime recovery", () => {
   test("classifies stale storage artifacts separately from recoverable local data", () => {

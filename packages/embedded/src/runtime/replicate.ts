@@ -99,8 +99,6 @@ export function startRemoteLoop(
       .then(() => remote.pull(true))
       .then((tick) => {
         if (stale()) return;
-        nextAllowedRunAt = 0;
-        consecutiveErrors = 0;
         immediateRetry = false;
         if (tick.pullSnapshots > 0) pullDiagnostic = undefined;
         if (tick.pullDiagnostics > 0) {
@@ -114,12 +112,18 @@ export function startRemoteLoop(
         };
         const delay = wakePending ? 0 : undefined;
         if (pullDiagnostic) {
+          consecutiveErrors += 1;
+          const retryDelay = Math.min(
+            REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (consecutiveErrors - 1),
+            REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
+          );
+          nextAllowedRunAt = getTimerTime() + retryDelay;
           emit(
             {
               at: getTimerTime(),
               attempt,
               error: pullDiagnostic,
-              ...(delay === undefined ? {} : { nextRunAt: getTimerTime() + delay }),
+              nextRunAt: nextAllowedRunAt,
               status: "error",
               tick: toRemoteEventTick(tick),
               type: "remote",
@@ -127,9 +131,11 @@ export function startRemoteLoop(
             tick,
           );
           publish();
-          nextDelay = delay;
+          nextDelay = retryDelay;
           return;
         }
+        nextAllowedRunAt = 0;
+        consecutiveErrors = 0;
         if (tick.connected === false) {
           emit(
             {

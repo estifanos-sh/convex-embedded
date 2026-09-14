@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import {
@@ -12,9 +12,15 @@ import {
   type WorkerState,
 } from "../../src/browser/runtime";
 import { LaneWork, type StoreRecovery } from "../../src/browser/recovery";
+import { REMOTE_REPLICATE_ERROR_DELAY_MS, startRemoteLoop } from "../../src/runtime/replicate";
 import type { Runner } from "../../src/runtime/runner";
 import { remotePendingIsEmpty } from "../../src/runtime/rev";
-import type { RemotePending, RemoteStartOptions, RemoteTick } from "../../src/storage/types";
+import type {
+  RemotePending,
+  RemoteStartOptions,
+  RemoteSurface,
+  RemoteTick,
+} from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
@@ -149,6 +155,41 @@ function pullRecovery() {
   state.remotePullWork = new LaneWork(() => state.recovery, "pull");
   return { state, arms, disarms };
 }
+
+test("closing a connecting transport waits for open before closing its socket", async () => {
+  const sockets: ConnectingSocket[] = [];
+  class ConnectingSocket {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    readyState = ConnectingSocket.CONNECTING;
+    onclose: ((event: CloseEvent) => void) | null = null;
+    onerror: ((event: Event) => void) | null = null;
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    onopen: ((event: Event) => void) | null = null;
+    readonly close = vi.fn();
+
+    constructor(_url: string) {
+      sockets.push(this);
+    }
+  }
+  vi.stubGlobal("WebSocket", ConnectingSocket);
+  try {
+    const transport = createTestTransport(createRecordingIngress());
+    const connection = transport.connect({ url: "ws://example.test" });
+    const rejected = expect(connection).rejects.toThrow("websocket closed during connect");
+
+    await transport.close();
+    expect(sockets[0]?.close).not.toHaveBeenCalled();
+    const socket = sockets[0]!;
+    socket.readyState = ConnectingSocket.OPEN;
+    socket.onopen?.({} as Event);
+
+    expect(socket.close).toHaveBeenCalledOnce();
+    await rejected;
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("remote transport over a real websocket", () => {
   test("hands every server frame to the actor's ingress", async () => {
@@ -524,6 +565,49 @@ describe("the resident actor's observer", () => {
     );
 
     expect(published).toEqual([[expect.objectContaining({ mutationId: "m1" })]]);
+  });
+});
+
+describe("the remote replication loop", () => {
+  test("pull diagnostics retain backoff while new work wakes the loop", async () => {
+    vi.useFakeTimers();
+    let pulls = 0;
+    const events: EmbeddedEvent[] = [];
+    const remote = {
+      pull: async () => {
+        pulls += 1;
+        return tick({
+          pending: OWED_PENDING,
+          pullDiagnostics: 1,
+          pullError: "query hydration timed out",
+        });
+      },
+      scope: { write: async () => undefined },
+    } as unknown as RemoteSurface;
+    const control = startRemoteLoop(
+      remote,
+      {} as Runner,
+      async () => undefined,
+      (event) => events.push(event),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pulls).toBe(1);
+      expect(events.at(-1)).toMatchObject({
+        error: "query hydration timed out",
+        nextRunAt: REMOTE_REPLICATE_ERROR_DELAY_MS,
+        status: "error",
+      });
+
+      for (let index = 0; index < 10; index += 1) control.wake();
+      await vi.advanceTimersByTimeAsync(REMOTE_REPLICATE_ERROR_DELAY_MS - 1);
+      expect(pulls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pulls).toBe(2);
+    } finally {
+      control.stop();
+      vi.useRealTimers();
+    }
   });
 });
 

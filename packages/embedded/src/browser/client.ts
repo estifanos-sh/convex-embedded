@@ -206,7 +206,7 @@ function ownedBrowserWorker(init: WorkerRunnerInit & { identity: RuntimeIdentity
   const runner = new WorkerRunner(defaultRuntimeWorker(), {
     ...init,
     initTimeoutMs: BROWSER_WORKER_INIT_TIMEOUT_MS,
-    onDispose: () => ownership.close(),
+    onDispose: (error) => ownership.close(error),
     storageOwner: ownership.initial,
   });
   let stopTemporaryStorage: (() => void) | undefined;
@@ -241,7 +241,7 @@ interface PageLockManager {
 interface BrowserStorageOwnership {
   initial: Promise<boolean>;
   bind(acquired: () => void, lost: (error: unknown) => void): void;
-  close(): void;
+  close(error?: unknown): void;
 }
 
 /** @internal */
@@ -321,12 +321,12 @@ export function createBrowserStorageOwnership(
         acquired();
       }
     },
-    close: () => {
+    close: (error) => {
       if (closed) return;
       closed = true;
       if (!initialSettled) {
         initialSettled = true;
-        rejectInitial(new Error("ConvexEmbeddedClient browser storage ownership closed."));
+        rejectInitial(error ?? new Error("ConvexEmbeddedClient browser storage ownership closed."));
       }
       queued.abort();
       release?.();

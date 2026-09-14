@@ -17,3 +17,12 @@ export const client =
   (globalThis.__convexEmbeddedDemoClient = new ConvexEmbeddedClient({ url: remoteUrl }));
 
 export const clientReady = client.open();
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    if (globalThis.__convexEmbeddedDemoClient === client) {
+      globalThis.__convexEmbeddedDemoClient = undefined;
+    }
+    void client.close();
+  });
+}

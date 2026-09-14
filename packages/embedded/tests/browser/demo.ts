@@ -63,7 +63,20 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  for (const context of openContexts.splice(0)) await context.close();
+  for (const context of openContexts.splice(0)) {
+    for (const page of context.pages()) {
+      await page
+        .evaluate(() =>
+          (
+            globalThis as unknown as {
+              __convexEmbeddedDemoClient?: { close(): Promise<void> };
+            }
+          ).__convexEmbeddedDemoClient?.close(),
+        )
+        .catch(() => undefined);
+    }
+    await context.close();
+  }
 });
 
 afterAll(async () => {
@@ -164,6 +177,35 @@ describe("browser demo durability", () => {
     await expectNoLoss(reader, id);
   }, 300_000);
 
+  test("propagates body edits in both directions between two clients", async () => {
+    const title = titleFor("body-converge");
+    const first = await openPage();
+    const id = await create(first, title);
+    const second = await openPage();
+    await selectDemoDocument(second, title);
+    const firstText = `${runId} first-to-second`;
+    const secondText = `${runId} second-to-first`;
+    const firstSettlements = (await readDemoProbe(first)).settlements.filter(
+      ({ functionName }) => functionName === "documents:bodyApply",
+    ).length;
+
+    await writeDemoBody(first, firstText);
+    await waitForSettlements(first, "documents:bodyApply", firstSettlements + 1);
+    expect(await waitForDemoBody(second, firstText)).toContain(firstText);
+    const secondSettlements = (await readDemoProbe(second)).settlements.filter(
+      ({ functionName }) => functionName === "documents:bodyApply",
+    ).length;
+
+    await writeDemoBody(second, secondText);
+    await waitForSettlements(second, "documents:bodyApply", secondSettlements + 1);
+    expect(await waitForDemoBody(first, secondText)).toContain(secondText);
+    expect(await readDemoBody(first)).toContain(firstText);
+    expect(await readDemoBody(second)).toContain(secondText);
+
+    await expectNoLoss(first, id);
+    await expectNoLoss(second, id);
+  }, 300_000);
+
   test("keeps a fully deleted title empty", async () => {
     const page = await openPage();
     const id = await create(page, titleFor("cleared"));
@@ -183,10 +225,13 @@ describe("browser demo durability", () => {
     const title = titleFor("body-refresh");
     const id = await create(page, title);
     const body = `${runId} body survives refresh`;
+    const settledBeforeWrite = (await readDemoProbe(page)).settlements.filter(
+      ({ functionName }) => functionName === "documents:bodyApply",
+    ).length;
 
     await writeDemoBody(page, body);
     expect(await readDemoBody(page)).toContain(body);
-    await waitForSettlements(page, "documents:bodyApply", 1);
+    await waitForSettlements(page, "documents:bodyApply", settledBeforeWrite + 1);
     await page.reload();
     await waitForDemoReady(page);
     await selectDemoDocument(page, title);

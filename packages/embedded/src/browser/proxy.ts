@@ -56,7 +56,7 @@ export interface WorkerRunnerInit {
   debug?: boolean;
   identity?: RuntimeIdentity;
   initTimeoutMs?: number;
-  onDispose?: () => void;
+  onDispose?: (error: Error) => void;
   remote?: ConvexEmbeddedRemoteOptions;
   remoteAuth?: (args: { forceRefreshToken: boolean }) => Promise<string | null> | string | null;
   requestTimeoutMs?: number;
@@ -141,7 +141,7 @@ export class WorkerRunner implements Runner {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly ready: Promise<unknown>;
   private readonly initTimeoutMs: number;
-  private readonly onDispose: (() => void) | undefined;
+  private readonly onDispose: ((error: Error) => void) | undefined;
   private readonly requestTimeoutMs: number;
   private readonly eventListeners = new Set<DiagnosticEventListener>();
   private readonly settlementListeners = new Set<
@@ -835,7 +835,7 @@ export class WorkerRunner implements Runner {
       this.worker.terminate?.();
     }
     try {
-      this.onDispose?.();
+      this.onDispose?.(error);
     } catch {}
     for (const pending of this.pending.values()) {
       if (pending.timer !== undefined) clearTimeout(pending.timer);

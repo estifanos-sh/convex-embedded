@@ -62,7 +62,18 @@ export function empty(message: string): HTMLElement {
 }
 
 export function time(value: number | undefined): string {
-  return value === undefined ? "" : new Date(value).toLocaleTimeString();
+  if (value === undefined) return "";
+  const elapsed = Math.max(0, Math.trunc(value));
+  const milliseconds = String(elapsed % 1_000).padStart(3, "0");
+  const totalSeconds = Math.trunc(elapsed / 1_000);
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  const totalMinutes = Math.trunc(totalSeconds / 60);
+  const minutes = totalMinutes % 60;
+  const prefix =
+    totalMinutes < 60
+      ? String(minutes)
+      : `${Math.trunc(totalMinutes / 60)}:${String(minutes).padStart(2, "0")}`;
+  return `T+${prefix}:${seconds}.${milliseconds}`;
 }
 
 export function size(value: unknown): string {

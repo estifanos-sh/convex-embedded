@@ -163,7 +163,14 @@ export function createReadSetCollector(): { tracker: ReadTracker; readSet(): Bas
       point: (base) => {
         const key = `${base.table}\u0000${base.id}`;
         const prior = points.get(key);
-        if (prior === undefined || base.version > prior.version) points.set(key, base);
+        if (prior === undefined || base.version > prior.version) {
+          points.set(key, base);
+          return;
+        }
+        if (base.version !== prior.version) return;
+        for (const witness of base.crdt) {
+          if (!prior.crdt.some(({ field }) => field === witness.field)) prior.crdt.push(witness);
+        }
       },
       range: (range, members, memberHashes, membersHash, version) => {
         ranges.push({ ...range, members, memberHashes, membersHash, version });

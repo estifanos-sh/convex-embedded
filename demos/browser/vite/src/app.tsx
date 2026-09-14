@@ -190,7 +190,7 @@ export function App(): ReactElement {
   const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
   const [bodyStatus, setBodyStatus] = useState<DocStatus | null>(null);
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
-  const documentsWatch = useMemo(() => client.watchQuery(listDocuments, {}), []);
+  const documentsWatch = useMemo(() => client.watchQuery(listDocuments, { limit: 8 }), []);
   const documentsQuery = useEmbeddedWatch<DocumentSummary[]>(documentsWatch);
   const selectedDocumentWatch = useMemo(
     () =>

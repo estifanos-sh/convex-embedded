@@ -29,10 +29,7 @@ impl EmbeddedStore {
                     "queued CRDT effect id is absent from the effect repository: {table}.{field}:{row_id}"
                 ))
             })?;
-        if !matches!(
-            record.status,
-            crate::types::CrdtEffectStatus::Pending | crate::types::CrdtEffectStatus::Applied
-        ) || record.table != table
+        if record.table != table
             || record.row_id != row_id
             || record.field != field
             || record.kind != kind

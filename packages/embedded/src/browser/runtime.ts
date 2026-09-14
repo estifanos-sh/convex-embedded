@@ -656,6 +656,23 @@ export function createRemoteTransport(
   let generation = 0;
   let pendingConnectReject: ((error: Error) => void) | undefined;
 
+  const closeSocket = (current: WebSocket, code?: number, reason?: string): void => {
+    const close = () => {
+      current.onopen = null;
+      try {
+        current.close(code, reason);
+      } catch {}
+    };
+    current.onclose = null;
+    current.onerror = null;
+    current.onmessage = null;
+    if (current.readyState === WebSocket.CONNECTING) {
+      current.onopen = close;
+    } else {
+      close();
+    }
+  };
+
   const closed = (reason: string) => {
     ingress.closed(reason);
     onWake();
@@ -667,15 +684,7 @@ export function createRemoteTransport(
     const current = socket;
     socket = undefined;
     onConnectionChange(false);
-    if (current) {
-      current.onclose = null;
-      current.onerror = null;
-      current.onmessage = null;
-      current.onopen = null;
-      try {
-        current.close(4009, "invalid server message");
-      } catch {}
-    }
+    if (current) closeSocket(current, 4009, "invalid server message");
     closed(reason);
   };
 
@@ -691,13 +700,7 @@ export function createRemoteTransport(
       const current = socket;
       socket = undefined;
       onConnectionChange(false);
-      if (current) {
-        current.onclose = null;
-        current.onerror = null;
-        current.onmessage = null;
-        current.onopen = null;
-        current.close();
-      }
+      if (current) closeSocket(current);
       rejectPending?.(new Error("websocket closed during connect"));
       closed("client closed");
     },
@@ -709,21 +712,17 @@ export function createRemoteTransport(
         const rejectPrevious = pendingConnectReject;
         pendingConnectReject = undefined;
         const previous = socket;
-        if (previous) {
-          previous.onclose = null;
-          previous.onerror = null;
-          previous.onmessage = null;
-          previous.onopen = null;
-          previous.close();
-        }
+        if (previous) closeSocket(previous);
         rejectPrevious?.(new Error("websocket connect superseded"));
         const current = new WebSocket(url);
         let settled = false;
         const isCurrent = () => socket === current && generation === socketGeneration;
         const timer = setTimeout(() => {
           if (!isCurrent()) return;
+          socket = undefined;
+          onConnectionChange(false);
           rejectOnce(new Error(`websocket connect timed out after ${connectTimeoutMs}ms`));
-          current.close();
+          closeSocket(current);
         }, connectTimeoutMs);
         const resolveOnce = () => {
           if (settled) return;

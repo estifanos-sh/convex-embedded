@@ -289,6 +289,69 @@ describe("browser page lifecycle", () => {
     expect(closed).toEqual(["worker-0:terminate", "worker-1:close"]);
   });
 
+  test("replaces one failed durable worker after releasing its storage ownership", async () => {
+    const callbacks: Array<(value: unknown) => void> = [];
+    const eventListeners: Array<(event: EmbeddedEvent) => void> = [];
+    const closed: string[] = [];
+    let releaseFailedWorker: () => void = () => undefined;
+    const failedWorkerClosed = new Promise<void>((resolve) => {
+      releaseFailedWorker = resolve;
+    });
+    let generation = 0;
+    const runtime = new BrowserLifecycleRunner(() => {
+      const name = `worker-${generation++}`;
+      const runner = Object.assign(lifecycleWorker(), {
+        onUpdate: (_ref: unknown, _args: unknown, callback: (value: unknown) => void) => {
+          callbacks.push(callback);
+          return () => undefined;
+        },
+        subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
+          eventListeners.push(listener);
+          return () => undefined;
+        },
+      }) as WorkerRunner;
+      return {
+        close: () => undefined,
+        closeNow: () => {
+          closed.push(name);
+          return name === "worker-0" ? failedWorkerClosed : undefined;
+        },
+        eagerRunner: runner,
+        runner,
+      };
+    });
+    const values: unknown[] = [];
+    runtime.onUpdate("documents:read" as never, {}, (value) => values.push(value));
+
+    eventListeners[0]?.({
+      at: 1,
+      degradation: "failed",
+      error: "embedded store instance wedged on pull lane",
+      type: "runtime",
+    });
+    const query = runtime.runQuery("documents:read" as never);
+    await Promise.resolve();
+    expect(generation).toBe(1);
+    releaseFailedWorker();
+    await query;
+    callbacks[1]?.("recovered");
+
+    expect(generation).toBe(2);
+    expect(closed).toEqual(["worker-0"]);
+    expect(values).toEqual(["recovered"]);
+
+    eventListeners[1]?.({
+      at: 2,
+      degradation: "failed",
+      error: "embedded store instance wedged on pull lane",
+      type: "runtime",
+    });
+    await Promise.resolve();
+    expect(generation).toBe(2);
+
+    await runtime.close();
+  });
+
   test("keeps a temporary memory store alive while the page is hidden", async () => {
     let emit: ((event: EmbeddedEvent) => void) | undefined;
     let terminated = 0;
@@ -583,6 +646,65 @@ describe("local browser runtime cache", () => {
       setBrowserLocalModules(undefined);
       if (workerDescriptor) Object.defineProperty(globalThis, "Worker", workerDescriptor);
       else Reflect.deleteProperty(globalThis, "Worker");
+    }
+  });
+
+  test("preserves a worker startup failure when page ownership is still pending", async () => {
+    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    interface FakeWorker extends EmbeddedWorker {
+      fail(error: Error): void;
+    }
+    const workers: FakeWorker[] = [];
+    class WorkerStub {
+      private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+
+      constructor() {
+        workers.push(this as unknown as FakeWorker);
+      }
+
+      addEventListener(type: string, callback: (event: unknown) => void): void {
+        const callbacks = this.listeners.get(type) ?? new Set();
+        callbacks.add(callback);
+        this.listeners.set(type, callbacks);
+      }
+
+      removeEventListener(type: string, callback: (event: unknown) => void): void {
+        this.listeners.get(type)?.delete(callback);
+      }
+
+      postMessage(): void {}
+      start(): void {}
+      terminate(): void {}
+
+      fail(error: Error): void {
+        for (const listener of this.listeners.get("error") ?? []) {
+          listener({ message: error.message, type: "error" });
+        }
+      }
+    }
+    const workerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+    const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const locks = {
+      request: <T>(): Promise<T> => new Promise<T>(() => undefined),
+    } as PageLocks;
+    Object.defineProperty(globalThis, "Worker", { configurable: true, value: WorkerStub });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { locks, storage: { persist: async () => true } },
+    });
+    const client = new ConvexEmbeddedClient();
+    try {
+      const opening = client.open();
+      await Promise.resolve();
+      await Promise.resolve();
+      workers[0]?.fail(new Error("worker module failed to load"));
+      await expect(opening).rejects.toThrow("worker module failed to load");
+    } finally {
+      await client.close();
+      if (workerDescriptor) Object.defineProperty(globalThis, "Worker", workerDescriptor);
+      else Reflect.deleteProperty(globalThis, "Worker");
+      if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+      else Reflect.deleteProperty(globalThis, "navigator");
     }
   });
 

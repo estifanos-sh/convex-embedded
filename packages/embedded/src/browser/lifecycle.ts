@@ -45,6 +45,8 @@ export class BrowserLifecycleRunner implements Runner {
     (event: EmbeddedRemoteEvent, settlements: readonly RemoteMutationSettlement[]) => void
   >();
   private networkOnline: boolean | undefined;
+  private failedRecoveryUsed = false;
+  private replacement: Promise<void> | undefined;
   private temporaryStorage = false;
   private suspended = false;
   private readonly watches = new Set<RetainedWatch>();
@@ -257,8 +259,10 @@ export class BrowserLifecycleRunner implements Runner {
     }
     this.watches.clear();
     const active = this.active;
+    const replacement = this.replacement;
     this.active = undefined;
     await active?.close();
+    await replacement;
   }
 
   private attachWatch(watch: RetainedWatch, runner: WorkerRunner): void {
@@ -301,6 +305,13 @@ export class BrowserLifecycleRunner implements Runner {
           });
         }
       }
+      if (
+        event.type === "runtime" &&
+        event.degradation === "failed" &&
+        event.error?.startsWith("embedded store instance wedged on ")
+      ) {
+        this.recoverFailedGeneration(active, generation);
+      }
     });
     this.settlementStop = active.eagerRunner.subscribeRemoteSettlements?.((event, settlements) => {
       if (this.suspended || this.closed || generation !== this.generation) return;
@@ -316,16 +327,88 @@ export class BrowserLifecycleRunner implements Runner {
     });
   }
 
+  private recoverFailedGeneration(failed: BrowserRunnerHandle, generation: number): void {
+    if (
+      this.closed ||
+      this.suspended ||
+      this.temporaryStorage ||
+      this.failedRecoveryUsed ||
+      this.generation !== generation ||
+      this.active !== failed
+    ) {
+      return;
+    }
+    this.failedRecoveryUsed = true;
+    this.generation += 1;
+    this.eventStop?.();
+    this.eventStop = undefined;
+    this.settlementStop?.();
+    this.settlementStop = undefined;
+    for (const watch of this.watches) {
+      watch.stop?.();
+      watch.stop = undefined;
+    }
+    this.active = undefined;
+    const replacementGeneration = this.generation;
+    let replacement: Promise<void>;
+    replacement = Promise.resolve(failed.closeNow())
+      .catch(() => undefined)
+      .then(async () => {
+        if (
+          this.closed ||
+          this.suspended ||
+          this.generation !== replacementGeneration ||
+          this.active !== undefined
+        ) {
+          return;
+        }
+        const active = this.open();
+        this.active = active;
+        this.bindEvents(active);
+        for (const watch of this.watches) this.attachWatch(watch, active.eagerRunner);
+        const runner = await active.runner;
+        if (
+          this.closed ||
+          this.suspended ||
+          this.generation !== replacementGeneration ||
+          this.active !== active ||
+          this.networkOnline === undefined
+        ) {
+          return;
+        }
+        await runner.remote.network.write(this.networkOnline);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.replacement === replacement) this.replacement = undefined;
+      });
+    this.replacement = replacement;
+  }
+
   private async current(): Promise<WorkerRunner> {
     this.ensureOpen();
-    const active = this.active;
-    if (!active || this.suspended) {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        "ConvexEmbeddedClient browser runtime is suspended.",
-      );
+    while (true) {
+      const active = this.active;
+      if (!active) {
+        const replacement = this.replacement;
+        if (!this.suspended && replacement) {
+          await replacement;
+          continue;
+        }
+      }
+      if (!active || this.suspended) {
+        throw new EmbeddedError(
+          "EMBEDDED_RUNTIME",
+          "ConvexEmbeddedClient browser runtime is suspended.",
+        );
+      }
+      try {
+        return await active.runner;
+      } catch (error) {
+        if (!this.closed && !this.suspended && this.active !== active) continue;
+        throw error;
+      }
     }
-    return await active.runner;
   }
 
   private ensureOpen(): void {

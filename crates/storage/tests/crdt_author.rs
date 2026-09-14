@@ -341,6 +341,34 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
         })
         .expect("retain terminal refusal");
 
+    let queued = store
+        .remote_push_envelope_read(8)
+        .expect("hydrate causally rejected suffixes");
+    assert_eq!(queued.len(), 2);
+    assert!(queued.iter().all(|envelope| {
+        serde_json::from_str::<serde_json::Value>(envelope)
+            .expect("decode hydrated suffix")
+            .get("crdt")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|effects| effects[0].get("payload").is_some())
+    }));
+    store
+        .remote_settlement_write(&RemoteSettlementWrite {
+            mutation_id: "refusal-1".to_owned(),
+            expected_commit_seq: committed[1].commit_seq,
+            now_ms: 21,
+            outcome: RemoteSettlementOutcome::Rejected {
+                schedules: Vec::new(),
+                targets: Vec::new(),
+                projections: Vec::new(),
+                crdt: Some(CrdtRejection {
+                    code,
+                    cause: cause.clone(),
+                }),
+            },
+        })
+        .expect("retain a rejection whose causal root was already rejected");
+
     assert_eq!(
         store.crdt_refusal_count("notes", "note-1", "body").unwrap(),
         3

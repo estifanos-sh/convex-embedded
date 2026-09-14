@@ -928,6 +928,7 @@ class FakeStorage implements RuntimeStorage {
     crdt: unknown[];
     reads?: Array<{
       kind: string;
+      crdt?: Array<{ field: string; cursor?: string }>;
       equality?: Array<{ field: string; value: unknown; commitTs?: true }>;
       members?: string[];
     }>;
@@ -966,7 +967,34 @@ class FakeStorage implements RuntimeStorage {
     },
   };
 
-  readonly crdt = emptyCrdtStorage();
+  private readonly acceptedCrdtCursors = new Map<string, string>();
+  readonly crdt = {
+    ...emptyCrdtStorage(),
+    manifest: {
+      read: (table: string, rowId: string, field: string) => {
+        const acceptedCursor = this.acceptedCrdtCursors.get(`${table}\0${rowId}\0${field}`);
+        return Promise.resolve(
+          acceptedCursor === undefined
+            ? undefined
+            : {
+                table,
+                rowId,
+                field,
+                kind: "text" as const,
+                epoch: 0,
+                version: 1,
+                frontier: new Uint8Array(),
+                acceptedFrontier: new Uint8Array(),
+                acceptedCursor,
+              },
+        );
+      },
+    },
+  };
+
+  setCrdtCursor(table: string, rowId: string, field: string, cursor: string): void {
+    this.acceptedCrdtCursors.set(`${table}\0${rowId}\0${field}`, cursor);
+  }
 
   readonly key = {
     page: {
@@ -1364,6 +1392,85 @@ describe("runtime", () => {
     const mixed = (await push("mixed", 5)).afterImages[0] as { value: Record<string, unknown> };
     expect(plain.value).toEqual({ title: "plain" });
     expect(mixed.value).toEqual({ title: "mixed" });
+  });
+
+  test("CRDT write witnesses include the fields the mutation reads or authors", async () => {
+    const crdtSchema = defineSchema({
+      docs: defineTable({ body: e.text(), title: e.text() }),
+    });
+    type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
+    const { mutation: crdtMutation } = defineFunctions<CrdtDataModel>().replicated;
+    const docs = {
+      seed: crdtMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { body: "body", title: "title" }),
+      }),
+      body: crdtMutation({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 4,
+            insert: "!",
+          }),
+      }),
+      both: crdtMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          await ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 5,
+            insert: "?",
+          });
+          await ctx.db.text.splice("docs", args.id, "title", {
+            delete: 0,
+            index: 5,
+            insert: "!",
+          });
+        },
+      }),
+      observed: crdtMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          const document = await ctx.db.get(args.id);
+          if (!document?.title) throw new Error("title is required");
+          await ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 6,
+            insert: ".",
+          });
+        },
+      }),
+    };
+    const store = new FakeStorage();
+    const runner = createRunner({ docs }, store, toStoreSchema(crdtSchema));
+    const id = (await runner.runMutation("docs:seed", {})) as string;
+    store.setCrdtCursor("docs", id, "body", "body:1");
+    store.setCrdtCursor("docs", id, "title", "title:1");
+    const push = async (name: "body" | "both" | "observed", ordinal: number) => {
+      const mutationId = `mutation:crdt-witness:${ordinal}`;
+      await store.mutation.write({ args: "test", mutationId, name: `docs:${name}` });
+      await runner.runMutation(
+        `docs:${name}`,
+        { id },
+        {
+          mutationIsFresh: true,
+          mutationId,
+          pushCall: { fn: `documents:${name}`, rngSeed: mutationId },
+        },
+      );
+      return store.pushEnvelopes.at(-1)!.reads?.find((read) => read.kind === "point")?.crdt;
+    };
+
+    expect(await push("body", 1)).toEqual([{ field: "body", epoch: 0, cursor: "body:1" }]);
+    expect(await push("both", 2)).toEqual([
+      { field: "body", epoch: 0, cursor: "body:1" },
+      { field: "title", epoch: 0, cursor: "title:1" },
+    ]);
+    expect(await push("observed", 3)).toEqual([
+      { field: "title", epoch: 0, cursor: "title:1" },
+      { field: "body", epoch: 0, cursor: "body:1" },
+    ]);
   });
 
   test("seeds every entropy source from one stream on the local push path", async () => {

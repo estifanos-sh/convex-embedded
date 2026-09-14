@@ -242,18 +242,60 @@ async function crdtReadWitnesses(
   store: RuntimeStorageReader,
   def: TableDef,
   document: Record<string, unknown> | undefined,
+  field?: string,
 ) {
   if (document === undefined) return [];
   return await Promise.all(
-    (def.crdtFields ?? []).map(async ({ field }) => {
-      const manifest = await store.crdt.manifest.read(def.name, String(document._id), field);
-      return {
-        field,
-        epoch: manifest?.epoch ?? 0,
-        ...(manifest?.acceptedCursor === undefined ? {} : { cursor: manifest.acceptedCursor }),
-      };
-    }),
+    (def.crdtFields ?? [])
+      .filter(({ field: candidate }) => field === undefined || candidate === field)
+      .map(async ({ field }) => {
+        const manifest = await store.crdt.manifest.read(def.name, String(document._id), field);
+        return {
+          field,
+          epoch: manifest?.epoch ?? 0,
+          ...(manifest?.acceptedCursor === undefined ? {} : { cursor: manifest.acceptedCursor }),
+        };
+      }),
   );
+}
+
+type CrdtReadWitness = Awaited<ReturnType<typeof crdtReadWitnesses>>[number];
+
+function observeCrdtReads(
+  document: RawDoc,
+  available: CrdtReadWitness[],
+  observed: CrdtReadWitness[],
+): RawDoc {
+  const roots = new Map<string, CrdtReadWitness[]>();
+  const observedFields = new Set(observed.map(({ field }) => field));
+  for (const witness of available) {
+    const root = witness.field.split(".")[0]!;
+    const fields = roots.get(root);
+    if (fields) fields.push(witness);
+    else roots.set(root, [witness]);
+  }
+  const mark = (property: PropertyKey): void => {
+    if (typeof property !== "string") return;
+    for (const witness of roots.get(property) ?? []) {
+      if (observedFields.has(witness.field)) continue;
+      observedFields.add(witness.field);
+      observed.push(witness);
+    }
+  };
+  return new Proxy(document, {
+    get(target, property, receiver) {
+      mark(property);
+      return Reflect.get(target, property, receiver);
+    },
+    getOwnPropertyDescriptor(target, property) {
+      mark(property);
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+    has(target, property) {
+      mark(property);
+      return Reflect.has(target, property);
+    },
+  });
 }
 
 async function completePointRead(
@@ -453,7 +495,33 @@ export function createWriter<DM extends GenericDataModel>(
     });
   };
 
-  const read = async (id: string): Promise<RawDoc | null> => {
+  const pointBases = new Map<
+    string,
+    Promise<{
+      contentHash: string;
+      stored: RawDoc | undefined;
+      version: number;
+    }>
+  >();
+  const pointBase = (table: string, id: string, def: TableDef) => {
+    const key = `${table}\0${id}`;
+    let pending = pointBases.get(key);
+    if (pending) return pending;
+    pending = (async () => {
+      const stored = await store.doc.read(table, id);
+      return {
+        stored,
+        version: stored ? ((await store.doc.version.read(table, id)) ?? 0) : 0,
+        contentHash: await hashDocument(
+          stored ?? null,
+          (def.crdtFields ?? []).map((field) => field.field),
+        ),
+      };
+    })();
+    pointBases.set(key, pending);
+    return pending;
+  };
+  const read = async (id: string, crdtField?: string): Promise<RawDoc | null> => {
     const table = tableFromId(id);
     const def = tableDef(schema, table);
     assertViewTable(def, view);
@@ -461,10 +529,29 @@ export function createWriter<DM extends GenericDataModel>(
     const deviceView = deviceViewsByTable.get(table)?.get(id);
     if (deviceView) return cloneTree(deviceView);
     const staged = docWritesByTable.get(table)?.get(id);
-    if (staged) return cloneTree(materialize(staged.doc));
+    if (staged && (tracker === undefined || crdtField === undefined))
+      return cloneTree(materialize(staged.doc));
     tracker?.doc?.(id);
-    const stored = await store.doc.read(table, id);
-    return completePointRead(store, def, table, id, stored, tracker, view);
+    const base = await pointBase(table, id, def);
+    const available = await crdtReadWitnesses(store, def, base.stored, crdtField);
+    const observed = crdtField === undefined ? [] : available;
+    tracker?.point?.({
+      table,
+      id,
+      version: base.version,
+      contentHash: base.contentHash,
+      crdt: observed,
+    });
+    if (staged) return cloneTree(materialize(staged.doc));
+    if (!base.stored) return null;
+    const fields =
+      view === "device" && def.placement === "replicated"
+        ? await store.local?.fields.read(table, id)
+        : undefined;
+    const document = { ...base.stored, ...fields };
+    return tracker === undefined || crdtField !== undefined
+      ? document
+      : observeCrdtReads(document, available, observed);
   };
 
   const overlayFor = (table: string): QueryOverlay => ({
@@ -513,7 +600,7 @@ export function createWriter<DM extends GenericDataModel>(
     const declared = explicitCrdtField(def, field);
     if (!declared) throw new Error(`${table}.${field} is not an embedded CRDT field`);
     assertCrdtField(def, field, declared.kind);
-    const current = await read(id);
+    const current = await read(id, field);
     if (!current) throw new Error(`${operation}: document not found: ${id}`);
     const bytes = new Uint8Array(change.update);
     if (bytes.byteLength === 0) throw new Error(`${operation}: update must not be empty`);
@@ -541,7 +628,7 @@ export function createWriter<DM extends GenericDataModel>(
   ): Promise<void> {
     const def = writableCrdtField(kind, table, id, field, "set");
     assertNoPendingCommitTs(value, "CRDT set values");
-    const current = await read(id);
+    const current = await read(id, field);
     const members = validateSetField(kind, table, id, field, current);
     let next: unknown[];
     if (kind === "set.delete") {
@@ -574,7 +661,7 @@ export function createWriter<DM extends GenericDataModel>(
       ): Promise<void> {
         const def = writableCrdtField("count.add", table, id, field, "count");
         assertFiniteDelta(table, field, delta);
-        const current = await read(id);
+        const current = await read(id, field);
         const decision = validateCountAdd(table, id, field, current, delta);
         if (!decision.consume) return;
         stage(
@@ -775,7 +862,7 @@ export function createWriter<DM extends GenericDataModel>(
         change: { delete: number; index: number; insert: string; base?: string },
       ): Promise<void> {
         const def = writableCrdtField("text.splice", table, id, field, "text");
-        const current = await read(id);
+        const current = await read(id, field);
         const source = validateTextSplice(table, id, field, current, change);
         await assertTextBase(table, field, source, change.base);
         const end = change.index + change.delete;

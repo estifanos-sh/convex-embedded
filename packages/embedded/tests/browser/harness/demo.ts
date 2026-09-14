@@ -96,7 +96,7 @@ export function recordDemoWitness(file: string, record: DemoWitnessRecord): void
 }
 
 /** Match the sidebar window when resolving freshly created documents. */
-const DEMO_LIST_LIMIT = 40;
+const DEMO_LIST_LIMIT = 8;
 
 /** The workspace deployment the demo already points at, read over plain HTTP. */
 export class DemoDeployment {

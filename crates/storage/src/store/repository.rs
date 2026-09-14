@@ -886,51 +886,10 @@ impl EmbeddedStore {
         }
     }
 
-    pub(super) fn crdt_repository_hydrate_unlocked(
+    pub(super) fn crdt_effects_for_manifest_unlocked(
         &self,
         manifest: &crate::types::CrdtFieldManifest,
-    ) -> Result<(CrdtField, usize), StorageError> {
-        self.crdt_repository_hydrate_filtered_unlocked(manifest, true)
-    }
-
-    pub(super) fn crdt_repository_hydrate_accepted_unlocked(
-        &self,
-        manifest: &crate::types::CrdtFieldManifest,
-    ) -> Result<(CrdtField, usize), StorageError> {
-        self.crdt_repository_hydrate_filtered_unlocked(manifest, false)
-    }
-
-    pub(super) fn crdt_repository_hydrate_filtered_unlocked(
-        &self,
-        manifest: &crate::types::CrdtFieldManifest,
-        include_pending: bool,
-    ) -> Result<(CrdtField, usize), StorageError> {
-        let checkpoint = match &manifest.checkpoint {
-            Some(reference) => {
-                let checkpoint = self
-                    .crdt_checkpoint_read_unlocked(
-                        &manifest.table,
-                        &manifest.row_id,
-                        &manifest.field,
-                        manifest.epoch,
-                    )?
-                    .ok_or_else(|| {
-                        StorageError::Unsatisfiable(
-                            "CRDT manifest references a missing checkpoint".to_owned(),
-                        )
-                    })?;
-                if checkpoint.kind != manifest.kind
-                    || checkpoint.hash != reference.hash
-                    || checkpoint.through_cursor != reference.through_cursor
-                {
-                    return Err(StorageError::Unsatisfiable(
-                        "CRDT checkpoint no longer matches its manifest reference".to_owned(),
-                    ));
-                }
-                Some(checkpoint)
-            }
-            None => None,
-        };
+    ) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
         let mut effects = Vec::new();
         self.driver.run_rows(
             sql::crdt_state::read_crdt_effects(),
@@ -946,6 +905,11 @@ impl EmbeddedStore {
                 Value::from_i64(i64::try_from(READ_CAP.saturating_add(1)).unwrap_or(i64::MAX)),
             ],
             |row| {
+                if effects.len() == READ_CAP {
+                    return Err(StorageError::Unsatisfiable(
+                        "CRDT repository hydration exceeds its effect bound".to_owned(),
+                    ));
+                }
                 let kind = crate::types::CrdtFieldKind::parse_wire(&text_at(row, 2)?)
                     .ok_or_else(|| json_decode("CRDT effect kind"))?;
                 let status = crate::types::CrdtEffectStatus::parse_wire(&text_at(row, 5)?)
@@ -978,13 +942,71 @@ impl EmbeddedStore {
                 Ok(())
             },
         )?;
-        if effects.len() > READ_CAP {
-            return Err(StorageError::Unsatisfiable(
-                "CRDT repository hydration exceeds its effect bound".to_owned(),
-            ));
-        }
+        Ok(effects)
+    }
+
+    pub(super) fn crdt_repository_hydrate_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<(CrdtField, usize), StorageError> {
+        self.crdt_repository_hydrate_filtered_unlocked(manifest, true, false)
+    }
+
+    pub(super) fn crdt_repository_hydrate_accepted_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<(CrdtField, usize), StorageError> {
+        self.crdt_repository_hydrate_filtered_unlocked(manifest, false, false)
+    }
+
+    pub(super) fn crdt_repository_hydrate_refusal_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<(CrdtField, usize), StorageError> {
+        self.crdt_repository_hydrate_filtered_unlocked(manifest, true, true)
+    }
+
+    pub(super) fn crdt_repository_hydrate_filtered_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+        include_pending: bool,
+        include_rejected: bool,
+    ) -> Result<(CrdtField, usize), StorageError> {
+        let checkpoint = match &manifest.checkpoint {
+            Some(reference) => {
+                let checkpoint = self
+                    .crdt_checkpoint_read_unlocked(
+                        &manifest.table,
+                        &manifest.row_id,
+                        &manifest.field,
+                        manifest.epoch,
+                    )?
+                    .ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "CRDT manifest references a missing checkpoint".to_owned(),
+                        )
+                    })?;
+                if checkpoint.kind != manifest.kind
+                    || checkpoint.hash != reference.hash
+                    || checkpoint.through_cursor != reference.through_cursor
+                {
+                    return Err(StorageError::Unsatisfiable(
+                        "CRDT checkpoint no longer matches its manifest reference".to_owned(),
+                    ));
+                }
+                Some(checkpoint)
+            }
+            None => None,
+        };
+        let mut effects = self.crdt_effects_for_manifest_unlocked(manifest)?;
         if !include_pending {
             effects.retain(|effect| effect.status == crate::types::CrdtEffectStatus::Applied);
+        } else if include_rejected {
+            for effect in &mut effects {
+                if effect.status == crate::types::CrdtEffectStatus::Rejected {
+                    effect.status = crate::types::CrdtEffectStatus::Pending;
+                }
+            }
         }
         let bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len())
             + effects
