@@ -635,9 +635,12 @@ export function createRunner(
       });
     },
     async devtools(request) {
-      return enqueueMutation(() =>
-        runSpan("runtime.devtools", () => devtoolsInspector.handle(request)),
-      );
+      const inspect = () => runSpan("runtime.devtools", () => devtoolsInspector.handle(request));
+      return request.kind === "patchDocument" ||
+        request.kind === "deleteDocument" ||
+        request.kind === "clearData"
+        ? enqueueMutation(inspect)
+        : inspect();
     },
     doc: {
       read: async (table, id, field) => {

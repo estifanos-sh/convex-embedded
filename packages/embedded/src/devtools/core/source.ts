@@ -1,4 +1,5 @@
 import { errorMessage, reportListenerError } from "../../lib/error";
+import { deferred, type Deferred } from "../../lib/promise";
 import type { EmbeddedClient } from "../../runtime/client";
 import type { DiagnosticEvent } from "../../runtime/events";
 import {
@@ -39,8 +40,12 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private clientSnapshot: DevtoolsClientSnapshot | undefined;
   private disposed = false;
   private refreshPromise: Promise<void> | undefined;
-  private refreshRequestId = 0;
+  private refreshQueued: Deferred<void> | undefined;
+  private runtimeGeneration = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  private dataRefreshPromise: Promise<void> | undefined;
+  private dataRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly pendingDataTables = new Set<string>();
   private eventTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingSnapshotRebuild = false;
   private pendingClientRead = false;
@@ -104,19 +109,35 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
 
   async patchDocument(table: string, id: string, fields: Record<string, unknown>): Promise<void> {
     await this.bridge.runtime({ fields, id, kind: "patchDocument", table });
-    await this.refresh();
-    this.emit("data");
+    this.scheduleDataRefresh([table]);
   }
 
   async deleteDocument(table: string, id: string): Promise<void> {
     await this.bridge.runtime({ id, kind: "deleteDocument", table });
-    await this.refresh();
-    this.emit("data");
+    this.scheduleDataRefresh([table]);
   }
 
   async clearLocalData(): Promise<void> {
     await this.bridge.runtime({ kind: "clearData" });
-    await this.refresh();
+    this.runtimeGeneration += 1;
+    this.pendingDataTables.clear();
+    if (this.dataRefreshTimer) clearTimeout(this.dataRefreshTimer);
+    this.dataRefreshTimer = undefined;
+    if (this.runtime) {
+      this.runtime = {
+        ...this.runtime,
+        crdt: [],
+        data: this.runtime.data.map((table) => ({ ...table, rowCount: 0 })),
+        scheduler: { jobs: [] },
+        storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
+      };
+      this.crdt = emptyCrdt();
+      this.runtimeError = null;
+      this.runtimeStatus = "ready";
+      this.rebuild();
+    } else {
+      void this.refresh();
+    }
     this.emitAll();
   }
 
@@ -128,6 +149,8 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     }
     try {
       await this.bridge.resetLocalStore();
+      this.runtimeGeneration += 1;
+      this.pendingDataTables.clear();
     } catch (error) {
       this.runtime = undefined;
       this.runtimeError = errorMessage(error);
@@ -160,11 +183,17 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
 
   dispose(): void {
     this.disposed = true;
+    this.runtimeGeneration += 1;
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
+    if (this.dataRefreshTimer) clearTimeout(this.dataRefreshTimer);
+    this.dataRefreshTimer = undefined;
+    this.pendingDataTables.clear();
     if (this.eventTimer) clearTimeout(this.eventTimer);
     this.eventTimer = undefined;
     this.pendingViews.clear();
+    this.refreshQueued?.resolve(undefined);
+    this.refreshQueued = undefined;
     this.unsubscribe();
     this.listeners.clear();
   }
@@ -182,8 +211,12 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
 
   private async readRuntime(force = false): Promise<void> {
     if (this.disposed) return;
-    if (this.refreshPromise && !force) return this.refreshPromise;
-    const requestId = ++this.refreshRequestId;
+    if (this.refreshPromise) {
+      if (!force) return this.refreshPromise;
+      this.refreshQueued ??= deferred();
+      return this.refreshQueued.promise;
+    }
+    const generation = this.runtimeGeneration;
     this.runtimeError = null;
     this.runtimeStatus = "loading";
     this.rebuild();
@@ -191,7 +224,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     const refresh = this.bridge
       .runtime({ kind: "snapshot" })
       .then((snapshot) => {
-        if (requestId !== this.refreshRequestId) return;
+        if (generation !== this.runtimeGeneration) return;
         this.runtime = snapshot as RunnerDevtoolsSnapshot;
         this.crdt = crdtView(this.runtime.crdt);
         this.runtimeError = null;
@@ -200,20 +233,32 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
         this.emitAll();
       })
       .catch((error) => {
-        if (requestId !== this.refreshRequestId) return;
+        if (generation !== this.runtimeGeneration) return;
         this.runtimeError = errorMessage(error);
         this.runtimeStatus = "error";
         this.rebuild();
         this.emitAll();
       })
       .catch((error: unknown) => {
-        if (requestId !== this.refreshRequestId) return;
+        if (generation !== this.runtimeGeneration) return;
         this.runtime = undefined;
         this.runtimeError = errorMessage(error);
         this.runtimeStatus = "error";
       })
       .finally(() => {
-        if (this.refreshPromise === refresh) this.refreshPromise = undefined;
+        if (this.refreshPromise !== refresh) return;
+        this.refreshPromise = undefined;
+        const queued = this.refreshQueued;
+        this.refreshQueued = undefined;
+        if (!queued) return;
+        if (this.disposed) {
+          queued.resolve(undefined);
+          return;
+        }
+        void this.readRuntime().then(
+          () => queued.resolve(undefined),
+          (error: unknown) => queued.reject(error),
+        );
       });
     this.refreshPromise = refresh;
     return refresh;
@@ -225,6 +270,56 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       this.refreshTimer = undefined;
       void this.refresh();
     }, 100);
+  }
+
+  private scheduleDataRefresh(tables: readonly string[]): void {
+    for (const table of tables) {
+      if (!table.startsWith("_")) this.pendingDataTables.add(table);
+    }
+    if (
+      this.disposed ||
+      this.pendingDataTables.size === 0 ||
+      this.dataRefreshTimer ||
+      this.dataRefreshPromise
+    )
+      return;
+    this.dataRefreshTimer = setTimeout(() => {
+      this.dataRefreshTimer = undefined;
+      void this.refreshData();
+    }, 100);
+  }
+
+  private async refreshData(): Promise<void> {
+    if (this.disposed || this.dataRefreshPromise) return;
+    const generation = this.runtimeGeneration;
+    const tables = [...this.pendingDataTables];
+    this.pendingDataTables.clear();
+    if (!tables.length) return;
+    const refresh = this.bridge
+      .runtime({ kind: "tableCounts", tables })
+      .then((result) => {
+        if (this.disposed || generation !== this.runtimeGeneration) return;
+        const counts = result as Record<string, number>;
+        if (this.runtime) {
+          this.runtime = {
+            ...this.runtime,
+            data: this.runtime.data.map((table) =>
+              counts[table.name] === undefined ? table : { ...table, rowCount: counts[table.name] },
+            ),
+          };
+        }
+        this.queueView("data");
+      })
+      .catch(() => {
+        if (!this.disposed && generation === this.runtimeGeneration) this.queueView("data");
+      })
+      .finally(() => {
+        if (this.dataRefreshPromise !== refresh) return;
+        this.dataRefreshPromise = undefined;
+        if (this.pendingDataTables.size > 0) this.scheduleDataRefresh([]);
+      });
+    this.dataRefreshPromise = refresh;
+    return refresh;
   }
 
   private scheduleInvalidation(): void {
@@ -293,8 +388,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     if (event.type === "operation" && event.kind === "upload") this.queueView("storage");
     if (event.type === "data") {
       this.queueView("activity", true);
-      this.queueView("data");
-      if (this.hasViewListeners("data")) this.scheduleRuntimeRefresh();
+      if (this.hasViewListeners("data")) this.scheduleDataRefresh(event.changedTables);
     }
     if (event.type === "storage") {
       this.queueView("storage");

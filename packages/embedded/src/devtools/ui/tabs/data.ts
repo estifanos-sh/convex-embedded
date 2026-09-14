@@ -42,7 +42,6 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     selectedRowId: null,
     table: null,
   };
-  let showSystem = false;
   let listWidth = readSize(DATA_LIST_KEY, 240);
   let detailWidth = readSize(DATA_DETAIL_KEY, 460);
   let detailEditor: JsonEditor | undefined;
@@ -124,10 +123,8 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
 
   const renderList = () => {
     const snapshot = source.getSnapshot("data");
-    const tables = snapshot.data;
+    const tables = snapshot.data.filter((table) => !table.system);
     reconcileSelectedTable(tables);
-    const user = tables.filter((table) => !isSystemTable(table.name));
-    const system = tables.filter((table) => isSystemTable(table.name));
     const items: Array<HTMLElement | string> = [
       ...(narrow && listOpen
         ? [
@@ -138,27 +135,8 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
           ]
         : []),
       el("div", { className: "ce-label", text: "Tables" }),
-      ...user.map(tableButton),
+      ...tables.map(tableButton),
     ];
-    if (system.length) {
-      items.push(
-        el(
-          "button",
-          {
-            className: "ce-item ce-system-toggle",
-            on: {
-              click: () => {
-                showSystem = !showSystem;
-                renderList();
-              },
-            },
-          },
-          caret(showSystem),
-          el("span", { text: `System (${system.length})` }),
-        ),
-      );
-    }
-    if (showSystem) items.push(...system.map(tableButton));
     list.replaceChildren(...items);
     if (tables.length) return;
     if (snapshot.runtime.status === "loading") {
@@ -307,7 +285,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       return;
     }
     detail.dataset.open = "true";
-    const editable = state.table !== null && !isSystemTable(state.table);
+    const editable = state.table !== null;
     const status = el("span", { className: "ce-status" });
     detail.replaceChildren(
       el(
@@ -502,6 +480,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       state.done = true;
       state.selectedRowId = keepId ?? null;
     }
+    state.pendingRefresh = false;
     state.rowsError = null;
     state.rowsStatus = "loading";
     renderMain();
@@ -524,17 +503,21 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       if (state.table === table) {
         renderMain();
         renderDetail();
+        if (state.pendingRefresh && !state.editing) {
+          void loadRows(true, state.selectedRowId ?? undefined);
+        }
       }
     }
   };
 
   const stop = source.subscribe("data", () => {
     renderList();
-    renderMain();
-    renderDetail();
-    if (state.table && state.rowsStatus !== "loading" && !state.editing) {
-      void loadRows(true, state.selectedRowId ?? undefined);
+    if (!state.table) return;
+    if (state.rowsStatus === "loading" || state.editing) {
+      state.pendingRefresh = true;
+      return;
     }
+    void loadRows(true, state.selectedRowId ?? undefined);
   });
   renderList();
   void loadRows(true);
@@ -589,9 +572,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
 
   function reconcileSelectedTable(tables: EmbeddedDevtoolsTable[]): void {
     if (state.table && tables.some((table) => table.name === state.table)) return;
-    const next =
-      tables.find((table) => !isSystemTable(table.name))?.name ?? tables[0]?.name ?? null;
-    selectTable(next);
+    selectTable(tables[0]?.name ?? null);
   }
 
   async function refreshRuntimeRows(): Promise<void> {
@@ -602,8 +583,8 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
   }
 }
 
-function isSystemTable(name: string): boolean {
-  return name.startsWith("_");
+function caret(open: boolean): HTMLElement {
+  return el("span", { className: "ce-caret", text: open ? "v" : ">" });
 }
 
 function columnsOf(rows: Record<string, unknown>[]): string[] {
@@ -623,10 +604,6 @@ function cell(value: unknown): HTMLElement {
 
 function truncate(value: string): string {
   return value.length > CELL_MAX ? `${value.slice(0, CELL_MAX)}...` : value;
-}
-
-function caret(open: boolean): HTMLElement {
-  return el("span", { className: "ce-caret", text: open ? "v" : ">" });
 }
 
 function compareRows(left: Record<string, unknown>, right: Record<string, unknown>): number {

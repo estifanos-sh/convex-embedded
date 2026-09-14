@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { createEmbeddedDevtoolsSource } from "../../src/devtools/core/source";
 import { runtimeFailureRecovery } from "../../src/devtools/core/runtime-failure";
+import { deferred } from "../../src/lib/promise";
 import { createDevtoolsBridge, type DevtoolsClientSnapshot } from "../../src/runtime/bridge";
 import type { EmbeddedClient } from "../../src/runtime/client";
 import type { DiagnosticEvent } from "../../src/runtime/events";
@@ -87,6 +88,152 @@ describe("devtools runtime recovery", () => {
 });
 
 describe("devtools snapshot serialization", () => {
+  test("coalesces concurrent forced refreshes into one trailing snapshot", async () => {
+    const client = {} as EmbeddedClient;
+    const first = deferred<ReturnType<typeof emptyRuntime>>();
+    let calls = 0;
+    const runtime = vi.fn(async () => {
+      calls += 1;
+      return calls === 1 ? first.promise : emptyRuntime();
+    });
+    createDevtoolsBridge(client, {
+      canResetLocalStore: () => false,
+      clearActivity: () => undefined,
+      resetLocalStore: async () => undefined,
+      runFunction: async () => undefined,
+      runtime,
+      snapshot: emptyClient,
+    });
+    const source = createEmbeddedDevtoolsSource(client);
+    const refreshes = [source.refresh(), source.refresh(), source.refresh()];
+    const callsBeforeRelease = runtime.mock.calls.length;
+    first.resolve(emptyRuntime());
+    await Promise.all(refreshes);
+    source.dispose();
+
+    expect(callsBeforeRelease).toBe(1);
+    expect(runtime).toHaveBeenCalledTimes(2);
+  });
+
+  test("data events refresh only changed application table counts", async () => {
+    vi.useFakeTimers();
+    const client = {} as EmbeddedClient;
+    const runtimeSnapshot = {
+      ...emptyRuntime(),
+      data: [{ name: "documents", rowCount: 0, system: false }],
+    };
+    const runtime = vi.fn(async (request: { kind: string }) =>
+      request.kind === "tableCounts" ? { documents: 1 } : runtimeSnapshot,
+    );
+    const bridge = createDevtoolsBridge(client, {
+      canResetLocalStore: () => false,
+      clearActivity: () => undefined,
+      resetLocalStore: async () => undefined,
+      runFunction: async () => undefined,
+      runtime,
+      snapshot: emptyClient,
+    });
+    const source = createEmbeddedDevtoolsSource(client);
+    let invalidations = 0;
+    const stop = source.subscribe("data", () => {
+      invalidations += 1;
+    });
+    try {
+      await vi.runAllTimersAsync();
+      runtime.mockClear();
+      invalidations = 0;
+      bridge.emit({
+        at: 1,
+        changedTables: ["documents"],
+        deletes: [],
+        docWrites: [],
+        source: "remote",
+        type: "data",
+      });
+      await vi.runAllTimersAsync();
+      expect(runtime).toHaveBeenCalledOnce();
+      expect(runtime).toHaveBeenCalledWith({ kind: "tableCounts", tables: ["documents"] });
+      expect(source.getSnapshot("data").data).toEqual([
+        { name: "documents", rowCount: 1, system: false },
+      ]);
+      expect(invalidations).toBe(1);
+
+      runtime.mockClear();
+      invalidations = 0;
+      bridge.emit({
+        at: 2,
+        changedTables: ["_id_mappings"],
+        deletes: [],
+        docWrites: [],
+        source: "remote",
+        type: "data",
+      });
+      await vi.runAllTimersAsync();
+      expect(runtime).not.toHaveBeenCalled();
+      expect(invalidations).toBe(0);
+    } finally {
+      stop();
+      source.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  test("bounds continuous data count refreshes to one in flight and one trailing read", async () => {
+    vi.useFakeTimers();
+    const client = {} as EmbeddedClient;
+    const firstCounts = deferred<Record<string, number>>();
+    let countReads = 0;
+    const runtime = vi.fn(async (request: { kind: string }) => {
+      if (request.kind !== "tableCounts") return emptyRuntime();
+      countReads += 1;
+      return countReads === 1 ? firstCounts.promise : { documents: 2 };
+    });
+    const bridge = createDevtoolsBridge(client, {
+      canResetLocalStore: () => false,
+      clearActivity: () => undefined,
+      resetLocalStore: async () => undefined,
+      runFunction: async () => undefined,
+      runtime,
+      snapshot: emptyClient,
+    });
+    const source = createEmbeddedDevtoolsSource(client);
+    const stop = source.subscribe("data", () => undefined);
+    try {
+      await vi.runAllTimersAsync();
+      runtime.mockClear();
+      bridge.emit({
+        at: 1,
+        changedTables: ["documents"],
+        deletes: [],
+        docWrites: [],
+        source: "remote",
+        type: "data",
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      for (let at = 2; at < 22; at += 1) {
+        bridge.emit({
+          at,
+          changedTables: ["documents"],
+          deletes: [],
+          docWrites: [],
+          source: "remote",
+          type: "data",
+        });
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(runtime).toHaveBeenCalledTimes(1);
+
+      firstCounts.resolve({ documents: 1 });
+      await vi.runAllTimersAsync();
+      expect(runtime).toHaveBeenCalledTimes(2);
+    } finally {
+      firstCounts.resolve({ documents: 1 });
+      stop();
+      source.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   test("the first Activity subscription reads operations emitted before it subscribed", async () => {
     const client = {} as EmbeddedClient;
     const operation = {

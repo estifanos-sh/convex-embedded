@@ -115,6 +115,7 @@ export interface RunnerDevtoolsSnapshot {
 
 export type RunnerDevtoolsRequest =
   | { kind: "snapshot" }
+  | { kind: "tableCounts"; tables: string[] }
   | { cursor?: string | null; kind: "listRows"; limit?: number; table: string }
   | { fields: Record<string, unknown>; id: string; kind: "patchDocument"; table: string }
   | { id: string; kind: "deleteDocument"; table: string }
@@ -158,6 +159,8 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
     switch (request.kind) {
       case "snapshot":
         return devtoolsSnapshot();
+      case "tableCounts":
+        return devtoolsTableCounts(request.tables);
       case "listRows":
         return devtoolsRows(request.table, request.cursor ?? null, request.limit);
       case "patchDocument":
@@ -169,11 +172,13 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
     }
   }
 
+  const appTables = [...rootScope.schema.values()];
+
   async function devtoolsSnapshot(): Promise<RunnerDevtoolsSnapshot> {
     const service = fullStore(store);
-    const [tables, storage, jobs, functions, crdt] = await Promise.all([
+    const [data, storage, jobs, functions, crdt] = await Promise.all([
       Promise.all(
-        storeSchema.tables.map(async (table) => ({
+        appTables.map(async (table) => ({
           name: table.name,
           rowCount: await tableRowCount(table.name),
           system: false,
@@ -186,24 +191,18 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
     ]);
     return {
       crdt,
-      data: [
-        ...tables,
-        { name: "_storage", rowCount: storage.files.length, system: true },
-        { name: "_id_mappings", rowCount: storage.idMappings.length, system: true },
-        { name: "_pending_uploads", rowCount: storage.uploads.length, system: true },
-        { name: "_scheduled_jobs", rowCount: jobs.length, system: true },
-      ],
+      data,
       functions,
       runtime: {
         role: "runtime",
-        tableCount: storeSchema.tables.length,
+        tableCount: appTables.length,
         cacheEntries: cacheCounters.cacheEntries.size,
         cacheServes: cacheCounters.cacheServes,
         cacheMisses: cacheCounters.cacheMisses,
         foreignEvaluations: cacheCounters.foreignEvaluations,
       },
       scheduler: { jobs },
-      schema: storeSchema.tables.map((table) => ({
+      schema: appTables.map((table) => ({
         indexes: table.indexes.map((index) => ({ fields: [...index.fields], name: index.name })),
         name: table.name,
       })),
@@ -380,6 +379,13 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
     notify(allTables);
   }
 
+  async function devtoolsTableCounts(tables: string[]): Promise<Record<string, number>> {
+    const names = [...new Set(tables)].filter((table) => rootScope.schema.has(table));
+    return Object.fromEntries(
+      await Promise.all(names.map(async (table) => [table, await tableRowCount(table)] as const)),
+    );
+  }
+
   async function tableRowCount(table: string): Promise<number> {
     const exact = await store.doc.count.read({ table });
     if (exact !== null) return exact;
@@ -396,9 +402,7 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
   async function devtoolsStorage(): Promise<RunnerDevtoolsStorage> {
     const service = fullStore(store);
     const idMappings: Record<string, unknown>[] = [];
-    const mapped = storeSchema.tables
-      .filter((def) => def.placement === "replicated")
-      .map((def) => def.name);
+    const mapped = appTables.filter((def) => def.placement === "replicated").map((def) => def.name);
     for (const table of [...mapped, "_storage"]) {
       for (const mapping of await service.id.page.read(table)) {
         idMappings.push(normalizeCopy(mapping) as Record<string, unknown>);
@@ -440,7 +444,7 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
   async function devtoolsCrdt(): Promise<RunnerDevtoolsCrdtField[]> {
     const service = fullStore(store);
     const fields: RunnerDevtoolsCrdtField[] = [];
-    for (const table of storeSchema.tables) {
+    for (const table of appTables) {
       const declared = table.crdtFields ?? [];
       if (!declared.length || table.placement !== "replicated") continue;
       for (const mapping of await service.id.page.read(table.name)) {

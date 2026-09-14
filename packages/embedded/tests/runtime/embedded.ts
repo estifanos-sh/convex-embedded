@@ -2386,7 +2386,7 @@ describe("runtime", () => {
     await store.close();
   });
 
-  test("devtools snapshot skips Convex system entrypoint modules", async () => {
+  test("devtools snapshot exposes only root application tables and functions", async () => {
     const r = createRunner(
       {
         "convex.config": async () => {
@@ -2401,12 +2401,58 @@ describe("runtime", () => {
     );
 
     const snapshot = (await r.devtools({ kind: "snapshot" })) as {
+      data: Array<{ name: string }>;
       functions: Array<{ path: string }>;
+      runtime: { tableCount: number };
+      schema: Array<{ name: string }>;
     };
     const paths = snapshot.functions.map((fn) => fn.path);
 
     expect(paths).toContain("messages:list");
     expect(paths).not.toContain("convex.config");
+    expect(snapshot.data.map((table) => table.name)).toEqual(["messages", "tags", "stamps"]);
+    expect(snapshot.schema.map((table) => table.name)).toEqual(["messages", "tags", "stamps"]);
+    expect(snapshot.runtime.tableCount).toBe(3);
+    await expect(
+      r.devtools({
+        kind: "tableCounts",
+        tables: ["messages", "__e_fields", "_storage", "messages"],
+      }),
+    ).resolves.toEqual({ messages: 0 });
+  });
+
+  test("read-only devtools inspection does not wait behind a mutation", async () => {
+    const started = deferred();
+    const release = deferred();
+    const r = createRunner(
+      {
+        messages: {
+          ...messages,
+          hold: mutation({
+            args: {},
+            handler: async () => {
+              started.resolve();
+              await release.promise;
+            },
+          }),
+        },
+      },
+      new FakeStorage(),
+      storeSchema,
+    );
+    const held = r.runMutation("messages:hold", {});
+    await started.promise;
+    let counts: unknown;
+    const inspected = r.devtools({ kind: "tableCounts", tables: ["messages"] }).then((value) => {
+      counts = value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const resolvedBeforeRelease = counts !== undefined;
+    release.resolve();
+    await Promise.all([held, inspected]);
+
+    expect(resolvedBeforeRelease).toBe(true);
+    expect(counts).toEqual({ messages: 0 });
   });
 
   test("table/id overload rejects ids from another table", async () => {

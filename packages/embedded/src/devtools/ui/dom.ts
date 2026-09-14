@@ -203,7 +203,6 @@ export const styleText = `${themeText}
 .ce-data[data-narrow=true] .ce-data-list{display:none}
 .ce-data[data-narrow=true][data-list-open=true] .ce-data-list{display:block}
 .ce-data[data-narrow=true] .ce-data-detail{z-index:3}
-.ce-system-toggle{justify-content:flex-start;color:var(--ce-foreground-muted)}
 .ce-caret{display:inline-block;width:12px;color:var(--ce-foreground-disabled);flex:0 0 auto}
 .ce-data-head{display:flex;align-items:baseline;gap:8px;padding:12px 14px 6px;flex-wrap:wrap}
 .ce-data-head strong{font:14px var(--ce-font-mono);color:var(--ce-foreground-primary)}
