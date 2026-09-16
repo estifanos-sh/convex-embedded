@@ -252,6 +252,11 @@ export interface ReadSpec {
   pageSize?: number;
   cursor?: string;
   resumeAfterKey?: ColValue[];
+  /**
+   * The CRDT field paths the caller discloses. Storage materialises only these; omitting the list
+   * materialises every declared field. Hidden fields stay guarded out of results either way.
+   */
+  crdt?: readonly string[];
 }
 
 export interface DocPage {
@@ -367,7 +372,7 @@ export interface CountSpec {
 }
 
 export interface DocSurface {
-  read(table: string, id: string): Promise<StoredDoc | undefined>;
+  read(table: string, id: string, crdt?: readonly string[]): Promise<StoredDoc | undefined>;
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };
@@ -705,6 +710,7 @@ export interface RemoteStartOptions {
   convexClientHeader?: string;
   moduleGraphHash: string;
   notify?: (tick: RemoteTick) => void;
+  storeChanged?: () => void;
   operationTimeoutMs?: number;
   contractId: string;
   receiveTimeoutMs?: number;

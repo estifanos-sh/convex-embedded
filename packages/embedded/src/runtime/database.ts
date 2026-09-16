@@ -20,6 +20,12 @@ import type {
   WriteBatch,
 } from "../storage/types";
 import { hashDocument } from "../lib/hash";
+import {
+  disclosedFields,
+  guardDisclosure,
+  omitHiddenFields,
+  type DisclosureMap,
+} from "../schema/disclosure";
 import { cloneTree, equals } from "./codec";
 import {
   assertFiniteDelta,
@@ -242,12 +248,12 @@ async function crdtReadWitnesses(
   store: RuntimeStorageReader,
   def: TableDef,
   document: Record<string, unknown> | undefined,
-  field?: string,
+  fields?: readonly string[],
 ) {
   if (document === undefined) return [];
   return await Promise.all(
     (def.crdtFields ?? [])
-      .filter(({ field: candidate }) => field === undefined || candidate === field)
+      .filter(({ field }) => fields === undefined || fields.includes(field))
       .map(async ({ field }) => {
         const manifest = await store.crdt.manifest.read(def.name, String(document._id), field);
         return {
@@ -306,16 +312,19 @@ async function completePointRead(
   stored: RawDoc | undefined,
   tracker: ReadTracker | undefined,
   view: "replicated" | "device",
+  disclosure?: DisclosureMap,
 ): Promise<RawDoc | null> {
   const version = stored ? ((await store.doc.version.read(table, id)) ?? 0) : 0;
   tracker?.point?.({
     table,
     id,
     version,
+    // Causality metadata for the push envelope, not query output: witnesses cover every declared
+    // field regardless of disclosure, or a push for an undisclosed field has no base to rebase on.
     crdt: await crdtReadWitnesses(store, def, stored),
     contentHash: await hashDocument(
       stored ?? null,
-      (def.crdtFields ?? []).map((field) => field.field),
+      (def.crdtFields ?? []).map(({ field }) => field),
     ),
   });
   if (!stored) return null;
@@ -323,7 +332,14 @@ async function completePointRead(
     view === "device" && def.placement === "replicated"
       ? await store.local?.fields.read(table, id)
       : undefined;
-  return { ...stored, ...fields };
+  const allFields = (def.crdtFields ?? []).map(({ field }) => field);
+  const disclosed = disclosedFields(disclosure, def.name, allFields);
+  return guardDisclosure(
+    table,
+    { ...stored, ...omitHiddenFields(fields, allFields, disclosed) },
+    allFields,
+    disclosed,
+  ) as RawDoc;
 }
 
 export function createReader<DM extends GenericDataModel>(
@@ -331,6 +347,7 @@ export function createReader<DM extends GenericDataModel>(
   schema: Schema,
   tracker?: ReadTracker,
   view: "replicated" | "device" = "replicated",
+  disclosure?: DisclosureMap,
 ): DatabaseReader<DM> {
   const reader: DatabaseReader<DM> = {
     async get<T extends TableNamesInDataModel<DM>>(
@@ -347,7 +364,17 @@ export function createReader<DM extends GenericDataModel>(
       tracker?.table(table);
       const readPoint = async (localId: string): Promise<Doc<DM, T> | null> => {
         tracker?.doc?.(localId);
-        const stored = await store.doc.read(table, localId);
+        const stored = await store.doc.read(
+          table,
+          localId,
+          disclosure === undefined
+            ? undefined
+            : disclosedFields(
+                disclosure,
+                def.name,
+                (def.crdtFields ?? []).map(({ field }) => field),
+              ),
+        );
         tracker?.authority?.readPoint(stored !== undefined && stored !== null, localId);
         return (await completePointRead(
           store,
@@ -357,6 +384,7 @@ export function createReader<DM extends GenericDataModel>(
           stored,
           tracker,
           view,
+          disclosure,
         )) as unknown as Doc<DM, T> | null;
       };
       if (isLocalIdForTable(table, id)) return readPoint(id);
@@ -376,7 +404,7 @@ export function createReader<DM extends GenericDataModel>(
     query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
       const def = tableDef(schema, table);
       assertViewTable(def, view);
-      return new QueryBuilder<DM, T>(store, def, undefined, tracker, {}, view);
+      return new QueryBuilder<DM, T>(store, def, undefined, tracker, {}, view, disclosure);
     },
     get system(): DatabaseReader<DM> {
       return systemReader<DM>(store);
@@ -533,7 +561,12 @@ export function createWriter<DM extends GenericDataModel>(
       return cloneTree(materialize(staged.doc));
     tracker?.doc?.(id);
     const base = await pointBase(table, id, def);
-    const available = await crdtReadWitnesses(store, def, base.stored, crdtField);
+    const available = await crdtReadWitnesses(
+      store,
+      def,
+      base.stored,
+      crdtField === undefined ? undefined : [crdtField],
+    );
     const observed = crdtField === undefined ? [] : available;
     tracker?.point?.({
       table,

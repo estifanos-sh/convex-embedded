@@ -31,6 +31,7 @@ export type RuntimeFunctionManifest = Record<
       kind: "query" | "mutation" | "action";
       placement: "replicated" | "remote";
       visibility: "public" | "internal";
+      crdt?: Readonly<Record<string, readonly string[]>>;
     }
   >
 >;
@@ -50,6 +51,7 @@ export interface RunnableFunction {
   returnsJson?: ValidatorJSON | null;
   visibility: "public" | "internal";
   handler: (ctx: unknown, args: Record<string, unknown>) => unknown;
+  crdtDisclosure?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface FunctionRegistry {
@@ -208,6 +210,9 @@ export function toRunnable(
     kind,
     placement: embeddedPlacement(record, builtInPlacement),
     handler: handler as RunnableFunction["handler"],
+    crdtDisclosure: record.__embeddedCrdtDisclosure as
+      | Readonly<Record<string, readonly string[]>>
+      | undefined,
     visibility: record.isInternal === true ? "internal" : "public",
     argsJson: exportedValidator(record.exportArgs),
     returnsJson: exportedReturns(record.exportReturns),

@@ -92,13 +92,14 @@ import {
   assertReplicatedTarget,
   buildQueryBuilder,
   completeQueryRows,
-  disclosedCrdtRow,
+  replicatedCrdtRow,
   schemaCrdtFields,
   invokeQueryCapture,
   isEmbeddedComponentReference,
   projectComponentQueryResult,
   projectRevision,
   type FunctionManifest,
+  type QueryCrdtDisclosure,
 } from "./query";
 import {
   compileStorageIdPaths,
@@ -267,7 +268,7 @@ type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
 type EmbeddedQueryBuilder<
   DataModel extends GenericDataModel,
   Visibility extends "public" | "internal",
-> = (<
+> = <
   ArgsValidator extends PropertyValidators | void | Validator<any, any, any>,
   ReturnsValidator extends PropertyValidators | GenericValidator | void,
   ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
@@ -276,9 +277,9 @@ type EmbeddedQueryBuilder<
 >(func: {
   args?: ArgsValidator;
   returns?: ReturnsValidator;
+  crdt?: QueryCrdtDisclosure;
   handler: (ctx: GenericQueryCtx<DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
-}) => RegisteredQuery<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>) &
-  QueryBuilder<DataModel, Visibility>;
+}) => RegisteredQuery<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>;
 
 type EmbeddedMutationBuilder<
   DataModel extends GenericDataModel,
@@ -1250,7 +1251,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         args.args,
       );
       if (args.kind === "checkpoint") {
-        if (!disclosedCrdtRow(rows, args)) return { kind: "stale" as const };
+        if (!replicatedCrdtRow(rows, args)) return { kind: "stale" as const };
         return await ctx.runQuery((component.protocol as any).checkpointRead, {
           table: args.table,
           rowId: args.rowId,
@@ -1261,7 +1262,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         });
       }
       if (args.kind === "causal") {
-        if (!disclosedCrdtRow(rows, args)) return { kind: "stale" as const };
+        if (!replicatedCrdtRow(rows, args)) return { kind: "stale" as const };
         return await ctx.runQuery((component.protocol as any).causalRead, {
           table: args.table,
           rowId: args.rowId,

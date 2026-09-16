@@ -16,6 +16,7 @@ import path from "node:path";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../expo/contract";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
+import type { DisclosureMap } from "../schema/disclosure";
 import {
   hasUseNodeDirective,
   IDENTIFIER,
@@ -198,6 +199,7 @@ export interface EmbeddedFunctionManifestEntry {
   kind: EmbeddedFunctionKind;
   placement: FunctionPlacement;
   visibility: EmbeddedFunctionVisibility;
+  crdt?: DisclosureMap;
 }
 
 /** Canonical device-callable function registrations, keyed by module and export name. */
@@ -846,6 +848,28 @@ const LOCAL_BUILDER_REFERENCE =
 const PLACEMENT_IMPORT = /import\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2/g;
 const PLACEMENT_MODULE = /\/embedded(?:\.[cm]?[jt]s)?$/;
 
+function findCallEnd(code: string, start: number): number {
+  let depth = 1;
+  for (let index = start; index < code.length; index += 1) {
+    if (code[index] === "(") depth += 1;
+    else if (code[index] === ")" && --depth === 0) return index;
+  }
+  return code.length;
+}
+
+function readCanonicalDisclosure(args: string): DisclosureMap | undefined {
+  const object = /(?:^|[,\s])crdt\s*:\s*\{([^{}]*)\}/s.exec(args)?.[1];
+  if (object === undefined) return undefined;
+  const disclosure: Record<string, readonly string[]> = {};
+  for (const table of object.matchAll(/([$A-Z_a-z][$\w]*)\s*:\s*\[([^\]]*)\]/g)) {
+    const selected = [...table[2]!.matchAll(/["']([^"']+)["']/g)].map((match) => match[1]!);
+    disclosure[table[1]!] = [...new Set(selected)].sort();
+  }
+  return Object.fromEntries(
+    Object.entries(disclosure).sort(([left], [right]) => left.localeCompare(right)),
+  );
+}
+
 function readCanonicalEntries(source: string): Record<string, EmbeddedFunctionManifestEntry> {
   const code = maskCommentsAndStrings(source);
   const imported = readPlacementImports(source, code);
@@ -853,6 +877,9 @@ function readCanonicalEntries(source: string): Record<string, EmbeddedFunctionMa
   for (const match of code.matchAll(CANONICAL_REGISTRATION)) {
     const [, name, placement, builder] = match;
     if (!name || !placement || !builder || !imported.has(placement)) continue;
+    const argsStart = (match.index ?? 0) + match[0].length;
+    const args = source.slice(argsStart, findCallEnd(code, argsStart));
+    const disclosure = readCanonicalDisclosure(args);
     entries[name] = {
       kind:
         builder.endsWith("Query") || builder === "query"
@@ -862,6 +889,7 @@ function readCanonicalEntries(source: string): Record<string, EmbeddedFunctionMa
             : "mutation",
       placement: placement as FunctionPlacement,
       visibility: builder.startsWith("internal") ? "internal" : "public",
+      ...(disclosure === undefined ? {} : { crdt: disclosure }),
     };
   }
   return entries;

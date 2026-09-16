@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
+import { convexToJson, type Value } from "convex/values";
 
 /**
  * The fake engine reports what it was fed, so a materialization assertion states exactly which
@@ -146,13 +147,37 @@ function ordered(rows: Row[], fields: string[]) {
   });
 }
 
-function database(seed: Record<string, Row[]>) {
+type DatabaseOptions = {
+  beforeFieldsTake?: (rowId: string) => Promise<void> | void;
+  transactionBytes?: number;
+};
+
+const databaseTextEncoder = new TextEncoder();
+
+function databaseRowBytes(row: Row): number {
+  const { bytes, ...metadata } = row;
+  return (
+    (bytes instanceof ArrayBuffer ? bytes.byteLength : 0) +
+    databaseTextEncoder.encode(JSON.stringify(convexToJson(metadata as Value))).byteLength
+  );
+}
+
+function database(seed: Record<string, Row[]>, options: DatabaseOptions = {}) {
   const tables = new Map<string, Row[]>();
   for (const [table, rows] of Object.entries(seed)) tables.set(table, [...rows]);
   const deleted: Array<{ table: string; id: string }> = [];
   const inserted: Array<{ table: string; value: Record<string, unknown> }> = [];
   const patched: Array<{ table: string; id: string; value: Record<string, unknown> }> = [];
   let sequence = 0;
+  let transactionBytes = 0;
+  let effectIteratorCalls = 0;
+  let effectIteratorRows = 0;
+  const charge = (values: Row[]) => {
+    if (options.transactionBytes === undefined) return;
+    transactionBytes += values.reduce((total, row) => total + databaseRowBytes(row), 0);
+    if (transactionBytes > options.transactionBytes)
+      throw new Error("Simulated transaction byte limit.");
+  };
   const rows = (table: string) => {
     const values = tables.get(table) ?? [];
     tables.set(table, values);
@@ -205,8 +230,37 @@ function database(seed: Record<string, Row[]>) {
             selection = direction === "desc" ? [...matched].reverse() : matched;
             return page;
           },
-          take: async (limit: number) => selection.slice(0, limit).map((row) => ({ ...row })),
-          collect: async () => selection.map((row) => ({ ...row })),
+          take: async (limit: number) => {
+            if (
+              table === "fields" &&
+              index === "by_table_and_rowid_and_field" &&
+              typeof values[1]?.[1] === "string"
+            ) {
+              await options.beforeFieldsTake?.(values[1][1] as string);
+            }
+            const page = selection.slice(0, limit);
+            charge(page);
+            return page.map((row) => ({ ...row }));
+          },
+          [Symbol.asyncIterator]: async function* () {
+            const tracked =
+              table === "effects" && index === "by_fieldid_and_epoch_and_appendcursor";
+            if (tracked) effectIteratorCalls += 1;
+            let count = 0;
+            try {
+              for (const row of selection) {
+                charge([row]);
+                count += 1;
+                yield { ...row };
+              }
+            } finally {
+              if (tracked) effectIteratorRows += count;
+            }
+          },
+          collect: async () => {
+            charge(selection);
+            return selection.map((row) => ({ ...row }));
+          },
           first: async () => copy(selection[0]),
           unique: async () => {
             if (selection.length > 1) throw new Error(`Multiple ${table} rows matched ${index}.`);
@@ -222,6 +276,8 @@ function database(seed: Record<string, Row[]>) {
     deleted,
     inserted,
     patched,
+    effectIteratorCalls: () => effectIteratorCalls,
+    effectIteratorRows: () => effectIteratorRows,
     table: (name: string) => rows(name),
     transaction: async <T>(run: () => Promise<T>): Promise<T> => {
       const before = structuredClone(tables);
@@ -1146,6 +1202,407 @@ describe("CRDT maintenance", () => {
     );
   });
 
+  test("starts each requested row field lookup before any lookup resolves", async () => {
+    const started: string[] = [];
+    const releases: Array<() => void> = [];
+    let gateOpen = false;
+    const store = database(
+      {
+        fields: [
+          {
+            _id: "field:1",
+            table: "documents",
+            rowId: "documents:1",
+            field: "body",
+            kind: "text",
+            epoch: 1,
+            detached: true,
+          },
+          {
+            _id: "field:2",
+            table: "documents",
+            rowId: "documents:2",
+            field: "body",
+            kind: "text",
+            epoch: 1,
+            detached: true,
+          },
+        ],
+      },
+      {
+        beforeFieldsTake: (rowId) => {
+          started.push(rowId);
+          if (gateOpen) return;
+          return new Promise<void>((resolve) => releases.push(resolve));
+        },
+      },
+    );
+    const pending = handler(materialize)(
+      { db: store.db },
+      {
+        rows: [
+          { table: "documents", rowId: "documents:1", fields: ["body"] },
+          { table: "documents", rowId: "documents:2", fields: ["body"] },
+        ],
+      },
+    );
+    try {
+      expect(started).toEqual(["documents:1", "documents:2"]);
+    } finally {
+      gateOpen = true;
+      for (const release of releases) release();
+    }
+    await expect(pending).resolves.toEqual([
+      { table: "documents", rowId: "documents:1", values: {} },
+      { table: "documents", rowId: "documents:2", values: {} },
+    ]);
+  });
+
+  test("deduplicates one row's disjoint fields in first-seen order", async () => {
+    const started: string[] = [];
+    const store = database(
+      {
+        fields: [
+          {
+            _id: "field:1",
+            table: "documents",
+            rowId: "documents:1",
+            field: "body",
+            kind: "text",
+            epoch: 1,
+            detached: false,
+          },
+          {
+            _id: "field:2",
+            table: "documents",
+            rowId: "documents:1",
+            field: "title",
+            kind: "text",
+            epoch: 1,
+            detached: false,
+          },
+        ],
+        effects: [
+          {
+            _id: "effect:1",
+            fieldId: "field:1",
+            epoch: 1,
+            state: "applied",
+            appendCursor: "00000000000000000001:effect",
+            bytes: new Uint8Array([1]).buffer,
+          },
+          {
+            _id: "effect:2",
+            fieldId: "field:2",
+            epoch: 1,
+            state: "applied",
+            appendCursor: "00000000000000000002:effect",
+            bytes: new Uint8Array([2, 3]).buffer,
+          },
+        ],
+      },
+      { beforeFieldsTake: (rowId) => void started.push(rowId) },
+    );
+
+    await expect(
+      materializeRows(store, [
+        { table: "documents", rowId: "documents:1", fields: ["body"] },
+        { table: "documents", rowId: "documents:1", fields: ["title"] },
+      ]),
+    ).resolves.toEqual([
+      {
+        table: "documents",
+        rowId: "documents:1",
+        values: {
+          body: { sources: 1, bytes: 1 },
+          title: { sources: 1, bytes: 2 },
+        },
+      },
+    ]);
+    expect(started).toEqual(["documents:1"]);
+  });
+
+  test("keeps checkpoint first and paged effect rows ordered without skips", async () => {
+    const store = database({
+      fields: [
+        {
+          _id: "field:1",
+          table: "documents",
+          rowId: "documents:1",
+          field: "body",
+          kind: "text",
+          epoch: 1,
+          detached: false,
+        },
+      ],
+      checkpoints: [
+        {
+          _id: "checkpoint:1",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "ready",
+          blobId: "blob:1",
+        },
+      ],
+      blobs: [{ _id: "blob:1", state: "ready" }],
+      chunks: [{ _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7]).buffer }],
+      effects: [
+        {
+          _id: "effect:staged",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "staged",
+          appendCursor: "00000000000000000002:effect",
+          bytes: new Uint8Array([99]).buffer,
+        },
+        {
+          _id: "effect:optional",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "applied",
+          bytes: new Uint8Array([98]).buffer,
+        },
+        {
+          _id: "effect:1",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "applied",
+          appendCursor: "00000000000000000001:effect",
+          bytes: new Uint8Array([1]).buffer,
+        },
+        {
+          _id: "effect:3",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "applied",
+          appendCursor: "00000000000000000003:effect",
+          bytes: new Uint8Array([2, 3]).buffer,
+        },
+      ],
+    });
+
+    await expect(
+      materializeRows(store, [{ table: "documents", rowId: "documents:1", fields: ["body"] }]),
+    ).resolves.toEqual([
+      {
+        table: "documents",
+        rowId: "documents:1",
+        values: { body: { sources: 3, bytes: 4 } },
+      },
+    ]);
+    expect(store.effectIteratorCalls()).toBe(1);
+    expect(store.effectIteratorRows()).toBe(4);
+  });
+
+  test("reports a failed field lookup in request order", async () => {
+    let rejectFirst!: (reason: Error) => void;
+    const first = new Promise<void>((_, reject) => {
+      rejectFirst = reject;
+    });
+    const firstError = new Error("first field lookup failed");
+    const secondError = new Error("second field lookup failed");
+    const store = database(
+      {},
+      {
+        beforeFieldsTake: (rowId) =>
+          rowId === "documents:1" ? first.then(() => undefined) : Promise.reject(secondError),
+      },
+    );
+    const pending = materializeRows(store, [
+      { table: "documents", rowId: "documents:1", fields: ["body"] },
+      { table: "documents", rowId: "documents:2", fields: ["body"] },
+    ]);
+    rejectFirst(firstError);
+    await expect(pending).rejects.toBe(firstError);
+
+    const tooManyFields = Array.from({ length: 65 }, (_, index) => ({
+      _id: `field:${index}`,
+      table: "documents",
+      rowId: "documents:1",
+      field: `field${index}`,
+      kind: "text",
+      epoch: 1,
+      detached: true,
+    }));
+    const cardinalityStore = database(
+      { fields: tooManyFields },
+      {
+        beforeFieldsTake: (rowId) =>
+          rowId === "documents:2" ? Promise.reject(secondError) : undefined,
+      },
+    );
+    await expect(
+      materializeRows(cardinalityStore, [
+        { table: "documents", rowId: "documents:1", fields: ["body"] },
+        { table: "documents", rowId: "documents:2", fields: ["body"] },
+      ]),
+    ).rejects.toThrow("CRDT materialization row has too many fields.");
+  });
+
+  test("rejects materialization row and field bounds before reading fields", async () => {
+    await expect(
+      materializeRows(
+        database({}),
+        Array.from({ length: 129 }, (_, index) => ({
+          table: "documents",
+          rowId: `documents:${index}`,
+          fields: ["body"],
+        })),
+      ),
+    ).rejects.toThrow("CRDT materialization exceeds its row bound.");
+    await expect(
+      materializeRows(database({}), [
+        {
+          table: "documents",
+          rowId: "documents:1",
+          fields: Array.from({ length: 129 }, (_, i) => `field${i}`),
+        },
+      ]),
+    ).rejects.toThrow("CRDT materialization exceeds its field bound; fields count per row.");
+  });
+
+  test("serializes bigint and nested bytes safely while enforcing read bytes", async () => {
+    const field = {
+      _id: "field:1",
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      kind: "text",
+      epoch: 1,
+      detached: false,
+    };
+    const effect = (index: number, bytes: ArrayBuffer, intent: unknown) => ({
+      _id: `effect:${index}`,
+      fieldId: "field:1",
+      epoch: 1,
+      state: "applied",
+      appendCursor: `${String(index).padStart(20, "0")}:effect`,
+      bytes,
+      intent,
+    });
+    const intent = { count: 1n, nested: { bytes: new Uint8Array([1, 2, 3]).buffer } };
+    await expect(
+      materializeRows(
+        database({ fields: [field], effects: [effect(0, new Uint8Array([1]).buffer, intent)] }),
+        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
+      ),
+    ).resolves.toEqual([
+      {
+        table: "documents",
+        rowId: "documents:1",
+        values: { body: { sources: 1, bytes: 1 } },
+      },
+    ]);
+
+    const megabyte = new Uint8Array(1024 * 1024).buffer;
+    const effects = Array.from({ length: 11 }, (_, index) =>
+      effect(index, megabyte, index === 0 ? { nested: { bytes: megabyte } } : intent),
+    );
+    await expect(
+      materializeRows(
+        database({ fields: [field], effects }, { transactionBytes: 16 * 1024 * 1024 }),
+        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
+      ),
+    ).rejects.toThrow("CRDT materialization bytes exceed their bound for one field.");
+  });
+
+  test("rejects effect and byte bounds without changing their errors", async () => {
+    const field = {
+      _id: "field:1",
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      kind: "text",
+      epoch: 1,
+      detached: false,
+    };
+    const effect = (
+      index: number,
+      bytes: ArrayBuffer,
+      fieldId = "field:1",
+      intent: unknown = { op: "test" },
+    ) => ({
+      _id: `effect:${fieldId}:${index}`,
+      fieldId,
+      epoch: 1,
+      state: "applied",
+      appendCursor: `${String(index).padStart(20, "0")}:effect`,
+      bytes,
+      intent,
+    });
+    await expect(
+      materializeRows(
+        database({
+          fields: [field],
+          effects: Array.from({ length: 8191 }, (_, i) => effect(i, new Uint8Array([1]).buffer)),
+        }),
+        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
+      ),
+    ).resolves.toEqual([
+      {
+        table: "documents",
+        rowId: "documents:1",
+        values: { body: { sources: 8191, bytes: 8191 } },
+      },
+    ]);
+    await expect(
+      materializeRows(
+        database({
+          fields: [field],
+          effects: Array.from({ length: 8192 }, (_, i) => effect(i, new Uint8Array([1]).buffer)),
+        }),
+        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
+      ),
+    ).rejects.toThrow("CRDT materialization exceeds its effect bound for one field.");
+    const oversized = new Uint8Array(2048).buffer;
+    await expect(
+      materializeRows(
+        database({
+          fields: [field],
+          effects: Array.from({ length: 8190 }, (_, i) => effect(i, oversized)),
+        }),
+        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
+      ),
+    ).rejects.toThrow("CRDT materialization bytes exceed their bound for one field.");
+
+    const domainOversized = new Uint8Array(13 * 1024 * 1024).buffer;
+    await expect(
+      materializeRows(
+        database(
+          { fields: [field], effects: [effect(0, domainOversized)] },
+          { transactionBytes: 16 * 1024 * 1024 },
+        ),
+        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
+      ),
+    ).rejects.toThrow("CRDT materialization bytes exceed their bound for one field.");
+
+    const titleField = { ...field, _id: "field:2", field: "title" };
+    const sevenMiB = new Uint8Array(7 * 1024 * 1024).buffer;
+    const sixMiB = new Uint8Array(6 * 1024 * 1024).buffer;
+    await expect(
+      materializeRows(
+        database({
+          fields: [field, titleField],
+          effects: [effect(0, sevenMiB), effect(0, sixMiB, "field:2")],
+        }),
+        [{ table: "documents", rowId: "documents:1", fields: ["body", "title"] }],
+      ),
+    ).rejects.toThrow(
+      "CRDT materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.",
+    );
+
+    const dualOverflow = new Uint8Array(13 * 1024 * 1024).buffer;
+    await expect(
+      materializeRows(
+        database({
+          fields: [field, titleField],
+          effects: [effect(0, dualOverflow), effect(0, dualOverflow, "field:2")],
+        }),
+        [{ table: "documents", rowId: "documents:1", fields: ["body", "title"] }],
+      ),
+    ).rejects.toThrow("CRDT materialization bytes exceed their bound for one field.");
+  });
+
   test("materializes a field whose lifetime effects exceed the bound but whose tail is small", async () => {
     // MAX_MATERIALIZE_EFFECTS is 8191. Folding a checkpoint never deletes causal history, so an
     // active field keeps every applied effect forever; the bound may only cover the
@@ -1239,11 +1696,15 @@ function materializeStore(input: { checkpoint: Row; effects: Row[]; chunks: Row[
   });
 }
 
+function materializeRows(
+  store: ReturnType<typeof database>,
+  rows: Array<{ table: string; rowId: string; fields: string[] }>,
+) {
+  return handler(materialize)({ db: store.db }, { rows });
+}
+
 function materializeBody(store: ReturnType<typeof database>) {
-  return handler(materialize)(
-    { db: store.db },
-    { rows: [{ table: "documents", rowId: "documents:1", fields: ["body"] }] },
-  );
+  return materializeRows(store, [{ table: "documents", rowId: "documents:1", fields: ["body"] }]);
 }
 
 const SEED_ACTOR = "73656564000000000000000000000001";

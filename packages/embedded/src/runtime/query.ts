@@ -22,6 +22,12 @@ import {
   type TableDef,
 } from "../storage/types";
 import { hashDocument, hashValue } from "../lib/hash";
+import {
+  disclosedFields,
+  guardDisclosure,
+  hidesCrdtFields,
+  omitHiddenFields,
+} from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
 import { compare as compareConvex, equals as equalsConvex, freezeNormalizedTree } from "./codec";
 import { compileFieldPath, readFieldPath, type RawDoc } from "./doc";
@@ -252,6 +258,7 @@ export class QueryBuilder<
     private readonly tracker?: ReadTracker,
     plan: QueryPlan = {},
     private readonly view: "replicated" | "device" = "replicated",
+    private readonly disclosure?: Readonly<Record<string, readonly string[]>>,
   ) {
     this.bounds = plan.bounds;
     this.indexName = plan.indexName;
@@ -547,6 +554,7 @@ export class QueryBuilder<
         pageSize,
         cursor,
         resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
+        crdt: this.disclosedCrdtFields(),
       });
       const witnessed = hasPendingBound
         ? page.docs.filter((doc) => this.matchesBounds(doc))
@@ -573,6 +581,7 @@ export class QueryBuilder<
         bounds,
         order: this.orderDir,
         pageSize: limit,
+        crdt: this.disclosedCrdtFields(),
       });
       await this.recordPage(bounds, page);
       return this.deviceDocs(page.docs, page.deviceFields);
@@ -589,6 +598,7 @@ export class QueryBuilder<
         order: this.orderDir,
         pageSize: Math.min(remaining, DEFAULT_READ_PAGE),
         cursor,
+        crdt: this.disclosedCrdtFields(),
       });
       await this.recordPage(bounds, page);
       docs.push(...this.deviceDocs(page.docs, page.deviceFields));
@@ -613,12 +623,31 @@ export class QueryBuilder<
     return !overlay && this.hasExactStorageBounds(bounds);
   }
 
+  private disclosedCrdtFields(): string[] | undefined {
+    if (this.disclosure === undefined) return undefined;
+    const all = (this.def.crdtFields ?? []).map(({ field }) => field);
+    return disclosedFields(this.disclosure, this.def.name, all);
+  }
+
   private deviceDocs(
     docs: RawDoc[],
     fields: Record<string, Record<string, unknown>> | undefined,
   ): RawDoc[] {
-    if (this.view !== "device" || this.def.placement !== "replicated" || !fields) return docs;
-    return docs.map((doc) => ({ ...doc, ...fields[doc._id] }));
+    const all = (this.def.crdtFields ?? []).map(({ field }) => field);
+    const selected = disclosedFields(this.disclosure, this.def.name, all);
+    const hidden = hidesCrdtFields(all, selected);
+    const overlay =
+      this.view === "device" && this.def.placement === "replicated" ? fields : undefined;
+    if (overlay === undefined && !hidden) return docs;
+    const projected = docs.map((doc) => {
+      const local =
+        overlay === undefined ? undefined : omitHiddenFields(overlay[doc._id], all, selected);
+      // A guard that filters keys cannot wrap a frozen stored row, so it wraps a copy instead.
+      const withFields = local === undefined && !hidden ? doc : { ...doc, ...local };
+      return guardDisclosure(this.def.name, withFields, all, selected) as RawDoc;
+    });
+    if (!hidden) freezeNormalizedTree(projected);
+    return projected;
   }
 
   private activeOverlay(): QueryOverlay | undefined {
@@ -737,8 +766,10 @@ export class QueryBuilder<
     const range = this.readRangeOf(bounds);
     if (range === undefined) return;
     const ids = members.map((doc) => doc._id);
-    const omitted = (this.def.crdtFields ?? []).map((field) => field.field);
-    const memberHashes = await Promise.all(members.map((member) => hashDocument(member, omitted)));
+    const allFields = (this.def.crdtFields ?? []).map(({ field }) => field);
+    const memberHashes = await Promise.all(
+      members.map((member) => hashDocument(member, allFields)),
+    );
     this.tracker.range(
       range,
       ids,
@@ -856,6 +887,7 @@ export class QueryBuilder<
         predicates: plan.predicates ?? this.predicates,
       },
       this.view,
+      this.disclosure,
     );
   }
 

@@ -6,8 +6,9 @@ import type {
   QueryBuilder,
 } from "convex/server";
 import { mutationGeneric, queryGeneric } from "convex/server";
-import { ConvexError, v } from "convex/values";
-import type { Infer } from "convex/values";
+import { paginator } from "convex-helpers/server/pagination";
+import { ConvexError, getDocumentSize, v } from "convex/values";
+import type { Infer, Value } from "convex/values";
 
 import {
   appliedSettlementInputValidator,
@@ -1252,19 +1253,30 @@ export const materialize = query({
     for (const request of requests.values()) requestedFields += request.fields.size;
     if (requestedFields > MAX_MATERIALIZE_FIELDS)
       throw new Error("CRDT materialization exceeds its field bound; fields count per row.");
+    const orderedRequests = [...requests.values()];
+    const fieldRows = await Promise.allSettled(
+      orderedRequests.map((request) =>
+        ctx.db
+          .query("fields")
+          .withIndex("by_table_and_rowid_and_field", (q) =>
+            q.eq("table", request.table).eq("rowId", request.rowId),
+          )
+          .take(MAX_CRDT_FIELDS_PER_ROW + 1),
+      ),
+    );
+    const resolvedFieldRows = fieldRows.map((fieldRow) => {
+      if (fieldRow.status === "rejected") throw fieldRow.reason;
+      if (fieldRow.value.length > MAX_CRDT_FIELDS_PER_ROW)
+        throw new Error("CRDT materialization row has too many fields.");
+      return fieldRow.value;
+    });
     let remainingEffects = MAX_MATERIALIZE_EFFECTS;
     let remainingBytes = MAX_MATERIALIZE_BYTES;
+    let remainingReadBytes = MAX_MATERIALIZE_BYTES;
     const engines = engineCache();
     const result: Array<{ table: string; rowId: string; values: Record<string, unknown> }> = [];
-    for (const request of requests.values()) {
-      const fields = await ctx.db
-        .query("fields")
-        .withIndex("by_table_and_rowid_and_field", (q) =>
-          q.eq("table", request.table).eq("rowId", request.rowId),
-        )
-        .take(MAX_CRDT_FIELDS_PER_ROW + 1);
-      if (fields.length > MAX_CRDT_FIELDS_PER_ROW)
-        throw new Error("CRDT materialization row has too many fields.");
+    for (const [index, request] of orderedRequests.entries()) {
+      const fields = resolvedFieldRows[index]!;
       const values: Record<string, unknown> = {};
       for (const field of fields) {
         if (field.detached || !request.fields.has(field.field)) continue;
@@ -1274,9 +1286,11 @@ export const materialize = query({
           engines(),
           remainingEffects,
           remainingBytes,
+          remainingReadBytes,
         );
         remainingEffects -= materialized.effects;
         remainingBytes -= materialized.bytes;
+        remainingReadBytes -= materialized.readBytes;
         values[field.field] = materialized.value;
       }
       result.push({ table: request.table, rowId: request.rowId, values });
@@ -1459,6 +1473,42 @@ function effectTailRead(
         : q.eq("fieldId", field._id).eq("epoch", field.epoch).gt("appendCursor", throughCursor),
     )
     .take(limit);
+}
+
+async function materializeEffectTailRead(
+  ctx: QueryCtx,
+  field: CrdtField,
+  throughCursor: string | undefined,
+  effectBudget: number,
+  byteBudget: number,
+  readBudget: number,
+  byteError: string,
+): Promise<{ effects: CrdtPayload[]; readBytes: number }> {
+  const page = await paginator(ctx.db, schema)
+    .query("effects")
+    .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+      throughCursor === undefined
+        ? q.eq("fieldId", field._id).eq("epoch", field.epoch)
+        : q.eq("fieldId", field._id).eq("epoch", field.epoch).gt("appendCursor", throughCursor),
+    )
+    .paginate({
+      numItems: effectBudget + 1,
+      maximumBytesRead: readBudget,
+      cursor: null,
+    });
+  const readBytes = page.page.reduce(
+    (total, effect) => total + getDocumentSize(effect as Record<string, Value>),
+    0,
+  );
+  if (page.pageStatus === "SplitRequired") throw new Error(byteError);
+  let importedBytes = 0;
+  for (const effect of page.page) {
+    if (effect.state === "applied" && effect.appendCursor !== undefined) {
+      importedBytes += effect.bytes.byteLength;
+      if (importedBytes > byteBudget) throw new Error(byteError);
+    }
+  }
+  return { effects: page.page, readBytes };
 }
 
 async function latestCursorRead(
@@ -1938,13 +1988,14 @@ async function fieldMaterialize(
   engine: FieldEngine,
   effectBudget = MAX_VERIFY_EFFECTS,
   byteBudget = MAX_VERIFY_BYTES,
-): Promise<{ value: unknown; bytes: number; effects: number }> {
+  readBudget = MAX_VERIFY_BYTES,
+): Promise<{ value: unknown; bytes: number; readBytes: number; effects: number }> {
   const sources: ArrayBuffer[] = [];
   const checkpoint = await readyCheckpointRead(ctx, field);
   if (checkpoint?.blobId) {
     const chunkBudget = Math.min(
       MAX_VERIFY_CHECKPOINT_CHUNKS,
-      Math.ceil(byteBudget / WIRE_BLOB_CHUNK_BYTES),
+      Math.ceil(Math.min(byteBudget, readBudget) / WIRE_BLOB_CHUNK_BYTES),
     );
     const chunks = await ctx.db
       .query("chunks")
@@ -1959,14 +2010,29 @@ async function fieldMaterialize(
     sources.push(checkpointJoin(chunks));
   }
   const checkpointBytes = sources.reduce((total, source) => total + source.byteLength, 0);
-  const page = await effectTailRead(ctx, field, checkpoint?.throughCursor, effectBudget + 1);
-  if (page.length > effectBudget)
+  const byteError =
+    checkpointBytes > byteBudget
+      ? "CRDT materialization checkpoint bytes exceed their bound; a checkpoint cannot shrink, so read this field alone or reduce the stored value."
+      : byteBudget === MAX_VERIFY_BYTES && readBudget === MAX_VERIFY_BYTES
+        ? "CRDT materialization bytes exceed their bound for one field."
+        : "CRDT materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.";
+  if (checkpointBytes > byteBudget || checkpointBytes > readBudget) throw new Error(byteError);
+  const tailRead = await materializeEffectTailRead(
+    ctx,
+    field,
+    checkpoint?.throughCursor,
+    effectBudget,
+    byteBudget - checkpointBytes,
+    readBudget - checkpointBytes,
+    byteError,
+  );
+  if (tailRead.effects.length > effectBudget)
     throw new Error(
       effectBudget === MAX_VERIFY_EFFECTS
         ? "CRDT materialization exceeds its effect bound for one field."
         : "CRDT materialization exhausted its row effect budget across the requested fields; materialize fewer fields per read.",
     );
-  const tail = page.filter(
+  const tail = tailRead.effects.filter(
     (effect) => effect.state === "applied" && effect.appendCursor !== undefined,
   );
   sources.push(...tail.map((effect) => effect.bytes));
@@ -1982,7 +2048,12 @@ async function fieldMaterialize(
   }
   engine.reset();
   for (const source of sources) engine.import(source);
-  return { value: engine.materialize(field.kind), bytes, effects: page.length };
+  return {
+    value: engine.materialize(field.kind),
+    bytes,
+    readBytes: checkpointBytes + tailRead.readBytes,
+    effects: tailRead.effects.length,
+  };
 }
 
 /**

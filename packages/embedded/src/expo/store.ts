@@ -105,7 +105,7 @@ export class ExpoStoreBinding implements StoreBinding {
     return this.native.clockRead();
   };
   commit: StoreBinding["commit"] = (batch, options) => this.invoke("commit", [batch, options]);
-  docRead: StoreBinding["docRead"] = (table, id) => this.invoke("docRead", [table, id]);
+  docRead: StoreBinding["docRead"] = (table, id, crdt) => this.invoke("docRead", [table, id, crdt]);
   localFieldsRead: NonNullable<StoreBinding["localFieldsRead"]> = (table, id) =>
     this.invoke("localFieldsRead", [table, id]);
   docVersionRead: StoreBinding["docVersionRead"] = (table, id) =>

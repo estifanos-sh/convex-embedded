@@ -53,6 +53,8 @@ function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
  * as the document's visible name.
  */
 export const read = replicated.query({
+  crdt: { documents: ["title"] },
+
   args: {
     id: v.optional(v.id("documents")),
     slug: v.optional(v.string()),

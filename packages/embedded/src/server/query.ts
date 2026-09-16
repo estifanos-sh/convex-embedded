@@ -34,6 +34,12 @@ import {
 } from "../schema/define";
 import { withEmptyCrdtValues } from "../schema/field";
 import { embeddedFieldMeta, type EmbeddedCrdtKind } from "../schema/meta";
+import {
+  disclosedFields,
+  guardDisclosure,
+  normalizeDisclosure,
+  type DisclosureMap,
+} from "../schema/disclosure";
 
 const TRANSPORT_FIELD = "embeddedTransport";
 const MAX_CAPTURED_ROWS = 1_024;
@@ -52,6 +58,7 @@ export type FunctionManifest = Record<
       kind: "query" | "mutation" | "action";
       placement: "replicated" | "remote";
       visibility: "public" | "internal";
+      crdt?: QueryCrdtDisclosure;
     }
   >
 >;
@@ -94,15 +101,19 @@ type QueryTransportResult =
       reason: "foreign" | "hosted" | "internal" | "cycle";
     };
 
+export type QueryCrdtDisclosure = DisclosureMap;
+
 type QueryDefinition = {
   args?: PropertyValidators | GenericValidator;
   returns?: PropertyValidators | GenericValidator;
+  crdt?: QueryCrdtDisclosure;
   handler: (ctx: GenericQueryCtx<any>, args: Record<string, unknown>) => unknown;
 };
 
 type EmbeddedRegisteredQuery = RegisteredQuery<any, any, any> & {
   __embeddedHandler?: QueryDefinition["handler"];
   __embeddedPlacement?: "replicated";
+  __embeddedCrdtDisclosure?: QueryCrdtDisclosure;
 };
 
 const runtimeValidator = v.object({
@@ -175,6 +186,7 @@ export function buildQueryBuilder(
   manifest?: FunctionManifest,
 ) {
   return (definition: QueryDefinition) => {
+    const disclosure = normalizeDisclosure(definition.crdt, crdtFields);
     const args = asObjectValidator(definition.args ?? {}) as VObject<
       Record<string, unknown>,
       Record<string, GenericValidator>
@@ -202,6 +214,7 @@ export function buildQueryBuilder(
             crdtFields,
             requiredCrdtFields,
             placements,
+            disclosure,
             materializer(ctx, component),
           );
           const appCtx = {
@@ -261,6 +274,7 @@ export function buildQueryBuilder(
           crdtFields,
           requiredCrdtFields,
           placements,
+          disclosure,
           materializer(ctx, component),
         );
         const stack = [...transport.stack, metadata.name];
@@ -334,6 +348,7 @@ export function buildQueryBuilder(
     } as never) as EmbeddedRegisteredQuery;
     registered.__embeddedHandler = definition.handler;
     registered.__embeddedPlacement = "replicated";
+    registered.__embeddedCrdtDisclosure = disclosure;
     return registered;
   };
 }
@@ -523,6 +538,7 @@ class QueryCapture {
     private readonly crdtFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
     private readonly requiredCrdtFields: ReadonlyMap<string, ReadonlyMap<string, EmbeddedCrdtKind>>,
     private readonly placements: EmbeddedSchemaPlacements,
+    private readonly disclosure: QueryCrdtDisclosure | undefined,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
     ) => Promise<Array<{ table: string; rowId: string; values: Record<string, unknown> }>>,
@@ -637,7 +653,8 @@ class QueryCapture {
         ? projectWireDoc(this.placements, table, value as Record<string, unknown>)
         : value,
     );
-    const fields = [...(this.crdtFields.get(table)?.keys() ?? [])];
+    const declared = [...(this.crdtFields.get(table)?.keys() ?? [])];
+    const fields = disclosedFields(this.disclosure, table, declared);
     const addresses = rows.flatMap((row) =>
       typeof row === "object" &&
       row !== null &&
@@ -654,17 +671,28 @@ class QueryCapture {
       if (typeof record._id !== "string" || typeof record._creationTime !== "number") return row;
       const materialized = {
         ...record,
-        ...withEmptyCrdtValues(this.requiredCrdtFields.get(table), byId.get(record._id) ?? {}),
+        ...withEmptyCrdtValues(this.selectedRequiredFields(table), byId.get(record._id) ?? {}),
       };
+      const visible = guardDisclosure(table, materialized, declared, fields);
       this.rows.set(memberKey(table, record._id), {
         table,
         rowId: record._id,
-        fields: materialized,
-        crdtFields: fields,
+        fields: visible,
+        // Replication scope: a client that subscribes to this table replicates every declared CRDT
+        // field, so a second client holds the body manifest without any query asking for it. The
+        // disclosed `fields` above govern only what this query returns and materialises.
+        crdtFields: declared,
       });
       this.assertBound();
-      return materialized;
+      return visible;
     });
+  }
+
+  private selectedRequiredFields(table: string): ReadonlyMap<string, EmbeddedCrdtKind> {
+    const required = this.requiredCrdtFields.get(table);
+    if (required === undefined || this.disclosure === undefined) return required ?? new Map();
+    const selected = new Set(this.disclosure[table] ?? []);
+    return new Map([...required].filter(([field]) => selected.has(field)));
   }
 
   private tableOf(id: string): string | null {
@@ -772,7 +800,8 @@ function memberKey(table: string, rowId: string): string {
   return `${table}\u0000${rowId}`;
 }
 
-export function disclosedCrdtRow(
+/** The captured row whose replicated field set covers this causal or checkpoint read. */
+export function replicatedCrdtRow(
   rows: QueryRow[],
   args: { table: string; rowId: string; field: string },
 ): QueryRow | undefined {

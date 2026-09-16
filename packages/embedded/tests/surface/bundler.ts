@@ -67,6 +67,36 @@ describe("embedded bundler core", () => {
     });
   });
 
+  test("includes normalized CRDT disclosure in canonical manifest metadata", async () => {
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
+      await file(
+        convexDir,
+        "messages.ts",
+        `import { replicated } from "./embedded";
+export const list = replicated.query({ crdt: { documents: ["body", "title", "title"] } });
+`,
+      );
+      const first = await createFixtureBundle(root);
+      expect(first.manifest.messages?.list).toEqual({
+        kind: "query",
+        placement: "replicated",
+        visibility: "public",
+        crdt: { documents: ["body", "title"] },
+      });
+
+      await file(
+        convexDir,
+        "messages.ts",
+        `import { replicated } from "./embedded";
+export const list = replicated.query({ crdt: { documents: ["body"] } });
+`,
+      );
+      const second = await createFixtureBundle(root);
+      expect(second.manifestHash).not.toBe(first.manifestHash);
+      expect(second.manifest.messages?.list.crdt).toEqual({ documents: ["body"] });
+    });
+  });
+
   test("normalizes module ids relative to the Convex directory", () => {
     expect(toModuleId("/repo/convex", "/repo/convex/admin/users.ts")).toBe("admin/users");
   });

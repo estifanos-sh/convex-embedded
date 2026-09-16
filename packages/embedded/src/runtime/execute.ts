@@ -75,6 +75,7 @@ export function createQueryExecutor(ports: {
             resolved.scope.schema,
             scopedTracker(resolved.scope, tracker),
             fn.placement === "local" ? "device" : "replicated",
+            fn.crdtDisclosure,
           ));
     const checked = await admitArgs(scopeStore, fn, args);
     let storageService: StorageReaderService | undefined;

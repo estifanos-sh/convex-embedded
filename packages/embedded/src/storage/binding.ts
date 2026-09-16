@@ -100,6 +100,7 @@ export interface BindingReadSpec {
   pageSize?: number;
   cursor?: string;
   resumeAfterKey?: BindingTaggedValue[];
+  crdt?: readonly string[];
 }
 
 export interface BindingCountSpec {
@@ -537,7 +538,7 @@ export interface StoreBinding {
     dataOnly?: boolean,
     mutationIsFresh?: boolean,
   ): Promise<bigint | number>;
-  docRead(table: string, id: string): Promise<string | undefined | null>;
+  docRead(table: string, id: string, crdt?: readonly string[]): Promise<string | undefined | null>;
   localFieldsRead(table: string, id: string): Promise<string>;
   docVersionRead(table: string, id: string): Promise<number | bigint | undefined | null>;
   crdtManifestRead(field: BindingCrdtFieldRef): Promise<BindingCrdtManifest | null | undefined>;
@@ -633,9 +634,9 @@ export interface StoreBinding {
     jobId: string,
     nowMs: number,
   ): Promise<BindingScheduledJob | boolean | null | undefined>;
-  remoteStart(options: RemoteStartOptions): Promise<void>;
+  remoteStart(options: BindingRemoteStartOptions): Promise<void>;
   remoteClose(): Promise<void>;
-  remotePull(localProgress: boolean): Promise<RemoteTick>;
+  remotePull(localProgress: boolean): Promise<BindingRemoteTick>;
   remoteIdentity(): Promise<string>;
   remoteDocPush(): Promise<BindingRemoteDocPush>;
   remoteScopeWrite(scopeJson: string): Promise<void>;
@@ -643,11 +644,24 @@ export interface StoreBinding {
   close(): Promise<void> | void;
 }
 
+interface BindingRemoteTick extends RemoteTick {
+  storeWrites?: number;
+}
+
+interface BindingRemoteStartOptions extends Omit<RemoteStartOptions, "notify" | "storeChanged"> {
+  notify?: (tick: BindingRemoteTick) => void;
+}
+
 interface BindingRemoteDocPush {
   actorQueueDepth?: number;
   actorQueueMs?: number;
   state: "blocked" | "settled" | "stale";
-  tick: RemoteTick;
+  tick: BindingRemoteTick;
+}
+
+function publicRemoteTick(tick: BindingRemoteTick): RemoteTick {
+  const { storeWrites: _storeWrites, ...publicTick } = tick;
+  return publicTick;
 }
 
 function hasMethod(value: object, key: PropertyKey): boolean {
@@ -655,6 +669,8 @@ function hasMethod(value: object, key: PropertyKey): boolean {
 }
 
 export class StoreAdapter implements StorageBackend {
+  private remoteStoreChanged: (() => void) | undefined;
+
   readonly candidate = {
     prepare: (schema: StoreSchema) => prepareStoreSetup(this.inner, schema),
     copy: async (generation: bigint | number) => {
@@ -798,10 +814,16 @@ export class StoreAdapter implements StorageBackend {
     this.remote = {
       start: (options) => this.startRemote(options),
       close: async () => {
-        await inner.remoteClose();
+        try {
+          await inner.remoteClose();
+        } finally {
+          this.remoteStoreChanged = undefined;
+        }
       },
       pull: async (localProgress) => {
-        const tick = await inner.remotePull(localProgress);
+        const internalTick = await inner.remotePull(localProgress);
+        if ((internalTick.storeWrites ?? 0) > 0) this.remoteStoreChanged?.();
+        const tick = publicRemoteTick(internalTick);
         this.readCache.invalidateTables(remoteTickTables(tick));
         return tick;
       },
@@ -815,8 +837,10 @@ export class StoreAdapter implements StorageBackend {
       doc: {
         push: async () => {
           const pushed = await inner.remoteDocPush();
-          this.readCache.invalidateTables(remoteTickTables(pushed.tick));
-          return pushed;
+          if ((pushed.tick.storeWrites ?? 0) > 0) this.remoteStoreChanged?.();
+          const tick = publicRemoteTick(pushed.tick);
+          this.readCache.invalidateTables(remoteTickTables(tick));
+          return { ...pushed, tick };
         },
       },
       scope: { write: async (scope) => await inner.remoteScopeWrite(JSON.stringify(scope)) },
@@ -824,11 +848,14 @@ export class StoreAdapter implements StorageBackend {
   }
 
   private async startRemote(options: RemoteStartOptions): Promise<void> {
-    const notify = options.notify;
+    const { notify, storeChanged, ...startOptions } = options;
+    this.remoteStoreChanged = storeChanged;
     await this.inner.remoteStart({
-      ...options,
+      ...startOptions,
       auth: options.auth ? (args) => Promise.resolve(options.auth?.(args) ?? null) : undefined,
-      notify: (tick) => {
+      notify: (internalTick) => {
+        if ((internalTick.storeWrites ?? 0) > 0) storeChanged?.();
+        const tick = publicRemoteTick(internalTick);
         this.readCache.invalidateTables(remoteTickTables(tick));
         notify?.(tick);
       },
@@ -836,7 +863,13 @@ export class StoreAdapter implements StorageBackend {
   }
 
   readonly doc: StorageBackend["doc"] = {
-    read: async (table, id) => {
+    read: async (table, id, crdt) => {
+      // A disclosed point read can return fewer CRDT fields than the cached row holds, so it reads
+      // through instead of sharing the disclosure-agnostic document cache slot.
+      if (crdt !== undefined) {
+        const disclosed = await this.inner.docRead(table, id, crdt);
+        return disclosed ? parseDoc(disclosed) : undefined;
+      }
       const slot = this.readCache.docSlot(table, id);
       const cached = this.readCache.readDoc(slot);
       if (cached.found) return cached.value;
@@ -1309,6 +1342,7 @@ export class StoreAdapter implements StorageBackend {
       cursor: spec.cursor,
       resumeAfterKey:
         spec.resumeAfterKey && spec.resumeAfterKey.map((value) => toBindingValue(value)),
+      crdt: spec.crdt ? [...spec.crdt] : undefined,
     };
   }
 

@@ -766,6 +766,113 @@ describe("server surface", () => {
     for (const row of disclosed) expect(row.fields).not.toHaveProperty("secret");
   });
 
+  test("captures selected CRDT fields with closed-world and legacy disclosure", async () => {
+    const hosted = { _id: "documents:1", _creationTime: 1, owner: "owner-1" };
+    const hydrated = { title: "title", body: "body" };
+    const materializeCalls: Array<{ rows: Array<{ fields: string[] }> }> = [];
+    const run = async (crdt: Record<string, readonly string[]> | undefined, readBody: boolean) => {
+      const embedded = defineEmbedded({ component, schema });
+      const query = embedded.replicated.query({
+        ...(crdt === undefined ? {} : { crdt }),
+        args: {},
+        returns: v.any(),
+        handler: async (ctx) => {
+          const document = await ctx.db.get("documents", hosted._id as never);
+          return readBody ? { body: document?.body } : document?.owner;
+        },
+      });
+      return await (
+        query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+      )._handler(
+        {
+          ...documentQueryContext(hosted),
+          runQuery: async (reference: unknown, args: unknown) => {
+            if (reference !== component.protocol.materialize) return "components/embedded";
+            const rows = (
+              args as { rows: Array<{ table: string; rowId: string; fields: string[] }> }
+            ).rows;
+            materializeCalls.push({ rows });
+            return rows.map(({ table, rowId, fields }) => ({
+              table,
+              rowId,
+              values: Object.fromEntries(
+                fields.flatMap((field) =>
+                  field in hydrated ? [[field, hydrated[field as keyof typeof hydrated]]] : [],
+                ),
+              ),
+            }));
+          },
+        } as never,
+        {
+          embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true },
+        },
+      );
+    };
+
+    const selected = await run({ documents: ["body"] }, true);
+    expect(materializeCalls.at(-1)?.rows[0]?.fields).toEqual(["body"]);
+    expect(selected).toMatchObject({ result: { body: "body" } });
+
+    const callsBeforeOmittedTable = materializeCalls.length;
+    const omittedTable = await run({ counters: ["value"] }, false);
+    expect(materializeCalls.length).toBe(callsBeforeOmittedTable);
+    expect(omittedTable).toMatchObject({ result: "owner-1" });
+
+    const legacy = await run(undefined, true);
+    expect(materializeCalls.at(-1)?.rows[0]?.fields).toEqual(["body"]);
+    expect(legacy).toMatchObject({ result: { body: "body" } });
+
+    const listEmbedded = defineEmbedded({ component, schema });
+    const listQuery = listEmbedded.replicated.query({
+      crdt: { documents: [] },
+      args: {},
+      returns: v.any(),
+      handler: async (ctx) =>
+        (await ctx.db.query("documents").collect()).map((document) => document.title),
+    });
+    const largeRows = Array.from({ length: 8 }, (_, index) => ({
+      _id: `documents:${index + 1}`,
+      _creationTime: index + 1,
+      owner: "owner-1",
+      title: `title-${index + 1}`,
+      body: "body-history-".repeat(10_000),
+    }));
+    const listResult = await (
+      listQuery as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+    )._handler(
+      {
+        db: {
+          get: async () => null,
+          normalizeId: () => null,
+          query: () => ({ collect: async () => largeRows }),
+        },
+        meta: {
+          getFunctionMetadata: async () => ({
+            name: "documents:list",
+            componentPath: "",
+            type: "query" as const,
+            visibility: "public" as const,
+          }),
+        },
+        runQuery: async (reference: unknown) => {
+          if (reference === component.protocol.pull) return { changes: [], crdt: [], members: [] };
+          throw new Error("title-only list must not hydrate body histories");
+        },
+      } as never,
+      { embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true } },
+    );
+    expect(listResult).toMatchObject({
+      result: largeRows.map(({ title }) => title),
+      rows: largeRows.map(({ _id, _creationTime, owner, title }) => ({
+        table: "documents",
+        rowId: _id,
+        fields: { _id, _creationTime, owner, title },
+        // Replication covers every declared field; the disclosed `fields` above never hydrate body.
+        crdtFields: ["body"],
+      })),
+    });
+  });
+
   test("completes results without returned documents outside the component", async () => {
     const embedded = defineEmbedded({ component, schema });
     const query = embedded.replicated.query({
@@ -2231,7 +2338,14 @@ describe("server surface", () => {
     ).resolves.toMatchObject({ embeddedResult: "ineligible", reason: "cycle" });
   });
 
-  test("closes membership capture over nested local-capable queries", async () => {
+  test("keeps nested query disclosures isolated", async () => {
+    const nestedSchema = defineEmbeddedSchema({
+      documents: replicatedTable({
+        body: e.text(),
+        owner: v.string(),
+        title: e.text(),
+      }),
+    });
     const embedded = defineEmbedded({
       component,
       manifest: {
@@ -2240,31 +2354,53 @@ describe("server surface", () => {
           parent: { kind: "query", placement: "replicated", visibility: "public" },
         },
       },
-      schema,
+      schema: nestedSchema,
     });
-    const document = {
+    const childDocument = {
       _id: "documents:child",
       _creationTime: 1,
-      owner: "owner-1",
-      title: "Child",
-      body: "body",
+      owner: "child-owner",
+      title: "Child title",
+      body: "Child body",
     };
+    const parentDocument = {
+      _id: "documents:parent",
+      _creationTime: 2,
+      owner: "parent-owner",
+      title: "Parent title",
+      body: "Parent body",
+    };
+    const documents = new Map([
+      [childDocument._id, childDocument],
+      [parentDocument._id, parentDocument],
+    ]);
     const child = embedded.replicated.internalQuery({
+      crdt: { documents: ["title"] },
       args: {},
       returns: v.any(),
-      handler: async (ctx) => await ctx.db.get("documents", document._id as never),
+      handler: async (ctx) => {
+        const document = await ctx.db.get("documents", childDocument._id as never);
+        return { owner: document?.owner, title: document?.title };
+      },
     });
     const childReference = makeFunctionReference<"query">("documents:child");
     const parent = embedded.replicated.query({
+      crdt: { documents: [] },
       args: {},
       returns: v.any(),
-      handler: async (ctx) => ({ child: await ctx.runQuery(childReference, {}) }),
+      handler: async (ctx) => {
+        const document = await ctx.db.get("documents", parentDocument._id as never);
+        return {
+          child: await ctx.runQuery(childReference, {}),
+          owner: document?.owner,
+        };
+      },
     });
     const registered = (value: unknown) =>
       (value as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> })._handler;
     const context = (name: string, visibility: "public" | "internal"): unknown => ({
       db: {
-        get: async () => document,
+        get: async (_table: string, id: string) => documents.get(id) ?? null,
         normalizeId: () => null,
       },
       meta: {
@@ -2276,8 +2412,9 @@ describe("server surface", () => {
         }),
       },
       runQuery: async (reference: unknown, args: unknown) => {
+        if (reference === component.protocol.pull) return { changes: [], crdt: [], members: [] };
         if (reference === component.protocol.materialize) {
-          return materializeOverlays(() => document, args);
+          return materializeOverlays((id) => documents.get(id), args);
         }
         if (getFunctionName(reference as never) === "documents:child") {
           return await registered(child)(context("documents:child", "internal"), args);
@@ -2286,19 +2423,39 @@ describe("server surface", () => {
       },
     });
 
-    await expect(
-      registered(parent)(context("documents:parent", "public"), {
-        embeddedTransport: {
-          kind: "capture",
-          installation,
-          stack: [],
-          topLevel: true,
-        },
-      }),
-    ).resolves.toMatchObject({
-      embeddedResult: "eligible",
-      rows: [{ table: "documents", rowId: document._id, fields: document }],
+    const result = await registered(parent)(context("documents:parent", "public"), {
+      embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true },
     });
+    expect(result).toMatchObject({
+      embeddedResult: "eligible",
+      result: { owner: "parent-owner", child: { owner: "child-owner", title: "Child title" } },
+    });
+    expect(
+      (result as { rows: Array<{ rowId: string; fields: Record<string, unknown> }> }).rows,
+    ).toEqual([
+      {
+        table: "documents",
+        rowId: parentDocument._id,
+        fields: {
+          _id: parentDocument._id,
+          _creationTime: parentDocument._creationTime,
+          owner: parentDocument.owner,
+        },
+        // A query that discloses no field still replicates the table's declared fields.
+        crdtFields: ["body", "title"],
+      },
+      {
+        table: "documents",
+        rowId: childDocument._id,
+        fields: {
+          _id: childDocument._id,
+          _creationTime: childDocument._creationTime,
+          owner: childDocument.owner,
+          title: childDocument.title,
+        },
+        crdtFields: ["body", "title"],
+      },
+    ]);
   });
 
   test("rejects unqualified reads of remote tables from replicated queries", async () => {
