@@ -24,11 +24,15 @@ test.skipIf(!__CONVEX_EMBEDDED_BROWSER_BENCH__)(
     mark("browser real-world benchmark", {
       outPath: result.outPath,
       results: result.report.results.map((entry) => ({
+        commitP99: entry.summaries.commitMs.p99,
         devtoolsOpen: entry.devtoolsOpen,
         envelopeP90: entry.summaries.envelopeMs.p90,
+        measuredP50: entry.summaries.measuredMs.p50,
+        measuredP99: entry.summaries.measuredMs.p99,
         observedRows: entry.observedRows,
         outsideRuntimeP90: entry.summaries.outsideRuntimeMs.p90,
         rowCount: entry.rowCount,
+        samples: entry.samples.length,
         suspicious: entry.suspicious,
         tabs: entry.tabs,
         totalRuntimeP90: entry.summaries.totalRuntimeMs.p90,
@@ -130,14 +134,16 @@ interface BrowserStartupBenchOptions {
 }
 
 interface BrowserLatencyBenchReport {
-  latencyP90BudgetMs: number;
+  latencyP99BudgetMs: number;
   results: Array<{
     devtoolsOpen: boolean;
     observedRows: number;
     rowCount: number;
     samples: unknown[];
     summaries: {
+      commitMs: { p99: number };
       envelopeMs: { p90: number };
+      measuredMs: { p50: number; p99: number };
       outsideRuntimeMs: { p90: number };
       totalRuntimeMs: { p90: number };
     };

@@ -84,7 +84,7 @@ describe("benchmark arguments", () => {
     const startup = { iterations: 1, warmups: 0 };
     const latency = {
       ...startup,
-      latencyP90BudgetMs: 100,
+      latencyP99BudgetMs: 100,
       profile: "smoke" as const,
       rowCounts: [0],
       tabs: ["one" as const],

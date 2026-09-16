@@ -4,6 +4,7 @@ import type {
   BrowserLatencyBenchResult,
   BrowserLatencyBenchSample,
   BrowserLatencyBenchScenario,
+  BrowserLatencyBenchSpan,
   BrowserScaleBenchSample,
   BrowserScalePageState,
 } from "./types.js";
@@ -165,17 +166,30 @@ export async function installBrowserBenchPage(
       ]);
       const client = new ConvexEmbeddedClient();
       const operations: Array<{
+        at?: number;
         durationMs?: number;
         kind: string;
         name: string;
         phase: string;
         status: string;
         timing?: {
+          argsEncodeMs: number;
+          batchMs: number;
+          beginMs: number;
           commitMs: number;
+          handlerMs: number;
           notifyMs: number;
+          prepareMs: number;
+          resultEncodeMs: number;
           totalMs: number;
         };
       }> = [];
+      const spans: BrowserLatencyBenchSpan[] = [];
+      // page.evaluate serialises only this body, so a module-scope constant would not exist here.
+      const maxSampleSpans = 32;
+      // Below this count p99 is the maximum, so the gate would silently be a max check. Kept in
+      // sync with the browser profile's iteration default.
+      const minP99Samples = 100;
       const formatError = (error: unknown) =>
         error instanceof Error ? `${error.name}: ${error.message}` : String(error);
       let devtoolsMountError: string | undefined;
@@ -200,16 +214,38 @@ export async function installBrowserBenchPage(
           ).subscribeToDevtoolsDiagnostics;
           const stopEvents = subscribeToDevtoolsDiagnostics(client, (event) => {
             const operation = event as {
+              at?: number;
               durationMs?: number;
               kind?: string;
               name?: string;
               phase?: string;
               status?: string;
-              timing?: { commitMs: number; notifyMs: number; totalMs: number };
+              timing?: {
+                argsEncodeMs: number;
+                batchMs: number;
+                beginMs: number;
+                commitMs: number;
+                handlerMs: number;
+                notifyMs: number;
+                prepareMs: number;
+                resultEncodeMs: number;
+                totalMs: number;
+              };
               type?: string;
             };
+            if (operation.type === "span") {
+              spans.push({
+                at: operation.at ?? 0,
+                durationMs: operation.durationMs ?? 0,
+                name: operation.name ?? "",
+                phase: operation.phase ?? "",
+                seenAt: performance.now(),
+              });
+              return;
+            }
             if (operation.type === "operation") {
               operations.push({
+                at: operation.at,
                 durationMs: operation.durationMs,
                 kind: operation.kind ?? "",
                 name: operation.name ?? "",
@@ -291,6 +327,7 @@ export async function installBrowserBenchPage(
           min: sorted[0] ?? 0,
           p50: percentile(0.5),
           p90: percentile(0.9),
+          p99: percentile(0.99),
         };
       };
       const timeMutation = async (
@@ -298,12 +335,15 @@ export async function installBrowserBenchPage(
         run: () => Promise<unknown>,
       ): Promise<BrowserLatencyBenchSample> => {
         const before = operations.length;
+        const spanBefore = spans.length;
         const startedAt = performance.now();
         await run();
-        const measuredMs = performance.now() - startedAt;
+        const resolvedAt = performance.now();
+        const measuredMs = resolvedAt - startedAt;
         const event = operations
           .slice(before)
           .find((entry) => entry.kind === "mutation" && entry.phase === "finish");
+        const windowSpans = spans.slice(spanBefore).slice(0, maxSampleSpans);
         if (!devtoolsEnabled) {
           return {
             commitMs: 0,
@@ -325,6 +365,8 @@ export async function installBrowserBenchPage(
           notifyMs: event.timing.notifyMs,
           operation,
           outsideRuntimeMs: (event.durationMs ?? 0) - event.timing.totalMs,
+          spans: windowSpans,
+          timing: event.timing,
           totalRuntimeMs: event.timing.totalMs,
         };
       };
@@ -332,7 +374,7 @@ export async function installBrowserBenchPage(
         activeScenario: BrowserLatencyBenchScenario,
         iterations: number,
         warmups: number,
-        latencyP90BudgetMs: number,
+        latencyP99BudgetMs: number,
       ): Promise<BrowserLatencyBenchResult> => {
         const seedStartedAt = performance.now();
         const seeded: Array<{ _id: string; title: string }> = [];
@@ -362,11 +404,24 @@ export async function installBrowserBenchPage(
         }
         rows = await queryRows();
         const summaries = {
+          argsEncodeMs: summarize(samples.map((sample) => sample.timing?.argsEncodeMs ?? 0)),
+          batchMs: summarize(samples.map((sample) => sample.timing?.batchMs ?? 0)),
+          beginMs: summarize(samples.map((sample) => sample.timing?.beginMs ?? 0)),
           commitMs: summarize(samples.map((sample) => sample.commitMs)),
           envelopeMs: summarize(samples.map((sample) => sample.envelopeMs)),
+          handlerMs: summarize(samples.map((sample) => sample.timing?.handlerMs ?? 0)),
           measuredMs: summarize(samples.map((sample) => sample.measuredMs)),
           notifyMs: summarize(samples.map((sample) => sample.notifyMs)),
           outsideRuntimeMs: summarize(samples.map((sample) => sample.outsideRuntimeMs)),
+          prepareMs: summarize(samples.map((sample) => sample.timing?.prepareMs ?? 0)),
+          resultEncodeMs: summarize(samples.map((sample) => sample.timing?.resultEncodeMs ?? 0)),
+          spanMs: summarize(
+            samples.flatMap((sample) =>
+              (sample.spans ?? [])
+                .filter((span) => span.phase === "finish")
+                .map((span) => span.durationMs),
+            ),
+          ),
           totalRuntimeMs: summarize(samples.map((sample) => sample.totalRuntimeMs)),
         };
         const suspicious: string[] = [];
@@ -384,9 +439,13 @@ export async function installBrowserBenchPage(
             `outsideRuntime p90 ${summaries.outsideRuntimeMs.p90.toFixed(2)}ms dominates runtime p90 ${summaries.totalRuntimeMs.p90.toFixed(2)}ms`,
           );
         }
-        if (summaries.measuredMs.p90 > latencyP90BudgetMs) {
+        if (samples.length < minP99Samples) {
           suspicious.push(
-            `measured p90 ${summaries.measuredMs.p90.toFixed(2)}ms exceeds browser latency budget ${latencyP90BudgetMs}ms`,
+            `measured p99 is only meaningful with at least ${minP99Samples} samples; this run had ${samples.length}`,
+          );
+        } else if (summaries.measuredMs.p99 > latencyP99BudgetMs) {
+          suspicious.push(
+            `measured p99 ${summaries.measuredMs.p99.toFixed(2)}ms exceeds browser latency budget ${latencyP99BudgetMs}ms`,
           );
         }
         if (summaries.envelopeMs.p90 > 16) {

@@ -51,9 +51,9 @@ export function readBrowserLatencyBenchOptions(
       "EMBEDDED_BROWSER_BENCH_ITERATIONS",
       fallback.iterations || benchDefaults.browser.iterations,
     ),
-    latencyP90BudgetMs: readDefaultNumber(
+    latencyP99BudgetMs: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_LATENCY_P90_BUDGET_MS",
-      fallback.latencyP90BudgetMs || benchDefaults.browser.latencyP90BudgetMs,
+      fallback.latencyP99BudgetMs || benchDefaults.browser.latencyP99BudgetMs,
     ),
     out: process.env.EMBEDDED_BROWSER_BENCH_OUT ?? fallback.out,
     profile:

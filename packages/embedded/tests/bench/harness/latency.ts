@@ -33,7 +33,7 @@ export async function runBrowserLatencyBenchmark(
       }
       results.push(
         await pageA.evaluate(
-          async ({ iterations, latencyP90BudgetMs, scenario, warmups }) => {
+          async ({ iterations, latencyP99BudgetMs, scenario, warmups }) => {
             const bench = (
               globalThis as typeof globalThis & {
                 __embeddedBrowserBench: {
@@ -41,16 +41,16 @@ export async function runBrowserLatencyBenchmark(
                     scenario: BrowserLatencyBenchScenario,
                     iterations: number,
                     warmups: number,
-                    latencyP90BudgetMs: number,
+                    latencyP99BudgetMs: number,
                   ): Promise<BrowserLatencyBenchResult>;
                 };
               }
             ).__embeddedBrowserBench;
-            return await bench.run(scenario, iterations, warmups, latencyP90BudgetMs);
+            return await bench.run(scenario, iterations, warmups, latencyP99BudgetMs);
           },
           {
             iterations: options.iterations,
-            latencyP90BudgetMs: options.latencyP90BudgetMs,
+            latencyP99BudgetMs: options.latencyP99BudgetMs,
             scenario,
             warmups: options.warmups,
           },
@@ -74,7 +74,7 @@ export async function runBrowserLatencyBenchmark(
     browser: "chromium",
     generatedAt: new Date().toISOString(),
     iterations: options.iterations,
-    latencyP90BudgetMs: options.latencyP90BudgetMs,
+    latencyP99BudgetMs: options.latencyP99BudgetMs,
     notes: [
       "remote is disabled for all scenarios",
       "each scenario uses a fresh Playwright BrowserContext when available",
@@ -82,7 +82,7 @@ export async function runBrowserLatencyBenchmark(
       "each seeded row is verified by id before timing; list/watch queries use the demo API limit of 64",
       "observedRows counts the bounded metadata list, up to 64 rows; writes create metadata and a title with an empty document body",
       "measured mutation latency is the public browser client promise; totalRuntimeMs is worker runtime timing reported by embedded diagnostics",
-      `browser latency gate fails when measured p90 exceeds ${options.latencyP90BudgetMs}ms`,
+      `browser latency gate fails when measured p99 exceeds ${options.latencyP99BudgetMs}ms`,
     ],
     profile: options.profile,
     results,

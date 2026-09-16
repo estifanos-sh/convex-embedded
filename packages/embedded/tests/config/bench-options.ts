@@ -16,12 +16,12 @@ export const benchDefaults = {
     writers: [2, 6],
   },
   browser: {
-    iterations: 10,
+    iterations: 100,
     warmups: 3,
     profile: "smoke",
     rowCounts: [0, 10, 100, 1_000],
     tabs: ["one", "two"],
-    latencyP90BudgetMs: 10,
+    latencyP99BudgetMs: 10,
     timeoutMs: 300_000,
     scaleClients: 2,
     scaleDurationMs: 250,
@@ -92,9 +92,9 @@ export function browserBench() {
     profile: browserBenchProfile(),
     rowCounts: readList("EMBEDDED_BROWSER_BENCH_ROWS", defaults.rowCounts),
     tabs: readTabs("EMBEDDED_BROWSER_BENCH_TABS", defaults.tabs),
-    latencyP90BudgetMs: readDefaultNumber(
+    latencyP99BudgetMs: readDefaultNumber(
       "EMBEDDED_BROWSER_BENCH_LATENCY_P90_BUDGET_MS",
-      defaults.latencyP90BudgetMs,
+      defaults.latencyP99BudgetMs,
     ),
     timeoutMs: readDefaultNumber("EMBEDDED_BROWSER_BENCH_TIMEOUT_MS", defaults.timeoutMs),
     scaleClients: readDefaultNumber("EMBEDDED_BROWSER_BENCH_CLIENTS", defaults.scaleClients),

@@ -3,7 +3,7 @@ import type { BenchStats } from "./stats.js";
 
 export interface BrowserLatencyBenchOptions {
   iterations: number;
-  latencyP90BudgetMs: number;
+  latencyP99BudgetMs: number;
   out?: string;
   profile: "full" | "smoke";
   rowCounts: number[];
@@ -63,6 +63,28 @@ export interface BrowserLatencyBenchScenario {
   watchActive: boolean;
 }
 
+/** Runtime phase breakdown for one mutation; present only when devtools timing is enabled. */
+export interface BrowserLatencyBenchTiming {
+  argsEncodeMs: number;
+  batchMs: number;
+  beginMs: number;
+  commitMs: number;
+  handlerMs: number;
+  notifyMs: number;
+  prepareMs: number;
+  resultEncodeMs: number;
+  totalMs: number;
+}
+
+/** One worker span inside a sample's window; `seenAt` is its main-thread arrival time. */
+export interface BrowserLatencyBenchSpan {
+  at: number;
+  durationMs: number;
+  name: string;
+  phase: string;
+  seenAt: number;
+}
+
 export interface BrowserLatencyBenchSample {
   commitMs: number;
   envelopeMs: number;
@@ -71,6 +93,9 @@ export interface BrowserLatencyBenchSample {
   operation: string;
   outsideRuntimeMs: number;
   totalRuntimeMs: number;
+  /** Spans observed between this mutation's request and its resolution, capped per sample. */
+  spans?: BrowserLatencyBenchSpan[];
+  timing?: BrowserLatencyBenchTiming;
 }
 
 export interface BrowserLatencyBenchResult extends BrowserLatencyBenchScenario {
@@ -78,11 +103,18 @@ export interface BrowserLatencyBenchResult extends BrowserLatencyBenchScenario {
   samples: BrowserLatencyBenchSample[];
   seedMs: number;
   summaries: {
+    argsEncodeMs: BenchStats;
+    batchMs: BenchStats;
+    beginMs: BenchStats;
     commitMs: BenchStats;
     envelopeMs: BenchStats;
+    handlerMs: BenchStats;
     measuredMs: BenchStats;
     notifyMs: BenchStats;
     outsideRuntimeMs: BenchStats;
+    prepareMs: BenchStats;
+    resultEncodeMs: BenchStats;
+    spanMs: BenchStats;
     totalRuntimeMs: BenchStats;
   };
   suspicious: string[];
@@ -92,7 +124,7 @@ export interface BrowserLatencyBenchReport {
   browser: string;
   generatedAt: string;
   iterations: number;
-  latencyP90BudgetMs: number;
+  latencyP99BudgetMs: number;
   notes: string[];
   profile: "full" | "smoke";
   results: BrowserLatencyBenchResult[];
