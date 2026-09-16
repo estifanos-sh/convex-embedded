@@ -1442,6 +1442,12 @@ where
         Ok(tick)
     }
 
+    /// Drive the active page write to completion while keeping the push lane moving.
+    ///
+    /// A page write is a store job that can take a while; settlements that land meanwhile release
+    /// the next queued push here rather than waiting for the write to finish, so pull work never
+    /// paces the push lane. The reverse dependency stays: a new page write starts only once the
+    /// in-flight window is empty, so an echo can never displace a head whose verdict is pending.
     async fn drive_remote_write(&mut self, admission: WriteAdmission) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         while self.remote_write_active.is_some() {
@@ -1451,6 +1457,7 @@ where
                     tick.merge(received);
                     tick.sent += self.flush_outbound().await?;
                     tick.merge(self.remote_settlement_write()?);
+                    tick.merge(self.dispatch_ready_remote_pushes().await?);
                     tick.merge(self.queue_changed_subscription_results(admission).await?);
                 }
                 ActorEvent::RemoteWrite(applied) => {

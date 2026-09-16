@@ -2746,6 +2746,76 @@ async fn native_actor_waits_for_socket_without_a_pull_command() {
 }
 
 #[tokio::test]
+async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        mutation_settlements: VecDeque::from([
+            applied_push_result("first"),
+            applied_push_result("second"),
+        ]),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-write-does-not-pace-push.db");
+    store
+        .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    // Only the first envelope is hosted; the second is committed while a page write is still
+    // running when the first settles.
+    let dispatched = driver.dispatch_ready_remote_pushes().await.unwrap();
+    assert_eq!(dispatched.push_attempted, 1);
+    store
+        .remote_push_envelope_write("second", 2, &replay_envelope_json("second", 2), 2)
+        .unwrap();
+
+    let remote_write_release = Arc::new(Notify::new());
+    let release = Arc::clone(&remote_write_release);
+    driver.remote_write_active = Some(ActiveRemoteWrite {
+        future: Box::pin(async move {
+            release.notified().await;
+            Ok(empty_pull_result())
+        }),
+        pending: PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::Null)),
+            subscription: "active".to_owned(),
+            write: empty_remote_write("active"),
+        },
+    });
+
+    let drive_task = tokio::spawn(async move {
+        let tick = driver.drive_remote_write(WriteAdmission::Next).await.unwrap();
+        (driver, tick)
+    });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if sent_mutation_frames(&trace) == 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second push was not dispatched while the page write was still active");
+
+    remote_write_release.notify_one();
+    let (driver, tick) = drive_task.await.unwrap();
+    assert!(driver.remote_write_active.is_none());
+    assert_eq!(tick.push_accepted, 2);
+    assert_eq!(tick.pull_snapshots, 1);
+}
+
+#[tokio::test]
 async fn deferred_foreground_doc_push_runs_before_the_next_queued_remote_write() {
     let trace = Arc::new(Mutex::new(TransportTrace {
         auto_respond_to_mutations: true,
