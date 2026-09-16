@@ -276,6 +276,16 @@ jobs:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
         run: vp run '@estifanos-sh/convex-embedded#test:demo'
 
+      # One round at the smallest shape: the instrument that bounds end-to-end settlement runs on
+      # every change, against the same deployment, inside a few minutes. The full sweep stays a
+      # manual `vp run bench:causal`.
+      - name: Bound end-to-end settlement latency
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: >-
+          vp run '@estifanos-sh/convex-embedded#bench:causal' --
+          --rounds 1 --depths 0 --writers 2 --operations 10 --budget-ms 300000
+
       - name: Upload the durability witness
         if: always()
         uses: actions/upload-artifact@v7

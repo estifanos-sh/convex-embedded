@@ -44,8 +44,23 @@ const contentTypes: Record<string, string> = {
 export interface DemoSettlement {
   code?: string;
   functionName: string;
+  /** Milliseconds between dispatching the push and observing its verdict. */
+  hostedMs?: number;
   outcome: "applied" | "conflict" | "rejected";
   retainedRevisions?: Array<{ id: string; revId: string; table: string }>;
+}
+
+/**
+ * The bound on one hosted push round trip the demo lane certifies. A push executes in well under
+ * 200 ms on the deployment; the rest is network. Anything past this is the client pacing itself.
+ */
+export const DEMO_PUSH_ROUND_TRIP_P90_MS = 2_000;
+
+/** The p90 of a sample set, or `undefined` for an empty one. */
+export function p90(samples: readonly number[]): number | undefined {
+  if (samples.length === 0) return undefined;
+  const sorted = [...samples].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.9))];
 }
 
 /** Everything one page load observed through public client channels. */
@@ -421,7 +436,7 @@ export async function waitForDurableTitle(
   deployment: DemoDeployment,
   id: string,
   expected: string,
-  timeoutMs = 45_000,
+  timeoutMs = 20_000,
 ): Promise<string> {
   const settled = await pollFor(
     async () => (await deployment.getDocument(id))?.title ?? null,
@@ -436,7 +451,7 @@ export async function waitForSettlements(
   page: Page,
   functionName: string,
   count: number,
-  timeoutMs = 45_000,
+  timeoutMs = 20_000,
 ): Promise<DemoSettlement[]> {
   const settlements = await pollFor(
     async () =>

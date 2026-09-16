@@ -16,6 +16,8 @@ import type { Browser, BrowserContext, Page } from "playwright";
 import {
   clearDemoTitle,
   createDemoDocument,
+  DEMO_PUSH_ROUND_TRIP_P90_MS,
+  p90,
   recordDemoWitness,
   pageFailures,
   readDemoProbe,
@@ -211,13 +213,14 @@ describe("browser demo durability", () => {
     await expectNoLoss(second, id);
   }, 300_000);
 
-  test("settles a human-paced body burst within thirty seconds", async () => {
+  test("settles a human-paced body burst at hosted round-trip pace", async () => {
     const page = await openPage();
     const title = titleFor("body-burst");
     const id = await create(page, title);
     const editor = page.locator(".bn-editor").first();
     await editor.waitFor({ state: "visible", timeout: 60_000 });
     await editor.click();
+    const settledBeforeBurst = (await readDemoProbe(page)).settlements.length;
     const body = `${runId} human paced body burst`;
     await page.keyboard.type(body, { delay: 30 });
     expect(await readDemoBody(page)).toContain(body);
@@ -243,9 +246,23 @@ describe("browser demo durability", () => {
         );
       },
       undefined,
-      { timeout: 30_000 },
+      { timeout: 10_000 },
     );
-    expect(Date.now() - locallyDurableAt).toBeLessThan(30_000);
+    expect(Date.now() - locallyDurableAt).toBeLessThan(10_000);
+    const settlements = (await readDemoProbe(page)).settlements
+      .slice(settledBeforeBurst)
+      .filter(({ functionName }) => functionName === "documents:bodyApply");
+    expect(settlements.length).toBeGreaterThan(0);
+    expect(settlements.map(({ outcome }) => outcome)).toEqual(settlements.map(() => "applied"));
+    const roundTrips = settlements.flatMap(({ hostedMs }) =>
+      hostedMs === undefined ? [] : [hostedMs],
+    );
+    expect(roundTrips.length, "every settlement reports its hosted round trip").toBe(
+      settlements.length,
+    );
+    expect(p90(roundTrips), JSON.stringify(roundTrips)).toBeLessThanOrEqual(
+      DEMO_PUSH_ROUND_TRIP_P90_MS,
+    );
     await expectNoLoss(page, id);
   }, 180_000);
 

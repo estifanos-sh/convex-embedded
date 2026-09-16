@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { test } from "vitest";
+import { expect, test } from "vitest";
 
 import { causalBench } from "../config/bench-options.js";
 import { hostedRemoteUrl } from "../config/environment.js";
@@ -33,6 +33,7 @@ test.skipIf(process.env.EMBEDDED_BENCH_CAUSAL !== "1")(
     mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, `${JSON.stringify(report, null, 2)}\n`);
     print(report, output);
+    expect(report.slo.violations, "settlement latency service level").toEqual([]);
   },
   options.budgetMs,
 );
