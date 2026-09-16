@@ -3,7 +3,11 @@
 import type { EmbeddedDevtoolsSource } from "./core/types";
 import type { EmbeddedDevtoolsSinkOptions } from "./sink";
 
-export type { EmbeddedDevtoolsSource } from "./core/types";
+export type {
+  EmbeddedDevtoolsPerformance,
+  EmbeddedDevtoolsPerformanceBucket,
+  EmbeddedDevtoolsSource,
+} from "./core/types";
 
 /**
  * Options for mounting the browser-only embedded devtools panel.

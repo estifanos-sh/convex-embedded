@@ -4,6 +4,7 @@ import { TanStackDevtoolsCore } from "@tanstack/devtools";
 import type { EmbeddedClient } from "./runtime/client";
 import { createEmbeddedDevtoolsSource } from "./devtools/core/source";
 import { startEmbeddedDevtoolsSink } from "./devtools/sink";
+import { createEmbeddedDevtoolsPanel } from "./devtools/mount";
 import type { MountEmbeddedDevtoolsOptions, MountedEmbeddedDevtools } from "./devtools/types";
 
 export { createEmbeddedDevtoolsSource } from "./devtools/core/source";
@@ -14,6 +15,8 @@ export {
   type StartedEmbeddedDevtoolsSink,
 } from "./devtools/sink";
 export type {
+  EmbeddedDevtoolsPerformance,
+  EmbeddedDevtoolsPerformanceBucket,
   EmbeddedDevtoolsSource,
   MountEmbeddedDevtoolsOptions,
   MountedEmbeddedDevtools,
@@ -32,49 +35,59 @@ export function mountEmbeddedDevtools(
   client: EmbeddedClient,
   options: MountEmbeddedDevtoolsOptions = {},
 ): MountedEmbeddedDevtools {
-  const ownsSource = options.source === undefined;
-  const source = options.source ?? createEmbeddedDevtoolsSource(client);
-  const sink = options.sink === false ? undefined : startEmbeddedDevtoolsSink(client, options.sink);
+  const panel = createEmbeddedDevtoolsPanel(options, {
+    createSource: () => createEmbeddedDevtoolsSource(client),
+    startSink: () =>
+      startEmbeddedDevtoolsSink(client, options.sink === false ? undefined : options.sink),
+    loadApp: async () => {
+      const { mountEmbeddedDevtoolsApp } = await import("./devtools/ui/app");
+      return mountEmbeddedDevtoolsApp;
+    },
+  });
   const target = options.target ?? document.body;
   const host = document.createElement("div");
   target.append(host);
 
-  let renderToken = 0;
-  let destroyApp: (() => void) | undefined;
-  const destroyPanel = (): void => {
-    renderToken += 1;
-    destroyApp?.();
-    destroyApp = undefined;
-  };
   const devtools = new TanStackDevtoolsCore({
     config: {
       defaultOpen: options.defaultOpen ?? false,
       position: options.position ?? "bottom-right",
     },
-    plugins: [
-      {
-        id: "convex-embedded",
-        name: "Convex Embedded",
-        render: (el: HTMLElement) => {
-          destroyPanel();
-          const token = renderToken;
-          void import("./devtools/ui/app").then(({ mountEmbeddedDevtoolsApp }) => {
-            if (token !== renderToken) return;
-            destroyApp = mountEmbeddedDevtoolsApp(el, source);
-          });
-        },
-        destroy: destroyPanel,
-      },
-    ],
+    plugins: [panel.plugin],
   });
   devtools.mount(host);
+  let unmounted = false;
   return {
     unmount() {
-      destroyPanel();
-      sink?.stop();
-      if (ownsSource) source.dispose();
-      devtools.unmount();
-      host.remove();
+      if (unmounted) return;
+      unmounted = true;
+      let firstError: unknown;
+      let hasError = false;
+      try {
+        panel.dispose();
+      } catch (error) {
+        firstError = error;
+        hasError = true;
+      }
+      try {
+        devtools.unmount();
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== "Devtools is not mounted") {
+          if (!hasError) {
+            firstError = error;
+            hasError = true;
+          }
+        }
+      }
+      try {
+        host.remove();
+      } catch (error) {
+        if (!hasError) {
+          firstError = error;
+          hasError = true;
+        }
+      }
+      if (hasError) throw firstError;
     },
   };
 }

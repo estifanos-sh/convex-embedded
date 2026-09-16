@@ -15,6 +15,7 @@ import type {
 } from "../../runtime/runner";
 import { crdtView, type EmbeddedDevtoolsCrdt } from "./crdt";
 import { emptyReplication, type EmbeddedDevtoolsReplication } from "./replication";
+import { emptyPerformance, type EmbeddedDevtoolsPerformance } from "./performance";
 
 /** A devtools panel whose snapshot updates may be observed independently. */
 export type EmbeddedDevtoolsView =
@@ -42,6 +43,7 @@ export type {
   EmbeddedDevtoolsReplicationEvent,
   EmbeddedDevtoolsReplicationTotals,
 } from "./replication";
+export type { EmbeddedDevtoolsPerformance, EmbeddedDevtoolsPerformanceBucket } from "./performance";
 
 /** A table available to devtools data inspection. */
 export type EmbeddedDevtoolsTable = RunnerDevtoolsTable;
@@ -81,6 +83,7 @@ export interface EmbeddedDevtoolsSnapshot {
   crdt: EmbeddedDevtoolsCrdt;
   data: EmbeddedDevtoolsTable[];
   functions: EmbeddedDevtoolsFunction[];
+  performance: EmbeddedDevtoolsPerformance;
   replication: EmbeddedDevtoolsReplication;
   runtime: EmbeddedDevtoolsRuntime;
   scheduler: EmbeddedDevtoolsScheduler;
@@ -149,6 +152,7 @@ export function mergeSnapshots(
   replication: EmbeddedDevtoolsReplication,
   status: EmbeddedDevtoolsRuntime["status"] = "ready",
   error: string | null = null,
+  performance: EmbeddedDevtoolsPerformance = emptyPerformance(),
 ): EmbeddedDevtoolsSnapshot {
   return {
     activity: {
@@ -159,6 +163,7 @@ export function mergeSnapshots(
     crdt,
     data: runtime.data,
     functions: runtime.functions,
+    performance,
     replication,
     runtime: {
       runnerId: client.runnerId,

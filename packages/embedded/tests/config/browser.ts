@@ -1,4 +1,5 @@
 import { hostedRemoteUrl } from "./environment.js";
+import solid from "vite-plugin-solid";
 import { playwright } from "vite-plus/test/browser/providers/playwright";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
@@ -13,6 +14,7 @@ export const browserProject = {
     __CONVEX_EMBEDDED_HOSTED_URL__: JSON.stringify(hostedRemoteUrl() ?? null),
   },
   plugins: [
+    solid(),
     convexEmbedded({
       convexDir: browserConvexDir,
       local: browserLocalDir,
@@ -49,6 +51,7 @@ export const browserProject = {
     fileParallelism: false,
     include: [
       "tests/browser/artifact.ts",
+      "tests/browser/devtools-performance.tsx",
       "tests/browser/memory.ts",
       "tests/browser/field-author.ts",
       "tests/browser/protocol.ts",

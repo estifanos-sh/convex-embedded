@@ -20,6 +20,8 @@ import { emptyCrdt, emptySnapshot, mergeSnapshots } from "./types";
 import { crdtView } from "./crdt";
 import { ReplicationLog } from "./replication";
 import { runtimeFailureRecovery } from "./runtime-failure";
+import { PerformanceWindow } from "./performance";
+import { getTimerTime } from "../../lib/time";
 
 /**
  * Creates a live devtools source for an open embedded client.
@@ -53,6 +55,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private readonly pendingViews = new Set<EmbeddedDevtoolsView>();
   private readonly unsubscribe: () => void;
   private readonly replicationLog = new ReplicationLog();
+  private readonly performance = new PerformanceWindow();
   private crdt: EmbeddedDevtoolsCrdt = emptyCrdt();
 
   constructor(private readonly bridge: DevtoolsBridge) {
@@ -64,6 +67,9 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   getSnapshot(_view: EmbeddedDevtoolsView): EmbeddedDevtoolsSnapshot {
     if (!this.disposed && !this.runtime && !this.refreshPromise && this.runtimeStatus !== "error") {
       void this.readRuntime();
+    }
+    if (!this.disposed && this.performance.read(getTimerTime()) !== this.snapshot.performance) {
+      this.rebuild();
     }
     return this.snapshot;
   }
@@ -174,6 +180,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   clearActivity(): void {
     this.bridge.clearActivity();
     this.replicationLog.clear();
+    this.performance.clear();
     this.crdt = emptyCrdt();
     this.rebuild(true);
     this.emit("activity");
@@ -358,6 +365,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       this.clientSnapshotDirty = false;
     }
     const replication = this.replicationLog.read();
+    const performance = this.performance.read(getTimerTime());
     this.snapshot = mergeSnapshots(
       this.clientSnapshot,
       this.runtime,
@@ -365,6 +373,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       replication,
       this.runtimeStatus,
       this.runtimeError,
+      performance,
     );
   }
 
@@ -383,6 +392,9 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   }
 
   private queueDiagnostic(event: DiagnosticEvent): void {
+    if (event.type === "operation" || event.type === "remote") {
+      this.performance.record(event, event.at);
+    }
     if (event.type === "operation") this.queueView("activity", true);
     if (event.type === "span") this.queueView("activity");
     if (event.type === "operation" && event.kind === "upload") this.queueView("storage");

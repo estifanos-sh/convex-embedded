@@ -94,6 +94,72 @@ describe("devtools runtime recovery", () => {
 });
 
 describe("devtools snapshot serialization", () => {
+  test("exposes stable performance snapshots without operation replication invalidations", async () => {
+    const client = {} as EmbeddedClient;
+    const bridge = createDevtoolsBridge(client, {
+      canResetLocalStore: () => false,
+      clearActivity: () => undefined,
+      resetLocalStore: async () => undefined,
+      runFunction: async () => undefined,
+      runtime: async () => emptyRuntime(),
+      snapshot: emptyClient,
+    });
+    const source = createEmbeddedDevtoolsSource(client);
+    await source.refresh();
+    let replicationInvalidations = 0;
+    const stop = source.subscribe("replication", () => {
+      replicationInvalidations++;
+    });
+    await waitForInvalidation();
+    replicationInvalidations = 0;
+    try {
+      const first = source.getSnapshot("replication");
+      expect(source.getSnapshot("replication")).toBe(first);
+      bridge.emit({
+        at: 1,
+        id: 1,
+        kind: "mutation",
+        name: "write",
+        phase: "finish",
+        status: "success",
+        timing: {
+          argsEncodeMs: 0,
+          batchMs: 0,
+          beginMs: 0,
+          commitMs: 0,
+          handlerMs: 0,
+          mutationId: true,
+          notifyMs: 0,
+          prepareMs: 0,
+          resultEncodeMs: 0,
+          totalMs: 12,
+        },
+        type: "operation",
+      });
+      expect(source.getSnapshot("replication").performance.buckets[0]?.mutationDurationMaxMs).toBe(
+        12,
+      );
+      expect(replicationInvalidations).toBe(0);
+      bridge.emit({
+        at: 2,
+        attempt: 1,
+        localProgressWakeCount: 1,
+        status: "idle",
+        type: "remote",
+        wakeCount: 2,
+      });
+      expect(source.getSnapshot("replication").performance.buckets[0]?.ticks).toBe(0);
+      expect(source.getSnapshot("replication").replication.latest).toMatchObject({
+        localProgressWakeCount: 1,
+        wakeCount: 2,
+      });
+      await waitForInvalidation();
+      expect(replicationInvalidations).toBe(1);
+    } finally {
+      stop();
+      source.dispose();
+    }
+  });
   test("coalesces concurrent forced refreshes into one trailing snapshot", async () => {
     const client = {} as EmbeddedClient;
     const first = deferred<ReturnType<typeof emptyRuntime>>();

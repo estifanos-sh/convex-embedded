@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   EmbeddedDevtoolsReplicationAlert,
   EmbeddedDevtoolsReplicationEvent,
+  EmbeddedDevtoolsPerformance,
   EmbeddedDevtoolsReplicationTotals,
   EmbeddedDevtoolsSource,
 } from "../../core/types";
@@ -62,6 +63,7 @@ export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
         </div>
       </Show>
       <Totals totals={replication().totals} />
+      <PerformanceTotals performance={snapshot().performance} />
       <div class="ce-page-body">
         <div class="ce-admin-grid" data-detail={Boolean(event())}>
           <main class="ce-admin-main">
@@ -156,6 +158,56 @@ function Totals(props: { totals: EmbeddedDevtoolsReplicationTotals }) {
           </div>
         )}
       </For>
+    </div>
+  );
+}
+
+function PerformanceTotals(props: { performance: EmbeddedDevtoolsPerformance }) {
+  const performance = createMemo(() => props.performance);
+  return (
+    <For each={performance().buckets}>
+      {(bucket, index) => (
+        <section
+          class="ce-metrics"
+          data-performance-bucket={index() === 0 ? "current" : "previous"}
+        >
+          <div class="ce-metric ce-metric-wide">
+            <span>
+              {index() === 0 ? "Current 60-second bucket" : `Previous ${index()} 60-second bucket`}
+            </span>
+            <strong>Start: {bucket.startedAt} ms</strong>
+          </div>
+          <PerformanceMetric
+            label="Wake requests (count / local count)"
+            value={`${bucket.wakeRequests} / ${bucket.localProgressWakeRequests}`}
+          />
+          <PerformanceMetric
+            label="Remote ticks (count / transport-only count)"
+            value={`${bucket.ticks} / ${bucket.transportOnlyTicks}`}
+          />
+          <PerformanceMetric
+            label="Queue depth (max / last; items)"
+            value={`${bucket.queueDepthMax} / ${bucket.queueDepthLast}`}
+          />
+          <PerformanceMetric
+            label="Mutations (count / error count)"
+            value={`${bucket.mutationCount} / ${bucket.mutationErrors}`}
+          />
+          <PerformanceMetric
+            label="Mutation duration (sum / max; ms)"
+            value={`${bucket.mutationDurationSumMs} / ${bucket.mutationDurationMaxMs}`}
+          />
+        </section>
+      )}
+    </For>
+  );
+}
+
+function PerformanceMetric(props: { label: string; value: string }) {
+  return (
+    <div class="ce-metric">
+      <span>{props.label}</span>
+      <strong>{props.value}</strong>
     </div>
   );
 }

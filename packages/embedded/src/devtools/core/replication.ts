@@ -14,6 +14,8 @@ export interface EmbeddedDevtoolsReplicationEvent {
   attempt: number;
   durationMs?: number;
   error?: string;
+  wakeCount?: number;
+  localProgressWakeCount?: number;
   generation?: number;
   incarnation?: string;
   leaderFence?: string;
@@ -90,6 +92,10 @@ export class ReplicationLog {
       status: event.status,
       ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
       ...(event.error === undefined ? {} : { error: event.error }),
+      ...(event.wakeCount === undefined ? {} : { wakeCount: event.wakeCount }),
+      ...(event.localProgressWakeCount === undefined
+        ? {}
+        : { localProgressWakeCount: event.localProgressWakeCount }),
       ...(event.generation === undefined ? {} : { generation: event.generation }),
       ...(event.incarnation === undefined ? {} : { incarnation: event.incarnation }),
       ...(event.leaderFence === undefined ? {} : { leaderFence: event.leaderFence }),
