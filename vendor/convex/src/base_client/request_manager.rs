@@ -101,10 +101,13 @@ impl RequestManager {
         request.update_timestamp(ts);
         request.status = RequestStatus::Completed;
 
-        // Actions and errored mutations are ok to complete immediately
-        if request_type == RequestType::Action || errored {
-            self._remove_and_notify_completed(request_id);
-        }
+        // Embedded divergence (see UPSTREAM.md): upstream holds a successful mutation until a
+        // transition at or after its timestamp so a caller's queries reflect the write when its
+        // promise resolves. The embedded driver settles from the response itself and applies
+        // pages as they arrive, so the hold only put every subscribed query's re-execution on
+        // the settlement path.
+        let _ = errored;
+        self._remove_and_notify_completed(request_id);
         Ok(())
     }
 

@@ -1814,8 +1814,8 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
         .await
         .unwrap();
     assert!(
-        !driver.replay_lane.is_waiting_for_remote_write(),
-        "Convex settles the mutation only after the covering transition"
+        driver.replay_lane.is_waiting_for_remote_write(),
+        "the rebase verdict settles on its response, before the covering transition"
     );
     driver
         .receive_once_with_timeout(Duration::ZERO)
@@ -2816,8 +2816,8 @@ async fn deferred_foreground_doc_push_runs_before_the_next_queued_remote_write()
         &[
             "remote_write",
             "mutation_response",
-            "transition",
             "settlement",
+            "transition",
             "remote_write",
         ],
         "the deferred foreground DocPush did not settle before the next queued remote write",
