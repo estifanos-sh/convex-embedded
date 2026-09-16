@@ -8,6 +8,12 @@ reference to the relevant specification. Match the surrounding comment density.
 
 - don't run the dev server, that is manually handled by another proccess
 - we use vp and pnpm
+- temporary artifacts — hand-off docs, notes, design write-ups, patches, logs — never go in the repo
+  tree. Write them to a `.rifts/` directory or `/tmp`. Only tracked project documentation belongs in
+  the repository.
+- after changing package source, run `vp run bindings`: it rebuilds and touches the component
+  config so a running `convex dev` rebundles. `convex dev` resolves the component through `dist/`
+  and does not rebundle when `dist` changes.
 
 --- project-doc ---
 
