@@ -914,14 +914,16 @@ pub fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
     let revisions = decode_push_array(fields, "revisions", decode_settled_revision)?;
     let crdt = decode_push_array(fields, "crdt", decode_settled_crdt)?;
     let authoritative = decode_push_array(fields, "authoritative", decode_authoritative_change)?;
+    let (verdict, reason) = match outcome {
+        PushOutcome::Applied => (PushVerdict::Applied, None),
+        PushOutcome::Conflict | PushOutcome::Rejected | PushOutcome::Rebase => {
+            decode_push_failure(outcome, field("error")?)?
+        }
+    };
     Ok(PushResponse {
         mutation_id: codec::expect_string(field("mutationId")?, "mutationId")?,
-        verdict: match outcome {
-            PushOutcome::Applied => PushVerdict::Applied,
-            PushOutcome::Conflict | PushOutcome::Rejected | PushOutcome::Rebase => {
-                decode_push_failure(outcome, field("error")?)?
-            }
-        },
+        verdict,
+        reason,
         inserts,
         schedules,
         uploads,
@@ -931,15 +933,26 @@ pub fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
     })
 }
 
-/// Decode the closed replay failure shape. Reject every field except `code`, so arbitrary
-/// application text cannot enter the native/public transport at all.
-fn decode_push_failure(outcome: PushOutcome, value: &Value) -> RemoteResult<PushVerdict> {
+/// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
+const PUSH_REASON_MAX: usize = 512;
+
+/// Decode the closed replay failure shape. The only fields are `code` and, for a rejection, a
+/// bounded `reason`, so arbitrary application text enters the native/public transport only as
+/// that one truncated diagnostic and never as part of the durable disposition.
+fn decode_push_failure(
+    outcome: PushOutcome,
+    value: &Value,
+) -> RemoteResult<(PushVerdict, Option<String>)> {
     let Value::Object(fields) = value else {
         return Err(RemoteError::Protocol(
             "embedded:push settlement error must be an object".to_owned(),
         ));
     };
-    if fields.keys().any(|key| key != "code") {
+    let reason_allowed = outcome == PushOutcome::Rejected;
+    if fields
+        .keys()
+        .any(|key| key != "code" && !(reason_allowed && key == "reason"))
+    {
         return Err(RemoteError::Protocol(
             "embedded:push settlement error contains unknown fields".to_owned(),
         ));
@@ -950,16 +963,21 @@ fn decode_push_failure(outcome: PushOutcome, value: &Value) -> RemoteResult<Push
             RemoteError::Protocol("embedded:push settlement error missing code".to_owned())
         })
         .and_then(|value| codec::expect_string(value, "error.code"))?;
+    let reason = fields
+        .get("reason")
+        .map(|value| codec::expect_string(value, "error.reason"))
+        .transpose()?
+        .map(|reason| reason.chars().take(PUSH_REASON_MAX).collect::<String>());
     match outcome {
-        PushOutcome::Conflict if code == "EMBEDDED_CONFLICT" => Ok(PushVerdict::Conflict),
+        PushOutcome::Conflict if code == "EMBEDDED_CONFLICT" => Ok((PushVerdict::Conflict, None)),
         PushOutcome::Rejected => RejectionCode::parse(&code)
-            .map(PushVerdict::Rejected)
+            .map(|code| (PushVerdict::Rejected(code), reason))
             .ok_or_else(|| {
                 RemoteError::Protocol(
                     "embedded:push rejected settlement has invalid error code".to_owned(),
                 )
             }),
-        PushOutcome::Rebase if code == "EMBEDDED_REBASE" => Ok(PushVerdict::Rebase),
+        PushOutcome::Rebase if code == "EMBEDDED_REBASE" => Ok((PushVerdict::Rebase, None)),
         PushOutcome::Applied => Err(RemoteError::Protocol(
             "embedded:push applied settlement cannot carry an error".to_owned(),
         )),
@@ -1675,6 +1693,25 @@ mod tests {
     }
 
     #[test]
+    fn a_rejection_reason_is_carried_bounded_and_only_for_rejections() {
+        let long = "x".repeat(2_000);
+        let decoded = decode_push_response(&failure_response(
+            "rejected",
+            &serde_json::json!({ "code": "EMBEDDED_REJECTED", "reason": long }),
+        ))
+        .expect("a rejection reason decodes");
+        assert_eq!(decoded.verdict, PushVerdict::Rejected(RejectionCode::Rejected));
+        assert_eq!(decoded.reason.as_deref().map(str::len), Some(super::PUSH_REASON_MAX));
+
+        let decoded = decode_push_response(&failure_response(
+            "rejected",
+            &serde_json::json!({ "code": "EMBEDDED_DIVERGENCE" }),
+        ))
+        .expect("a reason is optional");
+        assert_eq!(decoded.reason, None);
+    }
+
+    #[test]
     fn malformed_or_unknown_push_failure_codes_are_rejected() {
         let cases = [
             ("conflict", serde_json::json!("not an object")),
@@ -1692,7 +1729,11 @@ mod tests {
             ("rejected", serde_json::json!({ "code": "CUT4_SEED" })),
             (
                 "rejected",
-                serde_json::json!({ "code": "EMBEDDED_REJECTED", "reason": "secret" }),
+                serde_json::json!({ "code": "EMBEDDED_REJECTED", "reason": 7 }),
+            ),
+            (
+                "conflict",
+                serde_json::json!({ "code": "EMBEDDED_CONFLICT", "reason": "not for conflicts" }),
             ),
             (
                 "rejected",

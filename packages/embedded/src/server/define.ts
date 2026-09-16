@@ -200,7 +200,13 @@ type SettlementBase = {
 };
 
 type ConflictSettlementError = { code: "EMBEDDED_CONFLICT" };
-type RejectedSettlementError = { code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE" };
+type RejectedSettlementError = {
+  code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+  /** Bounded diagnostic text; the durable disposition is the code alone. */
+  reason?: string;
+};
+
+const REJECTION_REASON_MAX = 512;
 type RebaseSettlementError = { code: "EMBEDDED_REBASE" };
 
 type SettlementInput = SettlementBase &
@@ -650,7 +656,7 @@ function buildMutationBuilder(
         }).catch(async (error: unknown) => {
           const failure = componentFailure(error);
           if (!failure) throw error;
-          throw replayFailure(failure.code, failure.targets);
+          throw replayFailure(failure.code, failure.targets, failure.reason);
         })) as Settlement;
         return { kind: "embeddedReplay", result: result ?? null, settlement: committed };
       },
@@ -710,6 +716,7 @@ const replayValidator = v.object({
 const conflictSettlementErrorValidator = v.object({ code: v.literal("EMBEDDED_CONFLICT") });
 const rejectedSettlementErrorValidator = v.object({
   code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_DIVERGENCE")),
+  reason: v.optional(v.string()),
 });
 const rebaseSettlementErrorValidator = v.object({ code: v.literal("EMBEDDED_REBASE") });
 
@@ -1478,7 +1485,7 @@ function buildPush(
                   changes,
                   crdtFields,
                 );
-          const settlement = failureSettlement(args.mutationId, failure.code);
+          const settlement = failureSettlement(args.mutationId, failure.code, failure.reason);
           return encodeSettlement(
             normalizeSettlement(
               (await (ctx.runMutation as any)(component.protocol.commit, {
@@ -1516,10 +1523,12 @@ function normalizeSettlement(settlement: Settlement): Settlement {
       return { ...settlement, error: { code: "EMBEDDED_REBASE" } };
     case "rejected": {
       const code = readSettlementErrorCode(settlement.error);
+      const reason = readSettlementErrorReason(settlement.error);
       return {
         ...settlement,
         error: {
           code: code === "EMBEDDED_DIVERGENCE" ? "EMBEDDED_DIVERGENCE" : "EMBEDDED_REJECTED",
+          ...(reason === undefined ? {} : { reason }),
         },
       };
     }
@@ -1545,7 +1554,11 @@ function encodeSettlement(settlement: Settlement): WireSettlement {
   return settlement;
 }
 
-function failureSettlement(mutationId: string, code: ReplayFailureCode): FailureSettlementInput {
+function failureSettlement(
+  mutationId: string,
+  code: ReplayFailureCode,
+  reason?: string,
+): FailureSettlementInput {
   const base = {
     mutationId,
     inserts: [],
@@ -1559,15 +1572,32 @@ function failureSettlement(mutationId: string, code: ReplayFailureCode): Failure
     case "EMBEDDED_REBASE":
       return { ...base, outcome: "rebase", error: { code } };
     case "EMBEDDED_DIVERGENCE":
-    case "EMBEDDED_REJECTED":
-      return { ...base, outcome: "rejected", error: { code } };
+    case "EMBEDDED_REJECTED": {
+      const bounded = boundedRejectionReason(reason);
+      return {
+        ...base,
+        outcome: "rejected",
+        error: { code, ...(bounded === undefined ? {} : { reason: bounded }) },
+      };
+    }
   }
+}
+
+function boundedRejectionReason(reason: string | undefined): string | undefined {
+  if (reason === undefined || reason.length === 0) return undefined;
+  return Array.from(reason).slice(0, REJECTION_REASON_MAX).join("");
 }
 
 function readSettlementErrorCode(error: unknown): string | undefined {
   if (error === null || typeof error !== "object" || Array.isArray(error)) return undefined;
   const code = (error as Record<string, unknown>).code;
   return typeof code === "string" ? code : undefined;
+}
+
+function readSettlementErrorReason(error: unknown): string | undefined {
+  if (error === null || typeof error !== "object" || Array.isArray(error)) return undefined;
+  const reason = (error as Record<string, unknown>).reason;
+  return boundedRejectionReason(typeof reason === "string" ? reason : undefined);
 }
 
 function assertWireAfterImages(

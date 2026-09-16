@@ -125,6 +125,7 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
     let response = storage::PushResponse {
         mutation_id: "edit".to_owned(),
         verdict: storage::PushVerdict::Applied,
+        reason: None,
         inserts: vec![],
         schedules: vec![],
         uploads: vec![],
@@ -198,6 +199,7 @@ fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
     let response = storage::PushResponse {
         mutation_id: "edit".to_owned(),
         verdict: storage::PushVerdict::Applied,
+        reason: None,
         inserts: vec![],
         schedules: vec![],
         uploads: vec![],

@@ -82,7 +82,7 @@
       "pushArgs": "sha256:1260fa348e9aab03195344f37a89d2141d8fea5f2c156e141963725f3e39625a",
       "uploadArgs": "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",
       "pullReturns": "sha256:0d01d374e3a689a2ec65392af92a5e8b8e882356ae40f4e9ca0581a39be17495",
-      "pushReturns": "sha256:c0a58e299096836126de3b821c1cb15c5eafd0552edb5534c6875c26a5ff5f4f",
+      "pushReturns": "sha256:59540ff233aee431a3cba0a07e6c83a6d9e069802a332ef51a163fee8e02b34b",
       "uploadReturns": "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986"
     },
     "discriminators": {

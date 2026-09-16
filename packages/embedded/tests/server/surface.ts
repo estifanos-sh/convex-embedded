@@ -2956,7 +2956,51 @@ describe("server surface", () => {
       };
       const response = await invokePush(embedded, ctx, mutationPushRequest("documents:write", {}));
       expect(response).toMatchObject({ outcome: settlement.outcome, error: { code: expected } });
-      expect((response as { error: Record<string, unknown> }).error).toEqual({ code: expected });
+      expect((response as { error: Record<string, unknown> }).error).toEqual(
+        settlement.outcome === "rejected" ? { code: expected, reason: "raw" } : { code: expected },
+      );
+    }
+  });
+
+  test("bounds a rejection reason and drops an empty one", async () => {
+    const replayWrite = {
+      [Symbol.for("toReferencePath")]: "components/embedded/protocol:replayWrite",
+    };
+    const pushComponent = {
+      protocol: { installation: {}, pull: componentPullReference, replayWrite },
+    } as unknown as ComponentApi<"embedded">;
+    const embedded = defineEmbedded({ component: pushComponent, schema });
+    const base = {
+      mutationId: "mutation-1",
+      inserts: [],
+      schedules: [],
+      uploads: [],
+      revisions: [],
+      crdt: [],
+      authoritative: [],
+      outcome: "rejected",
+    };
+    const cases = [
+      { reason: "x".repeat(2_000), expected: "x".repeat(512) },
+      { reason: "", expected: undefined },
+      { reason: 7, expected: undefined },
+    ];
+    for (const { reason, expected } of cases) {
+      const settlement = { ...base, error: { code: "EMBEDDED_REJECTED", reason } };
+      const ctx = {
+        auth: { getUserIdentity: async () => null },
+        meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
+        runMutation: async (reference: unknown) => {
+          if (reference === replayWrite) return settlement;
+          throw new Error("unexpected mutation after cached settlement");
+        },
+      };
+      const response = await invokePush(embedded, ctx, mutationPushRequest("documents:write", {}));
+      expect((response as { error: Record<string, unknown> }).error).toEqual(
+        expected === undefined
+          ? { code: "EMBEDDED_REJECTED" }
+          : { code: "EMBEDDED_REJECTED", reason: expected },
+      );
     }
   });
 

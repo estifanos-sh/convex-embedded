@@ -2483,12 +2483,23 @@ where
             return Ok((tick, response_outcome));
         }
         self.replay_rebase_retried = None;
+        let cause = response.reason.as_deref().map(|reason| {
+            let code = match response.verdict {
+                storage::PushVerdict::Rejected(code) => Some(code.as_str()),
+                _ => None,
+            };
+            RemoteMutationCause::new(code, reason)
+        });
+        if cause.is_some() && tick.push_error.is_none() {
+            tick.push_error = cause.as_ref().map(RemoteMutationCause::describe);
+        }
         let producer = RemoteMutationSettlementProducer::new(
             &envelope.mutation_id,
             &envelope.function,
             response.verdict,
         )
         .expect("non-rebase push verdict produces a terminal settlement")
+        .cause(cause)
         .hosted_ms(hosted_ms);
         let projections = self.authoritative_projections(&queued, envelope, &response, now)?;
         let crdt = if response_outcome == PushOutcome::Applied {

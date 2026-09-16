@@ -629,6 +629,9 @@ pub enum AuthoritativeChange {
 pub struct PushResponse {
     pub mutation_id: String,
     pub verdict: PushVerdict,
+    /// The deployment's bounded explanation of a rejection. Diagnostic only: it is reported on the
+    /// tick and never persisted, and the durable disposition stays the closed code.
+    pub reason: Option<String>,
     pub inserts: Vec<SettledInsert>,
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
