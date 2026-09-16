@@ -20,6 +20,11 @@ pub trait RemoteStore {
         0
     }
 
+    /// Milliseconds the caller has spent blocked waiting on store jobs since this store opened.
+    fn store_wait_ms(&self) -> u64 {
+        0
+    }
+
     fn schema_table_names(&self) -> Result<Vec<String>, StorageError>;
     fn identity_write(
         &self,
@@ -317,6 +322,9 @@ impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
     }
     fn store_write_count(&self) -> usize {
         self.as_ref().store_write_count()
+    }
+    fn store_wait_ms(&self) -> u64 {
+        self.as_ref().store_wait_ms()
     }
     fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
         self.as_ref().schema_table_names()

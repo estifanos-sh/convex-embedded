@@ -10,14 +10,12 @@
 //! thread in that architecture. `clockRead` is the one synchronous method: it touches
 //! only the in-memory clock, never the database.
 
-#[cfg(target_arch = "wasm32")]
-use std::time::Instant;
 use std::{
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard, PoisonError,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use convex::AuthenticationToken;
@@ -663,6 +661,7 @@ pub struct JsRemoteMutationSettlement {
     pub code: Option<String>,
     pub cause: Option<JsRemoteMutationCause>,
     pub retained_revisions: Vec<JsReroot>,
+    pub hosted_ms: f64,
 }
 
 #[napi(object)]
@@ -693,6 +692,9 @@ pub struct JsRemoteTick {
     pub sent: u32,
     pub store_jobs: u32,
     pub store_writes: u32,
+    pub store_wait_ms: f64,
+    pub turn_ms: f64,
+    pub push_hosted_ms_max: f64,
     pub pull_changes_applied: u32,
     pub pull_snapshots: u32,
     pub pull_diagnostics: u32,
@@ -763,6 +765,7 @@ struct WasmRemoteStore {
     dispatch: ThreadsafeFunction<WasmStoreJob, ErrorStrategy::Fatal>,
     job_count: Arc<AtomicUsize>,
     write_count: Arc<AtomicUsize>,
+    wait_ms: Arc<AtomicU64>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -772,6 +775,7 @@ impl WasmRemoteStore {
             dispatch,
             job_count: Arc::new(AtomicUsize::new(0)),
             write_count: Arc::new(AtomicUsize::new(0)),
+            wait_ms: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -802,6 +806,7 @@ impl WasmRemoteStore {
         let slot = Arc::new(Mutex::new(None));
         let done = Arc::clone(&slot);
         let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let started = Instant::now();
         self.post(
             ThreadsafeFunctionCallMode::Blocking,
             Box::new(move |store| {
@@ -809,7 +814,10 @@ impl WasmRemoteStore {
                 tx.send(()).ok();
             }),
         )?;
-        rx.recv().map_err(|_| lane_terminated())?;
+        let received = rx.recv();
+        self.wait_ms
+            .fetch_add(elapsed_ms(started), Ordering::Relaxed);
+        received.map_err(|_| lane_terminated())?;
         let result = lock(&slot).take();
         result.ok_or_else(lane_terminated)?
     }
@@ -867,6 +875,10 @@ impl WasmRemoteStore {
             result
         })
     }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1851,6 +1863,7 @@ impl Store {
                 jobs: inner.jobs.clone(),
                 job_count: Arc::new(AtomicUsize::new(0)),
                 write_count: Arc::new(AtomicUsize::new(0)),
+                wait_ms: Arc::new(AtomicU64::new(0)),
             }),
         )
         .map_err(map_remote_err)?;
@@ -2422,6 +2435,7 @@ struct NativeRemoteStore {
     jobs: std::sync::mpsc::Sender<Job>,
     job_count: Arc<AtomicUsize>,
     write_count: Arc<AtomicUsize>,
+    wait_ms: Arc<AtomicU64>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2432,14 +2446,17 @@ impl NativeRemoteStore {
         F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
     {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let started = Instant::now();
         self.jobs
             .send(Box::new(move |store| {
                 tx.send(work(store)).ok();
             }))
             .map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?;
         self.job_count.fetch_add(1, Ordering::Relaxed);
-        rx.recv()
-            .map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?
+        let received = rx.recv();
+        self.wait_ms
+            .fetch_add(elapsed_ms(started), Ordering::Relaxed);
+        received.map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?
     }
 
     fn run_write<T, F>(&self, work: F) -> Result<T, StorageError>
@@ -2509,6 +2526,10 @@ impl RemoteStore for NapiRemoteStore {
 
     fn store_write_count(&self) -> usize {
         self.write_count.load(Ordering::Relaxed)
+    }
+
+    fn store_wait_ms(&self) -> u64 {
+        self.wait_ms.load(Ordering::Relaxed)
     }
 
     fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
@@ -3031,6 +3052,9 @@ fn js_remote_tick(tick: remote::RemoteTick) -> JsRemoteTick {
         sent: saturating_u32(tick.sent),
         store_jobs: saturating_u32(tick.store_jobs),
         store_writes: saturating_u32(tick.store_writes),
+        store_wait_ms: tick.store_wait_ms as f64,
+        turn_ms: tick.turn_ms as f64,
+        push_hosted_ms_max: tick.push_hosted_ms_max as f64,
         pull_changes_applied: saturating_u32(tick.pull_changes_applied),
         pull_snapshots: saturating_u32(tick.pull_snapshots),
         pull_diagnostics: saturating_u32(tick.pull_diagnostics),
@@ -3058,6 +3082,7 @@ fn js_reroot(reroot: storage::RetainedRevision) -> JsReroot {
 fn js_remote_mutation_settlement(
     settlement: remote::RemoteMutationSettlement,
 ) -> JsRemoteMutationSettlement {
+    let hosted_ms = settlement.hosted_ms() as f64;
     let (mutation_id, function_name, outcome, cause, retained_revisions) = settlement.into_parts();
     JsRemoteMutationSettlement {
         mutation_id,
@@ -3069,6 +3094,7 @@ fn js_remote_mutation_settlement(
             JsRemoteMutationCause { code, message }
         }),
         retained_revisions: retained_revisions.into_iter().map(js_reroot).collect(),
+        hosted_ms,
     }
 }
 
@@ -4324,6 +4350,7 @@ mod tests {
             jobs,
             job_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             write_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            wait_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
 
         assert_eq!(
@@ -4377,6 +4404,7 @@ mod tests {
             jobs,
             job_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             write_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            wait_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         remote
             .run(|store| {

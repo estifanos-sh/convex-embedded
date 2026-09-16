@@ -41,6 +41,7 @@ export function startRemoteLoop(
   let attempt = 0;
   let consecutiveErrors = 0;
   let pullDiagnostic: string | undefined;
+  let pullStartedAt = 0;
   const paused = () => options?.paused?.() === true;
   const stale = () => options?.fresh?.() === false;
   const schedule = (delay: number) => {
@@ -68,6 +69,7 @@ export function startRemoteLoop(
     emit(
       {
         ...event,
+        ...(tick === undefined ? {} : { durationMs: getTimerTime() - pullStartedAt }),
         ...(requestedWakes === 0 ? {} : { wakeCount: requestedWakes }),
         ...(localWakes === 0 ? {} : { localProgressWakeCount: localWakes }),
       },
@@ -119,6 +121,7 @@ export function startRemoteLoop(
     attempt += 1;
     options?.lifecycle?.active();
     let nextDelay: number | undefined;
+    pullStartedAt = getTimerTime();
     void ensureIdentity()
       .then(() => remote.pull(localProgress))
       .then((tick) => {

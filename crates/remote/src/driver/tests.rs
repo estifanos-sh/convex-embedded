@@ -1882,12 +1882,14 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
                 envelope: Box::new(first),
             },
             result: first_result,
+            sent_at: 0,
         },
         InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(second),
             },
             result: second_result,
+            sent_at: 0,
         },
     ]);
 
@@ -1938,7 +1940,8 @@ fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
         driver.complete_remote_push(
             &envelope,
             &applied_push_result("applied"),
-            RemoteTick::default()
+            RemoteTick::default(),
+            0,
         ),
         Err(RemoteError::Storage(_))
     ));
@@ -1953,6 +1956,7 @@ fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
             &envelope,
             &applied_push_result("applied"),
             RemoteTick::default(),
+            0,
         )
         .unwrap();
     assert_eq!(outcome, PushOutcome::Applied);
@@ -1985,6 +1989,7 @@ fn rejected_settlement_keeps_only_its_closed_code() {
             &envelope,
             &rejected_push_result("rejected", "EMBEDDED_DIVERGENCE"),
             RemoteTick::default(),
+            0,
         )
         .unwrap();
     assert_eq!(outcome, PushOutcome::Rejected);
@@ -2027,6 +2032,7 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
             envelope: Box::new(second),
         },
         result: second_result,
+        sent_at: 0,
     });
 
     let changed = driver.dispatch_ready_remote_pushes().await.unwrap();
@@ -2082,6 +2088,7 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
             envelope: Box::new(second),
         },
         result: second_result,
+        sent_at: 0,
     });
 
     driver.dispatch_ready_remote_pushes().await.unwrap();
@@ -2353,6 +2360,7 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
             envelope: Box::new(staged),
         },
         result: edit_result,
+        sent_at: 0,
     });
     edit_send.send(rebase_push_result("edit")).unwrap();
     assert_eq!(driver.remote_settlement_write().unwrap().push_rebases, 1);
@@ -2401,6 +2409,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
             envelope: Box::new(staged),
         },
         result: edit_result,
+        sent_at: 0,
     });
     edit_send.send(rebase_push_result("edit")).unwrap();
     assert_eq!(driver.remote_settlement_write().unwrap().push_rebases, 1);
@@ -2433,6 +2442,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
             envelope: Box::new(staged),
         },
         result,
+        sent_at: 0,
     });
     send.send(rebase_push_result("edit")).unwrap();
     let tick = driver.remote_settlement_write().unwrap();
@@ -2470,6 +2480,7 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
                 envelope: Box::new(staged),
             },
             result,
+            sent_at: 0,
         });
         send.send(rebase_push_result("edit")).unwrap();
         let tick = driver.remote_settlement_write().unwrap();
@@ -2524,6 +2535,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
             envelope: Box::new(envelope),
         },
         result,
+        sent_at: 0,
     });
     driver.stage_remote_write(PendingRemoteWrite {
         pull_changes: 0,
@@ -3059,12 +3071,14 @@ fn crdt_rebase_retains_the_durable_envelope_without_early_acceptance() {
                 envelope: Box::new(edit),
             },
             result: edit_result,
+            sent_at: 0,
         },
         InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(suffix),
             },
             result: suffix_result,
+            sent_at: 0,
         },
     ]);
 
@@ -3127,12 +3141,14 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
                 envelope: Box::new(first),
             },
             result: first_result,
+            sent_at: 0,
         },
         InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(suffix),
             },
             result: suffix_result,
+            sent_at: 0,
         },
     ]);
 
@@ -3197,12 +3213,14 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
                 envelope: Box::new(front),
             },
             result: front_result,
+            sent_at: 0,
         },
         InflightRemotePush {
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(suffix),
             },
             result: suffix_result,
+            sent_at: 0,
         },
     ]);
 
@@ -3260,6 +3278,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
             envelope: Box::new(envelope),
         },
         result,
+        sent_at: 0,
     });
 
     send.send(mutation_reuse_result("applied")).unwrap();
@@ -3835,6 +3854,7 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
             envelope: Box::new(staged),
         },
         result: edit_result,
+        sent_at: 0,
     });
     edit_send.send(rebase_push_result("edit")).unwrap();
     let rebase = driver.remote_settlement_write().unwrap();
@@ -5717,6 +5737,7 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
                 ),
             },
             result,
+            sent_at: 0,
         });
     }
 

@@ -217,6 +217,9 @@ describe("remoteTickChangesStore", () => {
     sent: 0,
     settlements: [],
     storeJobs: 0,
+    storeWaitMs: 0,
+    turnMs: 0,
+    pushHostedMsMax: 0,
   };
 
   test.each(["pullSnapshots", "pullChangesApplied", "rowsApplied", "pushAccepted", "pushed"])(

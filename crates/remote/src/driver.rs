@@ -303,6 +303,9 @@ pub struct RemoteDriver<
     inflight_remote_push: VecDeque<InflightRemotePush>,
     store: S,
     store_writes_before: usize,
+    store_wait_before: u64,
+    /// Monotonic start of the actor turn whose tick is being built, if one is open.
+    turn_started_at: Option<u64>,
     transport: T,
     uploader: U,
     #[cfg(test)]
@@ -421,6 +424,8 @@ impl ReplayLane {
 struct InflightRemotePush {
     kind: InflightRemotePushKind,
     result: oneshot::Receiver<FunctionResult>,
+    /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.
+    sent_at: u64,
 }
 
 enum InflightRemotePushKind {
@@ -612,6 +617,8 @@ where
             inflight_remote_push: VecDeque::new(),
             store,
             store_writes_before,
+            store_wait_before: 0,
+            turn_started_at: None,
             transport,
             uploader,
             #[cfg(test)]
@@ -807,7 +814,19 @@ where
         let store_writes = self.store.store_write_count();
         tick.store_writes += store_writes.saturating_sub(self.store_writes_before);
         self.store_writes_before = store_writes;
+        let store_wait = self.store.store_wait_ms();
+        tick.store_wait_ms += store_wait.saturating_sub(self.store_wait_before);
+        self.store_wait_before = store_wait;
+        if let Some(started) = self.turn_started_at.take() {
+            tick.turn_ms += self.clock.monotonic_ms().saturating_sub(started);
+        }
         Ok(())
+    }
+
+    fn turn_begin(&mut self) {
+        if self.turn_started_at.is_none() {
+            self.turn_started_at = Some(self.clock.monotonic_ms());
+        }
     }
 
     fn schema_table_names(&mut self) -> RemoteResult<Vec<String>> {
@@ -1051,12 +1070,14 @@ where
                 && self.connected
                 && self.has_deferred_pull_work()
             {
+                self.turn_begin();
                 if let Some(tick) = self.advance_deferred_pull_work().await? {
                     if self.should_observe(&tick) {
                         observe(tick);
                     }
                     continue;
                 }
+                self.turn_started_at = None;
             }
 
             // A disconnected actor has no socket ingress to wake it, so it asks the host for a
@@ -1097,27 +1118,12 @@ where
                     if self.connected {
                         continue;
                     }
-                    match self.reconnect(self.last_close_reason.clone()).await {
-                        Ok(true) => {
-                            let tick = self
-                                .complete_actor_turn(RemoteTick {
-                                    connected: Some(true),
-                                    reconnected: true,
-                                    ..RemoteTick::default()
-                                })
-                                .await?;
-                            if self.should_observe(&tick) {
-                                observe(tick);
-                            }
-                        }
-                        Ok(false) => observe(RemoteTick {
-                            connected: Some(false),
-                            ..RemoteTick::default()
-                        }),
-                        Err(error) => return Err(error),
+                    if let Some(tick) = self.reconnect_turn().await? {
+                        observe(tick);
                     }
                 }
                 ActorEvent::RemoteWrite(applied) => {
+                    self.turn_begin();
                     let written = self.complete_remote_write(applied).await?;
                     let tick = if deferred_commands.is_empty() {
                         self.complete_actor_turn(written).await?
@@ -1129,6 +1135,7 @@ where
                     }
                 }
                 ActorEvent::Transport(received) => {
+                    self.turn_begin();
                     let received = self.receive_event(received).await?;
                     let tick = self.complete_actor_turn(received).await?;
                     if self.should_observe(&tick) {
@@ -1137,6 +1144,25 @@ where
                 }
             }
         }
+    }
+
+    /// One reconnect attempt from a host wake: the tick to observe, if any.
+    async fn reconnect_turn(&mut self) -> RemoteResult<Option<RemoteTick>> {
+        if !self.reconnect(self.last_close_reason.clone()).await? {
+            return Ok(Some(RemoteTick {
+                connected: Some(false),
+                ..RemoteTick::default()
+            }));
+        }
+        self.turn_begin();
+        let tick = self
+            .complete_actor_turn(RemoteTick {
+                connected: Some(true),
+                reconnected: true,
+                ..RemoteTick::default()
+            })
+            .await?;
+        Ok(self.should_observe(&tick).then_some(tick))
     }
 
     /// Wait for the next thing the actor must react to, in a fixed priority order.
@@ -1227,6 +1253,7 @@ where
         command: RemoteCommand,
         commands: &mpsc::Receiver<RemoteCommand>,
     ) -> RemoteResult<bool> {
+        self.turn_begin();
         match command {
             RemoteCommand::PullOnce { response } => {
                 let result = match self.pull_interruptible(|| !commands.is_empty()).await {
@@ -1448,7 +1475,9 @@ where
             if self.replay_lane.is_discarding() {
                 continue;
             }
-            self.remote_result_write(inflight.kind, &result, &mut tick)?;
+            let hosted_ms = self.clock.monotonic_ms().saturating_sub(inflight.sent_at);
+            tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
+            self.remote_result_write(inflight.kind, hosted_ms, &result, &mut tick)?;
         }
         if self.inflight_remote_push.is_empty() {
             self.replay_lane = self.replay_lane.settle_window();
@@ -1480,12 +1509,13 @@ where
     fn remote_result_write(
         &mut self,
         kind: InflightRemotePushKind,
+        hosted_ms: u64,
         result: &FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         match kind {
             InflightRemotePushKind::Mutation { envelope } => {
-                self.remote_mutation_settle(envelope.as_ref(), result, tick)
+                self.remote_mutation_settle(envelope.as_ref(), hosted_ms, result, tick)
             }
         }
     }
@@ -1493,13 +1523,14 @@ where
     fn remote_mutation_settle(
         &mut self,
         envelope: &PushEnvelope,
+        hosted_ms: u64,
         result: &FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         if self.remote_mutation_replay_write(envelope, result)? {
             return Ok(());
         }
-        self.remote_mutation_complete(envelope, result, tick)
+        self.remote_mutation_complete(envelope, hosted_ms, result, tick)
     }
 
     fn remote_mutation_replay_write(
@@ -1534,11 +1565,12 @@ where
     fn remote_mutation_complete(
         &mut self,
         envelope: &PushEnvelope,
+        hosted_ms: u64,
         result: &FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         let (settlement, outcome) =
-            self.complete_remote_push(envelope, result, RemoteTick::default())?;
+            self.complete_remote_push(envelope, result, RemoteTick::default(), hosted_ms)?;
         tick.merge(settlement);
         if self.replay_lane.is_waiting_for_remote_write() {
             // A rebase leaves the current durable envelope at the queue front. Drain the
@@ -2185,6 +2217,7 @@ where
                     envelope: Box::new(envelope),
                 },
                 result,
+                sent_at: self.clock.monotonic_ms(),
             });
             tick.push_attempted += 1;
         }
@@ -2394,6 +2427,7 @@ where
         envelope: &PushEnvelope,
         result: &FunctionResult,
         result_tick: RemoteTick,
+        hosted_ms: u64,
     ) -> RemoteResult<(RemoteTick, PushOutcome)> {
         let mut tick = RemoteTick::default();
         let response = mutation_push_response(envelope, result)?;
@@ -2431,7 +2465,8 @@ where
                     None,
                     "Replay was rebased twice against a CRDT witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
                 );
-                let retired = self.reject_remote_push(envelope, Some(&cause), result_tick)?;
+                let retired =
+                    self.reject_remote_push(envelope, Some(&cause), result_tick, hosted_ms)?;
                 tick.merge(retired);
                 return Ok((tick, PushOutcome::Rejected));
             }
@@ -2446,7 +2481,8 @@ where
             &envelope.function,
             response.verdict,
         )
-        .expect("non-rebase push verdict produces a terminal settlement");
+        .expect("non-rebase push verdict produces a terminal settlement")
+        .hosted_ms(hosted_ms);
         let projections = self.authoritative_projections(&queued, envelope, &response, now)?;
         let crdt = if response_outcome == PushOutcome::Applied {
             if response.crdt.len() != envelope.crdt.len()
@@ -2600,6 +2636,7 @@ where
         envelope: &PushEnvelope,
         cause: Option<&RemoteMutationCause>,
         result_tick: RemoteTick,
+        hosted_ms: u64,
     ) -> RemoteResult<RemoteTick> {
         let queued = self.read_queued_envelope()?.ok_or_else(|| {
             RemoteError::Protocol("remote push rejection lost its queued envelope".to_owned())
@@ -2616,7 +2653,8 @@ where
             storage::PushVerdict::Rejected(storage::RejectionCode::Rejected),
         )
         .expect("a rejected replay is terminal")
-        .cause(cause.cloned());
+        .cause(cause.cloned())
+        .hosted_ms(hosted_ms);
         let settled = self
             .store
             .remote_settlement_write(&storage::RemoteSettlementWrite {

@@ -656,6 +656,12 @@ export interface RemoteTick {
   settlements: RemoteMutationSettlement[];
   sent: number;
   storeJobs: number;
+  /** Milliseconds the remote actor spent blocked on store jobs this tick. */
+  storeWaitMs: number;
+  /** Wall milliseconds of the actor turn that produced this tick. */
+  turnMs: number;
+  /** Longest hosted push round trip settled this tick. */
+  pushHostedMsMax: number;
   pullDiagnostics: number;
   pullError?: string;
   pushError?: string;
@@ -688,6 +694,8 @@ export type RemoteMutationSettlement =
       functionName: string;
       outcome: "applied";
       retainedRevisions: RemoteReroot[];
+      /** Milliseconds between dispatching the push and observing its verdict. */
+      hostedMs?: number;
     }
   | {
       mutationId: string;
@@ -695,6 +703,8 @@ export type RemoteMutationSettlement =
       outcome: "conflict";
       code: "EMBEDDED_CONFLICT";
       retainedRevisions: RemoteReroot[];
+      /** Milliseconds between dispatching the push and observing its verdict. */
+      hostedMs?: number;
     }
   | {
       mutationId: string;
@@ -703,6 +713,8 @@ export type RemoteMutationSettlement =
       code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
       cause?: RemoteMutationCause;
       retainedRevisions: RemoteReroot[];
+      /** Milliseconds between dispatching the push and observing its verdict. */
+      hostedMs?: number;
     };
 
 export interface RemoteStartOptions {

@@ -335,6 +335,10 @@ fn tick_value(tick: RemoteTick) -> serde_json::Value {
         "settlements": tick.settlements.into_iter().map(settlement_value).collect::<Vec<_>>(),
         "sent": tick.sent,
         "storeJobs": tick.store_jobs,
+        "storeWrites": tick.store_writes,
+        "storeWaitMs": tick.store_wait_ms,
+        "turnMs": tick.turn_ms,
+        "pushHostedMsMax": tick.push_hosted_ms_max,
         "pullChangesApplied": tick.pull_changes_applied,
         "pullSnapshots": tick.pull_snapshots,
         "pullDiagnostics": tick.pull_diagnostics,
@@ -370,8 +374,10 @@ fn reroot_value(revision: storage::RetainedRevision) -> serde_json::Value {
 }
 
 fn settlement_value(settlement: remote::RemoteMutationSettlement) -> serde_json::Value {
+    let hosted_ms = settlement.hosted_ms();
     let (mutation_id, function_name, outcome, cause, retained_revisions) = settlement.into_parts();
     let mut fields = serde_json::Map::from_iter([
+        ("hostedMs".to_owned(), serde_json::Value::from(hosted_ms)),
         (
             "mutationId".to_owned(),
             serde_json::Value::String(mutation_id),

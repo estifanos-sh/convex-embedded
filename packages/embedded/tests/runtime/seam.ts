@@ -161,6 +161,9 @@ function tick(changedTables: string[], changedResults: string[]): RemoteTick {
     rowsApplied: changedTables.length,
     sent: 0,
     storeJobs: 0,
+    storeWaitMs: 0,
+    turnMs: 0,
+    pushHostedMsMax: 0,
   };
 }
 

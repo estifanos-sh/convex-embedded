@@ -124,6 +124,8 @@ pub struct RemoteMutationSettlement {
     outcome: RemoteMutationOutcome,
     cause: Option<RemoteMutationCause>,
     retained_revisions: Vec<storage::RetainedRevision>,
+    /// Milliseconds between dispatching the push and observing its verdict.
+    hosted_ms: u64,
 }
 
 impl RemoteMutationSettlement {
@@ -135,6 +137,11 @@ impl RemoteMutationSettlement {
     #[must_use]
     pub fn function(&self) -> &str {
         &self.function
+    }
+
+    #[must_use]
+    pub fn hosted_ms(&self) -> u64 {
+        self.hosted_ms
     }
 
     #[must_use]
@@ -182,6 +189,7 @@ pub(crate) struct RemoteMutationSettlementProducer {
     function: String,
     outcome: RemoteMutationOutcome,
     cause: Option<RemoteMutationCause>,
+    hosted_ms: u64,
 }
 
 impl RemoteMutationSettlementProducer {
@@ -201,7 +209,14 @@ impl RemoteMutationSettlementProducer {
             function: function.to_owned(),
             outcome,
             cause: None,
+            hosted_ms: 0,
         })
+    }
+
+    #[must_use]
+    pub(crate) fn hosted_ms(mut self, hosted_ms: u64) -> Self {
+        self.hosted_ms = hosted_ms;
+        self
     }
 
     #[must_use]
@@ -221,6 +236,7 @@ impl RemoteMutationSettlementProducer {
             outcome: self.outcome,
             cause: self.cause,
             retained_revisions,
+            hosted_ms: self.hosted_ms,
         }
     }
 }
@@ -256,6 +272,12 @@ pub struct RemoteTick {
     pub sent: usize,
     pub store_jobs: usize,
     pub store_writes: usize,
+    /// Milliseconds the actor spent blocked on store jobs this tick.
+    pub store_wait_ms: u64,
+    /// Wall milliseconds from the start of the actor turn to its release.
+    pub turn_ms: u64,
+    /// Longest hosted round trip among the settlements this tick.
+    pub push_hosted_ms_max: u64,
     /// `RowChange` events applied from the remote pull stream this tick.
     pub pull_changes_applied: usize,
     /// Complete membership snapshots committed this tick.
@@ -328,6 +350,9 @@ impl RemoteTick {
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.store_writes += other.store_writes;
+        self.store_wait_ms += other.store_wait_ms;
+        self.turn_ms += other.turn_ms;
+        self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;
         self.pull_diagnostics += other.pull_diagnostics;

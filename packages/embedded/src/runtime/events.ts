@@ -142,6 +142,10 @@ export interface EmbeddedRemoteEvent {
     retainedRevisions: number;
     sent: number;
     storeJobs: number;
+    storeWrites?: number;
+    storeWaitMs?: number;
+    turnMs?: number;
+    pushHostedMsMax?: number;
     pending?: {
       inflight: number;
       mutations: number;
