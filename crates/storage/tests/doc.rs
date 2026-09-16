@@ -769,6 +769,52 @@ fn wal_write_truncates_and_preserves_data() {
     assert!(page.text.contains("row 49"));
 }
 
+/// Commits only ever append to the WAL; folding it back into the database is the store's job.
+///
+/// The engine's automatic checkpoint runs inside whichever commit crosses its frame threshold, and
+/// backfills every page of the WAL in that commit — one synchronous file write per page on the
+/// browser's OPFS. A sustained commit run must therefore keep growing the WAL and leave the
+/// database file untouched until `wal_write` moves the frames across.
+#[test]
+fn commits_only_append_to_the_wal() {
+    let path = tmp_path("wal_append_only.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let wal = path.with_extension("db-wal");
+    let database_bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+    let mut previous_wal = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
+    for index in 0..200 {
+        commit(
+            &store,
+            doc_writes(vec![issue(&store, &format!("i{index:03}"), "row", "open")]),
+        );
+        let wal_bytes = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
+        assert!(
+            wal_bytes >= previous_wal,
+            "commit {index} rewound the WAL ({previous_wal} -> {wal_bytes})"
+        );
+        previous_wal = wal_bytes;
+        assert_eq!(
+            std::fs::metadata(&path).map_or(0, |meta| meta.len()),
+            database_bytes,
+            "commit {index} wrote the database file instead of only appending"
+        );
+    }
+    drop(store);
+    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert!(
+        read_doc(&reopened, "issues", "i199").is_some(),
+        "a store that closed without checkpointing must recover every row from the WAL alone"
+    );
+    reopened.wal_write().unwrap();
+    assert!(
+        std::fs::metadata(&wal).map_or(0, |meta| meta.len()) < previous_wal
+            && std::fs::metadata(&path).map_or(0, |meta| meta.len()) > database_bytes,
+        "the store's checkpoint must move the appended frames into the database"
+    );
+}
+
 fn crdt_note_schema(hash: char, optional: bool, kind: CrdtFieldKind) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),

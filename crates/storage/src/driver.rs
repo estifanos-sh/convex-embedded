@@ -224,6 +224,14 @@ impl TursoDriver {
             self.execute(pragma, Vec::new())?;
         }
         self.conn.set_busy_timeout(Duration::from_secs(5));
+        // The store owns WAL maintenance: checkpoints run through `wal_write` when the caller has
+        // no interactive work, and again on close. The engine's own auto-checkpoint instead runs
+        // inside whichever commit crosses its frame threshold, copying every page of the WAL back
+        // into the database in that commit — on the browser's OPFS that is one synchronous write
+        // per backfilled page and turns a 6ms commit into a 25ms one at a fixed period. Disabling
+        // the engine's auto actions also stops it restarting the WAL header underneath the
+        // watermarks this store publishes, which is the reason sync-engine consumers opt out.
+        self.conn.wal_auto_actions_disable();
         Ok(())
     }
 }

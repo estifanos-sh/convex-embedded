@@ -215,6 +215,12 @@ pub(super) fn eq(column: &str) -> Expr {
     Expr::col(alias(column)).eq(placeholder())
 }
 
+/// `column IN (?, …)` with one placeholder per value. Callers chunk their value list so the
+/// statement never exceeds the engine's variable limit.
+pub(super) fn any_in(column: &str, values: usize) -> Expr {
+    Expr::col(alias(column)).is_in(std::iter::repeat_with(placeholder).take(values))
+}
+
 pub(super) fn ne(column: &str) -> Expr {
     Expr::col(alias(column)).ne(placeholder())
 }

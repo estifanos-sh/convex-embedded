@@ -1,7 +1,8 @@
 use super::core::{
-    alias, blob_col, delete_where, eq, integer_col, nullable_text_col, pin_pk_autoindex, real_col,
-    select_where, strict, text_col, write, ARGS, DOCUMENT_ID, IDENTITY_KEY, KEY, LOGICAL_CLOCK,
-    REV_NODE_ID, REV_ROOT_ID, SERVER_BASE, SERVER_DOCUMENT_ID, TABLE_NAME, UPDATED_TIME,
+    alias, any_in, blob_col, delete_where, eq, integer_col, nullable_text_col, pin_pk_autoindex,
+    real_col, select_where, strict, text_col, write, ARGS, DOCUMENT_ID, IDENTITY_KEY, KEY,
+    LOGICAL_CLOCK, REV_NODE_ID, REV_ROOT_ID, SERVER_BASE, SERVER_DOCUMENT_ID, TABLE_NAME,
+    UPDATED_TIME,
 };
 use sea_query::{Expr, Index, Query, SqliteQueryBuilder, Table};
 use std::sync::LazyLock;
@@ -118,6 +119,21 @@ pub(crate) fn read_projection() -> &'static str {
     &SQL
 }
 
+/// One projection clock per requested row, so a page read does not re-query the projection head
+/// once per row.
+pub(crate) fn read_page_versions(count: usize) -> String {
+    pin_pk_autoindex(
+        &select_where(
+            PROJECTIONS,
+            [
+                Expr::col(alias(DOCUMENT_ID)),
+                Expr::col(alias(LOGICAL_CLOCK)),
+            ],
+            [eq(IDENTITY_KEY), eq(TABLE_NAME), any_in(DOCUMENT_ID, count)],
+        ),
+        PROJECTIONS,
+    )
+}
 pub(crate) fn delete_projection_row() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         pin_pk_autoindex(

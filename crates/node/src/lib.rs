@@ -171,6 +171,8 @@ pub struct JsReadSpec {
     /// Alternative to `cursor`: resume strictly after this explicit key tuple, one value per
     /// physical order column (`index columns…, creationTimeMs, id`).
     pub resume_after_key: Option<Vec<JsScalar>>,
+    /// CRDT field paths the caller discloses; absent materialises every declared field.
+    pub crdt: Option<Vec<String>>,
 }
 
 #[napi(object)]
@@ -690,6 +692,7 @@ pub struct JsRemoteTick {
     pub settlements: Vec<JsRemoteMutationSettlement>,
     pub sent: u32,
     pub store_jobs: u32,
+    pub store_writes: u32,
     pub pull_changes_applied: u32,
     pub pull_snapshots: u32,
     pub pull_diagnostics: u32,
@@ -759,6 +762,7 @@ struct WasmStoreJob {
 struct WasmRemoteStore {
     dispatch: ThreadsafeFunction<WasmStoreJob, ErrorStrategy::Fatal>,
     job_count: Arc<AtomicUsize>,
+    write_count: Arc<AtomicUsize>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -767,6 +771,7 @@ impl WasmRemoteStore {
         Self {
             dispatch,
             job_count: Arc::new(AtomicUsize::new(0)),
+            write_count: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -809,6 +814,21 @@ impl WasmRemoteStore {
         result.ok_or_else(lane_terminated)?
     }
 
+    fn run_write<T, F>(&self, work: F) -> Result<T, StorageError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
+    {
+        let write_count = Arc::clone(&self.write_count);
+        self.run(move |store| {
+            let result = work(store);
+            if result.is_ok() {
+                write_count.fetch_add(1, Ordering::Relaxed);
+            }
+            result
+        })
+    }
+
     fn queue<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
     where
         T: Send + 'static,
@@ -830,6 +850,21 @@ impl WasmRemoteStore {
             rx.await.map_err(|_| lane_terminated())?;
             let result = lock(&slot).take();
             result.ok_or_else(lane_terminated)?
+        })
+    }
+
+    fn queue_write<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
+    {
+        let write_count = Arc::clone(&self.write_count);
+        self.queue(move |store| {
+            let result = work(store);
+            if result.is_ok() {
+                write_count.fetch_add(1, Ordering::Relaxed);
+            }
+            result
         })
     }
 }
@@ -1091,8 +1126,8 @@ macro_rules! store_shared_impl {
             }
 
             #[napi]
-            pub $($asyncness)* fn doc_read(&self, table: String, id: String) -> napi::Result<Option<String>> {
-                self.run($($capture)* |store| store.doc_read(&table, &id))$($awaiting)*
+            pub $($asyncness)* fn doc_read(&self, table: String, id: String, crdt: Option<Vec<String>>) -> napi::Result<Option<String>> {
+                self.run($($capture)* |store| store.doc_read_fields(&table, &id, crdt.as_deref()))$($awaiting)*
             }
 
             #[napi]
@@ -1815,6 +1850,7 @@ impl Store {
             Box::new(NativeRemoteStore {
                 jobs: inner.jobs.clone(),
                 job_count: Arc::new(AtomicUsize::new(0)),
+                write_count: Arc::new(AtomicUsize::new(0)),
             }),
         )
         .map_err(map_remote_err)?;
@@ -2385,6 +2421,7 @@ fn store_closed() -> napi::Error {
 struct NativeRemoteStore {
     jobs: std::sync::mpsc::Sender<Job>,
     job_count: Arc<AtomicUsize>,
+    write_count: Arc<AtomicUsize>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2403,6 +2440,21 @@ impl NativeRemoteStore {
         self.job_count.fetch_add(1, Ordering::Relaxed);
         rx.recv()
             .map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?
+    }
+
+    fn run_write<T, F>(&self, work: F) -> Result<T, StorageError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
+    {
+        let write_count = Arc::clone(&self.write_count);
+        self.run(move |store| {
+            let result = work(store);
+            if result.is_ok() {
+                write_count.fetch_add(1, Ordering::Relaxed);
+            }
+            result
+        })
     }
 
     fn queue<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
@@ -2425,6 +2477,21 @@ impl NativeRemoteStore {
                 .map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?
         })
     }
+
+    fn queue_write<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
+    {
+        let write_count = Arc::clone(&self.write_count);
+        self.queue(move |store| {
+            let result = work(store);
+            if result.is_ok() {
+                write_count.fetch_add(1, Ordering::Relaxed);
+            }
+            result
+        })
+    }
 }
 
 /// The two lanes differ only in how a job reaches the store — a channel served by the
@@ -2440,6 +2507,10 @@ impl RemoteStore for NapiRemoteStore {
         self.job_count.load(Ordering::Relaxed)
     }
 
+    fn store_write_count(&self) -> usize {
+        self.write_count.load(Ordering::Relaxed)
+    }
+
     fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
         self.run(|store| Ok(store.schema_table_names()))
     }
@@ -2451,7 +2522,7 @@ impl RemoteStore for NapiRemoteStore {
     ) -> Result<(), StorageError> {
         let identity_key = identity_key.to_owned();
         let identity_json = identity_json.map(str::to_owned);
-        self.run(move |store| store.identity_write(&identity_key, identity_json.as_deref()))
+        self.run_write(move |store| store.identity_write(&identity_key, identity_json.as_deref()))
     }
     fn replica_id(&self) -> Result<[u8; 16], StorageError> {
         self.run(EmbeddedStore::replica_id)
@@ -2468,7 +2539,7 @@ impl RemoteStore for NapiRemoteStore {
         &self,
         args: UploadLeaseWrite,
     ) -> Result<Option<PendingUpload>, StorageError> {
-        self.run(move |store| store.upload_lease_write(args))
+        self.run_write(move |store| store.upload_lease_write(args))
     }
 
     fn upload_complete(
@@ -2481,7 +2552,9 @@ impl RemoteStore for NapiRemoteStore {
         let local_storage_id = local_storage_id.to_owned();
         let owner = owner.to_owned();
         let convex_id = convex_id.to_owned();
-        self.run(move |store| store.upload_complete(&local_storage_id, &owner, &convex_id, now_ms))
+        self.run_write(move |store| {
+            store.upload_complete(&local_storage_id, &owner, &convex_id, now_ms)
+        })
     }
 
     fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
@@ -2491,7 +2564,7 @@ impl RemoteStore for NapiRemoteStore {
 
     fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
         let key = key.to_owned();
-        self.run(move |store| store.blob_write(&key, bytes))
+        self.run_write(move |store| store.blob_write(&key, bytes))
     }
 
     fn id_read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
@@ -2568,7 +2641,7 @@ impl RemoteStore for NapiRemoteStore {
         let mutation_id = mutation_id.to_owned();
         let expected_replay_id = expected_replay_id.to_owned();
         let replay_id = replay_id.to_owned();
-        self.run(move |store| {
+        self.run_write(move |store| {
             store.remote_push_replay_write(
                 &mutation_id,
                 expected_commit_seq,
@@ -2584,7 +2657,7 @@ impl RemoteStore for NapiRemoteStore {
         settlement: &storage::RemoteSettlementWrite,
     ) -> Result<storage::RemoteSettlementWriteResult, StorageError> {
         let settlement = settlement.clone();
-        self.run(move |store| store.remote_settlement_write(&settlement))
+        self.run_write(move |store| store.remote_settlement_write(&settlement))
     }
 
     fn crdt_manifest_read(
@@ -2613,7 +2686,7 @@ impl RemoteStore for NapiRemoteStore {
         &self,
         pull: storage::RemotePageWrite,
     ) -> remote::RemoteStoreFuture<RemotePageWriteResult> {
-        self.queue(move |store| store.remote_page_write(&pull))
+        self.queue_write(move |store| store.remote_page_write(&pull))
     }
 
     fn remote_subscription_delete_queue(
@@ -2621,7 +2694,7 @@ impl RemoteStore for NapiRemoteStore {
         subscription: String,
         now_ms: i64,
     ) -> remote::RemoteStoreFuture<RemotePageWriteResult> {
-        self.queue(move |store| store.remote_subscription_delete(&subscription, now_ms))
+        self.queue_write(move |store| store.remote_subscription_delete(&subscription, now_ms))
     }
 }
 
@@ -2957,6 +3030,7 @@ fn js_remote_tick(tick: remote::RemoteTick) -> JsRemoteTick {
             .collect(),
         sent: saturating_u32(tick.sent),
         store_jobs: saturating_u32(tick.store_jobs),
+        store_writes: saturating_u32(tick.store_writes),
         pull_changes_applied: saturating_u32(tick.pull_changes_applied),
         pull_snapshots: saturating_u32(tick.pull_snapshots),
         pull_diagnostics: saturating_u32(tick.pull_diagnostics),
@@ -3245,6 +3319,7 @@ fn to_read_spec(spec: JsReadSpec) -> napi::Result<ReadSpec> {
             .resume_after_key
             .map(|values| values.into_iter().map(to_value).collect())
             .transpose()?,
+        crdt: spec.crdt,
     })
 }
 
@@ -4231,6 +4306,59 @@ mod tests {
         napi_throw,
     );
 
+    #[tokio::test]
+    async fn native_remote_store_counts_only_successful_write_jobs() {
+        use remote::RemoteStore as _;
+
+        let path = storage::testkit::tmp_path("node_remote_store_write_count.db");
+        let thread_path = path.clone();
+        let (jobs, work) = std::sync::mpsc::channel::<super::Job>();
+        let thread = std::thread::spawn(move || {
+            let store = EmbeddedStore::open(thread_path.to_str().expect("temporary path is UTF-8"))
+                .expect("test store should open");
+            while let Ok(job) = work.recv() {
+                job(&store);
+            }
+        });
+        let remote = super::NativeRemoteStore {
+            jobs,
+            job_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            write_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+
+        assert_eq!(
+            remote.run(|_| Ok::<_, storage::StorageError>(())).unwrap(),
+            ()
+        );
+        assert_eq!(remote.store_write_count(), 0);
+        remote
+            .run_write(|_| Ok::<_, storage::StorageError>(()))
+            .unwrap();
+        assert_eq!(remote.store_write_count(), 1);
+        assert!(remote
+            .run_write(|_| Err::<(), _>(storage::StorageError::Unsatisfiable(
+                "expected failure".to_owned(),
+            )))
+            .is_err());
+        assert_eq!(remote.store_write_count(), 1);
+        remote
+            .queue_write(|_| Ok::<_, storage::StorageError>(()))
+            .await
+            .unwrap();
+        assert_eq!(remote.store_write_count(), 2);
+        assert!(remote
+            .queue_write(|_| Err::<(), _>(storage::StorageError::Unsatisfiable(
+                "expected failure".to_owned(),
+            )))
+            .await
+            .is_err());
+        assert_eq!(remote.store_write_count(), 2);
+
+        drop(remote);
+        thread.join().expect("storage thread should stop");
+        std::fs::remove_file(path).ok();
+    }
+
     #[test]
     fn native_remote_store_reads_a_crdt_manifest_from_storage() {
         use remote::RemoteStore as _;
@@ -4248,6 +4376,7 @@ mod tests {
         let remote = super::NativeRemoteStore {
             jobs,
             job_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            write_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
         remote
             .run(|store| {
@@ -4485,6 +4614,16 @@ mod tests {
     }
 
     #[test]
+    fn js_remote_tick_keeps_store_write_count_internal() {
+        let js = super::js_remote_tick(remote::RemoteTick {
+            store_writes: 3,
+            ..remote::RemoteTick::default()
+        });
+
+        assert_eq!(js.store_writes, 3);
+    }
+
+    #[test]
     fn js_remote_tick_keeps_the_required_settlement_vector() {
         let js = super::js_remote_tick(remote::RemoteTick::default());
 
@@ -4602,6 +4741,12 @@ mod tests {
             cursor: optional_text(value, "cursor"),
             resume_after_key: optional_list(value, "resumeAfterKey")
                 .map(|values| values.iter().map(js_scalar).collect()),
+            crdt: optional_list(value, "crdt").map(|values| {
+                values
+                    .iter()
+                    .filter_map(|entry| entry.as_str().map(str::to_owned))
+                    .collect()
+            }),
         })
     }
 

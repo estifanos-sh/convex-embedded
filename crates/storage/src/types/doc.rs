@@ -876,6 +876,10 @@ pub struct ReadSpec {
     /// Alternative to `cursor`: resume strictly after this explicit key tuple, one value per
     /// physical order column (`index columns…, creation_time_ms, id`).
     pub resume_after_key: Option<Vec<ColValue>>,
+    /// CRDT field paths the caller discloses. When present, a document read materialises only
+    /// these fields; when absent every declared CRDT field is materialised. Undisclosed fields are
+    /// still guarded out of results, so this only decides which values are computed.
+    pub crdt: Option<Vec<String>>,
 }
 
 /// A count request. Mirrors the TS `CountSpec`.

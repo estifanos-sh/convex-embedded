@@ -255,6 +255,7 @@ pub struct RemoteTick {
     pub settlements: Vec<RemoteMutationSettlement>,
     pub sent: usize,
     pub store_jobs: usize,
+    pub store_writes: usize,
     /// `RowChange` events applied from the remote pull stream this tick.
     pub pull_changes_applied: usize,
     /// Complete membership snapshots committed this tick.
@@ -294,6 +295,7 @@ impl RemoteTick {
             || self.pull_diagnostics > 0
             || !self.changed_results.is_empty()
             || self.reconnected
+            || self.store_writes > 0
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -325,6 +327,7 @@ impl RemoteTick {
         self.settlements.extend(other.settlements);
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
+        self.store_writes += other.store_writes;
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;
         self.pull_diagnostics += other.pull_diagnostics;
@@ -395,6 +398,31 @@ mod tests {
             ..RemoteTick::default()
         }
         .has_observable_progress());
+    }
+
+    #[test]
+    fn store_write_only_ticks_are_observable_and_additive() {
+        assert_eq!(RemoteTick::default().store_writes, 0);
+        assert_eq!(
+            RemoteTick {
+                store_writes: 2,
+                ..RemoteTick::default()
+            },
+            RemoteTick {
+                store_writes: 2,
+                ..RemoteTick::default()
+            }
+        );
+        let mut tick = RemoteTick {
+            store_writes: 2,
+            ..RemoteTick::default()
+        };
+        assert!(tick.has_observable_progress());
+        tick.merge(RemoteTick {
+            store_writes: 3,
+            ..RemoteTick::default()
+        });
+        assert_eq!(tick.store_writes, 5);
     }
 
     #[test]

@@ -181,6 +181,24 @@ fn reopen_seeds_commit_sequence_after_the_durable_push_tail() {
 }
 
 #[test]
+fn replay_id_rotation_rolls_back_on_commit_failure() {
+    let store =
+        EmbeddedStore::open(tmp_path("envelope_replay_rotation.db").to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let original = r#"{"mutationId":"rotate","commitSeq":7,"replayId":"attempt-1","crdt":[]}"#;
+    store
+        .remote_push_envelope_write("rotate", 7, original, 1)
+        .unwrap();
+    let before = store.remote_push_envelope_read(1).unwrap();
+
+    fail_next_commit();
+    assert!(store
+        .remote_push_replay_write("rotate", 7, "attempt-1", "attempt-2", 2)
+        .is_err());
+    assert_eq!(store.remote_push_envelope_read(1).unwrap(), before);
+}
+
+#[test]
 fn consumed_watermark_advances_across_gaps_and_an_empty_queue() {
     let store =
         EmbeddedStore::open(tmp_path("envelope_consumed_watermark.db").to_str().unwrap()).unwrap();

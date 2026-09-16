@@ -1,7 +1,7 @@
 use super::core::{
-    alias, blob_col, delete_where, eq, integer_col, nullable_text_col, real_col, select_where,
-    strict, text_col, write, BYTES, CREATED_TIME, DOCUMENT_ID, FRONTIER, IDENTITY_KEY, KIND,
-    LOGICAL_CLOCK, SHA256, STATUS, TABLE_NAME, UPDATED_TIME,
+    alias, any_in, blob_col, delete_where, eq, integer_col, nullable_text_col, real_col,
+    select_where, strict, text_col, write, BYTES, CREATED_TIME, DOCUMENT_ID, FRONTIER,
+    IDENTITY_KEY, KIND, LOGICAL_CLOCK, SHA256, STATUS, TABLE_NAME, UPDATED_TIME,
 };
 use sea_query::{Asterisk, Expr, ExprTrait, Index, SqliteQueryBuilder, Table};
 use std::sync::LazyLock;
@@ -259,6 +259,27 @@ pub(crate) fn read_crdt_manifest() -> &'static str {
 
 pub(crate) fn read_crdt_manifests_after() -> &'static str {
     "SELECT table_name, document_id, field, kind, epoch, manifest_version, frontier, accepted_frontier, accepted_cursor, checkpoint_hash, checkpoint_cursor FROM __embedded_crdt_manifest WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND field > ?)))) ORDER BY table_name, document_id, field LIMIT ?"
+}
+
+/// Every manifest for the requested rows of one table, so materializing a page reads the manifest
+/// table once instead of once per row and field.
+pub(crate) fn read_page_crdt_manifests(count: usize) -> String {
+    select_where(
+        CRDT_MANIFEST,
+        [
+            Expr::col(alias(DOCUMENT_ID)),
+            Expr::col(alias(FIELD)),
+            Expr::col(alias(KIND)),
+            Expr::col(alias(EPOCH)),
+            Expr::col(alias(MANIFEST_VERSION)),
+            Expr::col(alias(FRONTIER)),
+            Expr::col(alias(ACCEPTED_FRONTIER)),
+            Expr::col(alias(ACCEPTED_CURSOR)),
+            Expr::col(alias(CHECKPOINT_HASH)),
+            Expr::col(alias(CHECKPOINT_CURSOR)),
+        ],
+        [eq(IDENTITY_KEY), eq(TABLE_NAME), any_in(DOCUMENT_ID, count)],
+    )
 }
 
 pub(crate) fn delete_crdt_manifest() -> &'static str {
@@ -554,6 +575,20 @@ pub(crate) fn read_local_fields() -> &'static str {
         )
     });
     &SQL
+}
+
+/// Every device field for the requested rows of one table, so a page read issues one statement
+/// instead of one per row.
+pub(crate) fn read_page_local_fields(count: usize) -> String {
+    select_where(
+        LOCAL_FIELDS,
+        [
+            Expr::col(alias(DOCUMENT_ID)),
+            Expr::col(alias(FIELD)),
+            Expr::col(alias(VALUE_JSON)),
+        ],
+        [eq(IDENTITY_KEY), eq(TABLE_NAME), any_in(DOCUMENT_ID, count)],
+    )
 }
 
 pub(crate) fn write_local_field() -> &'static str {

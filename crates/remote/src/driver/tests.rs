@@ -1431,6 +1431,168 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress() {
         })
         .collect::<Vec<_>>();
     assert_eq!(request_ids, vec![0, 1]);
+
+    driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+    let request_ids = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .filter_map(|message| match message {
+            ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(request_ids, vec![0, 1]);
+}
+
+#[tokio::test]
+async fn a_settlement_received_before_an_auxiliary_mutation_timeout_is_carried() {
+    let store = test_store("remote-progress-timeout-carries-settlement.db");
+    store
+        .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
+        .unwrap();
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        mutation_settlements: VecDeque::from([applied_push_result("settled")]),
+        ..TransportTrace::default()
+    }));
+    let mut config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
+    config.timing.operation_timeout = Duration::from_millis(1);
+    let mut driver = RemoteDriver::open_with_store(
+        config,
+        store,
+        TraceTransport {
+            trace: Arc::clone(&trace),
+        },
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    let pushed = driver.doc_push().await.unwrap();
+    assert_eq!(pushed.tick.push_attempted, 1);
+    trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .auto_respond_to_mutations = false;
+
+    assert!(driver.report_consumed_progress().await.is_err());
+
+    let mut tick = RemoteTick::default();
+    driver.tick_release(&mut tick).unwrap();
+    assert_eq!(tick.push_accepted, 1);
+    assert_eq!(tick.settlements.len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_consumed_progress_report_is_retried() {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        mutation_settlements: VecDeque::from([FunctionResult::Value(Value::String(
+            "not null".to_owned(),
+        ))]),
+        ..TransportTrace::default()
+    }));
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-browser-progress-retry.db"),
+        TraceTransport {
+            trace: Arc::clone(&trace),
+        },
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    assert!(driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .is_err());
+    driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+
+    let request_count = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
+        .count();
+    assert_eq!(request_count, 2);
+}
+
+#[tokio::test]
+async fn an_advanced_consumed_sequence_is_reported_again() {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        ..TransportTrace::default()
+    }));
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        test_store("remote-browser-progress-advance.db"),
+        TraceTransport {
+            trace: Arc::clone(&trace),
+        },
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    driver
+        .store
+        .remote_push_envelope_write("advanced", 1, &replay_envelope_json("advanced", 1), 1)
+        .unwrap();
+
+    driver
+        .report_consumed_progress()
+        .await
+        .expect("the initial consumed sequence should be reported");
+    driver
+        .store
+        .remote_settlement_write(&storage::RemoteSettlementWrite {
+            mutation_id: "advanced".to_owned(),
+            expected_commit_seq: 1,
+            now_ms: 2,
+            outcome: storage::RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                schedules: Vec::new(),
+                projections: Vec::new(),
+                crdt: Vec::new(),
+            },
+        })
+        .unwrap();
+    driver
+        .report_consumed_progress()
+        .await
+        .expect("an advanced consumed sequence should be reported");
+
+    let consumed_sequences = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .filter_map(|message| match message {
+            ClientMessage::Mutation { args, .. } => {
+                serde_json::from_str::<serde_json::Value>(args.get())
+                    .ok()
+                    .and_then(|args| {
+                        args.as_array()?
+                            .first()?
+                            .get("request")?
+                            .get("consumedSeq")
+                            .cloned()
+                    })
+                    .and_then(|consumed| Value::try_from(consumed).ok())
+                    .and_then(|value| match value {
+                        Value::Int64(sequence) => Some(sequence),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(consumed_sequences, vec![0, 1]);
 }
 
 #[tokio::test]
@@ -2209,6 +2371,79 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
     assert_eq!(pushed.tick.push_attempted, 1);
     assert_eq!(sent_mutation_frames(&trace), 1);
     assert_eq!(driver.inflight_remote_push.len(), 1);
+}
+
+#[tokio::test]
+async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_push_lane() {
+    // A browser host drives replication through `pull_ready` and never sends `DocPush`, so the
+    // release must be reachable from that path. Without it a rebase verdict whose witness cannot
+    // move pins the retained envelope, and every later local mutation queues behind it unsettled.
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-browser-rebase-wait-releases.db");
+    store
+        .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let (edit_send, edit_result) = oneshot::channel();
+    driver.inflight_remote_push.push_back(InflightRemotePush {
+        kind: InflightRemotePushKind::Mutation {
+            envelope: Box::new(staged),
+        },
+        result: edit_result,
+    });
+    edit_send.send(rebase_push_result("edit")).unwrap();
+    assert_eq!(driver.remote_settlement_write().unwrap().push_rebases, 1);
+    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    assert!(
+        driver.remote_write_pending.is_empty() && driver.remote_write_active.is_none(),
+        "hosted state stopped moving, so no page write is or can be queued"
+    );
+
+    driver.pull_ready_interruptible(false, || false).await.unwrap();
+
+    assert!(
+        !driver.replay_lane.is_waiting_for_remote_write(),
+        "the browser pull path releases an unsatisfiable rebase wait"
+    );
+    assert_eq!(
+        sent_mutation_frames(&trace),
+        1,
+        "the retained envelope is re-dispatched in the same turn instead of staying pinned"
+    );
+    assert_eq!(driver.inflight_remote_push.len(), 1);
+
+    // The re-dispatched envelope earns the same verdict a second time, which retires it. Drive
+    // that verdict by hand: the base client's receiver is not reachable from the test transport.
+    driver.inflight_remote_push.clear();
+    let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let (send, result) = oneshot::channel();
+    driver.inflight_remote_push.push_back(InflightRemotePush {
+        kind: InflightRemotePushKind::Mutation {
+            envelope: Box::new(staged),
+        },
+        result,
+    });
+    send.send(rebase_push_result("edit")).unwrap();
+    let tick = driver.remote_settlement_write().unwrap();
+    assert_eq!(tick.push_rebases, 1);
+    assert_eq!(tick.push_failed, 1);
+    assert_eq!(tick.settlements.len(), 1);
+    assert_eq!(tick.settlements[0].outcome().as_str(), "rejected");
+    assert!(
+        store.remote_push_envelope_read(10).unwrap().is_empty(),
+        "the unrepairable envelope settles out of the durable queue"
+    );
 }
 
 #[tokio::test]

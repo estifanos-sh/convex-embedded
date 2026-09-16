@@ -77,6 +77,7 @@ fn builds_scan_and_count_shapes() {
         cursor: None,
         resume_after_key: None,
         page_size: Some(8),
+        crdt: None,
     };
     let scan = page_plan(&spec, &sql_table(), false).expect("scan compiles");
     assert!(scan.sql.contains("ORDER BY \"status\" DESC, \"rank\" DESC"));

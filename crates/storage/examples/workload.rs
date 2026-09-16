@@ -182,6 +182,7 @@ fn main() {
                 page_size: Some(32),
                 cursor,
                 resume_after_key: None,
+                crdt: None,
             })
             .unwrap();
         pages += 1;
@@ -210,6 +211,7 @@ fn main() {
             page_size: Some(100),
             cursor: None,
             resume_after_key: None,
+            crdt: None,
         })
         .unwrap();
     assert!(range.text.contains("m-10"));
@@ -222,6 +224,7 @@ fn main() {
             page_size: Some(50),
             cursor: None,
             resume_after_key: None,
+            crdt: None,
         })
         .unwrap();
     assert!(!keys.text.is_empty());

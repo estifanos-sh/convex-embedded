@@ -599,6 +599,7 @@ fn page_spec(page_size: usize) -> ReadSpec {
         page_size: Some(page_size),
         cursor: None,
         resume_after_key: None,
+        crdt: None,
     }
 }
 

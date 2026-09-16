@@ -8,6 +8,7 @@ use super::{
     validate_crdt_repository_key, wall_ms, CrdtField, CrdtOp, Digest, EmbeddedStore, Sha256,
     StorageError, Value, CRDT_MATERIALIZED_CURSOR_KEY, READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
 };
+use turso_core::Row;
 
 impl EmbeddedStore {
     pub fn crdt_field_value(
@@ -136,43 +137,45 @@ impl EmbeddedStore {
                 text_value(row_id.to_owned()),
                 text_value(field.to_owned()),
             ],
-            |row| {
-                let kind = crate::types::CrdtFieldKind::parse_wire(&text_at(row, 0)?)
-                    .ok_or_else(|| json_decode("CRDT manifest kind"))?;
-                let epoch = int_at(row, 1)?;
-                let version = int_at(row, 2)?;
-                let checkpoint_hash = optional_text_at(row, 6)?;
-                let checkpoint_cursor = optional_text_at(row, 7)?;
-                let checkpoint = match (checkpoint_hash, checkpoint_cursor) {
-                    (None, None) => None,
-                    (Some(hash), cursor) => Some(crate::types::CrdtCheckpointRef {
-                        hash,
-                        through_cursor: cursor,
-                    }),
-                    (None, Some(_)) => {
-                        return Err(StorageError::Decode {
-                            expected: "CRDT manifest checkpoint hash",
-                            index: 7,
-                            got: "cursor without hash".to_owned(),
-                        });
-                    }
-                };
-                let manifest = crate::types::CrdtFieldManifest {
-                    table: table.to_owned(),
-                    row_id: row_id.to_owned(),
-                    field: field.to_owned(),
-                    kind,
-                    epoch,
-                    version,
-                    frontier: blob_at(row, 3)?,
-                    accepted_frontier: blob_at(row, 4)?,
-                    accepted_cursor: optional_text_at(row, 5)?,
-                    checkpoint,
-                };
-                validate_crdt_manifest(&manifest)?;
-                Ok(manifest)
-            },
+            |row| crdt_manifest_from_row(table, row_id, field, 0, row),
         )
+    }
+
+    /// Every manifest for one table's requested rows in one statement, keyed by row then field.
+    /// Materializing a page consults this instead of reading a manifest per row and field. Manifests
+    /// for fields outside `fields` are skipped before decoding, so a disclosed read never pays for
+    /// the fields it will not materialise.
+    pub(super) fn crdt_manifests_page_read_unlocked(
+        &self,
+        table: &str,
+        row_ids: &[String],
+        fields: &[crate::types::CrdtFieldDef],
+    ) -> Result<super::CrdtManifestIndex, StorageError> {
+        let selected: super::FxHashSet<&str> =
+            fields.iter().map(|field| field.field.as_str()).collect();
+        let mut manifests = super::CrdtManifestIndex::default();
+        for chunk in row_ids.chunks(super::PAGE_READ_BATCH_IDS) {
+            let mut params = vec![
+                text_value(self.identity_key.clone()),
+                text_value(table.to_owned()),
+            ];
+            params.extend(chunk.iter().map(|id| text_value(id.clone())));
+            self.driver.run_rows(
+                &sql::crdt_state::read_page_crdt_manifests(chunk.len()),
+                params,
+                |row| {
+                    let row_id = text_at(row, 0)?;
+                    let field = text_at(row, 1)?;
+                    if !selected.contains(field.as_str()) {
+                        return Ok(());
+                    }
+                    let manifest = crdt_manifest_from_row(table, &row_id, &field, 2, row)?;
+                    manifests.entry(row_id).or_default().insert(field, manifest);
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(manifests)
     }
 
     pub(super) fn crdt_manifest_delete_unlocked(
@@ -1053,18 +1056,71 @@ impl EmbeddedStore {
         let Some(manifest) = self.crdt_manifest_read_unlocked(table, row_id, field)? else {
             return Ok(None);
         };
+        self.crdt_repository_value_for_manifest_unlocked(&manifest, kind)
+    }
+
+    pub(super) fn crdt_repository_value_for_manifest_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+        kind: crate::types::CrdtFieldKind,
+    ) -> Result<Option<serde_json::Value>, StorageError> {
         if manifest.kind != kind {
             return Err(StorageError::Unsatisfiable(
                 "CRDT field kind does not match its manifest".to_owned(),
             ));
         }
-        let key = crdt_hydrated_field_key(&manifest);
+        let key = crdt_hydrated_field_key(manifest);
         if let Some(doc) = lock(&self.hydrated_field_cache).get_mut(&key) {
             return crate::crdt::crdt_doc_value(doc, kind).map(Some);
         }
-        let (doc, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+        let (doc, bytes) = self.crdt_repository_hydrate_unlocked(manifest)?;
         let value = crate::crdt::crdt_doc_value(&doc, kind)?;
         lock(&self.hydrated_field_cache).insert(key, doc, bytes);
         Ok(Some(value))
     }
+}
+
+/// Decodes one manifest row. `base` is the offset of the manifest's `kind` column, so the shared
+/// shape serves both the single-row read and the page read that prefixes `document_id` and `field`.
+fn crdt_manifest_from_row(
+    table: &str,
+    row_id: &str,
+    field: &str,
+    base: usize,
+    row: &Row,
+) -> Result<crate::types::CrdtFieldManifest, StorageError> {
+    let kind = crate::types::CrdtFieldKind::parse_wire(&text_at(row, base)?)
+        .ok_or_else(|| json_decode("CRDT manifest kind"))?;
+    let epoch = int_at(row, base + 1)?;
+    let version = int_at(row, base + 2)?;
+    let checkpoint_hash = optional_text_at(row, base + 6)?;
+    let checkpoint_cursor = optional_text_at(row, base + 7)?;
+    let checkpoint = match (checkpoint_hash, checkpoint_cursor) {
+        (None, None) => None,
+        (Some(hash), cursor) => Some(crate::types::CrdtCheckpointRef {
+            hash,
+            through_cursor: cursor,
+        }),
+        (None, Some(_)) => {
+            return Err(StorageError::Decode {
+                expected: "CRDT manifest checkpoint hash",
+                index: base + 7,
+                got: "cursor without hash".to_owned(),
+            });
+        }
+    };
+    let manifest = crate::types::CrdtFieldManifest {
+        table: table.to_owned(),
+        row_id: row_id.to_owned(),
+        field: field.to_owned(),
+        kind,
+        epoch,
+        version,
+        frontier: blob_at(row, base + 3)?,
+        accepted_frontier: blob_at(row, base + 4)?,
+        accepted_cursor: optional_text_at(row, base + 5)?,
+        checkpoint,
+    };
+    validate_crdt_manifest(&manifest)?;
+    Ok(manifest)
 }

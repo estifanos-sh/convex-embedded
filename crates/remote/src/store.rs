@@ -15,6 +15,11 @@ pub trait RemoteStore {
     /// through a queue reports its own counter; a host that calls the store directly has none.
     fn store_job_count(&self) -> usize;
 
+    /// Successful durable store mutators completed since this store opened.
+    fn store_write_count(&self) -> usize {
+        0
+    }
+
     fn schema_table_names(&self) -> Result<Vec<String>, StorageError>;
     fn identity_write(
         &self,
@@ -150,6 +155,9 @@ impl RemoteClock for SystemRemoteClock {
 #[cfg(not(target_arch = "wasm32"))]
 impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
     fn store_job_count(&self) -> usize {
+        0
+    }
+    fn store_write_count(&self) -> usize {
         0
     }
     fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
@@ -306,6 +314,9 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
 impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
     fn store_job_count(&self) -> usize {
         self.as_ref().store_job_count()
+    }
+    fn store_write_count(&self) -> usize {
+        self.as_ref().store_write_count()
     }
     fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
         self.as_ref().schema_table_names()
@@ -470,6 +481,10 @@ mod tests {
             self.record("store_job_count");
             0
         }
+        fn store_write_count(&self) -> usize {
+            self.record("store_write_count");
+            0
+        }
         fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
             self.record("schema_table_names");
             Ok(Vec::new())
@@ -630,8 +645,9 @@ mod tests {
         }
     }
 
-    const EVERY_METHOD: [&str; 25] = [
+    const EVERY_METHOD: [&str; 26] = [
         "store_job_count",
+        "store_write_count",
         "schema_table_names",
         "identity_write",
         "replica_id",
@@ -670,6 +686,7 @@ mod tests {
         });
 
         let _ = boxed.store_job_count();
+        let _ = boxed.store_write_count();
         let _ = boxed.schema_table_names();
         let _ = boxed.identity_write("k", None);
         let _ = boxed.replica_id();

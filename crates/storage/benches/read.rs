@@ -82,6 +82,7 @@ fn read_benches(c: &mut Criterion) {
         page_size: Some(256),
         cursor: None,
         resume_after_key: None,
+        crdt: None,
     };
 
     c.bench_function("read/point", |b| {

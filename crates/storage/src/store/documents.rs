@@ -45,10 +45,39 @@ impl TableRuntime {
     }
 }
 
+/// The CRDT fields a document page materialises. `disclosed` is the caller's declared field set;
+/// `None` keeps the legacy behavior of materialising every declared field.
+fn page_crdt_fields(
+    table: &TableDef,
+    disclosed: Option<&[String]>,
+) -> Vec<crate::types::CrdtFieldDef> {
+    let Some(paths) = disclosed else {
+        return table.crdt_fields.clone();
+    };
+    let selected: super::FxHashSet<&str> = paths.iter().map(String::as_str).collect();
+    table
+        .crdt_fields
+        .iter()
+        .filter(|field| selected.contains(field.field.as_str()))
+        .cloned()
+        .collect()
+}
+
 impl EmbeddedStore {
     pub fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
+        self.doc_read_fields(table, id, None)
+    }
+
+    /// Reads one document, materialising only the CRDT `fields` the caller discloses (`None` keeps
+    /// every declared field). Undisclosed fields are still hidden from results by the read guard.
+    pub fn doc_read_fields(
+        &self,
+        table: &str,
+        id: &str,
+        fields: Option<&[String]>,
+    ) -> Result<Option<String>, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.doc_read_unlocked(table, id)
+        self.doc_read_fields_unlocked(table, id, fields)
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -78,6 +107,15 @@ impl EmbeddedStore {
         table: &str,
         id: &str,
     ) -> Result<Option<String>, StorageError> {
+        self.doc_read_fields_unlocked(table, id, None)
+    }
+
+    pub(super) fn doc_read_fields_unlocked(
+        &self,
+        table: &str,
+        id: &str,
+        fields: Option<&[String]>,
+    ) -> Result<Option<String>, StorageError> {
         let table = self.runtime(table)?;
         debug_assert!(is_valid_ident(&table.def.name));
         let params = vec![
@@ -89,9 +127,10 @@ impl EmbeddedStore {
             append_doc(&mut text, row)?;
             Ok(text)
         })?;
+        let selected = page_crdt_fields(&table.def, fields);
         stored
             .as_deref()
-            .map(|row| self.materialize_crdt_row_unlocked(&table.def, id, row))
+            .map(|row| self.materialize_crdt_row_fields_unlocked(&table.def, &selected, id, row))
             .transpose()
     }
 
@@ -214,12 +253,14 @@ impl EmbeddedStore {
 
         let text = match projection {
             Projection::Docs => {
+                let fields = page_crdt_fields(&table, spec.crdt.as_deref());
+                let rows = self.materialize_crdt_rows_fields_unlocked(&table, &fields, &docs)?;
                 let mut text = String::from("[");
-                for (index, (id, stored)) in docs.iter().enumerate() {
+                for (index, row) in rows.iter().enumerate() {
                     if index > 0 {
                         text.push(',');
                     }
-                    text.push_str(&self.materialize_crdt_row_unlocked(&table, id, stored)?);
+                    text.push_str(row);
                 }
                 text.push(']');
                 text
@@ -259,12 +300,37 @@ impl EmbeddedStore {
         StorageError,
     > {
         let mut fields = std::collections::BTreeMap::new();
+        let definition = self.def(table)?;
+        if local_ids.is_empty()
+            || definition.placement != TablePlacement::Replicated
+            || definition.local_fields.is_empty()
+        {
+            return Ok(fields);
+        }
         let _guard = lock(&self.operation_lock);
-        for local_id in local_ids {
-            let row = self.local_fields_read_unlocked(table, local_id)?;
-            if !row.is_empty() {
-                fields.insert(local_id.clone(), row);
-            }
+        for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
+            let mut params = vec![
+                text_value(self.identity_key.clone()),
+                text_value(table.to_owned()),
+            ];
+            params.extend(chunk.iter().map(|id| text_value(id.clone())));
+            self.driver.run_rows(
+                &sql::crdt_state::read_page_local_fields(chunk.len()),
+                params,
+                |row| {
+                    let local_id = text_at(row, 0)?;
+                    let field = text_at(row, 1)?;
+                    let value = serde_json::from_str(&text_at(row, 2)?).map_err(|error| {
+                        StorageError::Decode {
+                            expected: "device field JSON",
+                            index: 2,
+                            got: error.to_string(),
+                        }
+                    })?;
+                    fields.entry(local_id).or_default().insert(field, value);
+                    Ok(())
+                },
+            )?;
         }
         Ok(fields)
     }
@@ -318,12 +384,26 @@ impl EmbeddedStore {
         local_ids: &[String],
     ) -> Result<std::collections::BTreeMap<String, i64>, StorageError> {
         let mut versions = std::collections::BTreeMap::new();
-        for local_id in local_ids {
-            if let Some(state) = self.remote_doc_read(table, local_id)? {
-                if state.logical_clock.is_finite() {
-                    versions.insert(local_id.clone(), state.logical_clock as i64);
-                }
-            }
+        validate_ident(table)?;
+        let _guard = lock(&self.operation_lock);
+        for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
+            let mut params = vec![
+                text_value(self.identity_key.clone()),
+                text_value(table.to_owned()),
+            ];
+            params.extend(chunk.iter().map(|id| text_value(id.clone())));
+            self.driver.run_rows(
+                &sql::projections::read_page_versions(chunk.len()),
+                params,
+                |row| {
+                    let local_id = text_at(row, 0)?;
+                    let logical_clock = real_at(row, 1)?;
+                    if logical_clock.is_finite() {
+                        versions.insert(local_id, logical_clock as i64);
+                    }
+                    Ok(())
+                },
+            )?;
         }
         Ok(versions)
     }

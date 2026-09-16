@@ -146,6 +146,7 @@ fn descending_paging_across_value_types_keeps_every_row() {
         page_size: None,
         cursor: None,
         resume_after_key: None,
+        crdt: None,
     };
     let unpaged = doc_ids(
         &store
@@ -219,6 +220,7 @@ proptest! {
             page_size: None,
             cursor: None,
             resume_after_key: None,
+            crdt: None,
         };
 
         let unpaged = doc_ids(
@@ -284,6 +286,7 @@ proptest! {
             page_size: None,
             cursor: None,
             resume_after_key: None,
+            crdt: None,
         };
 
         let total = store

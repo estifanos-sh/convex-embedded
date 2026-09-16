@@ -479,21 +479,23 @@ impl EmbeddedStore {
             index: 0,
             got: error.to_string(),
         })?;
-        self.driver.execute(
-            sql::replication::write_remote_cursor(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(watermark),
-                Value::from_i64(commit_seq),
-                text_value(encoded.clone()),
-                Value::from_i64(now_ms),
-            ],
-        )?;
-        self.origin_write_unlocked(
-            OriginKind::PushEnvelope,
-            mutation_id.as_bytes(),
-            encoded.as_bytes(),
-        )
+        self.transaction_unlocked(|| {
+            self.driver.execute(
+                sql::replication::write_remote_cursor(),
+                vec![
+                    text_value(self.identity_key.clone()),
+                    text_value(watermark),
+                    Value::from_i64(commit_seq),
+                    text_value(encoded.clone()),
+                    Value::from_i64(now_ms),
+                ],
+            )?;
+            self.origin_write_unlocked(
+                OriginKind::PushEnvelope,
+                mutation_id.as_bytes(),
+                encoded.as_bytes(),
+            )
+        })
     }
 
     pub fn remote_pending_read(&self) -> Result<RemotePending, StorageError> {

@@ -265,6 +265,9 @@ pub struct RemoteDriver<
     /// `has_observable_progress` deliberately ignores it, so an actor that settles its last work
     /// quietly would otherwise leave a healthy idle client looking wedged.
     last_observed_pending: Option<RemotePending>,
+    /// The latest consumed sequence acknowledged by this driver session. A new driver reports
+    /// its persisted sequence again, while failed reports remain retryable.
+    last_reported_consumed_seq: Option<i64>,
     pull_subscriptions: Vec<PullSubscription>,
     /// Work an earlier turn completed but had no tick to report it on, held until the next tick
     /// leaves the driver. See [`RemoteDriver::carry_tick`].
@@ -299,6 +302,7 @@ pub struct RemoteDriver<
     cursor_boundary_missing: BTreeSet<String>,
     inflight_remote_push: VecDeque<InflightRemotePush>,
     store: S,
+    store_writes_before: usize,
     transport: T,
     uploader: U,
     #[cfg(test)]
@@ -578,6 +582,7 @@ where
         clock: C,
         uploader: U,
     ) -> Self {
+        let store_writes_before = store.store_write_count();
         Self {
             auth_configured: false,
             base: BaseConvexClient::new(),
@@ -588,6 +593,7 @@ where
             reconnect_wake_armed: false,
             last_close_reason: "InitialConnect".to_owned(),
             last_observed_pending: None,
+            last_reported_consumed_seq: None,
             pull_subscriptions: Vec::new(),
             carried_tick: RemoteTick::default(),
             prefetch_inflight: BTreeMap::new(),
@@ -605,6 +611,7 @@ where
             cursor_boundary_missing: BTreeSet::new(),
             inflight_remote_push: VecDeque::new(),
             store,
+            store_writes_before,
             transport,
             uploader,
             #[cfg(test)]
@@ -687,6 +694,16 @@ where
         }
 
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
+
+        // This is the host path a browser uses, and it never sends `DocPush`. Release the rebase
+        // wait here as well, then resume the retained envelope in the same turn: otherwise a wait
+        // whose witness can no longer move leaves `pending.mutations` climbing with no settlement.
+        if self.replay_lane.is_waiting_for_remote_write() {
+            self.release_unsatisfiable_rebase_wait();
+            if !should_yield() && !self.replay_lane.is_waiting_for_remote_write() {
+                tick.merge(self.dispatch_ready_remote_pushes().await?);
+            }
+        }
 
         if !should_yield() && !self.has_pending_push()? {
             tick.merge(self.report_consumed_progress().await?);
@@ -787,6 +804,9 @@ where
             *tick = carried;
         }
         tick.pending = Some(self.pending_read()?);
+        let store_writes = self.store.store_write_count();
+        tick.store_writes += store_writes.saturating_sub(self.store_writes_before);
+        self.store_writes_before = store_writes;
         Ok(())
     }
 
@@ -969,13 +989,26 @@ where
                     continue;
                 }
                 Err(oneshot::error::TryRecvError::Closed) => {
+                    self.record_store_jobs(&mut tick, store_jobs_before);
+                    self.carry_tick(tick);
                     return Err(RemoteError::Protocol(
                         "mutation response channel closed".to_owned(),
                     ));
                 }
             }
-            self.ensure_before(deadline, "mutation")?;
-            tick.merge(self.receive_once_before(deadline, "mutation").await?);
+            if let Err(error) = self.ensure_before(deadline, "mutation") {
+                self.record_store_jobs(&mut tick, store_jobs_before);
+                self.carry_tick(tick);
+                return Err(error);
+            }
+            match self.receive_once_before(deadline, "mutation").await {
+                Ok(received) => tick.merge(received),
+                Err(error) => {
+                    self.record_store_jobs(&mut tick, store_jobs_before);
+                    self.carry_tick(tick);
+                    return Err(error);
+                }
+            }
         }
     }
 
@@ -1819,8 +1852,11 @@ where
 
     async fn report_consumed_progress(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let replica_id = push::replica_id_hex(self.store.replica_id()?);
         let consumed_seq = self.store.remote_consumed_seq()?;
+        if self.last_reported_consumed_seq == Some(consumed_seq) {
+            return Ok(tick);
+        }
+        let replica_id = push::replica_id_hex(self.store.replica_id()?);
         let args = push::progress_args(&replica_id, consumed_seq, &self.config.runtime)?;
         let (result, remote_tick) = self
             .mutation_with_tick(protocol::push_function()?, args)
@@ -1829,6 +1865,7 @@ where
         if !matches!(result, FunctionResult::Value(Value::Null)) {
             return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
         }
+        self.last_reported_consumed_seq = Some(consumed_seq);
         Ok(tick)
     }
 
@@ -2324,6 +2361,11 @@ where
         F: FnMut() -> bool,
     {
         let mut tick = RemoteTick::default();
+        // The wait only ever clears on a completed page write, and a page write is only queued for
+        // a subscription result that differs from the one already observed. Waiting longer cannot
+        // produce one, so a host that drives replication without `doc_push` (every browser host
+        // does) must still be able to conclude the wait is unsatisfiable here.
+        self.release_unsatisfiable_rebase_wait();
         if self.replay_lane.is_waiting_for_remote_write() {
             return Ok(tick);
         }

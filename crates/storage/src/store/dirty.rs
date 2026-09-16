@@ -267,13 +267,47 @@ impl EmbeddedStore {
         self.doc_read_unlocked(&row.table, &row.document_id)
     }
 
-    pub(super) fn materialize_crdt_row_unlocked(
+    pub(super) fn materialize_crdt_row_fields_unlocked(
         &self,
         table: &TableDef,
+        fields: &[crate::types::CrdtFieldDef],
         id: &str,
         stored: &str,
     ) -> Result<String, StorageError> {
-        if table.crdt_fields.is_empty() {
+        if fields.is_empty() {
+            return Ok(stored.to_owned());
+        }
+        let ids = [id.to_owned()];
+        let manifests = self.crdt_manifests_page_read_unlocked(&table.name, &ids, fields)?;
+        self.materialize_crdt_row_with_manifests_unlocked(fields, id, stored, &manifests)
+    }
+
+    pub(super) fn materialize_crdt_rows_fields_unlocked(
+        &self,
+        table: &TableDef,
+        fields: &[crate::types::CrdtFieldDef],
+        docs: &[(String, String)],
+    ) -> Result<Vec<String>, StorageError> {
+        if fields.is_empty() {
+            return Ok(docs.iter().map(|(_, stored)| stored.clone()).collect());
+        }
+        let ids: Vec<String> = docs.iter().map(|(id, _)| id.clone()).collect();
+        let manifests = self.crdt_manifests_page_read_unlocked(&table.name, &ids, fields)?;
+        docs.iter()
+            .map(|(id, stored)| {
+                self.materialize_crdt_row_with_manifests_unlocked(fields, id, stored, &manifests)
+            })
+            .collect()
+    }
+
+    fn materialize_crdt_row_with_manifests_unlocked(
+        &self,
+        fields: &[crate::types::CrdtFieldDef],
+        id: &str,
+        stored: &str,
+        manifests: &super::CrdtManifestIndex,
+    ) -> Result<String, StorageError> {
+        if fields.is_empty() {
             return Ok(stored.to_owned());
         }
         let row = parse_json_row(stored)?;
@@ -285,10 +319,16 @@ impl EmbeddedStore {
             });
         }
         let mut row = crate::types::CrdtProjectedValue::from_json(row);
-        for field in &table.crdt_fields {
-            let Some(value) =
-                self.crdt_repository_value_unlocked(&table.name, id, &field.field, field.kind)?
-            else {
+        let by_field = manifests.get(id);
+        for field in fields {
+            let value = by_field
+                .and_then(|fields| fields.get(&field.field))
+                .map(|manifest| {
+                    self.crdt_repository_value_for_manifest_unlocked(manifest, field.kind)
+                })
+                .transpose()?
+                .flatten();
+            let Some(value) = value else {
                 let object = row.as_json().as_object().expect("row was checked");
                 if !field.optional && map_json_path(object, &field.field).is_none() {
                     let empty = crate::crdt::crdt_doc_value(&CrdtField::default(), field.kind)?;

@@ -79,6 +79,12 @@ const REMOTE_CURSOR_PREFIX: &str = "pull:";
 const ORIGIN_FLAGS_NONE: i64 = 0;
 const REMOTE_SEED_MIN_BATCH: usize = 64;
 const REMOTE_SEED_PARAMETER_BUDGET: usize = 900;
+/// Row ids per batched page-read statement. Chunking keeps the `IN` list well under the engine's
+/// bound-variable limit while collapsing a page's per-row reads into a few statements.
+const PAGE_READ_BATCH_IDS: usize = 256;
+
+/// Manifests for one page's rows, keyed by row id then field.
+type CrdtManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::CrdtFieldManifest>>;
 const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
 
 struct CrdtWriterState {
