@@ -1,5 +1,17 @@
 import { BlockNoteEditor } from "@blocknote/core";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+
+const { docToBlocksCalls } = vi.hoisted(() => ({ docToBlocksCalls: vi.fn() }));
+vi.mock("@blocknote/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@blocknote/core")>();
+  return {
+    ...actual,
+    docToBlocks: (...args: Parameters<typeof actual.docToBlocks>) => {
+      docToBlocksCalls();
+      return actual.docToBlocks(...args);
+    },
+  };
+});
 import { createEditorField } from "./editor.fixture";
 import { openEditorBinding, readEditor } from "./testkit/editor";
 import { initializeEditor } from "../src/lib/editor";
@@ -42,6 +54,44 @@ const initial = [
     children: [],
   },
 ] as any;
+
+test("a commit parses each transaction document once and shares both maps", async () => {
+  const model = createEditorField();
+  const target = port();
+  const editor = await openEditorBinding(model.bind(), target, initial);
+  docToBlocksCalls.mockClear();
+  await editor.apply(target.editor().prosemirrorState.tr.insertText("!", 3));
+  await editor.flush();
+  expect(docToBlocksCalls).toHaveBeenCalledTimes(2);
+  await editor.close();
+});
+
+test("opens when initialization committed before its response was lost", async () => {
+  const model = createEditorField();
+  const field = model.bind();
+  const create = field.group.create.bind(field.group);
+  let first = true;
+  const unreliable = {
+    ...field,
+    group: {
+      ...field.group,
+      create: async (...args: Parameters<typeof create>) => {
+        const result = await create(...args);
+        if (first) {
+          first = false;
+          throw new Error("ownership changed");
+        }
+        return result;
+      },
+    },
+  } as typeof field;
+
+  const target = port();
+  const binding = await openEditorBinding(unreliable, target, initial);
+
+  expect(target.editor().document[0].content[0].text).toBe("A🧪");
+  await binding.close();
+});
 
 test("typed editor text survives close and reopening the same field", async () => {
   const model = createEditorField();
@@ -111,6 +161,119 @@ test("multiple BlockNote blocks reopen from causal state without the empty initi
   expect(model.publications()).toBe(publications);
   expect(target.editor().document).toEqual(source.editor().document);
   await reopened.close();
+});
+
+test("editor status emits one notification per successful transaction transition", async () => {
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, initial);
+  const statuses: ReturnType<typeof binding.status>[] = [];
+  binding.subscribe((status) => statuses.push(status));
+
+  await binding.apply(target.editor().prosemirrorState.tr.insertText("é", 4));
+  await binding.flush();
+  expect(
+    statuses.map(({ lifecycle, dirty, refused, error, saving }) => ({
+      lifecycle,
+      dirty,
+      refused,
+      error,
+      saving,
+    })),
+  ).toEqual([
+    { lifecycle: "ready", dirty: false, refused: 0, error: null, saving: false },
+    { lifecycle: "ready", dirty: true, refused: 0, error: null, saving: true },
+    { lifecycle: "ready", dirty: false, refused: 0, error: null, saving: false },
+  ]);
+
+  model.emitStatus({ lifecycle: "ready", dirty: true, refused: 0, error: null });
+  expect(binding.status()).toMatchObject({ dirty: true, saving: false });
+  await binding.close();
+});
+
+test("editor status reports failure and recovery transitions without duplicates", async () => {
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, initial);
+  const statuses: ReturnType<typeof binding.status>[] = [];
+  binding.subscribe((status) => statuses.push(status));
+  const invalid = target
+    .editor()
+    .prosemirrorState.tr.addMark(3, 4, target.editor().pmSchema.marks.link.create({ href: 123 }));
+
+  await expect(binding.apply(invalid)).rejects.toThrow("mark value");
+  const projections = statuses.map(({ lifecycle, dirty, refused, error }) => ({
+    lifecycle,
+    dirty,
+    refused,
+    error,
+  }));
+  expect(projections).toEqual([
+    { lifecycle: "ready", dirty: false, refused: 0, error: null },
+    { lifecycle: "ready", dirty: true, refused: 0, error: null },
+    {
+      lifecycle: "ready",
+      dirty: true,
+      refused: 0,
+      error: { message: "Invalid ProseMirror mark value" },
+    },
+    {
+      lifecycle: "ready",
+      dirty: false,
+      refused: 0,
+      error: { message: "Invalid ProseMirror mark value" },
+    },
+  ]);
+  await binding.close();
+});
+
+test("editor close emits one closed snapshot and retains its identity", async () => {
+  const model = createEditorField();
+  const binding = await openEditorBinding(model.bind(), port(), initial);
+  const statuses: ReturnType<typeof binding.status>[] = [];
+  binding.subscribe((status) => statuses.push(status));
+
+  const closing = binding.close();
+  expect(binding.close()).toBe(closing);
+  await closing;
+  expect(statuses).toHaveLength(2);
+  expect(statuses[1]!.lifecycle).toBe("closed");
+  expect(binding.status()).toBe(statuses[1]);
+});
+
+test("editor status caches reads and retains identity for equivalent field emissions", async () => {
+  const model = createEditorField();
+  const binding = await openEditorBinding(model.bind(), port(), initial);
+  const statuses: ReturnType<typeof binding.status>[] = [];
+  binding.subscribe((status) => statuses.push(status));
+  const statusReads = model.statusReads();
+  const ready = binding.status();
+  expect(binding.status()).toBe(ready);
+  expect(model.statusReads()).toBe(statusReads);
+
+  model.emitStatus({ lifecycle: "ready", dirty: false, error: null, refused: 0 });
+  model.emitStatus({ lifecycle: "ready", dirty: false, error: null, refused: 0 });
+  expect(statuses).toHaveLength(1);
+  expect(binding.status()).toBe(statuses[0]);
+  expect(model.statusReads()).toBe(statusReads);
+
+  model.emitStatus({
+    lifecycle: "ready",
+    dirty: false,
+    error: { code: "one", message: "field warning" },
+    refused: 1,
+  });
+  expect(statuses).toHaveLength(2);
+  expect(binding.status()).toBe(statuses[1]);
+  model.emitStatus({
+    lifecycle: "ready",
+    dirty: false,
+    error: { code: "two", message: "field warning" },
+    refused: 1,
+  });
+  expect(statuses).toHaveLength(3);
+  expect(binding.status()).toBe(statuses[2]);
+  await binding.close();
 });
 
 test("local Unicode transactions publish once and remote refresh never authors", async () => {
@@ -230,6 +393,111 @@ test("a transaction callback failure restores committed content and reports the 
   await binding.close();
 });
 
+test("starts authoring immediately and keeps one blocked successor while coalescing input", async () => {
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, initial);
+  const deferred = model.deferNextTextList();
+  const editor = target.editor();
+  const first = editor.prosemirrorState.tr.insertText("1", 4);
+  const afterFirst = editor.prosemirrorState.apply(first);
+  const second = afterFirst.tr.insertText("2", 5);
+  const third = afterFirst.apply(second).tr.insertText("3", 6);
+
+  const firstWrite = binding.apply(first);
+  await deferred.started;
+  expect(model.publications()).toBe(2);
+  const secondWrite = binding.apply(second);
+  const thirdWrite = binding.apply(third);
+  expect(model.publications()).toBe(2);
+
+  deferred.release();
+  await Promise.all([firstWrite, secondWrite, thirdWrite]);
+  await binding.flush();
+  expect(model.publications()).toBe(3);
+  expect(target.editor().document[0].content[0].text).toBe("A123🧪");
+  await binding.close();
+});
+
+test("zero cadence preserves ordering without waiting for a timer", async () => {
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, initial, { commitCadenceMs: 0 });
+  try {
+    const first = target.editor().prosemirrorState.tr.insertText("1", 4);
+    await binding.apply(first);
+    const second = target.editor().prosemirrorState.tr.insertText("2", 5);
+    await binding.apply(second);
+    expect(model.publications()).toBe(3);
+    expect(target.editor().document[0].content[0].text).toBe("A12🧪");
+  } finally {
+    await binding.close();
+  }
+});
+
+test("continuous input authors immediately and coalesces successors within a bounded cadence", async () => {
+  vi.useFakeTimers();
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, initial);
+  try {
+    const editor = target.editor();
+    const first = editor.prosemirrorState.tr.insertText("1", 4);
+    await binding.apply(first);
+    expect(model.publications()).toBe(2);
+    const afterFirst = target.editor().prosemirrorState;
+    const second = afterFirst.tr.insertText("2", 5);
+    const third = afterFirst.apply(second).tr.insertText("3", 6);
+    const secondWrite = binding.apply(second);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(model.publications()).toBe(2);
+    const thirdWrite = binding.apply(third);
+    await vi.advanceTimersByTimeAsync(140);
+    await Promise.all([secondWrite, thirdWrite]);
+
+    expect(model.publications()).toBe(3);
+    expect(target.editor().document[0].content[0].text).toBe("A123🧪");
+  } finally {
+    await binding.close();
+    vi.useRealTimers();
+  }
+});
+
+test("a transaction during structural refresh updates the authored block instead of inserting it twice", async () => {
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, initial);
+  const schema = target.editor().pmSchema;
+  const inserted = schema.nodes.blockContainer.create(
+    { id: "c" },
+    schema.nodes.paragraph.create(null, schema.text("C")),
+  );
+  const first = target.editor().prosemirrorState.tr.insert(1, inserted);
+  const deferred = model.deferNextTextList();
+  model.logs.length = 0;
+  const firstWrite = binding.apply(first);
+  await deferred.started;
+
+  let textPosition = -1;
+  first.doc.descendants((node: any, position: number) => {
+    if (node.isText && node.text === "C") textPosition = position;
+  });
+  expect(textPosition).toBeGreaterThanOrEqual(0);
+  const second = target
+    .editor()
+    .prosemirrorState.apply(first)
+    .tr.insertText("!", textPosition + 1);
+  const secondWrite = binding.apply(second);
+
+  deferred.release();
+  await Promise.all([firstWrite, secondWrite]);
+  await binding.flush();
+  expect(model.logs.filter(({ method }) => method === "tree.insert")).toHaveLength(1);
+  expect(target.editor().document.map((block: { id: string }) => block.id)).toEqual(["c", "p"]);
+  expect(target.editor().document[0].content[0].text).toBe("C!");
+  await binding.close();
+});
+
 test("remote refresh waits for a local transaction burst and close drains it", async () => {
   const model = createEditorField();
   const target = port();
@@ -243,7 +511,7 @@ test("remote refresh waits for a local transaction burst and close drains it", a
   const { flush } = binding;
   await flush();
   expect(target.editor().document[0].content[0].text).toBe("A12🧪");
-  expect(model.publications()).toBe(2);
+  expect(model.publications()).toBe(3);
   const { close } = binding;
   const closing = close();
   expect(close()).toBe(closing);

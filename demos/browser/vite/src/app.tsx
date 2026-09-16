@@ -16,6 +16,7 @@ import {
   Clock3,
   Cloud,
   CloudOff,
+  CloudUpload,
   FileText,
   History,
   Loader2,
@@ -32,7 +33,6 @@ import {
 
 import {
   createConvexEmbeddedUploadFetch,
-  type DocStatus,
   type EmbeddedConnectionState,
 } from "@estifanos-sh/convex-embedded/browser";
 import { createTextField } from "@estifanos-sh/convex-embedded/text";
@@ -43,6 +43,7 @@ import type { Id } from "~convex/_generated/dataModel";
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~local/pins";
 import type { EditorPaneHandle } from "./editor-pane";
 import { DocumentRow } from "./document-row";
+import type { EditorStatus } from "./lib/editor";
 import { client } from "./lib/client";
 
 const createDocumentMutation = api.documents.write;
@@ -188,7 +189,7 @@ export function App(): ReactElement {
 
   const editorPaneRef = useRef<EditorPaneHandle | null>(null);
   const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
-  const [bodyStatus, setBodyStatus] = useState<DocStatus | null>(null);
+  const [bodyStatus, setBodyStatus] = useState<EditorStatus | null>(null);
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
   const documentsWatch = useMemo(() => client.watchQuery(listDocuments, { limit: 8 }), []);
   const documentsQuery = useEmbeddedWatch<DocumentSummary[]>(documentsWatch);
@@ -913,7 +914,7 @@ function UploadStatus(props: {
 }
 
 function RemoteStatus(props: {
-  body: DocStatus | null;
+  body: EditorStatus | null;
   connection: EmbeddedConnectionState;
 }): ReactElement | null {
   const { body, connection } = props;
@@ -926,33 +927,40 @@ function RemoteStatus(props: {
       : undefined);
   const label = failure
     ? "Save failed"
-    : body?.dirty
-      ? "Saving"
-      : replication.status === "online"
-        ? replication.sync === "idle"
-          ? "Synced"
-          : "Online"
-        : replication.status === "offline"
-          ? "Offline"
-          : replication.status === "starting"
-            ? "Connecting"
-            : replication.status === "closed"
-              ? "Offline"
-              : replication.status === "blocked"
-                ? "Local store failed"
-                : "Sync error";
-  const icon =
-    failure || body?.dirty ? (
-      <Loader2 className="animate-spin" size={15} />
-    ) : replication.status === "online" ? (
-      <Cloud size={15} strokeWidth={2} />
-    ) : replication.status === "starting" ? (
-      <Loader2 className="animate-spin" size={15} />
-    ) : replication.status === "offline" || replication.status === "closed" ? (
-      <CloudOff size={15} strokeWidth={2} />
-    ) : (
-      <TriangleAlert size={15} />
-    );
+    : body?.saving
+      ? "Saving locally"
+      : body?.dirty
+        ? replication.status === "offline" || replication.status === "closed"
+          ? "Saved locally · queued"
+          : "Saved locally · syncing"
+        : replication.status === "online"
+          ? replication.sync === "idle"
+            ? "Synced"
+            : "Online"
+          : replication.status === "offline"
+            ? "Offline"
+            : replication.status === "starting"
+              ? "Connecting"
+              : replication.status === "closed"
+                ? "Offline"
+                : replication.status === "blocked"
+                  ? "Local store failed"
+                  : "Sync error";
+  const icon = failure ? (
+    <TriangleAlert size={15} />
+  ) : body?.saving ? (
+    <Loader2 className="animate-spin" size={15} />
+  ) : body?.dirty ? (
+    <CloudUpload size={15} strokeWidth={2} />
+  ) : replication.status === "online" ? (
+    <Cloud size={15} strokeWidth={2} />
+  ) : replication.status === "starting" ? (
+    <Loader2 className="animate-spin" size={15} />
+  ) : replication.status === "offline" || replication.status === "closed" ? (
+    <CloudOff size={15} strokeWidth={2} />
+  ) : (
+    <TriangleAlert size={15} />
+  );
   return (
     <span
       className={`syncStatus syncStatus--${replication.status}`}

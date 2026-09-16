@@ -11,7 +11,18 @@ import type {
 
 export type EditorProjection = Record<string, import("convex/values").Value>;
 export type EditorField = DocHandle<EditorProjection>;
-export type EditorStatus = DocStatus;
+export type EditorStatus = DocStatus & { saving: boolean };
+
+export function equalEditorStatus(a: EditorStatus, b: EditorStatus): boolean {
+  return (
+    a.lifecycle === b.lifecycle &&
+    a.dirty === b.dirty &&
+    a.saving === b.saving &&
+    a.refused === b.refused &&
+    a.error?.code === b.error?.code &&
+    a.error?.message === b.error?.message
+  );
+}
 
 type Token = PlanToken;
 type Ref<K extends "map" | "text" | "tree"> = { id: Token; kind: K };
@@ -406,11 +417,13 @@ export async function readEditor(
   return { document: await readBlocks(null, null), state };
 }
 
-type Flat = { block: Block; parent: string | null; index: number };
+type EditorBlockEntry = { block: Block; parent: string | null; index: number };
+type EditorDocumentBlocks = Map<string, EditorBlockEntry>;
+
 function flatten(
   blocks: readonly Block[],
   parent: string | null = null,
-  output = new Map<string, Flat>(),
+  output: EditorDocumentBlocks = new Map(),
 ) {
   blocks.forEach((block, index) => {
     if (!block.id || output.has(block.id))
@@ -419,6 +432,31 @@ function flatten(
     flatten(block.children, block.id, output);
   });
   return output;
+}
+
+export function editorTransactionBlocks(
+  transaction: EditorTransaction,
+): [before: EditorDocumentBlocks, after: EditorDocumentBlocks] {
+  return [
+    flatten(docToBlocks(transaction.before) as Block[]),
+    flatten(docToBlocks(transaction.doc) as Block[]),
+  ];
+}
+
+export function editorBlocksToDocument(blocks: EditorDocumentBlocks): Block[] {
+  return [...blocks.values()]
+    .filter(({ parent }) => parent === null)
+    .sort((a, b) => a.index - b.index)
+    .map(({ block }) => block);
+}
+
+function inlineText(content: Inline | undefined) {
+  let result = "";
+  for (const inline of content ?? []) {
+    const runs = inline.type === "link" ? inline.content : [inline];
+    for (const run of runs) result += run.text;
+  }
+  return result;
 }
 
 function inlineScalars(content: Inline | undefined) {
@@ -437,10 +475,9 @@ function inlineScalars(content: Inline | undefined) {
 
 export function editorTransactionTextTargets(
   state: EditorState,
-  transaction: EditorTransaction,
+  before: EditorDocumentBlocks,
+  after: EditorDocumentBlocks,
 ): string[] | null {
-  const before = flatten(docToBlocks(transaction.before) as Block[]);
-  const after = flatten(docToBlocks(transaction.doc) as Block[]);
   if (before.size !== after.size) return null;
   const targets: string[] = [];
   for (const [id, next] of after) {
@@ -452,16 +489,11 @@ export function editorTransactionTextTargets(
       prior.index !== next.index
     )
       return null;
+    if (prior.block === next.block) continue;
     const oldContent = prior.block.content;
     const newContent = next.block.content;
     if (Array.isArray(oldContent) && Array.isArray(newContent)) {
-      const oldText = inlineScalars(oldContent)
-        .map(({ value }) => value)
-        .join("");
-      const newText = inlineScalars(newContent)
-        .map(({ value }) => value)
-        .join("");
-      if (oldText !== newText) targets.push(id);
+      if (inlineText(oldContent) !== inlineText(newContent)) targets.push(id);
     } else if (JSON.stringify(oldContent) !== JSON.stringify(newContent)) return null;
   }
   return targets;
@@ -540,13 +572,12 @@ function updateText<RootSetMember>(
     }
   }
   for (const key of marks) {
-    const scalarIds = target.scalars
-      .slice(0, prefix)
-      .concat(target.scalars.slice(old.length - suffix));
-    for (const item of scalarIds) {
-      const oldIndex = target.scalars.indexOf(item);
+    for (let retainedIndex = 0; retainedIndex < prefix + suffix; retainedIndex++) {
+      const oldIndex =
+        retainedIndex < prefix ? retainedIndex : old.length - suffix + retainedIndex - prefix;
       const nextIndex =
-        oldIndex < prefix ? oldIndex : next.length - suffix + (oldIndex - (old.length - suffix));
+        retainedIndex < prefix ? retainedIndex : next.length - suffix + retainedIndex - prefix;
+      const item = target.scalars[oldIndex]!;
       if (old[oldIndex]!.styles[key] === next[nextIndex]!.styles[key]) continue;
       if (next[nextIndex]!.styles[key] === undefined)
         group.text.mark.retract({ target: target.ref, scalarIds: [item], key, affinity });
@@ -763,10 +794,10 @@ export function authorEditorTransaction<RootSetMember>(
   group: MapPlanGroup<RootSetMember>,
   state: EditorState,
   transaction: EditorTransaction,
+  before: EditorDocumentBlocks,
+  after: EditorDocumentBlocks,
 ) {
   if (!transaction.docChanged) return;
-  const before = flatten(docToBlocks(transaction.before) as Block[]);
-  const after = flatten(docToBlocks(transaction.doc) as Block[]);
   const current = new Map([...state.orders].map(([parent, order]) => [parent, [...order]]));
   const planned = new Map<string, { id: NodeTarget; positionId: Placement }>();
   for (const [id, entry] of after) {
@@ -817,7 +848,7 @@ export function authorEditorTransaction<RootSetMember>(
   for (const [id, entry] of after) {
     const old = before.get(id);
     const binding = state.blocks.get(id);
-    if (!old || !binding) continue;
+    if (!old || !binding || old.block === entry.block) continue;
     if (old.block.type !== entry.block.type)
       group.map.assign({ target: binding.map, key: "type", value: entry.block.type });
     const oldProps = old.block.props as Record<string, unknown>;

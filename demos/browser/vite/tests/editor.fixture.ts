@@ -1,4 +1,8 @@
-import { bindField, type FieldBackend } from "../../../../packages/embedded/src/merge/binding";
+import {
+  bindField,
+  type FieldBackend,
+  type FieldStatus,
+} from "../../../../packages/embedded/src/merge/binding";
 import type { CrdtDocScope } from "../../../../packages/embedded/src/runtime/field";
 import type { EditorProjection } from "../src/lib/editor";
 import type { SourceEditorField } from "./testkit/editor";
@@ -15,6 +19,8 @@ interface EditorFieldFixture {
   publications(): number;
   reads: string[];
   restore(saved: unknown): void;
+  statusReads(): number;
+  emitStatus(status: FieldStatus): void;
 }
 
 export function createEditorField(): EditorFieldFixture {
@@ -59,7 +65,17 @@ export function createEditorField(): EditorFieldFixture {
       logs.push({ method: `${kind}.${method}`, args });
       return { id: id() };
     };
-    const page = (values: any[]) => ({ page: values, isDone: true, continueCursor: "" });
+    const page = (values: any[], options?: { numItems: number; cursor: string | null }) => {
+      if (!options) return { page: values, isDone: true, continueCursor: "" };
+      const start = options.cursor === null ? 0 : Number(options.cursor);
+      const result = values.slice(start, start + options.numItems);
+      const end = start + result.length;
+      return {
+        page: result,
+        isDone: end >= values.length,
+        continueCursor: end >= values.length ? "" : String(end),
+      };
+    };
     const handle: any = {
       _nodes: nodes,
       _chars: chars,
@@ -79,10 +95,16 @@ export function createEditorField(): EditorFieldFixture {
           await deferred.release;
         }
         return kind === "map"
-          ? page([...entries.values()])
+          ? page([...entries.values()], args.paginationOpts)
           : kind === "tree"
-            ? page(nodes.filter((node) => node.parentNodeId?.key === args.parentNodeId?.key))
-            : page(chars.map((char) => ({ text: char.value, scalarIds: [char.id] })));
+            ? page(
+                nodes.filter((node) => node.parentNodeId?.key === args.parentNodeId?.key),
+                args.paginationOpts,
+              )
+            : page(
+                chars.map((char) => ({ text: char.value, scalarIds: [char.id] })),
+                args.paginationOpts,
+              );
       },
       position: {
         capture: (args: any) => ({
@@ -206,6 +228,8 @@ export function createEditorField(): EditorFieldFixture {
       }),
   };
   const listeners = new Set<Parameters<FieldBackend["subscribe"]>[0]>();
+  let fieldStatus: FieldStatus = { lifecycle: "ready", dirty: false, error: null, refused: 0 };
+  let fieldStatusReads = 0;
   let publications = 0;
   const target = (address: any) =>
     address.ref === null ? field.root : handles.get(address.ref.id.key);
@@ -367,7 +391,10 @@ export function createEditorField(): EditorFieldFixture {
       reads.push("container.get");
       return handles.has(ref.id.key) ? "active" : null;
     },
-    status: () => ({ lifecycle: "ready", dirty: false, error: null, refused: 0 }),
+    status: () => {
+      fieldStatusReads++;
+      return fieldStatus;
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -397,6 +424,11 @@ export function createEditorField(): EditorFieldFixture {
     maxConcurrentMarkReads: () => maxConcurrentMarkReads,
     publications: () => publications,
     reads,
+    statusReads: () => fieldStatusReads,
+    emitStatus: (next) => {
+      fieldStatus = next;
+      for (const listener of listeners) listener({ type: "status", value: next });
+    },
     invalidate: () => {
       for (const listener of listeners) listener({ type: "change" });
     },

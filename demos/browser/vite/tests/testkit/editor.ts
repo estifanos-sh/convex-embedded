@@ -16,8 +16,9 @@ export async function openEditorBinding(
   field: SourceEditorField,
   port: EditorPort,
   initialDocument: EditorInitialDocument,
+  options?: Parameters<typeof openPublishedEditorBinding>[3],
 ) {
-  return await openPublishedEditorBinding(field as never, port, initialDocument);
+  return await openPublishedEditorBinding(field as never, port, initialDocument, options);
 }
 
 export async function readEditor(field: SourceEditorField) {

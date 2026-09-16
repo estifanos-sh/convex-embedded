@@ -1,6 +1,11 @@
 import { BlockNoteEditor } from "@blocknote/core";
 import { expect, test } from "vitest";
 import { createEditorField } from "./editor.fixture";
+import {
+  authorEditorTransaction,
+  editorTransactionBlocks,
+  editorTransactionTextTargets,
+} from "../src/lib/editor";
 import { openEditorBinding, readEditor } from "./testkit/editor";
 
 function port() {
@@ -39,6 +44,194 @@ async function binding(initialContent: any[]) {
   const editor = await openEditorBinding(model.bind(), target, initialContent);
   return { model, target, editor };
 }
+
+function textStart(editor: any) {
+  let start = -1;
+  editor.prosemirrorState.doc.descendants((node: any, position: number) => {
+    if (node.isText && start < 0) start = position;
+  });
+  if (start < 0) throw new Error("Missing text node");
+  return start;
+}
+
+test("one-character edits emit one operation across document sizes", () => {
+  for (const count of [100, 1000]) {
+    const initial = Array.from({ length: count }, (_, index) => ({
+      id: `p-${index}`,
+      type: "paragraph" as const,
+      props: {},
+      content: [{ type: "text" as const, text: "seed", styles: {} }],
+      children: [],
+    }));
+    const editor = BlockNoteEditor.create({ initialContent: initial });
+    const transaction = editor.prosemirrorState.tr.insertText("!", textStart(editor));
+    const [before, after] = editorTransactionBlocks(transaction);
+    const state = {
+      tree: { key: "tree", bytes: new ArrayBuffer(1) },
+      blocks: new Map(
+        initial.map((block) => [
+          block.id,
+          {
+            id: { key: `${block.id}-node`, bytes: new ArrayBuffer(1) },
+            positionId: { key: `${block.id}-position`, bytes: new ArrayBuffer(1) },
+            map: { key: `${block.id}-map`, bytes: new ArrayBuffer(1) },
+            parent: null,
+            props: [],
+            type: block.type,
+          },
+        ]),
+      ),
+      texts: new Map([
+        [
+          initial[0].id,
+          {
+            ref: { key: "p-0-text", bytes: new ArrayBuffer(1) },
+            scalars: Array.from(initial[0].content[0].text, (_, scalarOffset) => ({
+              operationId: { key: "p-0-write", bytes: new ArrayBuffer(1) },
+              scalarOffset,
+            })),
+          },
+        ],
+      ]),
+      tables: new Map(),
+      orders: new Map([[null, initial.map(({ id }) => id)]]),
+    } as any;
+    const operations: any[] = [];
+    const group = {
+      text: {
+        insert: (args: any) => {
+          operations.push(args);
+          return { id: { key: "inserted", bytes: new ArrayBuffer(1) } };
+        },
+        retract: (args: any) => operations.push(args),
+        mark: {
+          assign: (args: any) => operations.push(args),
+          retract: (args: any) => operations.push(args),
+        },
+      },
+    } as any;
+    expect(before.size).toBe(count);
+    expect(after.size).toBe(count);
+    expect(editorTransactionTextTargets(state, before, after)).toEqual(["p-0"]);
+    authorEditorTransaction(group, state, transaction, before, after);
+    expect(operations).toHaveLength(1);
+    expect(operations[0].target).toEqual(state.texts.get("p-0").ref);
+  }
+});
+
+test("text edits preserve start, middle, and end semantics with unchanged and changed marks", async () => {
+  const cases = [
+    {
+      name: "inserts at the start without changing marks",
+      edit: (editor: any, start: number) => editor.prosemirrorState.tr.insertText("S", start),
+      expected: [{ type: "text", text: "Sabcd", styles: {} }],
+    },
+    {
+      name: "inserts in the middle while changing a retained mark",
+      edit: (editor: any, start: number) =>
+        editor.prosemirrorState.tr
+          .insertText("M", start + 2)
+          .addMark(start + 1, start + 2, editor.pmSchema.marks.bold.create()),
+      expected: [
+        { type: "text", text: "a", styles: {} },
+        { type: "text", text: "b", styles: { bold: true } },
+        { type: "text", text: "Mcd", styles: {} },
+      ],
+    },
+    {
+      name: "inserts at the end without changing marks",
+      edit: (editor: any, start: number) => editor.prosemirrorState.tr.insertText("E", start + 4),
+      expected: [{ type: "text", text: "abcdE", styles: {} }],
+    },
+    {
+      name: "deletes at the start while changing a retained mark",
+      edit: (editor: any, start: number) =>
+        editor.prosemirrorState.tr
+          .delete(start, start + 1)
+          .addMark(start, start + 1, editor.pmSchema.marks.bold.create()),
+      expected: [
+        { type: "text", text: "b", styles: { bold: true } },
+        { type: "text", text: "cd", styles: {} },
+      ],
+    },
+    {
+      name: "deletes in the middle without changing marks",
+      edit: (editor: any, start: number) => editor.prosemirrorState.tr.delete(start + 1, start + 2),
+      expected: [{ type: "text", text: "acd", styles: {} }],
+    },
+    {
+      name: "deletes at the end while changing a retained mark",
+      edit: (editor: any, start: number) =>
+        editor.prosemirrorState.tr
+          .delete(start + 3, start + 4)
+          .addMark(start + 2, start + 3, editor.pmSchema.marks.bold.create()),
+      expected: [
+        { type: "text", text: "ab", styles: {} },
+        { type: "text", text: "c", styles: { bold: true } },
+      ],
+    },
+  ];
+  for (const { name, edit, expected } of cases) {
+    const { model, target, editor } = await binding([
+      {
+        id: "p",
+        type: "paragraph",
+        props: {},
+        content: [{ type: "text", text: "abcd", styles: {} }],
+        children: [],
+      },
+    ]);
+    await editor.apply(edit(target.editor(), textStart(target.editor())));
+    await editor.flush();
+    expect((await readEditor(model.bind())).document[0]!.content, name).toEqual(expected);
+    await editor.close();
+  }
+});
+
+test("retained mark reconciliation does not require scalar index lookup", async () => {
+  const text = "x".repeat(32);
+  const { model, target, editor } = await binding([
+    {
+      id: "p",
+      type: "paragraph",
+      props: {},
+      content: [{ type: "text", text, styles: {} }],
+      children: [],
+    },
+  ]);
+  const snapshot = await readEditor(model.bind());
+  const current = snapshot.state.texts.get("p")!;
+  const guardedScalars = [...current.scalars];
+  Object.defineProperty(guardedScalars, "indexOf", {
+    value: () => {
+      throw new Error("retained scalar lookup is quadratic");
+    },
+  });
+  const state = {
+    ...snapshot.state,
+    texts: new Map(snapshot.state.texts).set("p", {
+      ...current,
+      scalars: guardedScalars,
+    }),
+  };
+  const transaction = target
+    .editor()
+    .prosemirrorState.tr.insertText("!", textStart(target.editor()) + text.length / 2);
+  const [before, after] = editorTransactionBlocks(transaction);
+  await model.bind().group.create((group: any) => {
+    authorEditorTransaction(group, state, transaction, before, after);
+    return null;
+  });
+  await editor.flush();
+  expect((await readEditor(model.bind())).document[0]!.content).toEqual([
+    {
+      type: "text",
+      text: `${text.slice(0, text.length / 2)}!${text.slice(text.length / 2)}`,
+      styles: {},
+    },
+  ]);
+  await editor.close();
+});
 
 test("Unicode insertion, deletion, and mark changes roundtrip through one planned transaction each", async () => {
   const { model, target, editor } = await binding([

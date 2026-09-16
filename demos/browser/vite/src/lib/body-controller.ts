@@ -2,8 +2,8 @@ import type { Block } from "@blocknote/core";
 import type { Node } from "prosemirror-model";
 import type { Transaction } from "prosemirror-state";
 
-import { openEditorBinding } from "./editor-binding";
-import type { EditorField, EditorStatus } from "./editor";
+import { openEditorBinding, type EditorBindingOptions } from "./editor-binding";
+import { equalEditorStatus, type EditorField, type EditorStatus } from "./editor";
 
 type EditorBinding = Pick<
   Awaited<ReturnType<typeof openEditorBinding>>,
@@ -40,12 +40,14 @@ export function openBodyController(options: {
       replace(document: Block[]): Node;
     },
     initial: Block[],
+    options?: EditorBindingOptions,
   ) => Promise<EditorBinding>;
   current?: () => Node;
   initial: Block[];
   matches?: (document: Block[]) => boolean;
   open: () => Promise<EditorField>;
   replace: (document: Block[]) => Node;
+  commitCadenceMs?: number;
 }): BodyController {
   let binding: EditorBinding | undefined;
   let closed = false;
@@ -55,18 +57,28 @@ export function openBodyController(options: {
   let snapshot: EditorStatus | null = null;
   const listeners = new Set<(status: EditorStatus | null) => void>();
   const notify = () => {
-    snapshot = binding?.status() ?? null;
-    for (const listener of listeners) listener(snapshot);
+    const next = binding?.status() ?? null;
+    if (next !== null && snapshot !== null && equalEditorStatus(snapshot, next)) return;
+    if (next === null && snapshot === null) return;
+    snapshot = next;
+    const current = Array.from(listeners);
+    for (const listener of current) {
+      try {
+        listener(snapshot);
+      } catch {}
+    }
   };
   const open = (): Promise<void> => {
     if (closed) return Promise.reject(new Error("Body editor controller is closed."));
     if (opening) return opening;
     opening = (async () => {
       const field = await options.open();
-      binding = await (options.bind ?? openEditorBinding)(
+      const bind = options.bind ?? openEditorBinding;
+      binding = await bind(
         field,
         { current: options.current, matches: options.matches, replace: options.replace },
         options.initial,
+        { commitCadenceMs: options.commitCadenceMs },
       );
       stopStatus = binding.subscribe(notify);
     })();
@@ -102,7 +114,9 @@ export function openBodyController(options: {
     status: () => snapshot,
     subscribe(listener) {
       listeners.add(listener);
-      listener(snapshot);
+      try {
+        listener(snapshot);
+      } catch {}
       return () => listeners.delete(listener);
     },
   };

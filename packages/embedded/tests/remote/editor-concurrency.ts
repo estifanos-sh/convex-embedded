@@ -16,6 +16,7 @@ import { waitUntil } from "../testkit/runtime";
 import { read as readTime } from "../testkit/time";
 import {
   authorEditorTransaction,
+  editorTransactionBlocks,
   initializeEditor,
   readEditor,
   type EditorField,
@@ -124,22 +125,18 @@ test("two clients preserve concurrent BlockNote text edits after hosted settleme
       const leftState = leftBody.state;
       const rightState = rightBody.state;
       const rightEditor = BlockNoteEditor.create({ initialContent: initial });
+      const leftTransaction = leftEditor.prosemirrorState.tr.insertText("L", 3);
+      const rightTransaction = rightEditor.prosemirrorState.tr.insertText("R", 3);
+      const [leftBefore, leftAfter] = editorTransactionBlocks(leftTransaction);
+      const [rightBefore, rightAfter] = editorTransactionBlocks(rightTransaction);
 
       await Promise.all([
         leftField.group.create((group) => {
-          authorEditorTransaction(
-            group,
-            leftState,
-            leftEditor.prosemirrorState.tr.insertText("L", 3),
-          );
+          authorEditorTransaction(group, leftState, leftTransaction, leftBefore, leftAfter);
           return null;
         }),
         rightField.group.create((group) => {
-          authorEditorTransaction(
-            group,
-            rightState,
-            rightEditor.prosemirrorState.tr.insertText("R", 3),
-          );
+          authorEditorTransaction(group, rightState, rightTransaction, rightBefore, rightAfter);
           return null;
         }),
       ]);

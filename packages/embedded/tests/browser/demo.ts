@@ -211,6 +211,44 @@ describe("browser demo durability", () => {
     await expectNoLoss(second, id);
   }, 300_000);
 
+  test("settles a human-paced body burst within thirty seconds", async () => {
+    const page = await openPage();
+    const title = titleFor("body-burst");
+    const id = await create(page, title);
+    const editor = page.locator(".bn-editor").first();
+    await editor.waitFor({ state: "visible", timeout: 60_000 });
+    await editor.click();
+    const body = `${runId} human paced body burst`;
+    await page.keyboard.type(body, { delay: 30 });
+    expect(await readDemoBody(page)).toContain(body);
+    const locallyDurableAt = Date.now();
+
+    await page.waitForFunction(
+      () => document.querySelector(".syncStatus")?.getAttribute("aria-label") !== "Saving locally",
+      undefined,
+      { timeout: 5_000 },
+    );
+    const locallySavedLabel = await page.locator(".syncStatus").getAttribute("aria-label");
+    if (locallySavedLabel?.startsWith("Saved locally")) {
+      expect(await page.locator(".syncStatusIcon .animate-spin").count()).toBe(0);
+    }
+
+    await page.waitForFunction(
+      () => {
+        const label = document.querySelector(".syncStatus")?.getAttribute("aria-label");
+        return (
+          label !== "Saving locally" &&
+          label !== "Saved locally · syncing" &&
+          label !== "Saved locally · queued"
+        );
+      },
+      undefined,
+      { timeout: 30_000 },
+    );
+    expect(Date.now() - locallyDurableAt).toBeLessThan(30_000);
+    await expectNoLoss(page, id);
+  }, 180_000);
+
   test("keeps a fully deleted title empty", async () => {
     const page = await openPage();
     const id = await create(page, titleFor("cleared"));

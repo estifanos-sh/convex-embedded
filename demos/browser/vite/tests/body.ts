@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 
 import { createEditorField } from "./editor.fixture";
 import { bodyOpenPhase, type BodyController } from "../src/lib/body-controller";
+import type { EditorStatus } from "../src/lib/editor";
 import { openBodyController } from "./testkit/editor";
 
 const initial: Parameters<typeof openBodyController>[0]["initial"] = [
@@ -57,6 +58,7 @@ test("body controller forwards ready editor operations", async () => {
     error: null,
     lifecycle: "ready" as const,
     refused: 0,
+    saving: false,
   }));
   const subscribe = vi.fn(() => () => undefined);
   const bind = vi.fn(async () => ({ apply, close, flush, flushCommits, status, subscribe }));
@@ -76,6 +78,77 @@ test("body controller forwards ready editor operations", async () => {
   expect(apply).toHaveBeenCalledWith(transaction);
   expect(flush).toHaveBeenCalledOnce();
   expect(flushCommits).toHaveBeenCalledOnce();
+});
+
+test("body controller deduplicates equivalent status emissions and preserves transitions", async () => {
+  let current: EditorStatus = {
+    dirty: false,
+    error: null,
+    lifecycle: "ready",
+    refused: 0,
+    saving: false,
+  };
+  let emit: ((status: typeof current) => void) | undefined;
+  const binding = {
+    apply: vi.fn(async () => undefined),
+    close: vi.fn(async () => {
+      current = { ...current, lifecycle: "closed" };
+      emit?.(current);
+    }),
+    flush: vi.fn(async () => undefined),
+    flushCommits: vi.fn(async () => undefined),
+    status: vi.fn(() => current),
+    subscribe: vi.fn((listener: (status: typeof current) => void) => {
+      emit = listener;
+      listener(current);
+      return () => {
+        emit = undefined;
+      };
+    }),
+  };
+  const controller = openBodyController({
+    bind: vi.fn(async () => binding),
+    initial,
+    open: vi.fn(async () => ({}) as never),
+    replace: () => ({}) as never,
+  });
+  const statuses: ReturnType<typeof controller.status>[] = [];
+  controller.subscribe(() => {
+    throw new Error("listener failed");
+  });
+  let stopReentrant: () => void = () => {};
+  const unsubscribeReentrant = controller.subscribe(() => stopReentrant());
+  stopReentrant = unsubscribeReentrant;
+  controller.subscribe((status) => statuses.push(status));
+
+  await controller.open();
+  const ready = controller.status();
+  emit?.({ dirty: false, error: null, lifecycle: "ready", refused: 0, saving: false });
+  emit?.({ dirty: false, error: null, lifecycle: "ready", refused: 0, saving: false });
+  expect(statuses).toHaveLength(2);
+  expect(controller.status()).toBe(ready);
+
+  current = { dirty: true, error: null, lifecycle: "ready", refused: 0, saving: false };
+  emit?.(current);
+  expect(statuses).toHaveLength(3);
+  expect(controller.status()).not.toBe(ready);
+
+  current = {
+    dirty: true,
+    error: { code: "write", message: "write failed" },
+    lifecycle: "ready",
+    refused: 1,
+    saving: false,
+  };
+  emit?.(current);
+  emit?.({ ...current });
+  expect(statuses).toHaveLength(4);
+
+  await controller.close();
+  expect(statuses).toHaveLength(6);
+  expect(statuses[4]?.lifecycle).toBe("closed");
+  expect(statuses[5]).toBeNull();
+  expect(controller.status()).toBeNull();
 });
 
 test("a failed field open is terminal for its attempt without remaining busy", async () => {

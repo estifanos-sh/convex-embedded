@@ -1,11 +1,14 @@
-import { docToBlocks, type Block } from "@blocknote/core";
+import type { Block } from "@blocknote/core";
 import type { Node } from "prosemirror-model";
 import type { Transaction } from "prosemirror-state";
 import {
   authorEditorTransaction,
+  editorBlocksToDocument,
+  editorTransactionBlocks,
   editorTransactionTextTargets,
   initializeEditor,
   readEditor,
+  equalEditorStatus,
   refreshEditorTextBindings,
   type EditorField,
   type EditorState,
@@ -13,15 +16,18 @@ import {
   type EditorTransaction,
 } from "./editor";
 
-const transactionBatchDelayMs = 150;
-
 type TransactionBatch = {
   generation: number;
   promise: Promise<void>;
   reject(error: unknown): void;
   resolve(): void;
-  timer: ReturnType<typeof setTimeout>;
   transaction: EditorTransaction;
+};
+
+const DEFAULT_COMMIT_CADENCE_MS = 160;
+
+export type EditorBindingOptions = {
+  commitCadenceMs?: number;
 };
 
 export async function openEditorBinding(
@@ -32,11 +38,19 @@ export async function openEditorBinding(
     replace(document: Block[]): Node;
   },
   initialDocument: Block[],
+  options: EditorBindingOptions = {},
 ) {
+  const commitCadenceMs = options.commitCadenceMs ?? DEFAULT_COMMIT_CADENCE_MS;
+  if (!Number.isFinite(commitCadenceMs) || commitCadenceMs < 0) {
+    throw new Error("Editor commit cadence must be a nonnegative finite number.");
+  }
   let state: EditorState;
   let document: Node | undefined;
   let pending = Promise.resolve();
   let transactionBatch: TransactionBatch | undefined;
+  let activeCommit = false;
+  let commitTimer: ReturnType<typeof setTimeout> | undefined;
+  let nextCommitAt = 0;
   let closed = false;
   let replacing = false;
   let revision = 0;
@@ -49,20 +63,29 @@ export async function openEditorBinding(
   let initialized = false;
   let error: Error | null = null;
   let closing: Promise<void> | undefined;
+  let fieldStatus = field.status.get();
+  let statusSnapshot: EditorStatus = { ...fieldStatus, saving: false };
   const listeners = new Set<(status: EditorStatus) => void>();
-  const status = (): EditorStatus => {
-    const fieldStatus = field.status.get();
-    return {
+  const status = (): EditorStatus => statusSnapshot;
+  const updateStatus = (): boolean => {
+    const saving = localWrites > 0 || queued > 0;
+    const next: EditorStatus = {
       ...fieldStatus,
-      dirty: localWrites > 0 || queued > 0 || fieldStatus.dirty,
+      dirty: saving || fieldStatus.dirty,
       error: error ? { message: error.message } : fieldStatus.error,
+      saving,
     };
+    if (equalEditorStatus(statusSnapshot, next)) return false;
+    statusSnapshot = next;
+    return true;
   };
   const notify = () => {
+    if (!updateStatus()) return;
+    const next = statusSnapshot;
     const snapshot = Array.from(listeners);
     for (const listener of snapshot) {
       try {
-        listener(status());
+        listener(next);
       } catch {}
     }
   };
@@ -93,11 +116,11 @@ export async function openEditorBinding(
     const current = revision;
     const snapshot = await readEditor(field);
     if (closed) return;
+    state = snapshot.state;
     if (current !== revision) {
       refreshRequested = true;
       return;
     }
-    state = snapshot.state;
     if (!forceReplace && localWrites > 1) return;
     if (port.matches?.(snapshot.document)) {
       const current = port.current?.();
@@ -134,13 +157,23 @@ export async function openEditorBinding(
       scheduleRefresh();
     },
   });
-  const stopStatus = field.status.subscribe({ listener: notify });
+  const stopStatus = field.status.subscribe({
+    listener: (next) => {
+      fieldStatus = next;
+      notify();
+    },
+  });
   try {
-    if ((await field.root.get({ key: "blocks" })) === null)
-      await field.group.create((group) => {
-        initializeEditor(group as never, initialDocument);
-        return null;
-      });
+    if ((await field.root.get({ key: "blocks" })) === null) {
+      try {
+        await field.group.create((group) => {
+          initializeEditor(group as never, initialDocument);
+          return null;
+        });
+      } catch (cause) {
+        if ((await field.root.get({ key: "blocks" })) === null) throw cause;
+      }
+    }
     refreshRequested = false;
     await refresh();
     initialized = true;
@@ -159,9 +192,10 @@ export async function openEditorBinding(
         refreshRequested = true;
         localInvalidations = 0;
       }
-      const textTargets = editorTransactionTextTargets(state, transaction);
+      const [before, after] = editorTransactionBlocks(transaction);
+      const textTargets = editorTransactionTextTargets(state, before, after);
       await field.group.create((group) => {
-        authorEditorTransaction(group as never, state, transaction);
+        authorEditorTransaction(group as never, state, transaction, before, after);
         return null;
       });
       if (localInvalidations > 1) refreshRequested = true;
@@ -173,7 +207,7 @@ export async function openEditorBinding(
         await refreshEditorTextBindings(field, state, textTargets);
         const current = port.current?.();
         if (document?.eq(transaction.doc) && (!current || !current.eq(transaction.doc))) {
-          replace(docToBlocks(transaction.doc) as Block[]);
+          replace(editorBlocksToDocument(after));
         }
       }
       error = null;
@@ -192,23 +226,43 @@ export async function openEditorBinding(
       scheduleRefresh();
     }
   };
-  const submitTransactionBatch = () => {
+  const clearCommitTimer = () => {
+    if (commitTimer === undefined) return;
+    clearTimeout(commitTimer);
+    commitTimer = undefined;
+  };
+  const submitTransactionBatch = (force = false) => {
     const batch = transactionBatch;
-    if (!batch) return;
+    if (!batch || activeCommit) return;
+    const wait = nextCommitAt - performance.now();
+    if (!force && commitCadenceMs > 0 && wait > 0) {
+      commitTimer ??= setTimeout(() => {
+        commitTimer = undefined;
+        submitTransactionBatch();
+      }, wait);
+      return;
+    }
+    clearCommitTimer();
     transactionBatch = undefined;
-    clearTimeout(batch.timer);
-    void enqueue(() => commit(batch.transaction, batch.generation)).then(
-      () => batch.resolve(),
-      (cause) => batch.reject(cause),
-    );
+    activeCommit = true;
+    nextCommitAt = performance.now() + commitCadenceMs;
+    void enqueue(() => commit(batch.transaction, batch.generation))
+      .then(
+        () => batch.resolve(),
+        (cause) => batch.reject(cause),
+      )
+      .finally(() => {
+        activeCommit = false;
+        submitTransactionBatch();
+      });
   };
   const flushCommits = async () => {
-    submitTransactionBatch();
+    submitTransactionBatch(true);
     while (true) {
       const current = pending;
       await current;
       if (!transactionBatch && current === pending) return;
-      submitTransactionBatch();
+      submitTransactionBatch(true);
     }
   };
   return {
@@ -225,8 +279,6 @@ export async function openEditorBinding(
           doc: transaction.doc,
           docChanged: true,
         };
-        clearTimeout(transactionBatch.timer);
-        transactionBatch.timer = setTimeout(submitTransactionBatch, transactionBatchDelayMs);
         return transactionBatch.promise;
       }
       let resolve!: () => void;
@@ -241,10 +293,10 @@ export async function openEditorBinding(
         promise,
         reject,
         resolve,
-        timer: setTimeout(submitTransactionBatch, transactionBatchDelayMs),
         transaction,
       };
       notify();
+      submitTransactionBatch();
       return promise;
     },
     status,
@@ -266,12 +318,15 @@ export async function openEditorBinding(
       if (closing) return closing;
       closed = true;
       stopChanges();
-      stopStatus();
       closing = (async () => {
-        await flushCommits();
-        await field.close();
-        notify();
-        listeners.clear();
+        try {
+          await flushCommits();
+          await field.close();
+        } finally {
+          stopStatus();
+          notify();
+          listeners.clear();
+        }
       })();
       return closing;
     },
