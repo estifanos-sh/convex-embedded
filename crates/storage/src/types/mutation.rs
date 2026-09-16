@@ -69,8 +69,10 @@ pub enum BaseVersion {
         version: f64,
         content_hash: String,
         /// One entry per declared CRDT field of the row, empty when the row declares none. The
-        /// hosted replay raises `EMBEDDED_REBASE` when a field advanced past this witness, so it
-        /// must reproduce what the optimistic run read and must never be refreshed at push time.
+        /// hosted replay raises `EMBEDDED_REBASE` when a foreign effect sits past this witness. The
+        /// durable value is what the optimistic run read; the remote driver re-reads it from the
+        /// local manifest at dispatch so a retry after the releasing pull carries what that pull
+        /// integrated.
         crdt: Vec<CrdtReadWitness>,
     },
     /// An index-range read; `members` are the ids the range held at `version`.

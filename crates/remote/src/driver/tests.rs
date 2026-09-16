@@ -3693,6 +3693,95 @@ async fn a_dispatched_push_carries_the_queued_crdt_read_witness_to_the_hosted_wi
     );
 }
 
+#[tokio::test]
+async fn a_dispatched_push_re_witnesses_crdt_fields_from_the_local_manifest() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = documents_crdt_store("remote-crdt-witness-refresh.db");
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let local_id = storage::testkit::parse_docs(
+        &store
+            .doc_page_read(&storage::ReadSpec {
+                table: "documents".to_owned(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap(),
+    )[0]["_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    store
+        .remote_push_envelope_write(
+            "witness",
+            1,
+            &crdt_witness_envelope_json(
+                &local_id,
+                &serde_json::json!([
+                    { "field": "body", "epoch": 4, "cursor": "cursor-7" },
+                    { "field": "title", "epoch": 0 },
+                ]),
+            ),
+            1,
+        )
+        .unwrap();
+    // A pull integrated more of `body` after the group was authored; `title` has no manifest.
+    store
+        .crdt_manifest_write(&storage::CrdtFieldManifest {
+            table: "documents".to_owned(),
+            row_id: local_id.clone(),
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            epoch: 4,
+            version: 1,
+            frontier: Vec::new(),
+            accepted_frontier: Vec::new(),
+            accepted_cursor: Some("cursor-9".to_owned()),
+            checkpoint: None,
+        })
+        .unwrap();
+
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    driver.dispatch_ready_remote_pushes().await.unwrap();
+    let InflightRemotePushKind::Mutation {
+        envelope: prepared, ..
+    } = &driver.inflight_remote_push[0].kind;
+    let storage::BaseVersion::Point { crdt, .. } = &prepared.read_set[0] else {
+        panic!("the queued witness is a point read");
+    };
+    assert_eq!(
+        crdt,
+        &[
+            storage::CrdtReadWitness {
+                field: "body".to_owned(),
+                epoch: 4,
+                cursor: Some("cursor-9".to_owned()),
+            },
+            storage::CrdtReadWitness {
+                field: "title".to_owned(),
+                epoch: 0,
+                cursor: None,
+            },
+        ],
+        "the dispatched witness names what the local manifest has integrated, and an unmanifested field keeps its authored witness"
+    );
+    let queued = store.remote_push_envelope_read(1).unwrap();
+    let queued: serde_json::Value = serde_json::from_str(&queued[0]).unwrap();
+    assert_eq!(
+        queued["reads"][0]["crdt"][0]["cursor"], "cursor-7",
+        "the durable envelope keeps the authored witness"
+    );
+}
+
 fn crdt_row_envelope_json(mutation_id: &str, commit_seq: i64, row_id: &str, hash: &str) -> String {
     serde_json::json!({
         "mutationId": mutation_id,

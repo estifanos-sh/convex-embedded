@@ -286,12 +286,13 @@ pub struct RemoteDriver<
     /// not another retry.
     desync_reprocessing: BTreeSet<String>,
     replay_lane: ReplayLane,
-    /// The envelope that already consumed one rebase catch-up. A CRDT read witness reproduces what
-    /// the optimistic run read and is never refreshed at push time, so re-dispatching the same
-    /// envelope after a second rebase verdict cannot succeed: hosted append cursors only advance.
-    /// The second verdict rejects the envelope instead of arming the wait again. This outlives the
-    /// wait it armed: an unsatisfiable wait releases the lane while the envelope's one catch-up
-    /// stays spent, so it cannot ride inside [`ReplayLane::RebaseWait`].
+    /// The envelope that already consumed one rebase catch-up. Its CRDT witnesses are re-read from
+    /// the local manifest at dispatch (see [`RemoteDriver::refresh_crdt_witnesses`]), so the retry
+    /// after the releasing page write carries everything that write integrated. A second rebase
+    /// verdict on the same envelope means the field keeps moving under it; that verdict rejects
+    /// the envelope instead of arming the wait again. This outlives the wait it armed: an
+    /// unsatisfiable wait releases the lane while the envelope's one catch-up stays spent, so it
+    /// cannot ride inside [`ReplayLane::RebaseWait`].
     replay_rebase_retried: Option<(String, i64)>,
     scope: RemoteScope,
     scope_pending_removals: BTreeSet<String>,
@@ -2256,7 +2257,7 @@ where
                     id,
                     version,
                     content_hash,
-                    ..
+                    crdt,
                 } => {
                     let local_id = self.local_id_of(table, id)?;
                     if let Some(projection) = self.store.remote_doc_read(table, &local_id)? {
@@ -2267,6 +2268,7 @@ where
                             *version = projection.logical_clock;
                         }
                     }
+                    self.refresh_crdt_witnesses(table, &local_id, crdt)?;
                     if let Some(hosted) = self.hosted_id_of(&local_id)? {
                         *id = hosted;
                     }
@@ -2314,6 +2316,37 @@ where
         }
         envelope.after_images = after_images;
         Ok(true)
+    }
+
+    /// Re-witness a point read's CRDT fields from the local manifest at dispatch.
+    ///
+    /// A witness states what this replica had integrated for the field when the group was
+    /// authored; the hosted replay rebases when a foreign effect sits past it. The group itself
+    /// never changes, but after a rebase the page write that released the wait has integrated that
+    /// effect here, and the manifest's accepted cursor now names it. Sending the authored cursor
+    /// again could only rebase again, so the witness follows the manifest. The manifest only ever
+    /// advances through applied pulls and settlements, so this never regresses a witness.
+    fn refresh_crdt_witnesses(
+        &self,
+        table: &str,
+        local_id: &str,
+        witnesses: &mut [storage::CrdtReadWitness],
+    ) -> RemoteResult<()> {
+        for witness in witnesses {
+            let Some(manifest) = self.store.crdt_manifest_read(table, local_id, &witness.field)?
+            else {
+                continue;
+            };
+            if manifest.epoch < witness.epoch {
+                continue;
+            }
+            if manifest.epoch == witness.epoch && manifest.accepted_cursor.is_none() {
+                continue;
+            }
+            witness.epoch = manifest.epoch;
+            witness.cursor = manifest.accepted_cursor;
+        }
+        Ok(())
     }
 
     fn prepare_crdt_effects(&self, effects: &mut [storage::CrdtEffect]) -> RemoteResult<()> {
