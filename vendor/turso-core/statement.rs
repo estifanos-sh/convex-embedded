@@ -576,6 +576,7 @@ impl Statement {
 
         // Aggregate metrics when statement completes
         if matches!(res, Ok(StepResult::Done)) {
+            #[cfg(feature = "statement_metrics")]
             self.program
                 .connection
                 .metrics

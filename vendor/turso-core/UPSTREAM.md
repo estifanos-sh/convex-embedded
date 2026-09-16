@@ -20,8 +20,7 @@ is built in `crates/storage/src/sql.rs` and there is no raw-SQL surface.
 
 ## Divergence from upstream 0.7.0
 
-Four files, 47 added and 10 removed lines. Re-apply these when bumping the pin,
-then update `VERSION`.
+The changes below must be re-applied when bumping the pin, then `VERSION` must be updated.
 
 1. `Cargo.toml` — `icu_collator` and `icu_locale` become `optional = true`, and
    a new default-off feature `collate-locale = ["dep:icu_collator",
@@ -50,6 +49,11 @@ then update `VERSION`.
    own nine warnings on every build here. Upstream's `[lints.clippy]` denies are
    untouched and still apply.
 
+6. `Cargo.toml`, `Cargo.toml.orig`, `statement.rs` — the default-on
+   `statement_metrics` feature retains upstream connection metric aggregation.
+   Embedded disables default features and does not expose these metrics, avoiding
+   an unused statement-metrics clone and connection write lock after every statement.
+
 Points 3 and 4 also change upstream behaviour when `collate-locale` *is*
 enabled: an unknown collation name now errors where upstream degraded to
 `BINARY`. That matches SQLite's `no such collation sequence`.
@@ -57,14 +61,45 @@ enabled: an unknown collation name now errors where upstream degraded to
 ## How to bump
 
 ```sh
+rm -rf /tmp/turso-divergence /tmp/turso_core-<version>
+mkdir /tmp/turso-divergence
+tar -xzf ~/.cargo/registry/cache/*/turso_core-<old>.crate -C /tmp/turso-divergence
+mv /tmp/turso-divergence/turso_core-<old> /tmp/turso-divergence/a
+cp -R vendor/turso-core /tmp/turso-divergence/b
+rm -f /tmp/turso-divergence/a/.cargo_vcs_info.json
+rm -f /tmp/turso-divergence/b/UPSTREAM.md /tmp/turso-divergence/b/VERSION
+(cd /tmp/turso-divergence && diff -ruN a b) > /tmp/divergence.patch
+
 tar -xzf ~/.cargo/registry/cache/*/turso_core-<version>.crate -C /tmp
-diff -ru /tmp/turso_core-<old>/ vendor/turso-core/ \
-  -x UPSTREAM.md -x VERSION > /tmp/divergence.patch   # capture the current diff
-rm -rf vendor/turso-core && cp -R /tmp/turso_core-<version> vendor/turso-core
+cp vendor/turso-core/UPSTREAM.md /tmp/UPSTREAM.md
+rm -rf vendor/turso-core
+cp -R /tmp/turso_core-<version> vendor/turso-core
 rm -f vendor/turso-core/.cargo_vcs_info.json
-patch -p1 -d vendor/turso-core < /tmp/divergence.patch  # re-apply, resolve rejects
+(cd vendor/turso-core && patch -p1 < /tmp/divergence.patch)
+cp /tmp/UPSTREAM.md vendor/turso-core/UPSTREAM.md
+printf '%s\n' '<version>' > vendor/turso-core/VERSION
+cargo update -p turso_core
 ```
 
-Then restore `UPSTREAM.md` and `VERSION`, and confirm the saving still lands:
-`cargo tree -p storage --target wasm32-wasip1-threads | grep icu_collator` must
-be empty, and the WebAssembly data section must stay near 845 KB.
+Resolve rejected divergence hunks against the new source and update this document when their shape
+or rationale changes. Verify that `Cargo.lock` names the new `turso_core` version and that both
+`Cargo.toml` manifests retain the intended feature defaults. Capture `git status --short` before the
+build gates and confirm it is unchanged afterward, then run:
+
+```sh
+cargo tree -p storage --target wasm32-wasip1-threads -e features \
+  | grep -E 'statement_metrics|icu_collator|icu_locale'
+# Expected: no output.
+cargo check --manifest-path vendor/turso-core/Cargo.toml
+cargo check --manifest-path vendor/turso-core/Cargo.toml \
+  --no-default-features --features fs,json,uuid
+cargo check -p storage --all-targets --all-features --locked
+vp run @estifanos-sh/convex-embedded#wasm
+vp run @estifanos-sh/convex-embedded#test:browser
+wc -c packages/embedded/dist/wasm/index.wasm
+git diff --check
+git status --short
+```
+
+The WebAssembly data section must stay near 845 KB. Compare the raw artifact size and browser memory
+results with the last accepted release evidence; investigate rather than widening a budget.

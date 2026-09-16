@@ -27,6 +27,7 @@ repository = "https://github.com/tursodatabase/turso"
 
 [features]
 allocation_metric = []
+statement_metrics = []
 regexp = ["dep:regex"]
 alter = []
 ddl-extras = []
@@ -87,6 +88,7 @@ default = [
     "series",
     "encryption",
     "percentile",
+    "statement_metrics",
 ]
 encryption = []
 experimental_win_iocp = []

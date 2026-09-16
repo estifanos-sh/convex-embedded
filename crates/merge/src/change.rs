@@ -417,7 +417,7 @@ fn decode_hex<const N: usize>(value: &str) -> Result<[u8; N], String> {
         return Err("hex bytes are not canonical".to_owned());
     }
     let mut output = [0_u8; N];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let text = std::str::from_utf8(pair).map_err(|error| error.to_string())?;
         output[index] = u8::from_str_radix(text, 16).map_err(|error| error.to_string())?;
     }

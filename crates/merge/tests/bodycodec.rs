@@ -1182,7 +1182,9 @@ fn rust_independently_reviews_production_values() {
     for vector in corpus.author_strings {
         let bytes = decode_hex(&vector.utf16_hex);
         let units: Vec<_> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
             .collect();
         match String::from_utf16(&units) {
