@@ -65,6 +65,11 @@ pub use crdt::{
     CrdtVisibilityGroup,
 };
 pub use error::StorageError;
+
+/// WAL length at which a commit reports [`CommitResult::wal_checkpoint_due`]. With 4 KiB pages
+/// this is 8 MiB of frames; a document keystroke commit appends roughly 50, so under sustained
+/// typing the host checkpoints every few seconds as its own store job instead of inside a commit.
+pub const WAL_CHECKPOINT_FRAMES: u64 = 2_048;
 pub use sql::{DEFAULT_READ_PAGE, READ_CAP};
 pub use store::EmbeddedStore;
 pub use types::{

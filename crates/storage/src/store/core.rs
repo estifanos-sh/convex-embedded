@@ -116,6 +116,7 @@ impl EmbeddedStore {
                 8 * 1024 * 1024,
             )),
             candidate_seed_source: Mutex::new(None),
+            wal_checkpoint_due: super::AtomicBool::new(false),
         })
     }
 
@@ -1092,7 +1093,27 @@ impl EmbeddedStore {
 
     pub fn wal_write(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.driver.wal_write()
+        self.driver.wal_write()?;
+        self.wal_checkpoint_due.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// Frames appended to the WAL since its last reset.
+    pub fn wal_frames(&self) -> Result<u64, StorageError> {
+        let _guard = lock(&self.operation_lock);
+        self.driver.wal_frames()
+    }
+
+    /// Whether the last commit left the WAL past [`crate::WAL_CHECKPOINT_FRAMES`]. Lock-free, so a
+    /// host whose commit fast path returns only a sequence can still read the store's demand.
+    pub fn wal_checkpoint_due(&self) -> bool {
+        self.wal_checkpoint_due.load(Ordering::Acquire)
+    }
+
+    pub(super) fn wal_checkpoint_due_unlocked(&self) -> Result<bool, StorageError> {
+        let due = self.driver.wal_frames()? >= crate::WAL_CHECKPOINT_FRAMES;
+        self.wal_checkpoint_due.store(due, Ordering::Release);
+        Ok(due)
     }
 
     #[cfg(any(test, feature = "testkit"))]

@@ -241,8 +241,13 @@ export class StoreRecovery {
     this.remoteBusy = false;
   }
 
-  onStoreChange(): void {
+  /**
+   * A local commit landed. When the store reports its WAL past the checkpoint bound, the
+   * checkpoint runs as the next store job — no timer, and never inside the commit.
+   */
+  onStoreChange(walCheckpointDue = false): void {
     this.markActivity();
+    if (walCheckpointDue) void this.walWrite(true);
   }
 
   dispose(): void {
@@ -276,9 +281,10 @@ export class StoreRecovery {
     return this.timer.now() - this.lastTransportActivityAt >= this.idleMs;
   }
 
-  private async walWrite(): Promise<void> {
+  private async walWrite(forced = false): Promise<void> {
     if (this.terminating || this.disposed || this.walWriteInFlight) return;
     if (
+      !forced &&
       !walWriteDue({
         idleMs: this.walWriteIdleMs,
         lastActivityAt: this.lastActivityAt,

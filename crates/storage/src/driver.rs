@@ -106,6 +106,11 @@ impl TursoDriver {
         self.run_rows("PRAGMA wal_checkpoint(TRUNCATE)", Vec::new(), |_| Ok(()))
     }
 
+    /// Frames appended to the WAL since its last reset. An in-memory read of the shared WAL header.
+    pub(crate) fn wal_frames(&self) -> Result<u64, StorageError> {
+        Ok(self.conn.wal_state()?.max_frame)
+    }
+
     pub(crate) fn execute<I>(&self, sql: &str, params: I) -> Result<(), StorageError>
     where
         I: IntoIterator<Item = Value>,

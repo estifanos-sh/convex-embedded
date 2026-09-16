@@ -161,7 +161,9 @@ export class LeaderRuntime {
     this.state.runtime.recovery = recovery;
     this.state.eventStop?.();
     this.state.eventStop = this.state.runtime.runner.subscribeEvents?.((event) => {
-      if (event.type === "data" && event.source === "local") recovery.onStoreChange();
+      if (event.type === "data" && event.source === "local") {
+        recovery.onStoreChange(this.state.runtime.store.wal.checkpointDue());
+      }
       postEvent(this.state, event);
     });
     return recovery;

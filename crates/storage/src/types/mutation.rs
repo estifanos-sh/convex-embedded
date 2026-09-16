@@ -894,6 +894,11 @@ pub struct CommitResult {
     /// carries verbatim on the one push (`PushCall.crdt_ops`). Empty for remote-sourced
     /// commits and for commits with no collaborative-field edits.
     pub crdt_ops: Vec<CrdtWireOp>,
+    /// The WAL has grown past [`crate::WAL_CHECKPOINT_FRAMES`] and the host should run
+    /// [`crate::EmbeddedStore::wal_write`] as its next store job. The store never checkpoints on
+    /// the commit path itself, so bounding the WAL under sustained writes is the host's turn to
+    /// take, and this is the only signal it needs.
+    pub wal_checkpoint_due: bool,
 }
 
 /// Durable mutation call metadata.

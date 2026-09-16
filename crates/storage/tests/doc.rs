@@ -815,6 +815,41 @@ fn commits_only_append_to_the_wal() {
     );
 }
 
+/// The store owns the WAL bound: a commit that leaves the WAL past the threshold says so, and only
+/// the host's `wal_write` resets it. No commit checkpoints on its own.
+#[test]
+fn commits_report_when_the_wal_is_due_for_a_checkpoint() {
+    let path = tmp_path("wal_checkpoint_due.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    store.setup(&schema()).unwrap();
+    let mut first_due = None;
+    for index in 0..2_000 {
+        let result = commit(
+            &store,
+            doc_writes(vec![issue(&store, &format!("i{index:04}"), "row", "open")]),
+        );
+        let frames = store.wal_frames().unwrap();
+        assert_eq!(
+            result.wal_checkpoint_due,
+            frames >= storage::WAL_CHECKPOINT_FRAMES,
+            "commit {index} at {frames} frames reported the wrong checkpoint demand"
+        );
+        if result.wal_checkpoint_due {
+            first_due = Some(index);
+            break;
+        }
+    }
+    let first_due = first_due.expect("sustained commits must eventually demand a checkpoint");
+    assert!(first_due > 0, "a fresh store must not demand a checkpoint on its first commit");
+    store.wal_write().unwrap();
+    assert!(store.wal_frames().unwrap() < storage::WAL_CHECKPOINT_FRAMES);
+    let result = commit(
+        &store,
+        doc_writes(vec![issue(&store, "after", "row", "open")]),
+    );
+    assert!(!result.wal_checkpoint_due, "the host's checkpoint resets the demand");
+}
+
 fn crdt_note_schema(hash: char, optional: bool, kind: CrdtFieldKind) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),

@@ -586,6 +586,7 @@ export interface StoreBinding {
   docCountRead(spec: BindingCountSpec): Promise<number | bigint | null>;
   ledgerDelete(upToSeq: number): Promise<BindingDeleteResult>;
   walWrite(): Promise<void> | void;
+  walCheckpointDue?(): boolean;
   blobRead(key: string): Promise<Uint8Array | null>;
   blobWrite(key: string, bytes: Uint8Array): Promise<void>;
   blobDelete(key: string): Promise<void>;
@@ -1299,7 +1300,10 @@ export class StoreAdapter implements StorageBackend {
     return Promise.resolve(this.inner.close());
   }
 
-  readonly wal = { write: (): Promise<void> => Promise.resolve(this.inner.walWrite()) };
+  readonly wal = {
+    write: (): Promise<void> => Promise.resolve(this.inner.walWrite()),
+    checkpointDue: (): boolean => this.inner.walCheckpointDue?.() ?? false,
+  };
 
   readCacheStats(): ReadCacheStats {
     return this.readCache.stats();

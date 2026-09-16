@@ -136,6 +136,7 @@ impl EmbeddedStore {
             changed_tables,
             changes,
             crdt_ops: Vec::new(),
+            wal_checkpoint_due: false,
         })
     }
 

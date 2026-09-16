@@ -443,8 +443,11 @@ impl EmbeddedStore {
         })();
 
         match written {
-            Ok(result) => match self.transaction_commit_unlocked() {
-                Ok(()) => Ok(result),
+            Ok(mut result) => match self.transaction_commit_unlocked() {
+                Ok(()) => {
+                    result.wal_checkpoint_due = self.wal_checkpoint_due_unlocked()?;
+                    Ok(result)
+                }
                 Err(e) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     if self.commit_has_unlocked(result.commit_seq)? {
@@ -503,8 +506,11 @@ impl EmbeddedStore {
         );
 
         match written {
-            Ok(result) => match self.transaction_commit_unlocked() {
-                Ok(()) => Ok(result),
+            Ok(mut result) => match self.transaction_commit_unlocked() {
+                Ok(()) => {
+                    result.wal_checkpoint_due = self.wal_checkpoint_due_unlocked()?;
+                    Ok(result)
+                }
                 Err(e) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     if self.commit_has_unlocked(result.commit_seq)? {

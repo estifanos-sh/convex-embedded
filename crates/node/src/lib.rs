@@ -273,6 +273,8 @@ pub struct JsCommitResult {
     pub changed_tables: Vec<String>,
     pub changes: Vec<JsRowChange>,
     pub commit_seq: i64,
+    /// The store asks the host to run `walWrite` as its next store job.
+    pub wal_checkpoint_due: bool,
     /// Decimal signed int64 allocated atomically for a commit that used `db.vars.commitTs`.
     pub commit_ts: Option<String>,
     /// CRDT-field edits this commit produced (§1/§8-A). `update` is base64 Doc bytes; the client
@@ -1767,6 +1769,13 @@ impl Store {
         self.store()?.clock_read().map_err(map_err)
     }
 
+    /// Whether the last commit left the WAL past the store's checkpoint bound. Synchronous: it
+    /// reads one in-memory flag, never the database.
+    #[napi]
+    pub fn wal_checkpoint_due(&self) -> napi::Result<bool> {
+        Ok(self.store()?.wal_checkpoint_due())
+    }
+
     #[napi]
     pub async fn migration_unbind(&self) -> napi::Result<()> {
         self.run(storage::EmbeddedStore::migration_unbind).await
@@ -2003,6 +2012,13 @@ impl Store {
     #[napi]
     pub fn clock_read(&self) -> napi::Result<f64> {
         self.store()?.clock_read().map_err(map_err)
+    }
+
+    /// Whether the last commit left the WAL past the store's checkpoint bound. It reads one
+    /// in-memory flag, never the database.
+    #[napi]
+    pub fn wal_checkpoint_due(&self) -> napi::Result<bool> {
+        Ok(self.store()?.wal_checkpoint_due())
     }
 
     #[napi]
@@ -3758,6 +3774,7 @@ fn js_commit_result(result: CommitResult, include_changes: bool) -> JsCommitResu
             Vec::new()
         },
         commit_seq: result.commit_seq,
+        wal_checkpoint_due: result.wal_checkpoint_due,
         commit_ts: result.commit_ts.map(|timestamp| timestamp.to_string()),
         crdt_ops: result.crdt_ops.into_iter().map(js_crdt_wire_op).collect(),
     }
@@ -5152,6 +5169,7 @@ mod tests {
                 commit_ts: Some(2),
                 changed_tables: vec!["documents".to_owned()],
                 changes: Vec::new(),
+                wal_checkpoint_due: false,
                 crdt_ops: vec![storage::CrdtWireOp {
                     effect_id: "effect:1".to_owned(),
                     actor_id: "00000000000000000000000000000001".to_owned(),

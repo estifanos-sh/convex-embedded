@@ -719,6 +719,7 @@ fn commit_result(value: CommitResult, include_changes: bool) -> serde_json::Valu
         "changedTables": value.changed_tables,
         "changes": if include_changes { value.changes.iter().map(row_change).collect::<Vec<_>>() } else { Vec::new() },
         "commitSeq": value.commit_seq,
+        "walCheckpointDue": value.wal_checkpoint_due,
         "commitTs": value.commit_ts.map(|timestamp| timestamp.to_string()),
         "crdtOps": value.crdt_ops.into_iter().map(|op| serde_json::json!({
             "effectId": op.effect_id,

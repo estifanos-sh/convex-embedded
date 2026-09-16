@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Instant;
 
@@ -690,6 +690,7 @@ pub struct EmbeddedStore {
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
     hydrated_field_cache: Mutex<crate::crdt::HydratedFieldCache<CrdtField>>,
     candidate_seed_source: Mutex<Option<Arc<StoreSchema>>>,
+    wal_checkpoint_due: AtomicBool,
 }
 
 fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<String, StorageError> {

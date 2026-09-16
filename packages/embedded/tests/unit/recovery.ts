@@ -312,6 +312,30 @@ describe("StoreRecovery", () => {
     recovery.dispose();
   });
 
+  test("a commit that reports the WAL past its bound checkpoints as the next job, without a timer", async () => {
+    const timer = new FakeTimer();
+    const { calls, host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, { timer });
+
+    recovery.onStoreChange(false);
+    await drainMicrotasks();
+    expect(calls).toEqual([]);
+
+    recovery.onStoreChange(true);
+    await drainMicrotasks();
+    expect(calls).toEqual(["wal-write"]);
+    expect(timer.now()).toBe(0);
+
+    recovery.onStoreChange(true);
+    recovery.onStoreChange(true);
+    await drainMicrotasks();
+    expect(calls, "demands raised while a checkpoint is in flight coalesce into it").toEqual([
+      "wal-write",
+      "wal-write",
+    ]);
+    recovery.dispose();
+  });
+
   test("a successful WAL write disarms until later activity", async () => {
     const timer = new FakeTimer();
     const { calls, host } = recordingHost(timer);

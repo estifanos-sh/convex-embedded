@@ -522,6 +522,8 @@ export interface MutationSurface {
 
 export interface WalSurface {
   write(): Promise<void>;
+  /** The store's own demand for a checkpoint, set by the last commit and cleared by `write`. */
+  checkpointDue(): boolean;
 }
 
 export interface LedgerSurface {
