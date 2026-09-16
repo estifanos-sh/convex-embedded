@@ -14,7 +14,7 @@ import {
 import { LaneWork, type StoreRecovery } from "../../src/browser/recovery";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS, startRemoteLoop } from "../../src/runtime/replicate";
 import type { Runner } from "../../src/runtime/runner";
-import { remotePendingIsEmpty } from "../../src/runtime/rev";
+import { consumeRemoteTick, remotePendingIsEmpty } from "../../src/runtime/rev";
 import type {
   RemotePending,
   RemoteStartOptions,
@@ -103,6 +103,7 @@ function workerState(
 function recoveryDouble(record: {
   arms: string[];
   disarms: string[];
+  storeChanges?: string[];
   progress?: (string | undefined)[];
 }): StoreRecovery {
   return {
@@ -114,8 +115,8 @@ function recoveryDouble(record: {
       return 0;
     },
     onRemoteActive: () => undefined,
-    onRemoteIdle: () => undefined,
     onRemoteSettled: () => undefined,
+    onStoreChange: () => record.storeChanges?.push("store-change"),
     progress: (_generation?: number, lane?: string) => void record.progress?.push(lane),
   } as unknown as StoreRecovery;
 }
@@ -313,13 +314,106 @@ describe("remote transport over a real websocket", () => {
     });
   });
 
-  test("delivers an armed wake to the ingress", async () => {
-    const ingress = createRecordingIngress();
-    const transport = createTestTransport(ingress);
+  test("delivers an armed wake to the ingress", () => {
+    vi.useFakeTimers();
+    try {
+      const ingress = createRecordingIngress();
+      const transport = createTestTransport(ingress);
 
-    transport.armWake({ delayMs: 1 });
+      transport.armWake({ delayMs: 10 });
+      vi.advanceTimersByTime(9);
+      expect(ingress.signals).toEqual([]);
+      vi.advanceTimersByTime(1);
 
-    await expect(ingress.settled(1)).resolves.toEqual([{ kind: "wake" }]);
+      expect(ingress.signals).toEqual([{ kind: "wake" }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("supersedes a pending armed wake instead of accumulating callbacks", () => {
+    vi.useFakeTimers();
+    try {
+      const ingress = createRecordingIngress();
+      const transport = createTestTransport(ingress);
+
+      transport.armWake({ delayMs: 10 });
+      transport.armWake({ delayMs: 20 });
+      vi.advanceTimersByTime(10);
+      expect(ingress.signals).toEqual([]);
+      vi.advanceTimersByTime(10);
+
+      expect(ingress.signals).toEqual([{ kind: "wake" }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("clears wake ownership before invoking ingress wake", () => {
+    vi.useFakeTimers();
+    try {
+      let transport: ReturnType<typeof createRemoteTransport>;
+      let wakes = 0;
+      const baseIngress = createRecordingIngress();
+      const ingress: RecordingIngress = {
+        ...baseIngress,
+        wake: () => {
+          wakes += 1;
+          if (wakes === 1) transport.armWake({ delayMs: 10 });
+        },
+      };
+      transport = createTestTransport(ingress);
+
+      transport.armWake({ delayMs: 10 });
+      vi.advanceTimersByTime(10);
+      expect(wakes).toBe(1);
+      vi.advanceTimersByTime(10);
+
+      expect(wakes).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("preserves a pending reconnect wake when the socket closes", async () => {
+    vi.useFakeTimers();
+    try {
+      const ingress = createRecordingIngress();
+      const transport = createTestTransport(ingress);
+
+      transport.armWake({ delayMs: 10 });
+      await transport.close();
+      vi.advanceTimersByTime(10);
+
+      expect(ingress.signals).toEqual([
+        { kind: "closed", reason: "client closed" },
+        { kind: "wake" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("cancels an armed wake during terminal remote teardown", async () => {
+    vi.useFakeTimers();
+    try {
+      const ingress = createRecordingIngress();
+      const transport = createTestTransport(ingress);
+      const state = workerState();
+      state.remoteTransport = transport;
+      (state.store.remote as unknown as { close: () => Promise<void> }).close = async () => {
+        transport.armWake({ delayMs: 10 });
+      };
+
+      transport.armWake({ delayMs: 10 });
+      await stopWorkerRemote(state);
+      await stopWorkerRemote(state);
+      vi.advanceTimersByTime(10);
+
+      expect(ingress.signals).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("reports a connect failure rather than hanging when nothing is listening", async () => {
@@ -337,6 +431,61 @@ describe("remote transport over a real websocket", () => {
 });
 
 describe("remote tick activity", () => {
+  test("terminal settlements signal fields without invalidating empty table sets", () => {
+    const settled = vi.fn();
+    const invalidate = vi.fn();
+    const runner = {
+      field: { settled },
+      invalidate,
+      rerunResults: vi.fn(),
+    } as unknown as Runner;
+    const emit = vi.fn();
+    consumeRemoteTick(
+      tick({
+        settlements: [
+          {
+            functionName: "documents:bodyApply",
+            mutationId: "mutation",
+            outcome: "applied",
+            retainedRevisions: [],
+          },
+        ],
+      }),
+      runner,
+      emit,
+    );
+    expect(settled).toHaveBeenCalledWith(false);
+    expect(invalidate).not.toHaveBeenCalled();
+
+    consumeRemoteTick(tick({}), runner, emit);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  test("rejected settlements request the stronger field refresh", () => {
+    const settled = vi.fn();
+    const runner = {
+      field: { settled },
+      invalidate: vi.fn(),
+      rerunResults: vi.fn(),
+    } as unknown as Runner;
+    consumeRemoteTick(
+      tick({
+        settlements: [
+          {
+            functionName: "documents:bodyApply",
+            mutationId: "mutation",
+            outcome: "rejected",
+            code: "EMBEDDED_REJECTED",
+            retainedRevisions: [],
+          },
+        ],
+      }),
+      runner,
+      () => undefined,
+    );
+    expect(settled).toHaveBeenCalledWith(true);
+  });
+
   test("every authoritative pending lane blocks convergence", () => {
     const empty = tick({}).pending!;
     expect(remotePendingIsEmpty(empty)).toBe(true);
@@ -439,6 +588,53 @@ describe("the resident actor's observer", () => {
     observeWorkerRemoteTick(state, tick({ pullAttempted: 0 }), 0);
 
     expect(state.remoteEvent).toMatchObject({ status: "starting", type: "remote" });
+  });
+
+  test("network-only ticks do not mark a store change", () => {
+    const storeChanges: string[] = [];
+    const state = workerState({});
+    state.recovery = recoveryDouble({ arms: [], disarms: [], storeChanges });
+
+    observeWorkerRemoteTick(
+      state,
+      tick({ changedTables: ["documents"], received: 1, sent: 2, storeJobs: 3 }),
+      0,
+    );
+
+    expect(storeChanges).toEqual([]);
+  });
+
+  test("an applied startup tick marks a store change despite error and pending work", () => {
+    const storeChanges: string[] = [];
+    const state = workerState({});
+    state.recovery = recoveryDouble({ arms: [], disarms: [], storeChanges });
+
+    observeWorkerRemoteTick(
+      state,
+      tick({
+        pullChangesApplied: 1,
+        pullDiagnostics: 1,
+        pullError: "apply failed",
+        pending: OWED_PENDING,
+        rowsApplied: 1,
+      }),
+      0,
+    );
+
+    expect(storeChanges).toEqual(["store-change"]);
+    expect(state.remotePending).toEqual(OWED_PENDING);
+    expect(state.remoteEvent).toMatchObject({ status: "error", type: "remote" });
+  });
+
+  test("NAPI store-change callbacks do not double-signal through the fallback", () => {
+    const storeChanges: string[] = [];
+    const state = workerState({});
+    state.remoteStoreChangedSignal = true;
+    state.recovery = recoveryDouble({ arms: [], disarms: [], storeChanges });
+
+    observeWorkerRemoteTick(state, tick({ rowsApplied: 1 }), 0);
+
+    expect(storeChanges).toEqual([]);
   });
 
   test("a superseded incarnation's tick reaches neither the projection nor the event stream", () => {
@@ -569,6 +765,142 @@ describe("the resident actor's observer", () => {
 });
 
 describe("the remote replication loop", () => {
+  test("transport wakes stay remote-only while local events enter the upload lane", async () => {
+    const pulls: boolean[] = [];
+    const events: EmbeddedEvent[] = [];
+    let emitRemoteWake: (() => void) | undefined;
+    let emitEvent: ((event: unknown) => void) | undefined;
+    const remote = {
+      pull: async (localProgress: boolean) => {
+        pulls.push(localProgress);
+        return tick({ pullAttempted: 0 });
+      },
+      scope: { write: async () => undefined },
+    } as unknown as RemoteSurface;
+    const runner = {
+      subscribeEvents: (listener: (event: unknown) => void) => {
+        emitEvent = listener;
+        return () => undefined;
+      },
+      remote: {
+        wake: {
+          subscribe: (listener: () => void) => {
+            emitRemoteWake = listener;
+            return () => undefined;
+          },
+        },
+      },
+    } as unknown as Runner;
+    const control = startRemoteLoop(
+      remote,
+      runner,
+      async () => undefined,
+      (event) => events.push(event as EmbeddedEvent),
+    );
+    try {
+      while (pulls.length < 1) await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(pulls).toEqual([true]);
+
+      emitRemoteWake?.();
+      while (pulls.length < 2) await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(pulls).toEqual([true, false]);
+
+      emitEvent?.({ source: "local", type: "data" });
+      while (pulls.length < 3) await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(pulls).toEqual([true, false, true]);
+      const remoteEvents = events.filter(
+        (event): event is Extract<EmbeddedEvent, { type: "remote" }> => event.type === "remote",
+      );
+      expect(
+        remoteEvents.map(({ wakeCount, localProgressWakeCount }) => [
+          wakeCount,
+          localProgressWakeCount,
+        ]),
+      ).toEqual([
+        [undefined, undefined],
+        [undefined, undefined],
+        [1, undefined],
+        [1, 1],
+      ]);
+    } finally {
+      control.stop();
+    }
+  });
+
+  test("a resolved diagnostic turn retains local progress and later local events", async () => {
+    vi.useFakeTimers();
+    const pulls: boolean[] = [];
+    let emitEvent: ((event: unknown) => void) | undefined;
+    let releaseSecond!: () => void;
+    const secondPull = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const remote = {
+      pull: async (localProgress: boolean) => {
+        pulls.push(localProgress);
+        if (pulls.length === 2) await secondPull;
+        return pulls.length === 1
+          ? tick({ pullDiagnostics: 1, pullError: "query hydration timed out" })
+          : tick({ pullAttempted: 0, pullSnapshots: 1 });
+      },
+      scope: { write: async () => undefined },
+    } as unknown as RemoteSurface;
+    const runner = {
+      subscribeEvents: (listener: (event: unknown) => void) => {
+        emitEvent = listener;
+        return () => undefined;
+      },
+    } as unknown as Runner;
+    const control = startRemoteLoop(
+      remote,
+      runner,
+      async () => undefined,
+      () => undefined,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pulls).toEqual([true]);
+
+      await vi.advanceTimersByTimeAsync(REMOTE_REPLICATE_ERROR_DELAY_MS);
+      expect(pulls).toEqual([true, true]);
+
+      emitEvent?.({ source: "local", type: "data" });
+      releaseSecond();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.runAllTicks();
+      expect(pulls).toEqual([true, true, true]);
+    } finally {
+      control.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  test("a failed local-progress turn retains the upload claim for an immediate retry", async () => {
+    const pulls: boolean[] = [];
+    const remote = {
+      pull: async (localProgress: boolean) => {
+        pulls.push(localProgress);
+        if (pulls.length === 1) throw new Error("offline");
+        return tick({ pullAttempted: 0 });
+      },
+      scope: { write: async () => undefined },
+    } as unknown as RemoteSurface;
+    const control = startRemoteLoop(
+      remote,
+      {} as Runner,
+      async () => undefined,
+      () => undefined,
+    );
+    try {
+      while (pulls.length < 1) await new Promise((resolve) => setTimeout(resolve, 0));
+      control.wake(true);
+      while (pulls.length < 2) await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(pulls).toEqual([true, true]);
+    } finally {
+      control.stop();
+    }
+  });
+
   test("pull diagnostics retain backoff while new work wakes the loop", async () => {
     vi.useFakeTimers();
     let pulls = 0;
@@ -623,7 +955,6 @@ describe("the browser loop over the shared remote schedule", () => {
         return 0;
       },
       onRemoteActive: () => lifecycle.push("active"),
-      onRemoteIdle: () => lifecycle.push("idle"),
       onRemoteSettled: () => lifecycle.push("settled"),
       progress: () => undefined,
     } as unknown as StoreRecovery;
@@ -1072,6 +1403,58 @@ function restartableState(
     },
   } as unknown as WorkerState;
 }
+
+test("worker remote events preserve coalesced wake counters", async () => {
+  const events: EmbeddedEvent[] = [];
+  let pulls = 0;
+  const state = workerState({
+    emit: (event) => events.push(event),
+    pull: async () => {
+      pulls++;
+      return tick({ connected: true });
+    },
+  });
+  const stop = startWorkerRemoteLoop(state);
+  try {
+    while (pulls < 1) await new Promise((resolve) => setTimeout(resolve, 0));
+    state.remoteWake?.();
+    while (pulls < 2) await new Promise((resolve) => setTimeout(resolve, 0));
+    const remoteEvents = events.filter(
+      (event): event is Extract<EmbeddedEvent, { type: "remote" }> => event.type === "remote",
+    );
+    expect(remoteEvents.some((event) => event.wakeCount === 1)).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("startup teardown cancels a wake armed during remote close", async () => {
+  vi.useFakeTimers();
+  try {
+    const ingress = createRecordingIngress();
+    const state = restartableState(ingress);
+    const remote = state.store.remote as unknown as {
+      close: () => Promise<void>;
+      start: (options: RemoteStartOptions) => Promise<void>;
+    };
+    remote.start = async () => {
+      throw new Error("startup failed");
+    };
+    remote.close = async () => {
+      state.remoteTransport?.armWake({ delayMs: 10 });
+    };
+
+    await ensureWorkerRemoteStarted(state, RESTART_REMOTE, false, () => undefined);
+    vi.advanceTimersByTime(10);
+    expect(ingress.signals).toEqual([]);
+
+    await stopWorkerRemote(state);
+    vi.advanceTimersByTime(10);
+    expect(ingress.signals).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("a stopped connection cannot break the socket the next incarnation opens", async () => {
   const ingress = createRecordingIngress();

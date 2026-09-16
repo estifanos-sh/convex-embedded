@@ -165,6 +165,8 @@ export interface CrdtFieldAddress {
 }
 
 /** @internal */
+export type FieldSettlementListener = (rejected: boolean) => void;
+
 export type OpenCrdtFieldBackend = (
   address: CrdtFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
@@ -385,6 +387,7 @@ export async function openNativeFieldBackend(
   address: CrdtFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
   subscribeCommitted?: (listener: DiagnosticEventListener) => () => void,
+  subscribeSettlements?: (listener: FieldSettlementListener) => () => void,
 ): Promise<FieldBackend> {
   const manifest = await store.crdtManifestRead({
     table: address.table,
@@ -401,6 +404,7 @@ export async function openNativeFieldBackend(
   if (epoch < 0n || epoch > 0xffffffffffffffffn)
     throw new Error("Authorized CRDT field has an invalid epoch");
   let currentEpoch = epoch;
+  let closed = false;
   const manifestVersion = (value: { version?: number | bigint }): bigint | undefined => {
     if (value.version === undefined) return undefined;
     if (
@@ -449,24 +453,25 @@ export async function openNativeFieldBackend(
     void Promise.all(publications).then(
       () => {
         queueMicrotask(() => {
-          if (status.lifecycle !== "closed") emit({ type: "change" });
+          if (!closed && status.lifecycle !== "closed") emit({ type: "change" });
         });
       },
       () => undefined,
     );
   };
-  let refreshingCommitted = false;
-  let refreshQueued = false;
-  const refreshCommitted = () => {
-    if (refreshingCommitted) {
-      refreshQueued = true;
-      return;
-    }
-    refreshingCommitted = true;
-    void store
-      .crdtManifestRead({ table: address.table, rowId: address.rowId, field: address.field })
-      .then((latest) => {
-        if (latest === null || latest === undefined) return;
+  type RefreshScope = "pending" | "committed" | "committed-and-refusals";
+  const scopeRank = (scope: RefreshScope): number =>
+    scope === "pending" ? 1 : scope === "committed" ? 2 : 3;
+  let requestedRefresh: RefreshScope | undefined;
+  let refreshing = false;
+  const refresh = async (scope: RefreshScope): Promise<void> => {
+    if (scopeRank(scope) >= scopeRank("committed")) {
+      const latest = await store.crdtManifestRead({
+        table: address.table,
+        rowId: address.rowId,
+        field: address.field,
+      });
+      if (!closed && latest !== null && latest !== undefined) {
         if (
           typeof latest.epoch === "number" &&
           (!Number.isSafeInteger(latest.epoch) || latest.epoch < 0)
@@ -478,28 +483,43 @@ export async function openNativeFieldBackend(
           currentEpoch = nextEpoch;
           committedStamp = { epoch: nextEpoch, version: nextVersion };
           emitCommitted();
-          return;
-        }
-        if (
+        } else if (
           nextVersion !== undefined &&
           (committedStamp.version === undefined || nextVersion > committedStamp.version)
         ) {
           committedStamp = { epoch: nextEpoch, version: nextVersion };
           emitCommitted();
         }
-      })
-      .then(async () => {
-        const dirty = await hasPending();
-        if (status.dirty !== dirty) updateStatus({ dirty });
-      })
+      }
+    }
+    if (!closed && scope === "committed-and-refusals" && store.crdtRefusalCount) {
+      await refreshRefusalCount();
+    }
+    const durablePending = await hasPending();
+    if (!closed) updateStatus({ dirty: publications.size > 0 || durablePending });
+  };
+  const requestRefresh = (scope: RefreshScope): void => {
+    if (closed) return;
+    if (requestedRefresh !== undefined && scopeRank(scope) <= scopeRank(requestedRefresh)) return;
+    requestedRefresh = scope;
+    if (refreshing) return;
+    refreshing = true;
+    void (async () => {
+      while (!closed && requestedRefresh !== undefined) {
+        const next = requestedRefresh;
+        requestedRefresh = undefined;
+        await refresh(next);
+      }
+    })()
       .catch(() => undefined)
       .finally(() => {
-        refreshingCommitted = false;
-        if (!refreshQueued) return;
-        refreshQueued = false;
-        refreshCommitted();
+        refreshing = false;
+        const next = requestedRefresh;
+        requestedRefresh = undefined;
+        if (!closed && next !== undefined) requestRefresh(next);
       });
   };
+  const refreshCommitted = () => requestRefresh("committed");
   const stopCommitted = subscribeCommitted?.((event) => {
     if (event.type !== "data") return;
     const rowChanged =
@@ -515,7 +535,7 @@ export async function openNativeFieldBackend(
     refreshCommitted();
   });
   const ready = () => {
-    if (status.lifecycle === "closed") throw new Error("Native field backend is closed");
+    if (closed || status.lifecycle === "closed") throw new Error("Native field backend is closed");
   };
   const refusalCount = async () => {
     if (!store.crdtRefusalCount) throw new Error("Native field refusal recovery is unavailable");
@@ -533,8 +553,12 @@ export async function openNativeFieldBackend(
   };
   const refreshRefusalCount = async () => {
     const refused = await refusalCount();
-    if (status.refused !== refused) updateStatus({ refused });
+    if (!closed && status.refused !== refused) updateStatus({ refused });
   };
+  const stopSettlements = subscribeSettlements?.((rejected) => {
+    if (!status.dirty) return;
+    requestRefresh(rejected ? "committed-and-refusals" : "pending");
+  });
   if (store.crdtRefusalCount) await refreshRefusalCount();
   if (await hasPending()) updateStatus({ dirty: true });
   const read = async (request: FieldRequest): Promise<unknown> => {
@@ -629,7 +653,7 @@ export async function openNativeFieldBackend(
       throw error;
     } finally {
       publications.delete(publication);
-      updateStatus({ dirty: publications.size > 0 || (await hasPending()) });
+      if (!closed) updateStatus({ dirty: publications.size > 0 || (await hasPending()) });
       if (published && committed(result) && stopCommitted === undefined) emitCommitted();
     }
   };
@@ -671,6 +695,8 @@ export async function openNativeFieldBackend(
     },
     close: async () => {
       if (status.lifecycle === "closed") return;
+      closed = true;
+      stopSettlements?.();
       await Promise.all(publications);
       updateStatus({ lifecycle: "closed" });
       stopCommitted?.();

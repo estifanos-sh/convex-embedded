@@ -18,6 +18,7 @@ import type {
 import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
 import { getTimerTime } from "../lib/time";
+import { callSafely } from "../runtime/call";
 import { randomId } from "../lib/random";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import type {
@@ -29,7 +30,7 @@ import type {
   RemoteIdentity,
   RemoteMutationSettlement,
 } from "../storage/types";
-import { openNativeFieldBackend } from "../runtime/field";
+import { openNativeFieldBackend, type FieldSettlementListener } from "../runtime/field";
 import { subscribe } from "./listener";
 import {
   copyNativeVisibilityGroup,
@@ -144,6 +145,7 @@ export class WorkerRunner implements Runner {
   private readonly onDispose: ((error: Error) => void) | undefined;
   private readonly requestTimeoutMs: number;
   private readonly eventListeners = new Set<DiagnosticEventListener>();
+  private readonly fieldSettlementListeners = new Set<FieldSettlementListener>();
   private readonly settlementListeners = new Set<
     (event: EmbeddedRemoteEvent, settlements: readonly RemoteMutationSettlement[]) => void
   >();
@@ -325,9 +327,17 @@ export class WorkerRunner implements Runner {
       address: Parameters<NonNullable<Runner["field"]>["open"]>[0],
       apply: Parameters<NonNullable<Runner["field"]>["open"]>[1],
     ) =>
-      openNativeFieldBackend(this.browserFieldSurface(), address, apply, (listener) =>
-        this.subscribeEvents(listener),
+      openNativeFieldBackend(
+        this.browserFieldSurface(),
+        address,
+        apply,
+        (listener) => this.subscribeEvents(listener),
+        (listener) => {
+          this.fieldSettlementListeners.add(listener);
+          return () => this.fieldSettlementListeners.delete(listener);
+        },
       ),
+    settled: (rejected: boolean) => this.settleFields(rejected),
   };
 
   private browserFieldSurface(): NativeFieldSurface {
@@ -633,6 +643,12 @@ export class WorkerRunner implements Runner {
 
   subscribeEvents(listener: DiagnosticEventListener): StopOnUpdate {
     return subscribe(this.eventListeners, listener);
+  }
+
+  private settleFields(rejected: boolean): void {
+    for (const listener of Array.from(this.fieldSettlementListeners)) {
+      callSafely(() => listener(rejected));
+    }
   }
 
   subscribeRemoteSettlements(
@@ -947,6 +963,9 @@ export class WorkerRunner implements Runner {
   handleEvent(message: Partial<WorkerResponse>): void {
     if (message.op !== WorkerEvent.Event || !message.event) return;
     if (isInitProgress(message.event)) this.writeInitProgress();
+    if (message.settlements?.length && message.event.type === "remote") {
+      this.settleFields(message.settlements.some((settlement) => settlement.outcome !== "applied"));
+    }
     for (const listener of Array.from(this.eventListeners)) {
       try {
         listener(message.event);

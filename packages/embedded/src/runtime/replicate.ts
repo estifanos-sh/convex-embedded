@@ -31,6 +31,9 @@ export function startRemoteLoop(
   let stopped = false;
   let running = false;
   let wakePending = false;
+  let wakeCount = 0;
+  let localProgressWakeCount = 0;
+  let localProgressPending = true;
   let nextAllowedRunAt = 0;
   let immediateRetry = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -57,7 +60,26 @@ export function startRemoteLoop(
     }
     timer = setTimeout(run, delay);
   };
-  const wake = () => {
+  const emitRemote = (event: EmbeddedRemoteEvent, tick?: RemoteTick): void => {
+    const requestedWakes = wakeCount;
+    const localWakes = localProgressWakeCount;
+    wakeCount = 0;
+    localProgressWakeCount = 0;
+    emit(
+      {
+        ...event,
+        ...(requestedWakes === 0 ? {} : { wakeCount: requestedWakes }),
+        ...(localWakes === 0 ? {} : { localProgressWakeCount: localWakes }),
+      },
+      tick,
+    );
+  };
+  const wake = (localProgress = false) => {
+    wakeCount++;
+    if (localProgress) {
+      localProgressWakeCount++;
+      localProgressPending = true;
+    }
     if (stopped || paused()) return;
     if (running) {
       wakePending = true;
@@ -81,7 +103,7 @@ export function startRemoteLoop(
   };
   scope.write = scheduledScopeWrite;
   const unsubscribeEvents = runner.subscribeEvents?.((event) => {
-    if (event.type === "data" && event.source === "local") wake();
+    if (event.type === "data" && event.source === "local") wake(true);
   });
   const unsubscribeRemoteWake = runner.remote?.wake?.subscribe(wake);
   const run = () => {
@@ -92,11 +114,13 @@ export function startRemoteLoop(
     }
     running = true;
     wakePending = false;
+    const localProgress = localProgressPending;
+    localProgressPending = false;
     attempt += 1;
     options?.lifecycle?.active();
     let nextDelay: number | undefined;
     void ensureIdentity()
-      .then(() => remote.pull(true))
+      .then(() => remote.pull(localProgress))
       .then((tick) => {
         if (stale()) return;
         immediateRetry = false;
@@ -112,13 +136,14 @@ export function startRemoteLoop(
         };
         const delay = wakePending ? 0 : undefined;
         if (pullDiagnostic) {
+          if (localProgress) localProgressPending = true;
           consecutiveErrors += 1;
           const retryDelay = Math.min(
             REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (consecutiveErrors - 1),
             REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
           );
           nextAllowedRunAt = getTimerTime() + retryDelay;
-          emit(
+          emitRemote(
             {
               at: getTimerTime(),
               attempt,
@@ -137,7 +162,8 @@ export function startRemoteLoop(
         nextAllowedRunAt = 0;
         consecutiveErrors = 0;
         if (tick.connected === false) {
-          emit(
+          if (localProgress) localProgressPending = true;
+          emitRemote(
             {
               at: getTimerTime(),
               attempt,
@@ -152,7 +178,7 @@ export function startRemoteLoop(
           return;
         }
         if (tick.connected === true) {
-          emit(
+          emitRemote(
             {
               at: getTimerTime(),
               attempt,
@@ -166,7 +192,7 @@ export function startRemoteLoop(
           nextDelay = delay;
           return;
         }
-        emit(
+        emitRemote(
           {
             at: getTimerTime(),
             attempt,
@@ -182,10 +208,11 @@ export function startRemoteLoop(
       })
       .catch(async (error: unknown) => {
         if (stale()) return;
+        if (localProgress) localProgressPending = true;
         let failure = error;
         if (options?.terminal?.(failure) === true) {
           stopped = true;
-          emit({
+          emitRemote({
             at: getTimerTime(),
             attempt,
             error: errorMessage(failure),
@@ -198,7 +225,7 @@ export function startRemoteLoop(
           immediateRetry = false;
           nextAllowedRunAt = 0;
           consecutiveErrors = 0;
-          emit({
+          emitRemote({
             at: getTimerTime(),
             attempt,
             error: errorMessage(failure),
@@ -217,7 +244,7 @@ export function startRemoteLoop(
               REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
             );
         nextAllowedRunAt = getTimerTime() + delay;
-        emit({
+        emitRemote({
           at: getTimerTime(),
           attempt,
           error: errorMessage(failure),

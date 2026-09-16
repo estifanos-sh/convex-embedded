@@ -7,7 +7,11 @@ import type {
   StoreSchema,
 } from "../storage/types";
 import { callSafely } from "./call";
-import { openNativeFieldBackend, type OpenCrdtFieldBackend } from "./field";
+import {
+  openNativeFieldBackend,
+  type FieldSettlementListener,
+  type OpenCrdtFieldBackend,
+} from "./field";
 import type {
   DiagnosticEvent,
   DiagnosticEventListener,
@@ -149,6 +153,7 @@ export interface Runner {
   };
   readonly field?: {
     open: OpenCrdtFieldBackend;
+    settled(rejected: boolean): void;
   };
   invalidate(changedTables: string[], source: "local" | "remote"): void;
   rerunResults(keys: string[]): void;
@@ -210,15 +215,30 @@ export function createRunner(
   const uploadUrls = new Map<string, UploadUrl>();
   const objectUrls = new Map<string, string>();
   const eventListeners = new Set<DiagnosticEventListener>();
+  const fieldSettlementListeners = new Set<FieldSettlementListener>();
   const remoteWakeListeners = new Set<() => void>();
   const nativeField = store.nativeField;
-  const field: { open: OpenCrdtFieldBackend } | undefined = nativeField
+  const field: Runner["field"] = nativeField
     ? {
         open: (address, apply) =>
-          openNativeFieldBackend(nativeField, address, apply, (listener) => {
-            eventListeners.add(listener);
-            return () => eventListeners.delete(listener);
-          }),
+          openNativeFieldBackend(
+            nativeField,
+            address,
+            apply,
+            (listener) => {
+              eventListeners.add(listener);
+              return () => eventListeners.delete(listener);
+            },
+            (listener) => {
+              fieldSettlementListeners.add(listener);
+              return () => fieldSettlementListeners.delete(listener);
+            },
+          ),
+        settled: (rejected) => {
+          for (const listener of Array.from(fieldSettlementListeners)) {
+            callSafely(() => listener(rejected));
+          }
+        },
       }
     : undefined;
   let nextSpanId = 1;

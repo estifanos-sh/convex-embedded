@@ -5,14 +5,14 @@ import {
   StoreRecovery,
   Watchdog,
   WATCHDOG_IDLE_MS,
+  remoteTickChangesStore,
   walWriteDue,
-  rebuildIndeterminateMutationError,
-  rejectMutationsForRebuild,
   type RecoveryHost,
   type RecoveryTimer,
 } from "../../src/browser/recovery";
 import { deferred } from "../../src/lib/promise";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
+import type { RemoteTick } from "../../src/storage/types";
 import { LeaderRuntime, type LeaderRecoveryHooks } from "../../src/browser/coordinator/leader";
 import { WorkerCommand, WorkerEvent, type WorkerResponse } from "../../src/browser/protocol";
 import {
@@ -62,6 +62,10 @@ class FakeTimer implements RecoveryTimer {
 
   get activeIntervals(): number {
     return this.intervals.size;
+  }
+
+  activeIntervalsWithPeriod(ms: number): number {
+    return Array.from(this.intervals.values()).filter((interval) => interval.ms === ms).length;
   }
 }
 
@@ -192,6 +196,55 @@ describe("Watchdog", () => {
   });
 });
 
+describe("remoteTickChangesStore", () => {
+  const base: RemoteTick = {
+    changedResults: [],
+    changedTables: [],
+    pullAttempted: 0,
+    pullChangesApplied: 0,
+    pullDiagnostics: 0,
+    pullSnapshots: 0,
+    pushAccepted: 0,
+    pushAttempted: 0,
+    pushConflicts: 0,
+    pushRebases: 0,
+    pushed: 0,
+    pushFailed: 0,
+    received: 0,
+    reconnected: false,
+    retainedRevisions: [],
+    rowsApplied: 0,
+    sent: 0,
+    settlements: [],
+    storeJobs: 0,
+  };
+
+  test.each(["pullSnapshots", "pullChangesApplied", "rowsApplied", "pushAccepted", "pushed"])(
+    "recognizes %s as a store change",
+    (field) => {
+      expect(remoteTickChangesStore({ ...base, [field]: 1 })).toBe(true);
+    },
+  );
+
+  test.each(["settlements", "changedResults", "retainedRevisions"])(
+    "recognizes %s as a store change",
+    (field) => {
+      expect(remoteTickChangesStore({ ...base, [field]: [{}] })).toBe(true);
+    },
+  );
+
+  test.each(["received", "sent", "storeJobs", "pullAttempted"])(
+    "ignores %s without store application",
+    (field) => {
+      expect(remoteTickChangesStore({ ...base, [field]: 1 })).toBe(false);
+    },
+  );
+
+  test("ignores connection-only changes", () => {
+    expect(remoteTickChangesStore({ ...base, connected: true, reconnected: true })).toBe(false);
+  });
+});
+
 describe("walWriteDue", () => {
   const base = { lastActivityAt: 0, lastWalWriteAt: 0, now: 0, remoteBusy: false };
 
@@ -216,38 +269,10 @@ describe("walWriteDue", () => {
   });
 });
 
-describe("rejectMutationsForRebuild", () => {
-  test("rejects every in-flight mutation with the indeterminate identity and clears the map", async () => {
-    const first = deferred<unknown>();
-    const second = deferred<unknown>();
-    const mutations = new Map([
-      ["m1", { reject: (error: unknown) => first.reject(error) }],
-      ["m2", { reject: (error: unknown) => second.reject(error) }],
-    ]);
-
-    rejectMutationsForRebuild(mutations);
-
-    expect(mutations.size).toBe(0);
-    for (const settled of [first.promise, second.promise]) {
-      await expect(settled).rejects.toThrow(/indeterminate/i);
-      await settled.catch((error: Error) => {
-        expect(error.name).toBe("ConvexEmbeddedMutationIndeterminateError");
-      });
-    }
-  });
-
-  test("the shared error name matches the outbox/proxy crash semantics", () => {
-    expect(rebuildIndeterminateMutationError().name).toBe(
-      "ConvexEmbeddedMutationIndeterminateError",
-    );
-  });
-});
-
 /** A recording host that lets a test drive terminal, reconnect, and WAL-write outcomes. */
 function recordingHost(timer: FakeTimer, overrides: Partial<RecoveryHost> = {}) {
   const calls: string[] = [];
   const host: RecoveryHost = {
-    now: () => timer.now(),
     emitDegraded: () => calls.push("degraded"),
     emitRemoteError: () => calls.push("remote-error"),
     closeRemoteSocket: () => calls.push("close-socket"),
@@ -261,6 +286,176 @@ function recordingHost(timer: FakeTimer, overrides: Partial<RecoveryHost> = {}) 
 }
 
 describe("StoreRecovery", () => {
+  test("constructs without a WAL interval", () => {
+    const timer = new FakeTimer();
+    const { host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, { timer });
+
+    expect(timer.activeIntervals).toBe(0);
+    recovery.dispose();
+  });
+
+  test("coalesces activity into one WAL interval", () => {
+    const timer = new FakeTimer();
+    const { host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, { timer });
+
+    recovery.onStoreChange();
+    recovery.onStoreChange();
+    recovery.onRemoteActive();
+    recovery.onRemoteSettled();
+
+    expect(timer.activeIntervals).toBe(1);
+    recovery.dispose();
+  });
+
+  test("a successful WAL write disarms until later activity", async () => {
+    const timer = new FakeTimer();
+    const { calls, host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, {
+      timer,
+      walWriteIdleMs: 10,
+      walWritePollMs: 10,
+    });
+
+    recovery.onStoreChange();
+    timer.advance(10);
+    await drainMicrotasks();
+
+    expect(calls).toEqual(["wal-write"]);
+    expect(timer.activeIntervals).toBe(0);
+    timer.advance(100);
+    await drainMicrotasks();
+    expect(calls).toEqual(["wal-write"]);
+
+    recovery.onStoreChange();
+    expect(timer.activeIntervals).toBe(1);
+    timer.advance(10);
+    await drainMicrotasks();
+    expect(calls).toEqual(["wal-write", "wal-write"]);
+    expect(timer.activeIntervals).toBe(0);
+    recovery.dispose();
+  });
+
+  test("remote activity postpones a WAL write without adding a ticker", async () => {
+    const timer = new FakeTimer();
+    const { calls, host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, {
+      timer,
+      walWriteIdleMs: 10,
+      walWritePollMs: 10,
+    });
+
+    recovery.onRemoteActive();
+    expect(timer.activeIntervals).toBe(0);
+    timer.advance(100);
+    await drainMicrotasks();
+    expect(calls).not.toContain("wal-write");
+
+    recovery.onRemoteSettled();
+    expect(timer.activeIntervals).toBe(0);
+    recovery.onStoreChange();
+    timer.advance(10);
+    await drainMicrotasks();
+    expect(calls).toEqual(["wal-write"]);
+    expect(timer.activeIntervals).toBe(0);
+    recovery.dispose();
+  });
+
+  test("an unresolved WAL write is not duplicated across timer periods", async () => {
+    const timer = new FakeTimer();
+    const write = deferred<void>();
+    const { calls, host } = recordingHost(timer, {
+      walWrite: async () => {
+        calls.push("wal-write");
+        return write.promise;
+      },
+    });
+    const recovery = new StoreRecovery(host, {
+      timer,
+      walWriteIdleMs: 10,
+      walWritePollMs: 10,
+    });
+
+    recovery.onStoreChange();
+    timer.advance(10);
+    timer.advance(10);
+    timer.advance(10);
+    await drainMicrotasks();
+
+    expect(calls).toEqual(["wal-write"]);
+    expect(timer.activeIntervalsWithPeriod(10)).toBe(1);
+    write.resolve();
+    await drainMicrotasks();
+    expect(timer.activeIntervalsWithPeriod(10)).toBe(0);
+    recovery.dispose();
+  });
+
+  test("activity during a WAL write keeps one ticker armed", async () => {
+    const timer = new FakeTimer();
+    const write = deferred<void>();
+    const { host } = recordingHost(timer, {
+      walWrite: async () => write.promise,
+    });
+    const recovery = new StoreRecovery(host, {
+      timer,
+      walWriteIdleMs: 10,
+      walWritePollMs: 10,
+    });
+
+    recovery.onStoreChange();
+    timer.advance(10);
+    recovery.onStoreChange();
+    expect(timer.activeIntervalsWithPeriod(10)).toBe(1);
+
+    recovery.dispose();
+    expect(timer.activeIntervalsWithPeriod(10)).toBe(0);
+    write.resolve();
+    await drainMicrotasks();
+    expect(timer.activeIntervalsWithPeriod(10)).toBe(0);
+  });
+
+  test("a failed WAL write remains paced for retry", async () => {
+    const timer = new FakeTimer();
+    let writes = 0;
+    const { calls, host } = recordingHost(timer, {
+      walWrite: async () => {
+        writes += 1;
+        calls.push("wal-write");
+        if (writes === 1) throw new Error("write failed");
+      },
+    });
+    const recovery = new StoreRecovery(host, {
+      timer,
+      walWriteIdleMs: 10,
+      walWritePollMs: 10,
+    });
+
+    recovery.onStoreChange();
+    timer.advance(10);
+    await drainMicrotasks();
+    expect(calls).toEqual(["wal-write"]);
+    expect(timer.activeIntervals).toBe(1);
+
+    timer.advance(10);
+    await drainMicrotasks();
+    expect(calls).toEqual(["wal-write", "wal-write"]);
+    expect(timer.activeIntervals).toBe(0);
+    recovery.dispose();
+  });
+
+  test("dispose clears the WAL interval", () => {
+    const timer = new FakeTimer();
+    const { host } = recordingHost(timer);
+    const recovery = new StoreRecovery(host, { timer });
+
+    recovery.onStoreChange();
+    expect(timer.activeIntervals).toBe(1);
+    recovery.dispose();
+    recovery.dispose();
+    expect(timer.activeIntervals).toBe(0);
+  });
+
   test("a wedged lane terminates instead of opening a second store in the same worker", async () => {
     const timer = new FakeTimer();
     const { calls, host } = recordingHost(timer);
@@ -405,12 +600,13 @@ describe("StoreRecovery", () => {
     const { calls, host } = recordingHost(timer);
     const recovery = new StoreRecovery(host, { timer, walWritePollMs: WAL_WRITE_IDLE_MS });
 
+    recovery.onStoreChange();
     recovery.onRemoteActive();
     timer.advance(WAL_WRITE_IDLE_MS * 2);
     await drainMicrotasks();
     expect(calls).not.toContain("wal-write");
 
-    recovery.onRemoteIdle();
+    recovery.onRemoteSettled();
     timer.advance(WAL_WRITE_IDLE_MS);
     await drainMicrotasks();
     expect(calls).toContain("wal-write");
@@ -422,7 +618,7 @@ describe("StoreRecovery", () => {
     const { calls, host } = recordingHost(timer);
     const recovery = new StoreRecovery(host, { timer, walWritePollMs: WAL_WRITE_IDLE_MS });
 
-    recovery.onRemoteIdle();
+    recovery.onStoreChange();
     timer.advance(WAL_WRITE_IDLE_MS);
     await drainMicrotasks();
 
@@ -435,6 +631,7 @@ describe("StoreRecovery", () => {
     const { calls, host } = recordingHost(timer);
     const recovery = new StoreRecovery(host, { timer, walWritePollMs: WAL_WRITE_IDLE_MS });
 
+    recovery.onStoreChange();
     recovery.onRemoteActive();
     timer.advance(WAL_WRITE_IDLE_MS * 3);
     await drainMicrotasks();
@@ -537,9 +734,8 @@ describe("stale-generation start continuation", () => {
         return generation;
       },
       arm: () => () => undefined,
-      onLocalCommit: () => undefined,
+      onStoreChange: () => undefined,
       onRemoteActive: () => undefined,
-      onRemoteIdle: () => undefined,
       progress: () => undefined,
       reportThreadError: () => undefined,
       transportActive: () => undefined,

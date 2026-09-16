@@ -94,7 +94,6 @@ describe("browser page lifecycle", () => {
     const runtime = new BrowserLifecycleRunner(() => ({
       close: () => undefined,
       closeNow: () => undefined,
-      eagerRunner: runner,
       runner,
     }));
     const address = {
@@ -111,121 +110,50 @@ describe("browser page lifecycle", () => {
     await runtime.close();
   });
 
-  test("suspends only when the page can be frozen, never for an ordinary tab switch", () => {
-    const listeners = new Map<string, (event: { persisted?: boolean }) => void>();
-    const document = {
-      addEventListener: (type: string, callback: (event: { persisted?: boolean }) => void) =>
-        listeners.set(`document:${type}`, callback),
-      removeEventListener: (type: string) => listeners.delete(`document:${type}`),
-      visibilityState: "visible",
-    };
+  test("ignores field settlement signals without an active worker", async () => {
+    const settled = vi.fn();
+    const runner = Object.assign(lifecycleWorker(), {
+      field: { open: vi.fn(), settled },
+    }) as WorkerRunner;
+    const runtime = new BrowserLifecycleRunner(() => ({
+      close: () => undefined,
+      closeNow: () => undefined,
+      runner,
+    }));
+
+    runtime.suspend();
+    expect(() => runtime.field.settled(false)).not.toThrow();
+    await runtime.close();
+    expect(() => runtime.field.settled(true)).not.toThrow();
+    expect(settled).not.toHaveBeenCalled();
+  });
+
+  test("binds freeze and page handoff events", () => {
+    const listeners = new Map<string, () => void>();
     let suspends = 0;
     let resumes = 0;
     const cleanup = installPageLifecycle(
       () => {
-        suspends += 1;
+        suspends++;
       },
       () => {
-        resumes += 1;
+        resumes++;
       },
       {
         addEventListener: (type, callback) => listeners.set(type, callback),
-        document,
         removeEventListener: (type) => listeners.delete(type),
       },
     );
 
-    document.visibilityState = "hidden";
-    listeners.get("document:visibilitychange")?.({});
-    expect(suspends).toBe(0);
-    document.visibilityState = "visible";
-    listeners.get("document:visibilitychange")?.({});
-    expect(suspends).toBe(0);
-    expect(resumes).toBe(1);
+    listeners.get("freeze")?.();
+    listeners.get("pagehide")?.();
+    listeners.get("pageshow")?.();
+    listeners.get("resume")?.();
 
-    listeners.get("freeze")?.({});
-    listeners.get("pagehide")?.({ persisted: true });
     expect(suspends).toBe(2);
-    listeners.get("pageshow")?.({ persisted: true });
-    listeners.get("resume")?.({});
-    expect(resumes).toBe(3);
-
+    expect(resumes).toBe(2);
     cleanup();
     expect(listeners.size).toBe(0);
-  });
-
-  test("does not suspend a page that loads while hidden", async () => {
-    const listeners = new Map<string, (event: { persisted?: boolean }) => void>();
-    let suspends = 0;
-    const cleanup = installPageLifecycle(
-      () => {
-        suspends += 1;
-      },
-      () => undefined,
-      {
-        addEventListener: (type, callback) => listeners.set(type, callback),
-        document: {
-          addEventListener: (type, callback) => listeners.set(`document:${type}`, callback),
-          removeEventListener: (type) => listeners.delete(`document:${type}`),
-          visibilityState: "hidden",
-        },
-        removeEventListener: (type) => listeners.delete(type),
-      },
-    );
-
-    await Promise.resolve();
-    expect(suspends).toBe(0);
-
-    cleanup();
-  });
-
-  test("keeps one worker generation across a tab switch", async () => {
-    const opened: string[] = [];
-    const closed: string[] = [];
-    const runtime = new BrowserLifecycleRunner(() => {
-      const name = `worker-${opened.length}`;
-      opened.push(name);
-      const runner = lifecycleWorker();
-      return {
-        close: () => {
-          closed.push(`${name}:close`);
-        },
-        closeNow: () => {
-          closed.push(`${name}:terminate`);
-        },
-        eagerRunner: runner,
-        runner,
-      };
-    });
-
-    const listeners = new Map<string, (event: { persisted?: boolean }) => void>();
-    const document = {
-      addEventListener: (type: string, callback: (event: { persisted?: boolean }) => void) =>
-        listeners.set(`document:${type}`, callback),
-      removeEventListener: (type: string) => listeners.delete(`document:${type}`),
-      visibilityState: "visible",
-    };
-    const cleanup = installPageLifecycle(
-      () => runtime.suspend(),
-      () => void runtime.resume(),
-      {
-        addEventListener: (type, callback) => listeners.set(type, callback),
-        document,
-        removeEventListener: (type) => listeners.delete(type),
-      },
-    );
-
-    document.visibilityState = "hidden";
-    listeners.get("document:visibilitychange")?.({});
-    document.visibilityState = "visible";
-    listeners.get("document:visibilitychange")?.({});
-    await Promise.resolve();
-
-    expect(opened).toEqual(["worker-0"]);
-    expect(closed).toEqual([]);
-
-    cleanup();
-    await runtime.close();
   });
 
   test("replaces the worker generation and reattaches watches without publishing teardown errors", async () => {
@@ -260,7 +188,6 @@ describe("browser page lifecycle", () => {
         closeNow: () => {
           closed.push(`${name}:terminate`);
         },
-        eagerRunner: runner,
         runner,
       };
     });
@@ -303,7 +230,6 @@ describe("browser page lifecycle", () => {
       return {
         close: () => undefined,
         closeNow: () => undefined,
-        eagerRunner: runner,
         runner,
       };
     });
@@ -337,11 +263,13 @@ describe("browser page lifecycle", () => {
       closeNow: () => {
         terminated += 1;
       },
-      eagerRunner: runner,
       runner,
     }));
+    const network = vi.spyOn(runner.remote.network, "write");
 
     emit?.({ at: 1, degradation: "temporary-storage", type: "runtime" });
+    await runtime.remote.network.write(false);
+    network.mockRejectedValueOnce(new Error("network state replay failed"));
     runtime.suspend();
 
     expect(terminated).toBe(0);
@@ -350,6 +278,7 @@ describe("browser page lifecycle", () => {
     );
     await runtime.resume();
     await expect(runtime.runQuery("documents:read" as never)).resolves.toBeUndefined();
+    expect(network).toHaveBeenCalledTimes(2);
     expect(terminated).toBe(0);
     await runtime.close();
   });
@@ -369,7 +298,6 @@ describe("browser page lifecycle", () => {
     const runtime = new BrowserLifecycleRunner(() => ({
       close: () => undefined,
       closeNow: () => undefined,
-      eagerRunner: runner,
       runner,
     }));
 
@@ -522,7 +450,7 @@ describe("browser storage ownership", () => {
   });
 });
 
-describe("local browser runtime cache", () => {
+describe("browser runtime startup", () => {
   test("constructing a client touches no origin storage until open allocates the id", async () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const local = defineLocal(defineEmbeddedSchema({}));
@@ -679,7 +607,7 @@ describe("local browser runtime cache", () => {
     }
   });
 
-  test("evicts a worker whose initialization failed before the next client starts", async () => {
+  test("starts a new worker after initialization fails", async () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     interface FakeWorker extends EmbeddedWorker {
       emit(message: unknown): void;
@@ -757,15 +685,11 @@ describe("browser network lifecycle", () => {
   test("reports delayed offline and online transitions in arrival order", async () => {
     const listeners = new Map<string, () => void>();
     const writes: boolean[] = [];
-    const cleanup = installBrowserNetworkLifecycle(
-      "https://deployment.convex.cloud",
-      (online) => writes.push(online),
-      {
-        addEventListener: (type, callback) => listeners.set(type, callback),
-        navigator: { onLine: false },
-        removeEventListener: (type) => listeners.delete(type),
-      },
-    );
+    const cleanup = installBrowserNetworkLifecycle((online) => writes.push(online), {
+      addEventListener: (type, callback) => listeners.set(type, callback),
+      navigator: { onLine: false },
+      removeEventListener: (type) => listeners.delete(type),
+    });
 
     await Promise.resolve();
     expect(writes).toEqual([false]);
@@ -777,44 +701,16 @@ describe("browser network lifecycle", () => {
     expect(listeners.size).toBe(0);
   });
 
-  test("does not infer reachability with an HTTP probe", async () => {
-    const writes: boolean[] = [];
-    let fetches = 0;
-    const cleanup = installBrowserNetworkLifecycle(
-      "https://deployment.convex.cloud",
-      (online) => writes.push(online),
-      {
-        addEventListener: () => undefined,
-        fetch: async () => {
-          fetches += 1;
-          return new Response();
-        },
-        navigator: { onLine: true },
-        removeEventListener: () => undefined,
-      },
-    );
-
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(writes).toEqual([]);
-    expect(fetches).toBe(0);
-
-    cleanup();
-  });
-
   test("releases a stuck offline hint that never sees an online event", async () => {
     vi.useFakeTimers();
     try {
       const listeners = new Map<string, () => void>();
       const writes: boolean[] = [];
-      const cleanup = installBrowserNetworkLifecycle(
-        "https://deployment.convex.cloud",
-        (online) => writes.push(online),
-        {
-          addEventListener: (type, callback) => listeners.set(type, callback),
-          navigator: { onLine: false },
-          removeEventListener: (type) => listeners.delete(type),
-        },
-      );
+      const cleanup = installBrowserNetworkLifecycle((online) => writes.push(online), {
+        addEventListener: (type, callback) => listeners.set(type, callback),
+        navigator: { onLine: false },
+        removeEventListener: (type) => listeners.delete(type),
+      });
 
       await vi.advanceTimersByTimeAsync(0);
       expect(writes).toEqual([false]);
@@ -835,15 +731,11 @@ describe("browser network lifecycle", () => {
       const listeners = new Map<string, () => void>();
       const writes: boolean[] = [];
       const navigator = { onLine: false };
-      const cleanup = installBrowserNetworkLifecycle(
-        "https://deployment.convex.cloud",
-        (online) => writes.push(online),
-        {
-          addEventListener: (type, callback) => listeners.set(type, callback),
-          navigator,
-          removeEventListener: (type) => listeners.delete(type),
-        },
-      );
+      const cleanup = installBrowserNetworkLifecycle((online) => writes.push(online), {
+        addEventListener: (type, callback) => listeners.set(type, callback),
+        navigator,
+        removeEventListener: (type) => listeners.delete(type),
+      });
 
       await vi.advanceTimersByTimeAsync(0);
       expect(writes).toEqual([false]);

@@ -1,3 +1,5 @@
+import type { RemoteTick } from "../storage/types";
+
 export const WATCHDOG_IDLE_MS = 20_000;
 export const WATCHDOG_POLL_MS = 1_000;
 export const WAL_WRITE_IDLE_MS = 30_000;
@@ -134,28 +136,20 @@ export function walWriteDue(decision: WalWriteDecision): boolean {
   return true;
 }
 
-export function rebuildIndeterminateMutationError(): Error {
-  const error = new Error(
-    "The mutation was accepted but its result is indeterminate after a store-instance rebuild.",
+export function remoteTickChangesStore(tick: RemoteTick): boolean {
+  return (
+    tick.pullSnapshots > 0 ||
+    tick.pullChangesApplied > 0 ||
+    tick.rowsApplied > 0 ||
+    tick.pushAccepted > 0 ||
+    tick.pushed > 0 ||
+    tick.settlements.length > 0 ||
+    tick.changedResults.length > 0 ||
+    tick.retainedRevisions.length > 0
   );
-  error.name = "ConvexEmbeddedMutationIndeterminateError";
-  return error;
-}
-
-export interface RebuildableMutation {
-  reject(error: unknown): void;
-}
-
-export function rejectMutationsForRebuild(
-  mutations: Map<string, RebuildableMutation>,
-  error: Error = rebuildIndeterminateMutationError(),
-): void {
-  for (const mutation of mutations.values()) mutation.reject(error);
-  mutations.clear();
 }
 
 export interface RecoveryHost {
-  now(): number;
   emitDegraded(error: string): void;
   emitRemoteError(error: string): void;
   closeRemoteSocket?(): void;
@@ -175,12 +169,15 @@ export class StoreRecovery {
   readonly watchdog: Watchdog;
   private readonly timer: RecoveryTimer;
   private readonly walWriteIdleMs: number;
+  private readonly walWritePollMs: number;
   private readonly idleMs: number;
-  private readonly walWriteTicker: unknown;
+  private walWriteTicker: unknown;
   private terminating = false;
   private remoteBusy = false;
   private disposed = false;
   private generation = 0;
+  private activityGeneration = 0;
+  private walWriteInFlight = false;
   private lastActivityAt: number;
   private lastWalWriteAt: number;
   private lastTransportActivityAt: number;
@@ -192,6 +189,7 @@ export class StoreRecovery {
   ) {
     this.timer = options.timer ?? defaultTimer;
     this.walWriteIdleMs = options.walWriteIdleMs ?? WAL_WRITE_IDLE_MS;
+    this.walWritePollMs = options.walWritePollMs ?? this.walWriteIdleMs;
     this.idleMs = options.idleMs ?? WATCHDOG_IDLE_MS;
     this.lastTransportActivityAt = this.timer.now();
     this.watchdog = new Watchdog(
@@ -202,10 +200,6 @@ export class StoreRecovery {
     );
     this.lastActivityAt = this.timer.now();
     this.lastWalWriteAt = this.timer.now();
-    this.walWriteTicker = this.timer.setInterval(
-      () => void this.walWrite(),
-      options.walWritePollMs ?? this.walWriteIdleMs,
-    );
   }
 
   arm(lane: WatchdogLane): () => void {
@@ -241,27 +235,21 @@ export class StoreRecovery {
 
   onRemoteActive(): void {
     this.remoteBusy = true;
-    this.lastActivityAt = this.timer.now();
   }
 
   onRemoteSettled(): void {
     this.remoteBusy = false;
   }
 
-  onRemoteIdle(): void {
-    this.remoteBusy = false;
-    this.lastActivityAt = this.timer.now();
-  }
-
-  onLocalCommit(): void {
-    this.lastActivityAt = this.timer.now();
+  onStoreChange(): void {
+    this.markActivity();
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.watchdog.dispose();
-    this.timer.clearInterval(this.walWriteTicker);
+    this.stopWalWriteTicker();
   }
 
   private onSuspect(lane: WatchdogLane): void {
@@ -289,7 +277,7 @@ export class StoreRecovery {
   }
 
   private async walWrite(): Promise<void> {
-    if (this.terminating || this.disposed) return;
+    if (this.terminating || this.disposed || this.walWriteInFlight) return;
     if (
       !walWriteDue({
         idleMs: this.walWriteIdleMs,
@@ -301,13 +289,40 @@ export class StoreRecovery {
     ) {
       return;
     }
+    this.walWriteInFlight = true;
     this.lastWalWriteAt = this.timer.now();
+    const activityGeneration = this.activityGeneration;
     const disarm = this.watchdog.arm("wal-write");
+    let succeeded = false;
     try {
       await this.host.walWrite();
+      succeeded = true;
     } catch {
     } finally {
       disarm();
+      this.walWriteInFlight = false;
+      if (succeeded && activityGeneration === this.activityGeneration) {
+        this.stopWalWriteTicker();
+      } else {
+        this.armWalWriteTicker();
+      }
     }
+  }
+
+  private markActivity(): void {
+    this.lastActivityAt = this.timer.now();
+    this.activityGeneration += 1;
+    this.armWalWriteTicker();
+  }
+
+  private armWalWriteTicker(): void {
+    if (this.disposed || this.walWriteTicker !== undefined) return;
+    this.walWriteTicker = this.timer.setInterval(() => void this.walWrite(), this.walWritePollMs);
+  }
+
+  private stopWalWriteTicker(): void {
+    if (this.walWriteTicker === undefined) return;
+    this.timer.clearInterval(this.walWriteTicker);
+    this.walWriteTicker = undefined;
   }
 }

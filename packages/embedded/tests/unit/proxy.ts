@@ -60,8 +60,22 @@ describe("worker runner death surfacing", () => {
     const runner = new WorkerRunner(worker);
     const diagnostics: EmbeddedEvent[] = [];
     const settlements: unknown[] = [];
+    const order: string[] = [];
+    const fieldListeners = (
+      runner as unknown as {
+        fieldSettlementListeners: Set<(rejected: boolean) => void>;
+      }
+    ).fieldSettlementListeners;
+    fieldListeners.add((rejected) => {
+      order.push(rejected ? "field-rejected" : "field-applied");
+    });
+    fieldListeners.add(() => {
+      throw new Error("field listener failed");
+    });
+    fieldListeners.add(() => order.push("field-after-error"));
     runner.subscribeEvents((event) => diagnostics.push(event));
     runner.subscribeRemoteSettlements((event, next) => {
+      order.push("public");
       expect(event).toBe(diagnostics[0]);
       settlements.push(...next);
     });
@@ -103,6 +117,7 @@ describe("worker runner death surfacing", () => {
     });
 
     expect(diagnostics).toHaveLength(1);
+    expect(order).toEqual(["field-applied", "field-after-error", "public"]);
     expect("settlements" in diagnostics[0]!).toBe(false);
     expect(settlements).toEqual([
       {

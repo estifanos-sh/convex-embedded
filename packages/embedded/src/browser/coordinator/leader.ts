@@ -1,7 +1,7 @@
 import { convexToJson, type Value } from "convex/values";
 import type { DiagnosticEvent } from "../../runtime/events";
 import { getTimerTime } from "../../lib/time";
-import { rejectMutationsForRebuild, StoreRecovery, type RecoveryHost } from "../recovery";
+import { StoreRecovery, type RecoveryHost } from "../recovery";
 import { assertSameRuntimeIdentity, RuntimeIdentityMismatchError } from "../identity";
 import {
   copyNativeVisibilityGroup,
@@ -66,7 +66,6 @@ export interface LeaderState {
   leaderFence: string;
   mutations: Map<string, RunningMutation>;
   remoteIdleStop?: Promise<void>;
-  recoveryHooks?: LeaderRecoveryHooks;
   runtime: WorkerState;
   scope: string;
   storagePath: string;
@@ -144,31 +143,28 @@ export class LeaderRuntime {
   }
 
   enableRecovery(hooks: LeaderRecoveryHooks): StoreRecovery {
-    this.state.recoveryHooks = hooks;
     const host: RecoveryHost = {
-      now: () => getTimerTime(),
       emitDegraded: (error) => postEvent(this.state, degradedEvent(error)),
       emitRemoteError: (error) => this.state.runtime.emitRemoteError(error),
       closeRemoteSocket: () => hooks.closeRemoteSocket(),
-      deadInstance: (error) => this.deadInstance(error),
+      deadInstance: (error) => {
+        this.state.runtime.abandoned = true;
+        this.state.deadError = error;
+        postEvent(this.state, degradedEvent(error.message));
+        for (const mutation of this.state.mutations.values()) mutation.reject(error);
+        this.state.mutations.clear();
+        hooks.onDeadInstance(error);
+      },
       walWrite: () => this.state.runtime.store.wal.write(),
     };
     const recovery = new StoreRecovery(host);
     this.state.runtime.recovery = recovery;
     this.state.eventStop?.();
     this.state.eventStop = this.state.runtime.runner.subscribeEvents?.((event) => {
-      if (event.type === "data" && event.source === "local") recovery.onLocalCommit();
+      if (event.type === "data" && event.source === "local") recovery.onStoreChange();
       postEvent(this.state, event);
     });
     return recovery;
-  }
-
-  private deadInstance(error: Error): void {
-    this.state.runtime.abandoned = true;
-    this.state.deadError = error;
-    postEvent(this.state, degradedEvent(error.message));
-    rejectMutationsForRebuild(this.state.mutations, error);
-    this.state.recoveryHooks?.onDeadInstance(error);
   }
 
   handlePeerRequest(message: Extract<PeerMessage, { op: typeof PeerOp.Request }>): Promise<void> {
@@ -468,13 +464,8 @@ export async function closeLeader(leader: LeaderState): Promise<void> {
   leader.eventStop?.();
   leader.runtime.closed = true;
   leader.runtime.recovery?.dispose();
-  if (leader.runtime.remoteStartTimer !== undefined) {
-    clearTimeout(leader.runtime.remoteStartTimer);
-    leader.runtime.remoteStartTimer = undefined;
-  }
-  leader.runtime.remoteStop?.();
-  const { rejectPendingRemoteAuth } = await import("../runtime");
-  rejectPendingRemoteAuth(leader.runtime, new Error("Browser remote replication closed."));
+  const { stopWorkerRemote } = await import("../runtime");
+  await stopWorkerRemote(leader.runtime, !leader.runtime.abandoned);
   for (const watch of leader.watches.values()) watch.stop();
   leader.watches.clear();
   for (const follower of leader.followers.values()) follower.channel.close();
@@ -482,10 +473,7 @@ export async function closeLeader(leader: LeaderState): Promise<void> {
   for (const stop of leader.runtime.stops.values()) stop();
   leader.runtime.stops.clear();
   try {
-    if (!leader.runtime.abandoned) {
-      await leader.runtime.store.remote?.close().catch(() => undefined);
-      await leader.runtime.store.close();
-    }
+    if (!leader.runtime.abandoned) await leader.runtime.store.close();
   } finally {
     leader.runtime.pthreads?.terminateAll();
     leader.runtime.opfs.closeAll();

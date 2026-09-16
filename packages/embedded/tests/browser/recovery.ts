@@ -16,7 +16,6 @@ import { makeFunctionReference } from "convex/server";
 
 import { initRuntime } from "../../src/browser/runtime";
 import { StoreRecovery, type RecoveryHost } from "../../src/browser/recovery";
-import { getTimerTime } from "../../src/lib/time";
 
 const createDocument = makeFunctionReference<
   "mutation",
@@ -59,7 +58,6 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
   let dead = false;
   const readyGate = deferred();
   const host: RecoveryHost = {
-    now: () => getTimerTime(),
     emitDegraded: () => {
       degraded = true;
     },

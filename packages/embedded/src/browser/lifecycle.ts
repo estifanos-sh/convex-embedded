@@ -19,14 +19,12 @@ import type { WorkerRunner } from "./proxy";
 export interface BrowserRunnerHandle {
   close(): Promise<void> | void;
   closeNow(): void;
-  eagerRunner: WorkerRunner;
-  runner: WorkerRunner | Promise<WorkerRunner>;
+  runner: WorkerRunner;
 }
 
 interface RetainedWatch {
   args: Record<string, unknown>;
   callback(value: unknown): void;
-  generation: number;
   onError(error: unknown): void;
   options: RunOptions;
   ref: FunctionReference;
@@ -56,45 +54,49 @@ export class BrowserLifecycleRunner implements Runner {
   }
 
   get localConfigured(): boolean {
-    return this.active?.eagerRunner.localConfigured === true;
+    return this.active?.runner.localConfigured === true;
   }
 
   readonly identity = {
     read: async (): Promise<{ identity: UserIdentity | null; identityKey: string } | undefined> =>
-      await (await this.current()).identity.read(),
+      await this.current().identity.read(),
     write: async (identityKey: string): Promise<void> => {
-      await (await this.current()).identity.write(identityKey);
+      await this.current().identity.write(identityKey);
     },
   };
 
   readonly remote = {
     identity: {
       read: async (): Promise<RemoteIdentity | undefined> =>
-        await (await this.current()).remote.identity.read(),
+        await this.current().remote.identity.read(),
     },
     network: {
       write: async (online: boolean): Promise<void> => {
         this.networkOnline = online;
         const active = this.active;
         if (!active || this.suspended || this.closed) return;
-        await active.eagerRunner.remote.network.write(online);
+        await active.runner.remote.network.write(online);
       },
     },
     scope: {
       write: async (): Promise<void> => {
-        await (await this.current()).remote.scope.write();
+        await this.current().remote.scope.write();
       },
     },
   };
 
   readonly doc = {
     read: async (table: string, id: string, field: string): Promise<ArrayBuffer | undefined> =>
-      await (await this.current()).doc.read(table, id, field),
+      await this.current().doc.read(table, id, field),
   };
 
   readonly field = {
     open: async (...args: Parameters<OpenCrdtFieldBackend>) =>
-      await (await this.current()).field.open(...args),
+      await this.current().field.open(...args),
+    settled: (rejected: boolean) => {
+      if (this.closed || this.suspended) return;
+      this.active?.runner.field?.settled(rejected);
+    },
   };
 
   async route(
@@ -102,7 +104,7 @@ export class BrowserLifecycleRunner implements Runner {
     args: Record<string, unknown>,
     kind: "query" | "mutation" | "action",
   ): Promise<RunnerRoute> {
-    return await (await this.current()).route(ref, args, kind);
+    return await this.current().route(ref, args, kind);
   }
 
   async runQuery(
@@ -110,7 +112,7 @@ export class BrowserLifecycleRunner implements Runner {
     args: Record<string, unknown> = {},
     options: RunOptions = {},
   ): Promise<unknown> {
-    return await (await this.current()).runQuery(ref, args, options);
+    return await this.current().runQuery(ref, args, options);
   }
 
   async runMutation(
@@ -118,7 +120,7 @@ export class BrowserLifecycleRunner implements Runner {
     args: Record<string, unknown> = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    return await (await this.current()).runMutation(ref, args, options);
+    return await this.current().runMutation(ref, args, options);
   }
 
   async runAction(
@@ -126,15 +128,15 @@ export class BrowserLifecycleRunner implements Runner {
     args: Record<string, unknown> = {},
     options: RunOptions = {},
   ): Promise<unknown> {
-    return await (await this.current()).runAction(ref, args, options);
+    return await this.current().runAction(ref, args, options);
   }
 
   async handleUpload(url: string, blob: Blob): Promise<{ storageId: string }> {
-    return await (await this.current()).handleUpload(url, blob);
+    return await this.current().handleUpload(url, blob);
   }
 
   async devtools(request: RunnerDevtoolsRequest): Promise<unknown> {
-    return await (await this.current()).devtools(request);
+    return await this.current().devtools(request);
   }
 
   subscribeEvents(listener: DiagnosticEventListener): StopOnUpdate {
@@ -151,11 +153,11 @@ export class BrowserLifecycleRunner implements Runner {
   }
 
   invalidate(_changedTables: string[], _source: "local" | "remote"): void {
-    this.active?.eagerRunner.invalidate();
+    this.active?.runner.invalidate();
   }
 
   rerunResults(_keys: string[]): void {
-    this.active?.eagerRunner.rerunResults();
+    this.active?.runner.rerunResults();
   }
 
   onUpdate(
@@ -169,7 +171,6 @@ export class BrowserLifecycleRunner implements Runner {
     const watch: RetainedWatch = {
       args,
       callback,
-      generation: this.generation,
       onError,
       options,
       ref,
@@ -177,7 +178,7 @@ export class BrowserLifecycleRunner implements Runner {
     };
     this.watches.add(watch);
     const active = this.active;
-    if (active && !this.suspended) this.attachWatch(watch, active.eagerRunner);
+    if (active && !this.suspended) this.attachWatch(watch, active.runner);
     return () => {
       if (watch.stopped) return;
       watch.stopped = true;
@@ -209,28 +210,19 @@ export class BrowserLifecycleRunner implements Runner {
     if (this.closed || !this.suspended) return;
     this.suspended = false;
     const generation = ++this.generation;
-    if (this.temporaryStorage) {
-      const active = this.active;
-      if (!active) return;
-      this.bindEvents(active);
-      for (const watch of this.watches) this.attachWatch(watch, active.eagerRunner);
-      if (this.networkOnline !== undefined) {
-        await active.eagerRunner.remote.network.write(this.networkOnline);
-      }
-      return;
-    }
-    const active = this.open();
+    const active = this.temporaryStorage ? this.active : this.open();
+    if (!active) return;
     this.active = active;
     this.bindEvents(active);
-    for (const watch of this.watches) this.attachWatch(watch, active.eagerRunner);
+    for (const watch of this.watches) this.attachWatch(watch, active.runner);
     try {
-      const runner = await active.runner;
+      const runner = active.runner;
       if (this.closed || this.suspended || this.generation !== generation) return;
       if (this.networkOnline !== undefined) {
         await runner.remote.network.write(this.networkOnline);
       }
     } catch {
-      if (this.generation !== generation || this.closed) return;
+      if (this.generation !== generation || this.closed || this.temporaryStorage) return;
       this.suspended = true;
       this.active = undefined;
       this.eventStop?.();
@@ -265,17 +257,16 @@ export class BrowserLifecycleRunner implements Runner {
     if (watch.stopped) return;
     watch.stop?.();
     const generation = this.generation;
-    watch.generation = generation;
     watch.stop = runner.onUpdate(
       watch.ref,
       watch.args,
       (value) => {
-        if (!watch.stopped && !this.suspended && watch.generation === generation) {
+        if (!watch.stopped && !this.suspended && this.generation === generation) {
           watch.callback(value);
         }
       },
       (error) => {
-        if (!watch.stopped && !this.suspended && watch.generation === generation) {
+        if (!watch.stopped && !this.suspended && this.generation === generation) {
           watch.onError(error);
         }
       },
@@ -287,7 +278,7 @@ export class BrowserLifecycleRunner implements Runner {
     this.eventStop?.();
     this.settlementStop?.();
     const generation = this.generation;
-    this.eventStop = active.eagerRunner.subscribeEvents((event) => {
+    this.eventStop = active.runner.subscribeEvents((event) => {
       if (this.suspended || this.closed || generation !== this.generation) return;
       if (event.type === "runtime" && event.degradation === "temporary-storage") {
         this.temporaryStorage = true;
@@ -302,7 +293,7 @@ export class BrowserLifecycleRunner implements Runner {
         }
       }
     });
-    this.settlementStop = active.eagerRunner.subscribeRemoteSettlements?.((event, settlements) => {
+    this.settlementStop = active.runner.subscribeRemoteSettlements?.((event, settlements) => {
       if (this.suspended || this.closed || generation !== this.generation) return;
       for (const listener of Array.from(this.settlementListeners)) {
         try {
@@ -316,7 +307,7 @@ export class BrowserLifecycleRunner implements Runner {
     });
   }
 
-  private async current(): Promise<WorkerRunner> {
+  private current(): WorkerRunner {
     this.ensureOpen();
     const active = this.active;
     if (!active || this.suspended) {
@@ -325,7 +316,7 @@ export class BrowserLifecycleRunner implements Runner {
         "ConvexEmbeddedClient browser runtime is suspended.",
       );
     }
-    return await active.runner;
+    return active.runner;
   }
 
   private ensureOpen(): void {
@@ -333,28 +324,11 @@ export class BrowserLifecycleRunner implements Runner {
   }
 }
 
-type PageLifecycleEvent = "freeze" | "pagehide" | "pageshow" | "resume" | "visibilitychange";
+type PageLifecycleEvent = "freeze" | "pagehide" | "pageshow" | "resume";
 
 interface PageLifecycleGlobal {
-  addEventListener?: (
-    type: PageLifecycleEvent,
-    callback: (event: { persisted?: boolean }) => void,
-  ) => void;
-  document?: {
-    addEventListener?: (
-      type: "visibilitychange",
-      callback: (event: { persisted?: boolean }) => void,
-    ) => void;
-    removeEventListener?: (
-      type: "visibilitychange",
-      callback: (event: { persisted?: boolean }) => void,
-    ) => void;
-    visibilityState?: string;
-  };
-  removeEventListener?: (
-    type: PageLifecycleEvent,
-    callback: (event: { persisted?: boolean }) => void,
-  ) => void;
+  addEventListener?: (type: PageLifecycleEvent, callback: () => void) => void;
+  removeEventListener?: (type: PageLifecycleEvent, callback: () => void) => void;
 }
 
 export function installPageLifecycle(
@@ -368,19 +342,14 @@ export function installPageLifecycle(
   ) {
     return () => undefined;
   }
-  const onVisibilityChange = () => {
-    if (global.document?.visibilityState === "visible") resume();
-  };
   global.addEventListener("freeze", suspend);
   global.addEventListener("pagehide", suspend);
   global.addEventListener("pageshow", resume);
   global.addEventListener("resume", resume);
-  global.document?.addEventListener?.("visibilitychange", onVisibilityChange);
   return () => {
     global.removeEventListener?.("freeze", suspend);
     global.removeEventListener?.("pagehide", suspend);
     global.removeEventListener?.("pageshow", resume);
     global.removeEventListener?.("resume", resume);
-    global.document?.removeEventListener?.("visibilitychange", onVisibilityChange);
   };
 }

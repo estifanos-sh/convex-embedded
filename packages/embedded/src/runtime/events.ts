@@ -102,6 +102,8 @@ export interface EmbeddedStorageEvent {
 export interface EmbeddedRemoteEvent {
   at: number;
   attempt: number;
+  wakeCount?: number;
+  localProgressWakeCount?: number;
   leaderFence?: string;
   incarnation?: string;
   generation?: number;

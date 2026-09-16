@@ -11,6 +11,9 @@ export function consumeRemoteTick(
   runner: Runner,
   emit: (event: DiagnosticEvent) => void,
 ): void {
+  if (tick.settlements.length) {
+    runner.field?.settled(tick.settlements.some((settlement) => settlement.outcome !== "applied"));
+  }
   const changedTables = remoteTickTables(tick);
   if (changedTables.length) runner.invalidate(changedTables, "remote");
   if (tick.changedResults.length) runner.rerunResults(tick.changedResults);

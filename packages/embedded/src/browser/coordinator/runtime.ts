@@ -37,6 +37,7 @@ import {
   type InitRequest,
   type PeerMessage,
 } from "./protocol";
+import type { WorkerState } from "../runtime";
 import { DEFAULT_COORDINATOR_TIMEOUTS, localRunnerKey, type CoordinatorTimeouts } from "./state";
 
 export interface CoordinatorRuntime {
@@ -842,14 +843,13 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     }
   }
 
-  private async closeUnownedRuntime(runtime: import("../runtime").WorkerState): Promise<void> {
+  private async closeUnownedRuntime(runtime: WorkerState): Promise<void> {
+    const { stopWorkerRemote } = await import("../runtime");
     runtime.closed = true;
-    runtime.remoteStop?.();
-    runtime.remoteStop = undefined;
+    await stopWorkerRemote(runtime);
     for (const stop of runtime.stops.values()) stop();
     runtime.stops.clear();
     try {
-      await runtime.store.remote?.close().catch(() => undefined);
       await runtime.store.close().catch(() => undefined);
     } finally {
       runtime.pthreads?.terminateAll();

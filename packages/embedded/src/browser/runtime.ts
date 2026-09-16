@@ -30,7 +30,7 @@ import type {
 import { getTimerTime } from "../lib/time";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
-import { LaneWork, type StoreRecovery } from "./recovery";
+import { LaneWork, remoteTickChangesStore, type StoreRecovery } from "./recovery";
 import { OpfsDirectory, registerTursoFiles } from "./opfs";
 import {
   deserializeError,
@@ -79,6 +79,7 @@ export interface WorkerState {
   remoteStartTimer?: ReturnType<typeof setTimeout>;
   remoteKey?: string;
   remoteTransport?: RemoteTransportHost;
+  remoteTransportWakeCancel?: () => void;
   remoteSocket?: RemoteSocketState;
   remoteEventGeneration?: number;
   remoteEventSequence?: number;
@@ -96,6 +97,7 @@ export interface WorkerState {
   recovery?: StoreRecovery;
   remotePullWork?: LaneWork;
   remotePullDiagnostic?: string;
+  remoteStoreChangedSignal?: boolean;
 }
 
 interface RemoteAuthPending {
@@ -314,6 +316,7 @@ async function startWorkerRemote(
     (connected) => writeWorkerRemoteConnection(state, connected, eventGeneration),
   );
   state.remoteTransport = transport;
+  state.remoteTransportWakeCancel = () => cancelRemoteTransportWake(transport);
   if (!state.store.remoteRun) {
     throw new Error("Browser remote replication requires a WASM artifact that exports remoteRun.");
   }
@@ -329,6 +332,10 @@ async function startWorkerRemote(
     schemaHash: remote.schemaHash,
     transport,
     notify: (tick) => observeWorkerRemoteTick(state, tick, eventGeneration),
+    storeChanged: () => {
+      state.remoteStoreChangedSignal = true;
+      state.recovery?.onStoreChange();
+    },
     url: remote.url,
   });
   if (stale()) return;
@@ -361,6 +368,8 @@ async function startWorkerRemote(
 interface RemoteEventDetail {
   attempt?: number;
   durationMs?: number;
+  wakeCount?: number;
+  localProgressWakeCount?: number;
   error?: unknown;
   foreground?: { actorQueueDepth: number; actorQueueMs: number };
   generation?: number;
@@ -394,8 +403,12 @@ function emitWorkerRemoteEvent(
   const event: EmbeddedRemoteEvent = {
     at: now,
     attempt: detail.attempt ?? 0,
-    durationMs: detail.durationMs,
-    error: detail.error === undefined ? undefined : errorMessage(detail.error),
+    ...(detail.durationMs === undefined ? {} : { durationMs: detail.durationMs }),
+    ...(detail.error === undefined ? {} : { error: errorMessage(detail.error) }),
+    ...(detail.wakeCount === undefined ? {} : { wakeCount: detail.wakeCount }),
+    ...(detail.localProgressWakeCount === undefined
+      ? {}
+      : { localProgressWakeCount: detail.localProgressWakeCount }),
     foreground: detail.foreground,
     generation,
     nextRunAt: detail.nextRunIn === undefined ? undefined : now + detail.nextRunIn,
@@ -476,7 +489,10 @@ export function ensureWorkerRemoteStarted(
       if (stale()) return;
       postDebug(debug, "worker:remote:error", describeError(error), postResponse);
       if (ready !== undefined && state.remoteReady === ready) state.remoteReady = undefined;
+      const cancelWake = state.remoteTransportWakeCancel;
+      cancelWake?.();
       await state.store.remote?.close().catch(() => undefined);
+      cancelWake?.();
       if (stale()) return;
       const terminal = emitDeploymentMismatch(state, error);
       const nextRunIn =
@@ -577,14 +593,20 @@ export function writeWorkerRemoteConnection(
   emitWorkerRemoteEvent(state, connected ? "connected" : "offline", { generation });
 }
 
-export async function stopWorkerRemote(state: WorkerState): Promise<void> {
+export async function stopWorkerRemote(state: WorkerState, closeRemote = true): Promise<void> {
   if (state.remoteStartTimer !== undefined) {
     clearTimeout(state.remoteStartTimer);
     state.remoteStartTimer = undefined;
   }
+  const transport = state.remoteTransport;
+  const cancelWake =
+    state.remoteTransportWakeCancel ??
+    (transport === undefined ? undefined : () => cancelRemoteTransportWake(transport));
+  state.remoteTransportWakeCancel = cancelWake;
   const stop = state.remoteStop;
   state.remoteStop = undefined;
   stop?.();
+  cancelWake?.();
   state.remoteEventGeneration = (state.remoteEventGeneration ?? 0) + 1;
   state.remoteEventSequence = 0;
   state.remoteSocket = { kind: "idle" };
@@ -598,8 +620,10 @@ export async function stopWorkerRemote(state: WorkerState): Promise<void> {
   state.remoteTransport = undefined;
   state.remotePullWork = undefined;
   state.remotePullDiagnostic = undefined;
+  state.remoteStoreChangedSignal = undefined;
   rejectPendingRemoteAuth(state, new Error("Browser remote replication closed."));
-  await state.store.remote?.close().catch(() => undefined);
+  if (closeRemote) await state.store.remote?.close().catch(() => undefined);
+  cancelWake?.();
 }
 
 export async function transferRemoteUpload(
@@ -641,6 +665,11 @@ export async function transferRemoteUpload(
 }
 
 const REMOTE_TRANSPORT_INPUT_ERROR = "websocket transport input limit exceeded";
+const remoteTransportWakeCancellation = new WeakMap<RemoteTransportHost, () => void>();
+
+function cancelRemoteTransportWake(transport: RemoteTransportHost | undefined): void {
+  if (transport !== undefined) remoteTransportWakeCancellation.get(transport)?.();
+}
 
 export function createRemoteTransport(
   connectTimeoutMs: number,
@@ -654,6 +683,8 @@ export function createRemoteTransport(
 ): RemoteTransportHost {
   let socket: WebSocket | undefined;
   let generation = 0;
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let wakeGeneration = 0;
   let pendingConnectReject: ((error: Error) => void) | undefined;
 
   const closeSocket = (current: WebSocket, code?: number, reason?: string): void => {
@@ -688,9 +719,15 @@ export function createRemoteTransport(
     closed(reason);
   };
 
-  return {
+  const transport: RemoteTransportHost = {
     armWake: ({ delayMs }) => {
-      setTimeout(() => ingress.wake(), delayMs);
+      if (wakeTimer !== undefined) clearTimeout(wakeTimer);
+      const armGeneration = ++wakeGeneration;
+      wakeTimer = setTimeout(() => {
+        if (wakeGeneration !== armGeneration) return;
+        wakeTimer = undefined;
+        ingress.wake();
+      }, delayMs);
     },
     close: async () => {
       debug("worker:remote:transport:close");
@@ -807,6 +844,14 @@ export function createRemoteTransport(
       return uploaded;
     },
   };
+  remoteTransportWakeCancellation.set(transport, () => {
+    wakeGeneration += 1;
+    if (wakeTimer !== undefined) {
+      clearTimeout(wakeTimer);
+      wakeTimer = undefined;
+    }
+  });
+  return transport;
 }
 
 export function handleWorkerRemoteAuthResult(
@@ -825,6 +870,9 @@ export function handleWorkerRemoteAuthResult(
 
 function applyWorkerRemoteTick(state: WorkerState, tick: RemoteTick): void {
   consumeWorkerRemoteTick(state, tick);
+  if (!state.remoteStoreChangedSignal && remoteTickChangesStore(tick)) {
+    state.recovery?.onStoreChange();
+  }
   if (tick.pending !== undefined) state.remotePending = tick.pending;
   if (tick.pullSnapshots > 0) state.remotePullDiagnostic = undefined;
   if (tick.pullDiagnostics > 0) {
@@ -834,7 +882,6 @@ function applyWorkerRemoteTick(state: WorkerState, tick: RemoteTick): void {
     state.recovery?.progress(state.recovery.remoteGeneration, "pull");
   }
   syncWorkerRemotePullArm(state);
-  if (workerRemoteIsIdle(state)) state.recovery?.onRemoteIdle();
 }
 
 export function observeWorkerRemoteTick(
@@ -908,6 +955,8 @@ export function startWorkerRemoteLoop(
         attempt: event.attempt,
         error: event.error === undefined ? undefined : new Error(event.error),
         generation: eventGeneration,
+        wakeCount: event.wakeCount,
+        localProgressWakeCount: event.localProgressWakeCount,
         nextRunIn: event.nextRunAt === undefined ? undefined : event.nextRunAt - getTimerTime(),
         tick,
       });

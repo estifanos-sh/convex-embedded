@@ -52,16 +52,6 @@ export interface ConvexEmbeddedClientOptions {
   readonly __convexEmbeddedClientOptionsBrand?: never;
 }
 
-interface CachedBrowserRuntime {
-  closeTimer?: ReturnType<typeof setTimeout>;
-  refs: number;
-  ready: Promise<WorkerRunner>;
-  runner: WorkerRunner;
-  ownership: BrowserStorageOwnership;
-}
-
-const localRuntimeCache = new Map<string, CachedBrowserRuntime>();
-const LOCAL_RUNTIME_IDLE_CLOSE_MS = 1_000;
 const BROWSER_WORKER_INIT_TIMEOUT_MS = 15_000;
 let browserLocalModules: LocalModuleMap | undefined;
 
@@ -120,7 +110,7 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
         const cleanupNetwork =
           options.url === undefined
             ? () => undefined
-            : installBrowserNetworkLifecycle(options.url, (online) => {
+            : installBrowserNetworkLifecycle((online) => {
                 void runtime.remote.network.write(online).catch(() => undefined);
               });
         return {
@@ -174,32 +164,25 @@ function defaultBrowserRuntime(
     options.url === undefined
       ? undefined
       : { url: options.url, convexClientHeader: options.convexClientHeader };
-  if (remote === undefined) {
-    return cachedLocalBrowserRuntime(identity, storagePath, setup);
-  }
-  const { runner, ownership } = ownedBrowserWorker({
+  const runner = ownedBrowserWorker({
     identity,
     remote,
-    remoteAuth: async (args) => (await authState.fetchToken?.(args)) ?? null,
+    remoteAuth:
+      remote === undefined
+        ? undefined
+        : async (args) => (await authState.fetchToken?.(args)) ?? null,
     storagePath,
     setup,
   });
   void runner.initialized().catch(() => runner.terminate());
   return {
-    close: async () => {
-      await runner.close();
-      ownership.close();
-    },
-    closeNow: () => {
-      runner.terminate();
-      ownership.close();
-    },
-    eagerRunner: runner,
+    close: () => runner.close(),
+    closeNow: () => runner.terminate(),
     runner,
   };
 }
 
-function ownedBrowserWorker(init: WorkerRunnerInit & { identity: RuntimeIdentity }) {
+function ownedBrowserWorker(init: WorkerRunnerInit & { identity: RuntimeIdentity }): WorkerRunner {
   const ownership = createBrowserStorageOwnership(init.identity);
   const runner = new WorkerRunner(defaultRuntimeWorker(), {
     ...init,
@@ -213,7 +196,7 @@ function ownedBrowserWorker(init: WorkerRunnerInit & { identity: RuntimeIdentity
     },
     () => runner.terminate(),
   );
-  return { runner, ownership };
+  return runner;
 }
 
 interface PageLockManager {
@@ -326,88 +309,6 @@ export function createBrowserStorageOwnership(
   };
 }
 
-function cachedLocalBrowserRuntime(
-  identity: RuntimeIdentity,
-  storagePath: string,
-  setup: { graphHash: string; reference: string } | undefined,
-): BrowserRunnerHandle {
-  const key = localRuntimeCacheKey(identity, storagePath, setup);
-  let cached = localRuntimeCache.get(key);
-  if (!cached) {
-    const { runner, ownership } = ownedBrowserWorker({ identity, storagePath, setup });
-    const created: CachedBrowserRuntime = {
-      ownership,
-      ready: Promise.resolve(runner),
-      refs: 0,
-      runner,
-    };
-    created.ready = runner.initialized().then(
-      () => runner,
-      (error) => {
-        if (localRuntimeCache.get(key) === created) localRuntimeCache.delete(key);
-        if (created.closeTimer !== undefined) clearTimeout(created.closeTimer);
-        created.closeTimer = undefined;
-        runner.terminate();
-        ownership.close();
-        throw error;
-      },
-    );
-    void created.ready.catch(() => undefined);
-    cached = created;
-    localRuntimeCache.set(key, created);
-  }
-  if (cached.closeTimer !== undefined) {
-    clearTimeout(cached.closeTimer);
-    cached.closeTimer = undefined;
-  }
-  cached.refs += 1;
-  let released = false;
-  const release = (immediate: boolean) => {
-    if (released) return;
-    released = true;
-    cached.refs = Math.max(0, cached.refs - 1);
-    if (cached.refs > 0) return;
-    const close = (immediate = false) => {
-      if (cached.refs > 0) return;
-      localRuntimeCache.delete(key);
-      if (immediate) cached.runner.terminate();
-      else void cached.runner.close();
-      cached.ownership.close();
-    };
-    if (immediate) {
-      if (cached.closeTimer !== undefined) clearTimeout(cached.closeTimer);
-      cached.closeTimer = undefined;
-      close(true);
-      return;
-    }
-    cached.closeTimer = setTimeout(close, LOCAL_RUNTIME_IDLE_CLOSE_MS);
-  };
-  return {
-    close: () => release(false),
-    closeNow: () => release(true),
-    eagerRunner: cached.runner,
-    runner: cached.ready,
-  };
-}
-
-function localRuntimeCacheKey(
-  identity: RuntimeIdentity,
-  storagePath: string,
-  setup: { graphHash: string; reference: string } | undefined,
-): string {
-  return [
-    identity.schemaHash,
-    identity.moduleGraphHash,
-    identity.contractId,
-    identity.packageVersion,
-    identity.storageId,
-    identity.storageBindingId,
-    storagePath,
-    setup?.reference ?? "",
-    setup?.graphHash ?? "",
-  ].join("|");
-}
-
 function defaultRuntimeWorker(): EmbeddedWorkerSource {
   assertDedicatedWorkerSupport();
   const WorkerConstructor = Worker as Exclude<typeof Worker, undefined>;
@@ -427,7 +328,6 @@ function assertDedicatedWorkerSupport(): void {
 
 interface BrowserNetworkGlobal {
   addEventListener?: (type: "online" | "offline", callback: () => void) => void;
-  fetch?: typeof fetch;
   navigator?: { onLine?: boolean };
   removeEventListener?: (type: "online" | "offline", callback: () => void) => void;
 }
@@ -437,7 +337,6 @@ const OFFLINE_HINT_RELEASE_MS = 60_000;
 
 /** @internal */
 export function installBrowserNetworkLifecycle(
-  _remoteUrl: string,
   write: (online: boolean) => void,
   global: BrowserNetworkGlobal = globalThis as typeof globalThis & BrowserNetworkGlobal,
 ): () => void {

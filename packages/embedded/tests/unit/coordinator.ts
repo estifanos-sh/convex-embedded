@@ -24,7 +24,7 @@ import {
   LeaderRuntime,
   type LeaderState,
 } from "../../src/browser/coordinator/leader";
-import type { WorkerState } from "../../src/browser/runtime";
+import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
 import { createRecordingIngress } from "../testkit/ingress";
 import {
   controlChannelName,
@@ -257,6 +257,85 @@ describe("browser deployment coordination", () => {
 
     expect(result(responses, 1)?.error?.message).toContain("durable leader fencing");
     expect(closed).toEqual(["remote", "store", "pthreads", "opfs"]);
+  });
+
+  test("unowned runtime teardown cancels wakes armed by remote close", async () => {
+    vi.useFakeTimers();
+    try {
+      setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+      const responses: WorkerResponse[] = [];
+      const ingress = createRecordingIngress();
+      const closed: string[] = [];
+      const transport = createRemoteTransport(
+        30_000,
+        () => undefined,
+        ingress,
+        () => undefined,
+        async () => ({ storageId: "" }),
+      );
+      const runtime = ownerCoordinatorRuntime(responses, async () => {
+        transport.armWake({ delayMs: 10 });
+        return {
+          opfs: { closeAll: () => undefined },
+          remoteTransport: transport,
+          runner: { subscribeEvents: () => () => undefined },
+          stops: new Map(),
+          store: {
+            close: async () => closed.push("store"),
+            remote: {
+              close: async () => {
+                transport.armWake({ delayMs: 10 });
+                closed.push("remote");
+              },
+            },
+          },
+        } as unknown as WorkerState;
+      });
+
+      await runtime.start();
+      vi.advanceTimersByTime(10);
+
+      expect(ingress.signals).toEqual([]);
+      expect(closed).toEqual(["remote", "store"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("leader teardown cancels wakes armed by remote close", async () => {
+    vi.useFakeTimers();
+    try {
+      const ingress = createRecordingIngress();
+      const transport = createRemoteTransport(
+        30_000,
+        () => undefined,
+        ingress,
+        () => undefined,
+        async () => ({ storageId: "" }),
+      );
+      const runtime = {
+        opfs: { closeAll: () => undefined },
+        remoteTransport: transport,
+        runner: { subscribeEvents: () => () => undefined },
+        stops: new Map(),
+        store: {
+          close: async () => undefined,
+          remote: {
+            close: async () => transport.armWake({ delayMs: 10 }),
+          },
+        },
+      } as unknown as WorkerState;
+      transport.armWake({ delayMs: 10 });
+
+      const leader = testLeader(runtime);
+      await leader.close();
+      await leader.close();
+      vi.advanceTimersByTime(10);
+
+      expect(ingress.signals).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("acknowledges close only after the storage runtime has closed", async () => {
