@@ -19,12 +19,15 @@ export type EmbeddedMutationSettlement =
       readonly outcome: "applied";
       readonly mutationId: string;
       readonly functionName: string;
+      /** Milliseconds between dispatching the push and observing its verdict. */
+      readonly hostedMs?: number;
     }
   | {
       readonly outcome: "conflict";
       readonly code: "EMBEDDED_CONFLICT";
       readonly mutationId: string;
       readonly functionName: string;
+      readonly hostedMs?: number;
       readonly retainedRevisions: readonly EmbeddedRetainedRevision[];
     }
   | {
@@ -33,6 +36,7 @@ export type EmbeddedMutationSettlement =
       readonly cause?: EmbeddedMutationCause;
       readonly mutationId: string;
       readonly functionName: string;
+      readonly hostedMs?: number;
       readonly retainedRevisions: readonly EmbeddedRetainedRevision[];
     };
 
@@ -56,10 +60,12 @@ export function toEmbeddedMutationSettlement(
       }),
     ),
   );
+  const hosted = settlement.hostedMs === undefined ? {} : { hostedMs: settlement.hostedMs };
   switch (settlement.outcome) {
     case "applied":
       return Object.freeze({
         functionName: settlement.functionName,
+        ...hosted,
         mutationId: settlement.mutationId,
         outcome: "applied",
       });
@@ -67,6 +73,7 @@ export function toEmbeddedMutationSettlement(
       return Object.freeze({
         code: settlement.code,
         functionName: settlement.functionName,
+        ...hosted,
         mutationId: settlement.mutationId,
         outcome: "conflict",
         retainedRevisions,
@@ -78,6 +85,7 @@ export function toEmbeddedMutationSettlement(
           : { cause: toEmbeddedMutationCause(settlement.cause) }),
         code: settlement.code,
         functionName: settlement.functionName,
+        ...hosted,
         mutationId: settlement.mutationId,
         outcome: "rejected",
         retainedRevisions,

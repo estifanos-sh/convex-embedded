@@ -891,7 +891,7 @@ export function observeWorkerRemoteTick(
 ): void {
   if (eventGeneration !== (state.remoteEventGeneration ?? 0)) return;
   applyWorkerRemoteTick(state, tick);
-  emitWorkerRemoteEvent(state, workerRemoteTickStatus(state), {
+  emitWorkerRemoteEvent(state, workerRemoteStatus(state), {
     generation: eventGeneration,
     tick,
     ...(state.remotePullDiagnostic === undefined
@@ -900,18 +900,29 @@ export function observeWorkerRemoteTick(
   });
 }
 
-function workerRemoteIsIdle(state: WorkerState): boolean {
-  return (
-    remoteSocketIsOpen(state) &&
-    state.remoteNetworkOnline !== false &&
-    remotePendingIsEmpty(state.remotePending)
-  );
-}
-
-function workerRemoteTickStatus(state: WorkerState): EmbeddedRemoteEvent["status"] {
+/**
+ * The one derivation of the replication status the worker reports.
+ *
+ * Every tick, whether the actor observed it or the pull loop returned it, and every local commit
+ * lands in worker state first and is then described from that state alone: the pull diagnostic,
+ * the network hint, the socket, and the actor's own `pending` snapshot. A loop `event` contributes
+ * only the lifecycle facts state cannot hold — that the loop started, closed, went offline, or
+ * failed — never a competing answer to "is there work left".
+ */
+function workerRemoteStatus(
+  state: WorkerState,
+  event?: EmbeddedRemoteEvent,
+): EmbeddedRemoteEvent["status"] {
+  if (event?.status === "error") {
+    return event.tick === undefined && event.nextRunAt !== undefined ? "starting" : "error";
+  }
+  if (event?.status === "started" || event?.status === "closed" || event?.status === "offline") {
+    return event.status;
+  }
   if (state.remotePullDiagnostic !== undefined) return "error";
-  if (workerRemoteIsIdle(state)) return "idle";
-  return remoteSocketIsOpen(state) ? "tick" : "starting";
+  if (state.remoteNetworkOnline === false) return "offline";
+  if (!remoteSocketIsOpen(state)) return "starting";
+  return remotePendingIsEmpty(state.remotePending) ? "idle" : "tick";
 }
 
 function syncWorkerRemotePullArm(state: WorkerState): void {
@@ -951,7 +962,7 @@ export function startWorkerRemoteLoop(
     (event, tick) => {
       if (event.type !== "remote") return;
       if (tick !== undefined) applyWorkerRemoteTick(state, tick);
-      emitWorkerRemoteEvent(state, workerRemoteLoopStatus(state, event), {
+      emitWorkerRemoteEvent(state, workerRemoteStatus(state, event), {
         attempt: event.attempt,
         error: event.error === undefined ? undefined : new Error(event.error),
         generation: eventGeneration,
@@ -988,9 +999,7 @@ export function startWorkerRemoteLoop(
     if (event.type !== "data" || event.source !== "local") return;
     state.remotePending = undefined;
     syncWorkerRemotePullArm(state);
-    emitWorkerRemoteEvent(state, remoteSocketIsOpen(state) ? "tick" : "starting", {
-      generation: eventGeneration,
-    });
+    emitWorkerRemoteEvent(state, workerRemoteStatus(state), { generation: eventGeneration });
   });
   if (state.remoteSocket?.kind === "invalidated") {
     state.remoteSocket = { kind: "idle" };
@@ -1002,21 +1011,6 @@ export function startWorkerRemoteLoop(
     teardown();
     control.stop();
   };
-}
-
-function workerRemoteLoopStatus(
-  state: WorkerState,
-  event: EmbeddedRemoteEvent,
-): EmbeddedRemoteEvent["status"] {
-  if (event.status === "error") {
-    return event.tick === undefined && event.nextRunAt !== undefined ? "starting" : "error";
-  }
-  if (event.status === "started" || event.status === "closed" || event.status === "offline") {
-    return event.status;
-  }
-  if (state.remoteNetworkOnline === false) return "offline";
-  if (!remoteSocketIsOpen(state)) return "starting";
-  return event.status === "connected" ? "tick" : event.status;
 }
 
 export function consumeWorkerRemoteTick(state: WorkerState, tick: RemoteTick): void {
