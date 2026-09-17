@@ -190,6 +190,7 @@ export function toRunnable(
         returns: candidate.returns,
         visibility: candidate.visibility ?? "public",
         handler: candidate.handler as RunnableFunction["handler"],
+        ...(candidate.crdt === undefined ? {} : { crdtDisclosure: candidate.crdt }),
       };
     }
   }

@@ -550,7 +550,13 @@ export function createWriter<DM extends GenericDataModel>(
     pointBases.set(key, pending);
     return pending;
   };
-  const read = async (id: string, crdtField?: string): Promise<RawDoc | null> => {
+  // `disclosed` is the handler's view: the writer's own patch, replace, and CRDT paths read the
+  // whole document, only `db.get` hides what the function did not disclose.
+  const read = async (
+    id: string,
+    crdtField?: string,
+    disclosed = false,
+  ): Promise<RawDoc | null> => {
     const table = tableFromId(id);
     const def = tableDef(schema, table);
     assertViewTable(def, view);
@@ -582,17 +588,28 @@ export function createWriter<DM extends GenericDataModel>(
       view === "device" && def.placement === "replicated"
         ? await store.local?.fields.read(table, id)
         : undefined;
-    const allFields = (def.crdtFields ?? []).map(({ field }) => field);
-    const disclosed = disclosedFields(disclosure, def.name, allFields);
-    const document = guardDisclosure(
-      table,
-      { ...base.stored, ...omitHiddenFields(fields, allFields, disclosed) },
-      allFields,
-      disclosed,
-    ) as RawDoc;
+    const document = disclosed
+      ? guardedView(def, table, base.stored, fields)
+      : { ...base.stored, ...fields };
     return tracker === undefined || crdtField !== undefined
       ? document
       : observeCrdtReads(document, available, observed);
+  };
+
+  const guardedView = (
+    def: TableDef,
+    table: string,
+    stored: RawDoc,
+    fields: Record<string, unknown> | undefined,
+  ): RawDoc => {
+    const allFields = (def.crdtFields ?? []).map(({ field }) => field);
+    const selected = disclosedFields(disclosure, def.name, allFields);
+    return guardDisclosure(
+      table,
+      { ...stored, ...omitHiddenFields(fields, allFields, selected) },
+      allFields,
+      selected,
+    ) as RawDoc;
   };
 
   const overlayFor = (table: string): QueryOverlay => ({
@@ -740,7 +757,7 @@ export function createWriter<DM extends GenericDataModel>(
     ): Promise<Doc<DM, T> | null> {
       const { table, id: parsedId } = getArgs(tableOrId as string, maybeId as string | undefined);
       if (isLocalIdForTable(table, parsedId)) {
-        return (await read(parsedId)) as unknown as Doc<DM, T> | null;
+        return (await read(parsedId, undefined, true)) as unknown as Doc<DM, T> | null;
       }
       if (isLocalIdShape(parsedId)) {
         throw new Error(`get: id does not belong to table ${table}`);

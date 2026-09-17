@@ -46,6 +46,8 @@ interface RegisteredBase {
   args?: PropertyValidators;
   returns?: GenericValidator;
   visibility?: FunctionVisibility;
+  /** The CRDT fields the function reads, per table; omitted means every declared field. */
+  crdt?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface RegisteredQuery extends RegisteredBase {

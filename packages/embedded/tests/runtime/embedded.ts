@@ -2060,6 +2060,44 @@ describe("runtime", () => {
     },
   );
 
+  test("a mutation that discloses no CRDT field can still write one and cannot read it", async () => {
+    const { schema: crdtSchema, mutation: crdtMutation, docs: textDocs } = textFixture();
+    const docs = {
+      ...textDocs,
+      appendBlind: crdtMutation({
+        args: { id: v.id("docs"), insert: v.string() },
+        crdt: { docs: [] },
+        handler: async (ctx, args) => {
+          const before = await ctx.db.get(args.id);
+          if (!before) throw new Error("document not found");
+          expect(() => before.body).toThrow(/docs\.body was not disclosed/);
+          await ctx.db.text.splice("docs", args.id, "body", {
+            index: 0,
+            delete: 0,
+            insert: args.insert,
+          });
+          await ctx.db.patch(args.id, { title: `${before.title}!` });
+          const after = await ctx.db.get(args.id);
+          return after?.title;
+        },
+      }),
+    };
+    const { r } = await nativeFixture(
+      "rt_crdt_blind_write.db",
+      { docs },
+      toStoreSchema(crdtSchema),
+    );
+
+    const id = (await r.runMutation("docs:seed", { body: "ab" })) as string;
+    const title = await r.runMutation(
+      "docs:appendBlind",
+      { id, insert: "Z" },
+      { mutationIsFresh: true, mutationId: "mutation:blind" },
+    );
+    expect(title).toBe("first!");
+    expect(await r.runQuery("docs:get", { id })).toMatchObject({ body: "Zab", title: "first!" });
+  });
+
   test("applies multiple splices in one mutation using progressive indices and replays idempotently", async () => {
     const { schema: crdtSchema, mutation: crdtMutation, docs: textDocs } = textFixture();
     const docs = {
