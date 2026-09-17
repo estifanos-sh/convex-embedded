@@ -51,7 +51,12 @@ import {
 } from "../schema/field";
 import { bytesHash, canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
-import { disclosedFields, guardDisclosure, normalizeDisclosure } from "../schema/disclosure";
+import {
+  disclosedFields,
+  guardDisclosure,
+  normalizeDisclosure,
+  type DisclosureMap,
+} from "../schema/disclosure";
 import {
   EMBEDDED_PROTOCOL_MISMATCH,
   CURRENT_WIRE_CONTRACT_ID,
@@ -638,6 +643,7 @@ function buildMutationBuilder(
           uploads: uploads.settled(),
           revisions: [],
         };
+        const hostedEffects = effects.all();
         const committed = (await (ctx.runMutation as any)(component.protocol.commit, {
           request: {
             kind: "apply",
@@ -656,12 +662,14 @@ function buildMutationBuilder(
                 : {
                     kind: "ready",
                     witnesses: witnessState.crdt.filter(
-                      ({ table, rowId }) => !revisions.hasRestore(table, rowId),
+                      (witness) =>
+                        !revisions.hasRestore(witness.table, witness.rowId) &&
+                        witnessBinds(witness, disclosure, hostedEffects),
                     ),
                   },
             settlement,
             changes: authoritative,
-            crdt: effects.all(),
+            crdt: hostedEffects,
             files: await capture.files(),
           },
         }).catch(async (error: unknown) => {
@@ -3020,4 +3028,30 @@ function replayFailureMessage(
     return "The authoritative mutation result diverged from the local mutation result.";
   }
   return "The authoritative mutation rejected the optimistic local write.";
+}
+
+/**
+ * Whether a CRDT read witness has to hold for this replay to be sound.
+ *
+ * A field the handler could observe binds: its plain logic may have branched on the text it saw,
+ * so an authoritative advance by another author is a rebase. A field hidden from the handler was
+ * read only by the writer, and the writer's own derivation is what decides: an index-based intent
+ * re-derives against the hosted field and needs the base it was computed from, while an opaque
+ * update is already-authored causal history that merges wherever the field has moved.
+ */
+function witnessBinds(
+  witness: { table: string; rowId: string; field: string },
+  disclosure: DisclosureMap | undefined,
+  effects: readonly CrdtEffect[],
+): boolean {
+  if (disclosure === undefined || (disclosure[witness.table] ?? []).includes(witness.field)) {
+    return true;
+  }
+  return effects.some(
+    (effect) =>
+      effect.table === witness.table &&
+      effect.rowId === witness.rowId &&
+      effect.field === witness.field &&
+      effect.intent.op !== "apply",
+  );
 }
