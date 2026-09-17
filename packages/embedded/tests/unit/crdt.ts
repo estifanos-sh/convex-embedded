@@ -33,7 +33,7 @@ const engines = vi.hoisted(() => {
         bytes += source.byteLength;
       },
       exportClock: () => ({ epoch: "0", usable: true, root: "", leaves: [], heights: [] }),
-      verify: async () => true,
+      verify: async () => "admitted",
       snapshot(max: number) {
         const snapshot = new Uint8Array([sources, bytes]);
         return snapshot.byteLength > max ? null : snapshot;
@@ -44,10 +44,7 @@ const engines = vi.hoisted(() => {
   return { created, clocks, FieldEngine };
 });
 
-vi.mock("../../src/component/merge/engine", () => ({
-  FieldEngine: engines.FieldEngine,
-  UnresolvedContextError: class UnresolvedContextError extends Error {},
-}));
+vi.mock("../../src/component/merge/engine", () => ({ FieldEngine: engines.FieldEngine }));
 
 import { remove } from "../../src/component/crdt";
 import { crdtValue } from "../../src/component/merge/field";

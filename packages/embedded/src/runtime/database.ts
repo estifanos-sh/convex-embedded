@@ -267,6 +267,24 @@ async function crdtReadWitnesses(
 
 type CrdtReadWitness = Awaited<ReturnType<typeof crdtReadWitnesses>>[number];
 
+/**
+ * What one read commits the mutation to on the document's CRDT fields.
+ *
+ * A witness is the hosted replay's proof that the mutation's outcome was computed against the
+ * same field state, so a read records one exactly when the outcome depends on it: the handler's
+ * own view records whatever it touches, an index-based intent records the field it is derived
+ * against, and an already-authored update records nothing because it merges wherever the field
+ * has moved.
+ */
+type CrdtWitnessing =
+  | { readonly kind: "observed" }
+  | { readonly kind: "base"; readonly field: string }
+  | { readonly kind: "none" };
+
+const OBSERVED: CrdtWitnessing = { kind: "observed" };
+const NONE: CrdtWitnessing = { kind: "none" };
+const derivedAgainst = (field: string): CrdtWitnessing => ({ kind: "base", field });
+
 function observeCrdtReads(
   document: RawDoc,
   available: CrdtReadWitness[],
@@ -554,7 +572,7 @@ export function createWriter<DM extends GenericDataModel>(
   // whole document, only `db.get` hides what the function did not disclose.
   const read = async (
     id: string,
-    crdtField?: string,
+    witness: CrdtWitnessing = OBSERVED,
     disclosed = false,
   ): Promise<RawDoc | null> => {
     const table = tableFromId(id);
@@ -564,17 +582,20 @@ export function createWriter<DM extends GenericDataModel>(
     const deviceView = deviceViewsByTable.get(table)?.get(id);
     if (deviceView) return cloneTree(deviceView);
     const staged = docWritesByTable.get(table)?.get(id);
-    if (staged && (tracker === undefined || crdtField === undefined))
+    if (staged && (tracker === undefined || witness.kind !== "base"))
       return cloneTree(materialize(staged.doc));
     tracker?.doc?.(id);
     const base = await pointBase(table, id, def);
-    const available = await crdtReadWitnesses(
-      store,
-      def,
-      base.stored,
-      crdtField === undefined ? undefined : [crdtField],
-    );
-    const observed = crdtField === undefined ? [] : available;
+    const available =
+      witness.kind === "none"
+        ? []
+        : await crdtReadWitnesses(
+            store,
+            def,
+            base.stored,
+            witness.kind === "base" ? [witness.field] : undefined,
+          );
+    const observed = witness.kind === "base" ? available : [];
     tracker?.point?.({
       table,
       id,
@@ -591,7 +612,7 @@ export function createWriter<DM extends GenericDataModel>(
     const document = disclosed
       ? guardedView(def, table, base.stored, fields)
       : { ...base.stored, ...fields };
-    return tracker === undefined || crdtField !== undefined
+    return tracker === undefined || witness.kind !== "observed"
       ? document
       : observeCrdtReads(document, available, observed);
   };
@@ -658,7 +679,9 @@ export function createWriter<DM extends GenericDataModel>(
     const declared = explicitCrdtField(def, field);
     if (!declared) throw new Error(`${table}.${field} is not an embedded CRDT field`);
     assertCrdtField(def, field, declared.kind);
-    const current = await read(id, field);
+    // The update is already-authored causal history: it merges wherever the field has moved, so
+    // nothing about this mutation's outcome depends on the base the field is read at here.
+    const current = await read(id, NONE);
     if (!current) throw new Error(`${operation}: document not found: ${id}`);
     const bytes = new Uint8Array(change.update);
     if (bytes.byteLength === 0) throw new Error(`${operation}: update must not be empty`);
@@ -686,7 +709,7 @@ export function createWriter<DM extends GenericDataModel>(
   ): Promise<void> {
     const def = writableCrdtField(kind, table, id, field, "set");
     assertNoPendingCommitTs(value, "CRDT set values");
-    const current = await read(id, field);
+    const current = await read(id, derivedAgainst(field));
     const members = validateSetField(kind, table, id, field, current);
     let next: unknown[];
     if (kind === "set.delete") {
@@ -719,7 +742,7 @@ export function createWriter<DM extends GenericDataModel>(
       ): Promise<void> {
         const def = writableCrdtField("count.add", table, id, field, "count");
         assertFiniteDelta(table, field, delta);
-        const current = await read(id, field);
+        const current = await read(id, derivedAgainst(field));
         const decision = validateCountAdd(table, id, field, current, delta);
         if (!decision.consume) return;
         stage(
@@ -757,7 +780,7 @@ export function createWriter<DM extends GenericDataModel>(
     ): Promise<Doc<DM, T> | null> {
       const { table, id: parsedId } = getArgs(tableOrId as string, maybeId as string | undefined);
       if (isLocalIdForTable(table, parsedId)) {
-        return (await read(parsedId, undefined, true)) as unknown as Doc<DM, T> | null;
+        return (await read(parsedId, OBSERVED, true)) as unknown as Doc<DM, T> | null;
       }
       if (isLocalIdShape(parsedId)) {
         throw new Error(`get: id does not belong to table ${table}`);
@@ -928,7 +951,7 @@ export function createWriter<DM extends GenericDataModel>(
         change: { delete: number; index: number; insert: string; base?: string },
       ): Promise<void> {
         const def = writableCrdtField("text.splice", table, id, field, "text");
-        const current = await read(id, field);
+        const current = await read(id, derivedAgainst(field));
         const source = validateTextSplice(table, id, field, current, change);
         await assertTextBase(table, field, source, change.base);
         const end = change.index + change.delete;

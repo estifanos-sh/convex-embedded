@@ -270,15 +270,16 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
  * groups it folds rather than a second encoding that could disagree with them.
  */
 /**
- * The group stands on work this field has not been given: a leaf names a group it does not hold.
- * Its author's earlier push was held back, so the right verdict is to wait for it, not to refuse.
+ * What verification concludes about one pushed group.
+ *
+ * `deferred` is the third answer: the group stands on work this field has not been given — a leaf
+ * names a group it does not hold — so its author's earlier push is still outstanding, and the
+ * right response is to wait for that push rather than refuse this one.
  */
-export class UnresolvedContextError extends Error {
-  constructor() {
-    super("CRDT group stands on causal history this field does not hold yet.");
-    this.name = "UnresolvedContextError";
-  }
-}
+export type Verdict = "admitted" | "refused" | "deferred";
+
+/** Raised inside verification where a boolean check finds a missing prefix; never escapes it. */
+class DeferredContext extends Error {}
 
 export class FieldEngine {
   #frames: Uint8Array[] = [];
@@ -409,14 +410,15 @@ export class FieldEngine {
    * an intent this component can replay, so it is admitted on its identity and its declared digest
    * instead.
    */
-  async verify(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<boolean> {
+  async verify(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<Verdict> {
     // An intent the derivation cannot author is an intent this group does not carry, so a refusal
     // raised while deriving is the answer rather than a fault: the caller asked whether these bytes
     // are the ones the application authorised, and they are not.
     try {
-      return await this.#admissible(intent, candidate);
+      return (await this.#admissible(intent, candidate)) ? "admitted" : "refused";
     } catch (error) {
-      if (error instanceof Refusal) return false;
+      if (error instanceof Refusal) return "refused";
+      if (error instanceof DeferredContext) return "deferred";
       throw error;
     }
   }
@@ -451,7 +453,7 @@ export class FieldEngine {
       try {
         this.#validateUpdate(kind, frames);
       } catch (error) {
-        if (error instanceof UnresolvedContextError) throw error;
+        if (error instanceof DeferredContext) throw error;
         return false;
       }
       // A structural update is authored by an application-owned document rather than by an intent
@@ -565,7 +567,7 @@ export class FieldEngine {
     const candidate = this.#fork();
     for (const { source, decoded } of frames) {
       if (candidate.#admit(source) === undefined && candidate.#clock.missing(decoded.context)) {
-        throw new UnresolvedContextError();
+        throw new DeferredContext();
       }
     }
     candidate.#observe(kind);
@@ -626,7 +628,7 @@ export class FieldEngine {
       operations.every((operation, index) => operationAdmits(operation, frame.operations[index]!));
     if (!authored) return false;
     if (this.#recognizes(frame)) return true;
-    if (this.#clock.missing(frame.context)) throw new UnresolvedContextError();
+    if (this.#clock.missing(frame.context)) throw new DeferredContext();
     return false;
   }
 

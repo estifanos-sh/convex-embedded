@@ -38,7 +38,7 @@ import {
   isWireContractId,
 } from "../contract/wire";
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
-import { FieldEngine, UnresolvedContextError } from "./merge/engine";
+import { FieldEngine } from "./merge/engine";
 import type { ClockSnapshot } from "../merge/context";
 import { checkpointRemove, readyCheckpointRead } from "./merge/field";
 import { lineageEnsure, lineageRead } from "./merge/lineage";
@@ -363,28 +363,18 @@ export const commit = mutation({
         const foldable =
           lastOfField.get(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`) ===
           effect.effectId;
-        let cursor: string;
-        try {
-          cursor = await crdtWrite(
+        appendCursors.set(
+          effect.effectId,
+          await crdtWrite(
             ctx,
             effect,
             engines(),
             foldable ? foldBudget : undefined,
             request.replayId,
             request.settlement,
-          );
-        } catch (error) {
-          // The group stands on an earlier push of its own author that this deployment held back;
-          // that push is retained at the replica's queue front, so this one is retried behind it
-          // rather than refused.
-          if (!(error instanceof UnresolvedContextError)) throw error;
-          throw new ConvexError({
-            code: "EMBEDDED_REBASE",
-            message: "A CRDT group stands on causal history the deployment has not applied yet.",
-            targets: request.changes.map(({ table, rowId }) => ({ table, rowId })),
-          });
-        }
-        appendCursors.set(effect.effectId, cursor);
+            request.changes,
+          ),
+        );
       }
       await fileWrite(ctx, request.files);
     } else {
@@ -1627,6 +1617,7 @@ async function crdtWrite(
     mutationId: string;
     inserts: readonly { ordinal: number; table: string; id: string }[];
   },
+  targets: readonly { table: string; rowId: string }[] = [],
 ): Promise<string> {
   if (
     effect.effectId.length === 0 ||
@@ -1694,7 +1685,7 @@ async function crdtWrite(
     }
     return prior.appendCursor;
   }
-  const base = await effectVerify(ctx, field, effect, engine);
+  const base = await effectVerify(ctx, field, effect, engine, targets);
   const staged = replayId === undefined ? null : await stagedEffectRead(ctx, replayId, effect);
   if (staged) {
     if (staged.state !== "staged" || !effectMatches(staged, effect))
@@ -1835,6 +1826,7 @@ async function effectVerify(
     intent: unknown;
   },
   engine: FieldEngine,
+  targets: readonly { table: string; rowId: string }[],
 ): Promise<VerifiedBase> {
   const sources: ArrayBuffer[] = [];
   const initialize =
@@ -1887,8 +1879,19 @@ async function effectVerify(
       intent: effect.intent,
     }),
   );
-  if (!(await engine.verify(intent.buffer, effect.payload))) {
-    throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+  switch (await engine.verify(intent.buffer, effect.payload)) {
+    case "admitted":
+      break;
+    case "refused":
+      throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+    case "deferred":
+      // The group stands on an earlier push of its own author that this deployment held back.
+      // That push is retained at the replica's queue front, so this one is retried behind it.
+      throw new ConvexError({
+        code: "EMBEDDED_REBASE",
+        message: "A CRDT group stands on causal history the deployment has not applied yet.",
+        targets: targets.map(({ table, rowId }) => ({ table, rowId })),
+      });
   }
   return {
     checkpointBytes,

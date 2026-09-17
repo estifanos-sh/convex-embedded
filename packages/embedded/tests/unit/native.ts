@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { actorFromId, FieldEngine, UnresolvedContextError } from "../../src/component/merge/engine";
+import { actorFromId, FieldEngine } from "../../src/component/merge/engine";
 import { ContextClock } from "../../src/merge/context";
 import { encodeGroup } from "../../src/merge/author";
 import { contextRoot, type ClockEntry } from "../../src/merge/clock";
@@ -136,15 +136,21 @@ describe("native CRDT verification", () => {
   });
 
   test.each([
-    ["admits the group a text splice authorises against an empty field", ACTOR, 0n, "hi", true],
-    ["refuses the same edit under a counter the field has not reached", ACTOR, 1n, "hi", false],
-    ["refuses a group whose author the declared actor does not derive", OTHER, 0n, "hi", false],
-    ["refuses a group carrying text the intent never asked for", ACTOR, 0n, "hi there", false],
-  ] as const)("%s", async (_name, actorId, counter, text, admitted) => {
+    [
+      "admits the group a text splice authorises against an empty field",
+      ACTOR,
+      0n,
+      "hi",
+      "admitted",
+    ],
+    ["refuses the same edit under a counter the field has not reached", ACTOR, 1n, "hi", "refused"],
+    ["refuses a group whose author the declared actor does not derive", OTHER, 0n, "hi", "refused"],
+    ["refuses a group carrying text the intent never asked for", ACTOR, 0n, "hi there", "refused"],
+  ] as const)("%s", async (_name, actorId, counter, text, verdict) => {
     const engine = new FieldEngine();
     const candidate = await frame(fromHex(actorId), counter, [textInsert(null, text)]);
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
-      admitted,
+      verdict,
     );
   });
 
@@ -156,7 +162,7 @@ describe("native CRDT verification", () => {
         request("text", ACTOR, splice(0, 0, "hi")),
         buffer(candidate.slice(0, 40)),
       ),
-    ).toBe(false);
+    ).toBe("refused");
   });
 
   test("refuses a request carrying the removed peerId field", async () => {
@@ -165,7 +171,7 @@ describe("native CRDT verification", () => {
     const legacy = encoder.encode(
       JSON.stringify({ kind: "text", peerId: ACTOR, intent: splice(0, 0, "hi") }),
     ).buffer as ArrayBuffer;
-    expect(await engine.verify(legacy, buffer(candidate))).toBe(false);
+    expect(await engine.verify(legacy, buffer(candidate))).toBe("refused");
   });
 
   test("resolves a splice index against the causal base the field already holds", async () => {
@@ -181,7 +187,7 @@ describe("native CRDT verification", () => {
       textInsert(scalarId(actor, 0n, 0, 0), "ey"),
     ]);
     expect(await engine.verify(request("text", ACTOR, splice(1, 1, "ey")), buffer(second))).toBe(
-      true,
+      "admitted",
     );
 
     // The same edit anchored on the wrong scalar is a different edit, whatever it spells.
@@ -191,7 +197,7 @@ describe("native CRDT verification", () => {
     ]);
     expect(
       await engine.verify(request("text", ACTOR, splice(1, 1, "ey")), buffer(misanchored)),
-    ).toBe(false);
+    ).toBe("refused");
   });
 
   test("refuses a splice that runs past the end of the field", async () => {
@@ -200,7 +206,7 @@ describe("native CRDT verification", () => {
     engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
     const candidate = await frame(actor, 1n, [textInsert(null, "x")]);
     expect(await engine.verify(request("text", ACTOR, splice(9, 0, "x")), buffer(candidate))).toBe(
-      false,
+      "refused",
     );
   });
 
@@ -210,7 +216,7 @@ describe("native CRDT verification", () => {
     const first = await frame(actor, 0n, [textInsert(null, "hi")]);
     engine.import(buffer(first));
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(first))).toBe(
-      false,
+      "refused",
     );
   });
 
@@ -221,10 +227,10 @@ describe("native CRDT verification", () => {
       frame(actor, 0n, [{ type: "countAdd", address: null, delta } satisfies AuthoredOperation]);
     expect(
       await engine.verify(request("count", ACTOR, { op: "add", delta: 5 }), buffer(await add(5n))),
-    ).toBe(true);
+    ).toBe("admitted");
     expect(
       await engine.verify(request("count", ACTOR, { op: "add", delta: 5 }), buffer(await add(6n))),
-    ).toBe(false);
+    ).toBe("refused");
   });
 
   test("admits a set member spelled as either the integer or the float that denotes it", async () => {
@@ -239,12 +245,12 @@ describe("native CRDT verification", () => {
     const intent = request("set", ACTOR, { op: "add", value: 7 });
     // Convex carries every JSON number as a float64, so the intent no longer says which spelling
     // the client's own parser chose. Both denote seven and both are admitted; nothing else is.
-    expect(await engine.verify(intent, buffer(exact))).toBe(true);
-    expect(await engine.verify(intent, buffer(asFloat))).toBe(true);
+    expect(await engine.verify(intent, buffer(exact))).toBe("admitted");
+    expect(await engine.verify(intent, buffer(asFloat))).toBe("admitted");
     const wrong = await frame(actor, 0n, [
       { type: "setAdd", address: null, value: { kind: "bigint", value: 8n } },
     ]);
-    expect(await engine.verify(intent, buffer(wrong))).toBe(false);
+    expect(await engine.verify(intent, buffer(wrong))).toBe("refused");
   });
 
   test("admits a seeded initialization only against an empty causal base", async () => {
@@ -254,10 +260,10 @@ describe("native CRDT verification", () => {
       op: "initialize",
       value: "abc",
     });
-    expect(await engine.verify(intent, buffer(seed))).toBe(true);
+    expect(await engine.verify(intent, buffer(seed))).toBe("admitted");
 
     engine.import(buffer(await frame(fromHex(ACTOR), 0n, [textInsert(null, "hi")])));
-    expect(await engine.verify(intent, buffer(seed))).toBe(false);
+    expect(await engine.verify(intent, buffer(seed))).toBe("refused");
   });
 
   test("stands a seeded operation on the seed group the client authored under it", async () => {
@@ -274,7 +280,7 @@ describe("native CRDT verification", () => {
       [{ actor: SEED_ACTOR, counter: 0n, height: 1n }],
     );
     const intent = request("text", ACTOR, { ...splice(0, 1, ""), seed: "abc" });
-    expect(await engine.verify(intent, buffer(candidate))).toBe(true);
+    expect(await engine.verify(intent, buffer(candidate))).toBe("admitted");
   });
 
   test("admits a structural apply on its declared digest and its author", async () => {
@@ -286,16 +292,16 @@ describe("native CRDT verification", () => {
     const updateHash = await bytesHash(buffer(candidate));
     expect(
       await engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(candidate)),
-    ).toBe(true);
+    ).toBe("admitted");
     expect(
       await engine.verify(
         request("doc", ACTOR, { op: "apply", updateHash: "0".repeat(64) }),
         buffer(candidate),
       ),
-    ).toBe(false);
+    ).toBe("refused");
     expect(
       await engine.verify(request("doc", OTHER, { op: "apply", updateHash }), buffer(candidate)),
-    ).toBe(false);
+    ).toBe("refused");
   });
 
   /**
@@ -310,9 +316,9 @@ describe("native CRDT verification", () => {
       { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
     ]);
     const updateHash = await bytesHash(buffer(candidate));
-    await expect(
-      engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(candidate)),
-    ).rejects.toBeInstanceOf(UnresolvedContextError);
+    expect(
+      await engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(candidate)),
+    ).toBe("deferred");
   });
 
   test("admits an opaque apply for each declared non-document root", async () => {
@@ -329,7 +335,7 @@ describe("native CRDT verification", () => {
           request(kind, ACTOR, { op: "apply", updateHash }),
           buffer(candidate),
         ),
-      ).toBe(true);
+      ).toBe("admitted");
     }
   });
 
@@ -345,7 +351,7 @@ describe("native CRDT verification", () => {
         request("doc", seedActor, { op: "apply", updateHash }),
         buffer(candidate),
       ),
-    ).toBe(false);
+    ).toBe("refused");
   });
 
   test("refuses a structural doc apply whose root is text without changing the field", async () => {
@@ -355,7 +361,7 @@ describe("native CRDT verification", () => {
 
     expect(
       await engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(candidate)),
-    ).toBe(false);
+    ).toBe("refused");
     expect(engine.snapshot(1024)).toBeNull();
   });
 
@@ -373,7 +379,7 @@ describe("native CRDT verification", () => {
 
     expect(
       await engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(forged)),
-    ).toBe(false);
+    ).toBe("refused");
     expect(engine.snapshot(1024)).toBeNull();
 
     const replay = checkpoint(first, first);
@@ -383,7 +389,7 @@ describe("native CRDT verification", () => {
         request("doc", ACTOR, { op: "apply", updateHash: replayHash }),
         buffer(replay),
       ),
-    ).toBe(true);
+    ).toBe("admitted");
     expect(engine.snapshot(1024)).toBeNull();
   });
 
@@ -395,19 +401,19 @@ describe("native CRDT verification", () => {
     // an edit that authors nothing are all answers rather than faults: the caller asked whether
     // these bytes are the ones the application authorised.
     expect(await engine.verify(request("doc", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
-      false,
+      "refused",
     );
     expect(
       await engine.verify(
         request("doc", ACTOR, { op: "initialize", value: "not an object" }),
         buffer(candidate),
       ),
-    ).toBe(false);
+    ).toBe("refused");
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "")), buffer(candidate))).toBe(
-      false,
+      "refused",
     );
     expect(await engine.verify(encoder.encode("{").buffer as ArrayBuffer, buffer(candidate))).toBe(
-      false,
+      "refused",
     );
   });
 
@@ -415,7 +421,7 @@ describe("native CRDT verification", () => {
     const engine = new FieldEngine();
     const candidate = await frame(fromHex(ACTOR), 0n, [textInsert(null, "hi")], 3n);
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
-      false,
+      "refused",
     );
   });
 });
@@ -678,7 +684,7 @@ describe("native CRDT author-context admission", () => {
         request("text", CLIENT_ACTOR, splice(0, 0, "base")),
         buffer(fromHex(CLIENT_FIRST)),
       ),
-    ).toBe(true);
+    ).toBe("admitted");
   });
 
   test("admits the second edit a real client authors against the field it already holds", async () => {
@@ -689,7 +695,7 @@ describe("native CRDT author-context admission", () => {
         request("text", CLIENT_ACTOR, splice(0, 0, "-two")),
         buffer(fromHex(CLIENT_SECOND)),
       ),
-    ).toBe(true);
+    ).toBe("admitted");
   });
 
   /**
@@ -704,7 +710,7 @@ describe("native CRDT author-context admission", () => {
         request("text", CLIENT_ACTOR, splice(0, 0, "base")),
         buffer(withUnknownContextRoot(fromHex(CLIENT_FIRST))),
       ),
-    ).toBe(false);
+    ).toBe("refused");
 
     engine.import(buffer(fromHex(CLIENT_FIRST)));
     expect(
@@ -712,7 +718,7 @@ describe("native CRDT author-context admission", () => {
         request("text", CLIENT_ACTOR, splice(0, 0, "-two")),
         buffer(withUnknownContextRoot(fromHex(CLIENT_SECOND))),
       ),
-    ).toBe(false);
+    ).toBe("refused");
   });
 
   /**
@@ -728,7 +734,7 @@ describe("native CRDT author-context admission", () => {
     );
     expect(
       await engine.verify(request("text", CLIENT_ACTOR, splice(0, 0, "base")), buffer(ahead)),
-    ).toBe(false);
+    ).toBe("refused");
   });
 });
 
