@@ -14,7 +14,7 @@ import { operationKind, type AuthoredOperation } from "../../merge/operation.js"
 import { materialize as materializeScenario } from "../../merge/materialize.js";
 import { type Scenario } from "../../merge/state.js";
 import { Refusal, valuesEqual, type CrdtValue } from "../../merge/value.js";
-import { ContextClock } from "../../merge/context.js";
+import { ContextClock, type ClockSnapshot } from "../../merge/context.js";
 import { decodeFrame, ROOT, scalarBytes, type DecodedFrame } from "../../merge/frame.js";
 
 export type CrdtKind = "text" | "count" | "doc" | "set";
@@ -36,6 +36,23 @@ const decoder = new TextDecoder();
 
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
   left.length === right.length && left.every((byte, index) => byte === right[index]);
+
+const checkpointFrames = (source: Uint8Array): Uint8Array[] => {
+  const frames: Uint8Array[] = [];
+  let at = 0;
+  while (at < source.length) {
+    if (at + 4 > source.length) throw new Error("CRDT checkpoint is truncated.");
+    const length =
+      source[at]! * 0x100_0000 + (source[at + 1]! << 16) + (source[at + 2]! << 8) + source[at + 3]!;
+    at += 4;
+    if (at + length > source.length) throw new Error("CRDT checkpoint frame runs past its end.");
+    const frame = source.subarray(at, at + length);
+    decodeFrame(frame);
+    frames.push(frame);
+    at += length;
+  }
+  return frames;
+};
 
 export const actorFromId = (actorId: string): Uint8Array | null => {
   if (!/^[0-9a-f]{32}$/.test(actorId)) return null;
@@ -274,24 +291,57 @@ export class FieldEngine {
       this.#admit(source);
       return;
     }
-    const frames: Uint8Array[] = [];
-    let at = 0;
-    while (at < source.length) {
-      if (at + 4 > source.length) throw new Error("CRDT checkpoint is truncated.");
-      const length =
-        source[at]! * 0x100_0000 +
-        (source[at + 1]! << 16) +
-        (source[at + 2]! << 8) +
-        source[at + 3]!;
-      at += 4;
-      if (at + length > source.length) throw new Error("CRDT checkpoint frame runs past its end.");
-      const frame = source.subarray(at, at + length);
-      decodeFrame(frame);
-      frames.push(frame);
-      at += length;
-    }
+    const frames = checkpointFrames(source);
     this.#preflight(frames);
     for (const frame of frames) this.#admit(frame);
+  }
+
+  /**
+   * Import a checkpoint together with the clock it was folded with.
+   *
+   * Replaying a checkpoint re-derives every intermediate context root — 128 hashes per frame —
+   * only to rebuild the clock the fold already had. With the snapshot the frames are decoded and
+   * placed against the restored clock, and nothing is hashed. The snapshot is trusted only as far
+   * as the checkpoint it was stored beside: it must be taken from an engine holding exactly these
+   * frames, in this order, which is what {@link exportClock} after a fold guarantees.
+   */
+  importCheckpoint(bytes: ArrayBuffer, clock: ClockSnapshot | undefined): void {
+    if (clock === undefined || this.#groups.length !== 0) {
+      this.import(bytes);
+      return;
+    }
+    const source = new Uint8Array(bytes);
+    if (source.length === 0) throw new Error("CRDT verification base is empty.");
+    const frames = checkpointFrames(source);
+    this.#preflight(frames);
+    const decoded = frames.map((frame) => decodeFrame(frame));
+    const epoch = decoded[0]?.group.epoch;
+    if (epoch !== undefined && clock.epoch !== epoch) {
+      throw new Error("CRDT checkpoint clock belongs to another epoch.");
+    }
+    const restored = ContextClock.restore(
+      clock,
+      decoded.map(({ group }) => group.id),
+    );
+    for (const [index, frame] of frames.entries()) {
+      const { group, contextRootHex } = decoded[index]!;
+      if (group.epoch !== epoch) throw new Error("CRDT group wire epoch differs from this field.");
+      if (this.#delivery.has(group.id)) continue;
+      const retained = frame.slice();
+      const dependencies = restored.dependenciesOf(contextRootHex);
+      if (dependencies !== undefined) {
+        (group as { dependencyGroupIds: readonly string[] }).dependencyGroupIds = dependencies;
+      }
+      this.#delivery.set(group.id, retained);
+      this.#groups.push(group);
+      this.#frames.push(retained);
+    }
+    this.#clock = restored;
+  }
+
+  /** The clock over every group this field holds, for storing beside {@link snapshot}. */
+  exportClock(): ClockSnapshot {
+    return this.#clock.snapshot(new Map(this.#groups.map((group, index) => [group.id, index])));
   }
 
   /** Every group this field holds, as one self-describing byte string. */

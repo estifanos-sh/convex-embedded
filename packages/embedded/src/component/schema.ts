@@ -120,6 +120,12 @@ export default defineSchema({
     throughCursor: v.optional(v.string()),
     state: v.union(v.literal("requested"), v.literal("ready"), v.literal("failed")),
     blobId: v.optional(v.id("blobs")),
+    /**
+     * The causal clock the fold held over this checkpoint's frames, so a verify or read restores
+     * it instead of re-deriving every intermediate root. Deployment-private and derivable: a
+     * checkpoint without one imports by replay.
+     */
+    clock: v.optional(v.bytes()),
     failure: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),

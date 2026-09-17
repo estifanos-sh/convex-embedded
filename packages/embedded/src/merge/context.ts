@@ -21,6 +21,20 @@ export type ClockGroup = {
 type ClockLeaf = ClockEntry & { readonly groupId: string };
 type KnownContext = { readonly height: bigint; readonly dependencies: readonly string[] };
 
+/**
+ * A clock at rest, as the deployment keeps it beside a checkpoint so the next import restores it
+ * instead of re-deriving every intermediate root. Group ids are the positions of the groups in the
+ * checkpoint the snapshot belongs to. Private to whoever stored it: it is not a wire shape and a
+ * checkpoint without one still imports by replay.
+ */
+export type ClockSnapshot = {
+  readonly epoch: string;
+  readonly usable: boolean;
+  readonly root: string;
+  readonly leaves: readonly [actorId: string, counter: string, height: string, group: number][];
+  readonly known: readonly [root: string, height: string, dependencies: readonly number[]][];
+};
+
 const actorBytes = (actor: string): Uint8Array | null => {
   if (actor.length !== ACTOR_BYTES * 2 || !/^[0-9a-f]+$/.test(actor)) return null;
   const out = new Uint8Array(ACTOR_BYTES);
@@ -117,5 +131,65 @@ export class ContextClock {
     copy.#root = this.#root;
     copy.#usable = this.#usable;
     return copy;
+  }
+
+  /** The dependencies a group committing to `contextRootHex` was placed with, if it resolves. */
+  dependenciesOf(contextRootHex: string): readonly string[] | undefined {
+    if (contextRootHex === ZERO_CONTEXT_ROOT) return [];
+    return this.#known.get(contextRootHex)?.dependencies;
+  }
+
+  snapshot(groupIndex: ReadonlyMap<string, number>): ClockSnapshot {
+    const index = (groupId: string): number => {
+      const at = groupIndex.get(groupId);
+      if (at === undefined) throw new Error("clock snapshot names a group outside its checkpoint");
+      return at;
+    };
+    return {
+      epoch: this.#epoch.toString(),
+      usable: this.#usable,
+      root: this.#root,
+      leaves: [...this.#leaves.entries()].map(([actorId, leaf]) => [
+        actorId,
+        leaf.counter.toString(),
+        leaf.height.toString(),
+        index(leaf.groupId),
+      ]),
+      known: [...this.#known.entries()].map(([root, context]) => [
+        root,
+        context.height.toString(),
+        context.dependencies.map(index),
+      ]),
+    };
+  }
+
+  static restore(snapshot: ClockSnapshot, groupIds: readonly string[]): ContextClock {
+    const clock = new ContextClock(BigInt(snapshot.epoch));
+    const groupId = (at: number): string => {
+      const id = groupIds[at];
+      if (id === undefined) throw new Error("clock snapshot names a group outside its checkpoint");
+      return id;
+    };
+    for (const [actorId, counter, height, group] of snapshot.leaves) {
+      const actor = actorBytes(actorId);
+      if (actor === null) throw new Error("clock snapshot names an invalid actor");
+      const leaf = {
+        actor,
+        counter: BigInt(counter),
+        height: BigInt(height),
+        groupId: groupId(group),
+      };
+      clock.#leaves.set(actorId, leaf);
+      clock.#trie = clock.#trie.with(leaf);
+    }
+    clock.#known = new Map(
+      snapshot.known.map(([root, height, dependencies]) => [
+        root,
+        { height: BigInt(height), dependencies: dependencies.map(groupId) },
+      ]),
+    );
+    clock.#root = snapshot.root;
+    clock.#usable = snapshot.usable;
+    return clock;
   }
 }

@@ -39,6 +39,7 @@ import {
 } from "../contract/wire";
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 import { FieldEngine } from "./merge/engine";
+import type { ClockSnapshot } from "../merge/context";
 import { checkpointRemove, readyCheckpointRead } from "./merge/field";
 import { lineageEnsure, lineageRead } from "./merge/lineage";
 import { assertReplicaId, MAX_SETTLEMENT_PRUNE, settlementsPrune } from "./settlement";
@@ -1840,6 +1841,8 @@ async function effectVerify(
     sources.push(checkpointJoin(chunks));
   }
   const checkpointBytes = sources.reduce((total, source) => total + source.byteLength, 0);
+  const checkpointClock =
+    checkpoint?.clock === undefined ? undefined : clockDecode(checkpoint.clock);
   const effects = await effectTailRead(
     ctx,
     field,
@@ -1861,7 +1864,11 @@ async function effectVerify(
     throw new Error("CRDT verification bytes exceed the bounded source.");
   }
   engine.reset();
-  for (const source of sources) engine.import(source);
+  sources.forEach((source, index) =>
+    index === 0 && checkpointBytes > 0
+      ? engine.importCheckpoint(source, checkpointClock)
+      : engine.import(source),
+  );
   const intent = new TextEncoder().encode(
     JSON.stringify({
       kind: effect.kind,
@@ -1954,6 +1961,7 @@ async function tailFold(
     throughCursor,
     state: "ready",
     blobId,
+    clock: clockEncode(engine.exportClock()),
     createdAt: now,
     updatedAt: now,
   });
@@ -1967,6 +1975,15 @@ async function tailFold(
     await ctx.db.patch("checkpoints", checkpointId, { sourceCheckpointId: superseded._id });
   }
   return bytes;
+}
+
+function clockEncode(clock: ClockSnapshot): ArrayBuffer {
+  const bytes = new TextEncoder().encode(JSON.stringify(clock));
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+function clockDecode(bytes: ArrayBuffer): ClockSnapshot {
+  return JSON.parse(new TextDecoder().decode(bytes)) as ClockSnapshot;
 }
 
 function checkpointJoin(chunks: Array<{ ordinal: number; bytes: ArrayBuffer }>): ArrayBuffer {
@@ -2010,6 +2027,8 @@ async function fieldMaterialize(
     sources.push(checkpointJoin(chunks));
   }
   const checkpointBytes = sources.reduce((total, source) => total + source.byteLength, 0);
+  const checkpointClock =
+    checkpoint?.clock === undefined ? undefined : clockDecode(checkpoint.clock);
   const byteError =
     checkpointBytes > byteBudget
       ? "CRDT materialization checkpoint bytes exceed their bound; a checkpoint cannot shrink, so read this field alone or reduce the stored value."
@@ -2047,7 +2066,11 @@ async function fieldMaterialize(
     );
   }
   engine.reset();
-  for (const source of sources) engine.import(source);
+  sources.forEach((source, index) =>
+    index === 0 && checkpointBytes > 0
+      ? engine.importCheckpoint(source, checkpointClock)
+      : engine.import(source),
+  );
   return {
     value: engine.materialize(field.kind),
     bytes,

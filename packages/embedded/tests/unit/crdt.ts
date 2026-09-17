@@ -12,6 +12,8 @@ import { convexToJson, type Value } from "convex/values";
  */
 const engines = vi.hoisted(() => {
   const created: string[] = [];
+  /** The clock each checkpoint import was handed, `undefined` for a checkpoint folded without one. */
+  const clocks: unknown[] = [];
   function FieldEngine() {
     created.push("field");
     let sources = 0;
@@ -25,6 +27,12 @@ const engines = vi.hoisted(() => {
         sources += 1;
         bytes += source.byteLength;
       },
+      importCheckpoint(source: ArrayBuffer, clock: unknown) {
+        clocks.push(clock);
+        sources += 1;
+        bytes += source.byteLength;
+      },
+      exportClock: () => ({ epoch: "0", usable: true, root: "", leaves: [], known: [] }),
       verify: async () => true,
       snapshot(max: number) {
         const snapshot = new Uint8Array([sources, bytes]);
@@ -33,7 +41,7 @@ const engines = vi.hoisted(() => {
       materialize: () => ({ sources, bytes }),
     };
   }
-  return { created, FieldEngine };
+  return { created, clocks, FieldEngine };
 });
 
 vi.mock("../../src/component/merge/engine", () => ({ FieldEngine: engines.FieldEngine }));
@@ -2342,6 +2350,44 @@ describe("CRDT push fold", () => {
     expect(checkpoints[0]?.sourceCheckpointId).toBeUndefined();
     expect(store.table("blobs").map((row) => row._id)).not.toContain("blob:1");
     expect(store.table("chunks").map((row) => row._id)).not.toContain("chunk:1");
+  });
+
+  test("stores the fold's clock beside the checkpoint and restores it on the next verify", async () => {
+    const seeded = engines.clocks.length;
+    const store = await fold();
+    const [folded] = store.table("checkpoints");
+    expect(engines.clocks.slice(seeded), "the seeded checkpoint carried no clock").toEqual([
+      undefined,
+    ]);
+    const stored = folded?.clock as ArrayBuffer | undefined;
+    expect(stored).toBeInstanceOf(ArrayBuffer);
+    const clock = JSON.parse(new TextDecoder().decode(stored));
+    expect(clock).toEqual({ epoch: "0", usable: true, root: "", leaves: [], known: [] });
+
+    const ctx = {
+      db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
+      meta: transactionMeta(8 * 1024 * 1024),
+    };
+    const next = commitRequest([
+      await commitEffect({
+        effectId: "effect:next",
+        field: "body",
+        kind: "doc",
+        actorId: "00000000000000000000000000000042",
+        intent: { op: "apply", updateHash: "update:next" },
+      }),
+    ]);
+    await handler(commit)(ctx, {
+      request: {
+        ...next,
+        commitSeq: 2n,
+        replayId: "replay:2",
+        fingerprint: "fingerprint:2",
+        logicalFingerprint: "logical:2",
+        settlement: { ...next.settlement, mutationId: "mutation:2" },
+      },
+    });
+    expect(engines.clocks.at(-1), "the folded checkpoint imports with its clock").toEqual(clock);
   });
 
   test("folds the checkpoint, its tail, and the effect into one causal base", async () => {
