@@ -76,7 +76,11 @@ impl ContextClock {
                 .all(|(actor, leaf)| self.leaves.get(actor) == Some(leaf));
         Some(Context {
             prefix_closed,
-            maximum_height: leaves.values().map(|leaf| leaf.terminal_height).max().unwrap_or(0),
+            maximum_height: leaves
+                .values()
+                .map(|leaf| leaf.terminal_height)
+                .max()
+                .unwrap_or(0),
         })
     }
 

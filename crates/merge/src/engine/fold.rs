@@ -160,7 +160,10 @@ impl Engine {
                     .filter(|record| {
                         actor_bytes(&record.actor).is_some_and(|actor| {
                             through.get(&actor).is_some_and(|counter| {
-                                record.counter.parse::<u64>().is_ok_and(|own| own <= *counter)
+                                record
+                                    .counter
+                                    .parse::<u64>()
+                                    .is_ok_and(|own| own <= *counter)
                             })
                         })
                     })
@@ -391,7 +394,11 @@ impl Engine {
 
 /// The delivered group a context leaf names, spelled as the engine keys groups.
 fn leaf_group_id(leaf: &crate::checkpoint::ActorClockLeaf) -> String {
-    format!("{}:{}", crate::bytes::hex(&leaf.actor), leaf.through_counter)
+    format!(
+        "{}:{}",
+        crate::bytes::hex(&leaf.actor),
+        leaf.through_counter
+    )
 }
 
 fn actor_bytes(actor: &str) -> Option<[u8; 16]> {

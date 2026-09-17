@@ -511,7 +511,10 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     let mut context: Vec<crate::checkpoint::ActorClockLeaf> = Vec::with_capacity(leaf_count);
     for leaf in rest.as_chunks::<LEAF_BYTES>().0 {
         let actor: [u8; 16] = leaf[..16].try_into().expect("sixteen actor bytes");
-        if context.last().is_some_and(|previous| previous.actor >= actor) {
+        if context
+            .last()
+            .is_some_and(|previous| previous.actor >= actor)
+        {
             return Err(WireError::NonCanonical);
         }
         context.push(crate::checkpoint::ActorClockLeaf {

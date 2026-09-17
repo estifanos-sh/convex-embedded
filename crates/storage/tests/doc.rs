@@ -840,14 +840,20 @@ fn commits_report_when_the_wal_is_due_for_a_checkpoint() {
         }
     }
     let first_due = first_due.expect("sustained commits must eventually demand a checkpoint");
-    assert!(first_due > 0, "a fresh store must not demand a checkpoint on its first commit");
+    assert!(
+        first_due > 0,
+        "a fresh store must not demand a checkpoint on its first commit"
+    );
     store.wal_write().unwrap();
     assert!(store.wal_frames().unwrap() < storage::WAL_CHECKPOINT_FRAMES);
     let result = commit(
         &store,
         doc_writes(vec![issue(&store, "after", "row", "open")]),
     );
-    assert!(!result.wal_checkpoint_due, "the host's checkpoint resets the demand");
+    assert!(
+        !result.wal_checkpoint_due,
+        "the host's checkpoint resets the demand"
+    );
 }
 
 fn crdt_note_schema(hash: char, optional: bool, kind: CrdtFieldKind) -> StoreSchema {

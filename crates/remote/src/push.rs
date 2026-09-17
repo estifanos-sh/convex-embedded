@@ -1700,8 +1700,14 @@ mod tests {
             &serde_json::json!({ "code": "EMBEDDED_REJECTED", "reason": long }),
         ))
         .expect("a rejection reason decodes");
-        assert_eq!(decoded.verdict, PushVerdict::Rejected(RejectionCode::Rejected));
-        assert_eq!(decoded.reason.as_deref().map(str::len), Some(super::PUSH_REASON_MAX));
+        assert_eq!(
+            decoded.verdict,
+            PushVerdict::Rejected(RejectionCode::Rejected)
+        );
+        assert_eq!(
+            decoded.reason.as_deref().map(str::len),
+            Some(super::PUSH_REASON_MAX)
+        );
 
         let decoded = decode_push_response(&failure_response(
             "rejected",

@@ -392,8 +392,8 @@ pub fn encode_group(
     }
     let leaves = header.context.len() * crate::wire::LEAF_BYTES;
     let mut frame = Vec::with_capacity(crate::wire::PRELUDE_BYTES + body.len() + leaves);
-    let declared = u32::try_from(crate::wire::PRELUDE_BYTES + body.len() + leaves)
-        .expect("frame length");
+    let declared =
+        u32::try_from(crate::wire::PRELUDE_BYTES + body.len() + leaves).expect("frame length");
     frame.extend_from_slice(&declared.to_be_bytes());
     frame.extend_from_slice(&header.actor);
     frame.extend_from_slice(&header.counter.to_be_bytes());
