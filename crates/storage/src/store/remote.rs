@@ -773,13 +773,10 @@ impl EmbeddedStore {
                 },
                 now_ms,
             )?;
-            if manifest
-                .accepted_cursor
-                .as_deref()
-                .is_none_or(|cursor| cursor < write.cursor.as_str())
-            {
-                manifest.accepted_cursor = Some(write.cursor.clone());
-            }
+            // The settlement places this replica's own effect at a server cursor and nothing
+            // more: other authors may have appended before it, unseen here. `accepted_cursor` is
+            // how far the server tail has been *observed*, and only a pull advances it — a
+            // settlement that moved it would skip everything appended before the settled effect.
             manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
                 StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
             })?;
@@ -2783,6 +2780,8 @@ impl EmbeddedStore {
             admit_effect.push(!already_applied);
             previous_cursor = Some(effect.cursor.as_str());
         }
+        // Observation only moves forward; a page planned before a later one landed still carries
+        // effects that are imported by identity above, so it is never dropped, only its cursor is.
         let prior_accepted_cursor = manifest.accepted_cursor.clone();
         if let Some(cursor) = &change.accepted_cursor {
             if cursor.is_empty()
@@ -2796,11 +2795,10 @@ impl EmbeddedStore {
             if manifest
                 .accepted_cursor
                 .as_deref()
-                .is_some_and(|previous| previous > cursor.as_str())
+                .is_none_or(|previous| previous < cursor.as_str())
             {
-                return Ok(None);
+                manifest.accepted_cursor = Some(cursor.clone());
             }
-            manifest.accepted_cursor = Some(cursor.clone());
         }
         let accepted_cursor_changed = manifest.accepted_cursor != prior_accepted_cursor;
         let mut wrote_import_group = false;

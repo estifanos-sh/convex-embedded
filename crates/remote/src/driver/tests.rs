@@ -2421,7 +2421,10 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         "hosted state stopped moving, so no page write is or can be queued"
     );
 
-    driver.pull_ready_interruptible(false, || false).await.unwrap();
+    driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
 
     assert!(
         !driver.replay_lane.is_waiting_for_remote_write(),
@@ -2796,7 +2799,10 @@ async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
     });
 
     let drive_task = tokio::spawn(async move {
-        let tick = driver.drive_remote_write(WriteAdmission::Next).await.unwrap();
+        let tick = driver
+            .drive_remote_write(WriteAdmission::Next)
+            .await
+            .unwrap();
         (driver, tick)
     });
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -4115,8 +4121,8 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
             .crdt_manifest_read("documents", &local_id, "body")
             .unwrap()
             .and_then(|manifest| manifest.accepted_cursor),
-        Some("cursor-2".to_owned()),
-        "the accepted append cursor advances only at settlement"
+        Some("cursor-1".to_owned()),
+        "a settlement places the own effect but observes nothing; only a pull advances the cursor"
     );
     assert_eq!(
         sent_mutation_frames(&trace),
@@ -5909,4 +5915,65 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         !driver.replay_lane.is_discarding(),
         "a full window holds its place instead of reading a prefix it has no room for",
     );
+}
+
+/// A page write queued while a push was in flight is released by that push's settlement. The
+/// host may yield the turn right after the settlement lands; the write must already be planned
+/// by then, because nothing else is left on the wire to start a later turn.
+#[tokio::test]
+async fn a_page_write_queued_behind_an_inflight_push_starts_even_when_the_turn_yields_after_settling(
+) {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        mutation_settlements: VecDeque::from([applied_push_result("first")]),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("queued-page-write-behind-push.db");
+    store
+        .remote_push_envelope_write("first", 1, &replay_envelope_json("first", 1), 1)
+        .unwrap();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+    assert_eq!(
+        driver
+            .dispatch_ready_remote_pushes()
+            .await
+            .unwrap()
+            .push_attempted,
+        1
+    );
+    driver.stage_remote_write(PendingRemoteWrite {
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "queued".to_owned(),
+        write: empty_remote_write("queued"),
+    });
+    assert!(driver.remote_write_active.is_none());
+
+    // The budget runs out on the first check after the settlement has been consumed and the next
+    // push dispatched, which is where a turn used to stop before planning page writes.
+    let mut checks = 0;
+    let tick = driver
+        .pull_ready_interruptible(false, || {
+            checks += 1;
+            checks > 2
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(tick.push_accepted, 1);
+    assert_eq!(
+        tick.pull_snapshots, 1,
+        "the queued page write did not run in the same turn"
+    );
+    assert!(driver.remote_write_active.is_none());
+    assert!(driver.remote_write_pending.is_empty());
 }

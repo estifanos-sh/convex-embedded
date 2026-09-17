@@ -2233,3 +2233,116 @@ fn clear_removes_durable_subscription_memberships() {
         "clear left the subscription reachable through its surviving memberships"
     );
 }
+
+/// A settlement places this replica's own effect at a server cursor; it says nothing about the
+/// other authors' effects appended before it. Observation of the server tail advances only by
+/// pulling it, so a page planned before the settlement — carrying the peer's effect under an
+/// older accepted cursor — is still new history here and must be imported, not dropped.
+#[test]
+fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
+    let checkpoint = text_checkpoint("remote");
+    let peer = text_increment(&checkpoint);
+    let store = EmbeddedStore::open(
+        tmp_path("membership_crdt_settlement_observation.db")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    store.setup(&crdt_schema()).unwrap();
+    store
+        .remote_page_write(&crdt_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+
+    let committed = store
+        .commit(
+            WriteBatch {
+                crdt_ops: vec![CrdtOp {
+                    row: RowKey {
+                        table: "issues".into(),
+                        document_id: local_id.clone(),
+                    },
+                    field: "body".into(),
+                    seed: None,
+                    operation: CrdtOperation::TextSplice {
+                        index: 0,
+                        delete: 0,
+                        insert: "L".into(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap();
+    let own = &committed.crdt_ops[0];
+    store
+        .remote_push_envelope_write(
+            "mutation:own",
+            committed.commit_seq,
+            &serde_json::json!({ "mutationId": "mutation:own", "crdt": [{
+                "effectId": own.effect_id, "actorId": own.actor_id, "table": own.table,
+                "rowId": own.row_id, "field": own.field, "kind": own.kind.as_wire(),
+                "hash": own.hash, "intent": own.intent,
+            }], "revisionCheckpoints": [] })
+            .to_string(),
+            2,
+        )
+        .unwrap();
+    // The peer's effect landed at cursor 1 before this replica's push was accepted at cursor 2.
+    store
+        .remote_settlement_write(&RemoteSettlementWrite {
+            mutation_id: "mutation:own".into(),
+            expected_commit_seq: committed.commit_seq,
+            now_ms: 3,
+            outcome: RemoteSettlementOutcome::Applied {
+                ids: vec![],
+                schedules: vec![],
+                projections: vec![],
+                crdt: vec![CrdtRemoteWrite {
+                    table: "issues".into(),
+                    id: local_id.clone(),
+                    field: "body".into(),
+                    kind: CrdtFieldKind::Text,
+                    effect_id: own.effect_id.clone(),
+                    cursor: "cursor:tail:2".to_owned(),
+                    payload: own.payload.clone(),
+                    hash: own.hash.clone(),
+                }],
+            },
+        })
+        .unwrap();
+    let manifest = store
+        .crdt_manifest_read("issues", &local_id, "body")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        manifest.accepted_cursor, None,
+        "a settlement is not an observation of the server tail"
+    );
+
+    let mut page = crdt_pull(SERVER_ID, &checkpoint, 2.0);
+    page.cursor = Some("cursor:tail".into());
+    page.crdt[0].checkpoint = None;
+    page.crdt[0].effects = vec![RemoteCrdtEffect {
+        cursor: "cursor:tail:1".to_owned(),
+        ..peer
+    }];
+    page.crdt[0].accepted_cursor = Some("cursor:tail:1".to_owned());
+    store.remote_page_write(&page).unwrap();
+
+    let body = rows(&store)[0]["body"].as_str().unwrap().to_owned();
+    assert!(
+        body.contains('A') && body.contains('L'),
+        "peer effect was lost: {body}"
+    );
+    assert_eq!(
+        store
+            .crdt_manifest_read("issues", &local_id, "body")
+            .unwrap()
+            .unwrap()
+            .accepted_cursor
+            .as_deref(),
+        Some("cursor:tail:1")
+    );
+}
