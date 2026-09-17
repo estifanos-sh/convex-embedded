@@ -26,8 +26,17 @@ type TransactionBatch = {
 
 const DEFAULT_COMMIT_CADENCE_MS = 160;
 
+/** One binding decision, for a diagnostic listener; never on the document path. */
+export type EditorBindingTrace =
+  | { kind: "apply-rejected"; reason: string }
+  | { kind: "replace"; blocks: number }
+  | { kind: "refresh"; replaced: boolean; localWrites: number }
+  | { kind: "commit-failed"; message: string }
+  | { kind: "invalidated"; pendingWrites: number };
+
 export type EditorBindingOptions = {
   commitCadenceMs?: number;
+  trace?: (event: EditorBindingTrace) => void;
 };
 
 export async function openEditorBinding(
@@ -41,6 +50,7 @@ export async function openEditorBinding(
   options: EditorBindingOptions = {},
 ) {
   const commitCadenceMs = options.commitCadenceMs ?? DEFAULT_COMMIT_CADENCE_MS;
+  const trace = options.trace ?? (() => undefined);
   if (!Number.isFinite(commitCadenceMs) || commitCadenceMs < 0) {
     throw new Error("Editor commit cadence must be a nonnegative finite number.");
   }
@@ -91,6 +101,7 @@ export async function openEditorBinding(
   };
   const replace = (blocks: Block[]) => {
     replacing = true;
+    trace({ kind: "replace", blocks: blocks.length });
     try {
       document = port.replace(blocks);
     } finally {
@@ -121,14 +132,19 @@ export async function openEditorBinding(
       refreshRequested = true;
       return;
     }
-    if (!forceReplace && localWrites > 1) return;
+    if (!forceReplace && localWrites > 1) {
+      trace({ kind: "refresh", replaced: false, localWrites });
+      return;
+    }
     if (port.matches?.(snapshot.document)) {
       const current = port.current?.();
       if (current) {
         document = current;
+        trace({ kind: "refresh", replaced: false, localWrites });
         return;
       }
     }
+    trace({ kind: "refresh", replaced: true, localWrites });
     replace(snapshot.document);
   };
   const report = (cause: unknown) => {
@@ -154,6 +170,7 @@ export async function openEditorBinding(
     listener: () => {
       if (localWrites > 0) localInvalidations++;
       else refreshRequested = true;
+      trace({ kind: "invalidated", pendingWrites: localWrites });
       scheduleRefresh();
     },
   });
@@ -214,6 +231,10 @@ export async function openEditorBinding(
     } catch (cause) {
       generation++;
       revision++;
+      trace({
+        kind: "commit-failed",
+        message: cause instanceof Error ? cause.message : String(cause),
+      });
       report(cause);
       await refresh(true);
       throw cause;
@@ -269,8 +290,10 @@ export async function openEditorBinding(
     apply(transaction: Transaction): Promise<void> {
       if (closed) return Promise.reject(new Error("Editor binding is closed"));
       if (replacing || !transaction.docChanged) return Promise.resolve();
-      if (!document || !transaction.before.eq(document))
+      if (!document || !transaction.before.eq(document)) {
+        trace({ kind: "apply-rejected", reason: "replaced document" });
         return Promise.reject(new Error("Editor transaction is based on a replaced document"));
+      }
       document = transaction.doc;
       revision++;
       if (transactionBatch) {

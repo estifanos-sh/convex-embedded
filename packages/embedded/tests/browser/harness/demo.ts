@@ -246,6 +246,7 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
       settlements: [] as unknown[],
     };
     (globalThis as unknown as { __demoProbe: unknown }).__demoProbe = probe;
+    (globalThis as unknown as { __demoBodyTrace: unknown[] }).__demoBodyTrace = [];
     const seen = new Set<unknown>();
     const attach = (): void => {
       const client = (

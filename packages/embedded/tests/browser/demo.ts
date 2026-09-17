@@ -181,6 +181,65 @@ describe("browser demo durability", () => {
     await expectNoLoss(reader, id);
   }, 300_000);
 
+  test("two clients typing paragraphs into one body at the same time converge without a failed group", async () => {
+    const title = titleFor("body-concurrent");
+    const first = await openPage();
+    const id = await create(first, title);
+    const second = await openPage();
+    await selectDemoDocument(second, title);
+    await writeDemoBody(first, `${runId} seed line`);
+    await waitForSettlements(first, "documents:bodyApply", 1);
+    await waitForDemoBody(second, "seed line");
+
+    const firstLines = ["alpha one", "alpha two", "alpha three"];
+    const secondLines = ["beta one", "beta two", "beta three"];
+    const typeLines = async (page: Page, lines: string[]) => {
+      const editor = page.locator(".bn-editor").first();
+      await editor.click();
+      await page.keyboard.press("End");
+      for (const line of lines) {
+        await page.keyboard.press("Enter");
+        await page.keyboard.type(line, { delay: 40 });
+      }
+    };
+    await Promise.all([typeLines(first, firstLines), typeLines(second, secondLines)]);
+    await first.waitForTimeout(5_000);
+
+    const bodyTrace = (page: Page) =>
+      page.evaluate(() => (globalThis as { __demoBodyTrace?: unknown[] }).__demoBodyTrace ?? []);
+    const diagnostics = {
+      firstBody: await readDemoBody(first),
+      secondBody: await readDemoBody(second),
+      firstTrace: await bodyTrace(first),
+      secondTrace: await bodyTrace(second),
+      firstSettlements: (await readDemoProbe(first)).settlements,
+      secondSettlements: (await readDemoProbe(second)).settlements,
+      firstReplication: (await readDemoProbe(first)).replication.slice(-30),
+      secondReplication: (await readDemoProbe(second)).replication.slice(-30),
+      firstFailures: pageFailures(first),
+      secondFailures: pageFailures(second),
+      firstErrors: (await readDemoProbe(first)).errors,
+      secondErrors: (await readDemoProbe(second)).errors,
+    };
+    const context = JSON.stringify(diagnostics, null, 2);
+    const failures = [...diagnostics.firstFailures, ...diagnostics.secondFailures];
+    expect(
+      failures.filter((failure) => /group|CRDT|invalidated/i.test(failure)),
+      context,
+    ).toEqual([]);
+    for (const line of [...firstLines, ...secondLines]) {
+      expect(await waitForDemoBody(first, line), context).toContain(line);
+      expect(await waitForDemoBody(second, line), context).toContain(line);
+    }
+    for (const page of [first, second]) {
+      const probe = await readDemoProbe(page);
+      expect(probe.errors.filter((error) => /group|CRDT|invalidated/i.test(error))).toEqual([]);
+      expectSettled(probe);
+    }
+    await expectNoLoss(first, id);
+    await expectNoLoss(second, id);
+  }, 300_000);
+
   test("propagates body edits in both directions between two WebKit clients", async () => {
     const title = titleFor("body-converge");
     const webkit = await startDemoBrowser("webkit");

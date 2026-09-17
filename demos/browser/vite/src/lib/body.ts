@@ -65,6 +65,10 @@ function createBodySession(
       if (mounted === null) throw new Error("Body editor view is not mounted.");
       return replaceNativeEditorDocument(mounted, document);
     },
+    trace: (event) => {
+      const sink = (globalThis as { __demoBodyTrace?: unknown[] }).__demoBodyTrace;
+      if (Array.isArray(sink)) sink.push({ at: performance.now(), ...event });
+    },
   });
   const extension = nativeEditorOptions({
     submit: (transaction) => controller.apply(transaction),
