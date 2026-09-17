@@ -698,16 +698,16 @@ where
             tick.merge(self.dispatch_ready_remote_pushes().await?);
             let dispatched = self.clock.monotonic_ms();
             tick.dispatch_ms += dispatched.saturating_sub(settled);
-            if should_yield() || !received_message {
-                break;
-            }
-
+            // Queue before yielding, not after: a subscription result that landed while a push
+            // was in flight is only planned here, and a settlement that has just emptied the
+            // window is what lets its page write start. A turn that yielded between the two left
+            // the result unplanned with nothing left on the wire to wake the next turn.
             tick.merge(
                 self.queue_changed_subscription_results(WriteAdmission::Next)
                     .await?,
             );
             tick.plan_ms += self.clock.monotonic_ms().saturating_sub(dispatched);
-            if should_yield() {
+            if should_yield() || !received_message {
                 break;
             }
         }
@@ -2364,7 +2364,9 @@ where
         witnesses: &mut [storage::CrdtReadWitness],
     ) -> RemoteResult<()> {
         for witness in witnesses {
-            let Some(manifest) = self.store.crdt_manifest_read(table, local_id, &witness.field)?
+            let Some(manifest) = self
+                .store
+                .crdt_manifest_read(table, local_id, &witness.field)?
             else {
                 continue;
             };
