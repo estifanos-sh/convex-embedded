@@ -64,6 +64,7 @@ fn concurrent_text_scenario() -> Scenario {
                 epoch: "1".to_owned(),
                 dependency_group_ids: Vec::new(),
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::TextInsert {
                     id: format!("{id}:0"),
                     container_id: "text".to_owned(),
@@ -98,6 +99,7 @@ fn concurrent_sequence_placement_scenario() -> Scenario {
         epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: None,
+        context: Vec::new(),
         operations: vec![Operation::SequenceInsert {
             id: "seed:0".to_owned(),
             container_id: "sequence".to_owned(),
@@ -118,6 +120,7 @@ fn concurrent_sequence_placement_scenario() -> Scenario {
                 epoch: "1".to_owned(),
                 dependency_group_ids: vec![seed.id.clone()],
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![
                     Operation::SequenceInsert {
                         id: format!("{id}:0"),
@@ -161,6 +164,7 @@ fn concurrent_tree_placement_scenario() -> Scenario {
         epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: None,
+        context: Vec::new(),
         operations: vec![Operation::TreeInsert {
             id: "seed:0".to_owned(),
             container_id: "tree".to_owned(),
@@ -182,6 +186,7 @@ fn concurrent_tree_placement_scenario() -> Scenario {
                 epoch: "1".to_owned(),
                 dependency_group_ids: vec![seed.id.clone()],
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![
                     Operation::TreeInsert {
                         id: format!("{id}:0"),

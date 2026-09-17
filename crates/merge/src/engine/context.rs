@@ -1,11 +1,12 @@
 //! The actor clock a causal-context root resolves against.
 //!
-//! A production group commits to one engine-derived context root rather than a dependency list,
-//! and a recognized root resolves only to an actor clock and its derived maximum height. This is
-//! that resolution, on the receiving side: the engine keeps the clock over what it has applied,
-//! and every clock it passes through is remembered by its digest. A group authored against a
-//! clock this engine has held therefore names a prefix of the delivery and a height, and one
-//! authored against anything else names nothing.
+//! A production group commits to the actor clock its author had applied: one leaf per actor,
+//! carried on the frame, digested into the root the prelude also carries. Resolving a context
+//! therefore never depends on this engine having passed through the same clock in its own
+//! delivery order — concurrent authors never do. A leaf is checked against what this engine has
+//! actually delivered: the named group must be applied and must have been placed at the height
+//! the leaf claims, and the leaves must digest to the root. An author can only name work that
+//! exists, at the height every replica agrees on.
 //!
 //! The scope binds the epoch and not the field lineage. Lineage binding is the host's admission
 //! guard over published contexts, which is component-side; here both the author and the resolver
@@ -18,9 +19,9 @@ use crate::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, Causal
 /// What a recognized root resolves to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Context {
-    /// How many delivered groups the author had applied.
-    pub(super) applied: usize,
-    /// The greatest terminal height among them.
+    /// The author had applied exactly what this engine has applied.
+    pub(super) prefix_closed: bool,
+    /// The greatest terminal height among the leaves.
     pub(super) maximum_height: u64,
 }
 
@@ -28,8 +29,8 @@ pub(super) struct Context {
 pub(super) struct ContextClock {
     scope: CausalScope,
     leaves: BTreeMap<[u8; 16], ActorClockLeaf>,
-    known: HashMap<[u8; 32], Context>,
-    applied: usize,
+    /// The height every applied group was placed at, by actor and counter.
+    heights: HashMap<([u8; 16], u64), u64>,
     root: [u8; 32],
     /// Cleared by a group whose actor is not a wire identity, because the clock cannot hold it and
     /// a root derived without it would name a set this engine does not actually have.
@@ -43,29 +44,40 @@ impl ContextClock {
             epoch,
         };
         let root = digest(&scope, &BTreeMap::new());
-        let mut known = HashMap::new();
-        known.insert(
-            root,
-            Context {
-                applied: 0,
-                maximum_height: 0,
-            },
-        );
         Self {
             scope,
             leaves: BTreeMap::new(),
-            known,
-            applied: 0,
+            heights: HashMap::new(),
             root,
             usable: true,
         }
     }
 
-    pub(super) fn resolve(&self, root: &[u8; 32]) -> Option<Context> {
+    /// Resolve the context a group claims: its leaves must all be applied at the heights they
+    /// name and digest to `root`.
+    pub(super) fn resolve(&self, root: &[u8; 32], claimed: &[ActorClockLeaf]) -> Option<Context> {
         if !self.usable {
             return None;
         }
-        self.known.get(root).copied()
+        let mut leaves = BTreeMap::new();
+        for leaf in claimed {
+            if self.heights.get(&(leaf.actor, leaf.through_counter)) != Some(&leaf.terminal_height)
+                || leaves.insert(leaf.actor, *leaf).is_some()
+            {
+                return None;
+            }
+        }
+        if digest(&self.scope, &leaves) != *root {
+            return None;
+        }
+        let prefix_closed = leaves.len() == self.leaves.len()
+            && leaves
+                .iter()
+                .all(|(actor, leaf)| self.leaves.get(actor) == Some(leaf));
+        Some(Context {
+            prefix_closed,
+            maximum_height: leaves.values().map(|leaf| leaf.terminal_height).max().unwrap_or(0),
+        })
     }
 
     /// The root a group authored against this engine's current state commits to.
@@ -73,7 +85,12 @@ impl ContextClock {
         self.usable.then_some(self.root)
     }
 
-    /// Fold one applied group into the clock and remember the context it produces.
+    /// The leaves that root digests, sorted by actor.
+    pub(super) fn leaves(&self) -> Option<Vec<ActorClockLeaf>> {
+        self.usable.then(|| self.leaves.values().copied().collect())
+    }
+
+    /// Fold one applied group into the clock.
     pub(super) fn apply(&mut self, actor: &str, counter: &str, height: u64) {
         if !self.usable {
             return;
@@ -82,6 +99,7 @@ impl ContextClock {
             self.usable = false;
             return;
         };
+        self.heights.insert((actor, counter), height);
         let leaf = self.leaves.entry(actor).or_insert(ActorClockLeaf {
             actor,
             through_counter: counter,
@@ -91,21 +109,7 @@ impl ContextClock {
             leaf.through_counter = counter;
             leaf.terminal_height = height;
         }
-        self.applied += 1;
         self.root = digest(&self.scope, &self.leaves);
-        let maximum_height = self
-            .leaves
-            .values()
-            .map(|leaf| leaf.terminal_height)
-            .max()
-            .unwrap_or(0);
-        // The earliest set that produced this clock keeps the mapping: a clock summarises an actor
-        // by its greatest counter, so a delivery that skipped one can reach a clock it has already
-        // been at, and the smaller set is the one every replica agrees on.
-        self.known.entry(self.root).or_insert(Context {
-            applied: self.applied,
-            maximum_height,
-        });
     }
 }
 

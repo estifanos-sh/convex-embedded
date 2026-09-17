@@ -31,6 +31,7 @@ fn group(counter: usize, dependencies: Vec<String>, operations: Vec<Operation>) 
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
+        context: Vec::new(),
         operations,
     }
 }
@@ -78,6 +79,7 @@ fn concurrent_text_groups(count: usize) -> Vec<Group> {
                 epoch: "1".to_owned(),
                 dependency_group_ids: Vec::new(),
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::TextInsert {
                     id: format!("{id}:0"),
                     container_id: "text".to_owned(),
@@ -102,6 +104,7 @@ fn concurrent_sequence_insert_groups(count: usize) -> Vec<Group> {
                 epoch: "1".to_owned(),
                 dependency_group_ids: Vec::new(),
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::SequenceInsert {
                     id: operation_id.clone(),
                     container_id: "sequence".to_owned(),
@@ -124,6 +127,7 @@ fn concurrent_sequence_move_groups(count: usize) -> Vec<Group> {
         epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: None,
+        context: Vec::new(),
         operations: vec![Operation::SequenceInsert {
             id: "seed:0".to_owned(),
             container_id: "sequence".to_owned(),
@@ -145,6 +149,7 @@ fn concurrent_sequence_move_groups(count: usize) -> Vec<Group> {
                 epoch: "1".to_owned(),
                 dependency_group_ids: vec![seed.id.clone()],
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::SequenceMove {
                     id: format!("{group_id}:0"),
                     container_id: "sequence".to_owned(),
@@ -169,6 +174,7 @@ fn concurrent_tree_insert_groups(count: usize) -> Vec<Group> {
                 epoch: "1".to_owned(),
                 dependency_group_ids: Vec::new(),
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::TreeInsert {
                     id: operation_id.clone(),
                     container_id: "tree".to_owned(),
@@ -192,6 +198,7 @@ fn concurrent_tree_move_groups(count: usize) -> Vec<Group> {
         epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: None,
+        context: Vec::new(),
         operations: vec![Operation::TreeInsert {
             id: "seed:0".to_owned(),
             container_id: "tree".to_owned(),
@@ -214,6 +221,7 @@ fn concurrent_tree_move_groups(count: usize) -> Vec<Group> {
                 epoch: "1".to_owned(),
                 dependency_group_ids: vec![seed.id.clone()],
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::TreeMove {
                     id: format!("{group_id}:0"),
                     container_id: "tree".to_owned(),

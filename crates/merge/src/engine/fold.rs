@@ -5,7 +5,10 @@
 //! a mark are both frozen against the view their author had — which is everything already folded
 //! and nothing after it.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use super::{view, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
 use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
@@ -17,22 +20,32 @@ impl Engine {
     }
 
     /// Queue one withheld group, or park it on whatever it is still waiting for.
+    ///
+    /// A rooted group waits on the groups its context leaves name, exactly as a labelled group
+    /// waits on its dependencies; once every leaf is applied the root either resolves or names a
+    /// context no replica can hold, and the latter stays withheld.
     fn schedule(&mut self, id: &str) {
         let Some(group) = self.withheld.get(id) else {
             return;
         };
-        if let Some(root) = group.context_root {
-            if self.context.resolve(&root).is_none() {
-                self.unresolved.push(id.to_owned());
-                return;
-            }
-        }
-        let unmet: HashSet<String> = group
+        let mut unmet: HashSet<String> = group
             .dependency_group_ids
             .iter()
             .filter(|dependency| !self.reachable.contains_key(*dependency))
             .cloned()
             .collect();
+        if let Some(root) = group.context_root {
+            for leaf in &group.context {
+                let dependency = leaf_group_id(leaf);
+                if !self.reachable.contains_key(&dependency) {
+                    unmet.insert(dependency);
+                }
+            }
+            if unmet.is_empty() && self.context.resolve(&root, &group.context).is_none() {
+                self.unresolved.push(id.to_owned());
+                return;
+            }
+        }
         if unmet.is_empty() {
             self.ready.push(id.to_owned());
             return;
@@ -110,11 +123,11 @@ impl Engine {
         // withholds a root this clock cannot resolve, so a rooted group here always resolves.
         let context = group
             .context_root
-            .and_then(|root| self.context.resolve(&root));
+            .and_then(|root| self.context.resolve(&root, &group.context));
         let (height, prefix_closed) = match context {
             Some(context) => (
                 usize::try_from(context.maximum_height).unwrap_or(usize::MAX) + 1,
-                context.applied == self.order.len(),
+                context.prefix_closed,
             ),
             None => (
                 group
@@ -133,10 +146,24 @@ impl Engine {
         let chained = self.chain_intact && prefix_closed;
         let closure = if chained {
             Closure::Prefix
-        } else if let Some(context) = context {
+        } else if context.is_some() {
+            // Everything the author had applied: each actor's groups through the counter its leaf
+            // names. Order-independent, unlike a delivery prefix.
+            let through: HashMap<&[u8; 16], u64> = group
+                .context
+                .iter()
+                .map(|leaf| (&leaf.actor, leaf.through_counter))
+                .collect();
             Closure::Explicit(
-                self.order[..context.applied]
+                self.order
                     .iter()
+                    .filter(|record| {
+                        actor_bytes(&record.actor).is_some_and(|actor| {
+                            through.get(&actor).is_some_and(|counter| {
+                                record.counter.parse::<u64>().is_ok_and(|own| own <= *counter)
+                            })
+                        })
+                    })
                     .map(|record| Arc::clone(&record.id))
                     .collect(),
             )
@@ -360,4 +387,20 @@ impl Engine {
         };
         super::MarkWindow::frozen(scalar_ids, (affinity.start, affinity.end), neighbours)
     }
+}
+
+/// The delivered group a context leaf names, spelled as the engine keys groups.
+fn leaf_group_id(leaf: &crate::checkpoint::ActorClockLeaf) -> String {
+    format!("{}:{}", crate::bytes::hex(&leaf.actor), leaf.through_counter)
+}
+
+fn actor_bytes(actor: &str) -> Option<[u8; 16]> {
+    if actor.len() != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (at, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(actor.get(at * 2..at * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
 }

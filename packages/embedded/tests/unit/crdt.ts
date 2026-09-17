@@ -32,7 +32,7 @@ const engines = vi.hoisted(() => {
         sources += 1;
         bytes += source.byteLength;
       },
-      exportClock: () => ({ epoch: "0", usable: true, root: "", leaves: [], known: [] }),
+      exportClock: () => ({ epoch: "0", usable: true, root: "", leaves: [], heights: [] }),
       verify: async () => true,
       snapshot(max: number) {
         const snapshot = new Uint8Array([sources, bytes]);
@@ -44,7 +44,10 @@ const engines = vi.hoisted(() => {
   return { created, clocks, FieldEngine };
 });
 
-vi.mock("../../src/component/merge/engine", () => ({ FieldEngine: engines.FieldEngine }));
+vi.mock("../../src/component/merge/engine", () => ({
+  FieldEngine: engines.FieldEngine,
+  UnresolvedContextError: class UnresolvedContextError extends Error {},
+}));
 
 import { remove } from "../../src/component/crdt";
 import { crdtValue } from "../../src/component/merge/field";
@@ -2362,7 +2365,7 @@ describe("CRDT push fold", () => {
     const stored = folded?.clock as ArrayBuffer | undefined;
     expect(stored).toBeInstanceOf(ArrayBuffer);
     const clock = JSON.parse(new TextDecoder().decode(stored));
-    expect(clock).toEqual({ epoch: "0", usable: true, root: "", leaves: [], known: [] });
+    expect(clock).toEqual({ epoch: "0", usable: true, root: "", leaves: [], heights: [] });
 
     const ctx = {
       db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },

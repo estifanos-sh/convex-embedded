@@ -102,6 +102,7 @@ fn group(actor: &str, dependencies: Vec<String>, operations: Vec<Operation>) -> 
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
+        context: Vec::new(),
         operations,
     }
 }

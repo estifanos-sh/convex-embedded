@@ -14,7 +14,12 @@ import { operationKind, type AuthoredOperation } from "../../merge/operation.js"
 import { materialize as materializeScenario } from "../../merge/materialize.js";
 import { type Scenario } from "../../merge/state.js";
 import { Refusal, valuesEqual, type CrdtValue } from "../../merge/value.js";
-import { ContextClock, type ClockSnapshot } from "../../merge/context.js";
+import {
+  ContextClock,
+  leafGroupId,
+  type ClockSnapshot,
+  type ResolvedContext,
+} from "../../merge/context.js";
 import { decodeFrame, ROOT, scalarBytes, type DecodedFrame } from "../../merge/frame.js";
 
 export type CrdtKind = "text" | "count" | "doc" | "set";
@@ -264,6 +269,17 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
  * length — because the component feeds both through the same door and a checkpoint is exactly the
  * groups it folds rather than a second encoding that could disagree with them.
  */
+/**
+ * The group stands on work this field has not been given: a leaf names a group it does not hold.
+ * Its author's earlier push was held back, so the right verdict is to wait for it, not to refuse.
+ */
+export class UnresolvedContextError extends Error {
+  constructor() {
+    super("CRDT group stands on causal history this field does not hold yet.");
+    this.name = "UnresolvedContextError";
+  }
+}
+
 export class FieldEngine {
   #frames: Uint8Array[] = [];
   #groups: Group[] = [];
@@ -324,13 +340,13 @@ export class FieldEngine {
       decoded.map(({ group }) => group.id),
     );
     for (const [index, frame] of frames.entries()) {
-      const { group, contextRootHex } = decoded[index]!;
+      const { group, context } = decoded[index]!;
       if (group.epoch !== epoch) throw new Error("CRDT group wire epoch differs from this field.");
       if (this.#delivery.has(group.id)) continue;
       const retained = frame.slice();
-      const dependencies = restored.dependenciesOf(contextRootHex);
-      if (dependencies !== undefined) {
-        (group as { dependencyGroupIds: readonly string[] }).dependencyGroupIds = dependencies;
+      if (clock.heights[index] !== null) {
+        (group as { dependencyGroupIds: readonly string[] }).dependencyGroupIds =
+          context.map(leafGroupId);
       }
       this.#delivery.set(group.id, retained);
       this.#groups.push(group);
@@ -341,7 +357,7 @@ export class FieldEngine {
 
   /** The clock over every group this field holds, for storing beside {@link snapshot}. */
   exportClock(): ClockSnapshot {
-    return this.#clock.snapshot(new Map(this.#groups.map((group, index) => [group.id, index])));
+    return this.#clock.snapshot(this.#groups.map((group) => group.id));
   }
 
   /** Every group this field holds, as one self-describing byte string. */
@@ -434,16 +450,17 @@ export class FieldEngine {
       if (frames.length === 0) return false;
       try {
         this.#validateUpdate(kind, frames);
-      } catch {
+      } catch (error) {
+        if (error instanceof UnresolvedContextError) throw error;
         return false;
       }
-      // NOT CHECKED HERE: each frame's author-context root. A structural update is authored by an
-      // application-owned document rather than by an intent this component can replay, so there is
-      // no derivation to compare its root against — the application's declared digest covers the
-      // whole update, the roots included, and that is what stands behind it. The root is therefore
-      // trusted for admission and never believed afterwards: `contextClock` leaves a group whose
-      // root it cannot resolve out of the clock, so an unproven context can never become one
-      // another group is allowed to claim.
+      // A structural update is authored by an application-owned document rather than by an intent
+      // this component can replay, so there is no derivation to compare its root against — the
+      // application's declared digest covers the whole update, the roots included, and that is
+      // what stands behind it. What the context does have to be is *reachable*: a leaf naming a
+      // group this field has never held is an author whose earlier push is still outstanding,
+      // and `#validateUpdate` defers that as an unresolved context rather than admitting a group
+      // the clock would then hold at a height no replica agrees on.
       if (sameBytes(actor, SEED_ACTOR)) return false;
       return frames.every(
         (each) =>
@@ -487,7 +504,8 @@ export class FieldEngine {
     return working.#authored(actor, operations, frame);
   }
 
-  #admit(frame: Uint8Array): void {
+  /** Admit one frame; the context it resolved to, or `undefined` when it stands on work not held. */
+  #admit(frame: Uint8Array): ResolvedContext | undefined {
     const decoded = decodeFrame(frame);
     const epoch = this.#groups[0]?.epoch;
     if (epoch !== undefined && decoded.group.epoch !== epoch) {
@@ -496,20 +514,21 @@ export class FieldEngine {
     const existing = this.#delivery.get(decoded.group.id);
     if (existing !== undefined) {
       if (!sameBytes(existing, frame)) throw new Error("CRDT group ID names different bytes.");
-      return;
+      return this.#clock.resolve(decoded.contextRootHex, decoded.context);
     }
     const retained = frame.slice();
     if (this.#groups.length === 0 && decoded.group.epoch !== "0") {
       this.#clock = new ContextClock(BigInt(decoded.group.epoch));
     }
-    const dependencies = this.#clock.advance(decoded.group, decoded.contextRootHex);
-    if (dependencies !== undefined) {
+    const context = this.#clock.advance(decoded.group, decoded.contextRootHex, decoded.context);
+    if (context !== undefined) {
       (decoded.group as { dependencyGroupIds: readonly string[] }).dependencyGroupIds =
-        dependencies;
+        context.dependencies;
     }
     this.#delivery.set(decoded.group.id, retained);
     this.#groups.push(decoded.group);
     this.#frames.push(retained);
+    return context;
   }
 
   #preflight(frames: readonly Uint8Array[]): void {
@@ -544,7 +563,11 @@ export class FieldEngine {
     )
       throw new Error("CRDT update root does not match the field kind.");
     const candidate = this.#fork();
-    for (const { source } of frames) candidate.#admit(source);
+    for (const { source, decoded } of frames) {
+      if (candidate.#admit(source) === undefined && candidate.#clock.missing(decoded.context)) {
+        throw new UnresolvedContextError();
+      }
+    }
     candidate.#observe(kind);
   }
 
@@ -558,16 +581,17 @@ export class FieldEngine {
   }
 
   /**
-   * Whether this field has stood where `root` says its author stood.
+   * Whether this field can stand where `root` says its author stood.
    *
    * The root is proven, not trusted: an author claiming a causal context is claiming to have
-   * applied a particular set of groups, and only a set this field has actually held can produce
-   * the digest. A root the clock has never reached names nothing here, which is the refusal
-   * the rule requires of an unknown author-context root.
+   * applied a particular set of groups, and the leaves it carries must each name a group this
+   * field holds at the height every replica placed it, and digest to the root. A leaf naming work
+   * this field has not held names nothing here, which is the refusal the rule requires of an
+   * unknown author context.
    */
-  #recognizes(root: string): boolean {
-    if (this.#groups.length === 0 && root === "0".repeat(64)) return true;
-    return this.#clock.usable && this.#clock.recognizes(root);
+  #recognizes(frame: DecodedFrame): boolean {
+    if (this.#groups.length === 0 && frame.contextRootHex === "0".repeat(64)) return true;
+    return this.#clock.resolve(frame.contextRootHex, frame.context) !== undefined;
   }
 
   /** Author one group into this working copy, so what follows stands on it. */
@@ -582,6 +606,7 @@ export class FieldEngine {
           groupId: groupIdOf(actor, this.#nextCounter(hex(actor))),
           epoch: BigInt(this.#epoch()),
           authorContextRoot: fromHex(root),
+          authorContext: this.#clock.leaves(),
         },
         operations,
       ),
@@ -594,15 +619,15 @@ export class FieldEngine {
     operations: readonly AuthoredOperation[],
     frame: DecodedFrame,
   ): boolean {
-    return (
+    const authored =
       sameBytes(actor, frame.actor) &&
       frame.counter === this.#nextCounter(hex(actor)) &&
       frame.operations.length === operations.length &&
-      operations.every((operation, index) =>
-        operationAdmits(operation, frame.operations[index]!),
-      ) &&
-      this.#recognizes(frame.contextRootHex)
-    );
+      operations.every((operation, index) => operationAdmits(operation, frame.operations[index]!));
+    if (!authored) return false;
+    if (this.#recognizes(frame)) return true;
+    if (this.#clock.missing(frame.context)) throw new UnresolvedContextError();
+    return false;
   }
 
   /**

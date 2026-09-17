@@ -1,12 +1,12 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { actorFromId, FieldEngine } from "../../src/component/merge/engine";
+import { actorFromId, FieldEngine, UnresolvedContextError } from "../../src/component/merge/engine";
 import { ContextClock } from "../../src/merge/context";
 import { encodeGroup } from "../../src/merge/author";
 import { contextRoot, type ClockEntry } from "../../src/merge/clock";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { bytesHash } from "../../src/lib/hash";
-import { hex } from "../../src/merge/identity";
+import { compareBytes, hex } from "../../src/merge/identity";
 
 /**
  * The reserved seed actor, spelled here rather than imported.
@@ -54,18 +54,20 @@ const frame = async (
   operations: readonly AuthoredOperation[],
   epoch = 0n,
   context?: readonly ClockEntry[],
-): Promise<Uint8Array> =>
-  encodeGroup(
+): Promise<Uint8Array> => {
+  const leaves = [
+    ...(context ?? (counter === 0n ? [] : [{ actor, counter: counter - 1n, height: counter }])),
+  ].sort((left, right) => compareBytes(left.actor, right.actor));
+  return encodeGroup(
     {
       groupId: groupId(actor, counter),
       epoch,
-      authorContextRoot: authorContextRoot(
-        epoch,
-        context ?? (counter === 0n ? [] : [{ actor, counter: counter - 1n, height: counter }]),
-      ),
+      authorContextRoot: authorContextRoot(epoch, leaves),
+      authorContext: leaves,
     },
     [...operations],
   );
+};
 
 const scalarId = (
   actor: Uint8Array,
@@ -278,7 +280,7 @@ describe("native CRDT verification", () => {
   test("admits a structural apply on its declared digest and its author", async () => {
     const engine = new FieldEngine();
     const actor = fromHex(ACTOR);
-    const candidate = await frame(actor, 4n, [
+    const candidate = await frame(actor, 0n, [
       { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
     ]);
     const updateHash = await bytesHash(buffer(candidate));
@@ -294,6 +296,23 @@ describe("native CRDT verification", () => {
     expect(
       await engine.verify(request("doc", OTHER, { op: "apply", updateHash }), buffer(candidate)),
     ).toBe(false);
+  });
+
+  /**
+   * The pipelined suffix of a held-back push: the group's leaves name its author's own earlier
+   * group, which this field has not been given. Refusing it would retire work the author still
+   * holds; the verdict is to wait for the prefix, which the deployment spells as a rebase.
+   */
+  test("defers a structural apply standing on a group this field has not held", async () => {
+    const engine = new FieldEngine();
+    const actor = fromHex(ACTOR);
+    const candidate = await frame(actor, 4n, [
+      { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
+    ]);
+    const updateHash = await bytesHash(buffer(candidate));
+    await expect(
+      engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(candidate)),
+    ).rejects.toBeInstanceOf(UnresolvedContextError);
   });
 
   test("admits an opaque apply for each declared non-document root", async () => {
@@ -424,6 +443,27 @@ describe("native CRDT materialization", () => {
       ),
     );
     expect(await engine.materialize("text")).toBe("hey");
+  });
+
+  /**
+   * Two authors writing concurrently each stand on a clock the other replica never passes through
+   * in its own delivery order. The context travels as leaves, so a group standing on `{B0}` alone
+   * still resolves — and is placed at its true height — on a replica that applied `A0` first.
+   */
+  test("places a group whose author context this delivery order never reached", async () => {
+    const engine = new FieldEngine();
+    const alpha = fromHex("ffffffffffffffffffffffffffffffff");
+    const beta = fromHex("00000000000000000000000000000009");
+    engine.import(buffer(await frame(alpha, 0n, [textInsert(null, "a")])));
+    engine.import(buffer(await frame(beta, 0n, [textInsert(null, "bc")])));
+    engine.import(
+      buffer(
+        await frame(beta, 1n, [textInsert(scalarId(beta, 0n, 0, 0), "X")], 0n, [
+          { actor: beta, counter: 0n, height: 1n },
+        ]),
+      ),
+    );
+    expect(await engine.materialize("text")).toBe("abXc");
   });
 
   test.each(["00000000000000000000000000000009", "ffffffffffffffffffffffffffffffff"])(
@@ -604,7 +644,7 @@ describe("native CRDT checkpoints", () => {
 const CLIENT_FIRST =
   "0000004e0000000000000000000000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010a00000462617365";
 const CLIENT_SECOND =
-  "0000004e0000000000000000000000000000000900000000000000010000000000000000a9b7947d7181aff874d5a8b41c0fd436c52669953e1e1e1d4ec8a9efd52931c500010a0000042d74776f";
+  "0000006e0000000000000000000000000000000900000000000000010000000000000000a9b7947d7181aff874d5a8b41c0fd436c52669953e1e1e1d4ec8a9efd52931c500010a0000042d74776f0000000000000000000000000000000900000000000000000000000000000000";
 
 /** The 32 root bytes sit after the 9-byte prelude, the 24-byte group id, and the 8-byte epoch. */
 const CONTEXT_ROOT_AT = 4 + 24 + 8;

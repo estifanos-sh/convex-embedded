@@ -72,8 +72,18 @@ struct GroupAuthorCapsule {
     counter: u64,
     epoch: u64,
     context_root: [u8; 32],
+    #[serde(default)]
+    context: Vec<CapsuleLeaf>,
     root_kind: ContainerKind,
     observation: serde_json::Value,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CapsuleLeaf {
+    actor: [u8; 16],
+    through_counter: u64,
+    terminal_height: u64,
 }
 
 impl GroupAuthorView {
@@ -178,7 +188,7 @@ impl AuthoredGroup {
 }
 
 pub fn author_visibility_group(
-    header: GroupHeader,
+    header: &GroupHeader,
     target: &GroupId,
     visible: bool,
 ) -> Result<AuthoredGroup, EncodeError> {
@@ -189,7 +199,7 @@ pub fn author_visibility_group(
     let group_id = GroupId::from_parts(actor, header.counter);
     let operation_id = OperationId::from_parts(group_id, 0);
     let frame = encode_group(
-        &header,
+        header,
         &[AuthoredOperation::GroupVisibilityAssign {
             group: *target.as_bytes(),
             visible,
@@ -273,9 +283,10 @@ impl GroupAuthor {
             | ContainerKind::Set
             | ContainerKind::Map => {}
         }
+        let group_id = GroupId::from_parts(actor, header.counter);
         Ok(Self {
             header,
-            group_id: GroupId::from_parts(actor, header.counter),
+            group_id,
             operations: Vec::new(),
             operation_ids: Vec::new(),
             containers: HashMap::new(),
@@ -301,6 +312,16 @@ impl GroupAuthor {
             counter: self.header.counter,
             epoch: self.header.epoch,
             context_root: self.header.context_root,
+            context: self
+                .header
+                .context
+                .iter()
+                .map(|leaf| CapsuleLeaf {
+                    actor: leaf.actor,
+                    through_counter: leaf.through_counter,
+                    terminal_height: leaf.terminal_height,
+                })
+                .collect(),
             root_kind: self.view.root_kind,
             observation: self
                 .view
@@ -320,6 +341,15 @@ impl GroupAuthor {
                 counter: capsule.counter,
                 epoch: capsule.epoch,
                 context_root: capsule.context_root,
+                context: capsule
+                    .context
+                    .iter()
+                    .map(|leaf| crate::checkpoint::ActorClockLeaf {
+                        actor: leaf.actor,
+                        through_counter: leaf.through_counter,
+                        terminal_height: leaf.terminal_height,
+                    })
+                    .collect(),
             },
             GroupAuthorView::from_observation(capsule.root_kind, &capsule.observation)?,
         )
@@ -339,6 +369,7 @@ impl GroupAuthor {
             || decoded.counter != self.header.counter.to_string()
             || decoded.epoch != self.header.epoch.to_string()
             || decoded.context_root != expected_context
+            || decoded.context != self.header.context
             || !decoded.dependency_group_ids.is_empty()
         {
             return Err(EncodeError::InvalidReference);

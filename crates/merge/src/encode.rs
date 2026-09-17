@@ -357,12 +357,14 @@ fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<
 }
 
 /// The group's header: who authored it, into which generation, against which causal context.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct GroupHeader {
     pub actor: [u8; 16],
     pub counter: u64,
     pub epoch: u64,
     pub context_root: [u8; 32],
+    /// The leaves the root digests, sorted by actor. Empty exactly when the root is all zero.
+    pub context: Vec<crate::checkpoint::ActorClockLeaf>,
 }
 
 /// Write one complete group frame.
@@ -385,8 +387,13 @@ pub fn encode_group(
         encode_operation(operation, &mut body)?;
     }
 
-    let mut frame = Vec::with_capacity(70 + body.len());
-    let declared = u32::try_from(70 + body.len()).expect("frame length");
+    if header.context.len() > crate::wire::MAX_CONTEXT_LEAVES {
+        return Err(EncodeError::TooManyOperations);
+    }
+    let leaves = header.context.len() * crate::wire::LEAF_BYTES;
+    let mut frame = Vec::with_capacity(crate::wire::PRELUDE_BYTES + body.len() + leaves);
+    let declared = u32::try_from(crate::wire::PRELUDE_BYTES + body.len() + leaves)
+        .expect("frame length");
     frame.extend_from_slice(&declared.to_be_bytes());
     frame.extend_from_slice(&header.actor);
     frame.extend_from_slice(&header.counter.to_be_bytes());
@@ -398,6 +405,11 @@ pub fn encode_group(
             .to_be_bytes(),
     );
     frame.extend_from_slice(&body);
+    for leaf in &header.context {
+        frame.extend_from_slice(&leaf.actor);
+        frame.extend_from_slice(&leaf.through_counter.to_be_bytes());
+        frame.extend_from_slice(&leaf.terminal_height.to_be_bytes());
+    }
     Ok(frame)
 }
 

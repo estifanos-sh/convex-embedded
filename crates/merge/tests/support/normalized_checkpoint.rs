@@ -3885,6 +3885,7 @@ pub(crate) fn late_invalid_group() -> Group {
         epoch: "1".to_owned(),
         dependency_group_ids: vec!["alice:1".to_owned(), "peter:1".to_owned()],
         context_root: None,
+        context: Vec::new(),
         operations: vec![
             Operation::CountAdd {
                 id: "zoe:1:0".to_owned(),
@@ -3964,6 +3965,7 @@ pub(crate) fn creator_hide_scenario() -> (Scenario, Roots) {
             epoch: "1".to_owned(),
             dependency_group_ids: vec![],
             context_root: None,
+            context: Vec::new(),
             operations: vec![
                 Operation::ContainerCreate {
                     id: "setup:1:0".to_owned(),
@@ -4008,6 +4010,7 @@ pub(crate) fn creator_hide_scenario() -> (Scenario, Roots) {
             epoch: "1".to_owned(),
             dependency_group_ids: vec!["setup:1".to_owned()],
             context_root: None,
+            context: Vec::new(),
             operations: vec![
                 Operation::SequenceInsert {
                     id: "alice:1:0".to_owned(),
@@ -4037,6 +4040,7 @@ pub(crate) fn creator_hide_scenario() -> (Scenario, Roots) {
             epoch: "1".to_owned(),
             dependency_group_ids: vec!["alice:1".to_owned()],
             context_root: None,
+            context: Vec::new(),
             operations: vec![
                 Operation::SequenceMove {
                     id: "alice:2:0".to_owned(),
@@ -4060,6 +4064,7 @@ pub(crate) fn creator_hide_scenario() -> (Scenario, Roots) {
             epoch: "1".to_owned(),
             dependency_group_ids: vec!["alice:2".to_owned()],
             context_root: None,
+            context: Vec::new(),
             operations: vec![Operation::GroupVisibilityAssign {
                 id: "alice:3:0".to_owned(),
                 group_id: "alice:1".to_owned(),
@@ -4098,6 +4103,7 @@ fn visible_json_history(color: &str) -> Scenario {
                 epoch: "1".to_owned(),
                 dependency_group_ids: vec![],
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::SetAdd {
                     id: "seed:1:0".to_owned(),
                     container_id: "tags".to_owned(),
@@ -4111,6 +4117,7 @@ fn visible_json_history(color: &str) -> Scenario {
                 epoch: "1".to_owned(),
                 dependency_group_ids: vec!["seed:1".to_owned()],
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::SetRetract {
                     id: "alice:1:0".to_owned(),
                     container_id: "tags".to_owned(),
@@ -4124,6 +4131,7 @@ fn visible_json_history(color: &str) -> Scenario {
                 epoch: "1".to_owned(),
                 dependency_group_ids: vec!["seed:1".to_owned()],
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::SetRetract {
                     id: "carol:1:0".to_owned(),
                     container_id: "tags".to_owned(),
@@ -4139,6 +4147,7 @@ fn visible_json_history(color: &str) -> Scenario {
                 epoch: "1".to_owned(),
                 dependency_group_ids: vec!["alice:1".to_owned()],
                 context_root: None,
+                context: Vec::new(),
                 operations: vec![Operation::GroupVisibilityAssign {
                     id: "alice:2:0".to_owned(),
                     group_id: "alice:1".to_owned(),

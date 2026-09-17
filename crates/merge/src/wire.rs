@@ -19,7 +19,12 @@ use crate::protocol::{
     ValuePathSegment,
 };
 
-const PRELUDE_BYTES: usize = 70;
+/// `declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || count 2`, then `count`
+/// operations, then the context leaves the root digests, which run to the end of the frame.
+pub(crate) const PRELUDE_BYTES: usize = 70;
+/// `actor 16 || throughCounter 8 || terminalHeight 8`.
+pub(crate) const LEAF_BYTES: usize = 32;
+pub(crate) const MAX_CONTEXT_LEAVES: usize = 4096;
 const ACTOR_BYTES: usize = 16;
 const GROUP_ID_BYTES: usize = 24;
 const OPERATION_ID_BYTES: usize = 25;
@@ -70,8 +75,8 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn done(&self) -> bool {
-        self.0.done()
+    fn rest(&self) -> &'a [u8] {
+        self.0.rest()
     }
 }
 
@@ -491,8 +496,29 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
         let id = format!("{group_id}:{ordinal}");
         operations.push(read_operation(&mut reader, &id, &root)?);
     }
-    if !reader.done() {
+    // What follows the operations is the actor clock the root digests: one leaf per actor the
+    // author had applied, sorted by actor so one clock has one spelling. A frame committing to no
+    // context carries none. Whether the leaves digest to the root is the engine's question, since
+    // only it can also check what they name.
+    let rest = reader.rest();
+    if !rest.len().is_multiple_of(LEAF_BYTES) {
         return Err(WireError::TrailingBytes);
+    }
+    let leaf_count = rest.len() / LEAF_BYTES;
+    if leaf_count > MAX_CONTEXT_LEAVES || (context_root.is_none() && leaf_count != 0) {
+        return Err(WireError::NonCanonical);
+    }
+    let mut context: Vec<crate::checkpoint::ActorClockLeaf> = Vec::with_capacity(leaf_count);
+    for leaf in rest.as_chunks::<LEAF_BYTES>().0 {
+        let actor: [u8; 16] = leaf[..16].try_into().expect("sixteen actor bytes");
+        if context.last().is_some_and(|previous| previous.actor >= actor) {
+            return Err(WireError::NonCanonical);
+        }
+        context.push(crate::checkpoint::ActorClockLeaf {
+            actor,
+            through_counter: u64_be(&leaf[16..24]),
+            terminal_height: u64_be(&leaf[24..32]),
+        });
     }
     resolve_container_kinds(&mut operations);
     derive_container_owners(&mut operations);
@@ -507,6 +533,7 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
         // reachability is the root below, which the engine resolves against its own actor clock.
         dependency_group_ids: Vec::new(),
         context_root,
+        context,
         operations,
     })
 }

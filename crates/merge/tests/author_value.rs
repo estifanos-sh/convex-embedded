@@ -8,6 +8,7 @@ fn author() -> GroupAuthor {
             counter: 1,
             epoch: 7,
             context_root: [0; 32],
+            context: Vec::new(),
         },
         GroupAuthorView::from_observation(
             merge::protocol::ContainerKind::Map,

@@ -68,6 +68,11 @@ pub struct Group {
     /// than the production frontier shape. A decoded production group carries this instead.
     #[serde(skip)]
     pub context_root: Option<[u8; 32]>,
+    /// The actor clock the root digests, one leaf per actor the author had applied, so a receiver
+    /// resolves the context by checking each leaf against what it has delivered rather than by
+    /// having passed through the same clock in its own delivery order.
+    #[serde(skip)]
+    pub context: Vec<crate::checkpoint::ActorClockLeaf>,
     pub operations: Vec<Operation>,
 }
 

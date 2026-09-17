@@ -4,7 +4,7 @@ import { base64 } from "../lib/base64";
 /** Identity spellings must match `crates/merge/src/wire.rs` so hosted and device merges agree. */
 
 import { decodeGroupPrelude } from "./codec.js";
-import { decodeGroupOperations } from "./author.js";
+import { decodeGroupBody, type ContextLeaf } from "./author.js";
 import type { ContainerKind, CrdtScalar, Group, Operation } from "./engine.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "./operation.js";
 import type { CrdtValue } from "./value.js";
@@ -357,6 +357,8 @@ export type DecodedFrame = {
   readonly actor: Uint8Array;
   readonly counter: bigint;
   readonly contextRootHex: string;
+  /** The leaves `contextRootHex` digests; empty for a group committing to no context. */
+  readonly context: readonly ContextLeaf[];
 };
 
 /**
@@ -378,7 +380,11 @@ export const decodeFrame = (frame: Uint8Array): DecodedFrame => {
   if (prelude.status === "rejected") {
     throw new Error(`CRDT group is not canonical: ${prelude.code}`);
   }
-  const operations = decodeGroupOperations(frame, prelude.operationCount);
+  const { operations, context } = decodeGroupBody(
+    frame,
+    prelude.operationCount,
+    prelude.authorContextRootHex !== "0".repeat(64),
+  );
   const groupId = frame.subarray(4, 4 + GROUP_ID_BYTES);
   return {
     group: readableGroup(groupId, prelude.epoch, operations),
@@ -386,6 +392,7 @@ export const decodeFrame = (frame: Uint8Array): DecodedFrame => {
     actor: groupId.slice(0, ACTOR_BYTES),
     counter: u64(groupId.subarray(ACTOR_BYTES)),
     contextRootHex: prelude.authorContextRootHex,
+    context,
   };
 };
 

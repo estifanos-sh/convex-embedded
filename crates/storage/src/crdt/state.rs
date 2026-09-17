@@ -165,20 +165,27 @@ impl CrdtField {
     /// including about which groups are applied at all, since the engine withholds a group whose
     /// own context it cannot resolve. Any kind's engine answers the same: a group's causal
     /// placement is derived from group identities and roots, never from what its operations touch.
-    fn context_root(&self, kind: CrdtFieldKind) -> [u8; 32] {
+    fn context(&self, kind: CrdtFieldKind) -> ([u8; 32], Vec<merge::checkpoint::ActorClockLeaf>) {
         if self.groups.is_empty() {
-            return [0; 32];
+            return ([0; 32], Vec::new());
         }
         self.materialized(kind).ok();
-        self.engine
-            .borrow()
-            .as_ref()
-            .and_then(|(_, engine)| engine.context_root())
-            .unwrap_or([0u8; 32])
+        let engine = self.engine.borrow();
+        let Some((_, engine)) = engine.as_ref() else {
+            return ([0; 32], Vec::new());
+        };
+        match (engine.context_root(), engine.context_leaves()) {
+            (Some(root), Some(leaves)) if !leaves.is_empty() => (root, leaves),
+            _ => ([0; 32], Vec::new()),
+        }
     }
 
-    pub(crate) fn author_context_root(&self, kind: CrdtFieldKind) -> [u8; 32] {
-        self.context_root(kind)
+    /// The root and the leaves it digests, for a header authored against this field.
+    pub(crate) fn author_context(
+        &self,
+        kind: CrdtFieldKind,
+    ) -> ([u8; 32], Vec<merge::checkpoint::ActorClockLeaf>) {
+        self.context(kind)
     }
 
     /// Author one group into this field and return its canonical bytes.
@@ -207,15 +214,16 @@ impl CrdtField {
         operations: &[AuthoredOperation],
     ) -> Result<Vec<u8>, StorageError> {
         let epoch = self.authoring_epoch(epoch)?;
+        let (context_root, context) = self.context(kind);
         let header = GroupHeader {
             actor,
             counter,
             epoch,
-            // Root-only production commits to one engine-derived causal-context root rather than a
-            // dependency-head list. It is what carries this
-            // author's view across the wire: delivery order is a property of one transport, and a
-            // receiver replaying the same groups in another order has to reach the same text.
-            context_root: self.context_root(kind),
+            // The author's view crosses the wire as the clock it held: delivery order is a property
+            // of one transport, and a receiver replaying the same groups in another order has to
+            // reach the same text.
+            context_root,
+            context,
         };
         let frame = encode_group(&header, operations).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group cannot be authored: {error:?}"))
@@ -791,9 +799,9 @@ mod tests {
     use crate::types::CrdtFieldKind;
     use merge::{encode_group, AuthoredOperation, GroupHeader};
 
-    fn group(header: GroupHeader, text: &str) -> Vec<u8> {
+    fn group(header: &GroupHeader, text: &str) -> Vec<u8> {
         encode_group(
-            &header,
+            header,
             &[AuthoredOperation::TextInsert {
                 container: None,
                 after: None,
@@ -878,9 +886,10 @@ mod tests {
             counter: 0,
             epoch: 7,
             context_root: [0; 32],
+            context: Vec::new(),
         };
-        let first = group(header, "x");
-        let conflicting = group(header, "y");
+        let first = group(&header, "x");
+        let conflicting = group(&header, "y");
         let mut source = CrdtField::default();
         source.admit(&first).expect("admit first frame");
 
@@ -907,9 +916,10 @@ mod tests {
             counter: 0,
             epoch: 7,
             context_root: [0; 32],
+            context: Vec::new(),
         };
-        let first = group(header, "x");
-        let conflicting = group(header, "y");
+        let first = group(&header, "x");
+        let conflicting = group(&header, "y");
         let mut checkpoint = Vec::new();
         for frame in [&first, &conflicting] {
             checkpoint.extend_from_slice(
@@ -930,11 +940,12 @@ mod tests {
     #[test]
     fn root_kind_validation_rejects_a_wrong_root_replay() {
         let frame = group(
-            GroupHeader {
+            &GroupHeader {
                 actor: [1; 16],
                 counter: 0,
                 epoch: 7,
                 context_root: [0; 32],
+                context: Vec::new(),
             },
             "x",
         );

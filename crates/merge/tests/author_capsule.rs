@@ -50,6 +50,7 @@ fn rust_group_author_encodes_and_validates_a_complete_frame() {
         counter: 9,
         epoch: 7,
         context_root: [0x71; 32],
+        context: Vec::new(),
     };
     let view = GroupAuthorView::from_observation(
         ContainerKind::Map,
@@ -108,6 +109,7 @@ fn execution_author_cannot_be_exported_as_a_capsule() {
         counter: 10,
         epoch: 7,
         context_root: [0x72; 32],
+        context: Vec::new(),
     };
     let view = GroupAuthorView::from_execution_observation(
         ContainerKind::Map,

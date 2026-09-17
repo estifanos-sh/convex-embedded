@@ -169,6 +169,7 @@ mod authoring {
             counter: 7,
             epoch: 3,
             context_root: [0x22; 32],
+            context: Vec::new(),
         }
     }
 

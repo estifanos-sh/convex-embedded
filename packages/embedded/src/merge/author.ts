@@ -1,5 +1,5 @@
 import { GROUP_PRELUDE_BYTES } from "./codec.js";
-import { concat } from "./identity.js";
+import { compareBytes, concat } from "./identity.js";
 import { OPERATION_TYPES, readAuthored, type AuthoredOperation } from "./operation.js";
 import { ByteReader, refuse, type CrdtValue } from "./value.js";
 
@@ -179,11 +179,29 @@ export const encodeOperation = (operation: AuthoredOperation): Uint8Array => {
   }
 };
 
+/** One actor's leaf of the clock a group was authored against. */
+export type ContextLeaf = {
+  readonly actor: Uint8Array;
+  readonly counter: bigint;
+  readonly height: bigint;
+};
+
 export type GroupHeader = {
   readonly groupId: Uint8Array;
   readonly epoch: bigint;
   readonly authorContextRoot: Uint8Array;
+  /**
+   * The leaves the root digests, sorted by actor; empty exactly when the root is all zero. They
+   * follow the operations on the wire so the 70-byte prelude and every zero-leaf frame keep their
+   * spelling.
+   */
+  readonly authorContext?: readonly ContextLeaf[];
 };
+
+/** `actor 16 || throughCounter 8 || terminalHeight 8`. */
+export const CONTEXT_LEAF_BYTES = 32;
+/** One leaf per actor the author had applied, bounded as the checkpoint clock is. */
+export const MAX_CONTEXT_LEAVES = 4096;
 
 /** Derive the declared length from finished bytes; the decoder checks it against the received frame. */
 export const encodeGroup = (
@@ -191,8 +209,13 @@ export const encodeGroup = (
   operations: readonly AuthoredOperation[],
 ): Uint8Array => {
   if (operations.length === 0 || operations.length > 256) refuse("limitExceeded");
+  const context = header.authorContext ?? [];
+  if (context.length > MAX_CONTEXT_LEAVES) refuse("limitExceeded");
   const body = concat(...operations.map(encodeOperation));
-  const declared = GROUP_PRELUDE_BYTES + body.length;
+  const leaves = concat(
+    ...context.map((leaf) => concat(leaf.actor, u64be(leaf.counter), u64be(leaf.height))),
+  );
+  const declared = GROUP_PRELUDE_BYTES + body.length + leaves.length;
   return concat(
     u32be(declared),
     header.groupId,
@@ -200,15 +223,40 @@ export const encodeGroup = (
     header.authorContextRoot,
     u16be(operations.length),
     body,
+    leaves,
   );
 };
 
-export const decodeGroupOperations = (bytes: Uint8Array, count: number): AuthoredOperation[] => {
+export const decodeGroupOperations = (bytes: Uint8Array, count: number): AuthoredOperation[] =>
+  decodeGroupBody(bytes, count, false).operations;
+
+/** The operations and, after them, the context leaves; a frame committing to no root carries none. */
+export const decodeGroupBody = (
+  bytes: Uint8Array,
+  count: number,
+  rooted: boolean,
+): { operations: AuthoredOperation[]; context: ContextLeaf[] } => {
   const body = bytes.subarray(GROUP_PRELUDE_BYTES);
   if (count > body.length) refuse("truncated");
   const reader = new ByteReader(body);
   const operations: AuthoredOperation[] = [];
   for (let ordinal = 0; ordinal < count; ordinal += 1) operations.push(readAuthored(reader));
-  if (!reader.exhausted) refuse("trailingBytes");
-  return operations;
+  const rest = reader.rest;
+  if (rest.length % CONTEXT_LEAF_BYTES !== 0) refuse("trailingBytes");
+  const leafCount = rest.length / CONTEXT_LEAF_BYTES;
+  if (leafCount > MAX_CONTEXT_LEAVES || (!rooted && leafCount !== 0)) refuse("nonCanonical");
+  const context: ContextLeaf[] = [];
+  for (let index = 0; index < leafCount; index += 1) {
+    const at = index * CONTEXT_LEAF_BYTES;
+    const actor = rest.slice(at, at + 16);
+    const previous = context.at(-1);
+    if (previous !== undefined && compareBytes(previous.actor, actor) >= 0) refuse("nonCanonical");
+    const view = new DataView(rest.buffer, rest.byteOffset + at, CONTEXT_LEAF_BYTES);
+    context.push({
+      actor,
+      counter: view.getBigUint64(16, false),
+      height: view.getBigUint64(24, false),
+    });
+  }
+  return { operations, context };
 };

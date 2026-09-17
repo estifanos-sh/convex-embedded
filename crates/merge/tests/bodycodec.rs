@@ -1163,6 +1163,7 @@ fn decode_semantic_group(
             epoch: epoch.to_string(),
             dependency_group_ids: Vec::new(),
             context_root: None,
+            context: Vec::new(),
             operations,
         },
         vec![Container {
@@ -1980,6 +1981,7 @@ fn the_shipped_encoder_writes_back_every_valid_production_value_vector() {
         counter: 7,
         epoch: 3,
         context_root: [0x22; 32],
+        context: Vec::new(),
     };
     let mut written = 0_usize;
     for vector in &corpus.cases {

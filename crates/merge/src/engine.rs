@@ -474,6 +474,12 @@ impl Engine {
         self.context.root()
     }
 
+    /// The leaves [`Self::context_root`] digests, for the frame that commits to it.
+    #[must_use]
+    pub fn context_leaves(&self) -> Option<Vec<crate::checkpoint::ActorClockLeaf>> {
+        self.context.leaves()
+    }
+
     #[must_use]
     pub fn contains_ordinary_group(&self, target: &crate::GroupId) -> bool {
         self.reachable.values().any(|group| {

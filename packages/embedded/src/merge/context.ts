@@ -3,7 +3,9 @@
  * Field lineage is checked by hosted admission, not by this derivation.
  */
 
-import { ClockTrie, type ClockEntry } from "./clock.js";
+import { ClockTrie, contextRoot, type ClockEntry } from "./clock.js";
+import { hex } from "./identity.js";
+import type { ContextLeaf } from "./author.js";
 
 /** All zero bytes commit to no context, exactly as `crates/merge/src/wire.rs` reads one. */
 const ZERO_CONTEXT_ROOT = "0".repeat(64);
@@ -18,21 +20,25 @@ export type ClockGroup = {
   readonly counter: string;
 };
 
-type ClockLeaf = ClockEntry & { readonly groupId: string };
-type KnownContext = { readonly height: bigint; readonly dependencies: readonly string[] };
+/** What a claimed context resolves to: where it places the group and what the group stands on. */
+export type ResolvedContext = {
+  readonly height: bigint;
+  readonly dependencies: readonly string[];
+};
 
 /**
  * A clock at rest, as the deployment keeps it beside a checkpoint so the next import restores it
- * instead of re-deriving every intermediate root. Group ids are the positions of the groups in the
- * checkpoint the snapshot belongs to. Private to whoever stored it: it is not a wire shape and a
- * checkpoint without one still imports by replay.
+ * instead of re-deriving every intermediate root. `heights` is indexed like the checkpoint's
+ * frames: the height each group was placed at, or `null` for one whose context never resolved.
+ * Private to whoever stored it: it is not a wire shape and a checkpoint without one still imports
+ * by replay.
  */
 export type ClockSnapshot = {
   readonly epoch: string;
   readonly usable: boolean;
   readonly root: string;
-  readonly leaves: readonly [actorId: string, counter: string, height: string, group: number][];
-  readonly known: readonly [root: string, height: string, dependencies: readonly number[]][];
+  readonly leaves: readonly [actorId: string, counter: string, height: string][];
+  readonly heights: readonly (string | null)[];
 };
 
 const actorBytes = (actor: string): Uint8Array | null => {
@@ -53,6 +59,9 @@ const counterOf = (counter: string): bigint | null => {
 const rootOf = (epoch: bigint, trie: ClockTrie): string =>
   trie.contextRoot(LINEAGE, epoch).slice(3);
 
+/** The group a context leaf names, spelled as the engine keys groups. */
+export const leafGroupId = (leaf: ContextLeaf): string => `${hex(leaf.actor)}:${leaf.counter}`;
+
 /**
  * This field's causal clock, advanced in delivery order.
  *
@@ -60,23 +69,25 @@ const rootOf = (epoch: bigint, trie: ClockTrie): string =>
  * supplied. A group committing to no context proves none and sits at height zero, preserving
  * history written before roots were authored.
  *
- * A group whose root cannot be resolved is withheld from this clock. A later root claiming a
- * context that includes it therefore cannot resolve either.
+ * A context is resolved from the leaves the group carries, not from whether this clock passed
+ * through the same root in its own delivery order — two replicas applying concurrent groups never
+ * do. Each leaf must name a group this clock has applied at the height the leaf claims, and the
+ * leaves must digest to the root; the digest is cached by root so a run of groups standing on the
+ * same context hashes it once.
  */
 export class ContextClock {
   readonly #epoch: bigint;
-  #leaves = new Map<string, ClockLeaf>();
+  #leaves = new Map<string, ClockEntry>();
+  #heights = new Map<string, bigint>();
   #trie = ClockTrie.EMPTY;
-  #known = new Map<string, KnownContext>();
+  #resolved = new Map<string, ResolvedContext>();
   #root: string;
   #usable = true;
 
   constructor(epoch: bigint) {
     this.#epoch = epoch;
     this.#root = rootOf(epoch, this.#trie);
-    const empty = { height: 0n, dependencies: [] } as const;
-    this.#known.set(ZERO_CONTEXT_ROOT, empty);
-    this.#known.set(this.#root, empty);
+    this.#resolved.set(this.#root, { height: 1n, dependencies: [] });
   }
 
   get root(): string {
@@ -87,64 +98,101 @@ export class ContextClock {
     return this.#usable;
   }
 
-  recognizes(root: string): boolean {
-    return this.#known.has(root);
+  /** The leaves this clock's root digests, sorted by actor, for the next group authored here. */
+  leaves(): ContextLeaf[] {
+    return [...this.#leaves.entries()]
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([, leaf]) => leaf);
   }
 
-  advance(group: ClockGroup, contextRootHex: string): readonly string[] | undefined {
+  /**
+   * Resolve the context a group claims. The zero root with no leaves proves nothing and resolves
+   * at height zero.
+   */
+  resolve(contextRootHex: string, claimed: readonly ContextLeaf[]): ResolvedContext | undefined {
     if (!this.#usable) return undefined;
+    if (contextRootHex === ZERO_CONTEXT_ROOT) {
+      return claimed.length === 0 ? { height: 0n, dependencies: [] } : undefined;
+    }
+    const cached = this.#resolved.get(contextRootHex);
+    if (cached !== undefined) return cached;
+    let maximum = 0n;
+    const dependencies: string[] = [];
+    const seen = new Set<string>();
+    for (const leaf of claimed) {
+      const id = leafGroupId(leaf);
+      const actor = hex(leaf.actor);
+      if (seen.has(actor) || this.#heights.get(id) !== leaf.height) return undefined;
+      seen.add(actor);
+      dependencies.push(id);
+      if (leaf.height > maximum) maximum = leaf.height;
+    }
+    if (contextRoot(LINEAGE, this.#epoch, claimed).slice(3) !== contextRootHex) return undefined;
+    const context = { height: maximum + 1n, dependencies };
+    this.#resolved.set(contextRootHex, context);
+    return context;
+  }
+
+  /**
+   * Whether a claimed context names work this clock has not applied. Such a context is not wrong,
+   * only early: the group it names may still arrive, so the claim is deferred rather than refused.
+   */
+  missing(claimed: readonly ContextLeaf[]): boolean {
+    return claimed.some((leaf) => !this.#heights.has(leafGroupId(leaf)));
+  }
+
+  /** Place one group that resolved to `context`; the clock then stands on it too. */
+  apply(group: ClockGroup, context: ResolvedContext): void {
+    if (!this.#usable) return;
     const actor = actorBytes(group.actorId);
     const counter = counterOf(group.counter);
     if (actor === null || counter === null) {
       this.#usable = false;
-      return undefined;
+      return;
     }
-    const context =
-      contextRootHex === ZERO_CONTEXT_ROOT
-        ? { height: -1n, dependencies: [] }
-        : this.#known.get(contextRootHex);
-    if (context === undefined) return undefined;
-    const height = context.height + 1n;
+    this.#heights.set(group.id, context.height);
     const held = this.#leaves.get(group.actorId);
     if (held === undefined || counter >= held.counter) {
-      const leaf = { actor, counter, height, groupId: group.id };
+      const leaf = { actor, counter, height: context.height };
       this.#leaves.set(group.actorId, leaf);
       this.#trie = this.#trie.with(leaf);
     }
     this.#root = rootOf(this.#epoch, this.#trie);
-    if (!this.#known.has(this.#root)) {
+    if (!this.#resolved.has(this.#root)) {
       let maximum = 0n;
       for (const leaf of this.#leaves.values()) if (leaf.height > maximum) maximum = leaf.height;
-      this.#known.set(this.#root, {
-        height: maximum,
-        dependencies: [...this.#leaves.values()].map((leaf) => leaf.groupId),
+      this.#resolved.set(this.#root, {
+        height: maximum + 1n,
+        dependencies: [...this.#leaves.entries()].map(
+          ([actorId, leaf]) => `${actorId}:${leaf.counter}`,
+        ),
       });
     }
-    return context.dependencies;
+  }
+
+  /** Resolve and, when it resolves, apply in one step. */
+  advance(
+    group: ClockGroup,
+    contextRootHex: string,
+    claimed: readonly ContextLeaf[],
+  ): ResolvedContext | undefined {
+    const context = this.resolve(contextRootHex, claimed);
+    if (context !== undefined) this.apply(group, context);
+    return context;
   }
 
   copy(): ContextClock {
     const copy = new ContextClock(this.#epoch);
     copy.#leaves = new Map(this.#leaves);
+    copy.#heights = new Map(this.#heights);
     copy.#trie = this.#trie;
-    copy.#known = new Map(this.#known);
+    copy.#resolved = new Map(this.#resolved);
     copy.#root = this.#root;
     copy.#usable = this.#usable;
     return copy;
   }
 
-  /** The dependencies a group committing to `contextRootHex` was placed with, if it resolves. */
-  dependenciesOf(contextRootHex: string): readonly string[] | undefined {
-    if (contextRootHex === ZERO_CONTEXT_ROOT) return [];
-    return this.#known.get(contextRootHex)?.dependencies;
-  }
-
-  snapshot(groupIndex: ReadonlyMap<string, number>): ClockSnapshot {
-    const index = (groupId: string): number => {
-      const at = groupIndex.get(groupId);
-      if (at === undefined) throw new Error("clock snapshot names a group outside its checkpoint");
-      return at;
-    };
+  snapshot(groupIds: readonly string[]): ClockSnapshot {
     return {
       epoch: this.#epoch.toString(),
       usable: this.#usable,
@@ -153,41 +201,26 @@ export class ContextClock {
         actorId,
         leaf.counter.toString(),
         leaf.height.toString(),
-        index(leaf.groupId),
       ]),
-      known: [...this.#known.entries()].map(([root, context]) => [
-        root,
-        context.height.toString(),
-        context.dependencies.map(index),
-      ]),
+      heights: groupIds.map((id) => this.#heights.get(id)?.toString() ?? null),
     };
   }
 
   static restore(snapshot: ClockSnapshot, groupIds: readonly string[]): ContextClock {
+    if (snapshot.heights.length !== groupIds.length) {
+      throw new Error("clock snapshot does not cover its checkpoint");
+    }
     const clock = new ContextClock(BigInt(snapshot.epoch));
-    const groupId = (at: number): string => {
-      const id = groupIds[at];
-      if (id === undefined) throw new Error("clock snapshot names a group outside its checkpoint");
-      return id;
-    };
-    for (const [actorId, counter, height, group] of snapshot.leaves) {
+    for (const [actorId, counter, height] of snapshot.leaves) {
       const actor = actorBytes(actorId);
       if (actor === null) throw new Error("clock snapshot names an invalid actor");
-      const leaf = {
-        actor,
-        counter: BigInt(counter),
-        height: BigInt(height),
-        groupId: groupId(group),
-      };
+      const leaf = { actor, counter: BigInt(counter), height: BigInt(height) };
       clock.#leaves.set(actorId, leaf);
       clock.#trie = clock.#trie.with(leaf);
     }
-    clock.#known = new Map(
-      snapshot.known.map(([root, height, dependencies]) => [
-        root,
-        { height: BigInt(height), dependencies: dependencies.map(groupId) },
-      ]),
-    );
+    for (const [index, height] of snapshot.heights.entries()) {
+      if (height !== null) clock.#heights.set(groupIds[index]!, BigInt(height));
+    }
     clock.#root = snapshot.root;
     clock.#usable = snapshot.usable;
     return clock;

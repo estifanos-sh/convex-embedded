@@ -28,6 +28,7 @@ fn counter(id: &str, delta: &str) -> Group {
         epoch: "1".to_owned(),
         dependency_group_ids: Vec::new(),
         context_root: None,
+        context: Vec::new(),
         operations: vec![Operation::CountAdd {
             id: format!("{id}:0"),
             container_id: "cnt".to_owned(),
@@ -51,6 +52,7 @@ fn owner_publication(
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
+        context: Vec::new(),
         operations: vec![
             Operation::ContainerCreate {
                 id: child_id.to_owned(),
@@ -87,6 +89,7 @@ fn visibility(
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
+        context: Vec::new(),
         operations: vec![Operation::GroupVisibilityAssign {
             id: format!("{id}:0"),
             group_id: group_id.to_owned(),
@@ -231,6 +234,7 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
         epoch: "1".to_owned(),
         dependency_group_ids: dependencies,
         context_root: None,
+        context: Vec::new(),
         operations: vec![Operation::RegisterAssign {
             id: format!("{id}:0"),
             container_id: "reg".to_owned(),

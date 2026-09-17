@@ -1303,6 +1303,7 @@ mod tests {
                 counter: 0,
                 epoch: 0,
                 context_root: [0; 32],
+                context: Vec::new(),
             },
             &[AuthoredOperation::MapAssign {
                 container: None,

@@ -416,6 +416,7 @@ impl EmbeddedStore {
         let actor = crate::crdt::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
         })?;
+        let (context_root, context) = doc.author_context(field.kind);
         let author = merge::GroupAuthor::new(
             merge::GroupHeader {
                 actor,
@@ -423,7 +424,8 @@ impl EmbeddedStore {
                 epoch: doc.authoring_epoch(u64::try_from(reservation.epoch).map_err(|_| {
                     StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
                 })?)?,
-                context_root: doc.author_context_root(field.kind),
+                context_root,
+                context,
             },
             view,
         )

@@ -821,12 +821,14 @@ impl EmbeddedStore {
         let actor = crate::crdt::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
         })?;
+        let (context_root, context) = doc.author_context(field.kind);
         let authored = merge::author_visibility_group(
-            merge::GroupHeader {
+            &merge::GroupHeader {
                 actor,
                 counter: reservation.counter,
                 epoch: doc.authoring_epoch(scope.epoch)?,
-                context_root: doc.author_context_root(field.kind),
+                context_root,
+                context,
             },
             &target,
             visible,

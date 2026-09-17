@@ -24,6 +24,7 @@ fn author(counter: u64, observation: &Value) -> GroupAuthor {
             counter,
             epoch: 1,
             context_root: [0x22; 32],
+            context: Vec::new(),
         },
         GroupAuthorView::from_observation(ContainerKind::Map, observation).expect("valid view"),
     )

@@ -90,6 +90,11 @@ export class ByteReader {
     return this.#at >= this.bytes.length;
   }
 
+  /** Everything not yet read, as a view. */
+  get rest(): Uint8Array {
+    return this.bytes.subarray(this.#at);
+  }
+
   byte(): number {
     if (this.#at >= this.bytes.length) refuse("truncated");
     return this.bytes[this.#at++]!;

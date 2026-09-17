@@ -22,6 +22,7 @@ fn author() -> GroupAuthor {
             counter: 9,
             epoch: 4,
             context_root: [0x41; 32],
+            context: Vec::new(),
         },
         GroupAuthorView::from_observation(
             ContainerKind::Map,
