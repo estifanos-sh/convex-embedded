@@ -51,6 +51,7 @@ import {
 } from "../schema/field";
 import { bytesHash, canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
+import { disclosedFields, guardDisclosure, normalizeDisclosure } from "../schema/disclosure";
 import {
   EMBEDDED_PROTOCOL_MISMATCH,
   CURRENT_WIRE_CONTRACT_ID,
@@ -118,6 +119,7 @@ const SEED_ACTOR = "73656564000000000000000000000001";
 type EmbeddedRegisteredFunction = {
   __embeddedHandler?: (ctx: unknown, args: Record<string, unknown>) => unknown;
   __embeddedPlacement?: "replicated" | "remote";
+  __embeddedCrdtDisclosure?: QueryCrdtDisclosure;
 };
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
@@ -299,6 +301,12 @@ type EmbeddedMutationBuilder<
 >(func: {
   args?: ArgsValidator;
   returns?: ReturnsValidator;
+  /**
+   * The CRDT fields this mutation reads, per table. A field left out is neither materialized on
+   * the deployment nor readable by the handler; every declared field still replicates and is
+   * still witnessed. Omit it to read every declared field.
+   */
+  crdt?: QueryCrdtDisclosure;
   handler: (ctx: EmbeddedMutationCtx<DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
 }) => RegisteredMutation<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>) &
   MutationBuilder<DataModel, Visibility>;
@@ -497,12 +505,14 @@ function buildMutationBuilder(
   return (definition: {
     args?: PropertyValidators | GenericValidator;
     returns?: PropertyValidators | GenericValidator;
+    crdt?: QueryCrdtDisclosure;
     handler: (ctx: EmbeddedMutationCtx<any>, args: Record<string, unknown>) => unknown;
   }) => {
     const args = asObjectValidator(definition.args ?? {}) as VObject<
       Record<string, unknown>,
       Record<string, GenericValidator>
     >;
+    const disclosure = normalizeDisclosure(definition.crdt, crdtFields);
     const registered = base({
       args,
       returns: mutationReturnsValidator(definition.returns) as never,
@@ -516,6 +526,7 @@ function buildMutationBuilder(
           placements,
           async (rows) =>
             await (ctx.runQuery as any)((component.protocol as any).materialize, { rows }),
+          disclosure,
         );
         const metadata = await ctx.meta.getFunctionMetadata();
         const functionName = metadata.name;
@@ -664,6 +675,7 @@ function buildMutationBuilder(
     registered.__embeddedHandler =
       definition.handler as EmbeddedRegisteredFunction["__embeddedHandler"];
     registered.__embeddedPlacement = "replicated";
+    registered.__embeddedCrdtDisclosure = disclosure;
     return registered;
   };
 }
@@ -1666,6 +1678,7 @@ class WriteCapture {
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
     ) => Promise<Array<{ table: string; rowId: string; values: Record<string, unknown> }>>,
+    private readonly disclosure?: QueryCrdtDisclosure,
   ) {
     this.db = this.writer();
   }
@@ -1992,8 +2005,15 @@ class WriteCapture {
     if (!fields || fields.size === 0) return projected;
     const id = projected._id;
     if (typeof id !== "string") return projected;
-    const overlay = await this.overlay(table, id, [...fields.keys()]);
-    return this.withInitialCrdt(table, id, { ...projected, ...overlay });
+    const declared = [...fields.keys()];
+    const disclosed = disclosedFields(this.disclosure, table, declared);
+    const overlay = disclosed.length === 0 ? {} : await this.overlay(table, id, disclosed);
+    return guardDisclosure(
+      table,
+      this.withInitialCrdt(table, id, { ...projected, ...overlay }),
+      declared,
+      disclosed,
+    );
   }
 
   private async overlay(

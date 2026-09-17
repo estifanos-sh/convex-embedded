@@ -425,6 +425,7 @@ export function createWriter<DM extends GenericDataModel>(
   schema: Schema,
   tracker?: ReadTracker,
   view: "replicated" | "device" = "replicated",
+  disclosure?: DisclosureMap,
 ): {
   db: DatabaseWriter<DM>;
   crdtRestore(restore: CrdtRestore): void;
@@ -581,7 +582,14 @@ export function createWriter<DM extends GenericDataModel>(
       view === "device" && def.placement === "replicated"
         ? await store.local?.fields.read(table, id)
         : undefined;
-    const document = { ...base.stored, ...fields };
+    const allFields = (def.crdtFields ?? []).map(({ field }) => field);
+    const disclosed = disclosedFields(disclosure, def.name, allFields);
+    const document = guardDisclosure(
+      table,
+      { ...base.stored, ...omitHiddenFields(fields, allFields, disclosed) },
+      allFields,
+      disclosed,
+    ) as RawDoc;
     return tracker === undefined || crdtField !== undefined
       ? document
       : observeCrdtReads(document, available, observed);
@@ -745,7 +753,15 @@ export function createWriter<DM extends GenericDataModel>(
     query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
       const def = tableDef(schema, table);
       assertViewTable(def, view);
-      return new QueryBuilder<DM, T>(store, def, () => overlayFor(table), tracker, {}, view);
+      return new QueryBuilder<DM, T>(
+        store,
+        def,
+        () => overlayFor(table),
+        tracker,
+        {},
+        view,
+        disclosure,
+      );
     },
     get system(): DatabaseReader<DM> {
       return systemReader<DM>(store);

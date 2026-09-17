@@ -873,6 +873,67 @@ describe("server surface", () => {
     });
   });
 
+  test("a mutation discloses the CRDT fields it reads, and the rest never materialize", async () => {
+    const embedded = defineEmbedded({ component, schema });
+    const row = { _id: "documents:one", _creationTime: 1, owner: "owner-1", title: "t" };
+    const invoke = (value: unknown, materializeCalls: unknown[]) =>
+      (value as { _handler(ctx: unknown, args: unknown): Promise<unknown> })._handler(
+        {
+          db: { get: async () => row, normalizeId: () => null },
+          meta: {
+            getFunctionMetadata: async () => ({
+              name: "documents:test",
+              visibility: "internal",
+              componentPath: "",
+              type: "mutation",
+            }),
+          },
+          runQuery: async (reference: unknown, args: unknown) => {
+            if (reference !== component.protocol.materialize) throw new Error("unexpected query");
+            materializeCalls.push(args);
+            return [{ table: "documents", rowId: row._id, values: { body: "history" } }];
+          },
+          runMutation: async () => null,
+        },
+        {},
+      );
+
+    const none: unknown[] = [];
+    const owner = await invoke(
+      embedded.replicated.mutation({
+        args: {},
+        crdt: { documents: [] },
+        handler: async (ctx) => {
+          const document = await ctx.db.get("documents", "documents:one" as never);
+          expect(() => (document as { body?: unknown })?.body).toThrow(/body/);
+          return document?.owner;
+        },
+      }),
+      none,
+    );
+    expect(owner).toBe("owner-1");
+    expect(none, "an undisclosed field is never hydrated").toEqual([]);
+
+    const all: unknown[] = [];
+    const body = await invoke(
+      embedded.replicated.mutation({
+        args: {},
+        handler: async (ctx) => (await ctx.db.get("documents", "documents:one" as never))?.body,
+      }),
+      all,
+    );
+    expect(body).toBe("history");
+    expect(all).toHaveLength(1);
+
+    expect(() =>
+      embedded.replicated.mutation({
+        args: {},
+        crdt: { documents: ["missing"] },
+        handler: async () => null,
+      }),
+    ).toThrow(/Unknown CRDT field/);
+  });
+
   test("completes results without returned documents outside the component", async () => {
     const embedded = defineEmbedded({ component, schema });
     const query = embedded.replicated.query({

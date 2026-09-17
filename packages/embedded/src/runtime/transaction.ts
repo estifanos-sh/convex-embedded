@@ -45,6 +45,7 @@ export function createMutationTransaction(
   rootScope: RuntimeScope,
   placement: "replicated" | "local",
   readSetTracker?: Parameters<typeof createWriter>[2],
+  disclosure?: Parameters<typeof createWriter>[4],
 ): ScopedMutationTransaction {
   const writers = new Map<ComponentInstancePath, ReturnType<typeof createWriter>>();
   const revisionRestores: RevisionRestoreExpectation[] = [];
@@ -56,6 +57,7 @@ export function createMutationTransaction(
         scope.schema,
         scope.instancePath === ROOT_INSTANCE ? readSetTracker : undefined,
         placement === "local" ? "device" : "replicated",
+        scope.instancePath === ROOT_INSTANCE ? disclosure : undefined,
       );
       writers.set(scope.instancePath, existing);
     }

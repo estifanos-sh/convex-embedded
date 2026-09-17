@@ -176,6 +176,7 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
         rootScope,
         fn.placement === "local" ? "local" : "replicated",
         readSetCollector?.tracker,
+        fn.crdtDisclosure,
       );
     const snapshot = tx?.snapshot();
     const revisionReplaySnapshot = options.revisionReplay

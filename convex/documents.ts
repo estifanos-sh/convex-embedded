@@ -205,6 +205,9 @@ export const bodyApply = replicated.mutation({
     id: v.id("documents"),
     update: v.bytes(),
   },
+  // The handler reads ownership columns only; materializing `body` here would replay the field's
+  // whole history on the deployment for every keystroke group.
+  crdt: { documents: [] },
   returns: v.null(),
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);
