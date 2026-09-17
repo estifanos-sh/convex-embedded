@@ -278,6 +278,16 @@ pub struct RemoteTick {
     pub turn_ms: u64,
     /// Longest hosted round trip among the settlements this tick.
     pub push_hosted_ms_max: u64,
+    /// Actor milliseconds spent receiving and decoding transport frames this tick.
+    pub receive_ms: u64,
+    /// Actor milliseconds spent writing settlements this tick.
+    pub settle_ms: u64,
+    /// Actor milliseconds spent arbitrating, preparing, and sending pushes this tick.
+    pub dispatch_ms: u64,
+    /// Actor milliseconds spent planning changed subscription results this tick.
+    pub plan_ms: u64,
+    /// Milliseconds the actor waited on page writes (the async store lane) this tick.
+    pub page_write_ms: u64,
     /// `RowChange` events applied from the remote pull stream this tick.
     pub pull_changes_applied: usize,
     /// Complete membership snapshots committed this tick.
@@ -353,6 +363,11 @@ impl RemoteTick {
         self.store_wait_ms += other.store_wait_ms;
         self.turn_ms += other.turn_ms;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);
+        self.receive_ms += other.receive_ms;
+        self.settle_ms += other.settle_ms;
+        self.dispatch_ms += other.dispatch_ms;
+        self.plan_ms += other.plan_ms;
+        self.page_write_ms += other.page_write_ms;
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;
         self.pull_diagnostics += other.pull_diagnostics;

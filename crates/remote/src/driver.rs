@@ -279,6 +279,8 @@ pub struct RemoteDriver<
     prefetch_window_trace: Vec<(usize, usize)>,
     table_names: Option<Vec<String>>,
     remote_write_active: Option<ActiveRemoteWrite>,
+    /// Monotonic start of the active page write, for the tick's `page_write_ms`.
+    remote_write_started_at: u64,
     remote_write_order: VecDeque<String>,
     remote_write_pending: BTreeMap<String, PendingRemoteWrite>,
     /// Subscriptions whose page already spent its one drop-and-reprocess recovery from a
@@ -607,6 +609,7 @@ where
             prefetch_window_trace: Vec::new(),
             table_names: None,
             remote_write_active: None,
+            remote_write_started_at: 0,
             remote_write_order: VecDeque::new(),
             remote_write_pending: BTreeMap::new(),
             desync_reprocessing: BTreeSet::new(),
@@ -681,13 +684,20 @@ where
         }
 
         for _ in 0..RECEIVE_DRAIN_LIMIT {
+            let started = self.clock.monotonic_ms();
             let received = self
                 .receive_once_with_timeout(Duration::from_millis(0))
                 .await?;
             let received_message = remote_tick_should_drain_more(&received);
             tick.merge(received);
+            let received_at = self.clock.monotonic_ms();
+            tick.receive_ms += received_at.saturating_sub(started);
             tick.merge(self.remote_settlement_write()?);
+            let settled = self.clock.monotonic_ms();
+            tick.settle_ms += settled.saturating_sub(received_at);
             tick.merge(self.dispatch_ready_remote_pushes().await?);
+            let dispatched = self.clock.monotonic_ms();
+            tick.dispatch_ms += dispatched.saturating_sub(settled);
             if should_yield() || !received_message {
                 break;
             }
@@ -696,6 +706,7 @@ where
                 self.queue_changed_subscription_results(WriteAdmission::Next)
                     .await?,
             );
+            tick.plan_ms += self.clock.monotonic_ms().saturating_sub(dispatched);
             if should_yield() {
                 break;
             }
@@ -1137,7 +1148,9 @@ where
                 }
                 ActorEvent::Transport(received) => {
                     self.turn_begin();
-                    let received = self.receive_event(received).await?;
+                    let started = self.clock.monotonic_ms();
+                    let mut received = self.receive_event(received).await?;
+                    received.receive_ms += self.clock.monotonic_ms().saturating_sub(started);
                     let tick = self.complete_actor_turn(received).await?;
                     if self.should_observe(&tick) {
                         observe(tick);
@@ -1233,18 +1246,24 @@ where
 
     async fn complete_actor_turn(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
         tick.merge(self.complete_actor_io(RemoteTick::default()).await?);
+        let started = self.clock.monotonic_ms();
         tick.merge(
             self.queue_changed_subscription_results(WriteAdmission::Next)
                 .await?,
         );
+        tick.plan_ms += self.clock.monotonic_ms().saturating_sub(started);
         self.tick_release(&mut tick)?;
         Ok(tick)
     }
 
     async fn complete_actor_io(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
         tick.sent += self.flush_outbound().await?;
+        let started = self.clock.monotonic_ms();
         tick.merge(self.remote_settlement_write()?);
+        let settled = self.clock.monotonic_ms();
+        tick.settle_ms += settled.saturating_sub(started);
         tick.merge(self.dispatch_ready_remote_pushes().await?);
+        tick.dispatch_ms += self.clock.monotonic_ms().saturating_sub(settled);
         tick.sent += self.flush_outbound().await?;
         Ok(tick)
     }
@@ -1454,14 +1473,26 @@ where
         while self.remote_write_active.is_some() {
             match self.wait_for_actor_event(None).await {
                 ActorEvent::Transport(received) => {
+                    let started = self.clock.monotonic_ms();
                     let received = self.receive_event(received).await?;
                     tick.merge(received);
                     tick.sent += self.flush_outbound().await?;
+                    let received_at = self.clock.monotonic_ms();
+                    tick.receive_ms += received_at.saturating_sub(started);
                     tick.merge(self.remote_settlement_write()?);
+                    let settled = self.clock.monotonic_ms();
+                    tick.settle_ms += settled.saturating_sub(received_at);
                     tick.merge(self.dispatch_ready_remote_pushes().await?);
+                    let dispatched = self.clock.monotonic_ms();
+                    tick.dispatch_ms += dispatched.saturating_sub(settled);
                     tick.merge(self.queue_changed_subscription_results(admission).await?);
+                    tick.plan_ms += self.clock.monotonic_ms().saturating_sub(dispatched);
                 }
                 ActorEvent::RemoteWrite(applied) => {
+                    tick.page_write_ms += self
+                        .clock
+                        .monotonic_ms()
+                        .saturating_sub(self.remote_write_started_at);
                     tick.merge(self.complete_remote_write(applied).await?);
                     tick.merge(self.queue_changed_subscription_results(admission).await?);
                     tick.sent += self.flush_outbound().await?;
@@ -3451,6 +3482,7 @@ where
                     .store
                     .remote_subscription_delete_queue(subscription, *now_ms),
             };
+            self.remote_write_started_at = self.clock.monotonic_ms();
             self.remote_write_active = Some(ActiveRemoteWrite { future, pending });
         }
         tick

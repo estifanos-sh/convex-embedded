@@ -664,6 +664,12 @@ export interface RemoteTick {
   turnMs: number;
   /** Longest hosted push round trip settled this tick. */
   pushHostedMsMax: number;
+  /** Actor milliseconds this tick spent receiving frames, writing settlements, dispatching pushes, and planning pulls. */
+  receiveMs: number;
+  settleMs: number;
+  dispatchMs: number;
+  planMs: number;
+  pageWriteMs: number;
   pullDiagnostics: number;
   pullError?: string;
   pushError?: string;
