@@ -3,7 +3,7 @@
  * Field lineage is checked by hosted admission, not by this derivation.
  */
 
-import { contextRoot, type ClockEntry } from "./clock.js";
+import { ClockTrie, type ClockEntry } from "./clock.js";
 
 /** All zero bytes commit to no context, exactly as `crates/merge/src/wire.rs` reads one. */
 const ZERO_CONTEXT_ROOT = "0".repeat(64);
@@ -36,8 +36,8 @@ const counterOf = (counter: string): bigint | null => {
 };
 
 /** The published root is `cc_` plus the digest; the wire carries the digest alone. */
-const rootOf = (epoch: bigint, leaves: ReadonlyMap<string, ClockEntry>): string =>
-  contextRoot(LINEAGE, epoch, [...leaves.values()]).slice(3);
+const rootOf = (epoch: bigint, trie: ClockTrie): string =>
+  trie.contextRoot(LINEAGE, epoch).slice(3);
 
 /**
  * This field's causal clock, advanced in delivery order.
@@ -52,13 +52,14 @@ const rootOf = (epoch: bigint, leaves: ReadonlyMap<string, ClockEntry>): string 
 export class ContextClock {
   readonly #epoch: bigint;
   #leaves = new Map<string, ClockLeaf>();
+  #trie = ClockTrie.EMPTY;
   #known = new Map<string, KnownContext>();
   #root: string;
   #usable = true;
 
   constructor(epoch: bigint) {
     this.#epoch = epoch;
-    this.#root = rootOf(epoch, this.#leaves);
+    this.#root = rootOf(epoch, this.#trie);
     const empty = { height: 0n, dependencies: [] } as const;
     this.#known.set(ZERO_CONTEXT_ROOT, empty);
     this.#known.set(this.#root, empty);
@@ -92,9 +93,11 @@ export class ContextClock {
     const height = context.height + 1n;
     const held = this.#leaves.get(group.actorId);
     if (held === undefined || counter >= held.counter) {
-      this.#leaves.set(group.actorId, { actor, counter, height, groupId: group.id });
+      const leaf = { actor, counter, height, groupId: group.id };
+      this.#leaves.set(group.actorId, leaf);
+      this.#trie = this.#trie.with(leaf);
     }
-    this.#root = rootOf(this.#epoch, this.#leaves);
+    this.#root = rootOf(this.#epoch, this.#trie);
     if (!this.#known.has(this.#root)) {
       let maximum = 0n;
       for (const leaf of this.#leaves.values()) if (leaf.height > maximum) maximum = leaf.height;
@@ -109,6 +112,7 @@ export class ContextClock {
   copy(): ContextClock {
     const copy = new ContextClock(this.#epoch);
     copy.#leaves = new Map(this.#leaves);
+    copy.#trie = this.#trie;
     copy.#known = new Map(this.#known);
     copy.#root = this.#root;
     copy.#usable = this.#usable;

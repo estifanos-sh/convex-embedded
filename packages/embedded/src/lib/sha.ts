@@ -3,6 +3,16 @@ export function sha256Text(text: string): string {
 }
 
 export function sha256Bytes(bytes: Uint8Array): string {
+  const digest = sha256Digest(bytes);
+  let out = "";
+  for (let at = 0; at < 32; at += 1) out += HEX[digest[at]!];
+  return out;
+}
+
+const HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
+
+/** The raw 32-byte digest. The hot callers hash bytes into bytes and never want the hex text. */
+export function sha256Digest(bytes: Uint8Array): Uint8Array {
   const bitLength = bytes.length * 8;
   const paddedLength = Math.ceil((bytes.length + 9) / 64) * 64;
   const padded = new Uint8Array(paddedLength);
@@ -61,7 +71,15 @@ export function sha256Bytes(bytes: Uint8Array): string {
     state[6] = (state[6]! + g) >>> 0;
     state[7] = (state[7]! + h) >>> 0;
   }
-  return Array.from(state, (word) => word.toString(16).padStart(8, "0")).join("");
+  const digest = new Uint8Array(32);
+  for (let index = 0; index < 8; index += 1) {
+    const word = state[index]!;
+    digest[index * 4] = word >>> 24;
+    digest[index * 4 + 1] = (word >>> 16) & 0xff;
+    digest[index * 4 + 2] = (word >>> 8) & 0xff;
+    digest[index * 4 + 3] = word & 0xff;
+  }
+  return digest;
 }
 
 function rotateRight(value: number, count: number): number {

@@ -105,10 +105,68 @@ export const contextRoot = (
   lineageKey: Uint8Array,
   epoch: bigint,
   entries: readonly ClockEntry[],
-): string => {
-  const clock = clockRoot(entries);
+): string => contextRootOf(lineageKey, epoch, clockRoot(entries));
+
+const contextRootOf = (lineageKey: Uint8Array, epoch: bigint, clock: Node): string => {
   const root = sha256Sync(
     concat(Uint8Array.of(3), domain.CONTEXT, lineageKey, u64(epoch), clock.hash, u64(clock.max)),
   );
   return `cc_${hex(root)}`;
 };
+
+type TrieNode = Node & { readonly left: TrieNode | null; readonly right: TrieNode | null };
+
+const leafNode = (entry: ClockEntry): TrieNode => ({
+  hash: sha256Sync(concat(Uint8Array.of(0), entry.actor, u64(entry.counter), u64(entry.height))),
+  max: entry.height,
+  left: null,
+  right: null,
+});
+
+const branchNode = (depth: number, left: TrieNode | null, right: TrieNode | null): TrieNode => {
+  const leftHash = left?.hash ?? emptyHash(depth + 1);
+  const rightHash = right?.hash ?? emptyHash(depth + 1);
+  const leftMax = left?.max ?? 0n;
+  const rightMax = right?.max ?? 0n;
+  const max = leftMax > rightMax ? leftMax : rightMax;
+  return {
+    hash: sha256Sync(concat(Uint8Array.of(1, depth), leftHash, rightHash, u64(max))),
+    max,
+    left,
+    right,
+  };
+};
+
+const withEntry = (node: TrieNode | null, entry: ClockEntry, depth: number): TrieNode => {
+  if (depth === DEPTH) return leafNode(entry);
+  if (bit(entry.actor, depth) === 0) {
+    return branchNode(depth, withEntry(node?.left ?? null, entry, depth + 1), node?.right ?? null);
+  }
+  return branchNode(depth, node?.left ?? null, withEntry(node?.right ?? null, entry, depth + 1));
+};
+
+/**
+ * The same trie as {@link clockRoot}, kept between roots.
+ *
+ * A clock advances one actor at a time, so only that actor's path — 128 nodes — is rehashed and
+ * every other subtree is shared with the previous trie. Nodes are never mutated, which is what
+ * lets a fork of the clock share the whole structure. The hashes are exactly those `clockRoot`
+ * produces for the same entries; an empty subtree is `null` here and `emptyHash(depth)` there.
+ */
+export class ClockTrie {
+  readonly #root: TrieNode | null;
+
+  private constructor(root: TrieNode | null) {
+    this.#root = root;
+  }
+
+  static readonly EMPTY = new ClockTrie(null);
+
+  with(entry: ClockEntry): ClockTrie {
+    return new ClockTrie(withEntry(this.#root, entry, 0));
+  }
+
+  contextRoot(lineageKey: Uint8Array, epoch: bigint): string {
+    return contextRootOf(lineageKey, epoch, this.#root ?? { hash: emptyHash(0), max: 0n });
+  }
+}

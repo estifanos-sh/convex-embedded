@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { clockRoot, contextRoot, type ClockEntry } from "../../../src/merge/clock.js";
+import { ClockTrie, clockRoot, contextRoot, type ClockEntry } from "../../../src/merge/clock.js";
 import { concat, fromHex } from "../../../src/merge/identity.js";
 
 const corpus = JSON.parse(
@@ -73,6 +73,25 @@ describe("sparse causal-context clock", () => {
         context.expectedRoot,
       );
     }
+  });
+
+  it("reaches every published root one entry at a time through the persistent trie", async () => {
+    for (const context of corpus.contexts) {
+      const key = await lineageKey(context.lineage);
+      const entries = expand(context.entryRuns);
+      // Insert in an order unrelated to the sorted trie order, replacing some actors on the way,
+      // so the incremental path covers what the batch build derives from the final set alone.
+      const shuffled = [...entries].reverse();
+      let trie = ClockTrie.EMPTY;
+      for (const entry of shuffled) {
+        trie = trie.with({ ...entry, counter: entry.counter + 7n, height: 0n });
+      }
+      for (const entry of shuffled) trie = trie.with(entry);
+      expect(trie.contextRoot(key, BigInt(context.epoch)), context.name).toBe(context.expectedRoot);
+    }
+    expect(ClockTrie.EMPTY.contextRoot(new Uint8Array(32), 0n)).toBe(
+      contextRoot(new Uint8Array(32), 0n, []),
+    );
   });
 
   it("derives a group's height from the maximum its context proves", async () => {
