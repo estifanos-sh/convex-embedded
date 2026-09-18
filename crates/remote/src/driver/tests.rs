@@ -13,11 +13,11 @@ use futures_util::{future::BoxFuture, FutureExt};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::{
-    function_result_error, parse_identity_response, rejected_target_should_retain,
-    rejected_write_targets, ActiveRemoteWrite, AuthoritativeLocalAddress, CrdtPlan,
-    InflightRemotePush, InflightRemotePushKind, PendingRemoteWrite, PreparedCrdt, PullSubscription,
-    RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, RemoteWrite, ReplayLane,
-    WriteAdmission,
+    apply_crdt_history_page, function_result_error, parse_identity_response,
+    rejected_target_should_retain, rejected_write_targets, ActiveRemoteWrite,
+    AuthoritativeLocalAddress, CrdtFetch, CrdtPlan, InflightRemotePush, InflightRemotePushKind,
+    PendingRemoteWrite, PreparedCrdt, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
+    RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
 };
 use crate::{
     config::{RemoteConfig, RemoteFunction},
@@ -6001,11 +6001,11 @@ async fn a_page_write_queued_behind_an_inflight_push_starts_even_when_the_turn_y
     assert!(driver.remote_write_pending.is_empty());
 }
 
-/// A hosted fold is history, not a better spelling of history already held: a replica whose
-/// observation covers the fold keeps its base and fetches only the tail, while one that is behind
-/// the fold installs it.
+/// A hosted fold is history, not a better spelling of history already held: a replica holding
+/// the field at this epoch is brought up to date by its tail, whatever the fold covers, while a
+/// field it has never held starts from the fold.
 #[test]
-fn a_hosted_checkpoint_is_installed_only_when_it_folds_unobserved_history() {
+fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held() {
     let store = documents_crdt_store("remote-crdt-checkpoint-covered.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
@@ -6021,7 +6021,7 @@ fn a_hosted_checkpoint_is_installed_only_when_it_folds_unobserved_history() {
         .as_str()
         .unwrap()
         .to_owned();
-    let manifest = |version: i64, accepted: &str| storage::CrdtFieldManifest {
+    let manifest = |version: i64, accepted: Option<&str>| storage::CrdtFieldManifest {
         table: "documents".to_owned(),
         row_id: local_id.clone(),
         field: "body".to_owned(),
@@ -6030,7 +6030,7 @@ fn a_hosted_checkpoint_is_installed_only_when_it_folds_unobserved_history() {
         version,
         frontier: Vec::new(),
         accepted_frontier: Vec::new(),
-        accepted_cursor: Some(accepted.to_owned()),
+        accepted_cursor: accepted.map(str::to_owned),
         checkpoint: None,
     };
     let hosted = pull::PullCrdt {
@@ -6058,32 +6058,72 @@ fn a_hosted_checkpoint_is_installed_only_when_it_folds_unobserved_history() {
         SystemRemoteClock::default(),
     );
 
-    store.crdt_manifest_write(&manifest(1, "cursor-8")).unwrap();
-    let CrdtPlan::Fetch(covered) = driver.plan_crdt(&hosted).unwrap() else {
+    store
+        .crdt_manifest_write(&manifest(1, Some("cursor-5")))
+        .unwrap();
+    let CrdtPlan::Fetch(held) = driver.plan_crdt(&hosted).unwrap() else {
         panic!("a field behind the latest cursor fetches its tail");
     };
     assert!(
-        covered.checkpoint.is_none(),
-        "a fold this replica has already observed past is not re-installed"
+        held.checkpoint.is_none(),
+        "a held field is brought up to date by its tail, not by re-installing a fold"
     );
-    assert_eq!(covered.cursor.as_deref(), Some("cursor-8"));
+    assert_eq!(held.cursor.as_deref(), Some("cursor-5"));
 
-    store.crdt_manifest_write(&manifest(2, "cursor-5")).unwrap();
-    let CrdtPlan::Fetch(behind) = driver.plan_crdt(&hosted).unwrap() else {
-        panic!("a field behind the fold fetches");
+    store.crdt_manifest_write(&manifest(2, None)).unwrap();
+    let CrdtPlan::Fetch(fresh) = driver.plan_crdt(&hosted).unwrap() else {
+        panic!("a field never held fetches");
     };
     assert_eq!(
-        behind
+        fresh
             .checkpoint
             .as_ref()
             .map(|checkpoint| checkpoint.hash.as_str()),
         Some("b".repeat(64).as_str()),
-        "a fold past this replica's observation is installed"
+        "a field never held starts from the fold"
     );
+    assert!(fresh.cursor.is_none());
+}
+
+/// A causal tail that overruns one page is a replica far behind; when a fold is offered, the
+/// fetch switches to it instead of paging the rest of the tail.
+#[test]
+fn a_causal_fetch_that_overruns_a_page_switches_to_the_offered_fold() {
+    let offered = Some(pull::PullCheckpoint {
+        id: "blob".to_owned(),
+        epoch: 4,
+        through_cursor: Some("cursor-900".to_owned()),
+        bytes: 4096,
+        hash: "b".repeat(64),
+    });
+    let mut fetch = CrdtFetch {
+        accepted_matches_latest: false,
+        checkpoint: None,
+        cursor: Some("cursor-5".to_owned()),
+        bytes: Vec::new(),
+        chunk_count: 0,
+        ordinal: 0,
+        effects: Vec::new(),
+    };
+    let page = Value::try_from(serde_json::json!({
+        "effects": [{ "effectId": "e6", "cursor": "cursor-6", "bytes": { "$bytes": "AQ==" },
+                      "hash": crate::push::sha256_hex(&[1]) }],
+        "continueCursor": "cursor-6",
+        "isDone": false,
+    }))
+    .unwrap();
     assert!(
-        behind.cursor.is_none(),
-        "the tail is fetched from the fold, not the old cursor"
+        !apply_crdt_history_page(&mut fetch, offered.as_ref(), FunctionResult::Value(page))
+            .unwrap()
     );
+    assert_eq!(
+        fetch
+            .checkpoint
+            .as_ref()
+            .map(|checkpoint| checkpoint.hash.as_str()),
+        Some("b".repeat(64).as_str())
+    );
+    assert!(fetch.cursor.is_none() && fetch.effects.is_empty());
 }
 
 /// The newest effects ride on the pull result. A replica whose observation reaches the cursor the

@@ -3741,17 +3741,17 @@ where
             }
         }
         // A hosted checkpoint is history, not a better spelling of history this replica already
-        // holds: it is fetched only when it folds effects past what has been observed here. A
-        // replica that has applied everything the fold covers keeps its own base — downloading
-        // and re-importing the same groups would cost a round trip and a full re-materialization
-        // on every hosted fold, for nothing the tail fetch does not already deliver.
-        let install_checkpoint = crdt.checkpoint.as_ref().filter(|checkpoint| {
+        // holds. A replica with any base at this epoch — a checkpoint or an observed tail — is
+        // brought up to date by the tail it lacks: the window on the result, or a causal fetch
+        // from its cursor. Only a field it has never held, or one whose epoch moved on, starts
+        // from the fold. Installing a fold over a held field would download and re-materialize
+        // the whole history on every hosted fold, during exactly the bursts that fold most. A
+        // causal fetch that turns out to run past one page switches to the fold instead, so a
+        // replica far behind still pays for one checkpoint rather than the entire tail.
+        let install_checkpoint = crdt.checkpoint.as_ref().filter(|_| {
             local.as_ref().is_none_or(|local| {
                 local.epoch != crdt.epoch
-                    || (local.checkpoint.as_ref().is_none_or(|current| {
-                        current.hash != checkpoint.hash
-                            || current.through_cursor != checkpoint.through_cursor
-                    }) && local.accepted_cursor < checkpoint.through_cursor)
+                    || (local.checkpoint.is_none() && local.accepted_cursor.is_none())
             })
         });
         // Acceptance must never be derived from `last_result`: Convex delivers subscription
@@ -3900,7 +3900,7 @@ where
                 let fetch = fetches.get_mut(&index).ok_or_else(|| {
                     RemoteError::Protocol("CRDT prefetch harvested a settled field".to_owned())
                 })?;
-                if apply_crdt_history_page(fetch, result)? {
+                if apply_crdt_history_page(fetch, crdts[index].checkpoint.as_ref(), result)? {
                     let fetch = fetches
                         .remove(&index)
                         .expect("the settled fetch was just borrowed");
@@ -4362,7 +4362,11 @@ fn crdt_request_key(crdt: &pull::PullCrdt, fetch: &CrdtFetch) -> CrdtRequestKey 
 }
 
 /// Fold one history page into its fetch, reporting whether the field's transfer is complete.
-fn apply_crdt_history_page(fetch: &mut CrdtFetch, result: FunctionResult) -> RemoteResult<bool> {
+fn apply_crdt_history_page(
+    fetch: &mut CrdtFetch,
+    offered: Option<&pull::PullCheckpoint>,
+    result: FunctionResult,
+) -> RemoteResult<bool> {
     let FunctionResult::Value(value) = result else {
         return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
     };
@@ -4379,6 +4383,16 @@ fn apply_crdt_history_page(fetch: &mut CrdtFetch, result: FunctionResult) -> Rem
         let pull::CausalResult::Page(page) = pull::decode_causal_page(value)? else {
             return Err(RemoteError::StaleCheckpoint);
         };
+        // A tail that does not fit one page is a replica far behind; when the deployment offers a
+        // fold, one checkpoint is cheaper than paging the rest of the tail.
+        if !page.is_done && effects.is_empty() {
+            if let Some(fold) = offered.cloned() {
+                *bytes = Vec::with_capacity(fold.bytes);
+                *checkpoint = Some(fold);
+                *cursor = None;
+                return Ok(false);
+            }
+        }
         append_causal_effects(page.effects, effects)?;
         if page.is_done {
             if page.continue_cursor.is_some() {
