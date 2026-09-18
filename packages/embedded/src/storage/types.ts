@@ -670,6 +670,8 @@ export interface RemoteTick {
   dispatchMs: number;
   planMs: number;
   pageWriteMs: number;
+  /** Milliseconds the turn parked on the deployment: a new subscription's first result or an upload round trip. */
+  hostedWaitMs: number;
   pullDiagnostics: number;
   pullError?: string;
   pushError?: string;

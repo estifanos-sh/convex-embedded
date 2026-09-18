@@ -169,6 +169,7 @@ function tick(changedTables: string[], changedResults: string[]): RemoteTick {
     dispatchMs: 0,
     planMs: 0,
     pageWriteMs: 0,
+    hostedWaitMs: 0,
   };
 }
 

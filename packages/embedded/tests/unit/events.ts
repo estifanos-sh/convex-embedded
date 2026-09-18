@@ -34,6 +34,7 @@ function remoteTick(overrides: Partial<RemoteTick>): RemoteTick {
     dispatchMs: 0,
     planMs: 0,
     pageWriteMs: 0,
+    hostedWaitMs: 0,
     ...overrides,
   };
 }

@@ -344,6 +344,7 @@ fn tick_value(tick: RemoteTick) -> serde_json::Value {
         "dispatchMs": tick.dispatch_ms,
         "planMs": tick.plan_ms,
         "pageWriteMs": tick.page_write_ms,
+        "hostedWaitMs": tick.hosted_wait_ms,
         "pullChangesApplied": tick.pull_changes_applied,
         "pullSnapshots": tick.pull_snapshots,
         "pullDiagnostics": tick.pull_diagnostics,

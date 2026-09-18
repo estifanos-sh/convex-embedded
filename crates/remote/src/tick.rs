@@ -288,6 +288,9 @@ pub struct RemoteTick {
     pub plan_ms: u64,
     /// Milliseconds the actor waited on page writes (the async store lane) this tick.
     pub page_write_ms: u64,
+    /// Milliseconds the turn parked on the deployment this tick: a new subscription's first
+    /// result, or the upload lane's round trip. Pushes and progress reports never park a turn.
+    pub hosted_wait_ms: u64,
     /// `RowChange` events applied from the remote pull stream this tick.
     pub pull_changes_applied: usize,
     /// Complete membership snapshots committed this tick.
@@ -368,6 +371,7 @@ impl RemoteTick {
         self.dispatch_ms += other.dispatch_ms;
         self.plan_ms += other.plan_ms;
         self.page_write_ms += other.page_write_ms;
+        self.hosted_wait_ms += other.hosted_wait_ms;
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;
         self.pull_diagnostics += other.pull_diagnostics;

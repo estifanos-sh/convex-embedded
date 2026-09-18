@@ -46,6 +46,12 @@ export interface EmbeddedDevtoolsReplicationTotals {
   storeJobs: number;
   storeWaitMs: number;
   turnMs: number;
+  receiveMs: number;
+  settleMs: number;
+  dispatchMs: number;
+  planMs: number;
+  pageWriteMs: number;
+  hostedWaitMs: number;
   pushHostedMsMax: number;
   ticks: number;
 }
@@ -159,6 +165,12 @@ function emptyTotals(): EmbeddedDevtoolsReplicationTotals {
     storeJobs: 0,
     storeWaitMs: 0,
     turnMs: 0,
+    receiveMs: 0,
+    settleMs: 0,
+    dispatchMs: 0,
+    planMs: 0,
+    pageWriteMs: 0,
+    hostedWaitMs: 0,
     pushHostedMsMax: 0,
     ticks: 0,
   };
@@ -190,6 +202,12 @@ export function replicationTotals(
     totals.storeJobs += tick.storeJobs;
     totals.storeWaitMs += tick.storeWaitMs ?? 0;
     totals.turnMs += tick.turnMs ?? 0;
+    totals.receiveMs += tick.receiveMs ?? 0;
+    totals.settleMs += tick.settleMs ?? 0;
+    totals.dispatchMs += tick.dispatchMs ?? 0;
+    totals.planMs += tick.planMs ?? 0;
+    totals.pageWriteMs += tick.pageWriteMs ?? 0;
+    totals.hostedWaitMs += tick.hostedWaitMs ?? 0;
     totals.pushHostedMsMax = Math.max(totals.pushHostedMsMax, tick.pushHostedMsMax ?? 0);
   }
   return totals;

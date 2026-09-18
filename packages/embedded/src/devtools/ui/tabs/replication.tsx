@@ -142,6 +142,12 @@ const counters: Array<[label: string, key: keyof EmbeddedDevtoolsReplicationTota
   ["Store jobs", "storeJobs"],
   ["Store wait ms", "storeWaitMs"],
   ["Turn ms", "turnMs"],
+  ["Receive ms", "receiveMs"],
+  ["Settle ms", "settleMs"],
+  ["Dispatch ms", "dispatchMs"],
+  ["Plan ms", "planMs"],
+  ["Page write ms", "pageWriteMs"],
+  ["Hosted wait ms", "hostedWaitMs"],
   ["Push RTT max ms", "pushHostedMsMax"],
   ["Retained revisions", "retainedRevisions"],
 ];

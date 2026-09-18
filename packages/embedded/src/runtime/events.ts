@@ -151,6 +151,7 @@ export interface EmbeddedRemoteEvent {
     dispatchMs?: number;
     planMs?: number;
     pageWriteMs?: number;
+    hostedWaitMs?: number;
     pending?: {
       inflight: number;
       mutations: number;
