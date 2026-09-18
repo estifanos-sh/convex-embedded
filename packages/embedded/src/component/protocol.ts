@@ -252,15 +252,17 @@ export const commit = mutation({
       }
     }
 
-    await replicaProgress(
-      ctx,
-      request.identity,
-      request.replicaId,
-      request.commitSeq,
-      request.consumedSeq,
-    );
-
-    const replayPrior = await mutationReplayRead(ctx, request.identity, request.replayId);
+    const [, replayPrior, logicalPrior] = await Promise.all([
+      replicaProgress(
+        ctx,
+        request.identity,
+        request.replicaId,
+        request.commitSeq,
+        request.consumedSeq,
+      ),
+      mutationReplayRead(ctx, request.identity, request.replayId),
+      mutationLogicalRead(ctx, request.identity, request.settlement.mutationId),
+    ]);
     if (replayPrior) {
       if (
         !mutationReplayMatches(
@@ -291,11 +293,6 @@ export const commit = mutation({
       });
     }
 
-    const logicalPrior = await mutationLogicalRead(
-      ctx,
-      request.identity,
-      request.settlement.mutationId,
-    );
     if (logicalPrior) {
       if (
         !mutationIdentityMatches(
@@ -609,7 +606,13 @@ export const replayWrite = mutation({
   returns: v.union(settlementValidator, v.null()),
   handler: async (ctx, args) => {
     assertRuntime(args.runtime);
-    await replicaProgress(ctx, args.identity, args.replicaId, args.commitSeq, args.consumedSeq);
+    const progress = replicaProgress(
+      ctx,
+      args.identity,
+      args.replicaId,
+      args.commitSeq,
+      args.consumedSeq,
+    );
     const effectIds = new Set<string>();
     let effectBytes = 0;
     const effectFields = new Set<string>();
@@ -629,8 +632,12 @@ export const replayWrite = mutation({
       effectActors.size > MAX_MATERIALIZE_FIELDS
     )
       throw new Error("Replay exceeds its CRDT bounds.");
-    await replayDelete(ctx);
-    const replaySettled = await mutationReplayRead(ctx, args.identity, args.replayId);
+    const [, , replaySettled, logicalSettled] = await Promise.all([
+      progress,
+      replayDelete(ctx),
+      mutationReplayRead(ctx, args.identity, args.replayId),
+      mutationLogicalRead(ctx, args.identity, args.mutationId),
+    ]);
     if (replaySettled) {
       if (
         !mutationReplayMatches(
@@ -652,7 +659,6 @@ export const replayWrite = mutation({
       }
       return mutationReplaySettlement(replaySettled.settlement, args.crdt);
     }
-    const logicalSettled = await mutationLogicalRead(ctx, args.identity, args.mutationId);
     if (logicalSettled) {
       if (
         !mutationIdentityMatches(
@@ -1746,12 +1752,16 @@ async function crdtWrite(
   if (initialize && effect.actorId !== SEED_ACTOR) {
     throw new Error("CRDT initialization must use the reserved seed actor.");
   }
-  let field = await ctx.db
-    .query("fields")
-    .withIndex("by_table_and_rowid_and_field", (q) =>
-      q.eq("table", effect.table).eq("rowId", effect.rowId).eq("field", effect.field),
-    )
-    .unique();
+  const [found, staged] = await Promise.all([
+    ctx.db
+      .query("fields")
+      .withIndex("by_table_and_rowid_and_field", (q) =>
+        q.eq("table", effect.table).eq("rowId", effect.rowId).eq("field", effect.field),
+      )
+      .unique(),
+    replayId === undefined ? null : stagedEffectRead(ctx, replayId, effect),
+  ]);
+  let field = found;
   if (field && (field.kind !== effect.kind || field.detached)) {
     throw new Error("CRDT field kind or epoch does not match the active field.");
   }
@@ -1771,13 +1781,23 @@ async function crdtWrite(
     field = await ctx.db.get("fields", fieldId);
     if (!field) throw new Error("Created CRDT field was not readable.");
   }
-  await lineageEnsure(ctx, effect, field.epoch, settlement);
-  const prior = await ctx.db
-    .query("effects")
-    .withIndex("by_fieldid_and_epoch_and_effectid", (q) =>
-      q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("effectId", effect.effectId),
-    )
-    .unique();
+  // The lineage, the prior effect, the causal base, and the append cursor are independent
+  // reads of one field. A replayed effect is settled from `prior` alone: its verification
+  // against a base that already holds it is not consulted, so its outcome is held, not thrown.
+  const [, prior, verified, cursor] = await Promise.all([
+    lineageEnsure(ctx, effect, field.epoch, settlement),
+    ctx.db
+      .query("effects")
+      .withIndex("by_fieldid_and_epoch_and_effectid", (q) =>
+        q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("effectId", effect.effectId),
+      )
+      .unique(),
+    effectVerify(ctx, field, effect, engine, targets).then(
+      (base) => ({ base }),
+      (error: unknown) => ({ error }),
+    ),
+    appendCursor(ctx, field),
+  ]);
   if (prior) {
     if (
       prior.state !== "applied" ||
@@ -1789,12 +1809,11 @@ async function crdtWrite(
     }
     return prior.appendCursor;
   }
-  const base = await effectVerify(ctx, field, effect, engine, targets);
-  const staged = replayId === undefined ? null : await stagedEffectRead(ctx, replayId, effect);
+  if (!("base" in verified)) throw verified.error;
+  const base = verified.base;
   if (staged) {
     if (staged.state !== "staged" || !effectMatches(staged, effect))
       throw new Error("CRDT staged effect changed before commit.");
-    const cursor = await appendCursor(ctx, field);
     await ctx.db.patch("effects", staged._id, {
       state: "applied",
       fieldId: field._id,
@@ -1805,7 +1824,6 @@ async function crdtWrite(
     if (foldBudget) await tailFold(ctx, field, effect, engine, base, foldBudget, cursor);
     return cursor;
   }
-  const cursor = await appendCursor(ctx, field);
   await ctx.db.insert("effects", {
     ...effectColumns(effect),
     state: "applied",
@@ -1938,24 +1956,21 @@ async function effectVerify(
     effect.intent !== null &&
     (effect.intent as { op?: unknown }).op === "initialize";
   const checkpoint = await readyCheckpointRead(ctx, field);
-  if (checkpoint?.blobId) {
-    const chunks = await ctx.db
-      .query("chunks")
-      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
-      .take(MAX_VERIFY_CHECKPOINT_CHUNKS + 1);
-    if (chunks.length > MAX_VERIFY_CHECKPOINT_CHUNKS)
-      throw new Error("CRDT verification checkpoint exceeds its bounded source.");
-    sources.push(checkpointJoin(chunks));
-  }
+  const [chunks, effects] = await Promise.all([
+    checkpoint?.blobId
+      ? ctx.db
+          .query("chunks")
+          .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
+          .take(MAX_VERIFY_CHECKPOINT_CHUNKS + 1)
+      : [],
+    effectTailRead(ctx, field, checkpoint?.throughCursor, MAX_VERIFY_EFFECTS + 1),
+  ]);
+  if (chunks.length > MAX_VERIFY_CHECKPOINT_CHUNKS)
+    throw new Error("CRDT verification checkpoint exceeds its bounded source.");
+  if (chunks.length > 0) sources.push(checkpointJoin(chunks));
   const checkpointBytes = sources.reduce((total, source) => total + source.byteLength, 0);
   const checkpointClock =
     checkpoint?.clock === undefined ? undefined : clockDecode(checkpoint.clock);
-  const effects = await effectTailRead(
-    ctx,
-    field,
-    checkpoint?.throughCursor,
-    MAX_VERIFY_EFFECTS + 1,
-  );
   if (effects.length > MAX_VERIFY_EFFECTS) {
     throw new Error("CRDT verification history exceeds its bounded source.");
   }
