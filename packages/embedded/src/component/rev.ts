@@ -86,7 +86,6 @@ export const createReplay = mutation({
     value: v.optional(v.any()),
     deleted: v.boolean(),
     replay: v.object({ mutationId: v.string(), ordinal: v.number(), createdAt: v.number() }),
-    captureId: v.optional(v.string()),
     snapshots: v.optional(v.array(snapshot)),
   },
   returns: revisionValidator,
@@ -115,7 +114,7 @@ export const retain = mutation({
       v.literal("displaced"),
       v.literal("delete"),
     ),
-    captureId: v.optional(v.string()),
+    snapshots: v.optional(v.array(snapshot)),
   },
   returns: revisionValidator,
   handler: (ctx, args) => insert(ctx, args),
@@ -447,13 +446,9 @@ async function removeRevisionLink(
     await ctx.db.delete("snapshots", link._id);
     return deleteResult(1, true);
   }
-  const [checkpoints, staging, revisions] = await Promise.all([
+  const [checkpoints, revisions] = await Promise.all([
     ctx.db
       .query("checkpoints")
-      .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
-      .take(1),
-    ctx.db
-      .query("captures")
       .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
       .take(1),
     ctx.db
@@ -461,7 +456,7 @@ async function removeRevisionLink(
       .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
       .take(2),
   ]);
-  if (checkpoints[0] || staging[0] || revisions.some((reference) => reference._id !== link._id)) {
+  if (checkpoints[0] || revisions.some((reference) => reference._id !== link._id)) {
     await ctx.db.delete("snapshots", link._id);
     return deleteResult(1, true);
   }
@@ -487,7 +482,6 @@ async function insert(
     deleted: boolean;
     origin: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
     replay?: { mutationId: string; ordinal: number; createdAt: number };
-    captureId?: string;
     retryIdempotent?: boolean;
     snapshots?: Array<{
       field: string;
@@ -497,25 +491,7 @@ async function insert(
     }>;
   },
 ) {
-  const staged =
-    args.captureId === undefined
-      ? undefined
-      : await ctx.db
-          .query("captures")
-          .withIndex("by_captureid", (q) => q.eq("captureId", args.captureId!))
-          .take(MAX_CRDT_FIELDS + 1);
-  if (staged && staged.length > MAX_CRDT_FIELDS)
-    throw new Error("Revision has too many CRDT fields.");
-  const snapshots = staged
-    ? await Promise.all(
-        staged.map(async (entry) => ({
-          field: entry.field,
-          kind: entry.kind,
-          bytes: await blobBytes(ctx, entry.blobId),
-          hash: await blobHash(ctx, entry.blobId),
-        })),
-      )
-    : (args.snapshots ?? (await liveSnapshots(ctx, args.table, args.rowId)));
+  const snapshots = args.snapshots ?? (await liveSnapshots(ctx, args.table, args.rowId));
   if (snapshots.length > MAX_CRDT_FIELDS) throw new Error("Revision has too many CRDT fields.");
   for (const item of snapshots) await assertSnapshot(item);
   const fingerprint = await hashValue({
@@ -551,7 +527,6 @@ async function insert(
     const blobId = await inlineBlob(ctx, item.bytes, item.hash);
     await ctx.db.insert("snapshots", { revId, field: item.field, kind: item.kind, blobId });
   }
-  for (const entry of staged ?? []) await ctx.db.delete("captures", entry._id);
   const row = await rowRead(ctx, args.table, args.rowId, revId);
   if (!row) throw new Error("Created revision was not readable.");
   return value(ctx, row);

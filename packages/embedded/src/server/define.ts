@@ -60,7 +60,6 @@ import {
   type WireContractId,
 } from "../contract/wire";
 import { withEntropy } from "../lib/entropy";
-import { read as readTime } from "../component/time";
 import {
   authoritativeChange,
   crdtCheckpointManifestValidator,
@@ -113,7 +112,8 @@ const MAX_TRACKED_ROWS = 1_024;
 const MAX_TRACKED_RANGES = 1_024;
 const MAX_TRACKED_SCAN = 8_192;
 const MAX_CRDT_WITNESSES = 8_192;
-const REPLAY_TTL_MS = 60_000;
+/** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
+const REPLAY_FIELD = "embeddedReplay";
 const SEED_ACTOR = "73656564000000000000000000000001";
 
 type EmbeddedRegisteredFunction = {
@@ -148,6 +148,7 @@ type ReplayEnvelope = {
   replayId: string;
   fingerprint: string;
   logicalFingerprint: string;
+  tokenHash: string;
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string };
   resultHash: string;
   mutationTime: number;
@@ -513,8 +514,11 @@ function buildMutationBuilder(
       Record<string, GenericValidator>
     >;
     const disclosure = normalizeDisclosure(definition.crdt, crdtFields);
+    if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
+      throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
+    }
     const registered = base({
-      args,
+      args: args.extend({ [REPLAY_FIELD]: v.optional(replayEnvelopeValidator) }),
       returns: mutationReturnsValidator(definition.returns) as never,
       handler: async (ctx: GenericMutationCtx<any>, received: Record<string, unknown>) => {
         const capture = new WriteCapture(
@@ -538,21 +542,22 @@ function buildMutationBuilder(
           );
         }
         const identity = await identityAttributeOf(ctx);
-        const { requestId } = await ctx.meta.getRequestMetadata();
-        const replay = (await ctx.runMutation(component.protocol.replayConsume, {
-          requestId,
-          functionName,
-        })) as ReplayEnvelope | null;
-        if (!replay) {
+        const replay = received[REPLAY_FIELD] as ReplayEnvelope | undefined;
+        if (replay === undefined) {
           capture.rejectHostedCrdt();
           return await definition.handler(
             hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
             received,
           );
         }
+        const { requestId } = await ctx.meta.getRequestMetadata();
+        if (replay.tokenHash !== (await hashValue({ requestId, functionName }))) {
+          throw new Error("Embedded replay envelope does not belong to this request.");
+        }
 
         normalizeRuntime(replay.runtime);
-        const authoredArgs = received;
+        const authoredArgs = { ...received };
+        delete authoredArgs[REPLAY_FIELD];
         const fingerprint = replay.fingerprint;
         const witnessState = await inspectWitnesses(
           ctx,
@@ -648,6 +653,7 @@ function buildMutationBuilder(
             replayId: replay.replayId,
             fingerprint,
             logicalFingerprint: replay.logicalFingerprint,
+            tokenHash: replay.tokenHash,
             runtime: replay.runtime,
             ...(identity === null ? {} : { identity }),
             verification: witnessState.unsupported
@@ -728,6 +734,13 @@ const replayValidator = v.object({
   uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
   crdt: v.array(crdtEffectValidator),
   revisionCheckpoints: v.array(revisionCheckpointValidator),
+});
+
+/** What the push hands its replicated mutation: the client's replay plus what the push derived. */
+const replayEnvelopeValidator = v.object({
+  ...replayValidator.fields,
+  fingerprint: v.string(),
+  tokenHash: v.string(),
 });
 
 const conflictSettlementErrorValidator = v.object({
@@ -860,11 +873,11 @@ class RevisionCapture {
           }
         : undefined;
       this.nextOrdinal += 1;
-      const captureId = this.captured("create", requested);
+      const snapshots = this.captured("create", requested);
       const result = await this.invoked(replay ? this.createReplay : ref, {
         ...revisionArgs(args, requested),
         ...(replay ? { replay } : {}),
-        ...(captureId === undefined ? {} : { captureId }),
+        ...(snapshots === undefined ? {} : { snapshots }),
       });
       return this.projectResult(result);
     }
@@ -874,11 +887,11 @@ class RevisionCapture {
         this.tableNames,
         revisionExpectation(args),
       );
-      const captureId = this.captured("retain", requested);
+      const snapshots = this.captured("retain", requested);
       return this.projectResult(
         await this.invoked(ref, {
           ...revisionArgs(args, requested),
-          ...(captureId === undefined ? {} : { captureId }),
+          ...(snapshots === undefined ? {} : { snapshots }),
         }),
       );
     }
@@ -898,11 +911,11 @@ class RevisionCapture {
     if (selected === null) throw new Error("Revision not found.");
     const target = revisionExpectation(selected as Record<string, unknown>);
     if (!sameRevisionValue(displaced, target)) {
-      const captureId = this.captured("retain", displaced);
+      const snapshots = this.captured("retain", displaced);
       await this.invoked(this.retain, {
         ...displaced,
         origin: "displaced",
-        ...(captureId === undefined ? {} : { captureId }),
+        ...(snapshots === undefined ? {} : { snapshots }),
       });
     }
     const result = this.projectResult(await this.invoked(ref, args));
@@ -957,10 +970,11 @@ class RevisionCapture {
         });
   }
 
+  /** The CRDT snapshots the replay carried for its next revision checkpoint, in order. */
   private captured(
     operation: RevisionCheckpoint["operation"],
     revision: RevisionExpectation,
-  ): string | undefined {
+  ): RevisionCheckpoint["snapshots"] | undefined {
     if (!this.replay) return undefined;
     const ordinal = this.nextCheckpointOrdinal;
     this.nextCheckpointOrdinal += 1;
@@ -989,7 +1003,7 @@ class RevisionCapture {
       }
       fields.add(snapshot.field);
     }
-    return `${this.replay.replayId}:${ordinal}`;
+    return checkpoint.snapshots;
   }
 }
 
@@ -1424,17 +1438,20 @@ function buildPush(
           functionName: args.functionName,
           args: args.args,
         });
-        const prior = (await (ctx.runMutation as any)(component.protocol.replayWrite, {
-          tokenHash: await hashValue({ requestId, functionName: args.functionName }),
-          kind: "push",
+        const tokenHash = await hashValue({ requestId, functionName: args.functionName });
+        // The envelope rides in the replicated mutation's own arguments: the wrapper reads it,
+        // replays the mutation under it, and commits it in one component call. Nothing is
+        // staged ahead of the mutation and nothing is consumed after it.
+        const envelope: ReplayEnvelope = {
           replicaId: args.replicaId,
           commitSeq: args.commitSeq,
           consumedSeq: args.consumedSeq,
-          ...(identity === null ? {} : { identity }),
           mutationId: args.mutationId,
           replayId: args.replayId,
           fingerprint,
           logicalFingerprint,
+          tokenHash,
+          runtime,
           resultHash: args.resultHash,
           mutationTime: args.mutationTime,
           randomSeed: args.randomSeed,
@@ -1444,19 +1461,7 @@ function buildPush(
           uploads: args.uploads,
           crdt: args.crdt,
           revisionCheckpoints: args.revisionCheckpoints,
-          runtime,
-          expiresAt: readTime() + REPLAY_TTL_MS,
-        })) as Settlement | null;
-        if (prior) {
-          return encodeSettlement(
-            withCarriedEffectRows(
-              args.crdt,
-              normalizeSettlement(
-                await refreshAppliedSettlement(ctx, prior, tableNames, crdtFields, placements),
-              ),
-            ),
-          );
-        }
+        };
 
         const target = makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
           args.functionName,
@@ -1464,7 +1469,13 @@ function buildPush(
         try {
           assertReplicatedTarget(manifest, args.functionName, "mutation");
           assertWireAfterImages(args.afterImages, placements);
-          const result = await ctx.runMutation(target, args.args as Record<string, unknown>);
+          if (Object.hasOwn(args.args, REPLAY_FIELD)) {
+            throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
+          }
+          const result = await ctx.runMutation(target, {
+            ...(args.args as Record<string, unknown>),
+            [REPLAY_FIELD]: envelope,
+          });
           if (!isEmbeddedReplayResult(result)) {
             throw new ConvexError({
               code: "EMBEDDED_INELIGIBLE_FUNCTION",
@@ -1475,6 +1486,23 @@ function buildPush(
             withCarriedEffectRows(args.crdt, normalizeSettlement(result.settlement)),
           );
         } catch (error) {
+          const duplicate = duplicateSettlement(error);
+          if (duplicate !== null) {
+            return encodeSettlement(
+              withCarriedEffectRows(
+                args.crdt,
+                normalizeSettlement(
+                  await refreshAppliedSettlement(
+                    ctx,
+                    duplicate,
+                    tableNames,
+                    crdtFields,
+                    placements,
+                  ),
+                ),
+              ),
+            );
+          }
           const failure = embeddedFailure(error) ?? {
             code: "EMBEDDED_REJECTED" as const,
             targets: [],
@@ -1522,6 +1550,7 @@ function buildPush(
                   replayId: args.replayId,
                   fingerprint,
                   logicalFingerprint,
+                  tokenHash,
                   runtime,
                   ...(identity === null ? {} : { identity }),
                   settlement,
@@ -2976,6 +3005,18 @@ async function authoritativeChanges(
     }
   }
   return changes;
+}
+
+/** The settlement a duplicate commit carried, when `error` is one. */
+function duplicateSettlement(error: unknown): Settlement | null {
+  const failure = error instanceof ConvexError ? (error.data as Record<string, unknown>) : null;
+  const nested =
+    failure === null && error instanceof Error && error.cause instanceof ConvexError
+      ? (error.cause.data as Record<string, unknown>)
+      : null;
+  const data = failure ?? nested;
+  if (data === null || data.code !== "EMBEDDED_DUPLICATE") return null;
+  return data.settlement as Settlement;
 }
 
 async function refreshAppliedSettlement(

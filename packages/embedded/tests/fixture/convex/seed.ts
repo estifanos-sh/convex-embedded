@@ -56,6 +56,7 @@ export const commit = remote.mutation({
       replayId: args.mutationId,
       fingerprint: args.mutationId,
       logicalFingerprint: args.mutationId,
+      tokenHash: `token:${args.mutationId}`,
       runtime: {
         schemaHash: "fixture",
         moduleGraphHash: "fixture",
@@ -82,6 +83,7 @@ export const commit = remote.mutation({
           replayId: `${args.mutationId}:files`,
           fingerprint: `${args.mutationId}:files`,
           logicalFingerprint: `${args.mutationId}:files`,
+          tokenHash: `token:${args.mutationId}:files`,
           commitSeq: args.commitSeq + 1n,
           kind: "apply",
           verification: { kind: "ready", witnesses: [] },

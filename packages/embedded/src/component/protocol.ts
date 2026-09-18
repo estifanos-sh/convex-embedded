@@ -25,18 +25,14 @@ import {
   crdtEffectValidator,
   failureSettlementInputValidator,
   fileInputValidator,
-  insertRefValidator,
   pullChangeValidator,
   pullCrdtValidator,
-  readWitnessValidator,
-  revisionCheckpointValidator,
   revisionInputValidator,
   revisionKey,
   rowInputValidator,
   settlementValidator,
 } from "./model";
-import { inlineBlobInsert } from "./blob";
-import schema, { storedRuntimeValidator } from "./schema";
+import schema from "./schema";
 import { read as readTime } from "./time";
 import { bytesHash, hashDocument, hashValue } from "../lib/hash";
 import {
@@ -130,9 +126,6 @@ const MAX_MATERIALIZE_EFFECTS = Math.min(
   CONVEX_ARRAY_ELEMENTS - 1,
 );
 const MAX_MATERIALIZE_BYTES = CRDT_SOURCE_BYTES;
-const MAX_REPLAY_REVISION_CHECKPOINTS = 128;
-const MAX_REPLAY_REVISION_FIELDS = 1_024;
-const MAX_REPLAY_REVISION_BYTES = 1_048_576;
 function mutationIdentityMatches(
   prior: PriorMutationIdentity,
   current: CurrentMutationIdentity,
@@ -212,6 +205,8 @@ const commitFields = {
   logicalFingerprint: v.string(),
   runtime: runtimeValidator,
   identity: v.optional(v.string()),
+  /** The request this push arrived on; a later push on the same request must carry the same mutation. */
+  tokenHash: v.string(),
 };
 const correctionTargetValidator = v.object({ table: v.string(), rowId: v.string() });
 const verificationValidator = v.union(
@@ -276,7 +271,7 @@ export const commit = mutation({
       }
     }
 
-    const [, replayPrior, logicalPrior] = await Promise.all([
+    const [, replayPrior, logicalPrior, token] = await Promise.all([
       replicaProgress(
         ctx,
         request.identity,
@@ -286,7 +281,17 @@ export const commit = mutation({
       ),
       mutationReplayRead(ctx, request.identity, request.replayId),
       mutationLogicalRead(ctx, request.identity, request.settlement.mutationId),
+      ctx.db
+        .query("replays")
+        .withIndex("by_tokenhash", (q) => q.eq("tokenHash", request.tokenHash))
+        .unique(),
     ]);
+    if (token && token.fingerprint !== request.fingerprint) {
+      throw new ConvexError({
+        code: "EMBEDDED_REPLAY_TOKEN_REUSE",
+        message: "Replay token was reused for a different mutation.",
+      });
+    }
     if (replayPrior) {
       if (
         !mutationReplayMatches(
@@ -391,7 +396,6 @@ export const commit = mutation({
           effect,
           ordinal,
           engines,
-          request.replayId,
           request.settlement,
           request.changes,
         );
@@ -402,8 +406,6 @@ export const commit = mutation({
         await ctx.scheduler.runAfter(0, internal.protocol.fold, fold);
       }
       await fileWrite(ctx, request.files);
-    } else {
-      await stagedEffectsDelete(ctx, request.replayId);
     }
     const revisions =
       request.kind === "failure"
@@ -436,6 +438,15 @@ export const commit = mutation({
       settlement,
       ...(request.identity === undefined ? {} : { identity: request.identity }),
     });
+    if (!token) {
+      await ctx.db.insert("replays", {
+        tokenHash: request.tokenHash,
+        fingerprint: request.fingerprint,
+        replicaId: request.replicaId,
+        mutationId: settlement.mutationId,
+        expiresAt: readTime() + REPLAY_TTL_MS,
+      });
+    }
     return settlement;
   },
 });
@@ -603,454 +614,18 @@ async function revisionWrite(
 }
 
 const REPLAY_SWEEP_SLICE = 8;
+/** How long a request's ledger row outlives it; a retry of the request after this is a new push. */
+const REPLAY_TTL_MS = 60_000;
 
-export const replayWrite = mutation({
-  args: {
-    tokenHash: v.string(),
-    kind: v.literal("push"),
-    replicaId: v.string(),
-    commitSeq: v.int64(),
-    consumedSeq: v.int64(),
-    identity: v.optional(v.string()),
-    mutationId: v.string(),
-    replayId: v.string(),
-    fingerprint: v.string(),
-    logicalFingerprint: v.string(),
-    resultHash: v.string(),
-    mutationTime: v.number(),
-    randomSeed: v.string(),
-    reads: v.array(readWitnessValidator),
-    inserts: v.array(insertRefValidator),
-    schedules: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
-    uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
-    crdt: v.array(crdtEffectValidator),
-    revisionCheckpoints: v.array(revisionCheckpointValidator),
-    runtime: runtimeValidator,
-    expiresAt: v.number(),
-  },
-  returns: v.union(settlementValidator, v.null()),
-  handler: async (ctx, args) => {
-    assertRuntime(args.runtime);
-    const progress = replicaProgress(
-      ctx,
-      args.identity,
-      args.replicaId,
-      args.commitSeq,
-      args.consumedSeq,
-    );
-    const effectIds = new Set<string>();
-    let effectBytes = 0;
-    const effectFields = new Set<string>();
-    const effectActors = new Set<string>();
-    for (const effect of args.crdt) {
-      if (effectIds.has(effect.effectId))
-        throw new Error("Replay carries a duplicate CRDT effect ID.");
-      effectIds.add(effect.effectId);
-      effectBytes += effect.payload.byteLength;
-      effectFields.add(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`);
-      effectActors.add(effect.actorId);
-    }
-    if (
-      args.crdt.length > MAX_VERIFY_EFFECTS ||
-      effectBytes > MAX_CRDT_PAYLOAD_BYTES ||
-      effectFields.size > MAX_MATERIALIZE_FIELDS ||
-      effectActors.size > MAX_MATERIALIZE_FIELDS
-    )
-      throw new Error("Replay exceeds its CRDT bounds.");
-    const [, replaySettled, logicalSettled] = await Promise.all([
-      progress,
-      mutationReplayRead(ctx, args.identity, args.replayId),
-      mutationLogicalRead(ctx, args.identity, args.mutationId),
-    ]);
-    if (replaySettled) {
-      if (
-        !mutationReplayMatches(
-          {
-            fingerprint: replaySettled.fingerprint,
-            logicalFingerprint: replaySettled.logicalFingerprint,
-            replayId: replaySettled.replayId,
-            outcome: replaySettled.settlement.outcome,
-          },
-          {
-            fingerprint: args.fingerprint,
-            logicalFingerprint: args.logicalFingerprint,
-            mutationId: args.mutationId,
-            replayId: args.replayId,
-          },
-        )
-      ) {
-        mutationIdReuse(replaySettled.settlement.outcome);
-      }
-      return mutationReplaySettlement(replaySettled.settlement, args.crdt);
-    }
-    if (logicalSettled) {
-      if (
-        !mutationIdentityMatches(
-          {
-            fingerprint: logicalSettled.fingerprint,
-            logicalFingerprint: logicalSettled.logicalFingerprint,
-            replayId: logicalSettled.replayId,
-            outcome: logicalSettled.settlement.outcome,
-          },
-          {
-            fingerprint: args.fingerprint,
-            logicalFingerprint: args.logicalFingerprint,
-            mutationId: args.mutationId,
-            replayId: args.replayId,
-          },
-        )
-      ) {
-        mutationIdReuse(logicalSettled.settlement.outcome);
-      }
-      if (logicalSettled.settlement.outcome === "applied") {
-        return mutationReplaySettlement(logicalSettled.settlement, args.crdt);
-      }
-    }
-    const prior = await ctx.db
-      .query("replays")
-      .withIndex("by_tokenhash", (q) => q.eq("tokenHash", args.tokenHash))
-      .unique();
-    if (prior) {
-      if (prior.fingerprint !== args.fingerprint) {
-        throw new ConvexError({
-          code: "EMBEDDED_REPLAY_TOKEN_REUSE",
-          message: "Replay token was reused for a different mutation.",
-        });
-      }
-      return null;
-    }
-    const refs = args.crdt.map(
-      ({ effectId, table, rowId, field, kind, hash, actorId, intent }) => ({
-        effectId,
-        table,
-        rowId,
-        field,
-        kind,
-        hash,
-        actorId,
-        intent,
-      }),
-    );
-    const revisionCheckpoints = await revisionCheckpointsStage(
-      ctx,
-      args.replayId,
-      args.revisionCheckpoints,
-    );
-    for (const effect of args.crdt) await stagedEffectWrite(ctx, args.replayId, effect);
-    const { identity: _identity, ...replay } = args;
-    await ctx.db.insert("replays", { ...replay, crdt: refs, revisionCheckpoints });
-    return null;
-  },
-});
-
+/** Retire ledger rows past their window. Off the push path: a sweep reads the whole expired range. */
 async function replayDelete(ctx: MutationCtx): Promise<void> {
   const now = readTime();
   const expired = await ctx.db
     .query("replays")
     .withIndex("by_expiresat", (q) => q.lt("expiresAt", now))
     .take(REPLAY_SWEEP_SLICE);
-  for (const replay of expired) {
-    await stagedEffectsDelete(ctx, replay.replayId);
-    await revisionCheckpointsDelete(ctx, replay.revisionCheckpoints);
-    await ctx.db.delete("replays", replay._id);
-  }
+  for (const replay of expired) await ctx.db.delete("replays", replay._id);
 }
-
-async function stagedEffectsDelete(ctx: MutationCtx, replayId: string): Promise<void> {
-  const staged = await ctx.db
-    .query("effects")
-    .withIndex("by_replayid_and_effectid", (q) => q.eq("replayId", replayId))
-    .take(MAX_VERIFY_EFFECTS + 1);
-  if (staged.length > MAX_VERIFY_EFFECTS)
-    throw new Error("Replay has too many staged CRDT effects.");
-  for (const effect of staged)
-    if (effect.state === "staged") await ctx.db.delete("effects", effect._id);
-}
-
-type RevisionCheckpointInput = {
-  ordinal: number;
-  operation: "create" | "retain";
-  table: string;
-  rowId: string;
-  snapshots: Array<{
-    field: string;
-    kind: "text" | "count" | "doc" | "set";
-    bytes: ArrayBuffer;
-    hash: string;
-  }>;
-};
-
-function revisionCapturesRead(ctx: MutationCtx, captureId: string) {
-  return ctx.db
-    .query("captures")
-    .withIndex("by_captureid", (q) => q.eq("captureId", captureId))
-    .take(MAX_REPLAY_REVISION_FIELDS + 1);
-}
-
-async function revisionCheckpointsStage(
-  ctx: MutationCtx,
-  replayId: string,
-  checkpoints: RevisionCheckpointInput[],
-) {
-  if (checkpoints.length > MAX_REPLAY_REVISION_CHECKPOINTS) {
-    throw new Error("Replay has too many revision checkpoints.");
-  }
-  const ordinals = new Set<number>();
-  let fields = 0;
-  let bytes = 0;
-  const references = [];
-  for (const checkpoint of checkpoints) {
-    if (ordinals.has(checkpoint.ordinal)) {
-      throw new Error("Replay carries a duplicate revision checkpoint ordinal.");
-    }
-    ordinals.add(checkpoint.ordinal);
-    fields += checkpoint.snapshots.length;
-    if (fields > MAX_REPLAY_REVISION_FIELDS) {
-      throw new Error("Replay has too many revision checkpoint fields.");
-    }
-    const captureId = `${replayId}:${checkpoint.ordinal}`;
-    const staged = await revisionCapturesRead(ctx, captureId);
-    if (staged.length > MAX_REPLAY_REVISION_FIELDS) {
-      throw new Error("Revision checkpoint capture has too many fields.");
-    }
-    const prior = new Map(staged.map((entry) => [entry.field, entry]));
-    const snapshotFields = new Set<string>();
-    const snapshots = [];
-    for (const snapshot of checkpoint.snapshots) {
-      if (snapshotFields.has(snapshot.field)) {
-        throw new Error("Replay carries a duplicate revision checkpoint field.");
-      }
-      snapshotFields.add(snapshot.field);
-      bytes += snapshot.bytes.byteLength;
-      if (bytes > MAX_REPLAY_REVISION_BYTES) {
-        throw new Error("Replay exceeds its revision checkpoint byte bound.");
-      }
-      if ((await bytesHash(snapshot.bytes)) !== snapshot.hash) {
-        throw new Error("Revision checkpoint hash does not match its causal bytes.");
-      }
-      const blobId = await revisionBlobWrite(ctx, snapshot.bytes, snapshot.hash);
-      const existing = prior.get(snapshot.field);
-      if (
-        existing &&
-        (existing.table !== checkpoint.table ||
-          existing.rowId !== checkpoint.rowId ||
-          existing.kind !== snapshot.kind ||
-          existing.blobId !== blobId)
-      ) {
-        throw new Error("Revision checkpoint capture changed.");
-      }
-      if (!existing) {
-        await ctx.db.insert("captures", {
-          captureId,
-          table: checkpoint.table,
-          rowId: checkpoint.rowId,
-          field: snapshot.field,
-          kind: snapshot.kind,
-          blobId,
-          createdAt: readTime(),
-        });
-      }
-      snapshots.push({ field: snapshot.field, kind: snapshot.kind, hash: snapshot.hash });
-    }
-    if (prior.size > 0 && prior.size !== snapshots.length) {
-      throw new Error("Revision checkpoint capture changed.");
-    }
-    references.push({
-      captureId,
-      ordinal: checkpoint.ordinal,
-      operation: checkpoint.operation,
-      table: checkpoint.table,
-      rowId: checkpoint.rowId,
-      snapshots,
-    });
-  }
-  return references;
-}
-
-async function revisionCheckpointsRead(
-  ctx: MutationCtx,
-  checkpoints: DataModel["replays"]["document"]["revisionCheckpoints"],
-) {
-  return await Promise.all(
-    checkpoints.map(async (checkpoint) => {
-      const staged = await revisionCapturesRead(ctx, checkpoint.captureId);
-      if (staged.length !== checkpoint.snapshots.length) {
-        throw new Error("Revision checkpoint capture is missing or changed.");
-      }
-      const byField = new Map(staged.map((entry) => [entry.field, entry]));
-      const snapshots = await Promise.all(
-        checkpoint.snapshots.map(async (snapshot) => {
-          const entry = byField.get(snapshot.field);
-          if (
-            !entry ||
-            entry.table !== checkpoint.table ||
-            entry.rowId !== checkpoint.rowId ||
-            entry.kind !== snapshot.kind
-          ) {
-            throw new Error("Revision checkpoint capture is missing or changed.");
-          }
-          const bytes = await revisionBlobRead(ctx, entry.blobId, snapshot.hash);
-          return { ...snapshot, bytes };
-        }),
-      );
-      return {
-        ordinal: checkpoint.ordinal,
-        operation: checkpoint.operation,
-        table: checkpoint.table,
-        rowId: checkpoint.rowId,
-        snapshots,
-      };
-    }),
-  );
-}
-
-async function revisionCheckpointsDelete(
-  ctx: MutationCtx,
-  checkpoints: DataModel["replays"]["document"]["revisionCheckpoints"],
-): Promise<void> {
-  for (const checkpoint of checkpoints) {
-    const staged = await revisionCapturesRead(ctx, checkpoint.captureId);
-    if (staged.length > MAX_REPLAY_REVISION_FIELDS) {
-      throw new Error("Revision checkpoint capture has too many fields.");
-    }
-    for (const entry of staged) {
-      await ctx.db.delete("captures", entry._id);
-      await revisionBlobDeleteIfUnreferenced(ctx, entry.blobId);
-    }
-  }
-}
-
-async function revisionBlobWrite(ctx: MutationCtx, bytes: ArrayBuffer, hash: string) {
-  const prior = await ctx.db
-    .query("blobs")
-    .withIndex("by_hash", (q) => q.eq("hash", hash))
-    .unique();
-  if (prior) {
-    if (prior.state !== "ready" || prior.bytes !== bytes.byteLength || prior.chunks !== 1) {
-      throw new Error("Revision checkpoint blob changed.");
-    }
-    return prior._id;
-  }
-  return await inlineBlobInsert(ctx, bytes, hash);
-}
-
-async function revisionBlobRead(
-  ctx: MutationCtx,
-  blobId: DataModel["blobs"]["document"]["_id"],
-  hash: string,
-) {
-  const blob = await ctx.db.get("blobs", blobId);
-  if (!blob || blob.state !== "ready" || blob.hash !== hash || blob.chunks !== 1) {
-    throw new Error("Revision checkpoint blob is unavailable.");
-  }
-  const chunks = await ctx.db
-    .query("chunks")
-    .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
-    .take(2);
-  if (
-    chunks.length !== 1 ||
-    chunks[0].ordinal !== 0 ||
-    chunks[0].hash !== hash ||
-    chunks[0].bytes.byteLength !== blob.bytes ||
-    (await bytesHash(chunks[0].bytes)) !== hash
-  ) {
-    throw new Error("Revision checkpoint blob is corrupt.");
-  }
-  return chunks[0].bytes;
-}
-
-async function revisionBlobDeleteIfUnreferenced(
-  ctx: MutationCtx,
-  blobId: DataModel["blobs"]["document"]["_id"],
-): Promise<void> {
-  const [checkpoint, revision, staging] = await Promise.all([
-    ctx.db
-      .query("checkpoints")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-      .first(),
-    ctx.db
-      .query("snapshots")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-      .first(),
-    ctx.db
-      .query("captures")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-      .first(),
-  ]);
-  if (checkpoint || revision || staging) return;
-  const blob = await ctx.db.get("blobs", blobId);
-  if (!blob) return;
-  const chunks = await ctx.db
-    .query("chunks")
-    .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
-    .take(blob.chunks + 1);
-  if (chunks.length !== blob.chunks) throw new Error("Revision checkpoint blob is corrupt.");
-  for (const chunk of chunks) await ctx.db.delete("chunks", chunk._id);
-  await ctx.db.delete("blobs", blobId);
-}
-
-export const replayConsume = mutation({
-  args: {
-    requestId: v.string(),
-    functionName: v.string(),
-  },
-  returns: v.union(
-    v.object({
-      kind: v.literal("push"),
-      replicaId: v.string(),
-      commitSeq: v.int64(),
-      consumedSeq: v.int64(),
-      mutationId: v.string(),
-      replayId: v.string(),
-      fingerprint: v.string(),
-      logicalFingerprint: v.string(),
-      runtime: storedRuntimeValidator,
-      resultHash: v.string(),
-      mutationTime: v.number(),
-      randomSeed: v.string(),
-      reads: v.array(readWitnessValidator),
-      inserts: v.array(insertRefValidator),
-      schedules: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
-      uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
-      crdt: v.array(crdtEffectValidator),
-      revisionCheckpoints: v.array(revisionCheckpointValidator),
-    }),
-    v.null(),
-  ),
-  handler: async (ctx, args) => {
-    const tokenHash = await replayTokenHash(args.requestId, args.functionName);
-    const replay = await ctx.db
-      .query("replays")
-      .withIndex("by_tokenhash", (q) => q.eq("tokenHash", tokenHash))
-      .unique();
-    if (!replay || replay.consumedAt !== undefined || replay.expiresAt < readTime()) return null;
-    const crdt = await replayEffectsRead(ctx, replay);
-    const revisionCheckpoints = await revisionCheckpointsRead(ctx, replay.revisionCheckpoints);
-    const runtime = replay.runtime;
-    const consumedAt = readTime();
-    await ctx.db.patch("replays", replay._id, { consumedAt });
-    return {
-      kind: replay.kind,
-      replicaId: replay.replicaId,
-      commitSeq: replay.commitSeq,
-      consumedSeq: replay.consumedSeq,
-      mutationId: replay.mutationId,
-      replayId: replay.replayId,
-      fingerprint: replay.fingerprint,
-      logicalFingerprint: replay.logicalFingerprint,
-      runtime,
-      resultHash: replay.resultHash,
-      mutationTime: replay.mutationTime,
-      randomSeed: replay.randomSeed,
-      reads: replay.reads,
-      inserts: replay.inserts,
-      schedules: replay.schedules,
-      uploads: replay.uploads,
-      crdt,
-      revisionCheckpoints,
-    };
-  },
-});
 
 export const pull = query({
   args: {
@@ -1768,7 +1343,6 @@ async function crdtWrite(
   effect: Infer<typeof crdtEffectValidator>,
   ordinal: number,
   engine: () => FieldEngine,
-  replayId?: string,
   settlement?: {
     mutationId: string;
     inserts: readonly { ordinal: number; table: string; id: string }[];
@@ -1798,15 +1372,12 @@ async function crdtWrite(
   if (initialize && effect.actorId !== SEED_ACTOR) {
     throw new Error("CRDT initialization must use the reserved seed actor.");
   }
-  const [found, staged] = await Promise.all([
-    ctx.db
-      .query("fields")
-      .withIndex("by_table_and_rowid_and_field", (q) =>
-        q.eq("table", effect.table).eq("rowId", effect.rowId).eq("field", effect.field),
-      )
-      .unique(),
-    replayId === undefined ? null : stagedEffectRead(ctx, replayId, effect),
-  ]);
+  const found = await ctx.db
+    .query("fields")
+    .withIndex("by_table_and_rowid_and_field", (q) =>
+      q.eq("table", effect.table).eq("rowId", effect.rowId).eq("field", effect.field),
+    )
+    .unique();
   let field = found;
   if (field && (field.kind !== effect.kind || field.detached)) {
     throw new Error("CRDT field kind or epoch does not match the active field.");
@@ -1855,27 +1426,14 @@ async function crdtWrite(
     return { fieldId: field._id, epoch: field.epoch, fold: false };
   }
   if (!("frames" in placement)) throw placement.error;
-  if (staged) {
-    if (staged.state !== "staged" || !effectMatches(staged, effect))
-      throw new Error("CRDT staged effect changed before commit.");
-    await ctx.db.patch("effects", staged._id, {
-      state: "applied",
-      fieldId: field._id,
-      epoch: field.epoch,
-      rowId: effect.rowId,
-      appendCursor: ctx.db.vars.commitTs,
-      ordinal,
-    });
-  } else {
-    await ctx.db.insert("effects", {
-      ...effectColumns(effect),
-      state: "applied",
-      fieldId: field._id,
-      epoch: field.epoch,
-      appendCursor: ctx.db.vars.commitTs,
-      ordinal,
-    });
-  }
+  await ctx.db.insert("effects", {
+    ...effectColumns(effect),
+    state: "applied",
+    fieldId: field._id,
+    epoch: field.epoch,
+    appendCursor: ctx.db.vars.commitTs,
+    ordinal,
+  });
   for (const frame of placement.frames) {
     await ctx.db.insert("groups", {
       fieldId: field._id,
@@ -1955,54 +1513,6 @@ function deferredContext(targets: readonly { table: string; rowId: string }[]): 
   });
 }
 
-async function stagedEffectWrite(
-  ctx: MutationCtx,
-  replayId: string,
-  effect: Parameters<typeof crdtWrite>[1],
-): Promise<void> {
-  if (effect.hash !== (await bytesHash(effect.payload)))
-    throw new Error("CRDT staged effect hash does not match its causal bytes.");
-  const prior = await stagedEffectRead(ctx, replayId, effect);
-  if (prior) {
-    if (prior.state !== "staged" || prior.rowId !== effect.rowId || !effectMatches(prior, effect))
-      throw new Error("CRDT staged effect ID was reused.");
-    return;
-  }
-  await ctx.db.insert("effects", { ...effectColumns(effect), replayId, state: "staged" });
-}
-
-async function replayEffectsRead(ctx: MutationCtx, replay: DataModel["replays"]["document"]) {
-  return await Promise.all(
-    replay.crdt.map(async (ref) => {
-      const effect = await ctx.db
-        .query("effects")
-        .withIndex("by_replayid_and_effectid", (q) =>
-          q.eq("replayId", replay.replayId).eq("effectId", ref.effectId),
-        )
-        .unique();
-      if (
-        !effect ||
-        effect.state !== "staged" ||
-        effect.hash !== ref.hash ||
-        effect.actorId !== ref.actorId ||
-        effect.table !== ref.table ||
-        effect.rowId !== ref.rowId ||
-        effect.field !== ref.field ||
-        effect.kind !== ref.kind ||
-        JSON.stringify(effect.intent) !== JSON.stringify(ref.intent)
-      )
-        throw new Error("CRDT replay effect is missing or changed.");
-      return { ...ref, payload: effect.bytes };
-    }),
-  );
-}
-
-function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
-  const a = new Uint8Array(left);
-  const b = new Uint8Array(right);
-  return a.byteLength === b.byteLength && a.every((value, index) => value === b[index]);
-}
-
 function effectColumns(effect: Parameters<typeof crdtWrite>[1]) {
   return {
     effectId: effect.effectId,
@@ -2018,17 +1528,11 @@ function effectColumns(effect: Parameters<typeof crdtWrite>[1]) {
   };
 }
 
-async function stagedEffectRead(
-  ctx: MutationCtx,
-  replayId: string,
-  effect: Parameters<typeof crdtWrite>[1],
-) {
-  return await ctx.db
-    .query("effects")
-    .withIndex("by_replayid_and_effectid", (q) =>
-      q.eq("replayId", replayId).eq("effectId", effect.effectId),
-    )
-    .unique();
+function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  const a = new Uint8Array(left);
+  const b = new Uint8Array(right);
+  return a.every((byte, index) => byte === b[index]);
 }
 
 function effectMatches(row: CrdtPayload, effect: Parameters<typeof crdtWrite>[1]): boolean {

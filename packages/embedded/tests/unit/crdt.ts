@@ -362,7 +362,6 @@ function context(input: {
     chunks: Object.entries(input.chunks ?? {}).flatMap(([blobId, ids]) =>
       ids.map((_id, ordinal) => ({ _id, blobId, ordinal })),
     ),
-    captures: (input.captures ?? []) as Row[],
     snapshots: (input.snapshots ?? []) as Row[],
   });
   return {
@@ -1144,34 +1143,6 @@ describe("CRDT maintenance", () => {
     expect(ahead.deleted).toEqual([]);
   });
 
-  test("preserves a blob an in-flight revision capture still holds staged", async () => {
-    const state = context({
-      field: { _id: "field:1", detached: false, epoch: 2 },
-      checkpoints: [
-        { _id: "checkpoint:1", fieldId: "field:1", epoch: 1, state: "ready", blobId: "blob:1" },
-        { _id: "checkpoint:2", fieldId: "field:1", epoch: 2, state: "ready", blobId: "blob:2" },
-      ],
-      chunks: { "blob:1": ["chunk:1"], "blob:2": ["chunk:2"] },
-      blobs: ["blob:1", "blob:2"],
-      captures: [
-        {
-          _id: "revisionStaging:1",
-          captureId: "replay:1:0",
-          field: "body",
-          blobId: "blob:1",
-        },
-      ],
-    });
-
-    await expect(handler(remove)(state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
-      deleted: 1,
-      isDone: true,
-    });
-    expect(state.deleted).toEqual([{ table: "checkpoints", id: "checkpoint:1" }]);
-    expect(state.blobs).toEqual(new Set(["blob:1", "blob:2"]));
-    expect(state.chunks.get("blob:1")).toEqual(["chunk:1"]);
-  });
-
   test("keeps a deduplicated capture readable when it lands mid removal", async () => {
     const bytes = new Uint8Array([4, 5, 6]).buffer;
     const hash = await bytesHash(bytes);
@@ -1841,6 +1812,7 @@ function commitRequest(crdt: CommitEffect[], witnesses: unknown[] = []) {
     replayId: "replay:1",
     fingerprint: "fingerprint:1",
     logicalFingerprint: "logical:1",
+    tokenHash: "token:1",
     runtime: {
       schemaHash: "schema:1",
       moduleGraphHash: "modules:1",
@@ -2319,6 +2291,7 @@ describe("CRDT verification engine", () => {
           replicaId,
           replayId: replay,
           fingerprint: `fingerprint:${replay}`,
+          tokenHash: `token:${replay}`,
           logicalFingerprint: `logical:${replay}`,
           settlement: {
             mutationId: `mutation:${replay}`,
@@ -2480,7 +2453,6 @@ describe("CRDT fold", () => {
         },
       ],
       snapshots: links,
-      captures: [],
     };
   }
 

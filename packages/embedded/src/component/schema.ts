@@ -1,15 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-import {
-  crdtEffectValidator,
-  crdtEffectReferenceValidator,
-  crdtKindValidator,
-  insertRefValidator,
-  readWitnessValidator,
-  revisionCheckpointReferenceValidator,
-  settlementValidator,
-} from "./model";
+import { crdtEffectValidator, crdtKindValidator, settlementValidator } from "./model";
 
 export const storedRuntimeValidator = v.object({
   schemaHash: v.string(),
@@ -38,28 +30,16 @@ export default defineSchema({
     consumedSeq: v.int64(),
   }).index("by_identity_and_replicaid", ["identity", "replicaId"]),
 
+  /**
+   * One row per request a push arrived on, so a retry on the same request that carries a
+   * different mutation is refused rather than applied twice.
+   */
   replays: defineTable({
     tokenHash: v.string(),
-    kind: v.literal("push"),
-    replicaId: v.string(),
-    commitSeq: v.int64(),
-    consumedSeq: v.int64(),
-    mutationId: v.string(),
-    replayId: v.string(),
     fingerprint: v.string(),
-    logicalFingerprint: v.string(),
-    runtime: storedRuntimeValidator,
-    resultHash: v.string(),
-    mutationTime: v.number(),
-    randomSeed: v.string(),
-    reads: v.array(readWitnessValidator),
-    inserts: v.array(insertRefValidator),
-    schedules: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
-    uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
-    crdt: v.array(crdtEffectReferenceValidator),
-    revisionCheckpoints: v.array(revisionCheckpointReferenceValidator),
+    replicaId: v.string(),
+    mutationId: v.string(),
     expiresAt: v.number(),
-    consumedAt: v.optional(v.number()),
   })
     .index("by_tokenhash", ["tokenHash"])
     .index("by_expiresat", ["expiresAt"]),
@@ -237,18 +217,6 @@ export default defineSchema({
   })
     .index("by_revid", ["revId"])
     .index("by_checkpointid", ["checkpointId"])
-    .index("by_blobid", ["blobId"]),
-
-  captures: defineTable({
-    captureId: v.string(),
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-    kind: crdtKindValidator,
-    blobId: v.id("blobs"),
-    createdAt: v.number(),
-  })
-    .index("by_captureid", ["captureId"])
     .index("by_blobid", ["blobId"]),
 
   files: defineTable({

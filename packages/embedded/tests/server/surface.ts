@@ -5,7 +5,7 @@ import {
   makeFunctionReference,
   type RegisteredQuery,
 } from "convex/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { createHash } from "node:crypto";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
@@ -1452,13 +1452,11 @@ describe("server surface", () => {
     inserts: Array<{ mutationId: string; ordinal: number; table: string }> = [],
     schemaDefinition: EmbeddedSchemaDefinition = schema,
   ) => {
-    const replayConsume = { [Symbol.for("toReferencePath")]: "components/embedded/protocol:rc" };
     const commit = { [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit" };
     const replayComponent = {
       protocol: {
         installation: {},
         pull: componentPullReference,
-        replayConsume,
         commit,
         materialize: componentMaterializeReference,
       },
@@ -1488,6 +1486,7 @@ describe("server surface", () => {
       replayId: "replay-1",
       fingerprint: "fingerprint",
       logicalFingerprint: "logical-fingerprint",
+      tokenHash: await hashValue({ requestId: "request-1", functionName: "counters:bump" }),
       runtime: {
         moduleGraphHash: "modules",
         contractId: CURRENT_WIRE_CONTRACT_ID,
@@ -1549,7 +1548,6 @@ describe("server surface", () => {
         return materializeOverlays((id) => rows.get(id), args);
       },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
-        if (reference === replayConsume) return envelope;
         if (reference === componentCrdtRemoveReference) {
           Object.assign(rows.get(String(args.rowId)) ?? {}, { value: 41 });
           return null;
@@ -1565,7 +1563,7 @@ describe("server surface", () => {
     const bump = embedded.replicated.mutation({ args: {}, handler: handler as never });
     const result = await (
       bump as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(ctx, {});
+    )._handler(ctx, { embeddedReplay: envelope });
     return { result, patches, commits, materializes, rowId };
   };
 
@@ -2755,13 +2753,10 @@ describe("server surface", () => {
     );
   });
 
-  test("rejects malformed replica IDs before staging a server envelope", async () => {
-    const replayWrite = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:replayWrite",
-    };
+  test("rejects malformed replica IDs before invoking anything", async () => {
     const embedded = defineEmbedded({
       component: {
-        protocol: { installation: {}, pull: componentPullReference, replayWrite },
+        protocol: { installation: {}, pull: componentPullReference },
       } as unknown as ComponentApi<"embedded">,
       schema,
     });
@@ -2791,22 +2786,16 @@ describe("server surface", () => {
   });
 
   test("recomputes the dedup logical fingerprint server-side and ignores the client value", async () => {
-    const replayWrite = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:replayWrite",
-    };
     const pushComponent = {
-      protocol: { installation: {}, pull: componentPullReference, replayWrite },
+      protocol: { installation: {}, pull: componentPullReference },
     } as unknown as ComponentApi<"embedded">;
     const embedded = defineEmbedded({ component: pushComponent, schema });
     const captured: Array<Record<string, unknown>> = [];
     const ctx = {
       auth: { getUserIdentity: async () => null },
       meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
-      runMutation: async (reference: unknown, args: Record<string, unknown>) => {
-        if (reference === replayWrite) {
-          captured.push(args);
-          return null;
-        }
+      runMutation: async (_reference: unknown, args: Record<string, unknown>) => {
+        captured.push(args.embeddedReplay as Record<string, unknown>);
         return {
           kind: "embeddedReplay",
           settlement: { outcome: "applied", mutationId: "mutation-1" },
@@ -2831,14 +2820,11 @@ describe("server surface", () => {
   });
 
   test("settles a push to a target that became remote without invoking it", async () => {
-    const replayWrite = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:replayWrite",
-    };
     const commit = {
       [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit",
     };
     const pushComponent = {
-      protocol: { commit, installation: {}, pull: componentPullReference, replayWrite },
+      protocol: { commit, installation: {}, pull: componentPullReference },
     } as unknown as ComponentApi<"embedded">;
     const embedded = defineEmbedded({
       component: pushComponent,
@@ -2847,16 +2833,11 @@ describe("server surface", () => {
       },
       schema,
     });
-    let replayWrites = 0;
     let targetInvocations = 0;
     const ctx = {
       auth: { getUserIdentity: async () => null },
       meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
-        if (reference === replayWrite) {
-          replayWrites += 1;
-          return null;
-        }
         if (reference === commit) return (args.request as { settlement: unknown }).settlement;
         targetInvocations += 1;
         return {
@@ -2872,7 +2853,6 @@ describe("server surface", () => {
       error: { code: "EMBEDDED_REJECTED" },
       outcome: "rejected",
     });
-    expect(replayWrites).toBe(1);
     expect(targetInvocations).toBe(0);
 
     await expect(
@@ -2882,15 +2862,12 @@ describe("server surface", () => {
   });
 
   test("settles a push whose after-image includes a narrowed field", async () => {
-    const replayWrite = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:replayWrite",
-    };
     const commit = {
       [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit",
     };
     const embedded = defineEmbedded({
       component: {
-        protocol: { commit, installation: {}, pull: componentPullReference, replayWrite },
+        protocol: { commit, installation: {}, pull: componentPullReference },
       } as unknown as ComponentApi<"embedded">,
       schema,
     });
@@ -2899,7 +2876,6 @@ describe("server surface", () => {
       auth: { getUserIdentity: async () => null },
       meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
-        if (reference === replayWrite) return null;
         if (reference === commit) return (args.request as { settlement: unknown }).settlement;
         targetInvocations += 1;
         throw new Error("after-image validation must precede target invocation");
@@ -2925,14 +2901,11 @@ describe("server surface", () => {
   });
 
   test("settles a push whose deployed target no longer exists", async () => {
-    const replayWrite = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:replayWrite",
-    };
     const commit = {
       [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit",
     };
     const pushComponent = {
-      protocol: { commit, installation: {}, pull: componentPullReference, replayWrite },
+      protocol: { commit, installation: {}, pull: componentPullReference },
     } as unknown as ComponentApi<"embedded">;
     const embedded = defineEmbedded({ component: pushComponent, schema });
     let committed: Record<string, unknown> | undefined;
@@ -2940,7 +2913,6 @@ describe("server surface", () => {
       auth: { getUserIdentity: async () => null },
       meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
-        if (reference === replayWrite) return null;
         if (reference === commit) {
           committed = args;
           return (args.request as { settlement: unknown }).settlement;
@@ -2967,11 +2939,8 @@ describe("server surface", () => {
   });
 
   test("normalizes cached failure payloads before returning a canonical push settlement", async () => {
-    const replayWrite = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:replayWrite",
-    };
     const pushComponent = {
-      protocol: { installation: {}, pull: componentPullReference, replayWrite },
+      protocol: { installation: {}, pull: componentPullReference },
     } as unknown as ComponentApi<"embedded">;
     const embedded = defineEmbedded({ component: pushComponent, schema });
     const base = {
@@ -3010,9 +2979,8 @@ describe("server surface", () => {
       const ctx = {
         auth: { getUserIdentity: async () => null },
         meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
-        runMutation: async (reference: unknown) => {
-          if (reference === replayWrite) return settlement;
-          throw new Error("unexpected mutation after cached settlement");
+        runMutation: async () => {
+          throw new ConvexError({ code: "EMBEDDED_DUPLICATE", settlement });
         },
       };
       const response = await invokePush(embedded, ctx, mutationPushRequest("documents:write", {}));
@@ -3024,11 +2992,8 @@ describe("server surface", () => {
   });
 
   test("bounds a rejection reason and drops an empty one", async () => {
-    const replayWrite = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:replayWrite",
-    };
     const pushComponent = {
-      protocol: { installation: {}, pull: componentPullReference, replayWrite },
+      protocol: { installation: {}, pull: componentPullReference },
     } as unknown as ComponentApi<"embedded">;
     const embedded = defineEmbedded({ component: pushComponent, schema });
     const base = {
@@ -3051,9 +3016,8 @@ describe("server surface", () => {
       const ctx = {
         auth: { getUserIdentity: async () => null },
         meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
-        runMutation: async (reference: unknown) => {
-          if (reference === replayWrite) return settlement;
-          throw new Error("unexpected mutation after cached settlement");
+        runMutation: async () => {
+          throw new ConvexError({ code: "EMBEDDED_DUPLICATE", settlement });
         },
       };
       const response = await invokePush(embedded, ctx, mutationPushRequest("documents:write", {}));

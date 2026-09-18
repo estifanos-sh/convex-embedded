@@ -161,21 +161,17 @@ export async function checkpointRemove(
     return deleteResult(1, true);
   }
 
-  const [checkpoints, staged, revisions] = await Promise.all([
+  const [checkpoints, revisions] = await Promise.all([
     ctx.db
       .query("checkpoints")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(2),
     ctx.db
-      .query("captures")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-      .take(1),
-    ctx.db
       .query("snapshots")
       .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(1),
   ]);
-  if (checkpoints.length > 1 || staged.length > 0 || revisions.length > 0) {
+  if (checkpoints.length > 1 || revisions.length > 0) {
     await ctx.db.delete("checkpoints", checkpoint._id);
     return deleteResult(1, true);
   }

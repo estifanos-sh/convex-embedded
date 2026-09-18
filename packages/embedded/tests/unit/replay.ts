@@ -1,12 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import {
-  progress,
-  replayConsume,
-  replaySweep,
-  replayTokenHash,
-  replayWrite,
-} from "../../src/component/protocol";
+import { commit, progress, replaySweep, replayTokenHash } from "../../src/component/protocol";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { read as readTime } from "../testkit/time";
 
@@ -40,10 +34,6 @@ function memory() {
       if (index === "by_tokenhash") return all.filter((row) => row.tokenHash === values.tokenHash);
       if (index === "by_expiresat")
         return all.filter((row) => Number(row.expiresAt) < Number(values.expiresAt));
-    }
-    if (table === "captures") {
-      if (index === "by_captureid") return all.filter((row) => row.captureId === values.captureId);
-      if (index === "by_blobid") return all.filter((row) => row.blobId === values.blobId);
     }
     if (table === "blobs") return all.filter((row) => row.hash === values.hash);
     if (table === "chunks") return all.filter((row) => row.blobId === values.blobId);
@@ -110,131 +100,68 @@ function memory() {
   return { db, table: (name: string) => [...rows(name).values()] };
 }
 
-async function checkpoint() {
-  const bytes = new Uint8Array([1, 2, 3]).buffer;
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+/** A settled push with nothing but its replica progress: what `commit` records for one envelope. */
+async function envelope(mutationId: string, requestId: string) {
   return {
-    rowId: "documents:1",
-    ordinal: 0,
-    operation: "create" as const,
-    table: "documents",
-    snapshots: [
-      {
-        field: "body",
-        kind: "text" as const,
-        bytes,
-        hash: Array.from(new Uint8Array(digest), (value) =>
-          value.toString(16).padStart(2, "0"),
-        ).join(""),
-      },
-    ],
-  };
-}
-
-async function request(
-  replayId: string,
-  requestId: string,
-  expiresAt: number,
-  checkpoints?: Awaited<ReturnType<typeof checkpoint>>[],
-) {
-  return {
-    tokenHash: await replayTokenHash(requestId, "documents:write"),
-    kind: "push" as const,
+    kind: "failure" as const,
     replicaId: "0123456789abcdef0123456789abcdef",
     commitSeq: 1n,
     consumedSeq: 0n,
-    mutationId: replayId,
-    replayId,
-    fingerprint: replayId,
-    logicalFingerprint: replayId,
-    resultHash: replayId,
-    mutationTime: 1,
-    randomSeed: replayId,
-    reads: [],
-    inserts: [],
-    schedules: [],
-    uploads: [],
-    crdt: [],
-    revisionCheckpoints: checkpoints ?? [await checkpoint()],
+    replayId: mutationId,
+    fingerprint: mutationId,
+    logicalFingerprint: mutationId,
+    tokenHash: await replayTokenHash(requestId, "documents:write"),
     runtime: {
       schemaHash: "schema",
       moduleGraphHash: "modules",
       contractId: CURRENT_WIRE_CONTRACT_ID,
     },
-    expiresAt,
+    settlement: {
+      mutationId,
+      inserts: [],
+      schedules: [],
+      uploads: [],
+      revisions: [],
+      outcome: "rejected" as const,
+      error: { code: "EMBEDDED_REJECTED" },
+    },
+    changes: [],
+    revisions: [],
   };
 }
 
-describe("replay revision captures", () => {
-  test("stores bytes once, hydrates them only while consuming, and accepts an identical retry", async () => {
+describe("the request ledger", () => {
+  test("a retry on the same request carrying another mutation is refused", async () => {
     const state = memory();
     const ctx = { db: state.db };
-    const input = await request("replay:1", "request:1", readTime() + 60_000);
-    await handler<null>(replayWrite)(ctx, input);
-
-    const replay = state.table("replays")[0]!;
-    const reference = (replay.revisionCheckpoints as Array<Record<string, unknown>>)[0]!;
-    expect(reference.snapshots).toEqual([expect.objectContaining({ field: "body", kind: "text" })]);
-    expect((reference.snapshots as Array<Record<string, unknown>>)[0]).not.toHaveProperty("bytes");
-    expect(state.table("chunks")).toHaveLength(1);
-    expect(state.table("captures")).toHaveLength(1);
-
-    await handler<null>(replayWrite)(ctx, input);
+    await handler(commit)(ctx, { request: await envelope("first", "request:1") });
     expect(state.table("replays")).toHaveLength(1);
-    expect(state.table("replicas")).toHaveLength(1);
-    expect(state.table("chunks")).toHaveLength(1);
-    expect(state.table("captures")).toHaveLength(1);
-
-    const consumed = await handler<Record<string, unknown> | null>(replayConsume)(ctx, {
-      requestId: "request:1",
-      functionName: "documents:write",
-    });
-    const consumedCheckpoint = (
-      consumed!.revisionCheckpoints as Array<Record<string, unknown>>
-    )[0]!;
-    expect(consumedCheckpoint.rowId).toBe("documents:1");
-    expect(
-      (consumedCheckpoint.snapshots as Array<Record<string, unknown>>)[0]!.bytes,
-    ).toBeInstanceOf(ArrayBuffer);
     await expect(
-      handler<Record<string, unknown> | null>(replayConsume)(ctx, {
-        requestId: "request:1",
-        functionName: "documents:write",
+      handler(commit)(ctx, {
+        request: { ...(await envelope("second", "request:1")), commitSeq: 2n },
       }),
-    ).resolves.toBeNull();
+    ).rejects.toThrow(/reused/);
   });
 
-  test("the replay sweep removes only unreferenced capture blobs", async () => {
+  test("the sweep retires only rows past their window", async () => {
     const state = memory();
     const ctx = { db: state.db };
-    const source = await checkpoint();
-    await handler<null>(replayWrite)(
-      ctx,
-      await request("expired", "request:expired", readTime() + 60_000, [source]),
-    );
-    await handler<null>(replayWrite)(
-      ctx,
-      await request("live", "request:live", readTime() + 60_000, [source]),
-    );
-    const expired = state.table("replays").find((row) => row.replayId === "expired")!;
-    expired.expiresAt = 0;
-
-    await handler<null>(replaySweep)(ctx, {});
-    expect(state.table("captures").map((row) => row.captureId)).toEqual(["live:0"]);
-    expect(state.table("chunks")).toHaveLength(1);
-
-    const blobId = state.table("blobs")[0]!._id as string;
-    await state.db.insert("snapshots", {
-      revId: "retained",
-      field: "body",
-      kind: "text",
-      blobId,
+    await state.db.insert("replays", {
+      tokenHash: await replayTokenHash("request:expired", "documents:write"),
+      fingerprint: "expired",
+      replicaId: "0123456789abcdef0123456789abcdef",
+      mutationId: "expired",
+      expiresAt: 0,
     });
-    state.table("replays").find((row) => row.replayId === "live")!.expiresAt = 0;
+    await state.db.insert("replays", {
+      tokenHash: await replayTokenHash("request:live", "documents:write"),
+      fingerprint: "live",
+      replicaId: "0123456789abcdef0123456789abcdef",
+      mutationId: "live",
+      expiresAt: readTime() + 60_000,
+    });
     await handler<null>(replaySweep)(ctx, {});
-    expect(state.table("captures")).toHaveLength(0);
-    expect(state.table("blobs")).toHaveLength(1);
-    expect(state.table("chunks")).toHaveLength(1);
+    expect(state.table("replays").map((row) => row.mutationId)).toEqual(["live"]);
   });
 });
 
@@ -305,10 +232,12 @@ describe("replica settlement progress", () => {
     const ctx = { db: state.db };
 
     await expect(
-      handler(replayWrite)(ctx, {
-        ...(await request("invalid", "request:invalid", readTime() + 60_000)),
-        commitSeq: 3n,
-        consumedSeq: 3n,
+      handler(commit)(ctx, {
+        request: {
+          ...(await envelope("invalid", "request:invalid")),
+          commitSeq: 3n,
+          consumedSeq: 3n,
+        },
       }),
     ).rejects.toThrow(/cannot include/);
     expect(state.table("replicas")).toEqual([]);
@@ -399,11 +328,13 @@ describe("replica settlement progress", () => {
       consumedSeq: 79n,
     });
 
-    await handler(replayWrite)(ctx, {
-      ...(await request("stale", "request:stale", readTime() + 60_000)),
-      identity: "identity",
-      commitSeq: 80n,
-      consumedSeq: 0n,
+    await handler(commit)(ctx, {
+      request: {
+        ...(await envelope("stale", "request:stale")),
+        identity: "identity",
+        commitSeq: 80n,
+        consumedSeq: 0n,
+      },
     });
 
     expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 80n, consumedSeq: 79n });
