@@ -1474,8 +1474,8 @@ async function crdtRead(
 }
 
 /** The newest applied effects carried on the pull result; bounded so a result stays small. */
-const RECENT_TAIL_EFFECTS = 8;
-const RECENT_TAIL_BYTES = 8 * 1024;
+const RECENT_TAIL_EFFECTS = 16;
+const RECENT_TAIL_BYTES = 16 * 1024;
 /**
  * A window is carried only while the field is being edited. A replica behind on a field that has
  * been quiet this long caught up through an ordinary fetch long ago, so the window would only add
