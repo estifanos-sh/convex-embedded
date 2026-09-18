@@ -439,7 +439,7 @@ test("continuous input authors immediately and coalesces successors within a bou
   vi.useFakeTimers();
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(model.bind(), target, initial, { commitCadenceMs: 160 });
   try {
     const editor = target.editor();
     const first = editor.prosemirrorState.tr.insertText("1", 4);

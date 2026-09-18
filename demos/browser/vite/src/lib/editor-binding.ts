@@ -24,7 +24,12 @@ type TransactionBatch = {
   transaction: EditorTransaction;
 };
 
-const DEFAULT_COMMIT_CADENCE_MS = 160;
+/**
+ * One frame. The first edit of a burst commits at once; edits that land while that commit is in
+ * flight, or within the frame after it, become the next group. Anything longer only holds a
+ * keystroke back from the wire — the hosted round trip, not the group count, bounds throughput.
+ */
+const DEFAULT_COMMIT_CADENCE_MS = 16;
 
 /** One binding decision, for a diagnostic listener; never on the document path. */
 export type EditorBindingTrace =
