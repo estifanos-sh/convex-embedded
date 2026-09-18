@@ -34,6 +34,8 @@ const engines = vi.hoisted(() => {
       },
       exportClock: () => ({ epoch: "0", usable: true, root: "", leaves: [], heights: [] }),
       verify: async () => "admitted",
+      placed: () => ({ groupId: `mock:${created.length}:${sources}`, height: 1n }),
+      groupHeights: () => [],
       snapshot(max: number) {
         const snapshot = new Uint8Array([sources, bytes]);
         return snapshot.byteLength > max ? null : snapshot;
@@ -44,7 +46,10 @@ const engines = vi.hoisted(() => {
   return { created, clocks, FieldEngine };
 });
 
-vi.mock("../../src/component/merge/engine", () => ({ FieldEngine: engines.FieldEngine }));
+vi.mock("../../src/component/merge/engine", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/component/merge/engine")>()),
+  FieldEngine: engines.FieldEngine,
+}));
 
 import { remove } from "../../src/component/crdt";
 import { crdtValue } from "../../src/component/merge/field";
@@ -59,8 +64,20 @@ import {
 } from "../../src/component/rev";
 import schema from "../../src/component/schema";
 import { embeddedComponentModules } from "../../src/component/local";
-import { causalRead, commit, materialize } from "../../src/component/protocol";
+import {
+  causalRead,
+  commit,
+  fold as foldAction,
+  foldRead,
+  foldWrite,
+  materialize,
+} from "../../src/component/protocol";
+import { getFunctionName } from "convex/server";
 import { commitTsPlaceholder } from "../../src/runtime/pending";
+import { GroupAuthor } from "../testkit/merge/author";
+import { claimedContextRoot } from "../../src/merge/context";
+import { fromHex } from "../../src/merge/identity";
+import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 
@@ -96,6 +113,7 @@ function rank(left: unknown, right: unknown) {
   if (left === right) return 0;
   if (left === undefined) return -1;
   if (right === undefined) return 1;
+  if (typeof left === "bigint" && typeof right === "bigint") return left < right ? -1 : 1;
   return (left as never) < (right as never) ? -1 : 1;
 }
 
@@ -180,6 +198,16 @@ function database(seed: Record<string, Row[]>, options: DatabaseOptions = {}) {
   let transactionBytes = 0;
   let effectIteratorCalls = 0;
   let effectIteratorRows = 0;
+  // Every write in one fake transaction resolves `db.vars.commitTs` to the same timestamp; a test
+  // that commits again calls `beginCommit` so the next writes land later in the log.
+  let commitTs = 1_000n;
+  const resolved = (value: Record<string, unknown>) =>
+    Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        entry === commitTsPlaceholder ? commitTs : entry,
+      ]),
+    );
   const charge = (values: Row[]) => {
     if (options.transactionBytes === undefined) return;
     transactionBytes += values.reduce((total, row) => total + databaseRowBytes(row), 0);
@@ -205,14 +233,14 @@ function database(seed: Record<string, Row[]>, options: DatabaseOptions = {}) {
     insert: async (table: string, value: Record<string, unknown>) => {
       sequence += 1;
       const _id = `${table}:${sequence}`;
-      rows(table).push({ ...value, _id, _creationTime: sequence });
+      rows(table).push({ ...resolved(value), _id, _creationTime: sequence });
       inserted.push({ table, value });
       return _id;
     },
     patch: async (table: string, id: string, value: Record<string, unknown>) => {
       const row = rows(table).find((entry) => entry._id === id);
       if (!row) throw new Error(`Missing ${table} row ${id}.`);
-      Object.assign(row, value);
+      Object.assign(row, resolved(value));
       patched.push({ table, id, value });
     },
     delete: async (table: string, id: string) => {
@@ -286,6 +314,10 @@ function database(seed: Record<string, Row[]>, options: DatabaseOptions = {}) {
     patched,
     effectIteratorCalls: () => effectIteratorCalls,
     effectIteratorRows: () => effectIteratorRows,
+    beginCommit: () => {
+      commitTs += 1n;
+    },
+    commitTs: () => commitTs,
     table: (name: string) => rows(name),
     transaction: async <T>(run: () => Promise<T>): Promise<T> => {
       const before = structuredClone(tables);
@@ -980,6 +1012,9 @@ describe("CRDT maintenance", () => {
           epoch: 2,
           state: "ready",
           blobId: "blob:1",
+          bytes: 3,
+          hash,
+          clock: expect.any(ArrayBuffer),
           createdAt: expect.any(Number),
           updatedAt: expect.any(Number),
         },
@@ -1750,6 +1785,53 @@ async function commitEffect(input: {
   };
 }
 
+/**
+ * A canonical structural update: one group by `actorId` at `counter`, standing on `context`,
+ * assigning one root key. The application-authorized intent is the update's own digest.
+ */
+async function structuralEffect(input: {
+  effectId: string;
+  actorId: string;
+  counter: bigint;
+  epoch?: bigint;
+  context?: Array<{ actorId: string; counter: bigint; height: bigint }>;
+  field?: string;
+}): Promise<CommitEffect> {
+  const epoch = input.epoch ?? 0n;
+  const context = (input.context ?? []).map((leaf) => ({
+    actor: fromHex(leaf.actorId),
+    counter: leaf.counter,
+    height: leaf.height,
+  }));
+  const groupId = new Uint8Array(24);
+  groupId.set(fromHex(input.actorId));
+  new DataView(groupId.buffer).setBigUint64(16, input.counter, false);
+  const author = new GroupAuthor(
+    {
+      groupId,
+      epoch,
+      authorContextRoot: fromHex(claimedContextRoot(epoch, context)),
+      authorContext: context,
+    },
+    "map",
+  );
+  author.mapAssign(null, `k${input.counter}`, { kind: "string", value: "v" });
+  const frame = author.finish().bytes;
+  const payload = new Uint8Array(frame).buffer as ArrayBuffer;
+  const hash = await bytesHash(payload);
+  return {
+    effectId: input.effectId,
+    actorId: input.actorId,
+    table: "documents",
+    rowId: "documents:1",
+    field: input.field ?? "body",
+    kind: "doc",
+    payload,
+    hash,
+    intent: { op: "apply", updateHash: hash },
+  };
+}
+
 function commitRequest(crdt: CommitEffect[], witnesses: unknown[] = []) {
   return {
     kind: "apply",
@@ -1788,11 +1870,11 @@ function transactionMeta(bytesWritten: number) {
   };
 }
 
-function commitContext() {
-  const store = database({});
+function commitContext(store = database({})) {
   return {
     db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
     meta: transactionMeta(8 * 1024 * 1024),
+    scheduler: { runAfter: async () => undefined },
   };
 }
 
@@ -2047,33 +2129,78 @@ describe("CRDT verification engine", () => {
     expect(engines.created).toEqual(["field"]);
   });
 
-  test("settles a doc apply effect through the same engine", async () => {
-    const settlement = await settleEffects([
-      await commitEffect({
+  test("places a structural update by its context and reads no history for it", async () => {
+    const store = database({});
+    const ctx = commitContext(store);
+    engines.created.length = 0;
+    const effect = await structuralEffect({
+      effectId: "effect:1",
+      actorId: "00000000000000000000000000000042",
+      counter: 0n,
+    });
+    const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(ctx, {
+      request: commitRequest([effect]),
+    });
+    expect(settlement.crdt).toEqual([
+      expect.objectContaining({ effectId: "effect:1", hash: effect.hash }),
+    ]);
+    expect(engines.created).toEqual([]);
+    expect(store.table("groups")).toEqual([
+      expect.objectContaining({
+        groupId: "00000000000000000000000000000042:0",
         effectId: "effect:1",
-        field: "body",
-        kind: "doc",
-        actorId: "00000000000000000000000000000042",
-        intent: { op: "apply", updateHash: "update:1" },
+        height: 1n,
       }),
     ]);
-    expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1"]);
-    expect(engines.created).toEqual(["field"]);
+    expect(store.table("effects")).toEqual([
+      expect.objectContaining({ state: "applied", appendCursor: store.commitTs(), ordinal: 0 }),
+    ]);
   });
 
-  test("advances the append cursor for an effect whose ID sorts below the prior one", async () => {
-    const ctx = commitContext();
-    const append = async (effectId: string, replay: string, actorId: string, intent: unknown) =>
-      await handler<{ crdt: Array<{ effectId: string; cursor: string }> }>(commit)(ctx, {
+  test("defers a structural update standing on a group the field has not applied", async () => {
+    const store = database({});
+    const effect = await structuralEffect({
+      effectId: "effect:early",
+      actorId: "00000000000000000000000000000042",
+      counter: 1n,
+      context: [{ actorId: "00000000000000000000000000000042", counter: 0n, height: 1n }],
+    });
+    await expect(
+      handler(commit)(commitContext(store), { request: commitRequest([effect]) }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ConvexError && (error.data as { code: string }).code === "EMBEDDED_REBASE",
+    );
+    expect(store.table("groups")).toEqual([]);
+  });
+
+  test("refuses a structural update whose context claims a height the field did not place", async () => {
+    const store = database({});
+    const ctx = commitContext(store);
+    await handler(commit)(ctx, {
+      request: commitRequest([
+        await structuralEffect({
+          effectId: "effect:1",
+          actorId: "00000000000000000000000000000042",
+          counter: 0n,
+        }),
+      ]),
+    });
+    store.beginCommit();
+    await expect(
+      handler(commit)(ctx, {
         request: {
           ...commitRequest([
-            await commitEffect({ effectId, field: "body", kind: "text", actorId, intent }),
+            await structuralEffect({
+              effectId: "effect:2",
+              actorId: "00000000000000000000000000000043",
+              counter: 0n,
+              context: [{ actorId: "00000000000000000000000000000042", counter: 0n, height: 7n }],
+            }),
           ]),
-          replayId: replay,
-          fingerprint: `fingerprint:${replay}`,
-          logicalFingerprint: `logical:${replay}`,
+          replayId: "replay:2",
           settlement: {
-            mutationId: `mutation:${replay}`,
+            mutationId: "mutation:2",
             inserts: [],
             schedules: [],
             uploads: [],
@@ -2082,64 +2209,100 @@ describe("CRDT verification engine", () => {
             result: null,
           },
         },
-      });
-    const seeded = await append("effect:b", "replay:1", SEED_ACTOR, {
-      op: "initialize",
-      value: "",
-    });
-    const spliced = await append("effect:a", "replay:2", "00000000000000000000000000000042", {
-      op: "splice",
-      index: 0,
-      delete: 0,
-      insert: "x",
-    });
-
-    expect(seeded.crdt[0]!.cursor < spliced.crdt[0]!.cursor).toBe(true);
-    await expect(
-      handler(causalRead)(ctx, {
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        epoch: 0,
-        cursor: seeded.crdt[0]!.cursor,
       }),
-    ).resolves.toMatchObject({ effects: [{ effectId: "effect:a" }], isDone: true });
+    ).rejects.toThrow("context does not resolve");
   });
 
-  test("orders two effects appended to one field by a single commit", async () => {
-    const ctx = commitContext();
-    const settled = await handler<{ crdt: Array<{ effectId: string; cursor: string }> }>(commit)(
-      ctx,
-      {
-        request: commitRequest([
-          await commitEffect({
-            effectId: "effect:z",
-            field: "body",
-            kind: "text",
-            actorId: SEED_ACTOR,
-            intent: { op: "initialize", value: "" },
-          }),
-          await commitEffect({
-            effectId: "effect:y",
-            field: "body",
-            kind: "text",
-            actorId: "00000000000000000000000000000042",
-            intent: { op: "splice", index: 0, delete: 0, insert: "x" },
+  test("places a structural update above the groups it stands on and pages it after them", async () => {
+    const store = database({});
+    const ctx = commitContext(store);
+    await handler(commit)(ctx, {
+      request: commitRequest([
+        await structuralEffect({
+          effectId: "effect:1",
+          actorId: "00000000000000000000000000000042",
+          counter: 0n,
+        }),
+      ]),
+    });
+    const first = store.commitTs();
+    store.beginCommit();
+    await handler(commit)(ctx, {
+      request: {
+        ...commitRequest([
+          await structuralEffect({
+            effectId: "effect:2",
+            actorId: "00000000000000000000000000000043",
+            counter: 0n,
+            context: [{ actorId: "00000000000000000000000000000042", counter: 0n, height: 1n }],
           }),
         ]),
+        replayId: "replay:2",
+        settlement: {
+          mutationId: "mutation:2",
+          inserts: [],
+          schedules: [],
+          uploads: [],
+          revisions: [],
+          outcome: "applied",
+          result: null,
+        },
       },
-    );
+    });
+    expect(store.table("groups").map((row) => [row.groupId, row.height])).toEqual([
+      ["00000000000000000000000000000042:0", 1n],
+      ["00000000000000000000000000000043:0", 2n],
+    ]);
+    const page = await handler<{
+      effects: Array<{ effectId: string; cursor: string }>;
+      isDone: boolean;
+    }>(causalRead)(ctx, {
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      epoch: 0,
+      cursor: first.toString().padStart(20, "0"),
+    });
+    expect(page).toMatchObject({ effects: [{ effectId: "effect:2" }], isDone: true });
+    expect(page.effects[0]!.cursor > first.toString().padStart(20, "0")).toBe(true);
+  });
 
-    expect(settled.crdt[0]!.cursor < settled.crdt[1]!.cursor).toBe(true);
+  test("keeps the effects one commit applied to a field together at one cursor", async () => {
+    const store = database({});
+    const ctx = commitContext(store);
+    await handler(commit)(ctx, {
+      request: commitRequest([
+        await structuralEffect({
+          effectId: "effect:a",
+          actorId: "00000000000000000000000000000042",
+          counter: 0n,
+        }),
+        await structuralEffect({
+          effectId: "effect:b",
+          actorId: "00000000000000000000000000000042",
+          counter: 1n,
+          context: [{ actorId: "00000000000000000000000000000042", counter: 0n, height: 1n }],
+        }),
+      ]),
+    });
+    expect(
+      store.table("effects").map((row) => [row.effectId, row.appendCursor, row.ordinal]),
+    ).toEqual([
+      ["effect:a", store.commitTs(), 0],
+      ["effect:b", store.commitTs(), 1],
+    ]);
     await expect(
       handler(causalRead)(ctx, {
         table: "documents",
         rowId: "documents:1",
         field: "body",
         epoch: 0,
-        cursor: settled.crdt[0]!.cursor,
+        cursor: null,
       }),
-    ).resolves.toMatchObject({ effects: [{ effectId: "effect:y" }], isDone: true });
+    ).resolves.toMatchObject({
+      effects: [{ effectId: "effect:a" }, { effectId: "effect:b" }],
+      isDone: true,
+    });
   });
 
   test("accepts a genesis witness whose hosted tail this client authored itself", async () => {
@@ -2262,16 +2425,16 @@ interface FoldOptions {
   tail?: number;
 }
 
-describe("CRDT push fold", () => {
-  const cursor = (index: number) => String(index).padStart(15, "0");
+describe("CRDT fold", () => {
+  const FIELD_ID = "field:1";
 
   function foldSeed(links: Row[] = [], options: FoldOptions = {}) {
-    const tail = options.tail ?? 3;
+    const tail = options.tail ?? 4;
     const checkpointBytes = options.checkpointBytes ?? 2;
     return {
       fields: [
         {
-          _id: "field:1",
+          _id: FIELD_ID,
           table: "documents",
           rowId: "documents:1",
           field: "body",
@@ -2283,23 +2446,28 @@ describe("CRDT push fold", () => {
       checkpoints: [
         {
           _id: "checkpoint:1",
-          fieldId: "field:1",
+          fieldId: FIELD_ID,
           epoch: 1,
           state: "ready",
-          throughCursor: cursor(0),
+          throughCursor: 100n,
           blobId: "blob:1",
+          bytes: checkpointBytes,
+          hash: "hash:1",
         },
       ],
       effects: Array.from({ length: tail }, (_, index) => ({
         _id: `payload:${index}`,
+        effectId: `effect:${index}`,
+        hash: `hash:effect:${index}`,
         state: "applied",
-        fieldId: "field:1",
+        fieldId: FIELD_ID,
         epoch: 1,
         table: "documents",
         rowId: "documents:1",
         field: "body",
         kind: "doc",
-        appendCursor: cursor(index + 1),
+        appendCursor: 100n + BigInt(index + 1),
+        ordinal: 0,
         bytes: new Uint8Array([1, 2, 3, 4]).buffer,
       })),
       blobs: [blobRow({ _id: "blob:1", bytes: checkpointBytes, chunks: 1 })],
@@ -2316,29 +2484,68 @@ describe("CRDT push fold", () => {
     };
   }
 
+  /** Run the fold action against one fake store, dispatching its query and mutation by name. */
   async function fold(links: Row[] = [], options: FoldOptions = {}) {
     const store = database(foldSeed(links, options));
-    const ctx = {
+    const inner = {
       db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
-      meta: transactionMeta(options.headroom ?? 8 * 1024 * 1024),
+      meta: transactionMeta(8 * 1024 * 1024),
     };
-    await handler(commit)(ctx, {
-      request: commitRequest(
-        await Promise.all(
-          Array.from({ length: options.effects ?? 1 }, (_, index) =>
-            commitEffect({
-              effectId: `effect:${index + 1}`,
-              field: "body",
-              kind: "doc",
-              actorId: "00000000000000000000000000000042",
-              intent: { op: "apply", updateHash: `update:${index + 1}` },
-            }),
-          ),
-        ),
-      ),
-    });
+    const dispatch = async (reference: unknown, args: unknown) => {
+      const name = getFunctionName(reference as never);
+      if (name === "protocol:foldRead") return await handler(foldRead)(inner, args);
+      if (name === "protocol:foldWrite") return await handler(foldWrite)(inner, args);
+      throw new Error(`Unexpected function ${name}.`);
+    };
+    await handler(foldAction)(
+      { runQuery: dispatch, runMutation: dispatch },
+      { fieldId: FIELD_ID, epoch: 1 },
+    );
     return store;
   }
+
+  test("a push landing at a fold height schedules the fold once per field", async () => {
+    const store = database({});
+    const scheduled: unknown[] = [];
+    const ctx = {
+      ...commitContext(store),
+      scheduler: {
+        runAfter: async (delay: number, reference: unknown, args: unknown) => {
+          scheduled.push([delay, getFunctionName(reference as never), args]);
+        },
+      },
+    };
+    const actor = "00000000000000000000000000000042";
+    let context: Array<{ actorId: string; counter: bigint; height: bigint }> = [];
+    for (let counter = 0n; counter < 16n; counter += 1n) {
+      store.beginCommit();
+      await handler(commit)(ctx, {
+        request: {
+          ...commitRequest([
+            await structuralEffect({
+              effectId: `effect:${counter}`,
+              actorId: actor,
+              counter,
+              context,
+            }),
+          ]),
+          replayId: `replay:${counter}`,
+          settlement: {
+            mutationId: `mutation:${counter}`,
+            inserts: [],
+            schedules: [],
+            uploads: [],
+            revisions: [],
+            outcome: "applied",
+            result: null,
+          },
+        },
+      });
+      context = [{ actorId: actor, counter, height: counter + 1n }];
+    }
+    const fieldId = store.table("fields")[0]!._id;
+    expect(scheduled).toEqual([[0, "protocol:fold", { fieldId, epoch: 0 }]]);
+  });
 
   test("replaces the checkpoint it folded from and removes the superseded one", async () => {
     const store = await fold();
@@ -2346,13 +2553,19 @@ describe("CRDT push fold", () => {
 
     expect(checkpoints).toHaveLength(1);
     expect(checkpoints[0]?._id).not.toBe("checkpoint:1");
-    expect(checkpoints[0]).toMatchObject({ epoch: 1, fieldId: "field:1", state: "ready" });
+    expect(checkpoints[0]).toMatchObject({
+      epoch: 1,
+      fieldId: FIELD_ID,
+      state: "ready",
+      bytes: 2,
+      hash: expect.any(String),
+    });
     expect(checkpoints[0]?.sourceCheckpointId).toBeUndefined();
     expect(store.table("blobs").map((row) => row._id)).not.toContain("blob:1");
     expect(store.table("chunks").map((row) => row._id)).not.toContain("chunk:1");
   });
 
-  test("stores the fold's clock beside the checkpoint and restores it on the next verify", async () => {
+  test("stores the fold's clock beside the checkpoint", async () => {
     const seeded = engines.clocks.length;
     const store = await fold();
     const [folded] = store.table("checkpoints");
@@ -2361,36 +2574,16 @@ describe("CRDT push fold", () => {
     ]);
     const stored = folded?.clock as ArrayBuffer | undefined;
     expect(stored).toBeInstanceOf(ArrayBuffer);
-    const clock = JSON.parse(new TextDecoder().decode(stored));
-    expect(clock).toEqual({ epoch: "0", usable: true, root: "", leaves: [], heights: [] });
-
-    const ctx = {
-      db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
-      meta: transactionMeta(8 * 1024 * 1024),
-    };
-    const next = commitRequest([
-      await commitEffect({
-        effectId: "effect:next",
-        field: "body",
-        kind: "doc",
-        actorId: "00000000000000000000000000000042",
-        intent: { op: "apply", updateHash: "update:next" },
-      }),
-    ]);
-    await handler(commit)(ctx, {
-      request: {
-        ...next,
-        commitSeq: 2n,
-        replayId: "replay:2",
-        fingerprint: "fingerprint:2",
-        logicalFingerprint: "logical:2",
-        settlement: { ...next.settlement, mutationId: "mutation:2" },
-      },
+    expect(JSON.parse(new TextDecoder().decode(stored))).toEqual({
+      epoch: "0",
+      usable: true,
+      root: "",
+      leaves: [],
+      heights: [],
     });
-    expect(engines.clocks.at(-1), "the folded checkpoint imports with its clock").toEqual(clock);
   });
 
-  test("folds the checkpoint, its tail, and the effect into one causal base", async () => {
+  test("folds the checkpoint and its whole tail into one causal base", async () => {
     const store = await fold();
     const [blobId] = store
       .table("checkpoints")
@@ -2401,43 +2594,39 @@ describe("CRDT push fold", () => {
     expect(new Uint8Array(chunk?.bytes as ArrayBuffer)[0]).toBe(5);
   });
 
-  test("carries the committed effect's cursor as the new causal boundary", async () => {
+  test("carries the newest folded effect's cursor as the new causal boundary", async () => {
     const store = await fold();
     const [folded] = store.table("checkpoints");
-    const newest = store
-      .table("effects")
-      .map((row) => row.appendCursor as string)
-      .sort()
-      .at(-1);
-
-    expect(folded?.throughCursor).toBe(newest);
+    expect(folded?.throughCursor).toBe(104n);
   });
 
   test("leaves a tail below the minimum effect count unfolded", async () => {
-    const store = await fold([], { tail: 2 });
-
+    const store = await fold([], { tail: 3 });
     expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
   });
 
   test("leaves a tail that has not paid for the rewrite unfolded", async () => {
     const store = await fold([], { checkpointBytes: 100 });
-
     expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
   });
 
-  test("refuses a fold the transaction has no headroom to write", async () => {
-    const store = await fold([], { headroom: 1 });
-
+  test("writes nothing when another fold already moved the field past what it read", async () => {
+    const store = database(foldSeed());
+    const inner = {
+      db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
+      meta: transactionMeta(8 * 1024 * 1024),
+    };
+    await handler(foldWrite)(inner, {
+      fieldId: FIELD_ID,
+      epoch: 1,
+      throughCursor: 104n,
+      supersedes: "checkpoint:stale",
+      hash: "hash:late",
+      chunks: [{ bytes: new Uint8Array([1]).buffer, hash: "hash:chunk" }],
+      clock: new Uint8Array([0]).buffer,
+    });
     expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
-  });
-
-  test("folds once for a batch of effects landing on one field", async () => {
-    const store = await fold([], { effects: 3 });
-    const checkpoints = store.table("checkpoints");
-
-    expect(checkpoints).toHaveLength(1);
-    expect(checkpoints[0]?._id).not.toBe("checkpoint:1");
-    expect(store.table("blobs")).toHaveLength(1);
+    expect(store.table("blobs").map((row) => row._id)).toEqual(["blob:1"]);
   });
 
   test("keeps a checkpoint a retained revision pins and records it as the source", async () => {

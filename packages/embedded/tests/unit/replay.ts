@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   progress,
   replayConsume,
+  replaySweep,
   replayTokenHash,
   replayWrite,
 } from "../../src/component/protocol";
@@ -203,7 +204,7 @@ describe("replay revision captures", () => {
     ).resolves.toBeNull();
   });
 
-  test("replay expiry removes only unreferenced capture blobs", async () => {
+  test("the replay sweep removes only unreferenced capture blobs", async () => {
     const state = memory();
     const ctx = { db: state.db };
     const source = await checkpoint();
@@ -218,10 +219,7 @@ describe("replay revision captures", () => {
     const expired = state.table("replays").find((row) => row.replayId === "expired")!;
     expired.expiresAt = 0;
 
-    await handler<null>(replayWrite)(
-      ctx,
-      await request("trigger", "request:trigger", readTime() + 60_000, []),
-    );
+    await handler<null>(replaySweep)(ctx, {});
     expect(state.table("captures").map((row) => row.captureId)).toEqual(["live:0"]);
     expect(state.table("chunks")).toHaveLength(1);
 
@@ -233,10 +231,7 @@ describe("replay revision captures", () => {
       blobId,
     });
     state.table("replays").find((row) => row.replayId === "live")!.expiresAt = 0;
-    await handler<null>(replayWrite)(
-      ctx,
-      await request("trigger:2", "request:trigger:2", readTime() + 60_000, []),
-    );
+    await handler<null>(replaySweep)(ctx, {});
     expect(state.table("captures")).toHaveLength(0);
     expect(state.table("blobs")).toHaveLength(1);
     expect(state.table("chunks")).toHaveLength(1);
