@@ -66,7 +66,6 @@ export const settlementFields = {
       field: v.string(),
       kind: crdtKindValidator,
       hash: v.string(),
-      cursor: v.string(),
     }),
   ),
   authoritative: v.array(

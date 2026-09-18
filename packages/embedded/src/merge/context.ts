@@ -59,6 +59,36 @@ const rootOf = (epoch: bigint, trie: ClockTrie): string =>
 /** The group a context leaf names, spelled as the engine keys groups. */
 export const leafGroupId = (leaf: ContextLeaf): string => `${hex(leaf.actor)}:${leaf.counter}`;
 
+/** The root the wire carries for `claimed` at `epoch`, as `resolve` recomputes it. */
+export const claimedContextRoot = (epoch: bigint, claimed: readonly ContextLeaf[]): string =>
+  contextRoot(LINEAGE, epoch, claimed).slice(3);
+
+/**
+ * Resolve a claimed context against the heights `heightOf` knows: every leaf names a distinct
+ * actor's group at the height it was placed, and the leaves digest to the root. `undefined` when
+ * the claim does not hold; the caller decides whether a leaf it cannot find is early or wrong.
+ */
+export const resolveClaimedContext = (
+  epoch: bigint,
+  contextRootHex: string,
+  claimed: readonly ContextLeaf[],
+  heightOf: (groupId: string) => bigint | undefined,
+): ResolvedContext | undefined => {
+  let maximum = 0n;
+  const dependencies: string[] = [];
+  const seen = new Set<string>();
+  for (const leaf of claimed) {
+    const id = leafGroupId(leaf);
+    const actor = hex(leaf.actor);
+    if (seen.has(actor) || heightOf(id) !== leaf.height) return undefined;
+    seen.add(actor);
+    dependencies.push(id);
+    if (leaf.height > maximum) maximum = leaf.height;
+  }
+  if (claimedContextRoot(epoch, claimed) !== contextRootHex) return undefined;
+  return { height: maximum + 1n, dependencies };
+};
+
 /**
  * This field's causal clock, advanced in delivery order.
  *
@@ -106,20 +136,10 @@ export class ContextClock {
     if (!this.#usable) return undefined;
     const cached = this.#resolved.get(contextRootHex);
     if (cached !== undefined) return cached;
-    let maximum = 0n;
-    const dependencies: string[] = [];
-    const seen = new Set<string>();
-    for (const leaf of claimed) {
-      const id = leafGroupId(leaf);
-      const actor = hex(leaf.actor);
-      if (seen.has(actor) || this.#heights.get(id) !== leaf.height) return undefined;
-      seen.add(actor);
-      dependencies.push(id);
-      if (leaf.height > maximum) maximum = leaf.height;
-    }
-    if (contextRoot(LINEAGE, this.#epoch, claimed).slice(3) !== contextRootHex) return undefined;
-    const context = { height: maximum + 1n, dependencies };
-    this.#resolved.set(contextRootHex, context);
+    const context = resolveClaimedContext(this.#epoch, contextRootHex, claimed, (id) =>
+      this.#heights.get(id),
+    );
+    if (context !== undefined) this.#resolved.set(contextRootHex, context);
     return context;
   }
 

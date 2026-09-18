@@ -103,23 +103,50 @@ export default defineSchema({
     kind: crdtKindValidator,
     actorId: v.string(),
     intent: crdtEffectValidator.fields.intent,
-    appendCursor: v.optional(v.string()),
+    /**
+     * The effect's place in the field's log: the commit timestamp of the mutation that applied
+     * it. Assigned by the deployment at commit, so two pushes appending to one field never read
+     * what the other writes; strictly increasing, so a page read past a cursor misses nothing.
+     */
+    appendCursor: v.optional(v.commitTs()),
+    /**
+     * The effect's place among the effects one mutation applied to this field, in the order
+     * the replica authored them. Effects of one commit share a cursor; a page never splits them.
+     */
+    ordinal: v.optional(v.number()),
     bytes: v.bytes(),
     hash: v.string(),
     createdAt: v.number(),
   })
     .index("by_fieldid_and_epoch_and_effectid", ["fieldId", "epoch", "effectId"])
-    .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor"])
+    .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor", "ordinal"])
     .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
     .index("by_replayid_and_effectid", ["replayId", "effectId"]),
+
+  /**
+   * The field's causal clock, one row per applied group. A push proves the context it claims by
+   * reading the rows its leaves name — each a group this field applied, at the height the leaf
+   * says — and writes one row for the group it appends. Rows are written once and never
+   * changed, so pushes to one field read and write disjoint rows and never conflict.
+   */
+  groups: defineTable({
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    groupId: v.string(),
+    effectId: v.string(),
+    height: v.int64(),
+  }).index("by_fieldid_and_epoch_and_groupid", ["fieldId", "epoch", "groupId"]),
 
   checkpoints: defineTable({
     fieldId: v.id("fields"),
     epoch: v.number(),
     sourceCheckpointId: v.optional(v.id("checkpoints")),
-    throughCursor: v.optional(v.string()),
+    throughCursor: v.optional(v.int64()),
     state: v.union(v.literal("requested"), v.literal("ready"), v.literal("failed")),
     blobId: v.optional(v.id("blobs")),
+    /** The blob's size and digest, carried here so a pull reads the checkpoint row alone. */
+    bytes: v.optional(v.number()),
+    hash: v.optional(v.string()),
     /**
      * The causal clock the fold held over this checkpoint's frames, so a verify or read restores
      * it instead of re-deriving every intermediate root. Deployment-private and derivable: a

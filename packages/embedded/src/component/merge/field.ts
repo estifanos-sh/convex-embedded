@@ -7,6 +7,8 @@ import { v } from "convex/values";
 
 import { deleteResult, publicCrdtKind, publicCrdtKindValidator } from "../model";
 import schema from "../schema";
+import { WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
+import { clockDecode, FieldEngine } from "./engine";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type QueryCtx = GenericQueryCtx<DataModel>;
@@ -57,6 +59,75 @@ export async function crdtValue(ctx: QueryCtx, field: Field) {
                 failure: checkpoint.failure ?? "CRDT compaction failed.",
               }
             : undefined,
+  };
+}
+
+/**
+ * The field's current state folded into one snapshot: its ready checkpoint restored with the
+ * clock it was folded with, and every effect applied since. Reads the tail, so it belongs to
+ * paths that need the whole value at once — a revision, a fold — not to a push.
+ */
+export async function fieldStateFold(
+  ctx: QueryCtx | MutationCtx,
+  field: Field,
+  bounds: { chunks: number; effects: number },
+): Promise<{
+  engine: FieldEngine;
+  bytes: Uint8Array | null;
+  through: bigint | undefined;
+  tail: number;
+  tailBytes: number;
+}> {
+  const checkpoint = await readyCheckpointRead(ctx, field);
+  const engine = new FieldEngine();
+  if (checkpoint?.blobId) {
+    const chunks = await ctx.db
+      .query("chunks")
+      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
+      .take(bounds.chunks + 1);
+    if (chunks.length > bounds.chunks)
+      throw new Error("CRDT field checkpoint exceeds its bounded source.");
+    if (chunks.some((chunk, index) => chunk.ordinal !== index))
+      throw new Error("CRDT checkpoint blob is incomplete.");
+    const total = chunks.reduce((bytes, chunk) => bytes + chunk.bytes.byteLength, 0);
+    const joined = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) {
+      joined.set(new Uint8Array(chunk.bytes), at);
+      at += chunk.bytes.byteLength;
+    }
+    engine.importCheckpoint(
+      joined.buffer,
+      checkpoint.clock === undefined ? undefined : clockDecode(checkpoint.clock),
+    );
+  }
+  const tail = await ctx.db
+    .query("effects")
+    .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+      checkpoint?.throughCursor === undefined
+        ? q.eq("fieldId", field._id).eq("epoch", field.epoch)
+        : q
+            .eq("fieldId", field._id)
+            .eq("epoch", field.epoch)
+            .gt("appendCursor", checkpoint.throughCursor),
+    )
+    .take(bounds.effects + 1);
+  if (tail.length > bounds.effects) throw new Error("CRDT field tail exceeds its bounded source.");
+  let through = checkpoint?.throughCursor;
+  let tailBytes = 0;
+  for (const effect of tail) {
+    if (effect.state !== "applied" || typeof effect.appendCursor !== "bigint")
+      throw new Error("CRDT causal log contains an uncommitted effect.");
+    engine.import(effect.bytes);
+    through = effect.appendCursor;
+    tailBytes += effect.bytes.byteLength;
+  }
+  return {
+    engine,
+    bytes: engine.snapshot(WIRE_CHECKPOINT_MAX_BYTES),
+    through,
+    tail: tail.length,
+    tailBytes,
   };
 }
 

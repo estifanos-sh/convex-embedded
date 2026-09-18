@@ -17,7 +17,9 @@ import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
 import { inlineBlobInsert } from "./blob";
-import { readyCheckpointRead } from "./merge/field";
+import { clockEncode, FieldEngine } from "./merge/engine";
+import { fieldStateFold } from "./merge/field";
+import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 import { lineageEnsure, lineageRead } from "./merge/lineage";
 import {
   crdtKindValidator,
@@ -39,6 +41,8 @@ const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
 const internalQuery = internalQueryGeneric as QueryBuilder<DataModel, "internal">;
 const internalMutation = internalMutationGeneric as MutationBuilder<DataModel, "internal">;
 const MAX_CRDT_FIELDS = 64;
+/** A revision folds a field's whole tail; the bound matches what one push may verify. */
+const MAX_SNAPSHOT_EFFECTS = 8_191;
 const MAX_DELETE = 1024;
 const MAX_LINEAGE = 256;
 
@@ -351,14 +355,30 @@ export const restore = mutation({
       if (!field) throw new Error("CRDT revision field is unavailable.");
       const epoch = nextEpoch;
       const blobId = await inlineBlob(ctx, bytes, hash);
+      const engine = new FieldEngine();
+      if (bytes.byteLength > 0) engine.import(bytes);
       await ctx.db.insert("checkpoints", {
         fieldId: field._id,
         epoch,
         state: "ready",
         blobId,
+        bytes: bytes.byteLength,
+        hash,
+        clock: clockEncode(engine.exportClock()),
         createdAt: readTime(),
         updatedAt: readTime(),
       });
+      // The restored groups are the new epoch's clock: the next group any replica authors
+      // stands on them, and a push proves that by reading their rows.
+      for (const placed of engine.groupHeights()) {
+        await ctx.db.insert("groups", {
+          fieldId: field._id,
+          epoch,
+          groupId: placed.groupId,
+          effectId: `restore:${args.revId}`,
+          height: placed.height,
+        });
+      }
     }
     const active = await ctx.db
       .query("revisions")
@@ -547,10 +567,12 @@ async function liveSnapshots(ctx: MutationCtx, table: string, rowId: string) {
     fields
       .filter((field) => !field.detached)
       .map(async (field) => {
-        const checkpoint = await readyCheckpointRead(ctx, field);
-        if (!checkpoint?.blobId)
-          throw new Error(`Revision requires an explicit checkpoint for ${table}.${field.field}.`);
-        const bytes = await blobBytes(ctx, checkpoint.blobId);
+        const folded = await fieldStateFold(ctx, field, {
+          chunks: WIRE_CHECKPOINT_MAX_BYTES / WIRE_BLOB_CHUNK_BYTES,
+          effects: MAX_SNAPSHOT_EFFECTS,
+        });
+        const bytes =
+          folded.bytes === null ? new ArrayBuffer(0) : (folded.bytes.buffer as ArrayBuffer);
         return { field: field.field, kind: field.kind, bytes, hash: await bytesHash(bytes) };
       }),
   );

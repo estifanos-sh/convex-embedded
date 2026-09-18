@@ -1,11 +1,18 @@
 import type {
+  ActionBuilder,
   DataModelFromSchemaDefinition,
   GenericMutationCtx,
   GenericQueryCtx,
   MutationBuilder,
   QueryBuilder,
 } from "convex/server";
-import { mutationGeneric, queryGeneric } from "convex/server";
+import {
+  internalActionGeneric,
+  internalMutationGeneric,
+  internalQueryGeneric,
+  mutationGeneric,
+  queryGeneric,
+} from "convex/server";
 import { paginator } from "convex-helpers/server/pagination";
 import { ConvexError, getDocumentSize, v } from "convex/values";
 import type { Infer, Value } from "convex/values";
@@ -38,9 +45,10 @@ import {
   isWireContractId,
 } from "../contract/wire";
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
-import { FieldEngine } from "./merge/engine";
-import type { ClockSnapshot } from "../merge/context";
-import { checkpointRemove, readyCheckpointRead } from "./merge/field";
+import { internal } from "./_generated/api";
+import { clockDecode, clockEncode, decodeUpdate, FieldEngine } from "./merge/engine";
+import { placeUpdate } from "./merge/context";
+import { checkpointRemove, fieldStateFold, readyCheckpointRead } from "./merge/field";
 import { lineageEnsure, lineageRead } from "./merge/lineage";
 import { assertReplicaId, MAX_SETTLEMENT_PRUNE, settlementsPrune } from "./settlement";
 
@@ -85,6 +93,22 @@ type SettledCrdtIdentity = {
 
 const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
 const query = queryGeneric as QueryBuilder<DataModel, "public">;
+const internalMutation = internalMutationGeneric as MutationBuilder<DataModel, "internal">;
+const internalQuery = internalQueryGeneric as QueryBuilder<DataModel, "internal">;
+const internalAction = internalActionGeneric as ActionBuilder<DataModel, "internal">;
+
+/**
+ * A cursor on the wire is the effect's commit timestamp spelled as a fixed-width decimal, so the
+ * strings a replica holds order the way the timestamps do.
+ */
+const CURSOR_DIGITS = 20;
+const cursorWire = (cursor: bigint): string => cursor.toString().padStart(CURSOR_DIGITS, "0");
+const cursorParse = (cursor: string): bigint => {
+  if (!/^[0-9]{20}$/.test(cursor)) throw new Error("CRDT cursor is not a commit timestamp.");
+  return BigInt(cursor);
+};
+/** Every group placed at a multiple of this height asks the deployment to fold the field. */
+const FOLD_EVERY_HEIGHT = 16n;
 const MAX_WITNESS_TAIL = 256;
 const MAX_CHANGES = 1_024;
 const MAX_FILES = 1_024;
@@ -350,35 +374,32 @@ export const commit = mutation({
       );
     }
 
-    const appendCursors = new Map<string, string>();
     if (request.kind === "apply") {
       await crdtDetach(ctx, request.changes);
       const engines = engineCache();
-      const headroom = (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining;
-      const foldBudget = { bytes: Math.floor((headroom * 3) / 4) };
-      const lastOfField = new Map<string, string>();
+      const folds = new Map<
+        string,
+        { fieldId: DataModel["fields"]["document"]["_id"]; epoch: number }
+      >();
+      const ordinals = new Map<string, number>();
       for (const effect of request.crdt) {
-        lastOfField.set(
-          `${effect.table}\u0000${effect.rowId}\u0000${effect.field}`,
-          effect.effectId,
+        const fieldKey = `${effect.table}\u0000${effect.rowId}\u0000${effect.field}`;
+        const ordinal = ordinals.get(fieldKey) ?? 0;
+        ordinals.set(fieldKey, ordinal + 1);
+        const written = await crdtWrite(
+          ctx,
+          effect,
+          ordinal,
+          engines,
+          request.replayId,
+          request.settlement,
+          request.changes,
         );
+        if (written.fold)
+          folds.set(written.fieldId, { fieldId: written.fieldId, epoch: written.epoch });
       }
-      for (const effect of request.crdt) {
-        const foldable =
-          lastOfField.get(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`) ===
-          effect.effectId;
-        appendCursors.set(
-          effect.effectId,
-          await crdtWrite(
-            ctx,
-            effect,
-            engines(),
-            foldable ? foldBudget : undefined,
-            request.replayId,
-            request.settlement,
-            request.changes,
-          ),
-        );
+      for (const fold of folds.values()) {
+        await ctx.scheduler.runAfter(0, internal.protocol.fold, fold);
       }
       await fileWrite(ctx, request.files);
     } else {
@@ -393,12 +414,14 @@ export const commit = mutation({
       revisions: [...request.settlement.revisions, ...revisions],
       crdt:
         request.kind === "apply"
-          ? request.crdt.map(({ effectId, table, rowId, field, kind, hash }) => {
-              const cursor = appendCursors.get(effectId);
-              if (cursor === undefined)
-                throw new Error("CRDT effect was committed without an append cursor.");
-              return { effectId, table, rowId, field, kind, hash, cursor };
-            })
+          ? request.crdt.map(({ effectId, table, rowId, field, kind, hash }) => ({
+              effectId,
+              table,
+              rowId,
+              field,
+              kind,
+              hash,
+            }))
           : [],
       authoritative: request.changes.map(authoritativeChange),
     };
@@ -474,8 +497,10 @@ async function witnessHolds(
   cursor: string | undefined,
   authors: Set<string>,
 ): Promise<boolean> {
-  if ((await latestCursorRead(ctx, field)) === cursor) return true;
-  const tail = await effectTailRead(ctx, field, cursor, MAX_WITNESS_TAIL + 1);
+  const latest = await latestCursorRead(ctx, field);
+  const floor = cursor === undefined ? undefined : cursorParse(cursor);
+  if (latest === floor) return true;
+  const tail = await effectTailRead(ctx, field, floor, MAX_WITNESS_TAIL + 1);
   if (tail.length > MAX_WITNESS_TAIL) return false;
   return tail.every((effect) => effect.actorId === SEED_ACTOR || authors.has(effect.actorId));
 }
@@ -632,9 +657,8 @@ export const replayWrite = mutation({
       effectActors.size > MAX_MATERIALIZE_FIELDS
     )
       throw new Error("Replay exceeds its CRDT bounds.");
-    const [, , replaySettled, logicalSettled] = await Promise.all([
+    const [, replaySettled, logicalSettled] = await Promise.all([
       progress,
-      replayDelete(ctx),
       mutationReplayRead(ctx, args.identity, args.replayId),
       mutationLogicalRead(ctx, args.identity, args.mutationId),
     ]);
@@ -1096,28 +1120,16 @@ export const causalRead = query({
       )
       .unique();
     if (!field || field.detached || field.epoch !== args.epoch) return { kind: "stale" as const };
-    const page = await ctx.db
-      .query("effects")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
-        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
-        return args.cursor === null ? range : range.gt("appendCursor", args.cursor);
-      })
-      .order("asc")
-      .take(MAX_PULL_CRDT_PAYLOADS + 1);
-    const effects = page.slice(0, MAX_PULL_CRDT_PAYLOADS);
-    if (effects.some((effect) => effect.state !== "applied" || effect.appendCursor === undefined)) {
-      throw new Error("CRDT causal log contains an uncommitted effect.");
-    }
-    const last = effects.at(-1);
+    const page = await effectPageRead(
+      ctx,
+      field,
+      args.cursor === null ? undefined : cursorParse(args.cursor),
+      MAX_PULL_CRDT_PAYLOADS,
+    );
     return {
-      effects: effects.map(({ effectId, appendCursor, bytes, hash }) => ({
-        effectId,
-        cursor: appendCursor!,
-        bytes,
-        hash,
-      })),
-      continueCursor: page.length > effects.length && last ? (last.appendCursor ?? null) : null,
-      isDone: page.length <= effects.length,
+      effects: page.effects.map(appliedEffectWire),
+      continueCursor: page.continueCursor === undefined ? null : cursorWire(page.continueCursor),
+      isDone: page.continueCursor === undefined,
     };
   },
 });
@@ -1162,16 +1174,17 @@ export const checkpointRead = query({
       field.epoch !== args.epoch
     )
       return { kind: "stale" as const };
-    const blob = await ctx.db.get("blobs", checkpoint.blobId);
-    if (!blob || blob.state !== "ready") return { kind: "stale" as const };
+    const manifest = checkpointWire(checkpoint);
+    if (manifest === undefined) return { kind: "stale" as const };
     const phase = checkpointPullPhase(args.cursor);
     if (phase.kind === "chunks") {
+      const blobId = checkpoint.blobId;
       const page = await ctx.db
         .query("chunks")
         .withIndex("by_blobid_and_ordinal", (q) =>
           phase.ordinal === 0
-            ? q.eq("blobId", blob._id)
-            : q.eq("blobId", blob._id).gt("ordinal", phase.ordinal - 1),
+            ? q.eq("blobId", blobId)
+            : q.eq("blobId", blobId).gt("ordinal", phase.ordinal - 1),
         )
         .take(MAX_PULL_CHECKPOINT_CHUNKS + 1);
       const chunks = page.slice(0, MAX_PULL_CHECKPOINT_CHUNKS);
@@ -1179,51 +1192,24 @@ export const checkpointRead = query({
         return { kind: "stale" as const };
       const nextOrdinal = phase.ordinal + chunks.length;
       return {
-        checkpoint: {
-          id: checkpoint._id,
-          epoch: checkpoint.epoch,
-          throughCursor: checkpoint.throughCursor,
-          bytes: blob.bytes,
-          hash: blob.hash,
-        },
+        checkpoint: manifest,
         chunks: chunks.map(({ ordinal, bytes, hash }) => ({ ordinal, bytes, hash })),
         effects: [],
         continueCursor:
           page.length > chunks.length
             ? `chunks:${nextOrdinal}`
-            : `effects:${checkpoint.throughCursor ?? ""}`,
+            : `effects:${manifest.throughCursor ?? ""}`,
         isDone: false,
       };
     }
-    const page = await ctx.db
-      .query("effects")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
-        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
-        const floor = phase.cursor || checkpoint.throughCursor;
-        return floor === undefined ? range : range.gt("appendCursor", floor);
-      })
-      .take(MAX_PULL_CRDT_PAYLOADS + 1);
-    const effects = page.slice(0, MAX_PULL_CRDT_PAYLOADS);
-    if (effects.some((effect) => effect.state !== "applied" || effect.appendCursor === undefined))
-      throw new Error("CRDT checkpoint tail contains an uncommitted effect.");
-    const last = effects.at(-1);
+    const floor = phase.cursor === undefined ? checkpoint.throughCursor : cursorParse(phase.cursor);
+    const page = await effectPageRead(ctx, field, floor, MAX_PULL_CRDT_PAYLOADS);
     return {
-      checkpoint: {
-        id: checkpoint._id,
-        epoch: checkpoint.epoch,
-        throughCursor: checkpoint.throughCursor,
-        bytes: blob.bytes,
-        hash: blob.hash,
-      },
+      checkpoint: manifest,
       chunks: [],
-      effects: effects.map(({ effectId, appendCursor, bytes, hash }) => ({
-        effectId,
-        cursor: appendCursor!,
-        bytes,
-        hash,
-      })),
-      continueCursor: page.length > effects.length && last?.appendCursor ? last.appendCursor : null,
-      isDone: page.length <= effects.length,
+      effects: page.effects.map(appliedEffectWire),
+      continueCursor: page.continueCursor === undefined ? null : cursorWire(page.continueCursor),
+      isDone: page.continueCursor === undefined,
     };
   },
 });
@@ -1472,36 +1458,100 @@ async function crdtRead(
           readyCheckpointRead(ctx, field),
           recentTailRead(ctx, field),
         ]);
-        const blob = checkpoint?.blobId ? await ctx.db.get("blobs", checkpoint.blobId) : null;
-        return { field, checkpoint, blob, ...tail };
+        return { field, checkpoint, ...tail };
       }),
     ),
   );
   for (const entry of fields) {
     if (entry === undefined) continue;
-    const { field, checkpoint, blob, latestCursor, recent } = entry;
+    const { field, checkpoint, latestCursor, recent } = entry;
+    const manifest = checkpoint === undefined ? undefined : checkpointWire(checkpoint);
     result.push({
       table: field.table,
       rowId: field.rowId,
       field: field.field,
       kind: field.kind,
       epoch: field.epoch,
-      ...(checkpoint && blob?.state === "ready"
-        ? {
-            checkpoint: {
-              id: checkpoint._id,
-              epoch: checkpoint.epoch,
-              bytes: blob.bytes,
-              hash: blob.hash,
-              throughCursor: checkpoint.throughCursor,
-            },
-          }
-        : {}),
+      ...(manifest === undefined ? {} : { checkpoint: manifest }),
       ...(latestCursor === undefined ? {} : { latestCursor }),
       ...(recent === undefined ? {} : { recent }),
     });
   }
   return result;
+}
+
+/** A ready checkpoint as the wire carries it; `undefined` while its blob is still staging. */
+function checkpointWire(checkpoint: DataModel["checkpoints"]["document"]) {
+  if (checkpoint.bytes === undefined || checkpoint.hash === undefined) return undefined;
+  return {
+    id: checkpoint._id,
+    epoch: checkpoint.epoch,
+    bytes: checkpoint.bytes,
+    hash: checkpoint.hash,
+    ...(checkpoint.throughCursor === undefined
+      ? {}
+      : { throughCursor: cursorWire(checkpoint.throughCursor) }),
+  };
+}
+
+/** The cursor of an applied effect; the log holds nothing else past a page's start. */
+function appliedCursor(effect: CrdtPayload): bigint {
+  // A read never sees the placeholder: it resolves when the appending mutation commits, and a
+  // read runs in another transaction.
+  if (effect.state !== "applied" || typeof effect.appendCursor !== "bigint") {
+    throw new Error("CRDT causal log contains an uncommitted effect.");
+  }
+  return effect.appendCursor;
+}
+
+function appliedEffectWire(effect: CrdtPayload) {
+  return {
+    effectId: effect.effectId,
+    cursor: cursorWire(appliedCursor(effect)),
+    bytes: effect.bytes,
+    hash: effect.hash,
+  };
+}
+
+/**
+ * One page of a field's log past `after`, oldest first. The effects one mutation applied share a
+ * cursor, and a cursor is the only place a page can end: a page that would end inside such a run
+ * carries the rest of the run too, so the cursor it continues from names a boundary every replica
+ * agrees on.
+ */
+async function effectPageRead(
+  ctx: QueryCtx,
+  field: CrdtField,
+  after: bigint | undefined,
+  limit: number,
+): Promise<{ effects: CrdtPayload[]; continueCursor: bigint | undefined }> {
+  const page = await ctx.db
+    .query("effects")
+    .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
+      const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
+      return after === undefined ? range : range.gt("appendCursor", after);
+    })
+    .order("asc")
+    .take(limit + 1);
+  if (page.length <= limit) return { effects: page, continueCursor: undefined };
+  const effects = page.slice(0, limit);
+  const last = effects.at(-1)!;
+  const cursor = appliedCursor(last);
+  if (appliedCursor(page[limit]!) === cursor) {
+    const rest = await ctx.db
+      .query("effects")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+        q
+          .eq("fieldId", field._id)
+          .eq("epoch", field.epoch)
+          .eq("appendCursor", cursor)
+          .gt("ordinal", last.ordinal ?? 0),
+      )
+      .order("asc")
+      .collect();
+    effects.push(...rest);
+  }
+  return { effects, continueCursor: cursor };
 }
 
 /** The newest applied effects carried on the pull result; bounded so a result stays small. */
@@ -1541,40 +1591,33 @@ async function recentTailRead(
       .order("desc");
   const latest = await tail().first();
   if (latest === null) return {};
-  if (latest.state !== "applied" || latest.appendCursor === undefined) {
-    throw new Error("CRDT causal log contains an uncommitted effect.");
-  }
-  const latestCursor = latest.appendCursor;
+  const latestCursor = cursorWire(appliedCursor(latest));
   if (readTime() - latest._creationTime > RECENT_TAIL_ACTIVE_MS) return { latestCursor };
   const newest = await tail().take(RECENT_TAIL_EFFECTS + 1);
-  const window: RecentTail["effects"] = [];
+  let window: CrdtPayload[] = [];
   let bytes = 0;
   let after: string | null = null;
   for (const [index, effect] of newest.entries()) {
-    if (effect.state !== "applied" || effect.appendCursor === undefined) {
-      throw new Error("CRDT causal log contains an uncommitted effect.");
-    }
     const oversized = bytes + effect.bytes.byteLength > RECENT_TAIL_BYTES;
     if (index === RECENT_TAIL_EFFECTS || (oversized && window.length > 0)) {
-      after = effect.appendCursor;
+      // The effects one mutation applied share a cursor and travel together: a window that
+      // would cut into that run starts after the whole run instead.
+      const boundary = appliedCursor(effect);
+      window = window.filter((held) => appliedCursor(held) !== boundary);
+      after = cursorWire(boundary);
       break;
     }
     bytes += effect.bytes.byteLength;
-    window.push({
-      effectId: effect.effectId,
-      cursor: effect.appendCursor,
-      bytes: effect.bytes,
-      hash: effect.hash,
-    });
+    window.push(effect);
   }
   window.reverse();
-  return { latestCursor, recent: { after, effects: window } };
+  return { latestCursor, recent: { after, effects: window.map(appliedEffectWire) } };
 }
 
 function effectTailRead(
   ctx: QueryCtx | MutationCtx,
   field: CrdtField,
-  throughCursor: string | undefined,
+  throughCursor: bigint | undefined,
   limit: number,
 ) {
   return ctx.db
@@ -1590,7 +1633,7 @@ function effectTailRead(
 async function materializeEffectTailRead(
   ctx: QueryCtx,
   field: CrdtField,
-  throughCursor: string | undefined,
+  throughCursor: bigint | undefined,
   effectBudget: number,
   byteBudget: number,
   readBudget: number,
@@ -1626,15 +1669,15 @@ async function materializeEffectTailRead(
 async function latestCursorRead(
   ctx: QueryCtx | MutationCtx,
   field: CrdtField,
-): Promise<string | undefined> {
-  const [latest] = await ctx.db
+): Promise<bigint | undefined> {
+  const latest = await ctx.db
     .query("effects")
     .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
       q.eq("fieldId", field._id).eq("epoch", field.epoch),
     )
     .order("desc")
-    .take(1);
-  return latest?.appendCursor;
+    .first();
+  return latest === null ? undefined : appliedCursor(latest);
 }
 
 export const witnessRead = query({
@@ -1677,11 +1720,14 @@ export const witnessRead = query({
           crdt: await Promise.all(
             crdt
               .filter((field) => !field.detached)
-              .map(async (field) => ({
-                field: field.field,
-                epoch: field.epoch,
-                cursor: await latestCursorRead(ctx, field),
-              })),
+              .map(async (field) => {
+                const latest = await latestCursorRead(ctx, field);
+                return {
+                  field: field.field,
+                  epoch: field.epoch,
+                  ...(latest === undefined ? {} : { cursor: cursorWire(latest) }),
+                };
+              }),
           ),
         };
       }),
@@ -1720,15 +1766,15 @@ async function crdtDetach(
 async function crdtWrite(
   ctx: MutationCtx,
   effect: Infer<typeof crdtEffectValidator>,
-  engine: FieldEngine,
-  foldBudget: FoldBudget | undefined,
+  ordinal: number,
+  engine: () => FieldEngine,
   replayId?: string,
   settlement?: {
     mutationId: string;
     inserts: readonly { ordinal: number; table: string; id: string }[];
   },
   targets: readonly { table: string; rowId: string }[] = [],
-): Promise<string> {
+): Promise<{ fieldId: CrdtField["_id"]; epoch: number; fold: boolean }> {
   if (
     effect.effectId.length === 0 ||
     effect.payload.byteLength === 0 ||
@@ -1745,10 +1791,10 @@ async function crdtWrite(
   ) {
     throw new Error("CRDT actor ID must be a nonzero lowercase 32-hex string.");
   }
-  const initialize =
-    typeof effect.intent === "object" &&
-    effect.intent !== null &&
-    (effect.intent as { op?: unknown }).op === "initialize";
+  const intent = (
+    typeof effect.intent === "object" && effect.intent !== null ? effect.intent : {}
+  ) as { op?: unknown; updateHash?: unknown };
+  const initialize = intent.op === "initialize";
   if (initialize && effect.actorId !== SEED_ACTOR) {
     throw new Error("CRDT initialization must use the reserved seed actor.");
   }
@@ -1781,10 +1827,10 @@ async function crdtWrite(
     field = await ctx.db.get("fields", fieldId);
     if (!field) throw new Error("Created CRDT field was not readable.");
   }
-  // The lineage, the prior effect, the causal base, and the append cursor are independent
-  // reads of one field. A replayed effect is settled from `prior` alone: its verification
-  // against a base that already holds it is not consulted, so its outcome is held, not thrown.
-  const [, prior, verified, cursor] = await Promise.all([
+  // The lineage, the prior effect, and the placement are independent reads of one field. A
+  // replayed effect is settled from `prior` alone: its placement against a clock that already
+  // holds it is not consulted, so that outcome is held, not thrown.
+  const [, prior, placement] = await Promise.all([
     lineageEnsure(ctx, effect, field.epoch, settlement),
     ctx.db
       .query("effects")
@@ -1792,11 +1838,10 @@ async function crdtWrite(
         q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("effectId", effect.effectId),
       )
       .unique(),
-    effectVerify(ctx, field, effect, engine, targets).then(
-      (base) => ({ base }),
+    effectPlace(ctx, field, effect, intent, engine, targets).then(
+      (frames) => ({ frames }),
       (error: unknown) => ({ error }),
     ),
-    appendCursor(ctx, field),
   ]);
   if (prior) {
     if (
@@ -1807,10 +1852,9 @@ async function crdtWrite(
     ) {
       throw new Error("CRDT effect ID was reused with different causal bytes.");
     }
-    return prior.appendCursor;
+    return { fieldId: field._id, epoch: field.epoch, fold: false };
   }
-  if (!("base" in verified)) throw verified.error;
-  const base = verified.base;
+  if (!("frames" in placement)) throw placement.error;
   if (staged) {
     if (staged.state !== "staged" || !effectMatches(staged, effect))
       throw new Error("CRDT staged effect changed before commit.");
@@ -1819,20 +1863,96 @@ async function crdtWrite(
       fieldId: field._id,
       epoch: field.epoch,
       rowId: effect.rowId,
-      appendCursor: cursor,
+      appendCursor: ctx.db.vars.commitTs,
+      ordinal,
     });
-    if (foldBudget) await tailFold(ctx, field, effect, engine, base, foldBudget, cursor);
-    return cursor;
+  } else {
+    await ctx.db.insert("effects", {
+      ...effectColumns(effect),
+      state: "applied",
+      fieldId: field._id,
+      epoch: field.epoch,
+      appendCursor: ctx.db.vars.commitTs,
+      ordinal,
+    });
   }
-  await ctx.db.insert("effects", {
-    ...effectColumns(effect),
-    state: "applied",
+  for (const frame of placement.frames) {
+    await ctx.db.insert("groups", {
+      fieldId: field._id,
+      epoch: field.epoch,
+      groupId: frame.groupId,
+      effectId: effect.effectId,
+      height: frame.height,
+    });
+  }
+  return {
     fieldId: field._id,
     epoch: field.epoch,
-    appendCursor: cursor,
+    fold: placement.frames.some((frame) => frame.height % FOLD_EVERY_HEIGHT === 0n),
+  };
+}
+
+/**
+ * Place an effect's groups on the field's clock.
+ *
+ * A structural update — one the application authorized by digest — is proven by its context
+ * alone: the frames decode canonically, name the declared actor and epoch, and stand on groups
+ * this field applied, read one row each. The engine is not consulted and no history is read;
+ * whether the operations themselves apply is the merge's deterministic refusal on every replica,
+ * the deployment's fold included. An intent-derived group is re-derived against the field's
+ * state, which is the one path that still imports the causal base.
+ */
+async function effectPlace(
+  ctx: MutationCtx,
+  field: CrdtField,
+  effect: Infer<typeof crdtEffectValidator>,
+  intent: { op?: unknown; updateHash?: unknown },
+  engine: () => FieldEngine,
+  targets: readonly { table: string; rowId: string }[],
+): Promise<Array<{ groupId: string; height: bigint }>> {
+  if (intent.op === "apply") {
+    if (intent.updateHash !== effect.hash) {
+      throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+    }
+    if (effect.actorId === SEED_ACTOR) {
+      throw new Error("CRDT structural update cannot be authored by the seed actor.");
+    }
+    let frames;
+    try {
+      frames = decodeUpdate(new Uint8Array(effect.payload));
+    } catch {
+      throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+    }
+    if (
+      frames.length === 0 ||
+      frames.some((frame) => frame.decoded.group.actorId !== effect.actorId)
+    ) {
+      throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+    }
+    const placement = await placeUpdate(ctx, field, frames);
+    if (placement.kind === "deferred") throw deferredContext(targets);
+    if (placement.kind === "refused") {
+      throw new Error(`CRDT causal bytes do not stand on this field: ${placement.reason}.`);
+    }
+    return placement.frames.map(({ groupId, height }) => ({ groupId, height }));
+  }
+  const verifier = engine();
+  await effectVerify(ctx, field, effect, verifier, targets);
+  const placed = verifier.placed();
+  if (placed === undefined) {
+    throw new Error("CRDT intent-derived group was admitted without a placement.");
+  }
+  return [placed];
+}
+
+function deferredContext(targets: readonly { table: string; rowId: string }[]): ConvexError<Value> {
+  // The group stands on an earlier push of its own author that this deployment has not applied.
+  // That push is retained at the replica's queue front, so this one is retried behind it.
+  return new ConvexError({
+    code: "EMBEDDED_REBASE",
+    message: "A CRDT group stands on causal history the deployment has not applied yet.",
+    targets: targets.map(({ table, rowId }) => ({ table, rowId })),
   });
-  if (foldBudget) await tailFold(ctx, field, effect, engine, base, foldBudget, cursor);
-  return cursor;
 }
 
 async function stagedEffectWrite(
@@ -1921,17 +2041,6 @@ function effectMatches(row: CrdtPayload, effect: Parameters<typeof crdtWrite>[1]
     JSON.stringify(row.intent) === JSON.stringify(effect.intent) &&
     bytesEqual(row.bytes, effect.payload)
   );
-}
-
-const APPEND_CURSOR_DIGITS = 15;
-
-async function appendCursor(ctx: MutationCtx, field: CrdtField): Promise<string> {
-  const latest = await latestCursorRead(ctx, field);
-  const previous = latest === undefined ? 0 : Number(latest);
-  if (latest !== undefined && (!/^[0-9]+$/.test(latest) || !Number.isSafeInteger(previous))) {
-    throw new Error("CRDT append cursor is not a decimal sequence.");
-  }
-  return String(previous + 1).padStart(APPEND_CURSOR_DIGITS, "0");
 }
 
 const MAX_VERIFY_EFFECTS = MAX_MATERIALIZE_EFFECTS;
@@ -2030,94 +2139,165 @@ interface VerifiedBase {
 const MIN_FOLD_TAIL_EFFECTS = 4;
 const removeRows = (chunks: number) => chunks + 2;
 
-interface FoldBudget {
-  bytes: number;
+function foldDue(base: { checkpointBytes: number; tail: number; tailBytes: number }): boolean {
+  if (base.tail < MIN_FOLD_TAIL_EFFECTS) return false;
+  return base.tailBytes * base.tail >= 2 * base.checkpointBytes;
 }
 
-function foldDue(base: VerifiedBase): boolean {
-  const tail = base.tail + 1;
-  if (tail < MIN_FOLD_TAIL_EFFECTS) return false;
-  return base.tailBytes * tail >= 2 * base.checkpointBytes;
-}
+const foldArgs = { fieldId: v.id("fields"), epoch: v.number() };
 
-async function tailFold(
-  ctx: MutationCtx,
-  field: CrdtField,
-  effect: { payload: ArrayBuffer },
-  engine: FieldEngine,
-  base: VerifiedBase,
-  budget: FoldBudget,
-  throughCursor: string,
-): Promise<number | null> {
-  if (!foldDue(base)) return null;
-  engine.import(effect.payload);
-  const snapshot = engine.snapshot(Math.min(budget.bytes, WIRE_CHECKPOINT_MAX_BYTES));
-  if (!snapshot || snapshot.byteLength < 1) return null;
-  const bytes = snapshot.byteLength;
-  budget.bytes -= bytes;
-  const chunks = Math.ceil(bytes / WIRE_BLOB_CHUNK_BYTES);
-  const hash = await bytesHash(snapshot.buffer as ArrayBuffer);
-  const now = readTime();
-  const prior = await ctx.db
-    .query("blobs")
-    .withIndex("by_hash", (q) => q.eq("hash", hash))
-    .unique();
-  let blobId = prior?._id;
-  if (prior) {
-    if (prior.bytes !== bytes || prior.chunks !== chunks) return null;
-  } else {
-    blobId = await ctx.db.insert("blobs", {
-      hash,
-      bytes,
-      chunks,
+/**
+ * Fold a field's tail into a checkpoint, off the push path.
+ *
+ * A push only appends; it schedules this when a group lands at a fold height. The fold reads the
+ * base and the tail at one snapshot, folds them here, and writes the checkpoint through a
+ * mutation that reads nothing a push writes — so neither the fold nor the pushes around it wait
+ * on or conflict with each other. A fold that finds the field already folded past what it read
+ * writes nothing.
+ */
+export const fold = internalAction({
+  args: foldArgs,
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const folded = await ctx.runQuery(internal.protocol.foldRead, args);
+    if (folded === null) return null;
+    const snapshot = new Uint8Array(folded.bytes);
+    const chunks: ArrayBuffer[] = [];
+    for (let start = 0; start < snapshot.byteLength; start += WIRE_BLOB_CHUNK_BYTES) {
+      chunks.push(
+        new Uint8Array(
+          snapshot.subarray(start, Math.min(start + WIRE_BLOB_CHUNK_BYTES, snapshot.byteLength)),
+        ).buffer,
+      );
+    }
+    await ctx.runMutation(internal.protocol.foldWrite, {
+      ...args,
+      throughCursor: folded.through,
+      supersedes: folded.supersedes,
+      hash: await bytesHash(folded.bytes),
+      chunks: await Promise.all(
+        chunks.map(async (bytes) => ({ bytes, hash: await bytesHash(bytes) })),
+      ),
+      clock: folded.clock,
+    });
+    return null;
+  },
+});
+
+/** The field folded at one snapshot, or `null` when there is nothing due to fold. */
+export const foldRead = internalQuery({
+  args: foldArgs,
+  returns: v.union(
+    v.null(),
+    v.object({
+      bytes: v.bytes(),
+      clock: v.bytes(),
+      through: v.int64(),
+      supersedes: v.union(v.id("checkpoints"), v.null()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const field = await ctx.db.get("fields", args.fieldId);
+    if (!field || field.detached || field.epoch !== args.epoch) return null;
+    const checkpoint = await readyCheckpointRead(ctx, field);
+    const folded = await fieldStateFold(ctx, field, {
+      chunks: MAX_VERIFY_CHECKPOINT_CHUNKS,
+      effects: MAX_VERIFY_EFFECTS,
+    });
+    if (
+      folded.bytes === null ||
+      folded.through === undefined ||
+      folded.through === checkpoint?.throughCursor ||
+      !foldDue({
+        checkpointBytes: checkpoint?.bytes ?? 0,
+        tail: folded.tail,
+        tailBytes: folded.tailBytes,
+      })
+    )
+      return null;
+    return {
+      bytes: folded.bytes.buffer as ArrayBuffer,
+      clock: clockEncode(folded.engine.exportClock()),
+      through: folded.through,
+      supersedes: checkpoint?._id ?? null,
+    };
+  },
+});
+
+export const foldWrite = internalMutation({
+  args: {
+    ...foldArgs,
+    throughCursor: v.int64(),
+    supersedes: v.union(v.id("checkpoints"), v.null()),
+    hash: v.string(),
+    chunks: v.array(v.object({ bytes: v.bytes(), hash: v.string() })),
+    clock: v.bytes(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const field = await ctx.db.get("fields", args.fieldId);
+    if (!field || field.detached || field.epoch !== args.epoch) return null;
+    const current = await readyCheckpointRead(ctx, field);
+    if ((current?._id ?? null) !== args.supersedes) return null;
+    const bytes = args.chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0);
+    const now = readTime();
+    const prior = await ctx.db
+      .query("blobs")
+      .withIndex("by_hash", (q) => q.eq("hash", args.hash))
+      .unique();
+    let blobId = prior?._id;
+    if (prior) {
+      if (prior.bytes !== bytes || prior.chunks !== args.chunks.length) return null;
+    } else {
+      blobId = await ctx.db.insert("blobs", {
+        hash: args.hash,
+        bytes,
+        chunks: args.chunks.length,
+        state: "ready",
+        createdAt: now,
+        updatedAt: now,
+      });
+      for (const [ordinal, chunk] of args.chunks.entries()) {
+        await ctx.db.insert("chunks", { blobId, ordinal, bytes: chunk.bytes, hash: chunk.hash });
+      }
+    }
+    if (!blobId) return null;
+    const checkpointId = await ctx.db.insert("checkpoints", {
+      fieldId: field._id,
+      epoch: field.epoch,
+      throughCursor: args.throughCursor,
       state: "ready",
+      blobId,
+      bytes,
+      hash: args.hash,
+      clock: args.clock,
       createdAt: now,
       updatedAt: now,
     });
-    for (let ordinal = 0; ordinal < chunks; ordinal += 1) {
-      const start = ordinal * WIRE_BLOB_CHUNK_BYTES;
-      const chunk = new Uint8Array(
-        snapshot.subarray(start, Math.min(start + WIRE_BLOB_CHUNK_BYTES, bytes)),
-      ).buffer;
-      await ctx.db.insert("chunks", {
-        blobId,
-        ordinal,
-        bytes: chunk,
-        hash: await bytesHash(chunk),
-      });
+    if (current) {
+      const supersededBlob = current.blobId ? await ctx.db.get("blobs", current.blobId) : null;
+      if (
+        !(await checkpointRemove(ctx, current, removeRows(supersededBlob?.chunks ?? 0)))?.isDone
+      ) {
+        await ctx.db.patch("checkpoints", checkpointId, { sourceCheckpointId: current._id });
+      }
     }
-  }
-  if (!blobId) return null;
-  const checkpointId = await ctx.db.insert("checkpoints", {
-    fieldId: field._id,
-    epoch: field.epoch,
-    throughCursor,
-    state: "ready",
-    blobId,
-    clock: clockEncode(engine.exportClock()),
-    createdAt: now,
-    updatedAt: now,
-  });
-  const superseded =
-    base.checkpointId === undefined ? null : await ctx.db.get("checkpoints", base.checkpointId);
-  const supersededBlob = superseded?.blobId ? await ctx.db.get("blobs", superseded.blobId) : null;
-  if (
-    superseded &&
-    !(await checkpointRemove(ctx, superseded, removeRows(supersededBlob?.chunks ?? 0)))?.isDone
-  ) {
-    await ctx.db.patch("checkpoints", checkpointId, { sourceCheckpointId: superseded._id });
-  }
-  return bytes;
-}
+    return null;
+  },
+});
 
-function clockEncode(clock: ClockSnapshot): ArrayBuffer {
-  const bytes = new TextEncoder().encode(JSON.stringify(clock));
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-}
-
-function clockDecode(bytes: ArrayBuffer): ClockSnapshot {
-  return JSON.parse(new TextDecoder().decode(bytes)) as ClockSnapshot;
-}
+/**
+ * Retire expired replay envelopes. Off the push path: a sweep reads the whole expired range, and
+ * a push that swept would conflict with every other push retiring the same rows.
+ */
+export const replaySweep = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    await replayDelete(ctx);
+    return null;
+  },
+});
 
 function checkpointJoin(chunks: Array<{ ordinal: number; bytes: ArrayBuffer }>): ArrayBuffer {
   if (chunks.some((chunk, index) => chunk.ordinal !== index))

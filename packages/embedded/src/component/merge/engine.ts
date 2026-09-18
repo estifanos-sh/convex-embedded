@@ -24,6 +24,16 @@ import { decodeFrame, ROOT, scalarBytes, type DecodedFrame } from "../../merge/f
 
 export type CrdtKind = "text" | "count" | "doc" | "set";
 
+/** The clock a checkpoint was folded with, stored beside it as JSON bytes. */
+export function clockEncode(clock: ClockSnapshot): ArrayBuffer {
+  const bytes = new TextEncoder().encode(JSON.stringify(clock));
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+export function clockDecode(bytes: ArrayBuffer): ClockSnapshot {
+  return JSON.parse(new TextDecoder().decode(bytes)) as ClockSnapshot;
+}
+
 /**
  * The reserved actor for the deterministic seed group.
  *
@@ -286,12 +296,14 @@ export class FieldEngine {
   #groups: Group[] = [];
   #delivery = new Map<string, Uint8Array>();
   #clock = new ContextClock(0n);
+  #placed: { groupId: string; height: bigint } | undefined;
 
   reset(): void {
     this.#frames = [];
     this.#groups = [];
     this.#delivery = new Map();
     this.#clock = new ContextClock(0n);
+    this.#placed = undefined;
   }
 
   import(bytes: ArrayBuffer): void {
@@ -359,6 +371,17 @@ export class FieldEngine {
   /** The clock over every group this field holds, for storing beside {@link snapshot}. */
   exportClock(): ClockSnapshot {
     return this.#clock.snapshot(this.#groups.map((group) => group.id));
+  }
+
+  /** Every group this field holds with the height its context resolved to, in delivery order. */
+  groupHeights(): Array<{ groupId: string; height: bigint }> {
+    const snapshot = this.exportClock();
+    return this.#groups.flatMap((group, index) => {
+      const height = snapshot.heights[index];
+      return height === null || height === undefined
+        ? []
+        : [{ groupId: group.id, height: BigInt(height) }];
+    });
   }
 
   /** Every group this field holds, as one self-describing byte string. */
@@ -486,7 +509,7 @@ export class FieldEngine {
       if (working.#groups.length !== 0) return false;
       const operations = seedOperations(kind, declared["value"]);
       if (operations === null || operations.length === 0) return false;
-      return working.#authored(SEED_ACTOR, operations, frame);
+      return this.#placedBy(working, working.#authored(SEED_ACTOR, operations, frame));
     }
 
     const seed = declared["seed"];
@@ -503,7 +526,12 @@ export class FieldEngine {
     if (sameBytes(actor, SEED_ACTOR)) return false;
     const operations = await working.#intentOperations(kind, declared);
     if (operations === null || operations.length === 0) return false;
-    return working.#authored(actor, operations, frame);
+    return this.#placedBy(working, working.#authored(actor, operations, frame));
+  }
+
+  #placedBy(working: FieldEngine, admitted: boolean): boolean {
+    this.#placed = admitted ? working.#placed : undefined;
+    return admitted;
   }
 
   /** Admit one frame; the context it resolved to, or `undefined` when it stands on work not held. */
@@ -582,19 +610,6 @@ export class FieldEngine {
     return copy;
   }
 
-  /**
-   * Whether this field can stand where `root` says its author stood.
-   *
-   * The root is proven, not trusted: an author claiming a causal context is claiming to have
-   * applied a particular set of groups, and the leaves it carries must each name a group this
-   * field holds at the height every replica placed it, and digest to the root. A leaf naming work
-   * this field has not held names nothing here, which is the refusal the rule requires of an
-   * unknown author context.
-   */
-  #recognizes(frame: DecodedFrame): boolean {
-    return this.#clock.resolve(frame.contextRootHex, frame.context) !== undefined;
-  }
-
   /** Author one group into this working copy, so what follows stands on it. */
   #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): void {
     // The seed commits to the clock this working copy holds — the same clock the client's own
@@ -625,9 +640,18 @@ export class FieldEngine {
       frame.operations.length === operations.length &&
       operations.every((operation, index) => operationAdmits(operation, frame.operations[index]!));
     if (!authored) return false;
-    if (this.#recognizes(frame)) return true;
+    const context = this.#clock.resolve(frame.contextRootHex, frame.context);
+    if (context !== undefined) {
+      this.#placed = { groupId: frame.group.id, height: context.height };
+      return true;
+    }
     if (this.#clock.missing(frame.context)) throw new DeferredContext();
     return false;
+  }
+
+  /** The last admitted candidate's group and the height it resolved to on this field's clock. */
+  placed(): { groupId: string; height: bigint } | undefined {
+    return this.#placed;
   }
 
   /**
@@ -696,9 +720,9 @@ export class FieldEngine {
  *
  * The same discrimination {@link FieldEngine.import} makes.
  */
-type UpdateFrame = { decoded: DecodedFrame; source: Uint8Array };
+export type UpdateFrame = { decoded: DecodedFrame; source: Uint8Array };
 
-const decodeUpdate = (bytes: Uint8Array): UpdateFrame[] => {
+export const decodeUpdate = (bytes: Uint8Array): UpdateFrame[] => {
   try {
     return [{ decoded: decodeFrame(bytes), source: bytes }];
   } catch {
