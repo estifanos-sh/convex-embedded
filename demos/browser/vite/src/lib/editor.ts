@@ -54,7 +54,6 @@ export type EditorState = {
   blocks: Map<string, BlockBinding>;
   texts: Map<string, TextBinding>;
   tables: Map<string, TableBinding>;
-  orders: Map<string | null, string[]>;
 };
 
 const affinity = { start: "fixed", end: "fixed" } as const;
@@ -304,7 +303,6 @@ export async function readEditor(
     blocks: new Map(),
     texts: new Map(),
     tables: new Map(),
-    orders: new Map(),
   };
   const readMap = async (map: any) =>
     Object.fromEntries(
@@ -319,7 +317,6 @@ export async function readEditor(
   ): Promise<Block[]> => {
     const nodes = await pages<any>((paginationOpts) => tree.list({ parentNodeId, paginationOpts }));
     const result: Block[] = [];
-    const order: string[] = [];
     for (const node of nodes) {
       const mapRef = dynamic(node.value, "map");
       const map = await handle(field, mapRef, "map");
@@ -332,7 +329,6 @@ export async function readEditor(
         throw new Error("Invalid editor block metadata");
       const id = data.id;
       if (state.blocks.has(id)) continue;
-      order.push(id);
       state.blocks.set(id, {
         id: node.id,
         positionId: node.positionId,
@@ -411,7 +407,6 @@ export async function readEditor(
         children: await readBlocks(node.id, id),
       } as Block);
     }
-    state.orders.set(parent, order);
     return result;
   };
   return { document: await readBlocks(null, null), state };
@@ -591,21 +586,6 @@ function updateText<RootSetMember>(
         });
     }
   }
-}
-
-function placement(
-  order: readonly string[],
-  state: EditorState,
-  planned: ReadonlyMap<string, { id: NodeTarget; positionId: Placement }>,
-  index: number,
-) {
-  const previous = order[index - 1];
-  return previous === undefined
-    ? { type: "start" as const }
-    : {
-        type: "after" as const,
-        anchor: planned.get(previous)?.positionId ?? required(state.blocks, previous).positionId,
-      };
 }
 
 function replaceContent<RootSetMember>(
@@ -790,6 +770,35 @@ function updateTable<RootSetMember>(
       group.tree.retract({ target: table.ref, node: table.rows[rowIndex]!.id });
 }
 
+/**
+ * The previous sibling of `id` among blocks satisfying `keep`, or `null` at the start of its
+ * parent. Sibling order comes from the editor's own document, never from the field's current
+ * order: the editor may not yet show blocks another writer placed, and a placement expressed
+ * against the field's order would move this writer's blocks around them.
+ */
+function previousSibling(
+  siblings: ReadonlyMap<string | null, readonly string[]>,
+  entry: EditorBlockEntry,
+  id: string,
+  keep: (sibling: string) => boolean,
+): string | null {
+  const order = siblings.get(entry.parent) ?? [];
+  for (let at = order.indexOf(id) - 1; at >= 0; at -= 1) {
+    if (keep(order[at]!)) return order[at]!;
+  }
+  return null;
+}
+
+function siblingOrders(blocks: EditorDocumentBlocks) {
+  const siblings = new Map<string | null, string[]>();
+  for (const [id, entry] of blocks) {
+    const order = siblings.get(entry.parent) ?? [];
+    order[entry.index] = id;
+    siblings.set(entry.parent, order);
+  }
+  return siblings;
+}
+
 export function authorEditorTransaction<RootSetMember>(
   group: MapPlanGroup<RootSetMember>,
   state: EditorState,
@@ -798,48 +807,44 @@ export function authorEditorTransaction<RootSetMember>(
   after: EditorDocumentBlocks,
 ) {
   if (!transaction.docChanged) return;
-  const current = new Map([...state.orders].map(([parent, order]) => [parent, [...order]]));
   const planned = new Map<string, { id: NodeTarget; positionId: Placement }>();
+  const beforeOrders = siblingOrders(before);
+  const afterOrders = siblingOrders(after);
+  const retained = (id: string) => before.has(id) && after.has(id) && state.blocks.has(id);
+  const nodeOf = (id: string) => planned.get(id)?.id ?? required(state.blocks, id).id;
+  const placementAfter = (entry: EditorBlockEntry, id: string) => {
+    const previous = previousSibling(afterOrders, entry, id, () => true);
+    return previous === null
+      ? { type: "start" as const }
+      : {
+          type: "after" as const,
+          anchor: planned.get(previous)?.positionId ?? required(state.blocks, previous).positionId,
+        };
+  };
   for (const [id, entry] of after) {
     const existing = state.blocks.get(id);
-    if (!existing) continue;
-    const order = current.get(existing.parent) ?? [];
-    const at = order.indexOf(id);
-    if (existing.parent !== entry.parent || at !== entry.index) {
-      if (at >= 0) order.splice(at, 1);
-      const next = current.get(entry.parent) ?? [];
-      const moved = group.tree.move({
+    const parent = entry.parent === null ? null : nodeOf(entry.parent);
+    if (!existing) {
+      writeBlock(group, state.tree, parent, placementAfter(entry, id), entry.block, planned);
+      continue;
+    }
+    const prior = before.get(id);
+    const moved =
+      !prior ||
+      prior.parent !== entry.parent ||
+      previousSibling(beforeOrders, prior, id, retained) !==
+        previousSibling(afterOrders, entry, id, retained);
+    if (!moved) continue;
+    planned.set(
+      id,
+      group.tree.move({
         target: state.tree,
         node: existing.id,
-        parent:
-          entry.parent === null
-            ? null
-            : (planned.get(entry.parent)?.id ?? required(state.blocks, entry.parent).id),
-        at: placement(next, state, planned, entry.index),
-      });
-      planned.set(id, moved);
-      next.splice(entry.index, 0, id);
-      current.set(entry.parent, next);
-      existing.parent = entry.parent;
-    }
-  }
-  for (const [id, entry] of after) {
-    if (state.blocks.has(id) || planned.has(id)) continue;
-    const parent =
-      entry.parent === null
-        ? null
-        : (planned.get(entry.parent)?.id ?? required(state.blocks, entry.parent).id);
-    const order = current.get(entry.parent) ?? [];
-    writeBlock(
-      group,
-      state.tree,
-      parent,
-      placement(order, state, planned, entry.index),
-      entry.block,
-      planned,
+        parent,
+        at: placementAfter(entry, id),
+      }),
     );
-    order.splice(entry.index, 0, id);
-    current.set(entry.parent, order);
+    existing.parent = entry.parent;
   }
   for (const [id, entry] of before) {
     if (after.has(id) || (entry.parent !== null && !after.has(entry.parent))) continue;

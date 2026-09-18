@@ -41,6 +41,12 @@ export type EditorBindingTrace =
   | { kind: "replace"; blocks: number }
   | { kind: "refresh"; replaced: boolean; localWrites: number }
   | { kind: "commit-failed"; message: string }
+  | {
+      kind: "commit";
+      before: string[];
+      after: string[];
+      targets: { id: string; scalars: number; before: string; after: string }[] | null;
+    }
   | { kind: "invalidated"; pendingWrites: number };
 
 export type EditorBindingOptions = {
@@ -141,7 +147,8 @@ export async function openEditorBinding(
       refreshRequested = true;
       return;
     }
-    if (!forceReplace && localWrites > 1) {
+    if (!forceReplace && (localWrites > 1 || transactionBatch !== undefined)) {
+      refreshRequested = true;
       trace({ kind: "refresh", replaced: false, localWrites });
       return;
     }
@@ -221,6 +228,18 @@ export async function openEditorBinding(
       }
       const [before, after] = editorTransactionBlocks(transaction);
       const textTargets = editorTransactionTextTargets(state, before, after);
+      trace({
+        kind: "commit",
+        before: [...before.keys()],
+        after: [...after.keys()],
+        targets:
+          textTargets?.map((id) => ({
+            id,
+            scalars: state.texts.get(id)?.scalars.length ?? -1,
+            before: JSON.stringify(before.get(id)?.block.content),
+            after: JSON.stringify(after.get(id)?.block.content),
+          })) ?? null,
+      });
       await field.group.create((group) => {
         authorEditorTransaction(group as never, state, transaction, before, after);
         return null;
@@ -233,7 +252,14 @@ export async function openEditorBinding(
       } else {
         await refreshEditorTextBindings(field, state, textTargets);
         const current = port.current?.();
-        if (document?.eq(transaction.doc) && (!current || !current.eq(transaction.doc))) {
+        // Input typed after this transaction is still on its way: replacing the editor now would
+        // take those keystrokes off the page until their own commit, and move the caret under a
+        // writer who is still typing. The next batch's commit reconciles instead.
+        if (
+          !transactionBatch &&
+          document?.eq(transaction.doc) &&
+          (!current || !current.eq(transaction.doc))
+        ) {
           replace(editorBlocksToDocument(after));
         }
       }

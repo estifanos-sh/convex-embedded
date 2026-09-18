@@ -94,7 +94,6 @@ test("one-character edits emit one operation across document sizes", () => {
         ],
       ]),
       tables: new Map(),
-      orders: new Map([[null, initial.map(({ id }) => id)]]),
     } as any;
     const operations: any[] = [];
     const group = {
@@ -285,14 +284,17 @@ test("block insertion, movement, and retraction lower real transactions to tree 
     schema.nodes.paragraph.create(null, schema.text("C")),
   );
   await editor.apply(target.editor().prosemirrorState.tr.insert(1, inserted));
-  const document = target.editor().prosemirrorState.doc;
-  const first = document.firstChild!;
-  const move = target.editor().prosemirrorState.tr.delete(0, first.nodeSize);
-  move.insert(move.doc.content.size, first);
-  await editor.apply(move);
-  const current = target.editor().prosemirrorState.doc.firstChild!;
-  await editor.apply(target.editor().prosemirrorState.tr.delete(0, current.nodeSize));
   await editor.flush();
+  const group = target.editor().prosemirrorState.doc.firstChild!;
+  const first = group.firstChild!;
+  const move = target.editor().prosemirrorState.tr.delete(1, 1 + first.nodeSize);
+  move.insert(1 + move.doc.firstChild!.content.size, first);
+  await editor.apply(move);
+  await editor.flush();
+  const current = target.editor().prosemirrorState.doc.firstChild!.firstChild!;
+  await editor.apply(target.editor().prosemirrorState.tr.delete(1, 1 + current.nodeSize));
+  await editor.flush();
+  expect(target.editor().document.map((block: any) => block.id)).toEqual(["b", "c"]);
   expect(model.logs.some(({ method }) => method === "tree.insert")).toBe(true);
   expect(model.logs.some(({ method }) => method === "tree.move")).toBe(true);
   expect(model.logs.some(({ method }) => method === "tree.retract")).toBe(true);

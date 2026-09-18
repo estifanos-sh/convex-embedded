@@ -94,7 +94,12 @@ export function replaceNativeEditorDocument(
   return view.state.doc;
 }
 
-type Caret = { blockId: string; offset: number };
+/**
+ * `fallbacks` lists the blocks before the caret's, nearest first: when the caret's block is gone
+ * from the new document the caret lands at the end of the nearest of them that survived, instead
+ * of at the end of the page.
+ */
+type Caret = { blockId: string; offset: number; fallbacks: string[] };
 
 function caretOf(state: EditorState): Caret | null {
   const { $head } = state.selection;
@@ -103,20 +108,33 @@ function caretOf(state: EditorState): Caret | null {
     if (node.type.name !== "blockContainer") continue;
     const id = node.attrs["id"];
     if (typeof id !== "string") return null;
-    return { blockId: id, offset: $head.pos - $head.start(depth) };
+    const fallbacks: string[] = [];
+    state.doc.nodesBetween(0, $head.before(depth), (before) => {
+      if (before.type.name === "blockContainer" && typeof before.attrs["id"] === "string")
+        fallbacks.unshift(before.attrs["id"]);
+      return true;
+    });
+    return { blockId: id, offset: $head.pos - $head.start(depth), fallbacks };
   }
   return null;
 }
 
 function caretIn(doc: Node, caret: Caret): number | null {
-  let found: number | null = null;
+  const blocks = new Map<string, { pos: number; size: number; end: number }>();
   doc.descendants((node, pos) => {
-    if (found !== null) return false;
-    if (node.type.name === "blockContainer" && node.attrs["id"] === caret.blockId) {
-      found = pos + 1 + Math.min(caret.offset, node.content.size);
-      return false;
-    }
+    if (node.type.name === "blockContainer" && typeof node.attrs["id"] === "string")
+      blocks.set(node.attrs["id"], {
+        pos,
+        size: node.content.size,
+        end: pos + Math.max(node.firstChild?.nodeSize ?? 1, 1),
+      });
     return true;
   });
-  return found;
+  const own = blocks.get(caret.blockId);
+  if (own) return own.pos + 1 + Math.min(caret.offset, own.size);
+  for (const id of caret.fallbacks) {
+    const block = blocks.get(id);
+    if (block) return block.end;
+  }
+  return null;
 }

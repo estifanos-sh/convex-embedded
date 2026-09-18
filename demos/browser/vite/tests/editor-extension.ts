@@ -1,4 +1,5 @@
-import { BlockNoteEditor } from "@blocknote/core";
+import { BlockNoteEditor, type Block } from "@blocknote/core";
+import { TextSelection } from "prosemirror-state";
 import { expect, test, vi } from "vitest";
 import { createEditorField } from "./editor.fixture";
 import { openEditorBinding, readEditor } from "./testkit/editor";
@@ -175,5 +176,57 @@ test("filtered transactions never reach native authoring", () => {
   expect(h.view.dispatch(h.view.state.tr.insertText("filtered", 4))).toHaveLength(0);
   expect(h.submit).not.toHaveBeenCalled();
   stop();
+  h.destroy();
+});
+
+const paragraph = (id: string, text: string): Block =>
+  ({
+    id,
+    type: "paragraph",
+    props: { backgroundColor: "default", textColor: "default", textAlignment: "left" },
+    content: [{ type: "text", text, styles: {} }],
+    children: [],
+  }) as Block;
+
+function caretText(view: any) {
+  const { $head } = view.state.selection;
+  return { text: $head.parent.textContent, offset: $head.parentOffset };
+}
+
+test("a remote replacement keeps the caret in its block at its offset", () => {
+  const h = editorHarness();
+  replaceNativeEditorDocument(h.view, [paragraph("p", "alpha"), paragraph("q", "beta")]);
+  let qStart = -1;
+  h.view.state.doc.descendants((node: any, pos: number) => {
+    if (node.type.name === "blockContainer" && node.attrs.id === "q") qStart = pos + 2;
+  });
+  h.view.dispatch(h.view.state.tr.setSelection(TextSelection.create(h.view.state.doc, qStart + 2)));
+  expect(caretText(h.view)).toEqual({ text: "beta", offset: 2 });
+
+  replaceNativeEditorDocument(h.view, [
+    paragraph("p", "alpha one"),
+    paragraph("r", "remote"),
+    paragraph("q", "beta"),
+  ]);
+  expect(caretText(h.view)).toEqual({ text: "beta", offset: 2 });
+  h.destroy();
+});
+
+test("a remote replacement that drops the caret's block lands at the end of the block before it", () => {
+  const h = editorHarness();
+  replaceNativeEditorDocument(h.view, [
+    paragraph("p", "alpha"),
+    paragraph("q", "beta"),
+    paragraph("s", "gamma"),
+  ]);
+  let qStart = -1;
+  h.view.state.doc.descendants((node: any, pos: number) => {
+    if (node.type.name === "blockContainer" && node.attrs.id === "q") qStart = pos + 2;
+  });
+  h.view.dispatch(h.view.state.tr.setSelection(TextSelection.create(h.view.state.doc, qStart + 2)));
+  expect(caretText(h.view)).toEqual({ text: "beta", offset: 2 });
+
+  replaceNativeEditorDocument(h.view, [paragraph("p", "alpha"), paragraph("s", "gamma")]);
+  expect(caretText(h.view)).toEqual({ text: "alpha", offset: 5 });
   h.destroy();
 });
