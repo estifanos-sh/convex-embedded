@@ -1279,28 +1279,43 @@ export const materialize = query({
         throw new Error("CRDT materialization row has too many fields.");
       return fieldRow.value;
     });
+    // Every field is read at once and the row budget is settled afterwards: a list result
+    // re-executes on any listed row's change, and reading its fields one after another would
+    // charge a database round trip per field to every re-execution. Each read is still bounded
+    // by the one-field caps, so the budget's refusals hold; only the order they are found in
+    // differs.
+    const engines = engineCache();
+    const materializedRows = await Promise.all(
+      orderedRequests.map(async (request, index) => {
+        const fields = resolvedFieldRows[index]!.filter(
+          (field) => !field.detached && request.fields.has(field.field),
+        );
+        const materialized = await Promise.all(
+          fields.map((field) => fieldMaterialize(ctx, field, engines())),
+        );
+        return { request, fields, materialized };
+      }),
+    );
     let remainingEffects = MAX_MATERIALIZE_EFFECTS;
     let remainingBytes = MAX_MATERIALIZE_BYTES;
     let remainingReadBytes = MAX_MATERIALIZE_BYTES;
-    const engines = engineCache();
     const result: Array<{ table: string; rowId: string; values: Record<string, unknown> }> = [];
-    for (const [index, request] of orderedRequests.entries()) {
-      const fields = resolvedFieldRows[index]!;
+    for (const { request, fields, materialized } of materializedRows) {
       const values: Record<string, unknown> = {};
-      for (const field of fields) {
-        if (field.detached || !request.fields.has(field.field)) continue;
-        const materialized = await fieldMaterialize(
-          ctx,
-          field,
-          engines(),
-          remainingEffects,
-          remainingBytes,
-          remainingReadBytes,
-        );
-        remainingEffects -= materialized.effects;
-        remainingBytes -= materialized.bytes;
-        remainingReadBytes -= materialized.readBytes;
-        values[field.field] = materialized.value;
+      for (const [index, field] of fields.entries()) {
+        const entry = materialized[index]!;
+        remainingEffects -= entry.effects;
+        remainingBytes -= entry.bytes;
+        remainingReadBytes -= entry.readBytes;
+        if (remainingEffects < 0)
+          throw new Error(
+            "CRDT materialization exhausted its row effect budget across the requested fields; materialize fewer fields per read.",
+          );
+        if (remainingBytes < 0 || remainingReadBytes < 0)
+          throw new Error(
+            "CRDT materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.",
+          );
+        values[field.field] = entry.value;
       }
       result.push({ table: request.table, rowId: request.rowId, values });
     }
@@ -1436,39 +1451,49 @@ async function crdtRead(
         `Embedded pull accepts at most ${MAX_CRDT_FIELDS_PER_ROW} CRDT fields per row.`,
       );
     }
-    for (const fieldName of row.crdtFields) {
-      const field = await ctx.db
-        .query("fields")
-        .withIndex("by_table_and_rowid_and_field", (q) =>
-          q.eq("table", row.table).eq("rowId", row.rowId).eq("field", fieldName),
-        )
-        .unique();
-      if (!field) continue;
-      if (field.detached) continue;
-      const checkpoint = await readyCheckpointRead(ctx, field);
-      const { latestCursor, recent } = await recentTailRead(ctx, field);
-      const blob = checkpoint?.blobId ? await ctx.db.get("blobs", checkpoint.blobId) : null;
-      result.push({
-        table: field.table,
-        rowId: field.rowId,
-        field: field.field,
-        kind: field.kind,
-        epoch: field.epoch,
-        ...(checkpoint && blob?.state === "ready"
-          ? {
-              checkpoint: {
-                id: checkpoint._id,
-                epoch: checkpoint.epoch,
-                bytes: blob.bytes,
-                hash: blob.hash,
-                throughCursor: checkpoint.throughCursor,
-              },
-            }
-          : {}),
-        ...(latestCursor === undefined ? {} : { latestCursor }),
-        ...(recent === undefined ? {} : { recent }),
-      });
-    }
+  }
+  const fields = await Promise.all(
+    rows.flatMap((row) =>
+      row.crdtFields.map(async (fieldName) => {
+        const field = await ctx.db
+          .query("fields")
+          .withIndex("by_table_and_rowid_and_field", (q) =>
+            q.eq("table", row.table).eq("rowId", row.rowId).eq("field", fieldName),
+          )
+          .unique();
+        if (!field || field.detached) return undefined;
+        const [checkpoint, tail] = await Promise.all([
+          readyCheckpointRead(ctx, field),
+          recentTailRead(ctx, field),
+        ]);
+        const blob = checkpoint?.blobId ? await ctx.db.get("blobs", checkpoint.blobId) : null;
+        return { field, checkpoint, blob, ...tail };
+      }),
+    ),
+  );
+  for (const entry of fields) {
+    if (entry === undefined) continue;
+    const { field, checkpoint, blob, latestCursor, recent } = entry;
+    result.push({
+      table: field.table,
+      rowId: field.rowId,
+      field: field.field,
+      kind: field.kind,
+      epoch: field.epoch,
+      ...(checkpoint && blob?.state === "ready"
+        ? {
+            checkpoint: {
+              id: checkpoint._id,
+              epoch: checkpoint.epoch,
+              bytes: blob.bytes,
+              hash: blob.hash,
+              throughCursor: checkpoint.throughCursor,
+            },
+          }
+        : {}),
+      ...(latestCursor === undefined ? {} : { latestCursor }),
+      ...(recent === undefined ? {} : { recent }),
+    });
   }
   return result;
 }
@@ -1492,25 +1517,30 @@ type RecentTail = {
  * The field's latest cursor and, while the field is active, its newest effects — newest-first
  * from the index, oldest-first on the wire. One more than the window is read so `after` names the
  * cursor the window follows; a window that reaches the first effect follows nothing.
+ *
+ * The latest effect is read on its own before the window: a list result carries every listed
+ * field, and the effect payloads of a quiet field's window would otherwise be read on every
+ * re-execution the list's rows provoke, only to be dropped here.
  */
 async function recentTailRead(
   ctx: QueryCtx | MutationCtx,
   field: CrdtField,
 ): Promise<{ latestCursor?: string; recent?: RecentTail }> {
-  const newest = await ctx.db
-    .query("effects")
-    .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-      q.eq("fieldId", field._id).eq("epoch", field.epoch),
-    )
-    .order("desc")
-    .take(RECENT_TAIL_EFFECTS + 1);
-  const latest = newest[0];
-  if (latest === undefined) return {};
+  const tail = () =>
+    ctx.db
+      .query("effects")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+        q.eq("fieldId", field._id).eq("epoch", field.epoch),
+      )
+      .order("desc");
+  const latest = await tail().first();
+  if (latest === null) return {};
   if (latest.state !== "applied" || latest.appendCursor === undefined) {
     throw new Error("CRDT causal log contains an uncommitted effect.");
   }
   const latestCursor = latest.appendCursor;
   if (readTime() - latest._creationTime > RECENT_TAIL_ACTIVE_MS) return { latestCursor };
+  const newest = await tail().take(RECENT_TAIL_EFFECTS + 1);
   const window: RecentTail["effects"] = [];
   let bytes = 0;
   let after: string | null = null;
