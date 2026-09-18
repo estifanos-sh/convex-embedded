@@ -395,18 +395,17 @@ impl EmbeddedStore {
         target: CrdtChangeField<'_>,
         manifest: &mut crate::types::CrdtFieldManifest,
         materialized: &mut crate::crdt::CrdtField,
-        accepted: &mut crate::crdt::CrdtField,
+        pending: &std::collections::HashSet<String>,
         update: &[u8],
     ) -> Result<bool, StorageError> {
         let mut admitted = false;
         for frame in crate::crdt::update_frames(update)? {
             let before = materialized.fork();
             materialized.admit(frame)?;
-            accepted.admit(frame)?;
             manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
                 StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
             })?;
-            manifest.accepted_frontier = accepted.frontier();
+            manifest.accepted_frontier = materialized.frontier_without(pending);
             manifest.frontier = materialized.frontier();
             self.crdt_manifest_write_unlocked(manifest)?;
             self.crdt_change_transition_write_unlocked(
@@ -1471,7 +1470,7 @@ mod tests {
             .crdt_manifest_write_unlocked(&manifest)
             .expect("write manifest");
         let mut materialized = CrdtField::default();
-        let mut accepted = CrdtField::default();
+        let pending = std::collections::HashSet::new();
         let first_actor = [0x31; 16];
         let winner_actor = [0x41; 16];
         let first = map_frame(first_actor, "first");
@@ -1487,7 +1486,7 @@ mod tests {
                 },
                 &mut manifest,
                 &mut materialized,
-                &mut accepted,
+                &pending,
                 &update(&[first, winner]),
             )
             .expect("import two groups");
@@ -1537,7 +1536,7 @@ mod tests {
                 },
                 &mut manifest,
                 &mut materialized,
-                &mut accepted,
+                &pending,
                 &losing,
             )
             .expect("import losing group");

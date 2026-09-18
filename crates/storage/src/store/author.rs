@@ -277,33 +277,34 @@ impl EmbeddedStore {
                     seed: seed.clone(),
                 },
             );
-            let effect = self
-                .crdt_repository_intent_apply_unlocked(
-                    &crate::types::CrdtRepositoryIntent {
-                        effect_id: crdt_effect_id_for_intent(
-                            commit_seq,
-                            ordinal_offset + ordinal,
-                            table,
-                            id,
-                            &op.field,
-                            &intent,
-                        )?,
-                        actor_id: hex(&replica_id),
-                        table: table.clone(),
-                        row_id: id.clone(),
-                        field: op.field.clone(),
-                        kind,
-                        intent,
-                        created_time: commit_seq,
-                    },
-                    None,
-                )?
-                .0
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "CRDT repository intent produced an empty update".to_owned(),
-                    )
-                })?;
+            let (effect, manifest, doc, bytes) = self.crdt_repository_intent_apply_unlocked(
+                &crate::types::CrdtRepositoryIntent {
+                    effect_id: crdt_effect_id_for_intent(
+                        commit_seq,
+                        ordinal_offset + ordinal,
+                        table,
+                        id,
+                        &op.field,
+                        &intent,
+                    )?,
+                    actor_id: hex(&replica_id),
+                    table: table.clone(),
+                    row_id: id.clone(),
+                    field: op.field.clone(),
+                    kind,
+                    intent,
+                    created_time: commit_seq,
+                },
+                None,
+            )?;
+            // The apply took the field out of the cache to extend it; hand it back at the version
+            // it now holds, or the next read, page, or settlement hydrates the whole history.
+            self.hydrated_field_stage_unlocked(&manifest, doc, bytes);
+            let effect = effect.ok_or_else(|| {
+                StorageError::Unsatisfiable(
+                    "CRDT repository intent produced an empty update".to_owned(),
+                )
+            })?;
             out.push(crdt_wire_op(effect)?);
         }
         Ok(out)

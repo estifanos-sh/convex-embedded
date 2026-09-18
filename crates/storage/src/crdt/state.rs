@@ -239,10 +239,20 @@ impl CrdtField {
     ///
     /// Runs preserve gaps that a highest-counter-per-actor vector would hide.
     pub fn frontier(&self) -> Vec<u8> {
+        self.frontier_without(&std::collections::HashSet::new())
+    }
+
+    /// The frontier over every held group except `excluded` — the accepted frontier, when the
+    /// excluded groups are the ones still pending hosted acceptance.
+    pub fn frontier_without(&self, excluded: &std::collections::HashSet<String>) -> Vec<u8> {
         let mut runs: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
-        for group in &self.groups {
+        for group in self
+            .groups
+            .iter()
+            .filter(|group| !excluded.contains(&group.id))
+        {
             let Ok(counter) = group.counter.parse::<u64>() else {
-                return self.frontier_by_id();
+                return self.frontier_by_id(excluded);
             };
             runs.entry(group.actor_id.as_str())
                 .or_default()
@@ -272,8 +282,13 @@ impl CrdtField {
     }
 
     /// The frontier a non-numeric counter forces: every id, sorted. Exact but not compact.
-    fn frontier_by_id(&self) -> Vec<u8> {
-        let mut ids: Vec<&str> = self.delivery.iter().map(String::as_str).collect();
+    fn frontier_by_id(&self, excluded: &std::collections::HashSet<String>) -> Vec<u8> {
+        let mut ids: Vec<&str> = self
+            .delivery
+            .iter()
+            .filter(|id| !excluded.contains(*id))
+            .map(String::as_str)
+            .collect();
         ids.sort_unstable();
         let mut out = Vec::new();
         for id in ids {
@@ -282,6 +297,11 @@ impl CrdtField {
             out.extend_from_slice(id.as_bytes());
         }
         out
+    }
+
+    /// The bytes of every frame this field holds: what a hydration of it would have read.
+    pub fn frame_bytes(&self) -> usize {
+        self.frames.iter().map(Vec::len).sum()
     }
 
     /// Every group this field holds, as one self-describing byte string.

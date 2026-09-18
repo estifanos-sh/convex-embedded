@@ -450,6 +450,7 @@ impl EmbeddedStore {
                 }
                 Err(e) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                    self.rolled_back_unlocked();
                     if self.commit_has_unlocked(result.commit_seq)? {
                         Ok(result)
                     } else {
@@ -459,6 +460,7 @@ impl EmbeddedStore {
             },
             Err(e) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                self.rolled_back_unlocked();
                 Err(combine_rollback(e, rolled))
             }
         }

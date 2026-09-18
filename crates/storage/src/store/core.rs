@@ -115,6 +115,8 @@ impl EmbeddedStore {
                 128,
                 8 * 1024 * 1024,
             )),
+            hydrated_field_staged: Mutex::new(Vec::new()),
+            hydrations: std::sync::atomic::AtomicUsize::new(0),
             candidate_seed_source: Mutex::new(None),
             wal_checkpoint_due: super::AtomicBool::new(false),
         })
@@ -507,7 +509,7 @@ impl EmbeddedStore {
             Ok(()) => Ok(()),
             Err(error) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.remote_subscription_state_cache_clear_unlocked();
+                self.rolled_back_unlocked();
                 Err(combine_rollback(error, rolled))
             }
         }
@@ -523,15 +525,26 @@ impl EmbeddedStore {
                 Ok(()) => Ok(value),
                 Err(error) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.remote_subscription_state_cache_clear_unlocked();
+                    self.rolled_back_unlocked();
                     Err(combine_rollback(error, rolled))
                 }
             },
             Err(error) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.remote_subscription_state_cache_clear_unlocked();
+                self.rolled_back_unlocked();
                 Err(combine_rollback(error, rolled))
             }
+        }
+    }
+
+    /// Drop what a rolled-back transaction primed: the subscription state cache, and the fields
+    /// it cached at versions that never became durable.
+    pub(super) fn rolled_back_unlocked(&self) {
+        self.remote_subscription_state_cache_clear_unlocked();
+        let staged = std::mem::take(&mut *lock(&self.hydrated_field_staged));
+        let mut cache = lock(&self.hydrated_field_cache);
+        for key in staged {
+            cache.remove(&key);
         }
     }
 
@@ -988,7 +1001,22 @@ impl EmbeddedStore {
         self.creation_time_floor_raise_unlocked(creation_time)?;
         let commit_seq = *lock(&self.commit_seq_pending);
         self.commit_seq_high_raise_unlocked(commit_seq)?;
-        self.driver.execute(sql::bootstrap::COMMIT, Vec::new())
+        self.driver.execute(sql::bootstrap::COMMIT, Vec::new())?;
+        lock(&self.hydrated_field_staged).clear();
+        Ok(())
+    }
+
+    /// Cache a field the transaction in flight extended, at the version it is writing. The rest
+    /// of the transaction reads it from the cache; a rollback removes it again.
+    pub(super) fn hydrated_field_stage_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+        doc: crate::crdt::CrdtField,
+        bytes: usize,
+    ) {
+        let key = super::crdt_hydrated_field_key(manifest);
+        lock(&self.hydrated_field_staged).push(key.clone());
+        lock(&self.hydrated_field_cache).insert(key, doc, bytes);
     }
 
     pub(super) fn max_creation_time_unlocked(&self) -> Result<f64, StorageError> {
@@ -1079,13 +1107,13 @@ impl EmbeddedStore {
                 }
                 Err(e) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.remote_subscription_state_cache_clear_unlocked();
+                    self.rolled_back_unlocked();
                     Err(combine_rollback(e, rolled))
                 }
             },
             Err(e) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.remote_subscription_state_cache_clear_unlocked();
+                self.rolled_back_unlocked();
                 Err(combine_rollback(e, rolled))
             }
         }

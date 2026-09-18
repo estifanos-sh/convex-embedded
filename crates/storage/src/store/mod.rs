@@ -689,6 +689,12 @@ pub struct EmbeddedStore {
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
     hydrated_field_cache: Mutex<crate::crdt::HydratedFieldCache<CrdtField>>,
+    /// Cache entries the transaction in flight inserted for versions it is writing. They are
+    /// visible to the rest of the transaction and stay if it commits; a rollback removes exactly
+    /// them, so the cache only ever describes durable versions.
+    hydrated_field_staged: Mutex<Vec<crate::crdt::HydratedFieldKey>>,
+    /// Full hydrations performed, so a test can prove a path served from the cache.
+    hydrations: std::sync::atomic::AtomicUsize,
     candidate_seed_source: Mutex<Option<Arc<StoreSchema>>>,
     wal_checkpoint_due: AtomicBool,
 }

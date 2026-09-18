@@ -2349,3 +2349,111 @@ fn assert_peer_effect_imported(store: &EmbeddedStore, local_id: &str) {
         Some("cursor:tail:1")
     );
 }
+
+/// Hydrating a field is linear in its history. A settlement changes no held group and a page adds
+/// only the effects it carries, so neither may hydrate when the field is already held: both work
+/// from the cached field and hand the result back to the cache.
+#[test]
+fn settlements_and_pages_extend_the_cached_field_without_rehydrating() {
+    let checkpoint = text_checkpoint("remote");
+    let peer = text_increment(&checkpoint);
+    let store = EmbeddedStore::open(
+        tmp_path("membership_crdt_cached_field.db")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    store.setup(&crdt_schema()).unwrap();
+    store
+        .remote_page_write(&crdt_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    // Read once so the field is held; every write below must build on it.
+    assert_eq!(rows(&store)[0]["body"], "remote");
+    let warm = crdt_hydrations(&store);
+
+    let committed = store
+        .commit(
+            WriteBatch {
+                crdt_ops: vec![CrdtOp {
+                    row: RowKey {
+                        table: "issues".into(),
+                        document_id: local_id.clone(),
+                    },
+                    field: "body".into(),
+                    seed: None,
+                    operation: CrdtOperation::TextSplice {
+                        index: 0,
+                        delete: 0,
+                        insert: "L".into(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap();
+    let own = &committed.crdt_ops[0];
+    assert_eq!(
+        crdt_hydrations(&store),
+        warm,
+        "a local commit extends the held field instead of hydrating it"
+    );
+    store
+        .remote_push_envelope_write(
+            "mutation:own",
+            committed.commit_seq,
+            &serde_json::json!({ "mutationId": "mutation:own", "crdt": [{
+                "effectId": own.effect_id, "actorId": own.actor_id, "table": own.table,
+                "rowId": own.row_id, "field": own.field, "kind": own.kind.as_wire(),
+                "hash": own.hash, "intent": own.intent,
+            }], "revisionCheckpoints": [] })
+            .to_string(),
+            2,
+        )
+        .unwrap();
+    store
+        .remote_settlement_write(&RemoteSettlementWrite {
+            mutation_id: "mutation:own".into(),
+            expected_commit_seq: committed.commit_seq,
+            now_ms: 3,
+            outcome: RemoteSettlementOutcome::Applied {
+                ids: vec![],
+                schedules: vec![],
+                projections: vec![],
+                crdt: vec![CrdtRemoteWrite {
+                    table: "issues".into(),
+                    id: local_id.clone(),
+                    field: "body".into(),
+                    kind: CrdtFieldKind::Text,
+                    effect_id: own.effect_id.clone(),
+                    cursor: "cursor:tail:2".to_owned(),
+                    payload: own.payload.clone(),
+                    hash: own.hash.clone(),
+                }],
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        crdt_hydrations(&store),
+        warm,
+        "a settlement extends the held field instead of hydrating it"
+    );
+
+    let mut page = crdt_pull(SERVER_ID, &checkpoint, 2.0);
+    page.cursor = Some("cursor:tail".into());
+    page.crdt[0].checkpoint = None;
+    page.crdt[0].effects = vec![RemoteCrdtEffect {
+        cursor: "cursor:tail:1".to_owned(),
+        ..peer
+    }];
+    page.crdt[0].accepted_cursor = Some("cursor:tail:2".to_owned());
+    store.remote_page_write(&page).unwrap();
+    assert_eq!(
+        crdt_hydrations(&store),
+        warm,
+        "a page extends the held field instead of hydrating it"
+    );
+    let body = rows(&store)[0]["body"].as_str().unwrap().to_owned();
+    assert!(body.contains('A') && body.contains('L'), "{body}");
+}

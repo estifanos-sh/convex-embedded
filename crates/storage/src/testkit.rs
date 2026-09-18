@@ -94,6 +94,12 @@ pub fn crdt_hydrated_cache_len(store: &EmbeddedStore) -> usize {
     store.crdt_hydrated_cache_len_for_testkit()
 }
 
+/// Full hydrations the store has performed since it opened.
+#[must_use]
+pub fn crdt_hydrations(store: &EmbeddedStore) -> usize {
+    store.crdt_hydrations_for_testkit()
+}
+
 pub fn replica_id_read(store: &EmbeddedStore) -> Result<[u8; 16], StorageError> {
     store.replica_id()
 }

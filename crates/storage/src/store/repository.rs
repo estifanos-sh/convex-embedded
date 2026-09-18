@@ -627,6 +627,11 @@ impl EmbeddedStore {
     }
 
     #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn crdt_hydrations_for_testkit(&self) -> usize {
+        self.hydrations.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn crdt_read_transaction_for_testkit(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| Ok(()))
@@ -958,6 +963,44 @@ impl EmbeddedStore {
         self.crdt_repository_hydrate_filtered_unlocked(manifest, true, false)
     }
 
+    /// The field as this store holds it at `manifest`'s version, pending effects included: the
+    /// cached hydration when one exists, one hydration otherwise. Hydrating is linear in the
+    /// field's history, so the paths that run on every page and every settlement read it here
+    /// and hand their result back to the cache instead of hydrating again.
+    pub(super) fn crdt_field_current_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<(CrdtField, usize), StorageError> {
+        let key = crdt_hydrated_field_key(manifest);
+        if let Some((doc, bytes)) = lock(&self.hydrated_field_cache).get_mut_with_bytes(&key) {
+            return Ok((doc.fork(), bytes));
+        }
+        let (doc, bytes) = self.crdt_repository_hydrate_unlocked(manifest)?;
+        lock(&self.hydrated_field_cache).insert(key, doc.fork(), bytes);
+        Ok((doc, bytes))
+    }
+
+    /// The groups this replica authored that the deployment has not accepted yet. Excluding them
+    /// from the held groups' frontier gives the accepted frontier without a second hydration.
+    pub(super) fn crdt_pending_group_ids_unlocked(
+        &self,
+        manifest: &crate::types::CrdtFieldManifest,
+    ) -> Result<std::collections::HashSet<String>, StorageError> {
+        self.crdt_effects_for_manifest_unlocked(manifest)?
+            .into_iter()
+            .filter(|effect| effect.status == crate::types::CrdtEffectStatus::Pending)
+            .map(|effect| {
+                merge::decode_group(&effect.payload)
+                    .map(|group| group.id)
+                    .map_err(|error| {
+                        StorageError::Unsatisfiable(format!(
+                            "pending CRDT effect is not a canonical group: {error:?}"
+                        ))
+                    })
+            })
+            .collect()
+    }
+
     pub(super) fn crdt_repository_hydrate_accepted_unlocked(
         &self,
         manifest: &crate::types::CrdtFieldManifest,
@@ -978,6 +1021,8 @@ impl EmbeddedStore {
         include_pending: bool,
         include_rejected: bool,
     ) -> Result<(CrdtField, usize), StorageError> {
+        self.hydrations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let checkpoint = match &manifest.checkpoint {
             Some(reference) => {
                 let checkpoint = self

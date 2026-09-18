@@ -541,7 +541,6 @@ impl EmbeddedStore {
         match written {
             Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => {
-                    lock(&self.hydrated_field_cache).clear();
                     self.observe_commit_results(&result.projection.committed);
                     let projections = match &settlement.outcome {
                         RemoteSettlementOutcome::Applied { projections, .. }
@@ -552,13 +551,13 @@ impl EmbeddedStore {
                 }
                 Err(error) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.remote_subscription_state_cache_clear_unlocked();
+                    self.rolled_back_unlocked();
                     Err(combine_rollback(error, rolled))
                 }
             },
             Err(error) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.remote_subscription_state_cache_clear_unlocked();
+                self.rolled_back_unlocked();
                 Err(combine_rollback(error, rolled))
             }
         }
@@ -777,19 +776,17 @@ impl EmbeddedStore {
             // more: other authors may have appended before it, unseen here. `accepted_cursor` is
             // how far the server tail has been *observed*, and only a pull advances it — a
             // settlement that moved it would skip everything appended before the settled effect.
+            // Acceptance changes no held group, only which of them are still pending, so the
+            // field carries over from the version before and only the frontiers are recomputed.
+            let (hydrated, bytes) = self.crdt_field_current_unlocked(&manifest)?;
             manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
                 StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
             })?;
-            let (accepted, _) = self.crdt_repository_hydrate_accepted_unlocked(&manifest)?;
-            let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
-            manifest.accepted_frontier = accepted.frontier();
+            manifest.accepted_frontier =
+                hydrated.frontier_without(&self.crdt_pending_group_ids_unlocked(&manifest)?);
             manifest.frontier = hydrated.frontier();
             self.crdt_manifest_write_unlocked(&manifest)?;
-            lock(&self.hydrated_field_cache).insert(
-                crdt_hydrated_field_key(&manifest),
-                hydrated,
-                bytes,
-            );
+            self.hydrated_field_stage_unlocked(&manifest, hydrated, bytes);
         }
         self.driver.execute(
             sql::replication::delete_remote_cursor(),
@@ -2295,7 +2292,6 @@ impl EmbeddedStore {
         match applied {
             Ok(result) => match self.transaction_commit_unlocked() {
                 Ok(()) => {
-                    lock(&self.hydrated_field_cache).clear();
                     self.observe_commit_results(&result.projection.committed);
                     self.observe_authoritative_clocks(&pull.projections);
                     #[cfg(debug_assertions)]
@@ -2304,13 +2300,13 @@ impl EmbeddedStore {
                 }
                 Err(e) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.remote_subscription_state_cache_clear_unlocked();
+                    self.rolled_back_unlocked();
                     Err(combine_rollback(e, rolled))
                 }
             },
             Err(e) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.remote_subscription_state_cache_clear_unlocked();
+                self.rolled_back_unlocked();
                 Err(combine_rollback(e, rolled))
             }
         }
@@ -2485,13 +2481,13 @@ impl EmbeddedStore {
                 }
                 Err(error) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.remote_subscription_state_cache_clear_unlocked();
+                    self.rolled_back_unlocked();
                     Err(combine_rollback(error, rolled))
                 }
             },
             Err(error) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.remote_subscription_state_cache_clear_unlocked();
+                self.rolled_back_unlocked();
                 Err(combine_rollback(error, rolled))
             }
         }
@@ -2640,16 +2636,7 @@ impl EmbeddedStore {
             .as_ref()
             .filter(|value| value.epoch == change.epoch)
             .map(|value| {
-                self.crdt_repository_hydrate_unlocked(value)
-                    .map(|(field, _)| field)
-            })
-            .transpose()?
-            .unwrap_or_default();
-        let mut accepted = existing
-            .as_ref()
-            .filter(|value| value.epoch == change.epoch)
-            .map(|value| {
-                self.crdt_repository_hydrate_accepted_unlocked(value)
+                self.crdt_field_current_unlocked(value)
                     .map(|(field, _)| field)
             })
             .transpose()?
@@ -2695,7 +2682,6 @@ impl EmbeddedStore {
             if manifest.checkpoint.as_ref() != Some(&reference) {
                 let before = materialized.fork();
                 materialized.admit_checkpoint(&checkpoint.bytes)?;
-                accepted.admit_checkpoint(&checkpoint.bytes)?;
                 manifest.checkpoint = Some(reference);
                 if !is_new_manifest {
                     manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
@@ -2703,7 +2689,8 @@ impl EmbeddedStore {
                     })?;
                 }
                 manifest.frontier = materialized.frontier();
-                manifest.accepted_frontier = accepted.frontier();
+                manifest.accepted_frontier = materialized
+                    .frontier_without(&self.crdt_pending_group_ids_unlocked(&manifest)?);
                 self.crdt_manifest_write_unlocked(&manifest)?;
                 let origin = if is_new_manifest {
                     merge::change::ChangeOrigin::Baseline(merge::change::BaselineOrigin {
@@ -2801,6 +2788,9 @@ impl EmbeddedStore {
             }
         }
         let accepted_cursor_changed = manifest.accepted_cursor != prior_accepted_cursor;
+        // Every own effect this page settled has been marked above, so the pending set is final
+        // for the imports that follow.
+        let pending = self.crdt_pending_group_ids_unlocked(&manifest)?;
         let mut wrote_import_group = false;
         for (effect, admit) in change.effects.iter().zip(admit_effect) {
             if !admit {
@@ -2816,7 +2806,7 @@ impl EmbeddedStore {
                 },
                 &mut manifest,
                 &mut materialized,
-                &mut accepted,
+                &pending,
                 &effect.payload,
             )?;
         }
@@ -2829,7 +2819,7 @@ impl EmbeddedStore {
                     StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
                 })?;
             }
-            manifest.accepted_frontier = accepted.frontier();
+            manifest.accepted_frontier = materialized.frontier_without(&pending);
             manifest.frontier = materialized.frontier();
             self.crdt_manifest_write_unlocked(&manifest)?;
         }
@@ -2858,12 +2848,8 @@ impl EmbeddedStore {
                 ));
             }
         }
-        let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
-        lock(&self.hydrated_field_cache).insert(
-            crdt_hydrated_field_key(&manifest),
-            hydrated,
-            bytes,
-        );
+        let bytes = materialized.frame_bytes();
+        self.hydrated_field_stage_unlocked(&manifest, materialized, bytes);
         if pending_delete {
             return Ok(None);
         }

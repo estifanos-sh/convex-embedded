@@ -118,13 +118,13 @@ impl EmbeddedStore {
                 Ok(()) => Ok(written),
                 Err(error) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.remote_subscription_state_cache_clear_unlocked();
+                    self.rolled_back_unlocked();
                     Err(combine_rollback(error, rolled))
                 }
             },
             Err(error) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.remote_subscription_state_cache_clear_unlocked();
+                self.rolled_back_unlocked();
                 Err(combine_rollback(error, rolled))
             }
         }
