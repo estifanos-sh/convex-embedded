@@ -13,3 +13,8 @@ then re-apply every item below and run `cargo test -p remote`.
    settlement from the response and applies pages independently, so the hold only added every
    subscribed query's re-execution to the settlement path. `remove_and_notify_completed` stays
    as a no-op safety net.
+
+2. `src/base_client/mod.rs` — `BaseConvexClient::mutation_with_request_id` returns the
+   session request id alongside the result receiver. The driver reads the raw
+   `MutationResponse` for that id to take the commit timestamp, which orders the settlement's
+   authoritative projection against pull pages; `mutation` is unchanged and delegates to it.

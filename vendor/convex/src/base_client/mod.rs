@@ -553,6 +553,16 @@ impl BaseConvexClient {
         udf_path: UdfPath,
         args: BTreeMap<String, Value>,
     ) -> oneshot::Receiver<FunctionResult> {
+        self.mutation_with_request_id(udf_path, args).1
+    }
+
+    /// Track a mutation and also hand back the request id its `MutationResponse` will carry, so a
+    /// caller reading the raw server messages can attribute that response's timestamp to it.
+    pub fn mutation_with_request_id(
+        &mut self,
+        udf_path: UdfPath,
+        args: BTreeMap<String, Value>,
+    ) -> (SessionRequestSeqNumber, oneshot::Receiver<FunctionResult>) {
         let request_id = self.next_request_id;
         self.next_request_id = request_id + 1;
         tracing::info!("Starting mutation {udf_path} with id {request_id}");
@@ -570,7 +580,7 @@ impl BaseConvexClient {
             RequestType::Mutation,
         );
         self.outgoing_message_queue.push_back(message);
-        result_receiver
+        (request_id, result_receiver)
     }
 
     /// Track action and add action request to the outgoing message queue.
