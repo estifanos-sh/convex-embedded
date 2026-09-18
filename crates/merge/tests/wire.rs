@@ -843,7 +843,7 @@ mod fixtures {
             let root = expected["authorContextRootHex"].as_str().expect("root");
             assert_eq!(
                 group.context_root.map(|root| hex(&root)),
-                (root != "0".repeat(64)).then(|| root.to_owned()),
+                Some(root.to_owned()),
                 "{}",
                 case["name"]
             );

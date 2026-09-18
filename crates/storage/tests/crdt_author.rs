@@ -2134,6 +2134,8 @@ fn intervening_write_does_not_change_a_drafts_frozen_context() {
     storage::testkit::crdt_group_publish(&store, intervening).expect("publish intervening draft");
     storage::testkit::crdt_group_publish(&store, early).expect("publish early draft");
 
+    // Both drafts were begun on the empty field, so both stand on the empty clock — the one
+    // published second included, whatever landed in between.
     for effect_id in ["early", "intervening"] {
         let effect = store
             .crdt_effect_read("notes", "note-1", "body", effect_id)
@@ -2143,7 +2145,7 @@ fn intervening_write_does_not_change_a_drafts_frozen_context() {
             merge::decode_group(&effect.payload)
                 .expect("decode frozen group")
                 .context_root,
-            None
+            Some(merge::engine::empty_context_root(7))
         );
     }
     let mut later =
@@ -2155,10 +2157,12 @@ fn intervening_write_does_not_change_a_drafts_frozen_context() {
         .crdt_effect_read("notes", "note-1", "body", "later")
         .expect("read later effect")
         .expect("later effect");
-    assert!(merge::decode_group(&effect.payload)
-        .expect("decode later group")
-        .context_root
-        .is_some());
+    assert_ne!(
+        merge::decode_group(&effect.payload)
+            .expect("decode later group")
+            .context_root,
+        Some(merge::engine::empty_context_root(7))
+    );
 }
 
 #[test]

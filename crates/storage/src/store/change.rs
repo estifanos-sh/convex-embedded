@@ -1302,7 +1302,7 @@ mod tests {
                 actor,
                 counter: 0,
                 epoch: 0,
-                context_root: [0; 32],
+                context_root: merge::engine::empty_context_root(0),
                 context: Vec::new(),
             },
             &[AuthoredOperation::MapAssign {

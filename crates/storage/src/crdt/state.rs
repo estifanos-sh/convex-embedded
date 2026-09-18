@@ -158,34 +158,33 @@ impl CrdtField {
             .map_or(0, |greatest| greatest.saturating_add(1))
     }
 
-    /// The causal context this field would author against: the clock over what it has applied.
+    /// The causal context this field would author against: the clock over what it has applied,
+    /// which for an empty field is the empty clock of `epoch`.
     ///
     /// Read off the merge engine rather than kept beside it, because the engine is what resolves
     /// the root again on the receiving side, and a second derivation could disagree with it —
     /// including about which groups are applied at all, since the engine withholds a group whose
     /// own context it cannot resolve. Any kind's engine answers the same: a group's causal
     /// placement is derived from group identities and roots, never from what its operations touch.
-    fn context(&self, kind: CrdtFieldKind) -> ([u8; 32], Vec<merge::checkpoint::ActorClockLeaf>) {
-        if self.groups.is_empty() {
-            return ([0; 32], Vec::new());
-        }
-        self.materialized(kind).ok();
-        let engine = self.engine.borrow();
-        let Some((_, engine)) = engine.as_ref() else {
-            return ([0; 32], Vec::new());
-        };
-        match (engine.context_root(), engine.context_leaves()) {
-            (Some(root), Some(leaves)) if !leaves.is_empty() => (root, leaves),
-            _ => ([0; 32], Vec::new()),
-        }
-    }
-
-    /// The root and the leaves it digests, for a header authored against this field.
     pub(crate) fn author_context(
         &self,
         kind: CrdtFieldKind,
-    ) -> ([u8; 32], Vec<merge::checkpoint::ActorClockLeaf>) {
-        self.context(kind)
+        epoch: u64,
+    ) -> Result<([u8; 32], Vec<merge::checkpoint::ActorClockLeaf>), StorageError> {
+        if self.groups.is_empty() {
+            return Ok((merge::engine::empty_context_root(epoch), Vec::new()));
+        }
+        self.materialized(kind)?;
+        let engine = self.engine.borrow();
+        let (_, engine) = engine.as_ref().ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT field has no engine to author against".to_owned())
+        })?;
+        match (engine.context_root(), engine.context_leaves()) {
+            (Some(root), Some(leaves)) => Ok((root, leaves)),
+            _ => Err(StorageError::Unsatisfiable(
+                "CRDT field holds a group its clock cannot represent".to_owned(),
+            )),
+        }
     }
 
     /// Author one group into this field and return its canonical bytes.
@@ -214,7 +213,7 @@ impl CrdtField {
         operations: &[AuthoredOperation],
     ) -> Result<Vec<u8>, StorageError> {
         let epoch = self.authoring_epoch(epoch)?;
-        let (context_root, context) = self.context(kind);
+        let (context_root, context) = self.author_context(kind, epoch)?;
         let header = GroupHeader {
             actor,
             counter,
@@ -885,7 +884,7 @@ mod tests {
             actor: [1; 16],
             counter: 0,
             epoch: 7,
-            context_root: [0; 32],
+            context_root: merge::engine::empty_context_root(7),
             context: Vec::new(),
         };
         let first = group(&header, "x");
@@ -915,7 +914,7 @@ mod tests {
             actor: [1; 16],
             counter: 0,
             epoch: 7,
-            context_root: [0; 32],
+            context_root: merge::engine::empty_context_root(7),
             context: Vec::new(),
         };
         let first = group(&header, "x");
@@ -944,7 +943,7 @@ mod tests {
                 actor: [1; 16],
                 counter: 0,
                 epoch: 7,
-                context_root: [0; 32],
+                context_root: merge::engine::empty_context_root(7),
                 context: Vec::new(),
             },
             "x",

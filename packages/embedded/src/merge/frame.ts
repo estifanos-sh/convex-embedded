@@ -357,7 +357,7 @@ export type DecodedFrame = {
   readonly actor: Uint8Array;
   readonly counter: bigint;
   readonly contextRootHex: string;
-  /** The leaves `contextRootHex` digests; empty for a group committing to no context. */
+  /** The leaves `contextRootHex` digests; empty for a group standing on the empty clock. */
   readonly context: readonly ContextLeaf[];
 };
 
@@ -380,11 +380,7 @@ export const decodeFrame = (frame: Uint8Array): DecodedFrame => {
   if (prelude.status === "rejected") {
     throw new Error(`CRDT group is not canonical: ${prelude.code}`);
   }
-  const { operations, context } = decodeGroupBody(
-    frame,
-    prelude.operationCount,
-    prelude.authorContextRootHex !== "0".repeat(64),
-  );
+  const { operations, context } = decodeGroupBody(frame, prelude.operationCount);
   const groupId = frame.subarray(4, 4 + GROUP_ID_BYTES);
   return {
     group: readableGroup(groupId, prelude.epoch, operations),

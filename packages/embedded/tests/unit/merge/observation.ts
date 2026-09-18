@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { encodeGroup } from "../../../src/merge/author.js";
+import { contextRoot } from "../../../src/merge/clock.js";
 import { concat, fromHex, hex } from "../../../src/merge/identity.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "../../../src/merge/operation.js";
 import type { CrdtValue } from "../../../src/merge/value.js";
@@ -172,7 +173,13 @@ const producer = (vector: ObservationCase) => {
   const actor = fromHex(vector.actorHex);
   const groupId = concat(actor, u64(BigInt(group.counter)));
   const bytes = encodeGroup(
-    { groupId, epoch: BigInt(vector.epoch), authorContextRoot: new Uint8Array(32) },
+    {
+      groupId,
+      epoch: BigInt(vector.epoch),
+      authorContextRoot: fromHex(
+        contextRoot(new Uint8Array(32), BigInt(vector.epoch), []).slice(3),
+      ),
+    },
     group.operations.map((operation: any) => authored(operation, actor)),
   );
   return {

@@ -7,9 +7,6 @@ import { ClockTrie, contextRoot, type ClockEntry } from "./clock.js";
 import { hex } from "./identity.js";
 import type { ContextLeaf } from "./author.js";
 
-/** All zero bytes commit to no context, exactly as `crates/merge/src/wire.rs` reads one. */
-const ZERO_CONTEXT_ROOT = "0".repeat(64);
-
 const ACTOR_BYTES = 16;
 const LINEAGE = new Uint8Array(32);
 
@@ -66,8 +63,7 @@ export const leafGroupId = (leaf: ContextLeaf): string => `${hex(leaf.actor)}:${
  * This field's causal clock, advanced in delivery order.
  *
  * A group's causal height is one past the greatest its own context proves, never a value it
- * supplied. A group committing to no context proves none and sits at height zero, preserving
- * history written before roots were authored.
+ * supplied; a first group stands on the empty clock and sits at height one.
  *
  * A context is resolved from the leaves the group carries, not from whether this clock passed
  * through the same root in its own delivery order — two replicas applying concurrent groups never
@@ -105,15 +101,9 @@ export class ContextClock {
       .map(([, leaf]) => leaf);
   }
 
-  /**
-   * Resolve the context a group claims. The zero root with no leaves proves nothing and resolves
-   * at height zero.
-   */
+  /** Resolve the context a group claims: its leaves, all applied at the heights they name. */
   resolve(contextRootHex: string, claimed: readonly ContextLeaf[]): ResolvedContext | undefined {
     if (!this.#usable) return undefined;
-    if (contextRootHex === ZERO_CONTEXT_ROOT) {
-      return claimed.length === 0 ? { height: 0n, dependencies: [] } : undefined;
-    }
     const cached = this.#resolved.get(contextRootHex);
     if (cached !== undefined) return cached;
     let maximum = 0n;

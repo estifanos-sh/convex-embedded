@@ -27,6 +27,7 @@ use crate::{identity::ActorId, ContainerId, ElementId, NodeId, OperationId, Posi
 mod bind;
 mod change;
 mod context;
+pub use context::empty_context_root;
 mod fold;
 mod sequence;
 mod state;

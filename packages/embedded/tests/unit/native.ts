@@ -648,9 +648,9 @@ describe("native CRDT checkpoints", () => {
 // Recorded from CrdtField::author in crates/storage/src/crdt/state.rs; regenerating these
 // through the TypeScript encoder would lose the independent compatibility check.
 const CLIENT_FIRST =
-  "0000004e0000000000000000000000000000000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010a00000462617365";
+  "0000004e0000000000000000000000000000000900000000000000000000000000000000fce744fc9b41217aaad9e290aaec98e08e8e8364a9a19316a6c9bcc2b9d8d81d00010a00000462617365";
 const CLIENT_SECOND =
-  "0000006e0000000000000000000000000000000900000000000000010000000000000000a9b7947d7181aff874d5a8b41c0fd436c52669953e1e1e1d4ec8a9efd52931c500010a0000042d74776f0000000000000000000000000000000900000000000000000000000000000000";
+  "0000006e0000000000000000000000000000000900000000000000010000000000000000efc4ff6b8c6ec5c28a30e83f4d63b8f863d79ffafdde3253f02a1d7d26b3dc2900010a0000042d74776f0000000000000000000000000000000900000000000000000000000000000001";
 
 /** The 32 root bytes sit after the 9-byte prelude, the 24-byte group id, and the 8-byte epoch. */
 const CONTEXT_ROOT_AT = 4 + 24 + 8;
@@ -670,11 +670,15 @@ describe("native CRDT author-context admission", () => {
     insert,
   });
 
-  test("the empty field uses the zero root and a following edit commits its context", () => {
+  test("the first edit stands on the empty clock and the next on the first", () => {
     const first = fromHex(CLIENT_FIRST).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
     const second = fromHex(CLIENT_SECOND).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
-    expect(first.every((byte) => byte === 0)).toBe(true);
-    expect(second.some((byte) => byte !== 0)).toBe(true);
+    expect(hex(first)).toBe(contextRoot(new Uint8Array(32), 0n, []).slice(3));
+    expect(hex(second)).toBe(
+      contextRoot(new Uint8Array(32), 0n, [
+        { actor: fromHex(CLIENT_ACTOR), counter: 0n, height: 1n },
+      ]).slice(3),
+    );
   });
 
   test("admits the first edit a real client authors into an empty field", async () => {

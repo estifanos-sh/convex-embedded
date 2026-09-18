@@ -258,7 +258,7 @@ fn both_production_encoders_are_held_to_the_observation_recipe() {
                 actor,
                 counter: group.counter.parse().expect("numeric counter"),
                 epoch: vector.epoch,
-                context_root: [0; 32],
+                context_root: merge::engine::empty_context_root(vector.epoch),
                 context: Vec::new(),
             },
             &group

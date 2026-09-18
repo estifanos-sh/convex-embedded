@@ -117,6 +117,13 @@ impl ContextClock {
     }
 }
 
+/// The root a group authored against an empty clock commits to: what a field's first group, and
+/// any group written before the author has applied anything, carries.
+#[must_use]
+pub fn empty_context_root(epoch: u64) -> [u8; 32] {
+    ContextClock::new(epoch).root
+}
+
 fn digest(scope: &CausalScope, leaves: &BTreeMap<[u8; 16], ActorClockLeaf>) -> [u8; 32] {
     let leaves: Vec<ActorClockLeaf> = leaves.values().copied().collect();
     let clock = actor_clock_root(&leaves).expect("a map keyed by actor cannot repeat one");

@@ -362,13 +362,11 @@ impl GroupAuthor {
     pub fn validate_frame(mut self, frame: &[u8]) -> Result<AuthoredGroup, EncodeError> {
         let decoded = crate::decode_group(frame).map_err(|_| EncodeError::InvalidReference)?;
         let expected_group = format!("{}:{}", hex(&self.header.actor), self.header.counter);
-        let expected_context = (!self.header.context_root.iter().all(|byte| *byte == 0))
-            .then_some(self.header.context_root);
         if decoded.id != expected_group
             || decoded.actor_id != hex(&self.header.actor)
             || decoded.counter != self.header.counter.to_string()
             || decoded.epoch != self.header.epoch.to_string()
-            || decoded.context_root != expected_context
+            || decoded.context_root != Some(self.header.context_root)
             || decoded.context != self.header.context
             || !decoded.dependency_group_ids.is_empty()
         {

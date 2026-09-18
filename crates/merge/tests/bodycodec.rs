@@ -1710,10 +1710,7 @@ fn assert_frame_identity(name: &str, frame: &[u8], group: &Group) {
     );
     assert_eq!(
         group.context_root.map(|root| hex(&root)),
-        frame[36..68]
-            .iter()
-            .any(|byte| *byte != 0)
-            .then(|| hex(&frame[36..68])),
+        Some(hex(&frame[36..68])),
         "{name}"
     );
     assert_eq!(

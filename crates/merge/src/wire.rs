@@ -476,11 +476,11 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     let actor_id = hex(&group_bytes[..ACTOR_BYTES]);
     let counter = u64_be(&group_bytes[ACTOR_BYTES..]).to_string();
     let epoch = u64_be(&bytes[28..36]).to_string();
-    // The all-zero root is the absence of one rather than a context: it is what a frame written
-    // before the author derived its clock carries, and what an author with no clock to derive still
-    // writes. Reading it as a real context would claim its author had seen nothing.
+    // Every frame commits to the clock its author held, the empty clock included. The codec reads
+    // the digest structurally; whether any clock digests to it is the engine's question, and the
+    // all-zero bytes are simply a root no clock produces.
     let root: [u8; 32] = bytes[36..68].try_into().expect("thirty-two prelude bytes");
-    let context_root = (root != [0u8; 32]).then_some(root);
+    let context_root = Some(root);
     let operation_count = usize::from(u16::from_be_bytes([bytes[68], bytes[69]]));
     if operation_count == 0 {
         return Err(WireError::EmptyGroup);
@@ -505,7 +505,7 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
         return Err(WireError::TrailingBytes);
     }
     let leaf_count = rest.len() / LEAF_BYTES;
-    if leaf_count > MAX_CONTEXT_LEAVES || (context_root.is_none() && leaf_count != 0) {
+    if leaf_count > MAX_CONTEXT_LEAVES {
         return Err(WireError::NonCanonical);
     }
     let mut context: Vec<crate::checkpoint::ActorClockLeaf> = Vec::with_capacity(leaf_count);

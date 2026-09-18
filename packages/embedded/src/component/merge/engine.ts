@@ -592,15 +592,13 @@ export class FieldEngine {
    * unknown author context.
    */
   #recognizes(frame: DecodedFrame): boolean {
-    if (this.#groups.length === 0 && frame.contextRootHex === "0".repeat(64)) return true;
     return this.#clock.resolve(frame.contextRootHex, frame.context) !== undefined;
   }
 
   /** Author one group into this working copy, so what follows stands on it. */
   #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): void {
-    // The client's seed commits to the root its own engine derived, so a working copy that seeded
-    // against a zero root would reach a different clock than the author did and refuse every group
-    // standing on the seed.
+    // The seed commits to the clock this working copy holds — the same clock the client's own
+    // engine derived it against — so every group standing on the seed resolves here too.
     const { root } = this.#clock;
     this.#admit(
       encodeGroup(

@@ -362,8 +362,9 @@ pub struct GroupHeader {
     pub actor: [u8; 16],
     pub counter: u64,
     pub epoch: u64,
+    /// The digest of the clock the author held — the empty clock's for a first group.
     pub context_root: [u8; 32],
-    /// The leaves the root digests, sorted by actor. Empty exactly when the root is all zero.
+    /// The leaves the root digests, sorted by actor.
     pub context: Vec<crate::checkpoint::ActorClockLeaf>,
 }
 

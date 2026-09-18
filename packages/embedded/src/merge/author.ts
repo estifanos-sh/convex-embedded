@@ -191,9 +191,8 @@ export type GroupHeader = {
   readonly epoch: bigint;
   readonly authorContextRoot: Uint8Array;
   /**
-   * The leaves the root digests, sorted by actor; empty exactly when the root is all zero. They
-   * follow the operations on the wire so the 70-byte prelude and every zero-leaf frame keep their
-   * spelling.
+   * The leaves the root digests, sorted by actor; empty for the empty clock. They follow the
+   * operations on the wire so the 70-byte prelude and every zero-leaf frame keep their spelling.
    */
   readonly authorContext?: readonly ContextLeaf[];
 };
@@ -228,13 +227,12 @@ export const encodeGroup = (
 };
 
 export const decodeGroupOperations = (bytes: Uint8Array, count: number): AuthoredOperation[] =>
-  decodeGroupBody(bytes, count, false).operations;
+  decodeGroupBody(bytes, count).operations;
 
-/** The operations and, after them, the context leaves; a frame committing to no root carries none. */
+/** The operations and, after them, the context leaves. */
 export const decodeGroupBody = (
   bytes: Uint8Array,
   count: number,
-  rooted: boolean,
 ): { operations: AuthoredOperation[]; context: ContextLeaf[] } => {
   const body = bytes.subarray(GROUP_PRELUDE_BYTES);
   if (count > body.length) refuse("truncated");
@@ -244,7 +242,7 @@ export const decodeGroupBody = (
   const rest = reader.rest;
   if (rest.length % CONTEXT_LEAF_BYTES !== 0) refuse("trailingBytes");
   const leafCount = rest.length / CONTEXT_LEAF_BYTES;
-  if (leafCount > MAX_CONTEXT_LEAVES || (!rooted && leafCount !== 0)) refuse("nonCanonical");
+  if (leafCount > MAX_CONTEXT_LEAVES) refuse("nonCanonical");
   const context: ContextLeaf[] = [];
   for (let index = 0; index < leafCount; index += 1) {
     const at = index * CONTEXT_LEAF_BYTES;
