@@ -454,6 +454,7 @@ struct PendingRemoteWrite {
     write: RemoteWrite,
 }
 
+#[derive(Clone)]
 struct PreparedCrdt {
     change: Option<storage::RemoteCrdtChange>,
 }
@@ -3212,12 +3213,16 @@ where
         descriptor: &RemoteSubscription,
     ) -> RemoteResult<(pull::PullPage, Vec<PreparedCrdt>, FunctionResult)> {
         let mut stale_restarts = 0usize;
+        let mut carried: Option<(Vec<pull::PullCrdt>, Vec<PreparedCrdt>)> = None;
         'manifest: loop {
             let FunctionResult::Value(value) = result.clone() else {
                 return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
             };
             let page = pull::decode(value)?;
-            let prepared_crdt = match self.prepare_page_crdt(descriptor, &page.crdt).await {
+            let prepared_crdt = match self
+                .prepare_page_crdt(descriptor, &page.crdt, carried.as_ref())
+                .await
+            {
                 Ok(prepared) => prepared,
                 Err(RemoteError::StaleCheckpoint) => {
                     stale_restarts += 1;
@@ -3239,11 +3244,22 @@ where
                 }
                 Err(error) => return Err(error),
             };
-            // A newer result that landed while this one was being prepared is not a reason to
-            // start over: the page prepared here is a true prefix of it and is written as such,
-            // and the newer result is planned as the next page once this write completes. Under
-            // two-sided typing the result moves on nearly every round trip, so restarting here
-            // turned one page into a run of them and paced the whole lane by the peer's typing.
+            let latest = self
+                .pull_subscriptions
+                .iter()
+                .find(|active| active.key == subscription)
+                .and_then(|active| self.base.latest_results().get(&active.subscriber_id))
+                .cloned();
+            if let Some(latest) = latest.filter(|latest| latest != &result) {
+                // A newer result is prepared instead, so the page written is the freshest one
+                // known — the next push witnesses its rows. The history already fetched carries
+                // over: a field whose tail the fetch already read past is not fetched again, and
+                // under live typing that is nearly every restart, since the tail moves on every
+                // round trip while the rows rarely do.
+                carried = Some((page.crdt, prepared_crdt));
+                result = latest;
+                continue;
+            }
             return Ok((page, prepared_crdt, result));
         }
     }
@@ -3616,10 +3632,21 @@ where
         &mut self,
         descriptor: &RemoteSubscription,
         crdts: &[pull::PullCrdt],
+        carried: Option<&(Vec<pull::PullCrdt>, Vec<PreparedCrdt>)>,
     ) -> RemoteResult<Vec<PreparedCrdt>> {
         let mut prepared = (0..crdts.len()).map(|_| None).collect::<Vec<_>>();
         let mut fetches = BTreeMap::new();
         for (index, crdt) in crdts.iter().enumerate() {
+            if let Some(reused) = carried.and_then(|(planned, prepared)| {
+                planned
+                    .iter()
+                    .zip(prepared)
+                    .find(|(planned, prepared)| fetch_absorbs(planned, prepared, crdt))
+                    .map(|(_, prepared)| prepared.clone())
+            }) {
+                prepared[index] = Some(reused);
+                continue;
+            }
             match self.plan_crdt(crdt)? {
                 CrdtPlan::Converged => prepared[index] = Some(PreparedCrdt { change: None }),
                 CrdtPlan::Fetch(fetch) => {
@@ -4328,6 +4355,24 @@ fn apply_crdt_history_page(fetch: &mut CrdtFetch, result: FunctionResult) -> Rem
     }
     *cursor = next_cursor;
     Ok(false)
+}
+
+/// Whether history fetched for `planned` already covers what `newer` describes for the same field:
+/// the same checkpoint, and a latest cursor no further than the tail actually read.
+fn fetch_absorbs(
+    planned: &pull::PullCrdt,
+    prepared: &PreparedCrdt,
+    newer: &pull::PullCrdt,
+) -> bool {
+    newer.table == planned.table
+        && newer.id == planned.id
+        && newer.field == planned.field
+        && newer.epoch == planned.epoch
+        && newer.checkpoint == planned.checkpoint
+        && prepared
+            .change
+            .as_ref()
+            .is_some_and(|change| newer.latest_cursor <= change.accepted_cursor)
 }
 
 fn prepared_crdt(crdt: &pull::PullCrdt, fetch: CrdtFetch) -> PreparedCrdt {
