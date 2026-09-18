@@ -1446,8 +1446,7 @@ async function crdtRead(
       if (!field) continue;
       if (field.detached) continue;
       const checkpoint = await readyCheckpointRead(ctx, field);
-      const recent = await recentTailRead(ctx, field);
-      const latestCursor = recent?.effects.at(-1)?.cursor;
+      const { latestCursor, recent } = await recentTailRead(ctx, field);
       const blob = checkpoint?.blobId ? await ctx.db.get("blobs", checkpoint.blobId) : null;
       result.push({
         table: field.table,
@@ -1477,22 +1476,27 @@ async function crdtRead(
 /** The newest applied effects carried on the pull result; bounded so a result stays small. */
 const RECENT_TAIL_EFFECTS = 8;
 const RECENT_TAIL_BYTES = 8 * 1024;
+/**
+ * A window is carried only while the field is being edited. A replica behind on a field that has
+ * been quiet this long caught up through an ordinary fetch long ago, so the window would only add
+ * bytes to every subscriber's result — a list of documents carries every listed field.
+ */
+const RECENT_TAIL_ACTIVE_MS = 30_000;
+
+type RecentTail = {
+  after: string | null;
+  effects: Array<{ effectId: string; cursor: string; bytes: ArrayBuffer; hash: string }>;
+};
 
 /**
- * The field's newest effects, newest-first from the index, oldest-first on the wire. One more
- * than the window is read so `after` names the cursor the window follows; a window that reaches
- * the first effect follows nothing.
+ * The field's latest cursor and, while the field is active, its newest effects — newest-first
+ * from the index, oldest-first on the wire. One more than the window is read so `after` names the
+ * cursor the window follows; a window that reaches the first effect follows nothing.
  */
 async function recentTailRead(
   ctx: QueryCtx | MutationCtx,
   field: CrdtField,
-): Promise<
-  | {
-      after: string | null;
-      effects: Array<{ effectId: string; cursor: string; bytes: ArrayBuffer; hash: string }>;
-    }
-  | undefined
-> {
+): Promise<{ latestCursor?: string; recent?: RecentTail }> {
   const newest = await ctx.db
     .query("effects")
     .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
@@ -1500,8 +1504,14 @@ async function recentTailRead(
     )
     .order("desc")
     .take(RECENT_TAIL_EFFECTS + 1);
-  if (newest.length === 0) return undefined;
-  const window: Array<{ effectId: string; cursor: string; bytes: ArrayBuffer; hash: string }> = [];
+  const latest = newest[0];
+  if (latest === undefined) return {};
+  if (latest.state !== "applied" || latest.appendCursor === undefined) {
+    throw new Error("CRDT causal log contains an uncommitted effect.");
+  }
+  const latestCursor = latest.appendCursor;
+  if (readTime() - latest._creationTime > RECENT_TAIL_ACTIVE_MS) return { latestCursor };
+  const window: RecentTail["effects"] = [];
   let bytes = 0;
   let after: string | null = null;
   for (const [index, effect] of newest.entries()) {
@@ -1522,7 +1532,7 @@ async function recentTailRead(
     });
   }
   window.reverse();
-  return { after, effects: window };
+  return { latestCursor, recent: { after, effects: window } };
 }
 
 function effectTailRead(
