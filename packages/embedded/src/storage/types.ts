@@ -428,7 +428,7 @@ export interface CrdtEffect {
   epoch: number;
   hash: string;
   intent?: CrdtWireIntent;
-  status: "pending" | "applied" | "rejected";
+  status: "pending" | "accepted" | "applied" | "rejected";
   cursor?: string;
   createdTime: number;
   bytes: Uint8Array;

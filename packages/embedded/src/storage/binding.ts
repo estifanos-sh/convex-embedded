@@ -194,7 +194,7 @@ export interface BindingCrdtEffect extends BindingCrdtFieldRef {
   hash: string;
   intent: unknown;
   intentJson?: string | null;
-  status: "pending" | "applied" | "rejected";
+  status: "pending" | "accepted" | "applied" | "rejected";
   cursor: string | null;
   createdTime: number | bigint;
   bytes: Uint8Array;
@@ -990,7 +990,7 @@ export class StoreAdapter implements StorageBackend {
           });
           return {
             entries: page.entries.map(fromBindingCrdtEffect),
-            ...(page.cursor === null
+            ...(page.cursor === null || page.cursor === undefined
               ? {}
               : {
                   cursor: {
@@ -1581,7 +1581,7 @@ function fromBindingProjectionDebug(state: BindingRemoteDocDebug): RemoteDocDebu
 function fromBindingCrdtEffect(effect: BindingCrdtEffect): CrdtEffect {
   return {
     effectId: effect.effectId,
-    ...(effect.actorId === null
+    ...(effect.actorId === null || effect.actorId === undefined
       ? {}
       : { actorId: requiredActorId(effect.actorId, "CRDT effect actorId") }),
     table: effect.table,
@@ -1590,7 +1590,7 @@ function fromBindingCrdtEffect(effect: BindingCrdtEffect): CrdtEffect {
     kind: effect.kind,
     epoch: safeInteger(effect.epoch, "CRDT effect epoch"),
     hash: effect.hash,
-    ...(effect.intent === null
+    ...(effect.intent === null || effect.intent === undefined
       ? {}
       : {
           intent:
@@ -1599,7 +1599,7 @@ function fromBindingCrdtEffect(effect: BindingCrdtEffect): CrdtEffect {
               : (JSON.parse(effect.intentJson) as CrdtEffect["intent"]),
         }),
     status: effect.status,
-    ...(effect.cursor === null ? {} : { cursor: effect.cursor }),
+    ...(effect.cursor === null || effect.cursor === undefined ? {} : { cursor: effect.cursor }),
     createdTime: safeInteger(effect.createdTime, "CRDT effect created time"),
     bytes: effect.bytes,
   };

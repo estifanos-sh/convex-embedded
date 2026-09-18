@@ -136,6 +136,7 @@ function crdtField(overrides: Partial<EmbeddedDevtoolsCrdtField>): EmbeddedDevto
     epoch: 0,
     version: 1,
     effectRead: { status: "complete" },
+    effects: [],
     pending: 3,
     rejected: 1,
     tail: 3,

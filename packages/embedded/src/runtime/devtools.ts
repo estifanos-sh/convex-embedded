@@ -10,6 +10,8 @@ import type {
   WriteBatch,
 } from "../storage/types";
 import { errorMessage } from "../lib/error";
+import { decodeFrame } from "../merge/frame";
+import { hex } from "../merge/identity";
 import { normalizeCopy } from "./codec";
 import { createWriter } from "./database";
 import { emitDeletes } from "./emit";
@@ -64,6 +66,22 @@ export interface RunnerDevtoolsCrdtField {
   tailBytes: number;
   pending: number;
   rejected: number;
+  /** The held effects the page observed, in local order: what this replica's log looks like. */
+  effects: RunnerDevtoolsCrdtEffect[];
+}
+
+export interface RunnerDevtoolsCrdtEffect {
+  effectId: string;
+  status: "pending" | "accepted" | "applied" | "rejected";
+  cursor?: string;
+  actorId?: string;
+  bytes: number;
+  /** The group the effect carries and the context it claims; absent for a container of groups. */
+  group?: {
+    id: string;
+    context: Array<{ groupId: string; height: string }>;
+    operations: string[];
+  };
 }
 
 export interface RunnerDevtoolsStorage {
@@ -510,7 +528,10 @@ export async function crdtEffectCounts(
   epoch: number,
   throughCursor: string | undefined,
 ): Promise<
-  Pick<RunnerDevtoolsCrdtField, "effectRead" | "pending" | "rejected" | "tail" | "tailBytes">
+  Pick<
+    RunnerDevtoolsCrdtField,
+    "effectRead" | "effects" | "pending" | "rejected" | "tail" | "tailBytes"
+  >
 > {
   let page: CrdtEffectPage;
   try {
@@ -524,6 +545,7 @@ export async function crdtEffectCounts(
   } catch (error) {
     return {
       effectRead: { error: errorMessage(error), status: "unavailable" },
+      effects: [],
       pending: 0,
       rejected: 0,
       tail: 0,
@@ -550,11 +572,39 @@ export async function crdtEffectCounts(
   }
   return {
     effectRead: { status: page.isDone ? "complete" : "truncated" },
+    effects: page.entries.map((effect) => ({
+      effectId: effect.effectId,
+      status: effect.status,
+      ...(effect.cursor === undefined ? {} : { cursor: effect.cursor }),
+      ...(effect.actorId === undefined ? {} : { actorId: effect.actorId }),
+      bytes: effect.bytes.byteLength,
+      ...devtoolsGroup(effect.bytes),
+    })),
     pending,
     rejected,
     tail,
     tailBytes,
   };
+}
+
+function devtoolsGroup(bytes: Uint8Array | ArrayBuffer): Pick<RunnerDevtoolsCrdtEffect, "group"> {
+  try {
+    const decoded = decodeFrame(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    return {
+      group: {
+        id: decoded.group.id,
+        context: decoded.context.map((leaf) => ({
+          groupId: `${hex(leaf.actor)}:${leaf.counter}`,
+          height: leaf.height.toString(),
+        })),
+        operations: decoded.group.operations.map((operation) =>
+          JSON.stringify(operation).slice(0, 600),
+        ),
+      },
+    };
+  } catch {
+    return {};
+  }
 }
 
 function clampPageSize(limit: number | undefined): number {
