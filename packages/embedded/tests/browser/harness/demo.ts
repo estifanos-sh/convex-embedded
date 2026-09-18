@@ -191,7 +191,7 @@ export async function startDemoHost(): Promise<DemoHost> {
         server.closeAllConnections();
         server.close((error) => (error ? fail(error) : done()));
       }),
-    url: `http://127.0.0.1:${address.port}`,
+    url: process.env.DEMO_HOST_URL ?? `http://127.0.0.1:${address.port}`,
   };
 }
 
@@ -284,6 +284,13 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
   });
   await page.goto(host.url);
   await waitForDemoReady(page);
+  // Under `DEMO_HOST_URL` the lane drives a running dev server instead of its own production
+  // build, and opening the devtools panel starts the sink that records every tick to the dev
+  // server's log — the per-turn view this lane otherwise cannot see.
+  if (process.env.DEMO_HOST_URL !== undefined) {
+    await page.getByRole("button", { name: "Open TanStack Devtools" }).click();
+    await page.waitForTimeout(500);
+  }
   return page;
 }
 

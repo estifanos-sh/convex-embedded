@@ -150,7 +150,9 @@ describe("browser demo durability", () => {
     const retitled = `${runId} settled ledger`;
     await writeDemoTitle(page, retitled);
 
-    expect(await waitForDurableTitle(deployment, id, retitled)).toBe(retitled);
+    const durable = await waitForDurableTitle(deployment, id, retitled);
+    witness({ kind: "settle-probe", ...(await readDemoProbe(page)) });
+    expect(durable).toBe(retitled);
     const settlements = await waitForSettlements(page, "documents:write", 2);
     expect(settlements.length).toBeGreaterThanOrEqual(2);
     const probe = await readDemoProbe(page);
@@ -312,6 +314,7 @@ describe("browser demo durability", () => {
       .slice(settledBeforeBurst)
       .filter(({ functionName }) => functionName === "documents:bodyApply");
     expect(settlements.length).toBeGreaterThan(0);
+    witness({ kind: "burst-settlements", settlements: (await readDemoProbe(page)).settlements });
     expect(settlements.map(({ outcome }) => outcome)).toEqual(settlements.map(() => "applied"));
     const roundTrips = settlements.flatMap(({ hostedMs }) =>
       hostedMs === undefined ? [] : [hostedMs],
