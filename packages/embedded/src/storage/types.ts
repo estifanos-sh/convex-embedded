@@ -710,6 +710,7 @@ export type RemoteMutationSettlement =
       functionName: string;
       outcome: "conflict";
       code: "EMBEDDED_CONFLICT";
+      cause?: RemoteMutationCause;
       retainedRevisions: RemoteReroot[];
       /** Milliseconds between dispatching the push and observing its verdict. */
       hostedMs?: number;

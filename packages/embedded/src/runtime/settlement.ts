@@ -25,6 +25,8 @@ export type EmbeddedMutationSettlement =
   | {
       readonly outcome: "conflict";
       readonly code: "EMBEDDED_CONFLICT";
+      /** Which read the deployment could not honour, and what it held instead. */
+      readonly cause?: EmbeddedMutationCause;
       readonly mutationId: string;
       readonly functionName: string;
       readonly hostedMs?: number;
@@ -71,6 +73,9 @@ export function toEmbeddedMutationSettlement(
       });
     case "conflict":
       return Object.freeze({
+        ...(settlement.cause === undefined
+          ? {}
+          : { cause: toEmbeddedMutationCause(settlement.cause) }),
         code: settlement.code,
         functionName: settlement.functionName,
         ...hosted,

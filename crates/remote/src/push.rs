@@ -948,7 +948,7 @@ fn decode_push_failure(
             "embedded:push settlement error must be an object".to_owned(),
         ));
     };
-    let reason_allowed = outcome == PushOutcome::Rejected;
+    let reason_allowed = matches!(outcome, PushOutcome::Rejected | PushOutcome::Conflict);
     if fields
         .keys()
         .any(|key| key != "code" && !(reason_allowed && key == "reason"))
@@ -969,7 +969,7 @@ fn decode_push_failure(
         .transpose()?
         .map(|reason| reason.chars().take(PUSH_REASON_MAX).collect::<String>());
     match outcome {
-        PushOutcome::Conflict if code == "EMBEDDED_CONFLICT" => Ok((PushVerdict::Conflict, None)),
+        PushOutcome::Conflict if code == "EMBEDDED_CONFLICT" => Ok((PushVerdict::Conflict, reason)),
         PushOutcome::Rejected => RejectionCode::parse(&code)
             .map(|code| (PushVerdict::Rejected(code), reason))
             .ok_or_else(|| {
@@ -1739,7 +1739,11 @@ mod tests {
             ),
             (
                 "conflict",
-                serde_json::json!({ "code": "EMBEDDED_CONFLICT", "reason": "not for conflicts" }),
+                serde_json::json!({ "code": "EMBEDDED_CONFLICT", "reason": 7 }),
+            ),
+            (
+                "rebase",
+                serde_json::json!({ "code": "EMBEDDED_REBASE", "reason": "not for rebases" }),
             ),
             (
                 "rejected",

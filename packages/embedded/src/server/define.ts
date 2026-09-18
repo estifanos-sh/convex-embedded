@@ -201,7 +201,7 @@ type SettlementBase = {
   revisions: Array<{ table: string; rowId: string; revId: string }>;
 };
 
-type ConflictSettlementError = { code: "EMBEDDED_CONFLICT" };
+type ConflictSettlementError = { code: "EMBEDDED_CONFLICT"; reason?: string };
 type RejectedSettlementError = {
   code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
   /** Bounded diagnostic text; the durable disposition is the code alone. */
@@ -625,6 +625,7 @@ function buildMutationBuilder(
             throw replayFailure(
               witnessState.conflict ? "EMBEDDED_CONFLICT" : "EMBEDDED_DIVERGENCE",
               changes,
+              witnessState.reason,
             );
           }
         }
@@ -652,7 +653,11 @@ function buildMutationBuilder(
             verification: witnessState.unsupported
               ? { kind: "unsupported" }
               : witnessState.conflict
-                ? { kind: "conflict", targets: changedTargets }
+                ? {
+                    kind: "conflict",
+                    targets: changedTargets,
+                    ...(witnessState.reason === undefined ? {} : { reason: witnessState.reason }),
+                  }
                 : {
                     kind: "ready",
                     witnesses: witnessState.crdt.filter(
@@ -725,7 +730,10 @@ const replayValidator = v.object({
   revisionCheckpoints: v.array(revisionCheckpointValidator),
 });
 
-const conflictSettlementErrorValidator = v.object({ code: v.literal("EMBEDDED_CONFLICT") });
+const conflictSettlementErrorValidator = v.object({
+  code: v.literal("EMBEDDED_CONFLICT"),
+  reason: v.optional(v.string()),
+});
 const rejectedSettlementErrorValidator = v.object({
   code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_DIVERGENCE")),
   reason: v.optional(v.string()),
@@ -1479,6 +1487,11 @@ function buildPush(
                 ? "rebase"
                 : "rejected";
           const targets = outcome === "rejected" ? [] : uniqueTargets(failure.targets);
+          if (outcome === "conflict") {
+            console.warn(
+              `embedded push ${args.mutationId} (${args.functionName}) conflicted: ${failure.reason ?? "no witness detail"}`,
+            );
+          }
           const changes = await authoritativeChanges(
             ctx,
             targets,
@@ -1579,8 +1592,14 @@ function failureSettlement(
     revisions: [],
   };
   switch (code) {
-    case "EMBEDDED_CONFLICT":
-      return { ...base, outcome: "conflict", error: { code } };
+    case "EMBEDDED_CONFLICT": {
+      const bounded = boundedRejectionReason(reason);
+      return {
+        ...base,
+        outcome: "conflict",
+        error: { code, ...(bounded === undefined ? {} : { reason: bounded }) },
+      };
+    }
     case "EMBEDDED_REBASE":
       return { ...base, outcome: "rebase", error: { code } };
     case "EMBEDDED_DIVERGENCE":
@@ -2570,6 +2589,8 @@ async function inspectWitnesses(
 ): Promise<{
   conflict: boolean;
   conflicts: Array<{ table: string; rowId: string }>;
+  /** What the first conflicting witness saw against what the deployment holds, for the settlement. */
+  reason?: string;
   crdt: Array<{
     table: string;
     rowId: string;
@@ -2592,6 +2613,7 @@ async function inspectWitnesses(
   }
   const conflicts: Array<{ table: string; rowId: string }> = [];
   let conflict = false;
+  let reason: string | undefined;
   const crdt: Array<{
     table: string;
     rowId: string;
@@ -2618,6 +2640,9 @@ async function inspectWitnesses(
     if (witness.plainHash !== currentHash) {
       conflict = true;
       conflicts.push({ table: witness.table, rowId: witness.rowId });
+      reason ??= boundedRejectionReason(
+        `${witness.table}/${witness.rowId}: the mutation read plain hash ${witness.plainHash} but the deployment holds ${currentHash}: ${JSON.stringify(current)}`,
+      );
     } else {
       verifiedPoints.push({ table: witness.table, rowId: witness.rowId });
     }
@@ -2733,6 +2758,7 @@ async function inspectWitnesses(
   return {
     conflict,
     conflicts,
+    ...(reason === undefined ? {} : { reason }),
     crdt,
     unsupported,
     verifiedPoints,
