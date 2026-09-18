@@ -422,6 +422,12 @@ impl CrdtField {
         Ok(())
     }
 
+    /// Install the engine for `kind` on this field so every fork taken from it carries the
+    /// engine along instead of replaying the groups; the cache calls this once per hydration.
+    pub(crate) fn materialize(&self, kind: CrdtFieldKind) -> Result<(), StorageError> {
+        self.materialized(kind)
+    }
+
     pub(crate) fn with_materialized_engine<T>(
         &self,
         kind: CrdtFieldKind,

@@ -403,7 +403,7 @@ impl EmbeddedStore {
                 "CRDT writer reservation epoch changed before authoring".to_owned(),
             ));
         }
-        let (doc, _) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+        let (doc, _) = self.crdt_field_current_unlocked(&manifest)?;
         let observation = doc.author_observation(field.kind)?;
         let view = if retain_capsule {
             merge::GroupAuthorView::from_observation(crdt_root_kind(field.kind), &observation)

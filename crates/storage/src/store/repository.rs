@@ -967,15 +967,22 @@ impl EmbeddedStore {
     /// cached hydration when one exists, one hydration otherwise. Hydrating is linear in the
     /// field's history, so the paths that run on every page and every settlement read it here
     /// and hand their result back to the cache instead of hydrating again.
+    ///
+    /// The cached field carries its materialized engine: a fork clones the engine with the
+    /// groups, so the paths that author or observe against the fork start from the current
+    /// state instead of replaying the history, and the commit that admits the next group
+    /// extends the engine rather than rebuilding it.
     pub(super) fn crdt_field_current_unlocked(
         &self,
         manifest: &crate::types::CrdtFieldManifest,
     ) -> Result<(CrdtField, usize), StorageError> {
         let key = crdt_hydrated_field_key(manifest);
         if let Some((doc, bytes)) = lock(&self.hydrated_field_cache).get_mut_with_bytes(&key) {
+            doc.materialize(manifest.kind)?;
             return Ok((doc.fork(), bytes));
         }
         let (doc, bytes) = self.crdt_repository_hydrate_unlocked(manifest)?;
+        doc.materialize(manifest.kind)?;
         lock(&self.hydrated_field_cache).insert(key, doc.fork(), bytes);
         Ok((doc, bytes))
     }

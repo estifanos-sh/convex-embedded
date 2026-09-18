@@ -1,0 +1,171 @@
+#![cfg(feature = "testkit")]
+
+use std::time::Instant;
+
+use serde_json::{json, Value};
+use storage::{
+    CommitOptions, CrdtAuthorPlan, CrdtFieldAuthorRequest, CrdtFieldDef, CrdtFieldKind,
+    CrdtFieldManifest, CrdtOp, CrdtOperation, EmbeddedStore, IdMapping, IdMappingContent,
+    MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+};
+
+fn store(name: &str) -> EmbeddedStore {
+    let path = storage::testkit::tmp_path(name);
+    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8")).expect("open");
+    store
+        .setup(&StoreSchema {
+            hash: "7".repeat(64),
+            setup_hash: String::new(),
+            tables: vec![TableDef {
+                name: "notes".to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                crdt_fields: vec![CrdtFieldDef {
+                    field: "body".to_owned(),
+                    kind: CrdtFieldKind::Doc,
+                    optional: false,
+                }],
+                local_fields: Vec::new(),
+                document: None,
+                indexes: Vec::new(),
+            }],
+        })
+        .expect("setup");
+    store
+        .crdt_manifest_write(&CrdtFieldManifest {
+            table: "notes".to_owned(),
+            row_id: "note-1".to_owned(),
+            field: "body".to_owned(),
+            kind: CrdtFieldKind::Doc,
+            epoch: 7,
+            version: 1,
+            frontier: Vec::new(),
+            accepted_frontier: Vec::new(),
+            accepted_cursor: None,
+            checkpoint: None,
+        })
+        .expect("manifest");
+    store
+        .id_write(&IdMapping {
+            table: "notes".to_owned(),
+            local_id: "note-1".to_owned(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: "hosted-note-1".to_owned(),
+            },
+            created_time: 1,
+            updated_time: 1,
+        })
+        .expect("row mapping");
+    store
+}
+
+fn request() -> CrdtFieldAuthorRequest {
+    CrdtFieldAuthorRequest {
+        table: "notes".to_owned(),
+        row_id: "note-1".to_owned(),
+        field: "body".to_owned(),
+        kind: CrdtFieldKind::Doc,
+    }
+}
+
+fn plan(mut value: Value) -> CrdtAuthorPlan {
+    if value.get("result").is_none() {
+        value["result"] = json!({"type": "null"});
+    }
+    CrdtAuthorPlan::from_json(&value.to_string()).expect("plan")
+}
+
+fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
+    store
+        .commit(
+            WriteBatch {
+                crdt_ops: vec![CrdtOp {
+                    row: RowKey {
+                        table: "notes".to_owned(),
+                        document_id: "note-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    seed: None,
+                    operation: CrdtOperation::MergeApply { update },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::terminal(
+                MutationCall {
+                    args: "{}".to_owned(),
+                    mutation_id: mutation_id.to_owned(),
+                    name: "notes:applyNativeGroup".to_owned(),
+                },
+                "null",
+                true,
+                None,
+            ),
+        )
+        .expect("commit");
+}
+
+fn percentile(samples: &mut [u128], p: f64) -> u128 {
+    samples.sort_unstable();
+    samples[((samples.len() as f64 - 1.0) * p) as usize]
+}
+
+/// Authoring and committing one more group must not grow with the field's history. The cached
+/// field carries its engine, so the 400th keystroke costs what the first did; a replay of the
+/// groups on every author showed up here as a hundredfold ratio.
+#[test]
+fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
+    storage::testkit::set_crdt_actor_draws(vec![[0x75; 16]]);
+    let store = store("crdt-author-bench.db");
+    let created = store
+        .crdt_field_author_execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "containerCreate", "slot": 0, "kind": "text"},
+                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "text",
+                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
+        )
+        .expect("create text");
+    let text = created.result.clone();
+    commit(&store, created.update, "create");
+
+    let mut author_us = Vec::new();
+    let mut commit_us = Vec::new();
+    for index in 0..400 {
+        let started = Instant::now();
+        let executed = store
+            .crdt_field_author_execute(
+                request(),
+                plan(json!({"commands": [{
+                    "type": "textInsert",
+                    "slot": 0,
+                    "target": {"type": "external", "token": text},
+                    "anchor": {"type": "end"},
+                    "text": "x",
+                }]})),
+            )
+            .expect("insert");
+        author_us.push(started.elapsed().as_micros());
+        let started = Instant::now();
+        commit(&store, executed.update, &format!("m{index}"));
+        commit_us.push(started.elapsed().as_micros());
+    }
+    let report = |name: &str, samples: &mut Vec<u128>| {
+        let first = samples[0];
+        let last = samples[samples.len() - 1];
+        println!(
+            "{name}: first={first}us last={last}us p50={}us p90={}us max={}us",
+            percentile(samples, 0.5),
+            percentile(samples, 0.9),
+            percentile(samples, 1.0)
+        );
+    };
+    report("author", &mut author_us);
+    report("commit", &mut commit_us);
+    let first = author_us.iter().take(8).copied().max().expect("samples");
+    let median = percentile(&mut author_us, 0.5);
+    assert!(
+        median < first * 10,
+        "authoring grew with history: first {first}us, median {median}us"
+    );
+}
