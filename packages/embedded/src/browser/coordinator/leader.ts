@@ -708,6 +708,7 @@ async function handleCrdtFieldAuthorExecute(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldAuthorExecute }>,
 ): Promise<void> {
   assertActive(leader);
+  const startedAt = getTimerTime();
   const executed = leader.runtime.store.crdtFieldAuthorExecute(
     {
       table: request.table,
@@ -717,6 +718,23 @@ async function handleCrdtFieldAuthorExecute(
     },
     request.plan,
   );
+  const endedAt = getTimerTime();
+  const spanId = `leader:${request.id}`;
+  postEvent(leader, {
+    at: startedAt,
+    id: spanId,
+    name: "storage.author",
+    phase: "start",
+    type: "span",
+  });
+  postEvent(leader, {
+    at: endedAt,
+    durationMs: Math.max(0, Math.trunc(endedAt - startedAt)),
+    id: spanId,
+    name: "storage.author",
+    phase: "finish",
+    type: "span",
+  });
   runner.post({
     id: request.id,
     result: {

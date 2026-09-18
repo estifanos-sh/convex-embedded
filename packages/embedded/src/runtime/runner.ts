@@ -222,7 +222,14 @@ export function createRunner(
     ? {
         open: (address, apply) =>
           openNativeFieldBackend(
-            nativeField,
+            {
+              ...nativeField,
+              crdtFieldAuthorExecute: (request, plan) =>
+                runSpan(
+                  "storage.author",
+                  async () => await nativeField.crdtFieldAuthorExecute(request, plan),
+                ),
+            },
             address,
             apply,
             (listener) => {
