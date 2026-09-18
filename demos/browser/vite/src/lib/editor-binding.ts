@@ -25,11 +25,15 @@ type TransactionBatch = {
 };
 
 /**
- * One frame. The first edit of a burst commits at once; edits that land while that commit is in
- * flight, or within the frame after it, become the next group. Anything longer only holds a
- * keystroke back from the wire — the hosted round trip, not the group count, bounds throughput.
+ * How long a batch waits for the group ahead of it to settle before committing anyway.
+ *
+ * The deployment applies one replica's pushes in order, one at a time, so a group committed
+ * while the previous one is still on the wire only queues behind it; every keystroke in a burst
+ * would then wait for every push ahead of it. A batch instead joins the next group once the
+ * field's pending push settles. The wait is bounded so a lane that cannot settle — offline, or a
+ * slow round trip — still commits what was typed, at this rate.
  */
-const DEFAULT_COMMIT_CADENCE_MS = 16;
+const DEFAULT_COMMIT_HOLD_MS = 250;
 
 /** One binding decision, for a diagnostic listener; never on the document path. */
 export type EditorBindingTrace =
@@ -40,7 +44,7 @@ export type EditorBindingTrace =
   | { kind: "invalidated"; pendingWrites: number };
 
 export type EditorBindingOptions = {
-  commitCadenceMs?: number;
+  commitHoldMs?: number;
   trace?: (event: EditorBindingTrace) => void;
 };
 
@@ -54,10 +58,10 @@ export async function openEditorBinding(
   initialDocument: Block[],
   options: EditorBindingOptions = {},
 ) {
-  const commitCadenceMs = options.commitCadenceMs ?? DEFAULT_COMMIT_CADENCE_MS;
+  const commitHoldMs = options.commitHoldMs ?? DEFAULT_COMMIT_HOLD_MS;
   const trace = options.trace ?? (() => undefined);
-  if (!Number.isFinite(commitCadenceMs) || commitCadenceMs < 0) {
-    throw new Error("Editor commit cadence must be a nonnegative finite number.");
+  if (!Number.isFinite(commitHoldMs) || commitHoldMs < 0) {
+    throw new Error("Editor commit hold must be a nonnegative finite number.");
   }
   let state: EditorState;
   let document: Node | undefined;
@@ -65,7 +69,7 @@ export async function openEditorBinding(
   let transactionBatch: TransactionBatch | undefined;
   let activeCommit = false;
   let commitTimer: ReturnType<typeof setTimeout> | undefined;
-  let nextCommitAt = 0;
+  let holdUntil = 0;
   let closed = false;
   let replacing = false;
   let revision = 0;
@@ -183,6 +187,7 @@ export async function openEditorBinding(
     listener: (next) => {
       fieldStatus = next;
       notify();
+      if (!next.dirty) submitTransactionBatch();
     },
   });
   try {
@@ -260,8 +265,8 @@ export async function openEditorBinding(
   const submitTransactionBatch = (force = false) => {
     const batch = transactionBatch;
     if (!batch || activeCommit) return;
-    const wait = nextCommitAt - performance.now();
-    if (!force && commitCadenceMs > 0 && wait > 0) {
+    const wait = holdUntil - performance.now();
+    if (!force && fieldStatus.dirty && wait > 0) {
       commitTimer ??= setTimeout(() => {
         commitTimer = undefined;
         submitTransactionBatch();
@@ -271,7 +276,6 @@ export async function openEditorBinding(
     clearCommitTimer();
     transactionBatch = undefined;
     activeCommit = true;
-    nextCommitAt = performance.now() + commitCadenceMs;
     void enqueue(() => commit(batch.transaction, batch.generation))
       .then(
         () => batch.resolve(),
@@ -316,6 +320,7 @@ export async function openEditorBinding(
         reject = onReject;
       });
       localWrites++;
+      holdUntil = performance.now() + commitHoldMs;
       transactionBatch = {
         generation,
         promise,

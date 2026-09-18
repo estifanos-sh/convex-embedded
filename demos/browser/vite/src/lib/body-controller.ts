@@ -47,7 +47,7 @@ export function openBodyController(options: {
   matches?: (document: Block[]) => boolean;
   open: () => Promise<EditorField>;
   replace: (document: Block[]) => Node;
-  commitCadenceMs?: number;
+  commitHoldMs?: number;
   trace?: EditorBindingOptions["trace"];
 }): BodyController {
   let binding: EditorBinding | undefined;
@@ -79,7 +79,7 @@ export function openBodyController(options: {
         field,
         { current: options.current, matches: options.matches, replace: options.replace },
         options.initial,
-        { commitCadenceMs: options.commitCadenceMs, trace: options.trace },
+        { commitHoldMs: options.commitHoldMs, trace: options.trace },
       );
       stopStatus = binding.subscribe(notify);
     })();

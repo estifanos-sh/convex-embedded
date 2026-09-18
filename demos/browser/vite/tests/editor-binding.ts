@@ -419,10 +419,10 @@ test("starts authoring immediately and keeps one blocked successor while coalesc
   await binding.close();
 });
 
-test("zero cadence preserves ordering without waiting for a timer", async () => {
+test("a zero hold preserves ordering without waiting for a timer", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial, { commitCadenceMs: 0 });
+  const binding = await openEditorBinding(model.bind(), target, initial, { commitHoldMs: 0 });
   try {
     const first = target.editor().prosemirrorState.tr.insertText("1", 4);
     await binding.apply(first);
@@ -435,16 +435,17 @@ test("zero cadence preserves ordering without waiting for a timer", async () => 
   }
 });
 
-test("continuous input authors immediately and coalesces successors within a bounded cadence", async () => {
+test("continuous input authors immediately and coalesces successors behind a pending push", async () => {
   vi.useFakeTimers();
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial, { commitCadenceMs: 160 });
+  const binding = await openEditorBinding(model.bind(), target, initial, { commitHoldMs: 250 });
   try {
     const editor = target.editor();
     const first = editor.prosemirrorState.tr.insertText("1", 4);
     await binding.apply(first);
     expect(model.publications()).toBe(2);
+    model.emitStatus({ lifecycle: "ready", dirty: true, error: null, refused: 0 });
     const afterFirst = target.editor().prosemirrorState;
     const second = afterFirst.tr.insertText("2", 5);
     const third = afterFirst.apply(second).tr.insertText("3", 6);
@@ -452,11 +453,34 @@ test("continuous input authors immediately and coalesces successors within a bou
     await vi.advanceTimersByTimeAsync(20);
     expect(model.publications()).toBe(2);
     const thirdWrite = binding.apply(third);
-    await vi.advanceTimersByTimeAsync(140);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(model.publications()).toBe(2);
+    model.emitStatus({ lifecycle: "ready", dirty: false, error: null, refused: 0 });
     await Promise.all([secondWrite, thirdWrite]);
 
     expect(model.publications()).toBe(3);
     expect(target.editor().document[0].content[0].text).toBe("A123🧪");
+  } finally {
+    await binding.close();
+    vi.useRealTimers();
+  }
+});
+
+test("a batch behind a push that never settles commits once the hold expires", async () => {
+  vi.useFakeTimers();
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, initial, { commitHoldMs: 250 });
+  try {
+    const first = target.editor().prosemirrorState.tr.insertText("1", 4);
+    await binding.apply(first);
+    model.emitStatus({ lifecycle: "ready", dirty: true, error: null, refused: 0 });
+    const secondWrite = binding.apply(target.editor().prosemirrorState.tr.insertText("2", 5));
+    await vi.advanceTimersByTimeAsync(240);
+    expect(model.publications()).toBe(2);
+    await vi.advanceTimersByTimeAsync(20);
+    await secondWrite;
+    expect(model.publications()).toBe(3);
   } finally {
     await binding.close();
     vi.useRealTimers();
