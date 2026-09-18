@@ -1454,8 +1454,8 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress() {
 }
 
 #[tokio::test]
-async fn a_settlement_received_before_an_auxiliary_mutation_timeout_is_carried() {
-    let store = test_store("remote-progress-timeout-carries-settlement.db");
+async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
+    let store = test_store("remote-progress-inflight-settles-push.db");
     store
         .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
         .unwrap();
@@ -1464,10 +1464,8 @@ async fn a_settlement_received_before_an_auxiliary_mutation_timeout_is_carried()
         mutation_settlements: VecDeque::from([applied_push_result("settled")]),
         ..TransportTrace::default()
     }));
-    let mut config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
-    config.timing.operation_timeout = Duration::from_millis(1);
     let mut driver = RemoteDriver::open_with_store(
-        config,
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         store,
         TraceTransport {
             trace: Arc::clone(&trace),
@@ -1481,13 +1479,17 @@ async fn a_settlement_received_before_an_auxiliary_mutation_timeout_is_carried()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .auto_respond_to_mutations = false;
+    driver.dispatch_consumed_progress().unwrap();
+    assert!(driver.inflight_progress.is_some());
 
-    assert!(driver.report_consumed_progress().await.is_err());
-
-    let mut tick = RemoteTick::default();
-    driver.tick_release(&mut tick).unwrap();
+    let tick = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
     assert_eq!(tick.push_accepted, 1);
     assert_eq!(tick.settlements.len(), 1);
+    assert!(driver.inflight_progress.is_some());
+    assert_eq!(driver.last_reported_consumed_seq, None);
 }
 
 #[tokio::test]
@@ -1509,14 +1511,24 @@ async fn a_failed_consumed_progress_report_is_retried() {
     );
     driver.connected = true;
 
-    assert!(driver
-        .pull_ready_interruptible(false, || false)
-        .await
-        .is_err());
     driver
         .pull_ready_interruptible(false, || false)
         .await
         .unwrap();
+    assert!(driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .is_err());
+    assert_eq!(driver.last_reported_consumed_seq, None);
+    driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+    driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+    assert_eq!(driver.last_reported_consumed_seq, Some(0));
 
     let request_count = trace
         .lock()
@@ -1549,7 +1561,7 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
         .unwrap();
 
     driver
-        .report_consumed_progress()
+        .settle_consumed_progress()
         .await
         .expect("the initial consumed sequence should be reported");
     driver
@@ -1567,7 +1579,7 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
         })
         .unwrap();
     driver
-        .report_consumed_progress()
+        .settle_consumed_progress()
         .await
         .expect("an advanced consumed sequence should be reported");
 

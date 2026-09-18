@@ -310,6 +310,7 @@ pub struct RemoteDriver<
     /// that can produce a different boundary.
     cursor_boundary_missing: BTreeSet<String>,
     inflight_remote_push: VecDeque<InflightRemotePush>,
+    inflight_progress: Option<InflightProgress>,
     store: S,
     store_writes_before: usize,
     store_wait_before: u64,
@@ -440,6 +441,13 @@ struct InflightRemotePush {
 
 enum InflightRemotePushKind {
     Mutation { envelope: Box<PushEnvelope> },
+}
+
+/// A consumed-progress report on the wire, settled by a later receive like a push is.
+struct InflightProgress {
+    consumed_seq: i64,
+    request_id: convex_sync_types::SessionRequestSeqNumber,
+    result: oneshot::Receiver<FunctionResult>,
 }
 
 struct PullSubscription {
@@ -631,6 +639,7 @@ where
             scope_pending_removals: BTreeSet::new(),
             cursor_boundary_missing: BTreeSet::new(),
             inflight_remote_push: VecDeque::new(),
+            inflight_progress: None,
             store,
             store_writes_before,
             store_wait_before: 0,
@@ -683,10 +692,14 @@ where
         let tables = self.schema_table_names()?;
 
         if local_progress && !should_yield() {
+            let started = self.clock.monotonic_ms();
             tick.merge(self.drain_uploads().await?);
+            tick.hosted_wait_ms += self.clock.monotonic_ms().saturating_sub(started);
         }
         if !should_yield() {
+            let started = self.clock.monotonic_ms();
             tick.merge(self.ensure_live_subscription(&tables).await?);
+            tick.hosted_wait_ms += self.clock.monotonic_ms().saturating_sub(started);
         }
         if should_yield() {
             tick.sent += self.flush_outbound().await?;
@@ -736,8 +749,8 @@ where
             }
         }
 
-        if !should_yield() && !self.has_pending_push()? {
-            tick.merge(self.report_consumed_progress().await?);
+        if !self.has_pending_push()? {
+            self.dispatch_consumed_progress()?;
         }
 
         tick.sent += self.flush_outbound().await?;
@@ -894,7 +907,7 @@ where
     /// a [`RemoteHandle`]; a host-target search for callers will not find that call site.
     pub async fn close(&mut self) -> RemoteResult<()> {
         "ClientClose".clone_into(&mut self.last_close_reason);
-        if let Err(error) = self.report_consumed_progress().await {
+        if let Err(error) = self.settle_consumed_progress().await {
             tracing::debug!(%error, "Embedded replica progress did not finish before close");
         }
         self.pull_subscriptions_clear();
@@ -1530,6 +1543,7 @@ where
 
     fn remote_settlement_write(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
+        self.progress_settlement_write()?;
         while let Some((inflight, result)) = self.remote_push_result_read()? {
             #[cfg(test)]
             self.actor_trace
@@ -1959,23 +1973,75 @@ where
         Ok(!self.inflight_remote_push.is_empty() || self.durable_push_depth()? > 0)
     }
 
-    async fn report_consumed_progress(&mut self) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+    /// Queue a consumed-progress report when the sequence moved since the last one landed.
+    ///
+    /// Pushes carry the sequence themselves, so this is only needed once the push lane is idle,
+    /// and it goes out the way a push does: written to the socket here and settled by whichever
+    /// later receive brings its response. An actor turn never waits on the deployment for it.
+    fn dispatch_consumed_progress(&mut self) -> RemoteResult<()> {
+        if self.inflight_progress.is_some() {
+            return Ok(());
+        }
         let consumed_seq = self.store.remote_consumed_seq()?;
         if self.last_reported_consumed_seq == Some(consumed_seq) {
-            return Ok(tick);
+            return Ok(());
         }
         let replica_id = push::replica_id_hex(self.store.replica_id()?);
         let args = push::progress_args(&replica_id, consumed_seq, &self.config.runtime)?;
-        let (result, remote_tick) = self
-            .mutation_with_tick(protocol::push_function()?, args)
-            .await?;
-        tick.merge(remote_tick);
+        let (request_id, result) = self
+            .base
+            .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
+        self.inflight_progress = Some(InflightProgress {
+            consumed_seq,
+            request_id,
+            result,
+        });
+        Ok(())
+    }
+
+    fn progress_settlement_write(&mut self) -> RemoteResult<()> {
+        let Some(inflight) = self.inflight_progress.as_mut() else {
+            return Ok(());
+        };
+        let result = match inflight.result.try_recv() {
+            Ok(result) => result,
+            Err(oneshot::error::TryRecvError::Empty) => return Ok(()),
+            Err(oneshot::error::TryRecvError::Closed) => {
+                self.inflight_progress = None;
+                if self.replay_lane.is_discarding() {
+                    return Ok(());
+                }
+                return Err(RemoteError::Protocol(
+                    "progress response channel closed".to_owned(),
+                ));
+            }
+        };
+        let inflight = self
+            .inflight_progress
+            .take()
+            .expect("the settled progress report was just borrowed");
+        self.mutation_ts.remove(&inflight.request_id);
         if !matches!(result, FunctionResult::Value(Value::Null)) {
             return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
         }
-        self.last_reported_consumed_seq = Some(consumed_seq);
-        Ok(tick)
+        self.last_reported_consumed_seq = Some(inflight.consumed_seq);
+        Ok(())
+    }
+
+    /// Report the consumed sequence and wait for the deployment to take it. Only `close` affords
+    /// this wait; a resident actor turn dispatches and moves on.
+    async fn settle_consumed_progress(&mut self) -> RemoteResult<()> {
+        self.ensure_connected().await?;
+        self.dispatch_consumed_progress()?;
+        self.flush_outbound().await?;
+        let deadline = self.deadline_after(self.config.timing.operation_timeout);
+        while self.inflight_progress.is_some() {
+            self.ensure_before(deadline, "progress")?;
+            let received = self.receive_once_before(deadline, "progress").await?;
+            self.carry_tick(received);
+            self.progress_settlement_write()?;
+        }
+        Ok(())
     }
 
     async fn wait_for_query_result(
