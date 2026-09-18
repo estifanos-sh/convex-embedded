@@ -511,7 +511,7 @@ pub(super) fn crdt_hydration_effects(
                     applied.push(effect);
                 }
             }
-            crate::types::CrdtEffectStatus::Pending => {
+            crate::types::CrdtEffectStatus::Pending | crate::types::CrdtEffectStatus::Accepted => {
                 if effect.append_cursor.is_some() {
                     return Err(StorageError::Unsatisfiable(
                         "pending CRDT effect has an append cursor".to_owned(),

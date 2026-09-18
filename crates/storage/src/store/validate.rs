@@ -283,9 +283,9 @@ pub(super) fn validate_crdt_effect(
         && effect.intent.is_some();
     let missing_metadata = effect.actor_id.is_none() && effect.intent.is_none();
     let valid_metadata = match effect.status {
-        crate::types::CrdtEffectStatus::Pending | crate::types::CrdtEffectStatus::Rejected => {
-            local_metadata
-        }
+        crate::types::CrdtEffectStatus::Pending
+        | crate::types::CrdtEffectStatus::Accepted
+        | crate::types::CrdtEffectStatus::Rejected => local_metadata,
         crate::types::CrdtEffectStatus::Applied => local_metadata || missing_metadata,
     };
     if !valid_metadata {

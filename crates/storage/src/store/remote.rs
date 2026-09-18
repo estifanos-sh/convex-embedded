@@ -8,12 +8,12 @@ use super::{
     result_paths_encode, revision_checkpoint_blob_keys, row_to_id_mapping, sql, text_at,
     text_value, validate_ident, ArchiveServerIds, AuthoritativeApplyResult, AuthoritativeRow,
     BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, ControlFlow, CrdtChangeField,
-    DeleteIn, Digest, EmbeddedStore, FxHashMap, FxHashSet, IdMapping, IdMappingContent,
-    MembershipRange, OriginKind, ProjectionRemoteIdMapping, RecordOrder, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSeedRecord,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest, Value,
-    WriteBatch, REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
+    DeleteIn, Digest, EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, MembershipRange,
+    OriginKind, ProjectionRemoteIdMapping, RecordOrder, RemoteMember, RemotePageWrite,
+    RemotePageWriteResult, RemotePending, RemoteSeedRecord, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
+    RowHead, Sha256, StorageError, SubscriptionStateDigest, Value, WriteBatch,
+    REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
     REMOTE_SEED_MIN_BATCH, REMOTE_SEED_PARAMETER_BUDGET,
 };
 
@@ -673,12 +673,7 @@ impl EmbeddedStore {
         }
         let projection =
             self.remote_settle_applied_unlocked(projections, settlement.expected_commit_seq)?;
-        self.remote_push_complete_unlocked(
-            &settlement.mutation_id,
-            crdt,
-            settlement.now_ms,
-            commit_seq,
-        )?;
+        self.remote_push_complete_unlocked(&settlement.mutation_id, crdt, commit_seq)?;
         Ok(projection)
     }
 
@@ -713,12 +708,7 @@ impl EmbeddedStore {
             self.remote_settle_applied_unlocked(projections, settlement.expected_commit_seq)?;
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
-        self.remote_push_complete_unlocked(
-            &settlement.mutation_id,
-            &[],
-            settlement.now_ms,
-            commit_seq,
-        )?;
+        self.remote_push_complete_unlocked(&settlement.mutation_id, &[], commit_seq)?;
         Ok(AuthoritativeApplyResult { committed, reroots })
     }
 
@@ -727,7 +717,6 @@ impl EmbeddedStore {
         &self,
         op_id: &str,
         crdt: &[crate::types::CrdtRemoteWrite],
-        now_ms: i64,
         commit_seq: i64,
     ) -> Result<(), StorageError> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
@@ -758,26 +747,19 @@ impl EmbeddedStore {
                     "settled CRDT effect changed its field kind".to_owned(),
                 ));
             }
-            self.crdt_remote_effect_write_unlocked(
+            self.crdt_effect_accept_unlocked(
                 &write.table,
                 &write.id,
                 &write.field,
-                write.kind,
                 manifest.epoch,
-                &crate::types::RemoteCrdtEffect {
-                    effect_id: write.effect_id.clone(),
-                    cursor: write.cursor.clone(),
-                    payload: write.payload.clone(),
-                    hash: write.hash.clone(),
-                },
-                now_ms,
+                &write.effect_id,
+                &write.hash,
             )?;
-            // The settlement places this replica's own effect at a server cursor and nothing
-            // more: other authors may have appended before it, unseen here. `accepted_cursor` is
-            // how far the server tail has been *observed*, and only a pull advances it — a
-            // settlement that moved it would skip everything appended before the settled effect.
-            // Acceptance changes no held group, only which of them are still pending, so the
-            // field carries over from the version before and only the frontiers are recomputed.
+            // The settlement says the deployment applied this replica's own effect and nothing
+            // more: where it sits in the field's log, and what other authors appended around it,
+            // is learned from a pull. Acceptance changes no held group, only which of them are
+            // still pending, so the field carries over from the version before and only the
+            // frontiers are recomputed.
             let (hydrated, bytes) = self.crdt_field_current_unlocked(&manifest)?;
             manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
                 StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
@@ -1044,7 +1026,8 @@ impl EmbeddedStore {
                     changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
                 }
                 crate::types::CrdtEffectStatus::Rejected => {}
-                crate::types::CrdtEffectStatus::Applied => {
+                crate::types::CrdtEffectStatus::Accepted
+                | crate::types::CrdtEffectStatus::Applied => {
                     return Err(StorageError::Unsatisfiable(
                         "rejected CRDT effect was already accepted".to_owned(),
                     ));
@@ -2169,13 +2152,11 @@ impl EmbeddedStore {
             self.replicated_def(&projection.table)?;
         }
         let mut effect_ids: FxHashSet<(&str, &str, &str, &str)> = FxHashSet::default();
-        let mut field_cursors: FxHashMap<(&str, &str, &str), &str> = FxHashMap::default();
         for write in crdt {
             self.replicated_def(&write.table)?;
             if write.id.is_empty()
                 || write.field.is_empty()
                 || write.effect_id.is_empty()
-                || write.cursor.is_empty()
                 || write.payload.is_empty()
                 || !is_sha256_hex(&write.hash)
                 || hex(&Sha256::digest(&write.payload)) != write.hash
@@ -2189,21 +2170,6 @@ impl EmbeddedStore {
                 return Err(StorageError::Unsatisfiable(
                     "remote push settlement contains an invalid or duplicate CRDT effect"
                         .to_owned(),
-                ));
-            }
-            if field_cursors
-                .insert(
-                    (
-                        write.table.as_str(),
-                        write.id.as_str(),
-                        write.field.as_str(),
-                    ),
-                    write.cursor.as_str(),
-                )
-                .is_some_and(|previous| write.cursor.as_str() <= previous)
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "remote push settlement batches CRDT effects out of append order".to_owned(),
                 ));
             }
         }
@@ -2851,6 +2817,13 @@ impl EmbeddedStore {
         let bytes = materialized.frame_bytes();
         self.hydrated_field_stage_unlocked(&manifest, materialized, bytes);
         if pending_delete {
+            return Ok(None);
+        }
+        // A page that only placed this replica's own effects at their server cursors, or moved
+        // the observed tail, changed nothing a reader can see; reporting it would have every
+        // open editor re-read a field that reads the same.
+        if !wrote_import_group && !checkpoint_wrote_manifest && !is_new_manifest && !replaces_epoch
+        {
             return Ok(None);
         }
         let Some(row) = self.doc_read_unlocked(&change.table, &local_id)? else {

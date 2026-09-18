@@ -473,7 +473,11 @@ pub(crate) fn has_crdt_pending() -> &'static str {
 }
 
 pub(crate) fn settle_crdt_effect() -> &'static str {
-    "UPDATE __embedded_crdt_effects SET status = ?, append_cursor = ? WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ? AND status = 'pending'"
+    "UPDATE __embedded_crdt_effects SET status = ?, append_cursor = ? WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ? AND status IN ('pending', 'accepted')"
+}
+
+pub(crate) fn accept_crdt_effect() -> &'static str {
+    "UPDATE __embedded_crdt_effects SET status = 'accepted' WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ? AND status = 'pending'"
 }
 
 pub(crate) fn reject_crdt_effect() -> &'static str {

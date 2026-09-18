@@ -1035,7 +1035,6 @@ fn decode_settled_crdt(value: &Value) -> RemoteResult<storage::SettledCrdt> {
                 "embedded:push crdt settlement has invalid kind {kind}"
             ))
         })?,
-        cursor: codec::expect_string(field("cursor")?, "cursor")?,
         hash: codec::expect_string(field("hash")?, "hash")?,
     })
 }

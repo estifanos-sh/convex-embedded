@@ -1058,7 +1058,13 @@ impl EmbeddedStore {
         };
         let mut effects = self.crdt_effects_for_manifest_unlocked(manifest)?;
         if !include_pending {
-            effects.retain(|effect| effect.status == crate::types::CrdtEffectStatus::Applied);
+            effects.retain(|effect| {
+                matches!(
+                    effect.status,
+                    crate::types::CrdtEffectStatus::Applied
+                        | crate::types::CrdtEffectStatus::Accepted
+                )
+            });
         } else if include_rejected {
             for effect in &mut effects {
                 if effect.status == crate::types::CrdtEffectStatus::Rejected {

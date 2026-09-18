@@ -327,6 +327,48 @@ impl EmbeddedStore {
         })
     }
 
+    /// Mark this replica's own pending effect as applied by the deployment. Its cursor arrives
+    /// with the pull that shows it in the field's log, which is when it becomes `applied`.
+    pub(super) fn crdt_effect_accept_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+        effect_id: &str,
+        hash: &str,
+    ) -> Result<(), StorageError> {
+        let existing = self
+            .crdt_effect_read_unlocked(table, row_id, field, effect_id)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("accepted CRDT effect is not held locally".to_owned())
+            })?;
+        if existing.epoch != epoch || existing.hash != hash {
+            return Err(StorageError::Unsatisfiable(
+                "accepted CRDT effect does not match the effect held locally".to_owned(),
+            ));
+        }
+        match existing.status {
+            crate::types::CrdtEffectStatus::Pending => self.driver.execute(
+                sql::crdt_state::accept_crdt_effect(),
+                vec![
+                    text_value(self.identity_key.clone()),
+                    text_value(table.to_owned()),
+                    text_value(row_id.to_owned()),
+                    text_value(field.to_owned()),
+                    Value::from_i64(epoch),
+                    text_value(effect_id.to_owned()),
+                ],
+            ),
+            crate::types::CrdtEffectStatus::Accepted | crate::types::CrdtEffectStatus::Applied => {
+                Ok(())
+            }
+            crate::types::CrdtEffectStatus::Rejected => Err(StorageError::Unsatisfiable(
+                "accepted CRDT effect was already rejected locally".to_owned(),
+            )),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn crdt_remote_effect_write_unlocked(
         &self,
@@ -376,7 +418,13 @@ impl EmbeddedStore {
                 }
                 Ok(())
             }
-            Some(existing) if existing.status == crate::types::CrdtEffectStatus::Pending => {
+            Some(existing)
+                if matches!(
+                    existing.status,
+                    crate::types::CrdtEffectStatus::Pending
+                        | crate::types::CrdtEffectStatus::Accepted
+                ) =>
+            {
                 self.driver.execute(
                     sql::crdt_state::settle_crdt_effect(),
                     vec![

@@ -331,7 +331,12 @@ pub enum CrdtRepositoryIntentKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrdtEffectStatus {
+    /// Authored here; the deployment has not answered its push.
     Pending,
+    /// The deployment applied it; where it sits in the field's log is learned from a pull, so
+    /// it carries no cursor yet and hydrates after the applied prefix like a pending effect.
+    Accepted,
+    /// Held at a server cursor.
     Applied,
     Rejected,
 }
@@ -341,6 +346,7 @@ impl CrdtEffectStatus {
     pub const fn as_wire(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Accepted => "accepted",
             Self::Applied => "applied",
             Self::Rejected => "rejected",
         }
@@ -350,6 +356,7 @@ impl CrdtEffectStatus {
     pub fn parse_wire(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
+            "accepted" => Some(Self::Accepted),
             "applied" => Some(Self::Applied),
             "rejected" => Some(Self::Rejected),
             _ => None,
@@ -412,7 +419,6 @@ pub struct CrdtRemoteWrite {
     pub field: String,
     pub kind: CrdtFieldKind,
     pub effect_id: String,
-    pub cursor: String,
     pub payload: Vec<u8>,
     pub hash: String,
 }
@@ -608,7 +614,6 @@ pub struct SettledCrdt {
     pub row_id: String,
     pub field: String,
     pub kind: CrdtFieldKind,
-    pub cursor: String,
     pub hash: String,
 }
 

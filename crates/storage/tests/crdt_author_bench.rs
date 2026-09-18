@@ -169,3 +169,53 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
         "authoring grew with history: first {first}us, median {median}us"
     );
 }
+
+#[test]
+fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_field() {
+    storage::testkit::set_crdt_actor_draws(vec![[0x76; 16]]);
+    let store = store("crdt-author-cache-container.db");
+    let first = store
+        .crdt_field_author_execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "containerCreate", "slot": 0, "kind": "text"},
+                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "a",
+                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+                {"type": "textInsert", "slot": 2, "target": {"type": "slot", "slot": 0}, "anchor": {"type": "end"}, "text": "x"},
+            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
+        )
+        .expect("create first text");
+    commit(&store, first.update, "first");
+    let second = store
+        .crdt_field_author_execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "containerCreate", "slot": 0, "kind": "text"},
+                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "b",
+                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
+        )
+        .expect("create second text");
+    let second_text = second.result.clone();
+    commit(&store, second.update, "second");
+    let third = store
+        .crdt_field_author_execute(
+            request(),
+            plan(json!({"commands": [{
+                "type": "textInsert",
+                "slot": 0,
+                "target": {"type": "external", "token": second_text},
+                "anchor": {"type": "end"},
+                "text": "y",
+            }]})),
+        )
+        .expect("insert into the second text");
+    commit(&store, third.update, "third");
+    let value = store
+        .crdt_field_value("notes", "note-1", "body", CrdtFieldKind::Doc)
+        .expect("value")
+        .expect("present");
+    let rendered = value.as_json().to_string();
+    assert!(rendered.contains("\"x\""), "{rendered}");
+    assert!(rendered.contains("\"y\""), "{rendered}");
+}

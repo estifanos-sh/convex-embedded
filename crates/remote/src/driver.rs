@@ -2701,7 +2701,6 @@ where
                         || settled.field != prepared.field
                         || settled.kind != prepared.kind
                         || settled.hash != prepared.hash
-                        || settled.cursor.is_empty()
                     {
                         return Err(RemoteError::Protocol(
                             "applied settlement CRDT acknowledgement changed identity".to_owned(),
@@ -2713,7 +2712,6 @@ where
                         field: local.field.clone(),
                         kind: local.kind,
                         effect_id: local.effect_id.clone(),
-                        cursor: settled.cursor.clone(),
                         payload: prepared.payload.clone(),
                         hash: prepared.hash.clone(),
                     })

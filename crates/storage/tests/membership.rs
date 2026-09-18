@@ -1425,7 +1425,6 @@ fn applied_settlement(
                 field: "body".into(),
                 kind: CrdtFieldKind::Text,
                 effect_id: effect.effect_id.clone(),
-                cursor: "cursor:accepted".to_owned(),
                 payload: effect.payload.clone(),
                 hash: effect.hash.clone(),
             }],
@@ -1487,8 +1486,8 @@ fn assert_applied_settlement_after(store: &EmbeddedStore, local_id: &str) {
         .unwrap()
         .pop()
         .unwrap();
-    assert_eq!(effect.status, CrdtEffectStatus::Applied);
-    assert_eq!(effect.append_cursor.as_deref(), Some("cursor:accepted"));
+    assert_eq!(effect.status, CrdtEffectStatus::Accepted);
+    assert!(effect.append_cursor.is_none());
     assert!(
         !store
             .origin_page_read(1, None, 1_000)
@@ -1507,7 +1506,6 @@ fn batched_splice_settlement(
     commit_seq: i64,
     local_id: &str,
     effects: &[CrdtWireOp],
-    cursors: &[&str],
 ) -> RemoteSettlementWrite {
     RemoteSettlementWrite {
         mutation_id: mutation_id.into(),
@@ -1519,14 +1517,12 @@ fn batched_splice_settlement(
             projections: Vec::new(),
             crdt: effects
                 .iter()
-                .zip(cursors)
-                .map(|(effect, cursor)| CrdtRemoteWrite {
+                .map(|effect| CrdtRemoteWrite {
                     table: "issues".into(),
                     id: local_id.into(),
                     field: "body".into(),
                     kind: CrdtFieldKind::Text,
                     effect_id: effect.effect_id.clone(),
-                    cursor: (*cursor).to_owned(),
                     payload: effect.payload.clone(),
                     hash: effect.hash.clone(),
                 })
@@ -1609,7 +1605,7 @@ fn batched_splice_store(
 }
 
 #[test]
-fn settlement_accepts_an_ordered_effect_batch_on_one_field() {
+fn settlement_accepts_an_effect_batch_on_one_field_without_placing_it() {
     let path = tmp_path("push_batched_splices_accepted.db");
     let local_id = "issues|22222222222222222222222222222222";
     let (store, effects, commit_seq) = batched_splice_store(&path, "push-batched", local_id);
@@ -1619,18 +1615,23 @@ fn settlement_accepts_an_ordered_effect_batch_on_one_field() {
             commit_seq,
             local_id,
             &effects,
-            &["0000000001", "0000000002", "0000000003"],
         ))
         .unwrap();
-    let applied = store
+    let held = store
         .crdt_effect_page_read("issues", local_id, "body", 8)
         .unwrap();
     assert_eq!(
-        applied
-            .iter()
-            .filter(|effect| effect.status == CrdtEffectStatus::Applied)
+        held.iter()
+            .filter(|effect| effect.status == CrdtEffectStatus::Accepted)
             .count(),
-        3
+        3,
+        "a settlement says the deployment applied the effects; their cursors come with a pull"
+    );
+    assert!(
+        !store
+            .crdt_field_has_pending("issues", local_id, "body")
+            .unwrap(),
+        "accepted effects no longer hold the push lane"
     );
 }
 
@@ -1645,30 +1646,10 @@ fn settlement_rejects_a_repeated_effect_id_on_one_field() {
         commit_seq,
         local_id,
         &repeated,
-        &["0000000001", "0000000002", "0000000003"],
     ));
     assert!(
         matches!(rejected, Err(StorageError::Unsatisfiable(ref message))
             if message.contains("invalid or duplicate CRDT effect")),
-        "unexpected settlement result: {rejected:?}"
-    );
-}
-
-#[test]
-fn settlement_rejects_an_out_of_order_effect_batch_on_one_field() {
-    let path = tmp_path("push_batched_splices_unordered.db");
-    let local_id = "issues|44444444444444444444444444444444";
-    let (store, effects, commit_seq) = batched_splice_store(&path, "push-unordered", local_id);
-    let rejected = store.remote_settlement_write(&batched_splice_settlement(
-        "push-unordered",
-        commit_seq,
-        local_id,
-        &effects,
-        &["0000000003", "0000000002", "0000000001"],
-    ));
-    assert!(
-        matches!(rejected, Err(StorageError::Unsatisfiable(ref message))
-            if message.contains("out of append order")),
         "unexpected settlement result: {rejected:?}"
     );
 }
@@ -2305,7 +2286,6 @@ fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
                     field: "body".into(),
                     kind: CrdtFieldKind::Text,
                     effect_id: own.effect_id.clone(),
-                    cursor: "cursor:tail:2".to_owned(),
                     payload: own.payload.clone(),
                     hash: own.hash.clone(),
                 }],
@@ -2427,7 +2407,6 @@ fn settlements_and_pages_extend_the_cached_field_without_rehydrating() {
                     field: "body".into(),
                     kind: CrdtFieldKind::Text,
                     effect_id: own.effect_id.clone(),
-                    cursor: "cursor:tail:2".to_owned(),
                     payload: own.payload.clone(),
                     hash: own.hash.clone(),
                 }],

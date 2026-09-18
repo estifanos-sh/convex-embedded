@@ -72,7 +72,7 @@ pub(crate) fn hydrate_field(
                 }
                 prior_applied_cursor = Some(cursor);
             }
-            CrdtEffectStatus::Pending => {
+            CrdtEffectStatus::Pending | CrdtEffectStatus::Accepted => {
                 if effect.append_cursor.is_some() {
                     return Err(StorageError::Unsatisfiable(
                         "pending CRDT effect has an append cursor".to_owned(),

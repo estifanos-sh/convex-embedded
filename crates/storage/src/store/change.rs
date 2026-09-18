@@ -400,6 +400,11 @@ impl EmbeddedStore {
     ) -> Result<bool, StorageError> {
         let mut admitted = false;
         for frame in crate::crdt::update_frames(update)? {
+            // A group this replica already holds — its own, echoed back at its server cursor —
+            // changes nothing it materializes, so it moves no version and wakes no reader.
+            if materialized.holds(frame)? {
+                continue;
+            }
             let before = materialized.fork();
             materialized.admit(frame)?;
             manifest.version = manifest.version.checked_add(1).ok_or_else(|| {

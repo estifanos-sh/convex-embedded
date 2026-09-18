@@ -72,6 +72,15 @@ impl CrdtField {
         self.groups.is_empty()
     }
 
+    /// Whether this field already holds `frame`'s group with these exact bytes; a repeat of a
+    /// held group is a delivery to skip, not a change.
+    pub fn holds(&self, frame: &[u8]) -> Result<bool, StorageError> {
+        let Ok(group) = decode_group(frame) else {
+            return Ok(false);
+        };
+        self.held_frame_matches(&group.id, frame)
+    }
+
     /// Admit one canonical frame.
     ///
     /// A repeat of a group already held is dropped rather than applied twice — the same group

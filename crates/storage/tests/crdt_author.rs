@@ -568,7 +568,6 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
                     field: effect.field.clone(),
                     kind: effect.kind,
                     effect_id: effect.effect_id.clone(),
-                    cursor: "cursor:native-group".to_owned(),
                     payload: effect.payload.clone(),
                     hash: effect.hash.clone(),
                 }],
