@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt::Write as _,
     future::Future as _,
     sync::Arc,
@@ -296,6 +296,12 @@ pub struct RemoteDriver<
     /// unsatisfiable wait releases the lane while the envelope's one catch-up stays spent, so it
     /// cannot ride inside [`ReplayLane::RebaseWait`].
     replay_rebase_retried: Option<(String, i64)>,
+    /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
+    /// from those results is authoritative as of this instant, which is what orders its rows
+    /// against the settlements' rows in the store.
+    results_ts: Option<f64>,
+    /// Commit timestamps of mutation responses not yet settled, by session request id.
+    mutation_ts: HashMap<convex_sync_types::SessionRequestSeqNumber, f64>,
     scope: RemoteScope,
     scope_pending_removals: BTreeSet<String>,
     /// Subscriptions whose hosted cursor boundary a full scan could not find. The boundary names a
@@ -426,6 +432,7 @@ impl ReplayLane {
 
 struct InflightRemotePush {
     kind: InflightRemotePushKind,
+    request_id: convex_sync_types::SessionRequestSeqNumber,
     result: oneshot::Receiver<FunctionResult>,
     /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.
     sent_at: u64,
@@ -462,6 +469,8 @@ struct PreparedCrdt {
 /// What the durable manifest read decided for one CRDT field, before any round trip.
 enum CrdtPlan {
     Converged,
+    /// The tail this replica lacks arrived on the result itself; no round trip is needed.
+    Inline(PreparedCrdt),
     Fetch(CrdtFetch),
 }
 
@@ -616,6 +625,8 @@ where
             desync_reprocessing: BTreeSet::new(),
             replay_lane: ReplayLane::Ready,
             replay_rebase_retried: None,
+            results_ts: None,
+            mutation_ts: HashMap::new(),
             scope: RemoteScope::default(),
             scope_pending_removals: BTreeSet::new(),
             cursor_boundary_missing: BTreeSet::new(),
@@ -1417,6 +1428,19 @@ where
         match event {
             TransportEvent::ServerMessage(message) => {
                 tick.received = 1;
+                match &message {
+                    convex_sync_types::ServerMessage::Transition { end_version, .. } => {
+                        self.results_ts = Some(server_ts_ms(end_version.ts));
+                    }
+                    convex_sync_types::ServerMessage::MutationResponse {
+                        request_id,
+                        ts: Some(ts),
+                        ..
+                    } => {
+                        self.mutation_ts.insert(*request_id, server_ts_ms(*ts));
+                    }
+                    _ => {}
+                }
                 #[cfg(test)]
                 let trace_step = match &message {
                     convex_sync_types::ServerMessage::MutationResponse { .. } => {
@@ -1517,7 +1541,8 @@ where
             }
             let hosted_ms = self.clock.monotonic_ms().saturating_sub(inflight.sent_at);
             tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
-            self.remote_result_write(inflight.kind, hosted_ms, &result, &mut tick)?;
+            let committed_at = self.mutation_ts.remove(&inflight.request_id);
+            self.remote_result_write(inflight.kind, hosted_ms, committed_at, &result, &mut tick)?;
         }
         if self.inflight_remote_push.is_empty() {
             self.replay_lane = self.replay_lane.settle_window();
@@ -1550,13 +1575,18 @@ where
         &mut self,
         kind: InflightRemotePushKind,
         hosted_ms: u64,
+        committed_at: Option<f64>,
         result: &FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         match kind {
-            InflightRemotePushKind::Mutation { envelope } => {
-                self.remote_mutation_settle(envelope.as_ref(), hosted_ms, result, tick)
-            }
+            InflightRemotePushKind::Mutation { envelope } => self.remote_mutation_settle(
+                envelope.as_ref(),
+                hosted_ms,
+                committed_at,
+                result,
+                tick,
+            ),
         }
     }
 
@@ -1564,13 +1594,14 @@ where
         &mut self,
         envelope: &PushEnvelope,
         hosted_ms: u64,
+        committed_at: Option<f64>,
         result: &FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         if self.remote_mutation_replay_write(envelope, result)? {
             return Ok(());
         }
-        self.remote_mutation_complete(envelope, hosted_ms, result, tick)
+        self.remote_mutation_complete(envelope, hosted_ms, committed_at, result, tick)
     }
 
     fn remote_mutation_replay_write(
@@ -1606,11 +1637,17 @@ where
         &mut self,
         envelope: &PushEnvelope,
         hosted_ms: u64,
+        committed_at: Option<f64>,
         result: &FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        let (settlement, outcome) =
-            self.complete_remote_push(envelope, result, RemoteTick::default(), hosted_ms)?;
+        let (settlement, outcome) = self.complete_remote_push(
+            envelope,
+            result,
+            RemoteTick::default(),
+            hosted_ms,
+            committed_at,
+        )?;
         tick.merge(settlement);
         if self.replay_lane.is_waiting_for_remote_write() {
             // A rebase leaves the current durable envelope at the queue front. Drain the
@@ -2249,13 +2286,14 @@ where
                 break;
             }
             let args = push::mutation_args(&envelope, &replica_id, consumed_seq)?;
-            let result = self
+            let (request_id, result) = self
                 .base
-                .mutation(protocol::push_function()?.into_udf_path(), args);
+                .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
             self.inflight_remote_push.push_back(InflightRemotePush {
                 kind: InflightRemotePushKind::Mutation {
                     envelope: Box::new(envelope),
                 },
+                request_id,
                 result,
                 sent_at: self.clock.monotonic_ms(),
             });
@@ -2502,6 +2540,7 @@ where
         result: &FunctionResult,
         result_tick: RemoteTick,
         hosted_ms: u64,
+        committed_at: Option<f64>,
     ) -> RemoteResult<(RemoteTick, PushOutcome)> {
         let mut tick = RemoteTick::default();
         let response = mutation_push_response(envelope, result)?;
@@ -2568,7 +2607,8 @@ where
         .expect("non-rebase push verdict produces a terminal settlement")
         .cause(cause)
         .hosted_ms(hosted_ms);
-        let projections = self.authoritative_projections(&queued, envelope, &response, now)?;
+        let projections =
+            self.authoritative_projections(&queued, envelope, &response, now, committed_at)?;
         let crdt = if response_outcome == PushOutcome::Applied {
             if response.crdt.len() != envelope.crdt.len()
                 || envelope.crdt.len() != queued.crdt.len()
@@ -2834,6 +2874,7 @@ where
         prepared: &PushEnvelope,
         response: &storage::PushResponse,
         now_ms: i64,
+        committed_at: Option<f64>,
     ) -> RemoteResult<Vec<AuthoritativeRow>> {
         let mut pending = Vec::with_capacity(response.authoritative.len());
         for change in &response.authoritative {
@@ -2870,7 +2911,7 @@ where
                     current_root_id: None,
                     current_node_id: None,
                     row,
-                    logical_clock: None,
+                    logical_clock: committed_at,
                     received_time: now_ms,
                 },
             ));
@@ -3301,6 +3342,9 @@ where
             .map(remote_member)
             .collect::<Vec<_>>();
         let pulled_at = self.clock.now_ms()?;
+        // Every row in this result is authoritative as of the transition that last moved the
+        // results; a settlement that committed later carries a later clock and wins in the store.
+        let authoritative_at = self.results_ts;
         let mut projections = Vec::new();
         for change in &page.changes {
             let pull::PullChangeBody::Row(row) = &change.body;
@@ -3315,7 +3359,7 @@ where
                 row.row.clone(),
                 change.rev.clone(),
                 None,
-                None,
+                authoritative_at,
                 pulled_at,
             ));
         }
@@ -3649,6 +3693,7 @@ where
             }
             match self.plan_crdt(crdt)? {
                 CrdtPlan::Converged => prepared[index] = Some(PreparedCrdt { change: None }),
+                CrdtPlan::Inline(inline) => prepared[index] = Some(inline),
                 CrdtPlan::Fetch(fetch) => {
                     fetches.insert(index, fetch);
                 }
@@ -3725,6 +3770,38 @@ where
                 return Err(RemoteError::Protocol(
                     "checkpoint exceeds the hosted compaction maximum".to_owned(),
                 ));
+            }
+        }
+        // The result carries the field's newest effects. When this replica's observation reaches
+        // the cursor that window follows, the window is exactly the tail it lacks, and the page is
+        // prepared from the result alone — the common case while two editors type, where every
+        // round trip saved is a keystroke's worth of latency.
+        if install_checkpoint.is_none() {
+            if let Some((local, recent)) = local.as_ref().zip(crdt.recent.as_ref()) {
+                if local.epoch == crdt.epoch && local.accepted_cursor >= recent.after {
+                    let mut effects = Vec::new();
+                    append_causal_effects(
+                        recent
+                            .effects
+                            .iter()
+                            .filter(|effect| Some(&effect.cursor) > local.accepted_cursor.as_ref())
+                            .cloned()
+                            .collect(),
+                        &mut effects,
+                    )?;
+                    return Ok(CrdtPlan::Inline(PreparedCrdt {
+                        change: Some(storage::RemoteCrdtChange {
+                            table: crdt.table.clone(),
+                            document_id: crdt.id.clone(),
+                            field: crdt.field.clone(),
+                            kind: crdt.kind,
+                            epoch: crdt.epoch,
+                            checkpoint: None,
+                            effects,
+                            accepted_cursor: crdt.latest_cursor.clone(),
+                        }),
+                    }));
+                }
             }
         }
         let start = if install_checkpoint.is_some()
@@ -4557,6 +4634,12 @@ fn remote_member(member: pull::PullMember) -> storage::RemoteMember {
         table: member.table,
         server_document_id: member.id,
     }
+}
+
+/// A Convex timestamp as the store's logical clock: milliseconds with sub-millisecond precision,
+/// which keeps every distinct commit distinct well within `f64`.
+fn server_ts_ms(ts: convex_sync_types::Timestamp) -> f64 {
+    u64::from(ts) as f64 / 1_000_000.0
 }
 
 #[allow(clippy::too_many_arguments)]

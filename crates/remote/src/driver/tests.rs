@@ -222,7 +222,7 @@ fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
     };
 
     let error = driver
-        .authoritative_projections(&queued, &prepared, &response, 1)
+        .authoritative_projections(&queued, &prepared, &response, 1, None)
         .unwrap_err();
     assert!(error
         .to_string()
@@ -1882,6 +1882,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
     let (second_send, second_result) = oneshot::channel();
     driver.inflight_remote_push.extend([
         InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(first),
             },
@@ -1889,6 +1890,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
             sent_at: 0,
         },
         InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(second),
             },
@@ -1946,6 +1948,7 @@ fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
             &applied_push_result("applied"),
             RemoteTick::default(),
             0,
+            None,
         ),
         Err(RemoteError::Storage(_))
     ));
@@ -1961,6 +1964,7 @@ fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
             &applied_push_result("applied"),
             RemoteTick::default(),
             0,
+            None,
         )
         .unwrap();
     assert_eq!(outcome, PushOutcome::Applied);
@@ -1994,6 +1998,7 @@ fn rejected_settlement_keeps_only_its_closed_code() {
             &rejected_push_result("rejected", "EMBEDDED_DIVERGENCE"),
             RemoteTick::default(),
             0,
+            None,
         )
         .unwrap();
     assert_eq!(outcome, PushOutcome::Rejected);
@@ -2032,6 +2037,7 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
     let second = crate::push::decode_envelope(&replay_envelope_json("second", 2)).unwrap();
     let (second_send, second_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
+        request_id: 0,
         kind: InflightRemotePushKind::Mutation {
             envelope: Box::new(second),
         },
@@ -2088,6 +2094,7 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
     let second = crate::push::decode_envelope(&replay_envelope_json("second", 2)).unwrap();
     let (second_send, second_result) = oneshot::channel::<FunctionResult>();
     driver.inflight_remote_push.push_back(InflightRemotePush {
+        request_id: 0,
         kind: InflightRemotePushKind::Mutation {
             envelope: Box::new(second),
         },
@@ -2360,6 +2367,7 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
     let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
+        request_id: 0,
         kind: InflightRemotePushKind::Mutation {
             envelope: Box::new(staged),
         },
@@ -2409,6 +2417,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
     let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
+        request_id: 0,
         kind: InflightRemotePushKind::Mutation {
             envelope: Box::new(staged),
         },
@@ -2445,6 +2454,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
     let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
     let (send, result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
+        request_id: 0,
         kind: InflightRemotePushKind::Mutation {
             envelope: Box::new(staged),
         },
@@ -2483,6 +2493,7 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
         let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
         let (send, result) = oneshot::channel();
         driver.inflight_remote_push.push_back(InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(staged),
             },
@@ -2538,6 +2549,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
     let (_result_sender, result) = oneshot::channel();
     let envelope = crate::push::decode_envelope(&replay_envelope_json("inflight", 1)).unwrap();
     driver.inflight_remote_push.push_back(InflightRemotePush {
+        request_id: 0,
         kind: InflightRemotePushKind::Mutation {
             envelope: Box::new(envelope),
         },
@@ -3147,6 +3159,7 @@ fn crdt_rebase_retains_the_durable_envelope_without_early_acceptance() {
     let (suffix_send, suffix_result) = oneshot::channel();
     driver.inflight_remote_push.extend([
         InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(edit),
             },
@@ -3154,6 +3167,7 @@ fn crdt_rebase_retains_the_durable_envelope_without_early_acceptance() {
             sent_at: 0,
         },
         InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(suffix),
             },
@@ -3217,6 +3231,7 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
     let (suffix_send, suffix_result) = oneshot::channel();
     driver.inflight_remote_push.extend([
         InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(first),
             },
@@ -3224,6 +3239,7 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
             sent_at: 0,
         },
         InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(suffix),
             },
@@ -3289,6 +3305,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     let (suffix_send, suffix_result) = oneshot::channel();
     driver.inflight_remote_push.extend([
         InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(front),
             },
@@ -3296,6 +3313,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
             sent_at: 0,
         },
         InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(suffix),
             },
@@ -3354,6 +3372,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     );
     let (send, result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
+        request_id: 0,
         kind: InflightRemotePushKind::Mutation {
             envelope: Box::new(envelope),
         },
@@ -4019,6 +4038,7 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
         crate::push::decode_envelope(&store.remote_push_envelope_read(1).unwrap()[0]).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
+        request_id: 0,
         kind: InflightRemotePushKind::Mutation {
             envelope: Box::new(staged),
         },
@@ -5900,6 +5920,7 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         let (send, result) = oneshot::channel();
         senders.push(send);
         driver.inflight_remote_push.push_back(InflightRemotePush {
+            request_id: 0,
             kind: InflightRemotePushKind::Mutation {
                 envelope: Box::new(
                     crate::push::decode_envelope(&replay_envelope_json(&id, seq)).unwrap(),
@@ -6026,6 +6047,7 @@ fn a_hosted_checkpoint_is_installed_only_when_it_folds_unobserved_history() {
             hash: "b".repeat(64),
         }),
         latest_cursor: Some("cursor-9".to_owned()),
+        recent: None,
     };
     let driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
@@ -6061,5 +6083,168 @@ fn a_hosted_checkpoint_is_installed_only_when_it_folds_unobserved_history() {
     assert!(
         behind.cursor.is_none(),
         "the tail is fetched from the fold, not the old cursor"
+    );
+}
+
+/// The newest effects ride on the pull result. A replica whose observation reaches the cursor the
+/// window follows prepares its page from the result alone; one further behind still fetches.
+#[test]
+fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
+    let store = documents_crdt_store("remote-crdt-recent-window.db");
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let local_id = storage::testkit::parse_docs(
+        &store
+            .doc_page_read(&storage::ReadSpec {
+                table: "documents".to_owned(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap(),
+    )[0]["_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let manifest = |version: i64, accepted: &str| storage::CrdtFieldManifest {
+        table: "documents".to_owned(),
+        row_id: local_id.clone(),
+        field: "body".to_owned(),
+        kind: storage::CrdtFieldKind::Text,
+        epoch: 4,
+        version,
+        frontier: Vec::new(),
+        accepted_frontier: Vec::new(),
+        accepted_cursor: Some(accepted.to_owned()),
+        checkpoint: None,
+    };
+    let effect = |cursor: &str, byte: u8| pull::PullEffect {
+        effect_id: format!("effect-{cursor}"),
+        cursor: cursor.to_owned(),
+        bytes: vec![byte],
+        hash: crate::push::sha256_hex(&[byte]),
+    };
+    let hosted = pull::PullCrdt {
+        table: "documents".to_owned(),
+        id: "srv1".to_owned(),
+        field: "body".to_owned(),
+        kind: storage::CrdtFieldKind::Text,
+        epoch: 4,
+        checkpoint: None,
+        latest_cursor: Some("cursor-9".to_owned()),
+        recent: Some(pull::PullRecent {
+            after: Some("cursor-7".to_owned()),
+            effects: vec![effect("cursor-8", 8), effect("cursor-9", 9)],
+        }),
+    };
+    let driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+        SystemRemoteClock::default(),
+    );
+
+    store.crdt_manifest_write(&manifest(1, "cursor-8")).unwrap();
+    let CrdtPlan::Inline(inline) = driver.plan_crdt(&hosted).unwrap() else {
+        panic!("a replica one effect behind reads that effect off the result");
+    };
+    let change = inline.change.expect("the inline page carries a change");
+    assert_eq!(
+        change
+            .effects
+            .iter()
+            .map(|effect| effect.cursor.as_str())
+            .collect::<Vec<_>>(),
+        ["cursor-9"]
+    );
+    assert_eq!(change.accepted_cursor.as_deref(), Some("cursor-9"));
+
+    store.crdt_manifest_write(&manifest(2, "cursor-5")).unwrap();
+    assert!(
+        matches!(driver.plan_crdt(&hosted).unwrap(), CrdtPlan::Fetch(_)),
+        "a replica behind the window still fetches its history"
+    );
+}
+
+/// Rows adopted from a settlement and rows adopted from a page are ordered by the server
+/// timestamp that produced them, so a page prepared from results older than a settlement cannot
+/// regress the row — and displace the local edits standing on it — however late it is written.
+#[tokio::test]
+async fn projections_carry_the_server_timestamp_that_produced_them() {
+    let store = test_store("remote-projection-clocks.db");
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+        SystemRemoteClock::default(),
+    );
+    let queued = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let response = storage::PushResponse {
+        mutation_id: "edit".to_owned(),
+        verdict: storage::PushVerdict::Applied,
+        reason: None,
+        inserts: vec![],
+        schedules: vec![],
+        uploads: vec![],
+        revisions: vec![],
+        crdt: vec![],
+        authoritative: vec![storage::AuthoritativeChange::Put {
+            table: "issues".to_owned(),
+            row_id: "j575pnjjhzf95ze91djp5v26b188xreb".to_owned(),
+            fields: serde_json::json!({ "title": "settled" }),
+            plain_hash: "plain:settled".to_owned(),
+        }],
+    };
+    let settled = driver
+        .authoritative_projections(&queued, &queued, &response, 1, Some(2.5))
+        .unwrap();
+    assert_eq!(settled[0].logical_clock, Some(2.5));
+
+    driver.results_ts = Some(1.5);
+    let page = pull::decode(
+        Value::try_from(serde_json::json!({
+            "members": [{ "table": "issues", "rowId": "j575pnjjhzf95ze91djp5v26b188xreb" }],
+            "changes": [{ "plainHash": "plain:earlier", "op": "put", "table": "issues",
+                          "rowId": "j575pnjjhzf95ze91djp5v26b188xreb", "fields": { "title": "earlier" } }],
+            "crdt": [],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let pending = driver
+        .prepare_remote_write(
+            &page,
+            Vec::new(),
+            FunctionResult::Value(Value::Null),
+            "issues:read:{}",
+        )
+        .unwrap();
+    let RemoteWrite::Page(write) = &pending.write else {
+        panic!("a page is prepared");
+    };
+    assert_eq!(write.projections[0].logical_clock, Some(1.5));
+
+    let mut later = write.clone();
+    later.projections = settled;
+    later.cursor = Some("issues:2".to_owned());
+    store.remote_page_write(&later).unwrap();
+    let mut earlier = write.clone();
+    earlier.cursor = Some("issues:3".to_owned());
+    earlier.received_time = later.received_time + 1;
+    store.remote_page_write(&earlier).unwrap();
+    let rows = storage::testkit::parse_docs(
+        &store
+            .doc_page_read(&storage::ReadSpec {
+                table: "issues".to_owned(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap(),
+    );
+    assert_eq!(
+        rows[0]["title"], "settled",
+        "an older page does not regress a row a later settlement placed"
     );
 }

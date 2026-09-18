@@ -192,7 +192,11 @@ const commitFields = {
 const correctionTargetValidator = v.object({ table: v.string(), rowId: v.string() });
 const verificationValidator = v.union(
   v.object({ kind: v.literal("ready"), witnesses: v.array(witnessValidator) }),
-  v.object({ kind: v.literal("conflict"), targets: v.array(correctionTargetValidator) }),
+  v.object({
+    kind: v.literal("conflict"),
+    targets: v.array(correctionTargetValidator),
+    reason: v.optional(v.string()),
+  }),
   v.object({ kind: v.literal("unsupported") }),
 );
 const commitRequestValidator = v.union(
@@ -336,6 +340,9 @@ export const commit = mutation({
           code: "EMBEDDED_CONFLICT",
           message: "An authoritative plain read changed after the local mutation ran.",
           targets: request.verification.targets,
+          ...(request.verification.reason === undefined
+            ? {}
+            : { reason: request.verification.reason }),
         });
       }
       await witnessAssert(
@@ -1418,6 +1425,10 @@ async function crdtRead(
     epoch: number;
     checkpoint?: { id: string; epoch: number; bytes: number; hash: string; throughCursor?: string };
     latestCursor?: string;
+    recent?: {
+      after: string | null;
+      effects: Array<{ effectId: string; cursor: string; bytes: ArrayBuffer; hash: string }>;
+    };
   }> = [];
   for (const row of rows) {
     if (row.crdtFields.length > MAX_CRDT_FIELDS_PER_ROW) {
@@ -1435,7 +1446,8 @@ async function crdtRead(
       if (!field) continue;
       if (field.detached) continue;
       const checkpoint = await readyCheckpointRead(ctx, field);
-      const latestCursor = await latestCursorRead(ctx, field);
+      const recent = await recentTailRead(ctx, field);
+      const latestCursor = recent?.effects.at(-1)?.cursor;
       const blob = checkpoint?.blobId ? await ctx.db.get("blobs", checkpoint.blobId) : null;
       result.push({
         table: field.table,
@@ -1455,10 +1467,62 @@ async function crdtRead(
             }
           : {}),
         ...(latestCursor === undefined ? {} : { latestCursor }),
+        ...(recent === undefined ? {} : { recent }),
       });
     }
   }
   return result;
+}
+
+/** The newest applied effects carried on the pull result; bounded so a result stays small. */
+const RECENT_TAIL_EFFECTS = 8;
+const RECENT_TAIL_BYTES = 8 * 1024;
+
+/**
+ * The field's newest effects, newest-first from the index, oldest-first on the wire. One more
+ * than the window is read so `after` names the cursor the window follows; a window that reaches
+ * the first effect follows nothing.
+ */
+async function recentTailRead(
+  ctx: QueryCtx | MutationCtx,
+  field: CrdtField,
+): Promise<
+  | {
+      after: string | null;
+      effects: Array<{ effectId: string; cursor: string; bytes: ArrayBuffer; hash: string }>;
+    }
+  | undefined
+> {
+  const newest = await ctx.db
+    .query("effects")
+    .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+      q.eq("fieldId", field._id).eq("epoch", field.epoch),
+    )
+    .order("desc")
+    .take(RECENT_TAIL_EFFECTS + 1);
+  if (newest.length === 0) return undefined;
+  const window: Array<{ effectId: string; cursor: string; bytes: ArrayBuffer; hash: string }> = [];
+  let bytes = 0;
+  let after: string | null = null;
+  for (const [index, effect] of newest.entries()) {
+    if (effect.state !== "applied" || effect.appendCursor === undefined) {
+      throw new Error("CRDT causal log contains an uncommitted effect.");
+    }
+    const oversized = bytes + effect.bytes.byteLength > RECENT_TAIL_BYTES;
+    if (index === RECENT_TAIL_EFFECTS || (oversized && window.length > 0)) {
+      after = effect.appendCursor;
+      break;
+    }
+    bytes += effect.bytes.byteLength;
+    window.push({
+      effectId: effect.effectId,
+      cursor: effect.appendCursor,
+      bytes: effect.bytes,
+      hash: effect.hash,
+    });
+  }
+  window.reverse();
+  return { after, effects: window };
 }
 
 function effectTailRead(

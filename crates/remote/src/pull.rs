@@ -37,6 +37,16 @@ pub struct PullCrdt {
     pub epoch: i64,
     pub checkpoint: Option<PullCheckpoint>,
     pub latest_cursor: Option<String>,
+    pub recent: Option<PullRecent>,
+}
+
+/// The newest applied effects, carried on the result so a replica only this far behind needs no
+/// history round trip. `after` is the cursor the window follows; `None` when it starts at the
+/// field's first effect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRecent {
+    pub after: Option<String>,
+    pub effects: Vec<PullEffect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -494,6 +504,49 @@ fn decode_crdt(value: &Value) -> RemoteResult<Vec<PullCrdt>> {
             ));
         }
     };
+    let recent = match fields.get("recent") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(recent)) => {
+            let after = match recent.get("after") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
+                _ => {
+                    return Err(RemoteError::Protocol(
+                        "embedded:pull crdt recent.after is invalid".to_owned(),
+                    ));
+                }
+            };
+            let Some(Value::Array(entries)) = recent.get("effects") else {
+                return Err(RemoteError::Protocol(
+                    "embedded:pull crdt recent.effects must be an array".to_owned(),
+                ));
+            };
+            let effects = entries
+                .iter()
+                .map(|entry| decode_effect(entry, "embedded:pull crdt recent effect"))
+                .collect::<RemoteResult<Vec<_>>>()?;
+            if effects
+                .windows(2)
+                .any(|pair| pair[1].cursor <= pair[0].cursor)
+                || effects
+                    .first()
+                    .zip(after.as_deref())
+                    .is_some_and(|(first, after)| first.cursor.as_str() <= after)
+                || effects.last().map(|last| &last.cursor) != latest_cursor.as_ref()
+            {
+                return Err(RemoteError::Protocol(
+                    "embedded:pull crdt recent window is not ordered up to the latest cursor"
+                        .to_owned(),
+                ));
+            }
+            Some(PullRecent { after, effects })
+        }
+        _ => {
+            return Err(RemoteError::Protocol(
+                "embedded:pull crdt recent must be an object".to_owned(),
+            ));
+        }
+    };
     Ok(vec![PullCrdt {
         table,
         id,
@@ -502,6 +555,7 @@ fn decode_crdt(value: &Value) -> RemoteResult<Vec<PullCrdt>> {
         epoch,
         checkpoint,
         latest_cursor,
+        recent,
     }])
 }
 
@@ -852,6 +906,50 @@ mod tests {
         let PullChangeBody::Row(second) = &page.changes[1].body;
         assert_eq!(second.op, RowChangeOp::Delete);
         assert!(second.row.is_none());
+    }
+
+    #[test]
+    fn decode_reads_the_recent_window_up_to_the_latest_cursor() {
+        let value = Value::try_from(serde_json::json!({
+            "members": [{ "table": "documents", "rowId": "d1" }],
+            "changes": [],
+            "crdt": [
+                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                  "epoch": 2, "latestCursor": "cursor-9",
+                  "recent": { "after": "cursor-7", "effects": [
+                      { "effectId": "e8", "cursor": "cursor-8", "bytes": { "$bytes": "AQ==" }, "hash": "h8" },
+                      { "effectId": "e9", "cursor": "cursor-9", "bytes": { "$bytes": "Ag==" }, "hash": "h9" },
+                  ] } },
+            ],
+        }))
+        .unwrap();
+        let page = decode(value).unwrap();
+        let recent = page.crdt[0].recent.as_ref().expect("recent window");
+        assert_eq!(recent.after.as_deref(), Some("cursor-7"));
+        assert_eq!(
+            recent
+                .effects
+                .iter()
+                .map(|effect| effect.cursor.as_str())
+                .collect::<Vec<_>>(),
+            ["cursor-8", "cursor-9"]
+        );
+
+        let stale = Value::try_from(serde_json::json!({
+            "members": [], "changes": [],
+            "crdt": [
+                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                  "epoch": 2, "latestCursor": "cursor-9",
+                  "recent": { "after": null, "effects": [
+                      { "effectId": "e8", "cursor": "cursor-8", "bytes": { "$bytes": "AQ==" }, "hash": "h8" },
+                  ] } },
+            ],
+        }))
+        .unwrap();
+        assert!(
+            decode(stale).is_err(),
+            "a window that stops short of the latest cursor is not a window"
+        );
     }
 
     #[test]

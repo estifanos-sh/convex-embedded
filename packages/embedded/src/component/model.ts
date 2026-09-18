@@ -169,6 +169,18 @@ export const crdtCheckpointManifestValidator = v.object({
   throughCursor: v.optional(v.string()),
 });
 
+/**
+ * The newest applied effects of a field, carried with the pull result so a replica that is only
+ * this far behind needs no history round trip. `after` is the cursor the window follows; `null`
+ * when the window starts at the field's first effect.
+ */
+export const pullRecentValidator = v.object({
+  after: v.union(v.string(), v.null()),
+  effects: v.array(
+    v.object({ effectId: v.string(), cursor: v.string(), bytes: v.bytes(), hash: v.string() }),
+  ),
+});
+
 export const pullCrdtValidator = v.object({
   table: v.string(),
   rowId: v.string(),
@@ -177,6 +189,7 @@ export const pullCrdtValidator = v.object({
   epoch: v.number(),
   checkpoint: v.optional(crdtCheckpointManifestValidator),
   latestCursor: v.optional(v.string()),
+  recent: v.optional(pullRecentValidator),
 });
 
 const crdtIntentValidator = v.union(
