@@ -14,12 +14,14 @@ use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::{
     function_result_error, parse_identity_response, rejected_target_should_retain,
-    rejected_write_targets, ActiveRemoteWrite, AuthoritativeLocalAddress, InflightRemotePush,
-    InflightRemotePushKind, PendingRemoteWrite, PreparedCrdt, PullSubscription, RemoteCommand,
-    RemoteDriver, RemoteScope, RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
+    rejected_write_targets, ActiveRemoteWrite, AuthoritativeLocalAddress, CrdtPlan,
+    InflightRemotePush, InflightRemotePushKind, PendingRemoteWrite, PreparedCrdt, PullSubscription,
+    RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, RemoteWrite, ReplayLane,
+    WriteAdmission,
 };
 use crate::{
     config::{RemoteConfig, RemoteFunction},
+    pull,
     transport::{
         host_ingress, ConnectRequest, HostIngressReceiver, RemoteTransport, TransportEvent,
     },
@@ -5976,4 +5978,88 @@ async fn a_page_write_queued_behind_an_inflight_push_starts_even_when_the_turn_y
     );
     assert!(driver.remote_write_active.is_none());
     assert!(driver.remote_write_pending.is_empty());
+}
+
+/// A hosted fold is history, not a better spelling of history already held: a replica whose
+/// observation covers the fold keeps its base and fetches only the tail, while one that is behind
+/// the fold installs it.
+#[test]
+fn a_hosted_checkpoint_is_installed_only_when_it_folds_unobserved_history() {
+    let store = documents_crdt_store("remote-crdt-checkpoint-covered.db");
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let local_id = storage::testkit::parse_docs(
+        &store
+            .doc_page_read(&storage::ReadSpec {
+                table: "documents".to_owned(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap(),
+    )[0]["_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let manifest = |version: i64, accepted: &str| storage::CrdtFieldManifest {
+        table: "documents".to_owned(),
+        row_id: local_id.clone(),
+        field: "body".to_owned(),
+        kind: storage::CrdtFieldKind::Text,
+        epoch: 4,
+        version,
+        frontier: Vec::new(),
+        accepted_frontier: Vec::new(),
+        accepted_cursor: Some(accepted.to_owned()),
+        checkpoint: None,
+    };
+    let hosted = pull::PullCrdt {
+        table: "documents".to_owned(),
+        id: "srv1".to_owned(),
+        field: "body".to_owned(),
+        kind: storage::CrdtFieldKind::Text,
+        epoch: 4,
+        checkpoint: Some(pull::PullCheckpoint {
+            id: "blob".to_owned(),
+            epoch: 4,
+            through_cursor: Some("cursor-7".to_owned()),
+            bytes: 512,
+            hash: "b".repeat(64),
+        }),
+        latest_cursor: Some("cursor-9".to_owned()),
+    };
+    let driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+        SystemRemoteClock::default(),
+    );
+
+    store.crdt_manifest_write(&manifest(1, "cursor-8")).unwrap();
+    let CrdtPlan::Fetch(covered) = driver.plan_crdt(&hosted).unwrap() else {
+        panic!("a field behind the latest cursor fetches its tail");
+    };
+    assert!(
+        covered.checkpoint.is_none(),
+        "a fold this replica has already observed past is not re-installed"
+    );
+    assert_eq!(covered.cursor.as_deref(), Some("cursor-8"));
+
+    store.crdt_manifest_write(&manifest(2, "cursor-5")).unwrap();
+    let CrdtPlan::Fetch(behind) = driver.plan_crdt(&hosted).unwrap() else {
+        panic!("a field behind the fold fetches");
+    };
+    assert_eq!(
+        behind
+            .checkpoint
+            .as_ref()
+            .map(|checkpoint| checkpoint.hash.as_str()),
+        Some("b".repeat(64).as_str()),
+        "a fold past this replica's observation is installed"
+    );
+    assert!(
+        behind.cursor.is_none(),
+        "the tail is fetched from the fold, not the old cursor"
+    );
 }

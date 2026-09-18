@@ -3239,16 +3239,11 @@ where
                 }
                 Err(error) => return Err(error),
             };
-            let latest = self
-                .pull_subscriptions
-                .iter()
-                .find(|active| active.key == subscription)
-                .and_then(|active| self.base.latest_results().get(&active.subscriber_id))
-                .cloned();
-            if let Some(latest) = latest.filter(|latest| latest != &result) {
-                result = latest;
-                continue;
-            }
+            // A newer result that landed while this one was being prepared is not a reason to
+            // start over: the page prepared here is a true prefix of it and is written as such,
+            // and the newer result is planned as the next page once this write completes. Under
+            // two-sided typing the result moves on nearly every round trip, so restarting here
+            // turned one page into a run of them and paced the whole lane by the peer's typing.
             return Ok((page, prepared_crdt, result));
         }
     }
@@ -3673,13 +3668,18 @@ where
                 return Ok(CrdtPlan::Converged);
             }
         }
+        // A hosted checkpoint is history, not a better spelling of history this replica already
+        // holds: it is fetched only when it folds effects past what has been observed here. A
+        // replica that has applied everything the fold covers keeps its own base — downloading
+        // and re-importing the same groups would cost a round trip and a full re-materialization
+        // on every hosted fold, for nothing the tail fetch does not already deliver.
         let install_checkpoint = crdt.checkpoint.as_ref().filter(|checkpoint| {
             local.as_ref().is_none_or(|local| {
                 local.epoch != crdt.epoch
-                    || local.checkpoint.as_ref().is_none_or(|current| {
+                    || (local.checkpoint.as_ref().is_none_or(|current| {
                         current.hash != checkpoint.hash
                             || current.through_cursor != checkpoint.through_cursor
-                    })
+                    }) && local.accepted_cursor < checkpoint.through_cursor)
             })
         });
         // Acceptance must never be derived from `last_result`: Convex delivers subscription
@@ -4346,6 +4346,15 @@ fn prepared_crdt(crdt: &pull::PullCrdt, fetch: CrdtFetch) -> PreparedCrdt {
     if checkpoint.is_none() && effects.is_empty() && accepted_matches_latest {
         return PreparedCrdt { change: None };
     }
+    // The history fetch reads the live tail, which may already run past the cursor the
+    // subscription result named when the page was planned. Observation is what was actually
+    // fetched, so the page says so; the result that names the longer tail then finds the field
+    // converged instead of re-fetching it.
+    let fetched_through = effects.last().map(|effect| effect.cursor.clone());
+    let accepted_cursor = match (crdt.latest_cursor.clone(), fetched_through) {
+        (Some(latest), Some(fetched)) => Some(latest.max(fetched)),
+        (latest, fetched) => latest.or(fetched),
+    };
     PreparedCrdt {
         change: Some(storage::RemoteCrdtChange {
             table: crdt.table.clone(),
@@ -4355,7 +4364,7 @@ fn prepared_crdt(crdt: &pull::PullCrdt, fetch: CrdtFetch) -> PreparedCrdt {
             epoch: crdt.epoch,
             checkpoint,
             effects,
-            accepted_cursor: crdt.latest_cursor.clone(),
+            accepted_cursor,
         }),
     }
 }

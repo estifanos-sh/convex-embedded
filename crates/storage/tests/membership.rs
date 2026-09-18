@@ -2330,15 +2330,18 @@ fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
     }];
     page.crdt[0].accepted_cursor = Some("cursor:tail:1".to_owned());
     store.remote_page_write(&page).unwrap();
+    assert_peer_effect_imported(&store, &local_id);
+}
 
-    let body = rows(&store)[0]["body"].as_str().unwrap().to_owned();
+fn assert_peer_effect_imported(store: &EmbeddedStore, local_id: &str) {
+    let body = rows(store)[0]["body"].as_str().unwrap().to_owned();
     assert!(
         body.contains('A') && body.contains('L'),
         "peer effect was lost: {body}"
     );
     assert_eq!(
         store
-            .crdt_manifest_read("issues", &local_id, "body")
+            .crdt_manifest_read("issues", local_id, "body")
             .unwrap()
             .unwrap()
             .accepted_cursor
