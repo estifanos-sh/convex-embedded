@@ -6,11 +6,13 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 import { child, component as componentApi, path, protocol } from "../testkit/component";
 import * as fn from "../testkit/registered";
 import { branded } from "../testkit/id";
-import { at } from "../testkit/value";
+import { at, fields, forged } from "../testkit/value";
+import { queryCtx } from "../testkit/context";
 
 import { defineEmbedded } from "../../src/server/define";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
+import { errorMessage } from "../../src/lib/error";
 import { docField } from "../../src/schema/document";
 import { pull as componentPull } from "../../src/component/protocol";
 import { completeQueryRows } from "../../src/server/query";
@@ -1336,19 +1338,19 @@ describe("server surface", () => {
     };
     const fields = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T" };
     let componentCalls = 0;
-    const ctx = {
+    const ctx = queryCtx({
       runQuery: async () => {
         componentCalls += 1;
         return null;
       },
-    } as never;
-    const result = (await completeQueryRows(
+    });
+    const result = await completeQueryRows(
       ctx,
-      component as never,
+      component,
       runtime,
       [{ table: "documents", rowId: "documents:1", fields, mergeFields: [] }],
       fields,
-    )) as { changes: Array<{ plainHash: string }> };
+    );
     expect(componentCalls).toBe(0);
     expect(result.changes[0]!.plainHash).toBe(await hashDocument(fields, []));
   });
@@ -1374,22 +1376,22 @@ describe("server surface", () => {
     contractId: CURRENT_WIRE_CONTRACT_ID,
     schemaHash: "schema",
   };
-  const cacheCtx = {
+  const cacheCtx = queryCtx({
     runQuery: async () => {
       throw new Error("Retained-result matcher must not enter the component.");
     },
-  } as never;
+  });
   const skeletonOf = async (
     authored: unknown,
     rows: Array<{ table: string; rowId: string; fields: unknown }>,
   ) =>
-    (await completeQueryRows(
+    await completeQueryRows(
       cacheCtx,
-      component as never,
+      component,
       cacheRuntime,
       rows.map((row) => ({ ...row, mergeFields: [] })),
       authored,
-    )) as { result: unknown; resultRows: Array<{ path: string; table: string; rowId: string }> };
+    );
 
   test("encodes a matched complete document and emits its RFC 6901 pointer", async () => {
     const doc = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T" };
@@ -1610,7 +1612,7 @@ describe("server surface", () => {
   let effectOrdinal = 0;
   const countEffect = async (rowId: string, delta: number) => {
     effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`count:${effectOrdinal}`).buffer as ArrayBuffer;
+    const payload = new TextEncoder().encode(`count:${effectOrdinal}`).buffer;
     return {
       effectId: `effect:${effectOrdinal}`,
       actorId: "00000000000000000000000000000007",
@@ -1632,7 +1634,7 @@ describe("server surface", () => {
     bytes: Uint8Array,
   ) => {
     effectOrdinal += 1;
-    const payload = bytes.slice().buffer as ArrayBuffer;
+    const payload = bytes.slice().buffer;
     return {
       effectId: `effect:${effectOrdinal}`,
       actorId: "00000000000000000000000000000007",
@@ -1703,10 +1705,10 @@ describe("server surface", () => {
     expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
     expect(patches).toEqual([]);
     expect(commits).toHaveLength(1);
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(2);
     expect(request.changes).toEqual([]);
-    expect((request.settlement as { outcome: string }).outcome).toBe("applied");
+    expect(at(request, "settlement", "outcome")).toBe("applied");
   });
 
   test("replays opaque updates for every declared root through ctx.db.field.merge", async () => {
@@ -1743,7 +1745,7 @@ describe("server surface", () => {
       [],
       opaqueRootSchema,
     );
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     const committed = request.merge as Array<{
       effectId: string;
       field: string;
@@ -1805,7 +1807,7 @@ describe("server surface", () => {
         { _id: plainRow, _creationTime: 2, owner: "o", value: 0 },
       ],
     );
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(1);
     expect(request.changes).toEqual([
       expect.objectContaining({ op: "put", table: "counters", rowId: plainRow }),
@@ -1823,7 +1825,7 @@ describe("server surface", () => {
     value: unknown,
   ) => {
     effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`seed:${effectOrdinal}`).buffer as ArrayBuffer;
+    const payload = new TextEncoder().encode(`seed:${effectOrdinal}`).buffer;
     return {
       effectId: `effect:${effectOrdinal}`,
       actorId: "73656564000000000000000000000001",
@@ -1851,14 +1853,14 @@ describe("server surface", () => {
       [{ mutationId: "mutation-1", ordinal: 0, table: "documents" }],
     );
     expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
-    const committed = request.merge as Array<{ rowId: string; field: string }>;
-    const inserted = (request.settlement as { inserts: Array<{ id: string }> }).inserts;
+    const request = fields(at(commits, 0, "request"));
+    const committed = at(request, "merge");
+    const inserted = at(request, "settlement", "inserts");
     expect(committed).toHaveLength(1);
     expect(inserted).toHaveLength(1);
     // The component keys mergeFields by rowId, so the effect must arrive under the hosted id.
-    expect(committed[0]!.rowId).toBe(inserted[0]!.id);
-    expect(committed[0]!.rowId).not.toBe(local);
+    expect(at(committed, 0, "rowId")).toBe(at(inserted, 0, "id"));
+    expect(at(committed, 0, "rowId")).not.toBe(local);
   });
 
   test("settles an insert when an empty merge field has no wire initializer", async () => {
@@ -1875,9 +1877,9 @@ describe("server surface", () => {
       [{ mutationId: "mutation-1", ordinal: 0, table: "counters" }],
     );
     expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request.merge).toMatchObject([{ field: "members", rowId: expect.any(String) }]);
-    expect((request.settlement as { inserts: Array<{ id: string }> }).inserts).toHaveLength(1);
+    expect(at(request, "settlement", "inserts")).toHaveLength(1);
   });
 
   test("binds each seed effect to its own row when one mutation inserts several", async () => {
@@ -1901,12 +1903,18 @@ describe("server surface", () => {
         { mutationId: "mutation-1", ordinal: 1, table: "documents" },
       ],
     );
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
-    const committed = request.merge as Array<{ rowId: string; intent: { value: unknown } }>;
-    const inserted = (request.settlement as { inserts: Array<{ id: string }> }).inserts;
+    const request = fields(at(commits, 0, "request"));
+    const committed = at(request, "merge");
+    const inserted = at(request, "settlement", "inserts");
     expect(inserted).toHaveLength(2);
-    expect(committed.map((effect) => effect.rowId)).toEqual([inserted[0]!.id, inserted[1]!.id]);
-    expect(committed.map((effect) => effect.intent.value)).toEqual(["first", "second"]);
+    expect([at(committed, 0, "rowId"), at(committed, 1, "rowId")]).toEqual([
+      at(inserted, 0, "id"),
+      at(inserted, 1, "id"),
+    ]);
+    expect([at(committed, 0, "intent", "value"), at(committed, 1, "intent", "value")]).toEqual([
+      "first",
+      "second",
+    ]);
   });
 
   test("rejects a seed effect whose value belongs to a different inserted row", async () => {
@@ -1936,7 +1944,7 @@ describe("server surface", () => {
 
   test("authorizes a first splice on an uninitialized field with its seed", async () => {
     effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer as ArrayBuffer;
+    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer;
     const rowId = "documents:1";
     const { commits } = await replayHarness(
       [
@@ -1959,13 +1967,13 @@ describe("server surface", () => {
       null,
       [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "seed" }],
     );
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(1);
   });
 
   test("authorizes an astral splice in the causal engine's Unicode-scalar units", async () => {
     effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer as ArrayBuffer;
+    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer;
     const rowId = "documents:1";
     const { commits } = await replayHarness(
       [
@@ -1988,13 +1996,13 @@ describe("server surface", () => {
       null,
       [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "a\u{1f642}b" }],
     );
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(1);
   });
 
   test("rejects a first splice whose seed is not the value the handler validated", async () => {
     effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer as ArrayBuffer;
+    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer;
     const rowId = "documents:1";
     await expect(
       replayHarness(
@@ -2028,7 +2036,7 @@ describe("server surface", () => {
   test("splices a field the same mutation just inserted", async () => {
     const local = "documents|cccc0000000000000000000000000000";
     effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer as ArrayBuffer;
+    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer;
     let hosted = "";
     const { commits } = await replayHarness(
       [
@@ -2054,7 +2062,7 @@ describe("server surface", () => {
       [],
       [{ mutationId: "mutation-1", ordinal: 0, table: "documents" }],
     );
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect((request.merge as Array<{ rowId: string }>)[0]!.rowId).toBe(hosted);
   });
 
@@ -2157,36 +2165,34 @@ describe("server surface", () => {
       return null;
     });
     expect(caught).toBeInstanceOf(Error);
-    expect((caught as Error).message).toBe(
-      "count.add: counters.value delta must be a finite number",
-    );
-    expect((caught as { data?: unknown }).data).toBeUndefined();
+    expect(errorMessage(caught)).toBe("count.add: counters.value delta must be a finite number");
+    expect(at(caught, "data")).toBeUndefined();
     expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
     expect(patches).toEqual([]);
     expect(commits).toHaveLength(1);
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(0);
-    expect((request.settlement as { outcome: string }).outcome).toBe("applied");
+    expect(at(request, "settlement", "outcome")).toBe("applied");
   });
 
   const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
   test("replays deterministic entropy from the recorded seed", async () => {
     const draws: unknown[] = [];
-    const rejections: string[] = [];
+    const rejections: unknown[] = [];
     await replayHarness([], async () => {
       draws.push(Math.random());
       draws.push(crypto.randomUUID());
       draws.push([...crypto.getRandomValues(new Uint8Array(10))]);
       try {
-        crypto.getRandomValues(new Float64Array(2) as never);
+        crypto.getRandomValues(forged<Uint8Array<ArrayBuffer>>(new Float64Array(2)));
       } catch (error) {
-        rejections.push((error as Error).name);
+        rejections.push(at(error, "name"));
       }
       try {
         crypto.getRandomValues(new Uint8Array(65_537));
       } catch (error) {
-        rejections.push((error as Error).name);
+        rejections.push(at(error, "name"));
       }
       draws.push(Math.random());
       draws.push([...crypto.getRandomValues(new Uint8Array(3))]);
@@ -2234,14 +2240,12 @@ describe("server surface", () => {
       null,
       [documentRow("hi")],
     );
-    expect((caught as Error).message).toBe(
-      "text.splice: change range is outside the current value",
-    );
+    expect(errorMessage(caught)).toBe("text.splice: change range is outside the current value");
     expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
     expect(patches).toEqual([]);
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(0);
-    expect((request.settlement as { outcome: string }).outcome).toBe("applied");
+    expect(at(request, "settlement", "outcome")).toBe("applied");
   });
 
   test("mirrors a caught count non-finite result and consumes no effect", async () => {
@@ -2260,11 +2264,9 @@ describe("server surface", () => {
       null,
       [{ _id: rowId, _creationTime: 1, owner: "o", value: Number.MAX_VALUE }],
     );
-    expect((caught as Error).message).toBe(
-      "count.add: counters.value result must be a finite number",
-    );
+    expect(errorMessage(caught)).toBe("count.add: counters.value result must be a finite number");
     expect(patches).toEqual([]);
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(0);
   });
 
@@ -2282,7 +2284,7 @@ describe("server surface", () => {
           try {
             await call(ctx);
           } catch (error) {
-            message = (error as Error).message;
+            message = errorMessage(error);
           }
           return null;
         },
@@ -2295,7 +2297,7 @@ describe("server surface", () => {
       try {
         run();
       } catch (error) {
-        return (error as Error).message;
+        return errorMessage(error);
       }
       return "no throw";
     };
@@ -2408,14 +2410,14 @@ describe("server surface", () => {
       [{ _id: rowId, _creationTime: 1, owner: "o", value: 0 }, documentRow("hi")],
     );
     expect(patches).toEqual([]);
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(2);
-    expect((request.settlement as { outcome: string }).outcome).toBe("applied");
+    expect(at(request, "settlement", "outcome")).toBe("applied");
   });
 
   test("commits by replica identity and never carries an identity key", async () => {
     const { commits } = await replayHarness([], async () => null);
-    const request = (commits[0] as { request: Record<string, unknown> }).request;
+    const request = fields(at(commits, 0, "request"));
     expect(request).toMatchObject({
       replicaId: "0123456789abcdef0123456789abcdef",
       commitSeq: 1n,
