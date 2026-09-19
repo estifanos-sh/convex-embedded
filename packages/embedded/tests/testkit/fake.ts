@@ -1,15 +1,24 @@
 import type { WorkerRunner } from "../../src/browser/proxy";
+import type { StoreRecovery } from "../../src/browser/recovery";
+import type { WorkerRemote } from "../../src/browser/runtime";
+import type { WasmStore } from "../../src/browser/store";
 import type { Runner } from "../../src/runtime/runner";
+import type { RemoteSurface } from "../../src/storage/types";
 
 /** The members of T a fake draws; the rest stay undefined and fail loudly when reached. */
-export type Sketch<T> = {
-  [K in keyof T]?: T[K] extends (...args: never[]) => unknown
-    ? T[K]
-    : T[K] extends object
-      ? Sketch<T[K]>
-      : T[K];
-};
+export type Sketch<T> = { [K in keyof T]?: Drawn<T[K]> };
+type Drawn<V> = V extends (...args: never[]) => unknown ? V : V extends object ? Sketch<V> : V;
 
 export const worker = (sketch: Sketch<WorkerRunner>): WorkerRunner => sketch as WorkerRunner;
 
 export const runner = (sketch: Sketch<Runner>): Runner => sketch as Runner;
+
+export const recovery = (sketch: Sketch<StoreRecovery>): StoreRecovery => sketch as StoreRecovery;
+
+export const remote = (sketch: Sketch<RemoteSurface>): RemoteSurface => sketch as RemoteSurface;
+
+type Transport = NonNullable<WorkerRemote["transport"]>;
+
+export const transport = (sketch: Sketch<Transport>): Transport => sketch as Transport;
+
+export const store = (sketch: Sketch<WasmStore>): WasmStore => sketch as WasmStore;
