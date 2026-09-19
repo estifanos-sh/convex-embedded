@@ -492,10 +492,6 @@
     "any": 1,
     "as": 5
   },
-  "packages/embedded/tests/unit/candidate.ts": {
-    "asUnknown": 7,
-    "as": 14
-  },
   "packages/embedded/tests/unit/codec.ts": {
     "as": 2
   },
@@ -529,11 +525,6 @@
   },
   "packages/embedded/tests/unit/disclosure.ts": {
     "as": 1
-  },
-  "packages/embedded/tests/unit/expo.ts": {
-    "nonNull": 3,
-    "asUnknown": 6,
-    "as": 15
   },
   "packages/embedded/tests/unit/field-backend.ts": {
     "nonNull": 7
@@ -638,12 +629,6 @@
   "packages/embedded/tests/unit/runner-registry.ts": {
     "asUnknown": 1,
     "as": 1
-  },
-  "packages/embedded/tests/unit/storage-binding-parity.ts": {
-    "any": 4,
-    "nonNull": 11,
-    "asUnknown": 1,
-    "as": 6
   },
   "packages/embedded/tests/unit/storageerror.ts": {
     "asUnknown": 1,

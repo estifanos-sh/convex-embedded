@@ -3,7 +3,7 @@ import type { StoreRecovery } from "../../src/browser/recovery";
 import type { WorkerRemote } from "../../src/browser/runtime";
 import type { WasmStore } from "../../src/browser/store";
 import type { Runner } from "../../src/runtime/runner";
-import type { RemoteSurface, RuntimeStorageReader } from "../../src/storage/types";
+import type { RemoteSurface, RuntimeStorageReader, StorageBackend } from "../../src/storage/types";
 
 /** The members of T a fake draws; the rest stay undefined and fail loudly when reached. */
 export type Sketch<T> = { [K in keyof T]?: Drawn<T[K]> };
@@ -25,3 +25,5 @@ export const store = (sketch: Sketch<WasmStore>): WasmStore => sketch as WasmSto
 
 export const reader = (sketch: Sketch<RuntimeStorageReader>): RuntimeStorageReader =>
   sketch as RuntimeStorageReader;
+
+export const backend = (sketch: Sketch<StorageBackend>): StorageBackend => sketch as StorageBackend;

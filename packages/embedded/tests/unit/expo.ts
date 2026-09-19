@@ -7,6 +7,8 @@ import { createNativeModuleLoader, type NativeModule } from "../../src/expo/modu
 import type { NativeStoreObject } from "../../src/expo/module";
 import { ExpoStoreBinding } from "../../src/expo/store";
 import { StoreAdapter } from "../../src/storage/binding";
+import { native as nativeSurface } from "../testkit/native";
+import { at, forged } from "../testkit/value";
 import {
   CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
   CURRENT_WIRE_CONTRACT_ID,
@@ -32,8 +34,9 @@ describe("Expo native bridge", () => {
       release: () => undefined,
     };
     const binding = new ExpoStoreBinding(native);
-    const nativeField = new StoreAdapter(binding).nativeField;
-    expect(nativeField).toBeDefined();
+    const store = new StoreAdapter(binding);
+    expect(store.nativeField).toBeDefined();
+    const nativeField = nativeSurface(store);
     const address = { table: "notes", rowId: "note-1", field: "body" };
     const requestJson = JSON.stringify({
       address: { kind: "text", ref: null },
@@ -46,15 +49,15 @@ describe("Expo native bridge", () => {
       args: { id: { bytes: [1, 2, 3], key: "cg_group" } },
     });
 
-    await expect(nativeField!.mergeManifestRead(address)).resolves.toEqual({
+    await expect(nativeField.mergeManifestRead(address)).resolves.toEqual({
       epoch: 7n,
       version: 9n,
     });
     await expect(
-      nativeField!.mergeMaterializedRead("notes", "note-1", "body", requestJson),
+      nativeField.mergeMaterializedRead("notes", "note-1", "body", requestJson),
     ).resolves.toBe("0");
     await expect(
-      nativeField!.mergeMaterializedRead("notes", "note-1", "body", visibilityRequestJson),
+      nativeField.mergeMaterializedRead("notes", "note-1", "body", visibilityRequestJson),
     ).resolves.toBe("0");
     expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
       { operation: "mergeManifestRead", json: `[${JSON.stringify(address)}]` },
@@ -289,41 +292,35 @@ describe("Expo native bridge", () => {
       "does not match this JavaScript package",
     );
     expect(() =>
-      createNativeModuleLoader(() => ({ apiVersion: () => 10 }) as unknown as NativeModule)(),
+      createNativeModuleLoader(() => forged<NativeModule>({ apiVersion: () => 10 }))(),
     ).toThrow("missing bridgeContractId");
     expect(() =>
-      createNativeModuleLoader(
-        () => ({ ...module(), bridgeContractId: () => "not-a-contract" }) as NativeModule,
-      )(),
+      createNativeModuleLoader(() => ({ ...module(), bridgeContractId: () => "not-a-contract" }))(),
     ).toThrow("invalid bridgeContractId");
     expect(() =>
-      createNativeModuleLoader(
-        () => ({ ...module(), wireContractId: undefined }) as unknown as NativeModule,
+      createNativeModuleLoader(() =>
+        forged<NativeModule>({ ...module(), wireContractId: undefined }),
       )(),
     ).toThrow("missing wireContractId");
     expect(() =>
-      createNativeModuleLoader(
-        () => ({ ...module(), wireContractId: () => `sha256:${"1".repeat(64)}` }) as NativeModule,
-      )(),
+      createNativeModuleLoader(() => ({
+        ...module(),
+        wireContractId: () => `sha256:${"1".repeat(64)}`,
+      }))(),
     ).toThrow("does not match this JavaScript package");
     expect(() =>
-      createNativeModuleLoader(
-        () => ({ ...module(), storageBindingContractId: undefined }) as unknown as NativeModule,
+      createNativeModuleLoader(() =>
+        forged<NativeModule>({ ...module(), storageBindingContractId: undefined }),
       )(),
     ).toThrow("missing storageBindingContractId");
     expect(() =>
-      createNativeModuleLoader(
-        () =>
-          ({
-            ...module(),
-            storageBindingContractId: () => `sha256:${"2".repeat(64)}`,
-          }) as NativeModule,
-      )(),
+      createNativeModuleLoader(() => ({
+        ...module(),
+        storageBindingContractId: () => `sha256:${"2".repeat(64)}`,
+      }))(),
     ).toThrow("native storage does not match this JavaScript package");
     expect(() =>
-      createNativeModuleLoader(
-        () => ({ ...module(), open: undefined }) as unknown as NativeModule,
-      )(),
+      createNativeModuleLoader(() => forged<NativeModule>({ ...module(), open: undefined }))(),
     ).toThrow("missing open");
   });
 
@@ -342,8 +339,13 @@ describe("Expo native bridge", () => {
   test("installs the Hermes Web Crypto subset from Expo Crypto", async () => {
     const target: { crypto?: Crypto } = {};
     installExpoCrypto(target, {
-      digest: async (_algorithm, data) =>
-        Uint8Array.from(new Uint8Array(data as ArrayBuffer), (byte) => byte ^ 0xff).buffer,
+      digest: async (_algorithm, data) => {
+        const view =
+          data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        return Uint8Array.from(view, (byte) => byte ^ 0xff).buffer;
+      },
       getRandomValues: <T extends ArrayBufferView>(value: T): T => {
         new Uint8Array(value.buffer, value.byteOffset, value.byteLength).fill(7);
         return value;
@@ -362,10 +364,10 @@ describe("Expo native bridge", () => {
 
   test("adds missing crypto methods without replacing an existing provider", async () => {
     const encrypt = vi.fn();
-    const existing = {
+    const existing = forged<Crypto>({
       getRandomValues: <T extends ArrayBufferView>(value: T): T => value,
       subtle: { encrypt },
-    } as unknown as Crypto;
+    });
     const target = { crypto: existing };
     installExpoCrypto(target, {
       digest: async () => new ArrayBuffer(32),
@@ -374,7 +376,7 @@ describe("Expo native bridge", () => {
     });
 
     expect(target.crypto).toBe(existing);
-    expect((target.crypto.subtle as unknown as { encrypt: unknown }).encrypt).toBe(encrypt);
+    expect(at(target.crypto.subtle, "encrypt")).toBe(encrypt);
     expect(target.crypto.randomUUID()).toBe("00000000-0000-4000-8000-000000000000");
     await expect(target.crypto.subtle.digest("SHA-256", new Uint8Array())).resolves.toHaveProperty(
       "byteLength",

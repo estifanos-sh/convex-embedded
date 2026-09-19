@@ -1,42 +1,89 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, test } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
+import type { BindingCommitResult, StoreBinding } from "../../src/storage/binding";
 import { decode } from "../../src/runtime/codec";
-import type { NativeFieldSurface, NativeVisibilityGroup } from "../../src/storage/types";
+import type {
+  ColValue,
+  NativeFieldAuthorRequest,
+  NativeFieldChangePage,
+  NativeFieldToken,
+  StoreSchema,
+} from "../../src/storage/types";
+import { fixture } from "../testkit/fixture";
+import { adapter, native as nativeSurface } from "../testkit/native";
+import { at, fields, first, forged, text } from "../testkit/value";
 import { validateStorageArtifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
-const corpus = JSON.parse(
-  readFileSync(new URL("../../../../protocol/storage/binding.json", import.meta.url), "utf8"),
-) as any;
-
-function hydrate(value: any): any {
-  if (Array.isArray(value)) return value.map(hydrate);
-  if (!value || typeof value !== "object") return value;
-  if (typeof value.$bytes === "string") return Uint8Array.from(Buffer.from(value.$bytes, "base64"));
-  if (typeof value.$bigint === "string") return BigInt(value.$bigint);
-  if (typeof value.$float === "string") {
-    const hex = /^[0-9a-f]{16}$/i.test(value.$float);
-    const bytes = Buffer.from(value.$float, hex ? "hex" : "base64");
-    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getFloat64(0, !hex);
-  }
-  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, hydrate(child)]));
+interface Column {
+  name: string;
+  text?: string;
+  int?: string;
+  real?: unknown;
+  bool?: boolean;
+  undef?: true;
 }
 
-function taggedValue(value: Record<string, unknown>): unknown {
+const corpus = fixture<{
+  bindingContractId: string;
+  wireContractId: string;
+  schema: StoreSchema;
+  commit: {
+    batch: {
+      docWrites: Array<{
+        table: string;
+        id: string;
+        data: string;
+        cols: Column[];
+        creationTime: number;
+      }>;
+      mergeOps: Array<Record<string, unknown>>;
+      mergeRestores: unknown[];
+    };
+    encodedData: unknown;
+    result: unknown;
+  };
+  merge: {
+    manifest: unknown;
+    effect: unknown;
+    materialization: unknown;
+    refusal: { id: unknown } & Record<string, unknown>;
+    changePage: NativeFieldChangePage;
+    author: NativeFieldAuthorRequest;
+  };
+}>("storage/binding.json");
+
+/**
+ * A corpus value with its binary, bigint, and float markers replaced by the values a binding
+ * returns; the caller names the binding shape the fixture records.
+ */
+function hydrate<T = unknown>(value: unknown): T {
+  return forged(hydrated(value));
+}
+
+function hydrated(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(hydrated);
+  const record = fields(value);
+  if (!value || typeof value !== "object") return value;
+  if (typeof record.$bytes === "string")
+    return Uint8Array.from(Buffer.from(record.$bytes, "base64"));
+  if (typeof record.$bigint === "string") return BigInt(record.$bigint);
+  if (typeof record.$float === "string") {
+    const hex = /^[0-9a-f]{16}$/i.test(record.$float);
+    const bytes = Buffer.from(record.$float, hex ? "hex" : "base64");
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getFloat64(0, !hex);
+  }
+  return Object.fromEntries(Object.entries(record).map(([key, child]) => [key, hydrated(child)]));
+}
+
+function taggedValue(value: Column): ColValue {
   if (value.text !== undefined) return value.text;
-  if (value.int !== undefined) return BigInt(value.int as string);
-  if (value.real !== undefined) return hydrate(value.real);
+  if (value.int !== undefined) return BigInt(value.int);
+  if (value.real !== undefined) return hydrate<number>(value.real);
   if (value.bool !== undefined) return value.bool;
   if (value.undef === true) return undefined;
   return null;
-}
-
-function adapter(inner: Partial<StoreBinding & NativeFieldSurface>): StoreAdapter {
-  return new StoreAdapter(inner as unknown as StoreBinding);
 }
 
 describe("storage binding parity corpus", () => {
@@ -82,37 +129,34 @@ describe("storage binding parity corpus", () => {
     });
     await binding.setup(corpus.schema);
     expect(setupSchema).toEqual(corpus.schema);
-    const write = corpus.commit.batch.docWrites[0];
+    const write = first(corpus.commit.batch.docWrites);
     const commit = await binding.commit({
       docWrites: [
         {
           table: write.table,
           id: write.id,
           data: hydrate(JSON.parse(write.data)),
-          cols: write.cols.map((column: any) => [column.name, taggedValue(column)]),
+          cols: write.cols.map((column): [string, ColValue] => [column.name, taggedValue(column)]),
           creationTime: write.creationTime,
         },
       ],
       deletes: [],
-      mergeOps: corpus.commit.batch.mergeOps.map((op: Record<string, unknown>) => {
-        const { seedJson, ...operation } = hydrate(op);
-        return {
-          ...operation,
-          seed: decode(seedJson as string),
-          update: hydrate(op.update),
-        };
+      mergeOps: corpus.commit.batch.mergeOps.map((op) => {
+        const { seedJson, ...operation } = fields(hydrated(op));
+        return forged({ ...operation, seed: decode(text(seedJson)), update: hydrated(op.update) });
       }),
-      mergeRestores: corpus.commit.batch.mergeRestores.map((restore: unknown) => hydrate(restore)),
-    } as Parameters<StoreAdapter["commit"]>[0]);
-    expect(captured!.docWrites[0].cols).toMatchObject([
+      mergeRestores: corpus.commit.batch.mergeRestores.map((restore) => hydrate(restore)),
+    });
+    const written = first(captured?.docWrites ?? [], "captured write");
+    expect(written.cols).toMatchObject([
       { name: "rank", int: "9007199254740993" },
       { name: "negativeZero", real: -0 },
       { name: "missing", undef: true },
       { name: "null" },
     ]);
-    expect(Object.is(captured!.docWrites[0].cols[1].real, -0)).toBe(true);
-    expect(JSON.parse(captured!.docWrites[0].data)).toMatchObject(corpus.commit.encodedData);
-    expect(captured!.mergeOps![0]!).toMatchObject({ seedJson: '"before"' });
+    expect(Object.is(at(written.cols, 1, "real"), -0)).toBe(true);
+    expect(JSON.parse(written.data)).toMatchObject(fields(corpus.commit.encodedData));
+    expect(at(captured?.mergeOps, 0)).toMatchObject({ seedJson: '"before"' });
     expect(commit).toMatchObject({ changedTables: ["documents"], commitSeq: 2, commitTs: 2n });
     expect(commit.mergeOps?.[0]).toMatchObject({
       actorId: "00000000000000000000000000000001",
@@ -167,8 +211,8 @@ describe("storage binding parity corpus", () => {
       },
     ],
   ])("rejects %s from a native binding", async (_name, mutate) => {
-    const result = hydrate(corpus.commit.result);
-    mutate(result.mergeOps[0]);
+    const result = hydrate<BindingCommitResult>(corpus.commit.result);
+    mutate(fields(at(result, "mergeOps", 0)));
     const binding = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
@@ -184,7 +228,7 @@ describe("storage binding parity corpus", () => {
   test("preserves the native author, refusal, and change operations shared by Node and WASM", async () => {
     let authored: unknown;
     const execution = {
-      groupId: hydrate(corpus.merge.refusal.id),
+      groupId: hydrate<NativeFieldToken>(corpus.merge.refusal.id),
       result: null,
       update: new Uint8Array(),
     };
@@ -202,7 +246,7 @@ describe("storage binding parity corpus", () => {
         expect(plan).toBe('{"commands":[],"result":{"type":"null"}}');
         return Promise.resolve(execution);
       },
-      mergeFieldVisibilityEncode: async () => ({}) as NativeVisibilityGroup,
+      mergeFieldVisibilityEncode: async () => forged({}),
       mergeRefusalCount: async () => 1n,
       mergeRefusalGet: async () => hydrate(corpus.merge.refusal),
       mergeRefusalList: async () => ({
@@ -213,16 +257,16 @@ describe("storage binding parity corpus", () => {
       mergeRefusalRemove: async () => false,
       mergeChangeList: async () => corpus.merge.changePage,
     });
-    const native = binding.nativeField!;
+    const native = nativeSurface(binding);
     await expect(
-      native.mergeFieldAuthorExecute!(
+      native.mergeFieldAuthorExecute(
         corpus.merge.author,
         '{"commands":[],"result":{"type":"null"}}',
       ),
     ).resolves.toBe(execution);
     expect(authored).toEqual(corpus.merge.author);
     await expect(
-      native.mergeRefusalGet!({
+      native.mergeRefusalGet?.({
         table: "documents",
         rowId: "documents:1",
         field: "body",
@@ -230,7 +274,7 @@ describe("storage binding parity corpus", () => {
       }),
     ).resolves.toMatchObject(hydrate(corpus.merge.refusal));
     await expect(
-      native.mergeChangeList!({
+      native.mergeChangeList?.({
         table: "documents",
         rowId: "documents:1",
         field: "body",
@@ -238,7 +282,7 @@ describe("storage binding parity corpus", () => {
       }),
     ).resolves.toEqual(corpus.merge.changePage);
     await expect(
-      native.mergeRefusalRemove!({
+      native.mergeRefusalRemove?.({
         table: "documents",
         rowId: "documents:1",
         field: "body",

@@ -4,19 +4,16 @@ import { openCandidate, type CandidateSurface } from "../../src/storage/candidat
 import type { StoreSetupCandidate } from "../../src/storage/migrations";
 import type { StorageBackend, StoreSchema } from "../../src/storage/types";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";
+import { backend, type Sketch } from "../testkit/fake";
 
 const source: StoreSchema = { hash: "source", tables: [] };
 const target: StoreSchema = { hash: "target", setupHash: "setup", tables: [] };
 
-function storeWithCandidate(
-  prepared: StoreSetupCandidate,
-  events: string[],
-): {
-  candidate: CandidateSurface;
-  close(): Promise<void>;
-  setup(schema: StoreSchema): Promise<void>;
-} {
-  return {
+// The backend reads its candidate surface off the store; `StorageBackend` does not declare it.
+type CandidateStore = StorageBackend & { candidate: CandidateSurface };
+
+function storeWithCandidate(prepared: StoreSetupCandidate, events: string[]): CandidateStore {
+  const store: Sketch<StorageBackend> & { candidate: CandidateSurface } = {
     candidate: {
       bind: async (schema, generation) => {
         events.push(`bind:${schema.hash}:${generation}`);
@@ -64,6 +61,7 @@ function storeWithCandidate(
       events.push(`setup:${schema.hash}`);
     },
   };
+  return Object.assign(backend(store), { candidate: store.candidate });
 }
 
 function prepared(overrides: Partial<StoreSetupCandidate> = {}): StoreSetupCandidate {
@@ -95,7 +93,7 @@ describe("candidate startup", () => {
       events,
     );
 
-    const opened = await openCandidate(store as unknown as StorageBackend, {
+    const opened = await openCandidate(store, {
       createRunner: ({ schema, mode, remote }) => {
         events.push(`runner:${schema.hash}:${mode}:${String(remote)}`);
         return { schema };
@@ -137,7 +135,7 @@ describe("candidate startup", () => {
     const workspace = setupWorkspaceSchema(source, target);
     const store = storeWithCandidate(prepared({ resumed: true, setupComplete: false }), events);
 
-    const opened = await openCandidate(store as unknown as StorageBackend, {
+    const opened = await openCandidate(store, {
       createRunner: ({ schema, mode, remote }) => {
         events.push(`runner:${schema.hash}:${mode}:${String(remote)}`);
         return { mode, remote };
@@ -185,7 +183,7 @@ describe("candidate startup", () => {
     const store = storeWithCandidate(prepared({ setupComplete: false }), events);
 
     await expect(
-      openCandidate(store as unknown as StorageBackend, {
+      openCandidate(store, {
         createRunner: () => ({}),
         localReady: async () => undefined,
         remote: false,
@@ -216,7 +214,7 @@ describe("candidate startup", () => {
     const store = storeWithCandidate(prepared({ setupComplete: false }), events);
 
     await expect(
-      openCandidate(store as unknown as StorageBackend, {
+      openCandidate(store, {
         createRunner: () => ({}),
         localReady: async () => undefined,
         remote: false,
@@ -232,7 +230,7 @@ describe("candidate startup", () => {
     const events: string[] = [];
     const store = storeWithCandidate(prepared({ setupComplete: false }), events);
 
-    await openCandidate(store as unknown as StorageBackend, {
+    await openCandidate(store, {
       createRunner: ({ mode, remote }) => {
         events.push(`runner:${mode}:${String(remote)}`);
         return { mode };
@@ -258,7 +256,7 @@ describe("candidate startup", () => {
     const events: string[] = [];
     const store = storeWithCandidate(prepared({ required: false }), events);
 
-    await openCandidate(store as unknown as StorageBackend, {
+    await openCandidate(store, {
       createRunner: () => {
         events.push("runner");
         return {};
@@ -292,7 +290,7 @@ describe("candidate startup", () => {
       return { done: deleteCalls !== 1, records: deleteCalls === 1 ? 512 : 0 };
     };
 
-    const opened = await openCandidate(store as unknown as StorageBackend, {
+    const opened = await openCandidate(store, {
       checkpoint: async (phase) => {
         events.push(`checkpoint:${phase}`);
       },
