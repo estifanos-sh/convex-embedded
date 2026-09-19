@@ -64,11 +64,8 @@
     "asUnknown": 1,
     "as": 2
   },
-  "packages/embedded/src/component/file.ts": {
-    "as": 2
-  },
   "packages/embedded/src/component/merge.ts": {
-    "as": 5
+    "as": 3
   },
   "packages/embedded/src/component/merge/context.ts": {
     "nonNull": 1
@@ -81,16 +78,7 @@
     "nonNull": 1
   },
   "packages/embedded/src/component/mutation.ts": {
-    "as": 3
-  },
-  "packages/embedded/src/component/protocol.ts": {
-    "nonNull": 8,
-    "as": 11
-  },
-  "packages/embedded/src/component/rev.ts": {
-    "any": 5,
-    "nonNull": 28,
-    "as": 5
+    "as": 1
   },
   "packages/embedded/src/devtools/core/source.ts": {
     "as": 3

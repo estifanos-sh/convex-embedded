@@ -73,7 +73,7 @@ export async function fieldStateFold(
   bounds: { chunks: number; effects: number },
 ): Promise<{
   engine: FieldEngine;
-  bytes: Uint8Array | null;
+  bytes: Uint8Array<ArrayBuffer> | null;
   through: bigint | undefined;
   tail: number;
   tailBytes: number;

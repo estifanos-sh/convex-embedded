@@ -7,8 +7,8 @@ import schema from "./schema";
 import { componentPaginationOptsValidator, pageOptions } from "./pagination";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-const query = queryGeneric as QueryBuilder<DataModel, "public">;
-const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
+const query: QueryBuilder<DataModel, "public"> = queryGeneric;
+const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
 
 export const read = query({
   args: {

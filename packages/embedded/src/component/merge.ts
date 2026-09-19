@@ -20,8 +20,8 @@ type QueryCtx = GenericQueryCtx<DataModel>;
 type MutationCtx = GenericMutationCtx<DataModel>;
 type Field = DataModel["fields"]["document"];
 type Checkpoint = DataModel["checkpoints"]["document"];
-const query = queryGeneric as QueryBuilder<DataModel, "public">;
-const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
+const query: QueryBuilder<DataModel, "public"> = queryGeneric;
+const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
 const MAX_REMOVE = 1_024;
 
 const mergeWhereValidator = v.union(

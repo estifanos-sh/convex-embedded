@@ -391,7 +391,7 @@ export class FieldEngine {
   }
 
   /** Every group this field holds, as one self-describing byte string. */
-  snapshot(max: number): Uint8Array | null {
+  snapshot(max: number): Uint8Array<ArrayBuffer> | null {
     const bytes = this.#frames.reduce((total, frame) => total + frame.length + 4, 0);
     if (bytes === 0 || bytes > max) return null;
     const out = new Uint8Array(bytes);

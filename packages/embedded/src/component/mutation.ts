@@ -10,8 +10,8 @@ import schema from "./schema";
 import { assertReplicaId, reclaimable, settlementsPrune } from "./settlement";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-const query = queryGeneric as QueryBuilder<DataModel, "public">;
-const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
+const query: QueryBuilder<DataModel, "public"> = queryGeneric;
+const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
 
 const identitySelectorValidator = v.union(
   v.object({ tokenIdentifier: v.string() }),

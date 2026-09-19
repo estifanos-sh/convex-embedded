@@ -36,10 +36,12 @@ import { bytesHash, hashValue } from "../lib/hash";
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type QueryCtx = GenericQueryCtx<DataModel>;
 type MutationCtx = GenericMutationCtx<DataModel>;
-const query = queryGeneric as QueryBuilder<DataModel, "public">;
-const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
-const internalQuery = internalQueryGeneric as QueryBuilder<DataModel, "internal">;
-const internalMutation = internalMutationGeneric as MutationBuilder<DataModel, "internal">;
+type Revision = DataModel["revisions"]["document"];
+type Id<Table extends keyof DataModel> = DataModel[Table]["document"]["_id"];
+const query: QueryBuilder<DataModel, "public"> = queryGeneric;
+const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
+const internalQuery: QueryBuilder<DataModel, "internal"> = internalQueryGeneric;
+const internalMutation: MutationBuilder<DataModel, "internal"> = internalMutationGeneric;
 const MAX_MERGE_FIELDS = 64;
 /** A revision folds a field's whole tail; the bound matches what one push may verify. */
 const MAX_SNAPSHOT_EFFECTS = 8_191;
@@ -213,90 +215,72 @@ type RevisionWhere = {
 
 function revisionListStream(ctx: QueryCtx, where: RevisionWhere) {
   const revisions = paginator(ctx.db, schema).query("revisions");
-  const before = where.createdBefore;
-  if (where.table !== undefined && where.rowId !== undefined) {
-    if (where.status !== undefined && where.origin !== undefined)
+  // Narrowed consts stay narrowed inside the index callbacks; the fields of `where` would not.
+  const { table, rowId, status, origin, createdBefore: before } = where;
+  if (table !== undefined && rowId !== undefined) {
+    if (status !== undefined && origin !== undefined)
       return revisions
         .withIndex("by_table_rowid_status_origin_createdat", (q) =>
           createdBefore(
-            q
-              .eq("table", where.table!)
-              .eq("rowId", where.rowId!)
-              .eq("status", where.status!)
-              .eq("origin", where.origin!),
+            q.eq("table", table).eq("rowId", rowId).eq("status", status).eq("origin", origin),
             before,
           ),
         )
         .order("desc");
-    if (where.status !== undefined)
+    if (status !== undefined)
       return revisions
         .withIndex("by_table_and_rowid_and_status_and_createdat", (q) =>
-          createdBefore(
-            q.eq("table", where.table!).eq("rowId", where.rowId!).eq("status", where.status!),
-            before,
-          ),
+          createdBefore(q.eq("table", table).eq("rowId", rowId).eq("status", status), before),
         )
         .order("desc");
-    if (where.origin !== undefined)
+    if (origin !== undefined)
       return revisions
         .withIndex("by_table_and_rowid_and_origin_and_createdat", (q) =>
-          createdBefore(
-            q.eq("table", where.table!).eq("rowId", where.rowId!).eq("origin", where.origin!),
-            before,
-          ),
+          createdBefore(q.eq("table", table).eq("rowId", rowId).eq("origin", origin), before),
         )
         .order("desc");
     return revisions
       .withIndex("by_table_and_rowid_and_createdat", (q) =>
-        createdBefore(q.eq("table", where.table!).eq("rowId", where.rowId!), before),
+        createdBefore(q.eq("table", table).eq("rowId", rowId), before),
       )
       .order("desc");
   }
-  if (where.table !== undefined) {
-    if (where.status !== undefined && where.origin !== undefined)
+  if (table !== undefined) {
+    if (status !== undefined && origin !== undefined)
       return revisions
         .withIndex("by_table_and_status_and_origin_and_createdat", (q) =>
-          createdBefore(
-            q.eq("table", where.table!).eq("status", where.status!).eq("origin", where.origin!),
-            before,
-          ),
+          createdBefore(q.eq("table", table).eq("status", status).eq("origin", origin), before),
         )
         .order("desc");
-    if (where.status !== undefined)
+    if (status !== undefined)
       return revisions
         .withIndex("by_table_and_status_and_createdat", (q) =>
-          createdBefore(q.eq("table", where.table!).eq("status", where.status!), before),
+          createdBefore(q.eq("table", table).eq("status", status), before),
         )
         .order("desc");
-    if (where.origin !== undefined)
+    if (origin !== undefined)
       return revisions
         .withIndex("by_table_and_origin_and_createdat", (q) =>
-          createdBefore(q.eq("table", where.table!).eq("origin", where.origin!), before),
+          createdBefore(q.eq("table", table).eq("origin", origin), before),
         )
         .order("desc");
     return revisions
-      .withIndex("by_table_and_createdat", (q) =>
-        createdBefore(q.eq("table", where.table!), before),
-      )
+      .withIndex("by_table_and_createdat", (q) => createdBefore(q.eq("table", table), before))
       .order("desc");
   }
-  if (where.status !== undefined && where.origin !== undefined)
+  if (status !== undefined && origin !== undefined)
     return revisions
       .withIndex("by_status_and_origin_and_createdat", (q) =>
-        createdBefore(q.eq("status", where.status!).eq("origin", where.origin!), before),
+        createdBefore(q.eq("status", status).eq("origin", origin), before),
       )
       .order("desc");
-  if (where.status !== undefined)
+  if (status !== undefined)
     return revisions
-      .withIndex("by_status_and_createdat", (q) =>
-        createdBefore(q.eq("status", where.status!), before),
-      )
+      .withIndex("by_status_and_createdat", (q) => createdBefore(q.eq("status", status), before))
       .order("desc");
-  if (where.origin !== undefined)
+  if (origin !== undefined)
     return revisions
-      .withIndex("by_origin_and_createdat", (q) =>
-        createdBefore(q.eq("origin", where.origin!), before),
-      )
+      .withIndex("by_origin_and_createdat", (q) => createdBefore(q.eq("origin", origin), before))
       .order("desc");
   return revisions.withIndex("by_createdat", (q) => createdBefore(q, before)).order("desc");
 }
@@ -442,29 +426,30 @@ async function removeRevisionLink(
   link: DataModel["snapshots"]["document"],
   limit: number,
 ): Promise<{ deleted: number; isDone: boolean }> {
-  if (!link.blobId) {
+  const { blobId } = link;
+  if (!blobId) {
     await ctx.db.delete("snapshots", link._id);
     return deleteResult(1, true);
   }
   const [checkpoints, revisions] = await Promise.all([
     ctx.db
       .query("checkpoints")
-      .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
+      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(1),
     ctx.db
       .query("snapshots")
-      .withIndex("by_blobid", (q) => q.eq("blobId", link.blobId!))
+      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
       .take(2),
   ]);
   if (checkpoints[0] || revisions.some((reference) => reference._id !== link._id)) {
     await ctx.db.delete("snapshots", link._id);
     return deleteResult(1, true);
   }
-  const blob = await ctx.db.get(link.blobId);
+  const blob = await ctx.db.get(blobId);
   if (blob) await ctx.db.delete("blobs", blob._id);
   const chunks = await ctx.db
     .query("chunks")
-    .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", link.blobId!))
+    .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
     .take(limit + 1);
   const page = chunks.slice(0, limit);
   for (const chunk of page) await ctx.db.delete("chunks", chunk._id);
@@ -546,13 +531,12 @@ async function liveSnapshots(ctx: MutationCtx, table: string, rowId: string) {
           chunks: WIRE_CHECKPOINT_MAX_BYTES / WIRE_BLOB_CHUNK_BYTES,
           effects: MAX_SNAPSHOT_EFFECTS,
         });
-        const bytes =
-          folded.bytes === null ? new ArrayBuffer(0) : (folded.bytes.buffer as ArrayBuffer);
+        const bytes = folded.bytes === null ? new ArrayBuffer(0) : folded.bytes.buffer;
         return { field: field.field, kind: field.kind, bytes, hash: await bytesHash(bytes) };
       }),
   );
 }
-async function value(ctx: QueryCtx, row: any) {
+async function value(ctx: QueryCtx, row: Revision) {
   const merge = await ctx.db
     .query("snapshots")
     .withIndex("by_revid", (q) => q.eq("revId", row.revId))
@@ -587,12 +571,13 @@ async function revisionLineage(
   const seen = new Set<string>();
   let cursor = parentRevId;
   while (cursor !== undefined && !seen.has(cursor)) {
-    if (cursor === targetRevId) return "reaches";
+    const revId = cursor;
+    if (revId === targetRevId) return "reaches";
     if (seen.size >= MAX_LINEAGE) return "unknown";
-    seen.add(cursor);
+    seen.add(revId);
     const row = await ctx.db
       .query("revisions")
-      .withIndex("by_revid", (q) => q.eq("revId", cursor!))
+      .withIndex("by_revid", (q) => q.eq("revId", revId))
       .unique();
     cursor = row?.parentRevId;
   }
@@ -629,7 +614,7 @@ async function inlineBlob(ctx: MutationCtx, bytes: ArrayBuffer, hash: string) {
   }
   return await inlineBlobInsert(ctx, bytes, hash);
 }
-async function blobBytes(ctx: QueryCtx | MutationCtx, blobId: any): Promise<ArrayBuffer> {
+async function blobBytes(ctx: QueryCtx | MutationCtx, blobId: Id<"blobs">): Promise<ArrayBuffer> {
   const blob = await ctx.db.get("blobs", blobId);
   if (!blob || blob.state !== "ready") throw new Error("Revision checkpoint blob is unavailable.");
   const chunks = await ctx.db
@@ -646,19 +631,19 @@ async function blobBytes(ctx: QueryCtx | MutationCtx, blobId: any): Promise<Arra
     throw new Error("Revision checkpoint blob is corrupt.");
   return out.buffer;
 }
-async function checkpointBytes(ctx: MutationCtx, checkpointId: any) {
+async function checkpointBytes(ctx: MutationCtx, checkpointId: Id<"checkpoints">) {
   const checkpoint = await ctx.db.get("checkpoints", checkpointId);
   if (!checkpoint?.blobId || checkpoint.state !== "ready") return undefined;
   return blobBytes(ctx, checkpoint.blobId);
 }
-async function checkpointHash(ctx: QueryCtx, checkpointId: any) {
+async function checkpointHash(ctx: QueryCtx, checkpointId: Id<"checkpoints"> | undefined) {
   const checkpoint = checkpointId ? await ctx.db.get("checkpoints", checkpointId) : null;
   if (!checkpoint?.blobId) throw new Error("Revision checkpoint is unavailable.");
   const blob = await ctx.db.get("blobs", checkpoint.blobId);
   if (!blob) throw new Error("Revision checkpoint blob is unavailable.");
   return blob.hash;
 }
-async function blobHash(ctx: QueryCtx, blobId: any) {
+async function blobHash(ctx: QueryCtx, blobId: Id<"blobs">) {
   const blob = await ctx.db.get("blobs", blobId);
   if (!blob || blob.state !== "ready") throw new Error("Revision blob is unavailable.");
   return blob.hash;

@@ -64,30 +64,15 @@ type CurrentMutationIdentity = {
   replayId: string;
 };
 
-type ReplayMergeIdentity = {
-  effectId: string;
-  table: string;
-  rowId: string;
-  field: string;
-  kind: "text" | "count" | "doc" | "set";
-  hash: string;
-};
+type Settlement = Infer<typeof settlementValidator>;
+type MergeEffect = Infer<typeof mergeEffectValidator>;
+type MergeIntent = MergeEffect["intent"];
 
-type SettledMergeIdentity = {
-  effectId: string;
-  table: string;
-  rowId: string;
-  field: string;
-  kind: "text" | "count" | "doc" | "set";
-  hash: string;
-  cursor: string;
-};
-
-const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
-const query = queryGeneric as QueryBuilder<DataModel, "public">;
-const internalMutation = internalMutationGeneric as MutationBuilder<DataModel, "internal">;
-const internalQuery = internalQueryGeneric as QueryBuilder<DataModel, "internal">;
-const internalAction = internalActionGeneric as ActionBuilder<DataModel, "internal">;
+const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
+const query: QueryBuilder<DataModel, "public"> = queryGeneric;
+const internalMutation: MutationBuilder<DataModel, "internal"> = internalMutationGeneric;
+const internalQuery: QueryBuilder<DataModel, "internal"> = internalQueryGeneric;
+const internalAction: ActionBuilder<DataModel, "internal"> = internalActionGeneric;
 
 /**
  * A cursor on the wire is the effect's commit timestamp spelled as a fixed-width decimal, so the
@@ -137,46 +122,33 @@ function mutationReplayMatches(
   return prior.fingerprint === current.fingerprint || prior.outcome === "applied";
 }
 
-function mutationReplaySettlement<Settlement extends { outcome: string; merge: unknown[] }>(
+// A replay of an applied mutation answers with the settlement it already has, re-addressed to
+// the rows the replay names, but only when the replay carries the same effects it settled.
+function mutationReplaySettlement(
   settlement: Settlement,
-  current: readonly unknown[],
+  current: readonly MergeEffect[],
 ): Settlement {
-  const acknowledgements = settlement.merge as SettledMergeIdentity[];
-  const effects = current as ReplayMergeIdentity[];
-  const sameEffect = (acknowledgement: SettledMergeIdentity, effect: ReplayMergeIdentity) => {
-    if (
-      typeof effect.effectId === "string" &&
-      typeof effect.hash === "string" &&
-      typeof acknowledgement.effectId === "string" &&
-      typeof acknowledgement.hash === "string"
-    ) {
-      return acknowledgement.effectId === effect.effectId && acknowledgement.hash === effect.hash;
-    }
-    return false;
-  };
-  if (
-    settlement.outcome !== "applied" ||
-    acknowledgements.length !== effects.length ||
-    !acknowledgements.every((acknowledgement, index) => {
-      const effect = effects[index];
-      return (
-        effect !== undefined &&
-        acknowledgement.table === effect.table &&
-        acknowledgement.field === effect.field &&
-        acknowledgement.kind === effect.kind &&
-        sameEffect(acknowledgement, effect)
-      );
-    })
-  ) {
-    return settlement;
-  }
+  if (settlement.outcome !== "applied") return settlement;
+  const acknowledgements = settlement.merge;
+  const same = acknowledgements.every((acknowledgement, index) => {
+    const effect = current[index];
+    return (
+      effect !== undefined &&
+      acknowledgement.table === effect.table &&
+      acknowledgement.field === effect.field &&
+      acknowledgement.kind === effect.kind &&
+      acknowledgement.effectId === effect.effectId &&
+      acknowledgement.hash === effect.hash
+    );
+  });
+  if (acknowledgements.length !== current.length || !same) return settlement;
   return {
     ...settlement,
     merge: acknowledgements.map((acknowledgement, index) => ({
       ...acknowledgement,
-      rowId: effects[index]!.rowId,
+      rowId: current[index]?.rowId ?? acknowledgement.rowId,
     })),
-  } as Settlement;
+  };
 }
 
 const runtimeValidator = v.object({
@@ -849,24 +821,27 @@ export const materialize = query({
     // differs.
     const engines = engineCache();
     const materializedRows = await Promise.all(
-      orderedRequests.map(async (request, index) => {
-        const fields = resolvedFieldRows[index]!.filter(
-          (field) => !field.detached && request.fields.has(field.field),
-        );
+      resolvedFieldRows.map(async (rows, index) => {
+        const request = orderedRequests[index];
+        if (request === undefined) throw new Error("merge materialization lost a request.");
+        const fields = rows.filter((field) => !field.detached && request.fields.has(field.field));
         const materialized = await Promise.all(
           fields.map((field) => fieldMaterialize(ctx, field, engines())),
         );
-        return { request, fields, materialized };
+        return {
+          request,
+          materialized: fields.map((field, at) => [field, materialized[at]] as const),
+        };
       }),
     );
     let remainingEffects = MAX_MATERIALIZE_EFFECTS;
     let remainingBytes = MAX_MATERIALIZE_BYTES;
     let remainingReadBytes = MAX_MATERIALIZE_BYTES;
     const result: Array<{ table: string; rowId: string; values: Record<string, unknown> }> = [];
-    for (const { request, fields, materialized } of materializedRows) {
+    for (const { request, materialized } of materializedRows) {
       const values: Record<string, unknown> = {};
-      for (const [index, field] of fields.entries()) {
-        const entry = materialized[index]!;
+      for (const [field, entry] of materialized) {
+        if (entry === undefined) continue;
         remainingEffects -= entry.effects;
         remainingBytes -= entry.bytes;
         remainingReadBytes -= entry.readBytes;
@@ -919,13 +894,17 @@ async function replicaProgress(
       q.eq("identity", identity).eq("replicaId", replicaId),
     )
     .unique();
-  if (replica === null && seenSeq === undefined) return null;
-  const nextSeen = seenSeq === undefined ? replica!.seenSeq : maxInt64(replica?.seenSeq, seenSeq);
-  const acknowledged =
-    seenSeq === undefined && replica !== null
-      ? minInt64(consumedSeq, replica.seenSeq)
-      : consumedSeq;
-  const nextConsumed = maxInt64(replica?.consumedSeq, acknowledged);
+  // Progress alone (no seenSeq) can only move a replica that already exists, and it cannot
+  // consume past what that replica has seen.
+  const progress =
+    seenSeq === undefined
+      ? replica === null
+        ? undefined
+        : { seen: replica.seenSeq, acknowledged: minInt64(consumedSeq, replica.seenSeq) }
+      : { seen: maxInt64(replica?.seenSeq, seenSeq), acknowledged: consumedSeq };
+  if (progress === undefined) return null;
+  const nextSeen = progress.seen;
+  const nextConsumed = maxInt64(replica?.consumedSeq, progress.acknowledged);
   if (nextSeen - nextConsumed > BigInt(MAX_SETTLEMENT_PRUNE)) {
     throw new Error("Replica progress exceeds the supported in-flight window.");
   }
@@ -1118,9 +1097,11 @@ async function effectPageRead(
     .take(limit + 1);
   if (page.length <= limit) return { effects: page, continueCursor: undefined };
   const effects = page.slice(0, limit);
-  const last = effects.at(-1)!;
+  const last = effects.at(-1);
+  const next = page[limit];
+  if (last === undefined || next === undefined) return { effects, continueCursor: undefined };
   const cursor = appliedCursor(last);
-  if (appliedCursor(page[limit]!) === cursor) {
+  if (appliedCursor(next) === cursor) {
     const rest = await ctx.db
       .query("effects")
       .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
@@ -1238,10 +1219,7 @@ async function materializeEffectTailRead(
       maximumBytesRead: readBudget,
       cursor: null,
     });
-  const readBytes = page.page.reduce(
-    (total, effect) => total + getDocumentSize(effect as Record<string, Value>),
-    0,
-  );
+  const readBytes = page.page.reduce((total, effect) => total + getDocumentSize(effect), 0);
   if (page.pageStatus === "SplitRequired") throw new Error(byteError);
   let importedBytes = 0;
   for (const effect of page.page) {
@@ -1377,9 +1355,7 @@ async function mergeWrite(
   ) {
     throw new Error("merge actor ID must be a nonzero lowercase 32-hex string.");
   }
-  const intent = (
-    typeof effect.intent === "object" && effect.intent !== null ? effect.intent : {}
-  ) as { op?: unknown; updateHash?: unknown };
+  const { intent } = effect;
   const initialize = intent.op === "initialize";
   if (initialize && effect.actorId !== SEED_ACTOR) {
     throw new Error("merge initialization must use the reserved seed actor.");
@@ -1476,7 +1452,7 @@ async function effectPlace(
   ctx: MutationCtx,
   field: MergeField,
   effect: Infer<typeof mergeEffectValidator>,
-  intent: { op?: unknown; updateHash?: unknown },
+  intent: MergeIntent,
   engine: () => FieldEngine,
   targets: readonly { table: string; rowId: string }[],
 ): Promise<Array<{ groupId: string; height: bigint }>> {
@@ -1570,22 +1546,20 @@ async function effectVerify(
     actorId: string;
     kind: "text" | "count" | "doc" | "set";
     payload: ArrayBuffer;
-    intent: unknown;
+    intent: MergeIntent;
   },
   engine: FieldEngine,
   targets: readonly { table: string; rowId: string }[],
 ): Promise<VerifiedBase> {
   const sources: ArrayBuffer[] = [];
-  const initialize =
-    typeof effect.intent === "object" &&
-    effect.intent !== null &&
-    (effect.intent as { op?: unknown }).op === "initialize";
+  const initialize = effect.intent.op === "initialize";
   const checkpoint = await readyCheckpointRead(ctx, field);
+  const blobId = checkpoint?.blobId;
   const [chunks, effects] = await Promise.all([
-    checkpoint?.blobId
+    blobId
       ? ctx.db
           .query("chunks")
-          .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
+          .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
           .take(MAX_VERIFY_CHECKPOINT_CHUNKS + 1)
       : [],
     effectTailRead(ctx, field, checkpoint?.throughCursor, MAX_VERIFY_EFFECTS + 1),
@@ -1732,7 +1706,7 @@ export const foldRead = internalQuery({
     )
       return null;
     return {
-      bytes: folded.bytes.buffer as ArrayBuffer,
+      bytes: folded.bytes.buffer,
       clock: clockEncode(folded.engine.exportClock()),
       through: folded.through,
       supersedes: checkpoint?._id ?? null,
@@ -1838,14 +1812,15 @@ async function fieldMaterialize(
 ): Promise<{ value: unknown; bytes: number; readBytes: number; effects: number }> {
   const sources: ArrayBuffer[] = [];
   const checkpoint = await readyCheckpointRead(ctx, field);
-  if (checkpoint?.blobId) {
+  const blobId = checkpoint?.blobId;
+  if (blobId) {
     const chunkBudget = Math.min(
       MAX_VERIFY_CHECKPOINT_CHUNKS,
       Math.ceil(Math.min(byteBudget, readBudget) / WIRE_BLOB_CHUNK_BYTES),
     );
     const chunks = await ctx.db
       .query("chunks")
-      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
+      .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
       .take(chunkBudget + 1);
     if (chunks.length > chunkBudget)
       throw new Error(
