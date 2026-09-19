@@ -342,11 +342,10 @@
     "as": 13
   },
   "packages/embedded/src/server/define.ts": {
-    "any": 33,
+    "any": 16,
     "nonNull": 2,
-    "asNever": 13,
-    "asUnknown": 4,
-    "as": 81
+    "asUnknown": 2,
+    "as": 61
   },
   "packages/embedded/src/server/query.ts": {
     "any": 26,

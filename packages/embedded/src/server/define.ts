@@ -16,6 +16,7 @@ import type {
   GenericMutationCtx,
   GenericQueryCtx,
   FunctionReference,
+  FunctionVisibility,
   MutationBuilder,
   OrderedQuery,
   PaginationOptions,
@@ -179,7 +180,7 @@ type RevisionCandidate =
 type InsertRef = { mutationId: string; ordinal: number; table: string };
 type ScheduleRef = { mutationId: string; ordinal: number };
 type UploadRef = { mutationId: string; ordinal: number };
-type MutationStorage = GenericMutationCtx<any>["storage"];
+type MutationStorage = GenericMutationCtx<GenericDataModel>["storage"];
 
 type ReadWitness =
   | {
@@ -437,7 +438,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         placements,
         options.manifest,
       ) as EmbeddedQueryBuilder<Replicated, "public">,
-      mutation: buildMutationBuilder(
+      mutation: buildMutationBuilder<Replicated, "public">(
         mutationGeneric,
         options.component,
         tableNames,
@@ -446,7 +447,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         storageIdPaths,
         placements,
         options.manifest,
-      ) as EmbeddedMutationBuilder<Replicated, "public">,
+      ),
       internalQuery: buildQueryBuilder(
         internalQueryGeneric,
         options.component,
@@ -456,7 +457,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         placements,
         options.manifest,
       ) as EmbeddedQueryBuilder<Replicated, "internal">,
-      internalMutation: buildMutationBuilder(
+      internalMutation: buildMutationBuilder<Replicated, "internal">(
         internalMutationGeneric,
         options.component,
         tableNames,
@@ -465,7 +466,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         storageIdPaths,
         placements,
         options.manifest,
-      ) as EmbeddedMutationBuilder<Replicated, "internal">,
+      ),
     },
     remote: {
       query: buildRemoteBuilder(queryGeneric) as EmbeddedQueryBuilder<Server, "public">,
@@ -491,22 +492,28 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
 }
 
 function buildRemoteBuilder(
-  base: QueryBuilder<any, any> | MutationBuilder<any, any> | ActionBuilder<any, any>,
+  base:
+    | QueryBuilder<GenericDataModel, FunctionVisibility>
+    | MutationBuilder<GenericDataModel, FunctionVisibility>
+    | ActionBuilder<GenericDataModel, FunctionVisibility>,
 ) {
   return (definition: {
     args?: PropertyValidators | GenericValidator;
     returns?: PropertyValidators | GenericValidator;
     handler: (ctx: unknown, args: Record<string, unknown>) => unknown;
   }) => {
-    const registered = base(definition as never) as unknown as EmbeddedRegisteredFunction;
-    registered.__embeddedHandler = definition.handler;
-    registered.__embeddedPlacement = "remote";
-    return registered;
+    return Object.assign(base(definition), {
+      __embeddedHandler: definition.handler,
+      __embeddedPlacement: "remote" as const,
+    });
   };
 }
 
-function buildMutationBuilder(
-  base: MutationBuilder<any, "public" | "internal">,
+function buildMutationBuilder<
+  DataModel extends GenericDataModel,
+  Visibility extends FunctionVisibility,
+>(
+  base: MutationBuilder<GenericDataModel, Visibility>,
   component: EmbeddedComponent,
   tableNames: string[],
   crdtFields: Map<string, Map<string, CrdtKind>>,
@@ -514,12 +521,13 @@ function buildMutationBuilder(
   storageIdPaths: Map<string, CompiledStorageIdPaths>,
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
-) {
-  return (definition: {
+): EmbeddedMutationBuilder<DataModel, Visibility> {
+  // The public builder types each definition by its validators; the wrapper only reads them.
+  const build = (definition: {
     args?: PropertyValidators | GenericValidator;
     returns?: PropertyValidators | GenericValidator;
     crdt?: QueryCrdtDisclosure;
-    handler: (ctx: EmbeddedMutationCtx<any>, args: Record<string, unknown>) => unknown;
+    handler: (ctx: EmbeddedMutationCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
   }) => {
     const args = asObjectValidator(definition.args ?? {}) as VObject<
       Record<string, unknown>,
@@ -531,7 +539,7 @@ function buildMutationBuilder(
     }
     const registered = base({
       args: args.extend({ [REPLAY_FIELD]: v.optional(replayEnvelopeValidator) }),
-      returns: mutationReturnsValidator(definition.returns) as never,
+      returns: mutationReturnsValidator(definition.returns),
       handler: async (
         ctx: GenericMutationCtx<GenericDataModel>,
         received: Record<string, unknown>,
@@ -603,7 +611,7 @@ function buildMutationBuilder(
           runMutation: revisions.runMutation,
           scheduler: schedules.writer(),
           storage: uploads.writer(),
-        } as EmbeddedMutationCtx<any>;
+        } as EmbeddedMutationCtx<GenericDataModel>;
         let result: unknown;
         try {
           result = await withEntropy(replay.mutationTime, replay.randomSeed, () =>
@@ -699,13 +707,14 @@ function buildMutationBuilder(
           })) as Settlement;
         return { kind: "embeddedReplay", result: result ?? null, settlement: committed };
       },
-    } as never) as RegisteredMutation<any, any, any> & EmbeddedRegisteredFunction;
-    registered.__embeddedHandler =
-      definition.handler as EmbeddedRegisteredFunction["__embeddedHandler"];
-    registered.__embeddedPlacement = "replicated";
-    registered.__embeddedCrdtDisclosure = disclosure;
-    return registered;
+    });
+    return Object.assign(registered, {
+      __embeddedHandler: definition.handler as EmbeddedRegisteredFunction["__embeddedHandler"],
+      __embeddedPlacement: "replicated" as const,
+      __embeddedCrdtDisclosure: disclosure,
+    });
   };
+  return build as unknown as EmbeddedMutationBuilder<DataModel, Visibility>;
 }
 
 const scheduleRefValidator = v.object({
@@ -847,12 +856,8 @@ class RevisionCapture {
     }
     this.prefix = path.slice(0, -"/rev/create".length);
     this.get = component.rev.get as Parameters<RevisionRunQuery>[0];
-    this.createReplay = (
-      component.rev as unknown as Record<string, Parameters<RevisionRunMutation>[0]>
-    ).createReplay;
-    this.retain = (
-      component.rev as unknown as Record<string, Parameters<RevisionRunMutation>[0]>
-    ).retain;
+    this.createReplay = component.rev.createReplay;
+    this.retain = component.rev.retain;
     for (const checkpoint of replay?.revisionCheckpoints ?? []) {
       if (this.checkpoints.has(checkpoint.ordinal)) {
         throw new Error(`Duplicate revision checkpoint ordinal ${checkpoint.ordinal}.`);
@@ -976,7 +981,7 @@ class RevisionCapture {
   private async current(args: Record<string, unknown>): Promise<RevisionExpectation> {
     const table = String(args.table);
     const rowId = String(args.rowId);
-    const current = (await this.capture.db.get(rowId as never)) as Record<string, unknown> | null;
+    const current = await rowById(this.capture.db, table, rowId);
     return current === null
       ? { table, rowId, deleted: true }
       : projectRevisionExpectation(this.placements, this.tableNames, {
@@ -1703,7 +1708,9 @@ function assertWireAfterImages(
   }
 }
 
-function mutationReturnsValidator(returns: PropertyValidators | GenericValidator | undefined) {
+function mutationReturnsValidator(
+  returns: PropertyValidators | GenericValidator | undefined,
+): GenericValidator | undefined {
   if (returns === undefined) return undefined;
   return v.union(
     asObjectValidator(returns),
@@ -2426,12 +2433,12 @@ function replicatedMutationQuery<DataModel extends GenericDataModel>(
         placements,
         tableNames,
         reference,
-        await ctx.runQuery(reference as never, args as never),
+        await ctx.runQuery(reference, args),
       );
     }
-    assertReplicatedReference(manifest, reference as never, "query");
-    return await ctx.runQuery(reference as never, args as never);
-  }) as GenericMutationCtx<any>["runQuery"];
+    assertReplicatedReference(manifest, reference, "query");
+    return await ctx.runQuery(reference, args);
+  }) as GenericMutationCtx<DataModel>["runQuery"];
 }
 
 function replicatedMutationCall<DataModel extends GenericDataModel>(
@@ -2442,7 +2449,7 @@ function replicatedMutationCall<DataModel extends GenericDataModel>(
 ): GenericMutationCtx<DataModel>["runMutation"] {
   return (async (reference: FunctionReference<"mutation">, args: Record<string, unknown>) => {
     if (!isEmbeddedComponentReference(reference)) {
-      assertReplicatedReference(manifest, reference as never, "mutation");
+      assertReplicatedReference(manifest, reference, "mutation");
       throw new Error(
         "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
       );
@@ -2457,13 +2464,13 @@ function replicatedMutationCall<DataModel extends GenericDataModel>(
       );
       componentArgs = revisionArgs(args, revision);
     }
-    const result = await ctx.runMutation(reference as never, componentArgs as never);
+    const result = await ctx.runMutation(reference, componentArgs);
     return path?.endsWith("/rev/create") ||
       path?.endsWith("/rev/retain") ||
       path?.endsWith("/rev/restore")
       ? projectRevision(placements, tableNames, result)
       : result;
-  }) as GenericMutationCtx<any>["runMutation"];
+  }) as GenericMutationCtx<DataModel>["runMutation"];
 }
 
 function projectRevisionExpectation(
@@ -2615,9 +2622,7 @@ class EffectCursor {
     }
     const carried = effect.intent as { seed?: unknown };
     const authorized =
-      carried.seed === undefined || seed === undefined
-        ? intent
-        : { ...intent, seed: seed as never };
+      carried.seed === undefined || seed === undefined ? intent : { ...intent, seed };
     if (canonicalJson(effect.intent) !== canonicalJson(authorized)) {
       throw new ConvexError({
         code: "EMBEDDED_CRDT_EFFECT",
@@ -2642,7 +2647,7 @@ class EffectCursor {
     return rowById(this.capture.db, table, id);
   }
 
-  writer(): GenericDatabaseWriter<any> & CrdtIntentWriter {
+  writer(): GenericDatabaseWriter<GenericDataModel> & CrdtIntentWriter {
     return Object.assign(this.capture.db, {
       count: {
         add: async (table: string, id: string, field: string, delta: number) => {
@@ -2979,7 +2984,7 @@ function assertExpectedInserts(
 }
 
 async function identityAttributeOf(
-  ctx: Pick<GenericQueryCtx<any>, "auth">,
+  ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth">,
 ): Promise<string | null> {
   const identity = await ctx.auth.getUserIdentity();
   return identity ? await hashValue(identity.tokenIdentifier) : null;
