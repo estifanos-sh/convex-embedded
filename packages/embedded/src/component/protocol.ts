@@ -1141,8 +1141,12 @@ async function effectPageRead(
   return { effects, continueCursor: cursor };
 }
 
-/** The newest applied effects carried on the pull result; bounded so a result stays small. */
-const RECENT_TAIL_EFFECTS = 16;
+/**
+ * The newest applied effects carried on the pull result. Every subscriber's re-execution reads
+ * the whole window, so it is sized for a replica a few keystrokes behind — the common case while
+ * two editors type — and a replica further behind fetches its tail once instead.
+ */
+const RECENT_TAIL_EFFECTS = 8;
 const RECENT_TAIL_BYTES = 16 * 1024;
 /**
  * A window is carried only while the field is being edited. A replica behind on a field that has

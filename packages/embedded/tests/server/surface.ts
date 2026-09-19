@@ -13,6 +13,7 @@ import { readWitnessValidator } from "../../src/component/model";
 import { defineEmbedded } from "../../src/server/define";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
+import { docField } from "../../src/schema/document";
 import { pull as componentPull } from "../../src/component/protocol";
 import { completeQueryRows } from "../../src/server/query";
 import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -426,6 +427,22 @@ describe("server surface", () => {
     expect(rowsSeen[0]).toEqual([
       expect.not.objectContaining({ disclosedFields: expect.anything() }),
     ]);
+
+    rowsSeen.length = 0;
+    read = embedded.replicated.query({
+      args: {},
+      crdt: { documents: [] },
+      returns: v.any(),
+      handler: async (ctx) => {
+        await ctx.db.get("documents", document._id as never);
+        return { field: docField("documents", document._id, "body") };
+      },
+    });
+    await pull._handler(ctx, { request });
+    expect(
+      rowsSeen[0],
+      "a capability the query hands out discloses its field for replication",
+    ).toEqual([expect.not.objectContaining({ disclosedFields: expect.anything() })]);
   });
 
   test("reports a causal read outside captured app-query membership as stale", async () => {

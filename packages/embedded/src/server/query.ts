@@ -33,6 +33,12 @@ import {
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
 import { withEmptyCrdtValues } from "../schema/field";
+import {
+  isCountFieldCapability,
+  isDocFieldCapability,
+  isSetFieldCapability,
+  isTextFieldCapability,
+} from "../schema/document";
 import { embeddedFieldMeta, type EmbeddedCrdtKind } from "../schema/meta";
 import {
   disclosedFields,
@@ -337,7 +343,7 @@ export function buildQueryBuilder(
           },
         } as GenericQueryCtx<any>;
         const result = await definition.handler(appCtx, authoredArgs);
-        const rows = capture.read();
+        const rows = discloseCapabilities(capture.read(), result);
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
         }
@@ -723,6 +729,51 @@ function materializer(ctx: GenericQueryCtx<any>, component: EmbeddedComponent) {
   return async (rows: Array<{ table: string; rowId: string; fields: string[] }>) =>
     await (ctx.runQuery as any)((component.protocol as any).materialize, { rows });
 }
+
+/**
+ * A query that returns a capability for a field is the subscription that replicates it: the
+ * field it hands out is disclosed on its row even when the handler did not materialize it, so an
+ * open handle receives the field's history without reading it on every execution.
+ */
+function discloseCapabilities(rows: QueryRow[], result: unknown): QueryRow[] {
+  const granted = new Map<string, Set<string>>();
+  const visit = (value: unknown, depth: number) => {
+    if (depth > MAX_CAPABILITY_DEPTH || typeof value !== "object" || value === null) return;
+    if (value instanceof ArrayBuffer) return;
+    if (
+      isDocFieldCapability(value) ||
+      isTextFieldCapability(value) ||
+      isCountFieldCapability(value) ||
+      isSetFieldCapability(value)
+    ) {
+      const key = memberKey(value.table, value.rowId);
+      granted.set(key, (granted.get(key) ?? new Set()).add(value.field));
+      return;
+    }
+    for (const child of Array.isArray(value) ? value : Object.values(value)) {
+      visit(child, depth + 1);
+    }
+  };
+  visit(result, 0);
+  if (granted.size === 0) return rows;
+  return rows.map((row) => {
+    const fields = granted.get(memberKey(row.table, row.rowId));
+    if (fields === undefined || row.disclosedFields === undefined) return row;
+    const disclosed = [
+      ...row.disclosedFields,
+      ...row.crdtFields.filter(
+        (field) => fields.has(field) && !row.disclosedFields!.includes(field),
+      ),
+    ];
+    if (disclosed.length === row.crdtFields.length) {
+      const { disclosedFields: _all, ...whole } = row;
+      return whole;
+    }
+    return { ...row, disclosedFields: disclosed };
+  });
+}
+
+const MAX_CAPABILITY_DEPTH = 16;
 
 export async function completeQueryRows(
   ctx: GenericQueryCtx<any>,
